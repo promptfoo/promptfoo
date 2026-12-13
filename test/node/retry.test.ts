@@ -27,7 +27,7 @@ import { createEvaluateResult } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, removeTempDir } from '../util/utils';
 
-import type { Prompt, UnifiedConfig } from '../../src/types/index';
+import type { AtomicTestCase, Prompt, UnifiedConfig } from '../../src/types/index';
 
 const { ERROR, ASSERT, NONE } = ResultFailureReason;
 const prompt = { raw: 'Hello {{name}}', label: 'Greeting' };
@@ -85,7 +85,7 @@ async function seed(
   reason: ResultFailureReason = ERROR,
   testIdx = 0,
   promptIdx = 0,
-  input = testCase,
+  input: AtomicTestCase = testCase,
 ) {
   const row = await EvalResult.createFromEvaluateResult(
     record.id,
@@ -195,6 +195,80 @@ it.each([false, true])(
     );
     expect(target).not.toHaveBeenCalled();
     expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
+it('does not collapse an expanded test into a single replacement', async () => {
+  const record = await create({ tests: [{ vars: { name: ['World', 'Venus'] } }] });
+  const id = await seed(record);
+  await seed(record, NONE, 1, 0, { vars: { name: 'Venus' } });
+  const config = override({ providers: ['echo'], tests: [{ vars: { name: 'Venus' } }] });
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+    /planned test differs/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('allows an explicit edit of one test across multiple prompt columns', async () => {
+  const prompts = [prompt, { raw: 'Bye {{name}}', label: 'Farewell' }];
+  const record = await create({}, undefined, prompts);
+  await seed(record);
+  await seed(record, ERROR, 0, 1);
+  const config = override({ providers: ['echo'], prompts, tests: [{ vars: { name: 'Ada' } }] });
+  await retryCommand(record.id, { ...flags, config });
+  const rows = await record.getResults();
+  expect(rows.map((row) => row.response?.output).sort()).toEqual(['Bye Ada', 'Hello Ada']);
+});
+
+it.each([
+  { options: { prefix: 'second' } },
+  { providerOutput: 'second' },
+  { assert: [{ type: 'equals', value: 'second' }] },
+] satisfies Partial<AtomicTestCase>[])(
+  'distinguishes equal vars with different %o',
+  async (extra) => {
+    const tests = [testCase, { ...testCase, ...extra }];
+    const record = await create({ tests });
+    const id = await seed(record, ERROR, 0, 0, tests[1]);
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+    const config = override({ providers: ['echo'], tests });
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+      /planned test differs/,
+    );
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
+it('allows a grading edit for a unique input', async () => {
+  const old: AtomicTestCase = { ...testCase, assert: [{ type: 'equals', value: 'bad' }] };
+  const other = { vars: { name: 'Other' } };
+  const record = await create({ tests: [old, other] });
+  await seed(record, ERROR, 0, 0, old);
+  const config = override({
+    providers: ['echo'],
+    tests: [{ ...testCase, assert: [{ type: 'equals', value: 'Hello World' }] }, other],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.getResults()).toMatchObject([{ success: true }]);
+});
+
+it.each([false, true])(
+  'allows generated values for a known input (source index: %s)',
+  async (indexed) => {
+    const metadata = indexed ? { __promptfoo: { sourceTestIndex: 0 } } : undefined;
+    const tests = [{ ...testCase, metadata }, ...(indexed ? [{ vars: { name: 'Other' } }] : [])];
+    const record = await create({
+      tests,
+      defaultTest: { options: { transformVars: '{ ...vars, conversationId: context.uuid }' } },
+    });
+    await seed(record, ERROR, 0, 0, {
+      metadata,
+      vars: { ...testCase.vars, conversationId: 'old' },
+    });
+    await retryCommand(record.id, flags);
+    expect(await record.getResults()).toMatchObject([
+      { success: true, testCase: { vars: { name: 'World', conversationId: expect.any(String) } } },
+    ]);
   },
 );
 

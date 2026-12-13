@@ -1842,21 +1842,47 @@ async function filterCompletedResumeSteps(
       'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
     );
     // Older evaluations saved the full config even when a filter changed
-    // test indices. Never delete a recorded error for a different input.
-    // A single-test retry -c can intentionally replace that one input.
-    const replaceOnlyTest =
-      override &&
-      runEvalOptions.length === 1 &&
-      !store.config.scenarios?.length &&
-      Array.isArray(store.config.tests) &&
-      store.config.tests.length === 1;
-    if (!replaceOnlyTest) {
-      const byPair = new Map(pending.map((step) => [getResultIndexKey(step), step.test]));
-      for (const row of selected) {
-        const planned = byPair.get(getResultIndexKey(row));
+    // test indices. Validate all rows before making the first provider call.
+    const byPair = new Map(pending.map((step) => [getResultIndexKey(step), step.test]));
+    const { config } = store;
+    const single =
+      !config.scenarios?.length &&
+      Array.isArray(config.tests) &&
+      config.tests.length === 1 &&
+      isUnexpandedRetryInput(config, 0) &&
+      runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
+    for (const row of selected) {
+      const planned = byPair.get(getResultIndexKey(row));
+      if (!planned || (override && single && !completedPairs.size)) {
+        continue;
+      }
+      const saved = row.testCase;
+      invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
+      // A source index refers only to the saved config. Never trust it for
+      // an override, where rows may have been inserted, moved, or removed.
+      const source = saved.metadata?.__promptfoo?.sourceTestIndex;
+      const dynamic =
+        !override &&
+        Boolean(config.extensions?.length || planned.options?.transformVars) &&
+        (single ||
+          (Number.isInteger(source) &&
+            source === planned.metadata?.__promptfoo?.sourceTestIndex &&
+            isUnexpandedRetryInput(config, source)));
+      invariant(
+        matchesRetryInput(saved, planned, dynamic),
+        'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
+      );
+      // An override can change the grading criteria for an unambiguous input.
+      if (
+        saved.assert?.length &&
+        !isDeepStrictEqual(saved.assert.map(retryCriterion), planned.assert?.map(retryCriterion))
+      ) {
         invariant(
-          !planned || !row.testCase || matchesRetryInput(row.testCase, planned),
-          'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved.',
+          override &&
+            !runEvalOptions.some(
+              (step) => step.testIdx !== row.testIdx && matchesRetryInput(saved, step.test),
+            ),
+          'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
         );
       }
     }
@@ -1872,13 +1898,35 @@ async function filterCompletedResumeSteps(
   return pending;
 }
 
-function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase) {
+// One authored test can expand into several distinct inputs.
+function isUnexpandedRetryInput({ tests, defaultTest }: EvaluationStore['config'], index: number) {
+  const test = Array.isArray(tests) && tests[index];
+  if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
+    return false;
+  }
+  return !Object.values({ ...defaultTest?.vars, ...test.vars }).some(
+    (v) => Array.isArray(v) || (typeof v === 'string' && v.startsWith('file://')),
+  );
+}
+
+function retryCriterion(assertion: AssertionOrSet): unknown[] {
+  return [
+    assertion.type,
+    'assert' in assertion ? assertion.assert.map(retryCriterion) : assertion.value,
+  ];
+}
+
+function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase, dynamic = false) {
   return (
     (!saved.description || saved.description === planned.description) &&
     (!saved.metadata?.conversationId ||
       saved.metadata.conversationId === planned.metadata?.conversationId) &&
     (!saved.metadata?.strategyId || saved.metadata.strategyId === planned.metadata?.strategyId) &&
-    isDeepStrictEqual(filterRuntimeVars(saved.vars) ?? {}, filterRuntimeVars(planned.vars) ?? {})
+    saved.options?.prefix === planned.options?.prefix &&
+    saved.options?.suffix === planned.options?.suffix &&
+    isDeepStrictEqual(saved.providerOutput, planned.providerOutput) &&
+    (dynamic ||
+      isDeepStrictEqual(filterRuntimeVars(saved.vars) ?? {}, filterRuntimeVars(planned.vars) ?? {}))
   );
 }
 
