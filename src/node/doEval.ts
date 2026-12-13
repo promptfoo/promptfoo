@@ -706,9 +706,11 @@ async function doEvalWithEnv(
     const resultFilters = getResultFilters(cmdObj);
     const testSelection = resultFilters
       ? 'report'
-      : cmdObj.filterMetadata || cmdObj.filterPattern || filterSample !== undefined
-        ? 'configured'
-        : undefined;
+      : cmdObj.filterMetadata
+        ? 'metadata'
+        : cmdObj.filterPattern || filterSample !== undefined
+          ? 'configured'
+          : undefined;
     const hasActiveTestFilter =
       filterRange !== undefined || testSelection !== undefined || filterFirstN !== undefined;
     const shouldApplyFiltersToImplicitDefaultTest =
@@ -738,7 +740,13 @@ async function doEvalWithEnv(
         // providers can contain credentials and must stay out of config.tests.
         const authored = config.tests;
         const byTest = new Map(original.map((test, i) => [test, authored[i]]));
-        config.tests = testSuite.tests.map((test) => byTest.get(test)!);
+        config.tests = testSuite.tests.map((test, i) => {
+          const internal = test.metadata?.__promptfoo;
+          if (internal?.sourceTestIndex !== undefined) {
+            internal.sourceTestIndex = i;
+          }
+          return byTest.get(test)!;
+        });
         if (!testSuite.tests.length) {
           config.scenarios ??= [];
         }

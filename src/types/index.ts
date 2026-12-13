@@ -335,7 +335,7 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Older evaluations selected providers by result ID or label only. */
   providerSelectorMode?: 'runtime-first';
   /** @internal The saved config contains the selected rows in execution order. */
-  testSelection?: 'configured' | 'report';
+  testSelection?: 'configured' | 'metadata' | 'report';
 };
 
 const PromptMetricsSchema = z.object({

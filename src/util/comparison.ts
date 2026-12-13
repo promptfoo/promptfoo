@@ -113,7 +113,7 @@ export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
   });
 }
 
-export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
+export function matchesProviderAndScenario(result: EvaluateResult, testCase: TestCase): boolean {
   // Older reports may only have the conversation ID, or no testCase at all.
   const index = result.testCase?.metadata?.__promptfoo?.scenarioIndex;
   if (index !== undefined && index !== testCase.metadata?.__promptfoo?.scenarioIndex) {
@@ -134,12 +134,16 @@ export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase):
   // 2. If test has provider but result doesn't, still match (result provider info may be missing,
   //    e.g., agentic providers store target provider, or cloud results may not include provider)
   // 3. If both have providers, they must match
-  const providersMatch =
-    !testProviderId || !resultProviderId || testProviderId === resultProviderId;
+  return !testProviderId || !resultProviderId || testProviderId === resultProviderId;
+}
 
+export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
+  if (!matchesProviderAndScenario(result, testCase)) {
+    return false;
+  }
   // Filter out runtime variables like _conversation and sessionId when matching.
   // These are added by multi-turn providers during evaluation but shouldn't affect test matching.
   const resultVars = filterRuntimeVars(result.vars);
   const testVars = filterRuntimeVars(testCase.vars);
-  return providersMatch && varsMatch(testVars, resultVars);
+  return varsMatch(testVars, resultVars);
 }

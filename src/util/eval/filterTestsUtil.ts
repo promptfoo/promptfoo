@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
@@ -8,11 +9,12 @@ import {
   extractRuntimeVars,
   filterRuntimeVars,
   getTestCaseDeduplicationKey,
+  matchesProviderAndScenario,
 } from '../../util/comparison';
 import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
-import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
+import type { EvaluateResult, TestCase, TestSuite, UnifiedConfig } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
 
@@ -44,7 +46,9 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
-async function loadResults(pathOrId: string): Promise<EvaluateResult[]> {
+async function loadResults(
+  pathOrId: string,
+): Promise<{ results: EvaluateResult[]; tests?: UnifiedConfig['tests'] }> {
   const json = pathOrId.toLowerCase().endsWith('.json');
   try {
     // Only mixed-case JSON names can be both reports and stored IDs.
@@ -56,21 +60,21 @@ async function loadResults(pathOrId: string): Promise<EvaluateResult[]> {
     }
     const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
     if (json && !eval_) {
-      const results = readOutput(pathOrId).results;
+      const { results, config } = readOutput(pathOrId);
       if (
         !Array.isArray(results?.results) ||
         results.results.some((row) => typeof row?.success !== 'boolean')
       ) {
         throw new Error('Invalid results array');
       }
-      return results.results;
+      return { results: results.results, tests: config?.tests };
     }
     if (!eval_) {
       logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
-      return [];
+      return { results: [] };
     }
     const summary = await eval_.toEvaluateSummary();
-    return 'results' in summary ? summary.results : [];
+    return { results: summary.results, tests: eval_.config.tests };
   } catch (error) {
     if (json) {
       throw new InvalidResultsFileError(
@@ -78,7 +82,7 @@ async function loadResults(pathOrId: string): Promise<EvaluateResult[]> {
       );
     }
     logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
-    return [];
+    return { results: [] };
   }
 }
 
@@ -90,6 +94,12 @@ function disambiguate(matches: Tests, result: EvaluateResult) {
   }
   const description = result.testCase?.description;
   const named = description ? matches.filter((test) => test.description === description) : matches;
+  const sameMetadata = named.filter((test) =>
+    isDeepStrictEqual(test.metadata, result.testCase?.metadata),
+  );
+  if (sameMetadata.length === 1 && result.testCase?.metadata) {
+    return sameMetadata;
+  }
   const byKey = new Map<string, TestCase>();
   for (const test of named) {
     const key = getTestCaseDeduplicationKey({ ...test, description: undefined });
@@ -112,6 +122,7 @@ function matchResults(
   tests: Tests,
   defaultTest: TestSuite['defaultTest'],
   filteredResults: EvaluateResult[],
+  authored: UnifiedConfig['tests'],
 ) {
   // Match in report order, but execute in config order. A newer report with merged
   // defaults outranks a legacy match, then prefer the row with saved session state.
@@ -121,8 +132,49 @@ function matchResults(
   }));
   const matched = new Map<TestCase, { test: TestCase; rank: number }>();
   const unmatched: EvaluateResult[] = [];
+  const defaultTransform =
+    typeof defaultTest === 'object' ? defaultTest?.options?.transformVars : undefined;
+  // Older exports may lack the original config. In that case a unique
+  // name and transform can still identify the definition without running it.
+  function matchTransform(result: EvaluateResult) {
+    const previous = result.testCase;
+    const transform = previous?.options?.transformVars;
+    const internal = previous?.metadata?.__promptfoo;
+    if (!transform || internal?.scenarioIndex !== undefined) {
+      return [];
+    }
+    const index = internal?.sourceTestIndex;
+    const source = Array.isArray(authored) && Number.isInteger(index) ? authored[index] : undefined;
+    const original = source && typeof source === 'object' && 'vars' in source ? source : undefined;
+    const possible = candidates.filter(
+      ({ test, merged }) =>
+        (test.options?.transformVars || defaultTransform) === transform &&
+        matchesProviderAndScenario(result, merged) &&
+        (original
+          ? isDeepStrictEqual(test.vars, original.vars)
+          : test.description === previous.description),
+    );
+    if (original && possible.length === 0) {
+      // A removed transformed row is not a generated case or an unrelated
+      // current test that happens to have the same post-transform input.
+      return undefined;
+    }
+    if (!original && possible.length > 1) {
+      throw new InvalidResultsFileError(
+        'Ambiguous transformed test. Provide an export with the original config or use unique descriptions.',
+      );
+    }
+    return possible;
+  }
+
   for (const result of filteredResults) {
-    let matches = candidates.filter(({ merged }) => resultIsForTestCase(result, merged));
+    let matches = result.testCase?.options?.transformVars ? matchTransform(result) : [];
+    if (!matches) {
+      continue;
+    }
+    if (!matches.length) {
+      matches = candidates.filter(({ merged }) => resultIsForTestCase(result, merged));
+    }
     const legacy = !matches.length;
     if (legacy && defaultTest) {
       matches = candidates.filter(({ test }) => resultIsForTestCase(result, test));
@@ -172,7 +224,8 @@ export async function filterTestsByResults(
 
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
-  const filteredResults = (await loadResults(pathOrId)).filter(filterFn);
+  const { results, tests: authored } = await loadResults(pathOrId);
+  const filteredResults = results.filter(filterFn);
   logger.debug(`[filterTestsByResults] Found ${filteredResults.length} matching results`);
 
   if (filteredResults.length === 0) {
@@ -183,6 +236,7 @@ export async function filterTestsByResults(
     testSuite.tests,
     testSuite.defaultTest,
     filteredResults,
+    authored,
   );
   const extractedTests: TestCase[] = [];
 

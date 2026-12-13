@@ -681,3 +681,88 @@ it('resumes the saved sample order even when the new seed would change it', asyn
   const replay = await resume(paused.id, { filterSample: 2, filterSampleSeed: 99 });
   expect(await outputs(replay)).toEqual(['Hello Bob', 'Hello Carol']);
 });
+
+it('filters merged scenario metadata separately for each config row', async () => {
+  const config = ['gold', 'silver'].map((tier) => ({ vars: { name: tier }, metadata: { tier } }));
+  const scenarios = [{ config, tests: [{ description: 'inherits tier' }] }];
+  const result = await run({ scenarios }, { filterMetadata: 'tier=gold' });
+  expect(await outputs(result)).toEqual(['Hello gold']);
+});
+
+it('runs beforeAll before the selected input transform and skips unrelated transforms', async () => {
+  const test = {
+    description: 'selected',
+    vars: { name: 'Ada' },
+    options: { transformVars: '({name:"X-" + vars.name})' },
+    assert: [{ type: 'equals', value: 'wrong' }],
+  };
+  const prior = await run({ tests: [test] }, { write: true });
+  const hook = file(
+    'hook.mjs',
+    'export function beforeAll(context) { context.suite.tests[0].vars.name = "Bob"; return context; }',
+  );
+  const other = {
+    description: 'other',
+    vars: { name: 'Bea' },
+    options: { transformVars: 'vars.missing.toUpperCase()' },
+  };
+  const result = await run(
+    { tests: [test, other], extensions: [`file://${hook}:beforeAll`] },
+    { filterFailing: prior.id },
+  );
+  expect(await outputs(result)).toEqual(['Hello X-Bob']);
+});
+
+it.each([{ filterPattern: '^passed$' }, { filterMetadata: 'tier=silver' }])(
+  'does not transfer an excluded failure to a passing row with the same inputs (%j)',
+  async (flags) => {
+    const rows = [
+      {
+        ...tests[0],
+        description: 'failed',
+        metadata: { tier: 'gold' },
+        assert: [{ type: 'equals', value: 'wrong' }],
+      },
+      { ...tests[0], description: 'passed', metadata: { tier: 'silver' } },
+    ];
+    const prior = await run({ tests: rows }, { write: true });
+    const result = await run({ tests: rows }, { filterFailing: prior.id, ...flags });
+    expect(await outputs(result)).toEqual([]);
+  },
+);
+
+it('keeps a transformed failure distinct from an identical raw input', async () => {
+  const raw = { vars: { name: 'X-Ada' }, description: 'passed' };
+  const options = { transformVars: '({name:"X-" + vars.name})' };
+  const fail = {
+    vars: { name: 'Ada' },
+    description: 'failed',
+    options,
+    assert: [{ type: 'equals', value: 'wrong' }],
+  };
+  const prior = await run({ tests: [raw, fail] }, { write: true });
+  const result = await run({ tests: [raw, fail] }, { filterFailing: prior.id });
+  expect(await result.getResults()).toMatchObject([
+    { success: false, testCase: { description: 'failed' } },
+  ]);
+  expect(await outputs(await run({ tests: [raw] }, { filterFailing: prior.id }))).toEqual([]);
+});
+
+it.each(['json', 'id'])(
+  'restores an unnamed transformed test by its original inputs from %s',
+  async (source) => {
+    const options = { transformVars: '({name: "X-" + vars.name.toUpperCase()})' };
+    const selected = { ...tests[1], assert: [{ type: 'equals', value: 'wrong' }] };
+    const defaultTest = { options };
+    const json = path.join(dir, 'transformed.json');
+    const prior = await run(
+      { tests: [tests[0], selected], defaultTest },
+      { write: true, output: [json] },
+    );
+    const result = await run(
+      { tests: [{ vars: { unselected: true } }, selected, tests[0]], defaultTest },
+      { filterFailing: source === 'id' ? prior.id : json },
+    );
+    expect(await outputs(result)).toEqual(['Hello X-BOB']);
+  },
+);

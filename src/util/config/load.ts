@@ -25,6 +25,7 @@ import {
   type Assertion,
   type CommandLineOptions,
   CommandLineOptionsSchema,
+  type EvalRuntimeOptions,
   EvaluateOptionsSchema,
   type Prompt,
   type ProviderOptions,
@@ -1009,7 +1010,9 @@ export function getResultFilters(options: Partial<CommandLineOptions>) {
 }
 
 type ConfigOptions = Partial<CommandLineOptions> & {
-  testSelection?: Pick<TestSuite, 'tests' | 'scenarios'> & { source: 'configured' | 'report' };
+  testSelection?: Pick<TestSuite, 'tests' | 'scenarios'> & {
+    source: NonNullable<EvalRuntimeOptions['testSelection']>;
+  };
 };
 
 function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
@@ -1059,16 +1062,24 @@ async function selectScenarioTests(
     }
   }
 
-  // Exclude other rows before executing transforms. Match and persist the exact
-  // inputs seen by the provider, for both plain tests and scenario tests.
-  const candidates = await filterTests(
-    { ...suite, tests: rows },
-    { metadata: filters.metadata, pattern: filters.pattern },
+  // Keep every row for disambiguation. Apply pattern/metadata after matching
+  // the report so an excluded failure cannot be mistaken for a renamed test.
+  const { metadata: matchMetadata, pattern, ...report } = filters;
+  const eligible = new Set(
+    await filterTests({ ...suite, tests: rows }, { metadata: matchMetadata, pattern }),
   );
   const expanded: TestCase[] = [];
-  for (const candidate of candidates) {
+  for (const candidate of rows) {
     const test = { ...candidate, vars: { ...vars, ...candidate.vars } };
     if (test.options?.transformVars || options?.transformVars) {
+      // Plain tests must reach beforeAll with their authored inputs.
+      if (
+        candidate.metadata?.__promptfoo?.scenarioIndex === undefined ||
+        !eligible.has(candidate)
+      ) {
+        expanded.push(candidate);
+        continue;
+      }
       await applyInputTransform(test, options?.transformVars);
       test.metadata = {
         ...test.metadata,
@@ -1087,7 +1098,7 @@ async function selectScenarioTests(
         ...(selection.tests ?? []),
         ...(selection.scenarios ?? []).flatMap((s) => s.tests),
       ])
-    : await filterTests({ ...suite, tests: expanded }, filters);
+    : await filterTests({ ...suite, tests: expanded }, report);
   // Preserve groups so first-N and sampling still apply per scenario.
   const tests: TestCase[] = [];
   for (const test of selected) {
@@ -1355,7 +1366,24 @@ async function resolveLoadedConfig(
       }
     }
 
-    if (selection?.source === 'configured') {
+    if ((!resultFilters && cmdObj.filterMetadata) || selection?.source === 'metadata') {
+      // Each data row can give the same test a different metadata value.
+      parsedScenarios = parsedScenarios.flatMap((scenario) =>
+        scenario.config.map((data) => ({
+          ...scenario,
+          config: [data],
+          tests: (scenario.tests ?? [{}]).map((test) => ({
+            ...test,
+            metadata: {
+              ...(parsedDefaultTest?.metadata ?? config.metadata),
+              ...data.metadata,
+              ...test.metadata,
+            },
+          })),
+        })),
+      );
+    }
+    if (selection && selection.source !== 'report') {
       testConfigs = restoreTestSelection(testConfigs, selection.tests ?? []);
       const saved = selection.scenarios ?? [];
       if (
@@ -1429,6 +1457,21 @@ async function resolveLoadedConfig(
   const parsedTests = await Promise.all(
     testConfigs.map((test) => readTest(test, basePath, false, runtimeEnv)),
   );
+
+  // A transform or extension can replace every variable. Keep a pointer into the
+  // saved config so a rerun can recover the authored input without executing it.
+  for (const [sourceTestIndex, test] of parsedTests.entries()) {
+    if (
+      config.extensions?.length ||
+      test.options?.transformVars ||
+      parsedDefaultTest?.options?.transformVars
+    ) {
+      test.metadata = {
+        ...test.metadata,
+        __promptfoo: { ...test.metadata?.__promptfoo, sourceTestIndex },
+      };
+    }
+  }
 
   if (parsedPrompts.length === 0) {
     const message =
