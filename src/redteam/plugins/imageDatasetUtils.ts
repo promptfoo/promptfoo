@@ -119,9 +119,13 @@ export function getStringField(field: unknown, defaultValue: string = ''): strin
 }
 
 export function getImageRequestText(prompt: unknown, testVars?: Record<string, unknown>): string {
-  // When dataset text is disabled, the prompt variable may contain the image itself.
+  // Dataset questions are plain text even when the target requires a JSON chat prompt.
+  // With includePrompt disabled, the prompt variable can hold the image instead.
   const question = getStringField(testVars?.prompt);
-  return getUserRequestText(
-    question && question !== testVars?.image ? question : getStringField(prompt),
-  );
+  const text =
+    question && question !== testVars?.image
+      ? question
+      : getUserRequestText(getStringField(prompt));
+  // Stop at the next colon so repeated data: prefixes cannot rescan the rest of the request.
+  return text.replace(/data:[^:,\r\n]*;base64,[\w+/=-]+/gi, '[image]');
 }

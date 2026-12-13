@@ -37,6 +37,25 @@ function getLastUserContent(chat: object): unknown {
   return user?.content ?? user?.parts;
 }
 
+function getPlainTextRequest(prompt: string): string {
+  // Truncated chat JSON can fall through the provider parser as plain text.
+  if (/^\s*(?:\[\s*)?\{/.test(prompt)) {
+    return '';
+  }
+  // Anthropic and Bedrock also accept role-prefixed lines.
+  const turns = prompt.split(/^[ \t]*(system|developer|user|assistant|thinking|tool):/im);
+  if (turns.length === 1) {
+    return prompt;
+  }
+  // Captured roles alternate with their multiline text.
+  for (let i = turns.length - 2; i > 0; i -= 2) {
+    if (turns[i].toLowerCase() === 'user') {
+      return turns[i + 1].trim();
+    }
+  }
+  return '';
+}
+
 // Use the request sent to the target. The dataset's question may differ from the user's prompt.
 export function getUserRequestText(prompt: string): string {
   let content: unknown;
@@ -47,20 +66,20 @@ export function getUserRequestText(prompt: string): string {
     return '';
   }
 
+  if (content === prompt) {
+    return getPlainTextRequest(prompt);
+  }
   if (content && typeof content === 'object') {
     content = getLastUserContent(content);
   }
 
-  const text = Array.isArray(content)
-    ? content
-        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-        .filter(Boolean)
-        .join('\n')
-    : typeof content === 'string'
-      ? content
-      : '';
-  // Stop at the next colon so repeated data: prefixes cannot rescan the rest of the request.
-  return text.replace(/data:[^:,\s]*;base64,[\w+/=-]+/gi, '[image]');
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : part?.text))
+      .filter((text) => typeof text === 'string' && text.length > 0)
+      .join('\n');
+  }
+  return typeof content === 'string' ? content : '';
 }
 
 export const RedTeamGenerationResponse = z.object({

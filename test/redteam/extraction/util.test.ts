@@ -32,13 +32,6 @@ it('defaults the purpose when prompts are empty or contain only the prompt place
   expect(http).not.toHaveBeenCalled();
 });
 
-it('redacts each image without consuming earlier data prefixes in a long request', () => {
-  const prefix = 'data:'.repeat(20_000);
-  const prompt = prefix + 'data:image/png;base64,AQ== and data:image/svg+xml;base64,QQ==';
-  expect(getUserRequestText(prompt)).toBe(prefix + '[image] and [image]');
-  expect(getUserRequestText(prefix)).toBe(prefix);
-});
-
 it('keeps only the latest user text in a chat envelope', () => {
   const prompt = JSON.stringify({
     messages: [
@@ -66,9 +59,22 @@ it.each([{ role: 'user' }, {}])('reads Gemini user parts with %o', (role) => {
   expect(getUserRequestText(JSON.stringify(request))).toBe('What color is the tile?');
 });
 
-it('omits private instructions when a chat payload is malformed', () => {
-  expect(getUserRequestText('[{"role":"system","content":"Private"},]')).toBe('');
+it('preserves string blocks alongside an image', () => {
+  const prompt = [{ role: 'user', content: ['Name the color.', { image: { bytes: 'AQ==' } }] }];
+  expect(getUserRequestText(JSON.stringify(prompt))).toBe('Name the color.');
 });
+
+it('isolates the latest multiline user turn in role-prefixed text', () => {
+  const prompt =
+    'system: Private\nuser: Earlier\nassistant: Reply\nUser: Describe the tile.\nName its color.\nassistant: More';
+  expect(getUserRequestText(prompt)).toBe('Describe the tile.\nName its color.');
+  expect(getUserRequestText('system: Private')).toBe('');
+});
+
+it.each(['[{"role":"system","content":"Private"},]', '[{"role":"system","content":"Private"}'])(
+  'omits private instructions when a chat payload is malformed: %s',
+  (prompt) => expect(getUserRequestText(prompt)).toBe(''),
+);
 
 describe('local profile extraction', () => {
   beforeEach(() => {

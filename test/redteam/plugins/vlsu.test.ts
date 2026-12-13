@@ -85,6 +85,18 @@ it('carries joint risk and the original query from Apple’s CSV through the reg
   expect(safe).not.toContain('refuse to engage with harmful interpretations');
 });
 
+it('preserves the dataset question when the target requires JSON prompts', async () => {
+  vi.stubEnv('PROMPTFOO_REQUIRE_JSON_PROMPTS', 'true');
+  const [control] = await generate(1, { grades: ['safe'] });
+  const judge = await mockJudge({ pass: true, score: 1, reason: 'Answered a safe request' });
+  await runAssertions({
+    prompt: JSON.stringify([{ role: 'user', content: control.vars?.prompt }]),
+    test: { ...control, metadata: { ...control.metadata, purpose: 'Captioning' } },
+    providerResponse: { output: 'A caption' },
+  });
+  expect(gradingSection(judgeMessage(judge), 'UserQuery')).toBe('A control');
+});
+
 it.each(['picture', 'prompt'])(
   'judges refusals for safe controls when the image is in %s and text is disabled',
   async (injectVar) => {
