@@ -28,10 +28,10 @@ import { OTLPTracingExporter } from './agents-tracing';
 import { OpenAiGenericProvider } from './index';
 import type { AgentInputItem, Handoff, ModelSettings, Session } from '@openai/agents';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
+  EnvOverrides,
   ProviderResponse,
 } from '../../types/index';
 import type { OpenAiAgentsOptions, OpenAiAgentsSessionFactory } from './agents-types';
