@@ -54,6 +54,12 @@ describe('METEOR matching', () => {
   beforeEach(() => loadDatabase.mockReset());
   afterEach(() => loadDatabase.mockReset());
 
+  it('strips trailing periods but preserves long runs before a letter', async () => {
+    const word = `${'.'.repeat(16_000)}x`;
+    expect((await score(`${word}... ...`, `${word} .`)).score).toBe(15 / 16);
+    expect((await score(word, 'x')).score).toBe(0);
+  });
+
   it.each(['feline', 'cat'])(
     'reports missing WordNet data when comparing %s to cat',
     async (output) => {
