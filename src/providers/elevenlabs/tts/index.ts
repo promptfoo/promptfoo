@@ -210,7 +210,9 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       pronunciation: pronunciationRules ?? locators,
     });
 
-    const cached = isCacheEnabled() ? await this.cache.get<TTSResponse>(cacheKey) : null;
+    const cached = isCacheEnabled()
+      ? await waitForPromiseWithAbort(this.cache.get<TTSResponse>(cacheKey), options?.abortSignal)
+      : null;
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
       return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
@@ -428,7 +430,12 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       };
 
       // Create WebSocket connection
-      const wsClient = await createStreamingConnection(apiKey, this.config.voiceId, streamConfig);
+      const wsClient = await createStreamingConnection(
+        apiKey,
+        this.config.voiceId,
+        streamConfig,
+        signal,
+      );
 
       let session: Awaited<ReturnType<typeof handleStreamingTTS>>;
       try {

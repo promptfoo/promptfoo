@@ -18,6 +18,7 @@ export async function createStreamingConnection(
   apiKey: string,
   voiceId: string,
   config: TTSStreamConfig,
+  signal?: AbortSignal,
 ): Promise<ElevenLabsWebSocketClient> {
   const client = new ElevenLabsWebSocketClient({
     apiKey,
@@ -51,7 +52,7 @@ export async function createStreamingConnection(
   }
 
   try {
-    await client.connect(endpoint, streamConfig);
+    await client.connect(endpoint, streamConfig, signal);
   } catch (error) {
     client.close();
     throw error;
