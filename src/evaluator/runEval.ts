@@ -455,6 +455,7 @@ async function callProviderForRunEval({
   abortSignal,
   pauseSignal,
   evalId,
+  evaluationPersisted,
   filters,
   promptForRender,
   provider,
@@ -479,6 +480,7 @@ async function callProviderForRunEval({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   promptForRender: Prompt;
   renderedPrompt: string;
   testIndex: number;
@@ -507,6 +509,7 @@ async function callProviderForRunEval({
         abortSignal,
         pauseSignal,
         evalId,
+        evaluationPersisted,
         filters,
         onProviderInvoked: () => {
           providerInvoked = true;
@@ -643,6 +646,7 @@ async function callActiveProvider({
   abortSignal,
   pauseSignal,
   evalId,
+  evaluationPersisted,
   filters,
   onProviderInvoked,
   promptForRender,
@@ -661,6 +665,7 @@ async function callActiveProvider({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
   onProviderInvoked: () => void;
   promptForRender: Prompt;
   renderedPrompt: string;
@@ -687,6 +692,9 @@ async function callActiveProvider({
     traceContext,
     vars,
   });
+  if (evaluationPersisted !== undefined) {
+    callApiContext.evaluationPersisted = evaluationPersisted;
+  }
   let completedResponse: ProviderResponse | undefined;
   const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
@@ -1328,7 +1336,9 @@ export async function runEvalInternal(
     providerCallQueue,
     rateLimitRegistry,
   }: RunEvalOptions,
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> = {
+  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    evaluationPersisted?: boolean;
+  } = {
     abortSignal,
   },
 ): Promise<EvaluateResult[]> {
@@ -1410,6 +1420,7 @@ export async function runEvalInternal(
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
+            evaluationPersisted: orchestrationOptions.evaluationPersisted,
             evalId,
             filters,
             promptForRender: {

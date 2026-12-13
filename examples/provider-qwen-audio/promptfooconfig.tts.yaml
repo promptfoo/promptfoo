@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check Qwen Audio speech intelligibility
+
+prompts:
+  - 'A station announcer says "The train to Bristol will depart from the east platform." in English.'
+
+providers:
+  - id: file://qwen-audio.mjs
+    config: { model: qwen-audio-3.1-tts-next }
+
+tests:
+  - assert:
+      - type: icontains-all
+        value: [Bristol, east platform]
