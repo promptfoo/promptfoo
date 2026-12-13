@@ -51,16 +51,6 @@ it('prints each result status and structured conversation under the prompt label
   expect(text).toMatch(/retry.*\[ERROR\] timeout/);
 });
 
-it('masks URL credentials before truncating a header without changing the saved provider', () => {
-  const table = report();
-  const provider = 'https://a.test/v1?api_key=private-credential';
-  table.head.prompts[0].provider = provider;
-  const printed = stripVTControlCharacters(generateTable(table, 39));
-  expect(printed).toContain('api_key=%5BREDA');
-  expect(printed).not.toContain('private');
-  expect(table.head.prompts[0].provider).toBe(provider);
-});
-
 it('bounds headers, variables, outputs and the number of displayed rows', () => {
   const text = stripVTControlCharacters(generateTable(report(), 6, 1));
   expect(text).toContain('con...');

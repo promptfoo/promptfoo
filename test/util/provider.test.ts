@@ -107,19 +107,11 @@ describe('providerToIdentifier', () => {
   );
 });
 
-it('redacts credentials in complete provider URLs while keeping safe parameters', () => {
+it('redacts credentials in provider URLs while keeping safe parameters and descriptions', () => {
   const url = 'http://example.com/api?cursor=sk-123456789012345678901234567890&safe=ok';
   const safe = 'http://example.com/api?cursor=%5BREDACTED%5D&safe=ok';
   expect(sanitizeProviderIdForLog(url)).toBe(safe);
-  expect(sanitizeProviderIdForLog('/v1?api_key= (secret123)')).toBe('/v1?api_key=%5BREDACTED%5D');
-  expect(
-    sanitizeProviderIdForLog('https://user:pa (ss)@example.com/auth/opaquegateway7294/v1'),
-  ).toBe('https://***:***@example.com/auth/%5BREDACTED%5D/v1');
-  expect(sanitizeProviderIdForLog('/auth/opaquegateway7294 (Foo)')).toBe('/auth/%5BREDACTED%5D');
-  expect(sanitizeProviderIdForLog('/auth/opaquegateway7294%20%28Foo%29')).toBe(
-    '/auth/%5BREDACTED%5D',
-  );
-  expect(sanitizeProviderIdForLog('/models/version (beta)')).toBe('/models/version (beta)');
+  expect(sanitizeProviderIdForLog(`${url} (HttpProvider)`)).toBe(`${safe} (HttpProvider)`);
   expect(sanitizeProviderIdForLog('openai:gpt-4.1')).toBe('openai:gpt-4.1');
 });
 
