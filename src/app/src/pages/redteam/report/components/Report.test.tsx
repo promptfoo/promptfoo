@@ -316,6 +316,7 @@ it('keeps missing plugins and contexts visible alongside the tests that ran', as
   expect(warning).toHaveTextContent('aegis');
   expect(warning).toHaveTextContent('support');
   expect(warning).toHaveTextContent('billing');
+  expect(warning).toHaveTextContent('Pass rates reflect only the tests that ran.');
   expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
 });
 

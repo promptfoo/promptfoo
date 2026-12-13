@@ -810,7 +810,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
               <AlertContent className="min-w-0 break-words">
                 <AlertTitle>Partial coverage</AlertTitle>
                 <AlertDescription>
-                  {missingCoverage} Check the generation log before rerunning.
+                  {missingCoverage} Pass rates reflect only the tests that ran.
                 </AlertDescription>
               </AlertContent>
             </Alert>

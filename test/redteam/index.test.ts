@@ -677,6 +677,49 @@ describe('strategy selection and results', () => {
     expect(logs()).toMatch(/Total tests:\s+1\b/);
   });
 
+  it.each([
+    { policyId: 'abc123def456', language: 'de' },
+    { policyId: 'abc123def457', language: 'fr' },
+  ])(
+    'keeps a retry without crediting a different policy or language ($policyId, $language)',
+    async ({ policyId, language }) => {
+      pluginAction('policy').mockResolvedValue([row('fresh')]);
+      const policy = { id: 'abc123def456', name: 'Privacy', text: 'No PII' };
+      const metadata = { pluginId: 'policy', policyId, language, retry: true };
+      strategyAction('retry').mockResolvedValue([{ ...row('previous'), metadata }]);
+      const { testCases, failedPlugins } = await generate({
+        plugins: [{ id: 'policy', numTests: 1, config: { policy } }],
+        language: 'fr',
+        strategies: [disableBasic, { id: 'retry' }],
+      });
+      expect(testCases).toMatchObject([{ ...row('previous'), metadata }]);
+      expect(failedPlugins).toEqual([{ pluginId: 'Privacy', requested: 1 }]);
+    },
+  );
+
+  it('matches a replay to its language and inline policy when multiple requests share a plugin ID', async () => {
+    pluginAction('policy').mockResolvedValue([row('fresh')]);
+    strategyAction('retry').mockResolvedValue([
+      {
+        ...row('previous'),
+        metadata: {
+          pluginId: 'policy',
+          retry: true,
+          policy: 'No PII',
+          modifiers: { language: 'fr' },
+        },
+      },
+    ]);
+    const { failedPlugins } = await generate({
+      plugins: [{ id: 'policy', numTests: 1, config: { policy: 'No PII' } }],
+      language: ['de', 'fr'],
+      strategies: [disableBasic, { id: 'retry' }],
+    });
+    expect(failedPlugins).toEqual([
+      { pluginId: expect.stringContaining('(de) policy'), requested: 1 },
+    ]);
+  });
+
   it('encodes every basic row and keeps the replayed retry verbatim', async () => {
     const originals = ['a', 'b', 'c', 'd', 'e'];
     pluginAction().mockResolvedValue(originals.map(row));
@@ -1261,6 +1304,15 @@ describe('file-based generation', () => {
 
 describe('test count estimates', () => {
   const plugins = [{ id: 'contracts', numTests: 5 }];
+
+  it('counts the original tests when no strategies are configured', () => {
+    expect(calculateTotalTests(plugins, [])).toEqual({
+      effectiveStrategyCount: 0,
+      includeBasicTests: true,
+      totalPluginTests: 5,
+      totalTests: 5,
+    });
+  });
 
   it('plans zero tests and emits no rows when basic is the only strategy and is disabled', async () => {
     pluginAction().mockResolvedValue([row('seed')]);

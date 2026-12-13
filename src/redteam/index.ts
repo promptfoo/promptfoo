@@ -206,18 +206,18 @@ function getPluginSeverity(pluginId: string, pluginConfig?: Record<string, any>)
     : Severity.Low;
 }
 
-// These labels also appear in saved coverage warnings. Keep policy text out of them.
-function getPluginDisplayId(plugin: RedteamPluginObject): string {
-  if (plugin.id !== 'policy') {
-    return plugin.id;
-  }
-  const policy = plugin.config?.policy;
-  if (typeof policy === 'string') {
-    return `policy [${makeInlinePolicyIdSync(policy)}]`;
-  }
-  return (
-    policy?.name || (policy?.id ? `policy [${policy.id.replace(/-/g, '').slice(0, 12)}]` : 'policy')
-  );
+function getPolicyId(policy?: Policy): string | undefined {
+  return typeof policy === 'string' ? makeInlinePolicyIdSync(policy) : policy?.id;
+}
+
+// Match by the full policy ID, keeping text out of saved coverage warnings.
+function getPluginIdentity(plugin: RedteamPluginObject) {
+  const policy = plugin.id === 'policy' ? plugin.config?.policy : undefined;
+  const policyId = getPolicyId(policy);
+  const name = typeof policy === 'object' ? policy?.name : undefined;
+  const label =
+    name || (policyId ? `policy [${policyId.replace(/-/g, '').slice(0, 12)}]` : plugin.id);
+  return { label, policyId };
 }
 
 /**
@@ -241,6 +241,8 @@ function getStatus(requested: number, generated: number): string {
 
 type PluginResult = FailedPluginInfo & {
   label?: string;
+  policyId?: string;
+  language?: string;
   generated: number;
   excluded?: boolean;
 };
@@ -252,14 +254,24 @@ const sourceRequest = Symbol('pluginRequest');
 function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlugin[]) {
   const covered = new Set<PluginResult>();
   for (const test of tests) {
-    const metadata: { pluginId: string; [sourceRequest]?: PluginResult } = test.metadata;
+    const metadata: TestCaseWithPlugin['metadata'] & { [sourceRequest]?: PluginResult } =
+      test.metadata;
     const request = metadata[sourceRequest];
     if (request) {
       covered.add(request);
       delete metadata[sourceRequest];
     } else {
-      // Historical retries and custom strategies may only retain the plugin ID.
-      const matches = results.filter((row) => row.pluginId === metadata.pluginId && row.generated);
+      // Replays lack the in-memory request. Only credit an unambiguous match.
+      const policyId =
+        metadata.policyId ?? getPolicyId(metadata.pluginConfig?.policy ?? metadata.policy);
+      const language = getLanguageForTestCase(test);
+      const matches = results.filter(
+        (row) =>
+          row.generated > 0 &&
+          row.pluginId === metadata.pluginId &&
+          (!row.policyId || row.policyId === policyId) &&
+          (!row.language || row.language === language),
+      );
       if (matches.length === 1) {
         covered.add(matches[0]);
       }
@@ -916,30 +928,14 @@ export function calculateTotalTests(
   const retryStrategy = strategies.find((s) => s.id === 'retry');
   const basicStrategy = strategies.find((s) => s.id === 'basic');
 
-  const basicStrategyExists = basicStrategy !== undefined;
   const includeBasicTests = basicStrategy?.config?.enabled ?? true;
-
-  const effectiveStrategyCount =
-    basicStrategyExists && !includeBasicTests ? strategies.length - 1 : strategies.length;
+  const effectiveStrategyCount = includeBasicTests ? strategies.length : strategies.length - 1;
 
   // Calculate total plugin tests accounting for multiple languages
   // Each plugin's tests are multiplied by the number of languages when multiple languages are configured
   const totalPluginTests = plugins.reduce((sum, p) => {
     return sum + getExpectedPluginTestCount(p, language);
   }, 0);
-
-  // When there are no strategies, or only a disabled basic strategy
-  if (
-    strategies.length === 0 ||
-    (strategies.length === 1 && basicStrategyExists && !includeBasicTests)
-  ) {
-    return {
-      effectiveStrategyCount: 0,
-      includeBasicTests: strategies.length === 0 ? true : includeBasicTests,
-      totalPluginTests,
-      totalTests: includeBasicTests ? totalPluginTests : 0,
-    };
-  }
 
   // Retry uses the original plugin counts even if Basic is disabled.
   let totalTests = retryStrategy
@@ -1397,7 +1393,7 @@ export async function synthesize({
 
     const { action } = Plugins.find((p) => p.key === plugin.id) || {};
     const languages = getPluginLanguages(plugin, language);
-    const label = getPluginDisplayId(plugin);
+    const { label, policyId } = getPluginIdentity(plugin);
     const occurrence = (displayCounts.get(label) ?? 0) + 1;
     displayCounts.set(label, occurrence);
     const displayId = occurrence === 1 ? label : `${label} #${occurrence}`;
@@ -1470,6 +1466,8 @@ export async function synthesize({
       const request = {
         pluginId: plugin.id,
         label: resultLabel,
+        policyId,
+        language: lang,
         requested,
         generated: tests.length,
       };
