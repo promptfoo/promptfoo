@@ -46,6 +46,11 @@ const requiredPackagedPaths = [
   '.claude-plugin/marketplace.json',
   'plugins/promptfoo/.claude-plugin/plugin.json',
   'plugins/promptfoo/.codex-plugin/plugin.json',
+  'vendor/rimraf-compat/package.json',
+  'vendor/rimraf-compat/index.cjs',
+  'vendor/rimraf-compat/setup.cjs',
+  'vendor/rimraf-compat/LICENSE',
+  'vendor/rimraf-compat/README.md',
   'dist/drizzle/meta/_journal.json',
   'dist/src/app/index.html',
   'dist/src/entrypoint.js',
@@ -1096,7 +1101,7 @@ async function runOptionalOpenAiAgentsChecks(
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.22.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.23.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
@@ -1166,7 +1171,7 @@ async function runOptionalOpenAiAgentsChecks(
   if (withOptionalDependencies) {
     installConsumerPackages(
       'install supported OpenAI Agents SDK',
-      ['@openai/agents@^0.22.0'],
+      ['@openai/agents@^0.23.0'],
       consumerDir,
       npmEnv,
     );
@@ -1802,13 +1807,32 @@ async function main(): Promise<void> {
     }
 
     if (values.browser) {
+      console.log(
+        run(
+          process.execPath,
+          [
+            path.join(installedPackageDir, 'vendor', 'rimraf-compat', 'setup.cjs'),
+            '--project',
+            '.',
+          ],
+          consumerDir,
+          consumerEnv,
+        ),
+      );
       runNpm(
         'apply browser profile cleanup override',
         [
           'pkg',
           'set',
-          'overrides[puppeteer-extra-plugin-user-preferences@2.4.1].puppeteer-extra-plugin-user-data-dir=2.3.3',
+          '--json',
+          'overrides[puppeteer-extra-plugin-user-preferences@2.4.1].puppeteer-extra-plugin-user-data-dir={".":"2.4.1","rimraf":"file:./vendor/rimraf-compat"}',
         ],
+        consumerDir,
+        consumerNpmEnv,
+      );
+      runNpm(
+        'copy local browser compatibility dependency',
+        ['config', 'set', 'install-links', 'true', '--location=project'],
         consumerDir,
         consumerNpmEnv,
       );
