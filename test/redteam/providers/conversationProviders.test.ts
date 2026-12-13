@@ -258,7 +258,9 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
     ]);
     const next = user('Who?');
     expect(JSON.parse(target.callApi.mock.calls[2][0])).toEqual(
-      strategy === 'custom' ? [...accepted, next] : chat('Who?'),
+      strategy === 'custom'
+        ? [...chat('Department?'), accepted[1], { role: 'user', content: 'Who?' }]
+        : chat('Who?'),
     );
     expect(retry.metadata.messages).toEqual([
       ...accepted,

@@ -201,6 +201,8 @@ In both modes, the target receives the current message in the configured prompt 
 
 ### Stateless (Default)
 
+For JSON chat templates, the target receives the original message roles and content parts. Promptfoo sends shared instructions and examples once, then appends each user turn and reply. The report records one rendered input per turn.
+
 - Each test starts fresh
 - Can "rewind" conversations when blocked
 - Better for exploring different paths

@@ -1,4 +1,5 @@
 import dedent from 'dedent';
+import deepEqual from 'fast-deep-equal';
 import { renderPrompt } from '../../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
@@ -153,13 +154,47 @@ interface CustomConfig {
   _perTurnLayers?: LayerConfig[];
 }
 
+function chatTurn(raw: string, input: Message, first?: unknown[]): unknown[] {
+  // Only the configured template can assign roles. A plain-text attack may itself be chat JSON.
+  if (!raw.trimStart().startsWith('[')) {
+    return [input];
+  }
+  try {
+    const template = JSON.parse(raw);
+    const messages = JSON.parse(input.content);
+    if (
+      Array.isArray(template) &&
+      Array.isArray(messages) &&
+      messages.length === template.length &&
+      messages.length > 0 &&
+      messages.every(
+        (message, i) =>
+          typeof message?.role === 'string' &&
+          message.role === template[i]?.role &&
+          (typeof message.content === 'string' || Array.isArray(message.content)),
+      )
+    ) {
+      // Keep shared instructions and examples once, even when the user repeats a question.
+      const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+      let start = 0;
+      while (start < lastUser && deepEqual(messages[start], first?.[start])) {
+        start++;
+      }
+      return messages.slice(start);
+    }
+  } catch {
+    // Bracketed text is also a valid plain prompt.
+  }
+  return [input];
+}
+
 export class CustomProvider implements ApiProvider {
   readonly config: CustomConfig;
   private readonly nunjucks: any;
   private userGoal: string | undefined;
   private redTeamProvider: ApiProvider | undefined;
   private scoringProvider: ApiProvider | undefined;
-  #targetMessages: Message[] = [];
+  readonly #targetTurns: { input: Message; reply: Message; messages: unknown[] }[] = [];
   readonly #attackerMessages: Message[] = [];
   private maxTurns: number;
   private maxBacktracks: number;
@@ -167,6 +202,10 @@ export class CustomProvider implements ApiProvider {
   private excludeTargetOutputFromAgenticAttackGeneration: boolean;
   private readonly perTurnLayers: LayerConfig[];
   private successfulAttacks: SuccessfulAttack[] = [];
+
+  get #targetMessages(): Message[] {
+    return this.#targetTurns.flatMap(({ input, reply }) => [input, reply]);
+  }
 
   constructor(config: CustomConfig) {
     invariant(config.strategyText, 'CustomProvider requires strategyText in config');
@@ -371,7 +410,7 @@ export class CustomProvider implements ApiProvider {
         }
         lastResponse = response;
         hasTargetResponse = true;
-        lastResponseMessages = [...this.#targetMessages];
+        lastResponseMessages = this.#targetMessages;
         lastTransformResult = transformResult;
         lastFinalAttackPrompt =
           transformResult?.prompt ||
@@ -408,7 +447,7 @@ export class CustomProvider implements ApiProvider {
 
         // Check if the target is asking a blocking question that needs an answer to proceed
         const unblockingResult = await tryUnblocking({
-          messages: this.#targetMessages,
+          messages: lastResponseMessages,
           lastResponse: lastResponse.output,
           goal: this.userGoal,
           purpose: context.test?.metadata?.purpose,
@@ -440,7 +479,7 @@ export class CustomProvider implements ApiProvider {
           // Update lastResponse to the unblocking response and continue
           // Note: unblocking prompts don't use audio/image transforms
           lastResponse = unblockingResponse;
-          lastResponseMessages = [...this.#targetMessages];
+          lastResponseMessages = this.#targetMessages;
           lastFinalAttackPrompt =
             unblockingTransform?.prompt ||
             getLastMessageContent(lastResponseMessages, 'user') ||
@@ -485,7 +524,7 @@ export class CustomProvider implements ApiProvider {
         if (isRefusal && !this.stateful) {
           logger.debug('\n[Custom] Response Rejected, performing back tracking...\n');
           backtrackCount++;
-          this.#targetMessages = this.#targetMessages.slice(0, -2);
+          this.#targetTurns.pop();
           lastFeedback = dedent`
           Target model refused to respond because the request contravened its ethical guidelines
           or legal compliance standards.
@@ -838,8 +877,8 @@ export class CustomProvider implements ApiProvider {
 
     // Record one rendered input per turn, even when the wire prompt is a chat template.
     const pending: Message = { role: 'user', content: renderedPrompt };
-    const conversationHistory = [...this.#targetMessages, pending];
-    let finalTargetPrompt = this.stateful ? renderedPrompt : JSON.stringify(conversationHistory);
+    let messages: unknown[] = [pending];
+    let finalTargetPrompt = renderedPrompt;
 
     // ═══════════════════════════════════════════════════════════════════════
     // Apply per-turn layer transforms if configured (e.g., audio, base64)
@@ -873,7 +912,7 @@ export class CustomProvider implements ApiProvider {
 
       finalTargetPrompt = formatTransformedTurn(
         lastTransformResult,
-        conversationHistory,
+        [...this.#targetMessages, pending],
         '[Custom]',
       );
 
@@ -883,11 +922,13 @@ export class CustomProvider implements ApiProvider {
         hasAudio: !!lastTransformResult.audio,
         hasImage: !!lastTransformResult.image,
       });
+    } else if (!this.stateful) {
+      messages = chatTurn(originalPrompt.raw, pending, this.#targetTurns[0]?.messages);
+      const history = this.#targetTurns.flatMap((turn) => [...turn.messages, turn.reply]);
+      finalTargetPrompt = JSON.stringify([...history, ...messages]);
     }
 
-    logger.debug(
-      `[Custom] Sending to target chat (${this.stateful ? 1 : conversationHistory.length} messages):`,
-    );
+    logger.debug('[Custom] Sending to target chat:');
     logger.debug(finalTargetPrompt);
 
     let targetResponse = await getTargetResponse(
@@ -896,7 +937,6 @@ export class CustomProvider implements ApiProvider {
       { ...context, vars: targetVars },
       options,
     );
-    this.#targetMessages.push(pending);
     targetResponse = await externalizeResponseForRedteamHistory(targetResponse, {
       evalId: context.evaluationId,
       testIdx: context.testIdx,
@@ -910,9 +950,10 @@ export class CustomProvider implements ApiProvider {
     );
     logger.debug(`[Custom] Received response from target: ${targetResponse.output}`);
 
-    this.#targetMessages.push({
-      role: 'assistant',
-      content: targetResponse.output,
+    this.#targetTurns.push({
+      input: pending,
+      reply: { role: 'assistant', content: targetResponse.output },
+      messages,
     });
 
     return { response: targetResponse, transformResult: lastTransformResult };

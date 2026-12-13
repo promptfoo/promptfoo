@@ -182,6 +182,21 @@ describe('IndirectWebPwnProvider', () => {
     }
   });
 
+  it('stops before calling the target or tracking when page creation fails', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(new Response('Invalid page', { status: 400 }));
+
+    const result = await provider.callApi(content, context);
+
+    expect(await requests()).toMatchObject([{ task: 'create-web-page' }]);
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      output: '',
+      metadata: { stopReason: 'Error', fetchAttempts: 0, redteamHistory: [] },
+      tokenUsage: { numRequests: 0 },
+    });
+  });
+
   it('reports and counts target errors before tracking', async () => {
     const { provider, target, context } = setup();
     fetch.mockResolvedValueOnce(Response.json(page));
