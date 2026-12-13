@@ -1087,8 +1087,10 @@ export function isVarExpansionDisabled(test: AtomicTestCase) {
   return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion;
 }
 
-export function getTestVarCombinations(test: AtomicTestCase) {
-  return isVarExpansionDisabled(test) ? [test.vars] : generateVarCombinations(test.vars || {});
+export function getTestVarCombinations(test: AtomicTestCase, mode: 'match' | 'run' = 'run') {
+  return isVarExpansionDisabled(test)
+    ? [test.vars]
+    : generateVarCombinations(test.vars || {}, mode);
 }
 
 export function canExpandVariable(value: unknown) {
@@ -1099,6 +1101,7 @@ export function canExpandVariable(value: unknown) {
 
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
+  mode: 'match' | 'run' = 'run',
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
   const combinations: Record<string, VarValue>[] = [{}];
@@ -1119,6 +1122,10 @@ export function generateVarCombinations(
         }) || [];
 
       values = filePaths.map((path: string) => `file://${path}`);
+      // Keep missing references comparable. Only selected tests need the file.
+      if (values.length === 0 && mode === 'match') {
+        values.push(vars[key]);
+      }
       if (values.length === 0) {
         throw new Error(
           `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
@@ -1152,6 +1159,13 @@ export async function applyInputTransform(
     return;
   }
 
+  const choices = testCase.metadata?.__promptfoo?.selectedVarIndices;
+  const values = choices && testCase.vars?.[choices.key];
+  const selected =
+    Array.isArray(values) && Array.isArray(choices?.indices)
+      ? new Set(choices.indices.map((index: number) => values[index]))
+      : undefined;
+
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1167,4 +1181,10 @@ export async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  if (selected) {
+    const output = testCase.vars[choices.key];
+    const kept = Array.isArray(output) ? output.filter((value) => selected.has(value)) : [];
+    invariant(new Set(kept).size === selected.size, 'Missing selected array members.');
+    testCase.vars[choices.key] = kept;
+  }
 }

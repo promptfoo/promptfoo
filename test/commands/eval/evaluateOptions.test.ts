@@ -817,6 +817,33 @@ it('regenerates nondeterministic inputs only for the failed plain and scenario r
   expect(rerun.every((output) => !before.includes(output))).toBe(true);
 });
 
+it.each(['plain', 'scenario'])(
+  'narrows %s array members after transforming the full input',
+  async (kind) => {
+    const config = (name: string[]) => {
+      const tests = [
+        {
+          vars: { name },
+          options: {
+            transformVars:
+              '({ name: [...vars.name].reverse(), count: vars.name.length, nonce:context.uuid })',
+          },
+          assert: [{ type: 'equals', value: 'Alice 3' }],
+        },
+      ];
+      return {
+        prompts: ['{{name}} {{count}}'],
+        ...(kind === 'plain' ? { tests } : { scenarios: [{ config: [{}], tests }] }),
+      };
+    };
+    const suite = config(['Alice', 'Bob', 'Carol']);
+    const prior = await run(suite, { write: true });
+    const flags = { filterFailing: prior.id };
+    expect(await outputs(await run(suite, flags))).toEqual(['Carol 3', 'Bob 3']);
+    expect(await outputs(await run(config(['Alice']), flags))).toEqual([]);
+  },
+);
+
 it('uses runtime provider IDs for matching and keeps per-test declarations for replay', async () => {
   const source = file(
     'target.cjs',
@@ -842,7 +869,7 @@ it('uses runtime provider IDs for matching and keeps per-test declarations for r
   });
 });
 
-it.each([{ filterPattern: 'keep' }, { filterMetadata: 'tier=gold' }])(
+it.each([{}, { filterPattern: 'keep' }, { filterMetadata: 'tier=gold' }])(
   'leaves excluded file inputs unexpanded while matching a report (%j)',
   async (flags) => {
     const keep = {
@@ -869,6 +896,8 @@ it('matches rendered scenario results by file reference and reads the current co
   const filterFailing = file('prior.json', JSON.stringify({ results }));
   file('note.txt', 'new');
   expect(await outputs(await run(config, { filterFailing }))).toEqual(['Hello new']);
+  rmSync(path.join(dir, 'note.txt'));
+  await expect(run(config, { filterFailing })).rejects.toThrow('No files found for variable name');
 });
 
 it('disambiguates matching inputs using inherited and per-test metadata', async () => {
