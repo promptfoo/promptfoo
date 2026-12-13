@@ -334,7 +334,7 @@ describe('credentials in diagnostics', () => {
 
   it('sends the configured credentials while redacting URL, headers and nested body in diagnostics', async () => {
     const log = vi.spyOn(logger, 'debug');
-    const url = endpoint + '?api_key=query-secret&format=json';
+    const url = endpoint + '/auth/opaquegateway7294/v1?api_key=query-secret&format=json';
     const headers = {
       Authorization: 'Bearer auth-secret',
       'X-API-Key': 'header-secret',
@@ -363,10 +363,14 @@ describe('credentials in diagnostics', () => {
       http: { requestHeaders: safeHeaders },
     });
     expect(log).toHaveBeenCalledWith(
-      expect.stringContaining('api_key=' + encoded + '&format=json'),
+      expect.stringContaining('/auth/' + encoded + '/v1?api_key=' + encoded + '&format=json'),
       expect.objectContaining({
         config: expect.objectContaining({ headers: expect.objectContaining(safeHeaders) }),
       }),
+    );
+    expectNoSecrets(
+      log.mock.calls.filter(([message]) => String(message).includes('[HTTP Provider]: Calling')),
+      'opaquegateway7294',
     );
     expectNoSecrets(
       [metadata, log.mock.calls],
