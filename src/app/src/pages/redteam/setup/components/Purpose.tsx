@@ -19,6 +19,7 @@ import { type TargetPurposeDiscoveryResult } from '@promptfoo/redteam/commands/d
 import { AlertTriangle, CheckCircle, ChevronDown, Info } from 'lucide-react';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import PageWrapper from './PageWrapper';
 import { normalizeLocalProviders } from './Targets/helpers';
 
@@ -82,7 +83,8 @@ function DiscoveryResult({
  */
 export default function Purpose({ onNext, onBack }: PromptsProps) {
   const { config, updateApplicationDefinition } = useRedTeamConfig();
-  const { targetConfigError } = useRedTeamTargetConfigValidation();
+  const { targetConfigError: draftError } = useRedTeamTargetConfigValidation();
+  const targetConfigError = draftError ?? getDraftCredentialError({ target: config.target });
   const { recordEvent } = useTelemetry();
   const {
     data: { status: apiHealthStatus },
