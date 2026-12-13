@@ -82,7 +82,7 @@ export default function TargetTypeSelection({ onNext, onBack }: TargetTypeSelect
   };
 
   const handleNext = () => {
-    if (!getSelectionWarning()) {
+    if (hasTargetName && isValidSelection()) {
       // Track provider type selection when moving to next step
       recordEvent('feature_used', {
         feature: 'redteam_config_provider_selected',
@@ -94,16 +94,31 @@ export default function TargetTypeSelection({ onNext, onBack }: TargetTypeSelect
     }
   };
 
+  const isValidSelection = () => {
+    // For custom providers, we allow empty id since it will be configured in the next step
+    // But only if providerType is explicitly set to 'custom'
+    if (providerType === 'custom' && selectedTarget.label?.trim()) {
+      return true; // Custom provider with a label is valid
+    }
+    return selectedTarget.id && selectedTarget.id.trim() !== '';
+  };
+
+  // Check if user has entered a target name - must have actual content
   const hasTargetName = Boolean(selectedTarget?.label?.trim());
-  const getSelectionWarning = () => {
+
+  const getNextButtonText = () => {
+    return 'Next';
+  };
+
+  const isNextButtonDisabled = () => {
+    return !hasTargetName || !isValidSelection();
+  };
+
+  const getNextButtonTooltip = () => {
     if (!hasTargetName) {
       return 'Please enter a target name';
     }
-    // A named custom provider gets its ID on the next step.
-    if (providerType === 'custom' && selectedTarget.label?.trim()) {
-      return undefined;
-    }
-    if (!selectedTarget.id || selectedTarget.id.trim() === '') {
+    if (!isValidSelection()) {
       return 'Please select a target type';
     }
     return undefined;
@@ -115,7 +130,9 @@ export default function TargetTypeSelection({ onNext, onBack }: TargetTypeSelect
       description="Configure the AI system you want to test"
       onNext={handleNext}
       onBack={onBack}
-      warningMessage={getSelectionWarning()}
+      nextLabel={getNextButtonText()}
+      nextDisabled={isNextButtonDisabled()}
+      warningMessage={isNextButtonDisabled() ? getNextButtonTooltip() : undefined}
     >
       <div className="flex flex-col gap-6">
         {/* Quick Start */}
