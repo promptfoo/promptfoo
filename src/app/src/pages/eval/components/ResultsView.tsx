@@ -285,7 +285,19 @@ export default function ResultsView({
     setDebouncedSearchText(text);
     replaceEvalParam('search', text || null);
   };
-  const debouncedUpdate = useDebouncedCallback(updateSearch, 300);
+  const debouncedUpdate = useDebouncedCallback((text: string, source: typeof evalId) => {
+    if (source === evalId) {
+      updateSearch(text);
+    }
+  }, 300);
+
+  // Reset before rendering a new grid so it doesn't request the previous search.
+  const [searchEvalId, setSearchEvalId] = React.useState(evalId);
+  if (searchEvalId !== evalId) {
+    setSearchEvalId(evalId);
+    setSearchInputValue(initialSearchText);
+    setDebouncedSearchText(initialSearchText);
+  }
 
   const handleClearSearch = () => {
     setSearchInputValue('');
@@ -701,7 +713,7 @@ export default function ResultsView({
                       value={searchInputValue}
                       onChange={(value) => {
                         setSearchInputValue(value);
-                        debouncedUpdate(value);
+                        debouncedUpdate(value, evalId);
                       }}
                       onClear={handleClearSearch}
                       containerClassName="w-full sm:w-72"

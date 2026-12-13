@@ -157,6 +157,64 @@ it('uses the last requested evaluation when both responses arrive after navigati
   expectResults('next', 'Destination');
 });
 
+it('restores the search for each evaluation on navigation and Back', async () => {
+  await visit('/eval/first?search=weather');
+  await go('/eval/next?search=rain');
+  expect(screen.getByDisplayValue('rain')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
+  await act(() => router.navigate(-1));
+  expect(screen.getByDisplayValue('weather')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');
+});
+
+it.each([true, false])('settles a 404 with a queued refresh (refresh fails: %s)', async (fails) => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  if (fails) {
+    table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  }
+  await visit();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = update({ evalId: 'first' });
+  });
+  await act(async () => {
+    first.resolve(Response.json({}, { status: 404 }));
+    await pending;
+  });
+  if (fails) {
+    expect(screen.getByText('404 Eval not found')).toBeVisible();
+  } else {
+    expectResults('first');
+  }
+});
+
+it('ignores a stale 404 after navigating to another evaluation', async () => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  await visit();
+  await go('/eval/next');
+  await act(async () => first.resolve(Response.json({}, { status: 404 })));
+  expectResults('next');
+});
+
+it('does not restore a deleted table when the initial request completes', async () => {
+  const finish = deferTable();
+  await visit();
+  await send(null);
+  await act(async () => finish('Deleted'));
+  expectEmpty();
+});
+
+it.each(['{', '{}', '[null]', '[{"type":"unknown"}]'])(
+  'loads the evaluation despite an invalid filter parameter %s',
+  async (raw) => {
+    await visit('/eval/first?filter=' + encodeURIComponent(raw));
+    expectResults('first');
+    expect(table.mock.calls[0][1].searchParams.has('filter')).toBe(false);
+  },
+);
+
 it('keeps the pinned results and refreshes them in the background even if recents fail', async () => {
   recents = null;
   await visit();
@@ -354,7 +412,7 @@ it('hydrates filters without rewriting the details link during the initial reque
   expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
 });
 
-it('preserves legacy filter key order and drafts in the URL while sending the initial query', async () => {
+it('keeps shared search, presence filters and detail hints on first load and refresh', async () => {
   const legacy = { value: 'speed', sortIndex: 9, type: 'metric', operator: 'equals', id: 'old' };
   const exists = {
     type: 'metadata',
@@ -363,19 +421,28 @@ it('preserves legacy filter key order and drafts in the URL while sending the in
     value: '',
     logicOperator: 'or',
   };
-  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([legacy, exists])));
-  const [metric, metadata] = state().filters.values;
-  expect(metric.id).not.toBe(legacy.id);
-  expect(state().filters.appliedCount).toBe(1);
-  expect(table.mock.calls[0][1].searchParams.getAll('filter')).toEqual([
-    JSON.stringify({ logicOperator: 'and', type: 'metric', operator: 'equals', value: 'speed' }),
-  ]);
-  expect(new URLSearchParams(location.search).get('filter')).toBe(
-    JSON.stringify([
-      { ...legacy, sortIndex: 0, id: metric.id, logicOperator: 'and' },
-      { ...exists, id: metadata.id, sortIndex: 1 },
-    ]),
-  );
+  const defined = { type: 'metric', field: 'accuracy', operator: 'is_defined', value: '' };
+  const filters = [legacy, exists, defined, { ...filter, value: '' }];
+  const source =
+    '/eval/first?search=weather&rowId=51&filter=' +
+    encodeURIComponent(JSON.stringify(filters)) +
+    hash;
+  useResultsViewSettingsStore.getState().setComparisonEvalIds(['previous']);
+  await visit(source);
+  await send({ evalId: 'first' });
+  expect(url()).toBe(source);
+  expect(state().filters.values[0].id).not.toBe(legacy.id);
+  expect(state().filters.appliedCount).toBe(3);
+  expect(table).toHaveBeenCalledTimes(2);
+  for (const [, { searchParams }] of table.mock.calls) {
+    expect(searchParams.has('comparisonEvalIds')).toBe(false);
+    expect(searchParams.get('search')).toBe('weather');
+    expect(searchParams.getAll('filter').map((raw) => JSON.parse(raw))).toMatchObject([
+      { ...defined, field: 'speed', logicOperator: 'and' },
+      exists,
+      defined,
+    ]);
+  }
 });
 
 it('keeps the initial details link for unapplied filters and drops its hints once a filter is applied', async () => {

@@ -13,7 +13,12 @@ import { useLocation, useNavigate } from 'react-router';
 import { io as SocketIOClient } from 'socket.io-client';
 import EmptyState from './EmptyState';
 import ResultsView from './ResultsView';
-import { ResultsFilter, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  isFilterApplied,
+  resultsFilterSchema,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import './Eval.css';
 
 import { useToast } from '@app/hooks/useToast';
@@ -31,13 +36,22 @@ interface EvalOptions {
 /** Payload the view-server socket emits on its 'init' / 'update' events. */
 type EvalRefreshSignal = { deletedEvalIds?: string[]; evalId?: string } | null;
 
-function parseFiltersParam(filtersParam: string | null): ResultsFilter[] | null {
+function parseFiltersParam(filtersParam: string | null) {
   if (!filtersParam) {
     return [];
   }
 
   try {
-    return JSON.parse(filtersParam) as ResultsFilter[];
+    return resultsFilterSchema
+      .array()
+      .parse(JSON.parse(filtersParam))
+      .map((filter) => {
+        // Older metric links stored the metric name in the value.
+        if (filter.type === 'metric' && filter.operator === 'equals' && !filter.field) {
+          return { ...filter, operator: 'is_defined' as const, field: filter.value, value: '' };
+        }
+        return filter;
+      });
   } catch {
     return null;
   }
@@ -110,56 +124,39 @@ export default function Eval({ fetchId }: EvalOptions) {
     return body.data;
   };
 
-  /**
-   * Triggers the fetching of a specific eval by id. Eval data is populated in the table store.
-   *
-   * @param {string} id - The eval ID to load
-   * @param {boolean} isBackgroundUpdate - Whether this is a background update (e.g., from socket) that shouldn't show loading state
-   * @returns {Boolean} Whether the eval was loaded successfully.
-   */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const loadEvalById = useCallback(
     async (id: string, isBackgroundUpdate = false) => {
-      try {
-        setEvalId(id);
+      setEvalId(id);
+      const { filters, activeEvalQuery } = useTableStore.getState();
+      const options =
+        isBackgroundUpdate && activeEvalQuery?.evalId === id
+          ? activeEvalQuery.options
+          : {
+              filterMode,
+              searchText: new URLSearchParams(window.location.search).get('search') ?? '',
+              filters: filters.values.filter(isFilterApplied),
+            };
 
-        const { filters, activeEvalQuery } = useTableStore.getState();
-        const queryOptions =
-          isBackgroundUpdate && activeEvalQuery?.evalId === id
-            ? activeEvalQuery.options
-            : {
-                filterMode,
-                filters: filters.values.filter((filter) =>
-                  filter.type === 'metadata'
-                    ? Boolean(filter.value && filter.field)
-                    : Boolean(filter.value),
-                ),
-              };
-
-        const data = await fetchEvalData(id, {
-          ...queryOptions,
-          skipLoadingState: isBackgroundUpdate,
-        });
-
-        if (!data) {
-          if (!isBackgroundUpdate) {
-            setFailed(true);
-          }
-          return false;
-        }
-        return true;
-      } catch (error) {
-        console.error('Error loading eval:', error);
-        if (!isBackgroundUpdate) {
-          setFailed(true);
-        }
+      const pending = fetchEvalData(id, {
+        ...options,
+        skipLoadingState: isBackgroundUpdate,
+      });
+      const query = useTableStore.getState().activeEvalQuery;
+      const data = await pending;
+      if (useTableStore.getState().activeEvalQuery !== query) {
         return false;
       }
+      // A refresh may recover a failed load, but cannot hide a valid table on failure.
+      if (data || !isBackgroundUpdate) {
+        setFailed(!data);
+      }
+      return Boolean(data);
     },
-    [fetchEvalData, setFailed, setEvalId, filterMode],
+    [fetchEvalData, setEvalId, filterMode],
   );
 
   const clearEvalState = useCallback(() => {
+    setFailed(false);
     setTable(null);
     setConfig(null);
     setEvalId('');
@@ -284,7 +281,8 @@ export default function Eval({ fetchId }: EvalOptions) {
     const unsubscribe = useTableStore.subscribe(
       (state) => state.filters,
       (_filters, previousFilters) => {
-        if (isHydratingFiltersRef.current) {
+        // A table response updates filter options, not the criteria in the link.
+        if (isHydratingFiltersRef.current || _filters.values === previousFilters.values) {
           return;
         }
 
@@ -323,7 +321,11 @@ export default function Eval({ fetchId }: EvalOptions) {
     // Use getState() to avoid adding functions to dependencies
     const { resetFilters: doResetFilters, addFilter: doAddFilter } = useTableStore.getState();
 
-    // Read search params
+    // Clear a previous comparison before constructing the initial table request.
+    setInComparisonMode(false);
+    setComparisonEvalIds([]);
+    setFailed(false);
+
     const filters = parseFiltersParam(_searchParams.get('filter'));
 
     isHydratingFiltersRef.current = true;
@@ -337,8 +339,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     }
 
     if (!filters) {
-      showToast('Invalid filter parameter in URL: filters must be valid JSON', 'error');
-      return;
+      showToast('Invalid filters in the URL were ignored', 'error');
     }
 
     if (fetchId) {
@@ -372,9 +373,6 @@ export default function Eval({ fetchId }: EvalOptions) {
       };
       run();
     }
-    logger.debug('[Eval] Resetting comparison mode', {});
-    setInComparisonMode(false);
-    setComparisonEvalIds([]);
   }, [
     apiBaseUrl,
     clearEvalState,
