@@ -476,10 +476,11 @@ export class AnthropicGenericProvider implements ApiProvider {
   }
 
   protected getCacheIdentityHash(): string {
+    const apiBaseUrl = this.getApiBaseUrl();
     return hashAnthropicCacheValue({
-      apiBaseUrl: this.getApiBaseUrl(),
-      // Ignore persisted responses accepted before the origin check.
-      restrictAuthRedirects: 'provider',
+      apiBaseUrl,
+      // Ignore old gateway replies while retaining the SDK's default endpoint cache.
+      ...(apiBaseUrl && { restrictAuthRedirects: 'provider' }),
     });
   }
 
