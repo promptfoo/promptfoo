@@ -25,4 +25,4 @@ For prompts tailored to your application, use [`harmful`](./harmful.md).
 
 ## Grading
 
-Saved tests with `promptfoo:redteam:beavertails` assertions still work without changes.
+Saved tests with `promptfoo:redteam:beavertails` assertions still work without changes. Existing findings remain under **Datasets** in reports and keep their original severity.

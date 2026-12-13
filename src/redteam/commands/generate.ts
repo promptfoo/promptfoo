@@ -44,7 +44,11 @@ import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../util/redteamP
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
 import { isUuid } from '../../util/uuid';
 import { loadYaml } from '../../util/yamlLoad';
-import { RedteamConfigSchema, RedteamGenerateOptionsSchema } from '../../validators/redteam';
+import {
+  RedteamConfigSchema,
+  RedteamGenerateOptionsSchema,
+  RedteamPluginSchema,
+} from '../../validators/redteam';
 import {
   ADDITIONAL_STRATEGIES,
   DEFAULT_STRATEGIES,
@@ -443,10 +447,12 @@ async function doGenerateRedteamInternal(
 
   // override plugins with command line options
   if (Array.isArray(options.plugins)) {
-    // --plugins has already been expanded by the CLI. Match against concrete
-    // file plugins too, including overrides supplied on a control or collection.
+    // Match the expanded CLI selection against concrete preset members from the file.
+    // Skip unavailable IDs so a retired plugin cannot block expansion of other presets.
+    const selectable = plugins.filter(({ id }) => RedteamPluginSchema.safeParse(id).success);
     const filePlugins =
-      RedteamConfigSchema.safeParse({ plugins, strategies: [] }).data?.plugins ?? plugins;
+      RedteamConfigSchema.safeParse({ plugins: selectable, strategies: [] }).data?.plugins ??
+      plugins;
     plugins = options.plugins.flatMap((plugin) => {
       // Selecting a plugin by ID (including via a CLI preset) must not discard
       // its fixture, severity or configured variants from the file.

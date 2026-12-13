@@ -40,6 +40,7 @@ import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
+import { isGenerationOnlyIssue } from '../../validators/redteam';
 import { filterPrompts } from '../eval/filterPrompts';
 import {
   excludedProviderIdentities,
@@ -427,9 +428,7 @@ function normalizeLoadedConfig(
   const validationResult = validationSchema.safeParse(ret);
   if (!validationResult.success) {
     // Saved tests can still be graded. Check generation-only issues after applying overrides.
-    const issues = validationResult.error.issues.filter(
-      (issue) => !(issue.code === 'custom' && issue.params?.generationOnly),
-    );
+    const issues = validationResult.error.issues.filter((issue) => !isGenerationOnlyIssue(issue));
     if (issues.length > 0) {
       logger.warn(`Invalid configuration file ${configPath}:\n${z.prettifyError({ issues })}`);
     }

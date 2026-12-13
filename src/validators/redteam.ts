@@ -77,6 +77,11 @@ export const pluginOptions: string[] = [
   ...new Set([...COLLECTIONS, ...REDTEAM_ALL_PLUGINS, ...ALIASED_PLUGINS]),
 ].sort();
 
+/** Saved evals can still grade existing tests for plugins unavailable for generation. */
+export function isGenerationOnlyIssue(issue: z.ZodIssue): boolean {
+  return issue.code === 'custom' && issue.params?.generationOnly === true;
+}
+
 function createPluginIdSchema() {
   return z.union([
     z.enum(pluginOptions as [string, ...string[]]).superRefine((val, ctx) => {

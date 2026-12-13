@@ -1247,6 +1247,26 @@ describe('redteam generate command', () => {
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('beavertails'));
   });
 
+  it('regenerates cached cases when only --plugins changes', async () => {
+    const args = ['-c', files.config, '-o', files.output, '--plugins'];
+    await runCommand([...args, 'contracts']);
+    await runCommand([...args, 'pii:direct']);
+    expect(readConfig().redteam?.plugins).toMatchObject([{ id: 'pii:direct' }]);
+
+    await runCommand([...args, 'pii:direct']);
+    expect(synthesize).toHaveBeenCalledTimes(2);
+  });
+
+  it('inherits valid preset settings when --plugins replaces a retired selection', async () => {
+    const preset = { id: 'pii', config: { name: 'Eva' }, numTests: 1, severity: 'critical' };
+    writeConfig({ redteam: { plugins: ['beavertails', preset], numTests: 2 } });
+
+    await runCommand(['-c', files.config, '--plugins', 'pii:direct']);
+
+    expectSynthesisInput({ plugins: [{ ...preset, id: 'pii:direct' }] });
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('beavertails'));
+  });
+
   it('rejects a malformed cloud target before fetching a config', async () => {
     await expect(runCommand(['-c', configId, '-t', 'not-a-uuid'])).rejects.toThrow(/target.*UUID/i);
     expect(getConfigFromCloud).not.toHaveBeenCalled();
