@@ -621,6 +621,20 @@ function writeConsumerScripts(consumerDir: string): void {
   );
 }
 
+function writeSdkStub(
+  directory: string,
+  name: string,
+  version = '0.0.0',
+  source = `throw new Error("Unsupported ${name} SDK code must not execute");`,
+): void {
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, 'package.json'),
+    JSON.stringify({ name, version, main: './index.js' }),
+  );
+  fs.writeFileSync(path.join(directory, 'index.js'), source);
+}
+
 async function runInstalledCodexSecurityEval(
   consumerDir: string,
   configDir: string,
@@ -703,22 +717,8 @@ ${script}
   for (const mode of ['missing', 'incompatible', 'installed']) {
     const sdkPath = path.join(consumerDir, 'node_modules', '@openai', 'codex-security');
     if (mode === 'incompatible') {
-      // Simulate an existing outdated optional SDK without bypassing the package's peer range.
-      const staleSdkDir = path.join(consumerDir, 'stale-codex-sdk');
-      fs.mkdirSync(staleSdkDir);
-      fs.writeFileSync(path.join(staleSdkDir, 'package.json'), JSON.stringify({ private: true }));
-      installConsumerPackages(
-        'install isolated incompatible Codex Security SDK',
-        ['@openai/codex-security@0.1.31'],
-        staleSdkDir,
-        npmEnv,
-      );
-      fs.mkdirSync(path.dirname(sdkPath), { recursive: true });
-      fs.symlinkSync(
-        path.join(staleSdkDir, 'node_modules', '@openai', 'codex-security'),
-        sdkPath,
-        'junction',
-      );
+      // The version guard reads only the SDK's exported VERSION.
+      writeSdkStub(sdkPath, '@openai/codex-security', '0.1.31', "exports.VERSION = '0.1.31';");
     } else if (mode === 'installed') {
       installConsumerPackages(
         'install supported Codex Security SDK',
@@ -733,7 +733,7 @@ ${script}
       }
     } finally {
       if (mode === 'incompatible') {
-        fs.rmSync(sdkPath);
+        fs.rmSync(sdkPath, { recursive: true });
       }
     }
   }
@@ -1146,16 +1146,8 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
   // An unrelated application's SDK must not block ordinary providers. Reject an
   // unsupported SDK before executing its code when the Agents feature is used.
   const loaderPackages = path.join(consumerDir, 'loader-packages');
-  fs.mkdirSync(sdkDir, { recursive: true });
   try {
-    fs.writeFileSync(
-      path.join(sdkDir, 'package.json'),
-      JSON.stringify({ name: '@openai/agents', version: '0.0.0', main: './index.js' }),
-    );
-    fs.writeFileSync(
-      path.join(sdkDir, 'index.js'),
-      'throw new Error("Unsupported SDK code must not execute");',
-    );
+    writeSdkStub(sdkDir, '@openai/agents');
     await runChecks('incompatible');
 
     // CommonJS supports SDK installations provided through NODE_PATH. The
@@ -1196,16 +1188,8 @@ async function runOptionalSdkChecks(
   );
   const runChecks = (state: string) => checkSdkFormats(consumer, sdk.script, state, sdk.env);
   await runChecks('missing');
-  fs.mkdirSync(sdkDir, { recursive: true });
   try {
-    fs.writeFileSync(
-      path.join(sdkDir, 'package.json'),
-      JSON.stringify({ name: sdk.package, version: '0.0.0', main: './index.js' }),
-    );
-    fs.writeFileSync(
-      path.join(sdkDir, 'index.js'),
-      `throw new Error("Unsupported ${sdk.name} SDK code must not execute");`,
-    );
+    writeSdkStub(sdkDir, sdk.package);
     await runChecks('incompatible');
   } finally {
     fs.rmSync(sdkDir, { recursive: true, force: true });
@@ -1253,30 +1237,21 @@ async function runOptionalWatsonXChecks(consumer: InstalledConsumer): Promise<vo
       WATSONX_AI_PROJECT_ID: '',
       PROMPTFOO_CACHE_ENABLED: 'false',
     });
-  const writeStub = (directory: string, name: string, version: string, source: string) => {
-    fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(
-      path.join(directory, 'package.json'),
-      JSON.stringify({ name, version, main: './index.js' }),
-    );
-    fs.writeFileSync(path.join(directory, 'index.js'), source);
-  };
-  const unsupported = 'throw new Error("Unsupported WatsonX SDK code must not execute");';
   try {
     await runChecks('missing-both');
-    writeStub(aiDir, packages[0], '1.7.16', unsupported);
+    writeSdkStub(aiDir, packages[0], '1.7.16');
     await runChecks('missing-core');
-    writeStub(coreDir, packages[1], '0.0.0', unsupported);
+    writeSdkStub(coreDir, packages[1]);
     await runChecks('incompatible-core');
     fs.rmSync(aiDir, { recursive: true, force: true });
-    writeStub(
+    writeSdkStub(
       coreDir,
       packages[1],
       '5.6.2',
       'exports.IamAuthenticator = class {}; exports.BearerTokenAuthenticator = class {};',
     );
     await runChecks('missing-ai');
-    writeStub(aiDir, packages[0], '0.0.0', unsupported);
+    writeSdkStub(aiDir, packages[0]);
     await runChecks('incompatible-ai');
   } finally {
     fs.rmSync(aiDir, { recursive: true, force: true });
