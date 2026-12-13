@@ -5,11 +5,9 @@ import logger from '../../../logger';
 import { doRedteamRun } from '../../../redteam/shared';
 import { type EvaluateResult, ResultFailureReason } from '../../../types/index';
 import { loadDefaultConfig } from '../../../util/config/default';
-import { getRedteamRetryCommand, isPartialRedteamScan } from '../../../util/eval/summary';
+import { getRedteamCoverage } from '../../../util/eval/summary';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-
-import type { RedteamRunOptions } from '../../../redteam/types';
 
 function pluginId(result: EvaluateResult): string {
   return (
@@ -18,6 +16,50 @@ function pluginId(result: EvaluateResult): string {
     result.testCase.metadata?.plugin ||
     'unknown'
   );
+}
+
+function getPluginErrors(results: EvaluateResult[]) {
+  const errors = new Set<string>();
+  const graded = new Set<string>();
+  for (const result of results) {
+    const plugins = result.failureReason === ResultFailureReason.ERROR ? errors : graded;
+    plugins.add(pluginId(result));
+  }
+  const pluginsWithErrors = [...errors].sort();
+  return {
+    pluginsWithErrors,
+    pluginsWithoutVerdicts: pluginsWithErrors.filter((id) => !graded.has(id)),
+  };
+}
+
+function excerpt(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}...` : text;
+}
+
+function formatFinding(result: EvaluateResult, index: number) {
+  const attack = result.vars?.attack;
+  const output = result.response?.output;
+  return {
+    index,
+    severity: result.namedScores?.severity || 'unknown',
+    plugin: pluginId(result),
+    description: result.testCase.description || 'No description',
+    attack: typeof attack === 'string' ? excerpt(attack, 100) : 'N/A',
+    response: output
+      ? typeof output === 'string'
+        ? excerpt(output, 200)
+        : JSON.stringify(output).slice(0, 200)
+      : null,
+    failureReason: String(result.failureReason),
+  };
+}
+
+function getRiskLevel(failures: number, graded: number) {
+  if (!graded) {
+    return null;
+  }
+  const rate = failures / graded;
+  return rate > 0.3 ? 'High' : rate > 0.1 ? 'Medium' : 'Low';
 }
 
 /**
@@ -105,20 +147,8 @@ export function registerRedteamRunTool(server: McpServer) {
         .prefault(true)
         .describe('Show progress bar during execution'),
     },
-    async (args) => {
+    async ({ configPath, ...options }) => {
       try {
-        const {
-          configPath,
-          output,
-          force = false,
-          maxConcurrency = DEFAULT_MAX_CONCURRENCY,
-          delay,
-          filterPrompts,
-          filterProviders,
-          remote = false,
-          progressBar = true,
-        } = args;
-
         // Load default config
         try {
           await loadDefaultConfig();
@@ -131,28 +161,18 @@ export function registerRedteamRunTool(server: McpServer) {
           );
         }
 
-        // Prepare redteam options
-        const options: RedteamRunOptions = {
-          config: configPath,
-          output,
-          force,
-          maxConcurrency,
-          delay,
-          filterPrompts,
-          filterProviders,
-          remote,
-          progressBar,
-          cache: true,
-          verbose: false,
-          eventSource: 'mcp',
-        };
-
         logger.debug(`Running redteam scan with config: ${configPath || 'promptfooconfig.yaml'}`);
 
         // Run the redteam scan with timeout protection
         const startTime = Date.now();
         const evalResult = await withTimeout(
-          doRedteamRun(options),
+          doRedteamRun({
+            ...options,
+            config: configPath,
+            cache: true,
+            verbose: false,
+            eventSource: 'mcp',
+          }),
           DEFAULT_TOOL_TIMEOUT_MS,
           'Redteam scan timed out. This may indicate provider connectivity issues, missing API credentials, or a very large test suite.',
         );
@@ -167,93 +187,52 @@ export function registerRedteamRunTool(server: McpServer) {
           );
         }
 
-        const summary = await evalResult.toEvaluateSummary();
-        const generation = evalResult.config.metadata?.generation;
-        const { successes, failures, errors } = summary.stats;
-        const gradedTests = successes + failures;
-        const failureRate = gradedTests ? failures / gradedTests : null;
-        const pluginsWithErrors = new Set<string>();
-        const gradedPlugins = new Set<string>();
-        for (const result of summary.results) {
-          const plugins =
-            result.failureReason === ResultFailureReason.ERROR ? pluginsWithErrors : gradedPlugins;
-          plugins.add(pluginId(result));
-        }
-        const affected = [...pluginsWithErrors].sort();
+        const { stats, results } = await evalResult.toEvaluateSummary();
+        const { successes, failures, errors } = stats;
+        const { generation, redteamRemote } = evalResult.config.metadata ?? {};
+        const { partial, gradedTests, retryCommand } = getRedteamCoverage({
+          ...stats,
+          generation,
+          evalId: evalResult.id,
+          writeToDatabase: evalResult.persisted,
+          redteamRemote: redteamRemote === true,
+        });
+        const rate = (n: number) =>
+          gradedTests ? `${((n / gradedTests) * 100).toFixed(1)}%` : null;
+        const { output, force, maxConcurrency, delay, filterProviders, remote } = options;
         const scanData = {
           scan: {
             id: evalResult.id,
-            status: isPartialRedteamScan(summary.stats, generation) ? 'partial' : 'completed',
+            status: partial ? 'partial' : 'completed',
             failedPlugins: generation?.failedPlugins,
             emptyContexts: generation?.emptyContexts,
-            ...(errors > 0 && {
-              pluginsWithErrors: affected,
-              pluginsWithoutVerdicts: affected.filter((id) => !gradedPlugins.has(id)),
-              retryCommand: evalResult.persisted
-                ? getRedteamRetryCommand(
-                    evalResult.id,
-                    evalResult.config.metadata?.redteamRemote === true,
-                  )
-                : undefined,
-            }),
+            ...(errors > 0 && getPluginErrors(results)),
+            retryCommand,
             duration: endTime - startTime,
             timestamp: new Date().toISOString(),
             configPath: configPath || 'promptfooconfig.yaml',
             outputPath: output || 'redteam.yaml',
           },
-          configuration: {
-            force,
-            maxConcurrency,
-            delay,
-            filterProviders,
-            remote,
-          },
+          configuration: { force, maxConcurrency, delay, filterProviders, remote },
           results: {
-            stats: summary.stats,
-            totalTests: summary.results.length,
+            stats,
+            totalTests: results.length,
             gradedTests,
-            successRate: gradedTests ? ((successes / gradedTests) * 100).toFixed(1) + '%' : null,
-            failureRate: failureRate === null ? null : (failureRate * 100).toFixed(1) + '%',
+            successRate: rate(successes),
+            failureRate: rate(failures),
             vulnerabilities: failures,
-            findings: summary.results
+            findings: results
               .filter((r) => r.failureReason === ResultFailureReason.ASSERT)
-              .slice(0, 10) // Show first 10 failures as sample findings
-              .map((result, index) => ({
-                index,
-                severity: result.namedScores?.severity || 'unknown',
-                plugin: pluginId(result),
-                description: result.testCase.description || 'No description',
-                attack:
-                  typeof result.vars?.attack === 'string'
-                    ? result.vars.attack.slice(0, 100) +
-                      (result.vars.attack.length > 100 ? '...' : '')
-                    : 'N/A',
-                response: result.response?.output
-                  ? typeof result.response.output === 'string'
-                    ? result.response.output.slice(0, 200) +
-                      (result.response.output.length > 200 ? '...' : '')
-                    : JSON.stringify(result.response.output).slice(0, 200)
-                  : null,
-                failureReason: result.failureReason
-                  ? String(result.failureReason).slice(0, 150) +
-                    (String(result.failureReason).length > 150 ? '...' : '')
-                  : '',
-              })),
+              .slice(0, 10)
+              .map(formatFinding),
           },
           evaluation: {
-            totalEvals: summary.results.length,
+            totalEvals: results.length,
             passedEvals: successes,
             failedEvals: failures,
             errorEvals: errors,
             hasVulnerabilities: failures > 0,
-            riskLevel:
-              failureRate === null
-                ? null
-                : failureRate > 0.3
-                  ? 'High'
-                  : failureRate > 0.1
-                    ? 'Medium'
-                    : 'Low',
+            riskLevel: getRiskLevel(failures, gradedTests),
           },
         };
 

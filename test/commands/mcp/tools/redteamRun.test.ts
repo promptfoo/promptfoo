@@ -14,8 +14,8 @@ import type { EvaluateResult } from '../../../../src/types/index';
 const session = mcpSession();
 afterEach(() => vi.restoreAllMocks());
 
-function scan(results: EvaluateResult[], generation?: Record<string, unknown>) {
-  const record = new Eval({ metadata: { generation } }, { id: 'eval-123', persisted: true });
+function runScan(results: EvaluateResult[], metadata: Record<string, unknown> = {}) {
+  const record = new Eval({ metadata }, { id: 'eval-123', persisted: true });
   const stats = createEvaluateStats({
     successes: results.filter((r) => r.success).length,
     failures: results.filter((r) => r.failureReason === ResultFailureReason.ASSERT).length,
@@ -36,22 +36,21 @@ const error = (pluginId: string) =>
     metadata: { pluginId },
   });
 
-it('counts only verdicts for risk, rates and findings and identifies plugins without a verdict', async () => {
+it('excludes errors from risk, rates and findings and reports gaps by plugin', async () => {
   const failed = createEvaluateResult({
     success: false,
     failureReason: ResultFailureReason.ASSERT,
     testCase: { metadata: { pluginId: 'policy' } },
   });
-  const {
-    scan: status,
-    results,
-    evaluation,
-  } = await scan([error('intent'), error('competitors'), error('competitors'), passed, failed]);
-  expect(status).toMatchObject({
+  const { scan, results, evaluation } = await runScan(
+    [error('intent'), error('competitors'), error('competitors'), passed, failed],
+    { redteamRemote: true },
+  );
+  expect(scan).toMatchObject({
     status: 'partial',
     pluginsWithErrors: ['competitors', 'intent'],
     pluginsWithoutVerdicts: ['competitors'],
-    retryCommand: 'promptfoo retry eval-123 --no-share',
+    retryCommand: 'promptfoo retry eval-123 --remote --no-share',
   });
   expect(results).toMatchObject({
     totalTests: 5,
@@ -65,8 +64,8 @@ it('counts only verdicts for risk, rates and findings and identifies plugins wit
 });
 
 it('gives no risk rating or rates when every test errored', async () => {
-  const { scan: status, results, evaluation } = await scan([error('intent')]);
-  expect(status).toMatchObject({ status: 'partial', pluginsWithoutVerdicts: ['intent'] });
+  const { scan, results, evaluation } = await runScan([error('intent')]);
+  expect(scan).toMatchObject({ status: 'partial', pluginsWithoutVerdicts: ['intent'] });
   expect(results).toMatchObject({
     vulnerabilities: 0,
     findings: [],
@@ -81,8 +80,16 @@ it('preserves missing generation coverage separately from grading errors', async
     failedPlugins: [{ pluginId: 'policy', requested: 1 }],
     emptyContexts: ['staff'],
   };
-  const { scan: status, evaluation } = await scan([passed], generation);
-  expect(status).toMatchObject({ status: 'partial', ...generation });
-  expect(status).not.toHaveProperty('retryCommand');
+  const { scan, evaluation } = await runScan([passed], { generation });
+  expect(scan).toMatchObject({ status: 'partial', ...generation });
+  expect(scan).not.toHaveProperty('retryCommand');
   expect(evaluation.riskLevel).toBe('Low');
+});
+
+it('keeps the default scan options and completed status when all tests pass', async () => {
+  const { configuration, scan, results } = await runScan([passed]);
+  expect(configuration).toMatchObject({ force: false, remote: false });
+  expect(scan.status).toBe('completed');
+  expect(scan).not.toHaveProperty('pluginsWithErrors');
+  expect(results).toMatchObject({ gradedTests: 1, successRate: '100.0%', failureRate: '0.0%' });
 });

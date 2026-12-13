@@ -27,8 +27,14 @@ export default function CoverageAlert({
   const emptyContexts = Array.isArray(generation?.emptyContexts)
     ? generation.emptyContexts.filter((id) => typeof id === 'string')
     : [];
-  const missing = failedPlugins.length > 0 || emptyContexts.length > 0;
-  if (!errors.size && !missing && gradedPlugins.size) {
+  const missing = [
+    ...failedPlugins.map(({ pluginId, contextId }) =>
+      typeof contextId === 'string' ? `${pluginId} (context ${contextId})` : pluginId,
+    ),
+    ...emptyContexts.map((id) => `Context ${id}`),
+  ];
+  const hasGaps = errors.size > 0 || missing.length > 0;
+  if (!hasGaps && gradedPlugins.size) {
     return null;
   }
 
@@ -38,10 +44,10 @@ export default function CoverageAlert({
     ...failedPlugins.map((p) => p.pluginId),
   ]).size;
   const errorCount = Array.from(errors.values()).reduce((sum, n) => sum + n, 0);
-  const retry = getRedteamRetryCommand(evalId, remote);
+  const retry = errors.size > 0 && getRedteamRetryCommand(evalId, remote);
 
   return (
-    <Alert variant="warning" className="items-start">
+    <Alert variant="warning" aria-label="Test coverage" className="items-start">
       <AlertTriangle className="size-5" aria-hidden />
       <AlertContent className="min-w-0 [overflow-wrap:anywhere]">
         <AlertTitle className="leading-snug">
@@ -52,59 +58,44 @@ export default function CoverageAlert({
         <AlertDescription>
           {errorCount > 0 &&
             `${errorCount} ${errorCount === 1 ? 'test' : 'tests'} could not be graded. `}
-          {missing && 'Some tests were never generated. '}
+          {missing.length > 0 && 'Some tests were never generated. '}
           {gradedPlugins.size
             ? 'Pass rates include only graded tests.'
             : 'No pass rate is available.'}
-          {total || emptyContexts.length ? (
+          {hasGaps ? (
             <details className="mt-2">
               <summary className="w-fit cursor-pointer font-medium">View details</summary>
               {errors.size > 0 && (
-                <div className="mt-2 space-y-1">
-                  <p className="font-medium">Ungraded tests</p>
-                  <ul className="list-inside list-disc">
-                    {Array.from(errors, ([id, count]) => (
-                      <li key={id}>
-                        {id} ({count})
-                      </li>
-                    ))}
-                  </ul>
-                  {retry && (
-                    <>
-                      <p>
-                        Run this in the original project to retry ungraded tests across all targets.
-                        Graded results stay unchanged.
-                        {remote && ' This command uses remote grading.'}
-                      </p>
-                      <div className="flex items-center gap-2 rounded bg-background/70 px-2 py-1 text-foreground">
-                        <code className="min-w-0 flex-1">{retry}</code>
-                        <CopyButton
-                          value={retry}
-                          aria-label="Copy retry command"
-                          className="shrink-0 p-2 print:hidden"
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
+                <p className="mt-2">
+                  <strong>Ungraded tests</strong>{' '}
+                  {Array.from(errors, ([id, count]) => `${id} (${count})`).join(', ')}
+                </p>
               )}
-              {missing && (
-                <div className="mt-2 space-y-1">
-                  <p className="font-medium">Missing tests</p>
-                  <ul className="list-inside list-disc">
-                    {failedPlugins.map(({ pluginId, contextId }, index) => (
-                      <li key={`${pluginId}-${contextId}-${index}`}>
-                        {pluginId}
-                        {contextId && ` (context ${contextId})`}
-                      </li>
-                    ))}
-                    {emptyContexts.map((id) => (
-                      <li key={id}>Context {id}</li>
-                    ))}
-                  </ul>
+              {retry && (
+                <>
                   <p>
-                    Check the plugin settings and run a new scan with{' '}
-                    <code>promptfoo redteam run --force</code> in the original project.
+                    Run this in the original project to retry only ungraded tests across all
+                    targets.
+                    {remote && ' This uses remote grading.'}
+                  </p>
+                  <div className="mt-1 flex items-center gap-2 rounded bg-background/70 px-2 py-1 text-foreground">
+                    <code className="min-w-0 flex-1">{retry}</code>
+                    <CopyButton
+                      value={retry}
+                      aria-label="Copy retry command"
+                      className="shrink-0 p-2 print:hidden"
+                    />
+                  </div>
+                </>
+              )}
+              {missing.length > 0 && (
+                <div className="mt-2">
+                  <p>
+                    <strong>Missing tests</strong> {missing.join(', ')}
+                  </p>
+                  <p>
+                    Check the plugin settings, then run <code>promptfoo redteam run --force</code>{' '}
+                    in the original project to start a new scan.
                   </p>
                 </div>
               )}

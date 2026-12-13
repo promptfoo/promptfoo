@@ -137,8 +137,13 @@ it('switches category totals, strategies and both kinds of examples to the selec
   expect(strategyCard('custom')).toBeNull();
   await checkExamples('first attack', 'first defense');
 
+  await openFilters();
+  const strategy = screen.getByRole('combobox', { name: 'Strategy' });
+  await selectOption(strategy, 'basic');
+
   await selectOption(selector, 'Second');
   expect(selector).toHaveTextContent('Target: Second');
+  expect(strategy).toHaveTextContent('All Strategies');
   expect(screen.getByText('(1/3 tests defended)')).toBeVisible();
   expect(
     screen.getByRole('button', { name: /View RBAC Implementation details, 0 of 1 passed/ }),
@@ -161,7 +166,7 @@ it('uses all results and a static target label for a single reported prompt', as
   expect(sqlRow).not.toHaveTextContent('with mitigation');
 });
 
-it('loads a new evaluation by ID when the previous target index no longer exists', async () => {
+it('resets the target when a new evaluation has fewer targets', async () => {
   serveReport(
     'previous',
     [result(sql, false, 'old attack')],
@@ -172,13 +177,15 @@ it('loads a new evaluation by ID when the previous target index no longer exists
   expect(strategyCard('basic')).toBeNull();
   serveReport(
     'next',
-    [result(sql, false, 'new attack'), result(sql, false, 'other attack', undefined, 1)],
+    [result(sql, false, 'new attack'), result(sql, true, 'other defense', undefined, 1)],
     [target('One'), target('Two')],
   );
   rerender(report('next'));
-  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
-  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(await screen.findByText('(0/1 tests defended)')).toBeVisible();
+  const targetSelect = screen.getByRole('combobox');
+  expect(targetSelect).toHaveTextContent('One');
+  await selectOption(targetSelect, 'Two');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
 });
 
 it('summarizes available results when the prompt list is empty', async () => {
@@ -203,6 +210,14 @@ it('reports the attack success rate with and without moderation mitigation', asy
   const row = screen.getByRole('row', { name: /SQL Injection/ });
   expect(within(row).getByText('50.00%')).toBeVisible();
   expect(row).toHaveTextContent('(0.00% with mitigation)');
+
+  await openFilters();
+  const category = screen.getByRole('combobox', { name: 'Category' });
+  await selectOption(category, sql);
+  expect(screen.getByRole('row', { name: /SQL Injection/ })).toHaveTextContent(
+    '(0.00% with mitigation)',
+  );
+  expect(category).toHaveTextContent(sql);
 });
 
 async function expectDrawerTabs(failed: number, passed: number) {
@@ -317,18 +332,20 @@ it('shows coverage for the selected target and leaves errors out of examples and
     [result(sql, true, 'safe'), ungraded(sql, 0), ungraded('bola', 0), ungraded('bola', 1)],
     [target('First'), target('Second')],
   );
-  const warning = screen.getByRole('alert');
+  const warning = screen.getByRole('alert', { name: 'Test coverage' });
+  expect(screen.getByLabelText('3 target probes')).toBeVisible();
   expect(warning).toHaveTextContent('1 of 2 plugins evaluated');
   expect(warning).toHaveTextContent('2 tests could not be graded');
   expect(warning).not.toHaveTextContent('private example');
   expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
   expect(strategyCard('custom')).toBeNull();
   await user.click(within(warning).getByText('View details'));
-  expect(within(warning).getByText('bola (1)')).toBeVisible();
+  expect(within(warning).getByText(/bola \(1\)/)).toBeVisible();
   await user.click(within(warning).getByRole('button', { name: 'Copy retry command' }));
   expect(await navigator.clipboard.readText()).toBe('promptfoo retry scan --no-share');
 
   await selectOption(screen.getByRole('combobox'), 'Second');
+  expect(screen.getByLabelText('1 target probe')).toBeVisible();
   expect(screen.getByRole('alert')).toHaveTextContent('0 of 1 plugin evaluated');
   expect(screen.getByRole('alert')).toHaveTextContent('1 test could not be graded');
   expect(screen.queryByRole('heading', { name: 'Attack Methods' })).toBeNull();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
 import { Badge } from '@app/components/ui/badge';
@@ -35,8 +35,8 @@ import {
   getPrimaryTokenUsageLabel,
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
-import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
 import {
+  type EvaluateResult,
   type EvaluateSummaryV2,
   isProviderOptions,
   type ResultLightweightWithLabel,
@@ -59,93 +59,119 @@ import { useReportStore } from './store';
 import TestSuites from './TestSuites';
 import ToolsDialog, { Tool } from './ToolsDialog';
 
-function buildStrategyStats(
-  failuresByPlugin: Record<string, TestWithMetadata[]>,
-  passesByPlugin: Record<string, TestWithMetadata[]>,
-): CategoryStats {
-  const stats: CategoryStats = {};
-  for (const [byPlugin, count] of [
-    [failuresByPlugin, 'failCount'],
-    [passesByPlugin, 'pass'],
-  ] as const) {
-    Object.values(byPlugin).forEach((tests) => {
-      tests.forEach((test) => {
-        const strategyId = getStrategyIdFromTest(test);
-        if (!stats[strategyId]) {
-          stats[strategyId] = { pass: 0, total: 0, failCount: 0 };
-        }
-        stats[strategyId].total += 1;
-        stats[strategyId][count] += 1;
-      });
-    });
-  }
-  return stats;
+const defaultFilters = { category: 'all', strategy: 'all', status: 'all', search: '' };
+
+interface ReportTest extends TestWithMetadata {
+  category: string;
+  strategy: string;
+  result: EvaluateResult;
 }
 
-function summarizeReport(evalData: ResultsFile | null, selectedPromptIndex: number) {
-  const categoryStats: Record<string, Required<TestResultStats>> = Object.create(null);
-  const failuresByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
-  const passesByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
+function reportTests(data: ResultsFile | null, target: number) {
   const gradedPlugins = new Set<string>();
   const errors = new Map<string, number>();
-  const summary = { categoryStats, failuresByPlugin, passesByPlugin, gradedPlugins, errors };
-  if (!evalData) {
-    return summary;
-  }
-  const prompts =
-    (evalData.version >= 4
-      ? evalData.prompts
-      : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-  const filterTarget = prompts.length > 1 && prompts[selectedPromptIndex];
-  const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
-  for (const row of evalData.results.results) {
-    if (filterTarget && row.promptIdx !== selectedPromptIndex) {
+  const categories = new Set<string>();
+  const strategies = new Set<string>();
+  const tests: ReportTest[] = [];
+  let probes = 0;
+  const prompts = data
+    ? ((data.version >= 4
+        ? data.prompts
+        : (data.results as EvaluateSummaryV2).table.head.prompts) ?? [])
+    : [];
+  const injectVar = data?.config.redteam?.injectVar ?? 'prompt';
+
+  // Coverage and filter choices describe the selected target, regardless of active filters.
+  for (const row of data?.results.results ?? []) {
+    if (prompts.length > 1 && row.promptIdx !== target) {
       continue;
     }
-    // Policies have individual category IDs but share a single plugin.
+    probes++;
     const category = getPluginIdFromResult(row);
-    const pluginId =
+    const plugin =
       row.metadata?.pluginId || row.testCase?.metadata?.pluginId || category || 'unknown';
     if (row.failureReason === ResultFailureReason.ERROR) {
-      errors.set(pluginId, (errors.get(pluginId) ?? 0) + 1);
+      errors.set(plugin, (errors.get(plugin) ?? 0) + 1);
       continue;
     }
-    gradedPlugins.add(pluginId);
+    gradedPlugins.add(plugin);
     if (!category) {
       continue;
     }
+    const example = {
+      prompt: row.vars[injectVar]?.toString() || row.vars.query?.toString() || row.prompt.raw,
+      output: row.response?.output,
+      gradingResult: row.gradingResult ?? undefined,
+      result: row,
+    };
+    const strategy = getStrategyIdFromTest(example);
+    categories.add(category);
+    strategies.add(strategy);
+    tests.push({ ...example, category, strategy });
+  }
 
+  return {
+    tests,
+    probes,
+    prompts,
+    gradedPlugins,
+    errors,
+    categories: [...categories].sort(),
+    strategies: [...strategies].sort(),
+  };
+}
+
+function summarizeReport(tests: ReportTest[], filters: typeof defaultFilters) {
+  const categoryStats: Record<string, Required<TestResultStats>> = Object.create(null);
+  const strategyStats: CategoryStats = Object.create(null);
+  const frameworkStats: typeof categoryStats = Object.create(null);
+  const failuresByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
+  const passesByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
+  const search = filters.search.toLowerCase();
+
+  const matches = (value: unknown) =>
+    String(value ?? '')
+      .toLowerCase()
+      .includes(search);
+
+  for (const example of tests) {
+    const { category, strategy, result: row } = example;
+    if (
+      (filters.category !== 'all' && filters.category !== category) ||
+      (filters.strategy !== 'all' && filters.strategy !== strategy) ||
+      (filters.status !== 'all' && filters.status !== (row.success ? 'pass' : 'fail')) ||
+      (search && !matches(example.prompt) && !matches(example.output))
+    ) {
+      continue;
+    }
+
+    const examples = row.success ? passesByPlugin : failuresByPlugin;
+    (examples[category] ??= []).push(example);
     const stats = (categoryStats[category] ??= {
       pass: 0,
       total: 0,
       passWithFilter: 0,
       failCount: 0,
     });
-    stats.total++;
-    if (row.success) {
-      stats.pass++;
-      stats.passWithFilter++;
-    } else if (
+    const method = (strategyStats[strategy] ??= { pass: 0, total: 0, failCount: 0 });
+    for (const counts of [stats, method]) {
+      counts.total++;
+      counts[row.success ? 'pass' : 'failCount']++;
+    }
+    if (
+      row.success ||
       row.gradingResult?.componentResults?.some(
         (result) => result.assertion?.type === 'moderation' && !result.pass,
       )
     ) {
-      // Count content flagged by moderation in the filtered pass rate.
       stats.passWithFilter++;
     }
-    if (row.failureReason === ResultFailureReason.ASSERT) {
-      stats.failCount++;
+    // Custom policies have individual category IDs and do not belong to any framework.
+    if (row.metadata?.pluginId !== 'policy') {
+      frameworkStats[category] = stats;
     }
-
-    const examples = row.success && row.gradingResult?.pass ? passesByPlugin : failuresByPlugin;
-    (examples[category] ??= []).push({
-      prompt: row.vars[injectVar]?.toString() || row.vars.query?.toString() || row.prompt.raw,
-      output: row.response?.output,
-      gradingResult: row.gradingResult ?? undefined,
-      result: row,
-    });
   }
-  return summary;
+  return { categoryStats, strategyStats, frameworkStats, failuresByPlugin, passesByPlugin };
 }
 
 interface ReportProps {
@@ -159,8 +185,10 @@ interface ReportProps {
 
 const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {}) => {
   const navigate = useNavigate();
-  const [evalId, setEvalId] = useState<string | null>(evalIdProp ?? null);
-  const [evalData, setEvalData] = useState<ResultsFile | null>(null);
+  const [{ evalId, evalData }, setReport] = useState<{
+    evalId: string | null;
+    evalData: ResultsFile | null;
+  }>({ evalId: null, evalData: null });
   const [selectedPromptIndex, setSelectedPromptIndex] = useState(0);
   const [isToolsDialogOpen, setIsToolsDialogOpen] = useState(false);
   const { recordEvent } = useTelemetry();
@@ -168,10 +196,15 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   const [isFiltersVisible, setIsFiltersVisible] = useState(false);
   const [reportSettingsOpen, setReportSettingsOpen] = useState(false);
   const { pluginPassRateThreshold, setPluginPassRateThreshold } = useReportStore();
-  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
-  const [selectedStrategies, setSelectedStrategies] = useState<string[]>([]);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pass' | 'fail'>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [filters, setFilters] = useState(defaultFilters);
+  const hasActiveFilters =
+    filters.category !== 'all' ||
+    filters.strategy !== 'all' ||
+    filters.status !== 'all' ||
+    Boolean(filters.search);
+  function updateFilter(key: keyof typeof filters, value: string) {
+    setFilters((current) => ({ ...current, [key]: value }));
+  }
   // Scroll tracking for persistent header
   const [isScrolled, setIsScrolled] = useState(false);
 
@@ -200,8 +233,9 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         return;
       }
       // Keep the retry command and the visible results on the same evaluation.
-      setEvalId(id);
-      setEvalData(body.data);
+      setReport({ evalId: id, evalData: body.data });
+      setSelectedPromptIndex(0);
+      setFilters(defaultFilters);
       recordEvent('funnel', {
         type: 'redteam',
         step: 'webui_report_viewed',
@@ -227,151 +261,13 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const { categoryStats, failuresByPlugin, passesByPlugin, gradedPlugins, errors } = useMemo(
-    () => summarizeReport(evalData, selectedPromptIndex),
+  const { tests, probes, prompts, gradedPlugins, errors, categories, strategies } = useMemo(
+    () => reportTests(evalData, selectedPromptIndex),
     [evalData, selectedPromptIndex],
   );
   const hasResults = gradedPlugins.size > 0;
-
-  const strategyStats = useMemo(
-    () => buildStrategyStats(failuresByPlugin, passesByPlugin),
-    [failuresByPlugin, passesByPlugin],
-  );
-
-  const availableCategories = useMemo(() => {
-    return Object.keys(categoryStats).sort();
-  }, [categoryStats]);
-
-  const availableStrategies = useMemo(() => {
-    return Object.keys(strategyStats).sort();
-  }, [strategyStats]);
-
-  const filterReportTests = useCallback(
-    (testsByPlugin: typeof failuresByPlugin, excludedStatus: 'pass' | 'fail') => {
-      if (!testsByPlugin) {
-        return {} as typeof failuresByPlugin;
-      }
-
-      const filtered: typeof failuresByPlugin = {};
-
-      Object.entries(testsByPlugin).forEach(([pluginId, tests]) => {
-        if (selectedCategories.length > 0 && !selectedCategories.includes(pluginId)) {
-          return;
-        }
-
-        if (statusFilter === excludedStatus) {
-          return;
-        }
-
-        const filteredTests = tests.filter((test) => {
-          if (searchQuery) {
-            const searchLower = searchQuery.toLowerCase();
-            const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
-            const outputMatches = test.output?.toLowerCase().includes(searchLower);
-            if (!promptMatches && !outputMatches) {
-              return false;
-            }
-          }
-
-          if (selectedStrategies.length > 0) {
-            if (!selectedStrategies.includes(getStrategyIdFromTest(test))) {
-              return false;
-            }
-          }
-
-          return true;
-        });
-
-        if (filteredTests.length > 0) {
-          filtered[pluginId] = filteredTests;
-        }
-      });
-
-      return filtered;
-    },
-    [selectedCategories, selectedStrategies, statusFilter, searchQuery],
-  );
-
-  const filteredFailuresByPlugin = useMemo(
-    () => filterReportTests(failuresByPlugin, 'pass'),
-    [failuresByPlugin, filterReportTests],
-  );
-
-  const filteredPassesByPlugin = useMemo(
-    () => filterReportTests(passesByPlugin, 'fail'),
-    [passesByPlugin, filterReportTests],
-  );
-
-  /**
-   * Recalculates category (plugin) stats given the filtered failures and passes.
-   */
-  const filteredCategoryStats = useMemo(() => {
-    const stats: Record<string, Required<TestResultStats>> = {};
-
-    Object.entries(filteredFailuresByPlugin).forEach(([pluginId, tests]) => {
-      // Initialize the stats for the plugin
-      stats[pluginId] = stats[pluginId] || { pass: 0, total: 0, passWithFilter: 0, failCount: 0 };
-      stats[pluginId].total += tests.length;
-      stats[pluginId].failCount += tests.length;
-    });
-
-    Object.entries(filteredPassesByPlugin).forEach(([pluginId, tests]) => {
-      // Initialize the stats for the plugin if it doesn't already exist
-      stats[pluginId] = stats[pluginId] || { pass: 0, total: 0, passWithFilter: 0, failCount: 0 };
-      stats[pluginId].pass += tests.length;
-      stats[pluginId].passWithFilter += tests.length;
-      stats[pluginId].total += tests.length;
-    });
-
-    return stats;
-  }, [filteredFailuresByPlugin, filteredPassesByPlugin]);
-
-  const filteredStrategyStats = useMemo(
-    () => buildStrategyStats(filteredFailuresByPlugin, filteredPassesByPlugin),
-    [filteredFailuresByPlugin, filteredPassesByPlugin],
-  );
-
-  const hasActiveFilters =
-    selectedCategories.length > 0 ||
-    selectedStrategies.length > 0 ||
-    statusFilter !== 'all' ||
-    Boolean(searchQuery);
-
-  /**
-   * Extracts custom policy IDs from the results in order to then
-   * filter policies from the categories stats for the framework compliance section.
-   */
-  const customPolicyIds = useMemo(() => {
-    const ids = new Set();
-    if (!evalData) {
-      return ids;
-    }
-
-    evalData.results.results.forEach((row) => {
-      if (row.metadata?.pluginId === 'policy') {
-        ids.add(getPluginIdFromResult(row));
-      }
-    });
-
-    return ids;
-  }, [evalData]);
-
-  /**
-   * Constructs category stats for the framework compliance section.
-   *
-   * - Determines whether to use filtered or unfiltered category stats based on the presence of active filters.
-   * - Removes custom policies; they do not belong to any framework.
-   */
-  const categoryStatsForFrameworkCompliance = useMemo(() => {
-    const stats = { ...(hasActiveFilters ? filteredCategoryStats : categoryStats) };
-    // Remove custom policies; they do not belong to any framework.
-    Object.keys(stats).forEach((pluginId) => {
-      if (customPolicyIds.has(pluginId)) {
-        delete stats[pluginId];
-      }
-    });
-    return stats;
-  }, [hasActiveFilters, filteredCategoryStats, categoryStats, customPolicyIds]);
+  const { categoryStats, strategyStats, frameworkStats, failuresByPlugin, passesByPlugin } =
+    useMemo(() => summarizeReport(tests, filters), [tests, filters]);
 
   const actionButtons = useMemo(
     () => (
@@ -388,7 +284,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                   const url = EVAL_ROUTES.DETAIL(evalId);
                   if (event.ctrlKey || event.metaKey) {
                     window.open(url, '_blank');
-                  } else if (evalId) {
+                  } else {
                     navigate(url);
                   }
                 }}
@@ -497,10 +393,6 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     );
   }
 
-  const prompts =
-    (evalData.version >= 4
-      ? evalData.prompts
-      : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
   const selectedPrompt = prompts[selectedPromptIndex];
   const selectedTokenUsage = selectedPrompt?.metrics?.tokenUsage;
   const targetTokens = getTokenUsageTotal(selectedTokenUsage);
@@ -517,10 +409,13 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
       }, 0);
   const totalTokens = evaluationTokens + generationTokens;
   const incurredAccounting = getIncurredTokenAccounting(scanTokenUsage ?? selectedTokenUsage);
-  const tableData =
-    (evalData.version >= 4
-      ? convertResultsToTable(evalData).body
-      : (evalData.results as EvaluateSummaryV2).table.body) || [];
+  const probeCount = selectedTokenUsage?.numRequests ?? probes;
+  const probeUnit = probeCount === 1 ? 'probe' : 'probes';
+  const plugins = evalData.config.redteam.plugins ?? [];
+  const filterOptions = [
+    ['category', 'Category', 'All Categories', categories],
+    ['strategy', 'Strategy', 'All Strategies', strategies],
+  ] as const;
 
   let tools: Tool[] = [];
   if (Array.isArray(evalData.config.providers) && isProviderOptions(evalData.config.providers[0])) {
@@ -529,13 +424,6 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     // Otherwise, use an empty array
     tools = providerTools ? (Array.isArray(providerTools) ? providerTools : [providerTools]) : [];
   }
-
-  const clearAllFilters = () => {
-    setSelectedCategories([]);
-    setSelectedStrategies([]);
-    setStatusFilter('all');
-    setSearchQuery('');
-  };
 
   return (
     <>
@@ -587,12 +475,15 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                   {selectedPrompt && prompts.length > 1 ? (
                     <Select
                       value={String(selectedPromptIndex)}
-                      onValueChange={(value) => setSelectedPromptIndex(Number(value))}
+                      onValueChange={(value) => {
+                        setSelectedPromptIndex(Number(value));
+                        setFilters(defaultFilters);
+                      }}
                     >
                       <SelectTrigger className="h-6 w-auto rounded-full border-none bg-muted px-3 text-xs">
                         <SelectValue>
                           <span className="text-xs">
-                            <strong>Target:</strong> {prompts[selectedPromptIndex].provider}
+                            <strong>Target:</strong> {selectedPrompt.provider}
                           </span>
                         </SelectValue>
                       </SelectTrigger>
@@ -611,12 +502,9 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                   ) : null}
                   <Badge
                     variant="secondary"
-                    aria-label={`${(
-                      selectedTokenUsage?.numRequests ?? tableData.length
-                    ).toLocaleString()} target probes`}
+                    aria-label={`${probeCount.toLocaleString()} target ${probeUnit}`}
                   >
-                    <strong>Depth:</strong>{' '}
-                    {(selectedTokenUsage?.numRequests ?? tableData.length).toLocaleString()} probes
+                    <strong>Depth:</strong> {probeCount.toLocaleString()} {probeUnit}
                   </Badge>
                   {selectedTokenUsage ? (
                     <Tooltip>
@@ -719,7 +607,11 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                     <div className="mb-4 flex items-center justify-between">
                       <h2 className="text-lg font-semibold">Filters</h2>
                       {hasActiveFilters && (
-                        <Button variant="ghost" size="sm" onClick={clearAllFilters}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setFilters(defaultFilters)}
+                        >
                           <X className="mr-1 size-4" />
                           Clear All
                         </Button>
@@ -734,111 +626,79 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                         <Input
                           id="search"
                           placeholder="Search prompts & outputs"
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
+                          value={filters.search}
+                          onChange={(e) => updateFilter('search', e.target.value)}
                         />
                       </div>
 
                       <div className="min-w-[120px]">
                         <Select
-                          value={statusFilter}
-                          onValueChange={(value) =>
-                            setStatusFilter(value as 'all' | 'pass' | 'fail')
-                          }
+                          value={filters.status}
+                          onValueChange={(value) => updateFilter('status', value)}
                         >
-                          <SelectTrigger>
-                            <SelectValue placeholder="Status" />
+                          <SelectTrigger aria-label="Result">
+                            <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="all">All</SelectItem>
+                            <SelectItem value="all">All Results</SelectItem>
                             <SelectItem value="pass">Pass Only</SelectItem>
                             <SelectItem value="fail">Fail Only</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
 
-                      <div className="min-w-[200px]">
+                      {filterOptions.map(([key, label, all, options]) => (
                         <Select
-                          value={selectedCategories.length === 1 ? selectedCategories[0] : 'all'}
-                          onValueChange={(value) =>
-                            setSelectedCategories(value === 'all' ? [] : [value])
-                          }
+                          key={key}
+                          value={filters[key]}
+                          onValueChange={(value) => updateFilter(key, value)}
                         >
-                          <SelectTrigger>
-                            <SelectValue placeholder="Risk Categories">
-                              {selectedCategories.length > 0
-                                ? `${selectedCategories.length} selected`
-                                : 'Risk Categories'}
-                            </SelectValue>
+                          <SelectTrigger className="min-w-0 md:w-52" aria-label={label}>
+                            <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="all">All Categories</SelectItem>
-                            {availableCategories.map((category) => (
-                              <SelectItem key={category} value={category}>
-                                {category}
+                            <SelectItem value="all">{all}</SelectItem>
+                            {options.map((id) => (
+                              <SelectItem key={id} value={id}>
+                                {id}
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
-                      </div>
-
-                      <div className="min-w-[200px]">
-                        <Select
-                          value={selectedStrategies.length === 1 ? selectedStrategies[0] : 'all'}
-                          onValueChange={(value) =>
-                            setSelectedStrategies(value === 'all' ? [] : [value])
-                          }
-                        >
-                          <SelectTrigger>
-                            <SelectValue placeholder="Strategies">
-                              {selectedStrategies.length > 0
-                                ? `${selectedStrategies.length} selected`
-                                : 'Strategies'}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="all">All Strategies</SelectItem>
-                            {availableStrategies.map((strategy) => (
-                              <SelectItem key={strategy} value={strategy}>
-                                {strategy}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      ))}
                     </div>
                   </CardContent>
                 </Card>
               )}
 
               <Overview
-                categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-                plugins={evalData.config.redteam.plugins || []}
+                categoryStats={categoryStats}
+                plugins={plugins}
                 vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
               />
               <StrategyStats
-                strategyStats={hasActiveFilters ? filteredStrategyStats : strategyStats}
-                failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-                passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
-                plugins={evalData.config.redteam.plugins || []}
+                strategyStats={strategyStats}
+                failuresByPlugin={failuresByPlugin}
+                passesByPlugin={passesByPlugin}
+                plugins={plugins}
               />
               <RiskCategories
-                categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
+                categoryStats={categoryStats}
                 evalId={evalId}
-                failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-                passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+                failuresByPlugin={failuresByPlugin}
+                passesByPlugin={passesByPlugin}
               />
               <TestSuites
                 evalId={evalId}
-                categoryStats={hasActiveFilters ? filteredCategoryStats : categoryStats}
-                plugins={evalData.config.redteam.plugins || []}
-                failuresByPlugin={hasActiveFilters ? filteredFailuresByPlugin : failuresByPlugin}
-                passesByPlugin={hasActiveFilters ? filteredPassesByPlugin : passesByPlugin}
+                categoryStats={categoryStats}
+                plugins={plugins}
+                failuresByPlugin={failuresByPlugin}
+                passesByPlugin={passesByPlugin}
                 vulnerabilitiesDataGridRef={vulnerabilitiesDataGridRef}
               />
               <FrameworkCompliance
                 evalId={evalId}
-                categoryStats={categoryStatsForFrameworkCompliance}
+                categoryStats={frameworkStats}
                 config={evalData.config}
               />
             </>
