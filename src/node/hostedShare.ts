@@ -1,15 +1,42 @@
 import confirm from '@inquirer/confirm';
 import { z } from 'zod';
-import { HOSTED_ORIGIN } from '../constants';
-import { getEnvBool, isNonInteractive } from '../envars';
+import { getEnvBool, getEnvString, isNonInteractive, parseEnvBool } from '../envars';
 import { cloudConfig } from '../globalConfig/cloud';
 import { readGlobalConfig } from '../globalConfig/globalConfig';
-import { hasCustomDestination, hasHostedLogin, hostedShareConflict } from '../hostedShare';
-import logger from '../logger';
+import { HOSTED_ORIGIN } from '../globalConfig/hosted';
 import { fetchWithProxy } from '../util/fetch/index';
-import { requestShareLogin } from './shareBrowser';
 
 import type Eval from '../models/eval';
+
+// Cloud normally wins over an eval's sharing configuration. A saved hosted
+// login must never silently redirect a different project's upload.
+function hasCustomDestination(evaluation?: Eval): boolean {
+  const sharing = evaluation?.config.sharing;
+  // Saved evals can specify a destination outside the current process's environment.
+  const env: Record<string, string | undefined> | undefined = evaluation?.config.env;
+  const destinations = [
+    env?.PROMPTFOO_REMOTE_API_BASE_URL,
+    env?.PROMPTFOO_REMOTE_APP_BASE_URL,
+    env?.PROMPTFOO_SHARING_APP_BASE_URL,
+    getEnvString('PROMPTFOO_REMOTE_API_BASE_URL'),
+    getEnvString('PROMPTFOO_REMOTE_APP_BASE_URL'),
+    getEnvString('PROMPTFOO_SHARING_APP_BASE_URL'),
+    process.env.PROMPTFOO_CLOUD_API_URL,
+    typeof sharing === 'object' && sharing?.apiBaseUrl,
+    typeof sharing === 'object' && sharing?.appBaseUrl,
+  ];
+  return (
+    getEnvBool('PROMPTFOO_SELF_HOSTED') ||
+    parseEnvBool(env?.PROMPTFOO_SELF_HOSTED) ||
+    destinations.some((url) => url && url.replace(/\/+$/, '') !== HOSTED_ORIGIN)
+  );
+}
+
+export function hostedShareConflict(evaluation?: Eval): string | undefined {
+  if (cloudConfig.hasHostedLogin() && hasCustomDestination(evaluation)) {
+    return 'The configured sharing destination conflicts with the saved Promptfoo login. Check your sharing settings or run promptfoo auth logout.';
+  }
+}
 
 const hostedIdentity = z.object({
   app: z.object({ url: z.literal(HOSTED_ORIGIN) }),
@@ -67,6 +94,7 @@ async function checkLogin(token: string) {
 export async function ensureShareLogin(
   evaluation: Eval,
   sharingEnabled: boolean,
+  onStatus: (message: string) => void,
 ): Promise<boolean> {
   if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
     throw new Error('Sharing is disabled by PROMPTFOO_DISABLE_SHARING.');
@@ -89,7 +117,7 @@ export async function ensureShareLogin(
     return sharingEnabled;
   }
   if (saved?.apiKey) {
-    if (!hasHostedLogin()) {
+    if (!cloudConfig.hasHostedLogin()) {
       return sharingEnabled;
     }
   } else if (
@@ -105,7 +133,8 @@ export async function ensureShareLogin(
   let token = saved?.apiKey;
   let identity = token ? await checkLogin(token) : null;
   if (!identity) {
-    token = await requestShareLogin();
+    const { requestShareLogin } = await import('./shareBrowser');
+    token = await requestShareLogin(onStatus);
     identity = await checkLogin(token);
     if (!identity) {
       throw new Error('The browser credential was rejected. Sign in again.');
@@ -140,7 +169,7 @@ export async function ensureShareLogin(
       organization.id,
       tokenScope.teamId,
     );
-    logger.info('Promptfoo sign-in complete.');
+    onStatus('Promptfoo sign-in complete.');
   }
   return true;
 }

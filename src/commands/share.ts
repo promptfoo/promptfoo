@@ -10,6 +10,7 @@ import { notCloudEnabledShareInstructions } from '../node/shareInstructions';
 import {
   createShareableModelAuditUrl,
   createShareableUrl,
+  ensureShareLogin,
   getShareableModelAuditUrl,
   getShareableUrl,
   hasEvalBeenShared,
@@ -18,7 +19,6 @@ import {
   isSharingEnabled,
 } from '../share';
 import { loadDefaultConfig } from '../util/config/default';
-import { ensureShareLogin } from './shareAuth';
 import type { Command } from 'commander';
 
 // Preserve the established command-module import while the implementation lives in the node layer.
@@ -162,7 +162,11 @@ export function shareCommand(program: Command) {
           }
 
           try {
-            if (!(await ensureShareLogin(eval_, isSharingEnabled(eval_)))) {
+            if (
+              !(await ensureShareLogin(eval_, isSharingEnabled(eval_), (message) =>
+                logger.info(message),
+              ))
+            ) {
               notCloudEnabledShareInstructions();
               process.exitCode = 1;
               return;

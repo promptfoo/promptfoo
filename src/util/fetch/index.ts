@@ -5,8 +5,9 @@ import type { ConnectionOptions } from 'tls';
 import { getProxyForUrl } from 'proxy-from-env';
 import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 import cliState from '../../cliState';
-import { DEFAULT_MAX_CONCURRENCY, HOSTED_ORIGIN, VERSION } from '../../constants';
+import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
+import { isHostedOrigin } from '../../globalConfig/hosted';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
@@ -290,7 +291,7 @@ export async function fetchWithProxy(
   }
 
   // Hosted project verification and uploads must not inherit a target's insecure TLS settings.
-  const isHosted = URL.canParse(finalUrlString) && new URL(finalUrlString).origin === HOSTED_ORIGIN;
+  const isHosted = isHostedOrigin(finalUrlString);
   const tlsOptions: ConnectionOptions = {
     rejectUnauthorized: isHosted || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
   };

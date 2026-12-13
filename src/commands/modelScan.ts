@@ -12,7 +12,6 @@ import { z } from 'zod';
 import { getEnvBool, isCI } from '../envars';
 import { getAuthor } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
-import { hasHostedLogin } from '../hostedShare';
 import logger from '../logger';
 import ModelAudit from '../models/modelAudit';
 import { createShareableModelAuditUrl, isModelAuditSharingEnabled } from '../share';
@@ -640,7 +639,8 @@ async function processJsonResults(
   } else {
     // An interactive eval share must not opt unrelated model scans into uploading.
     wantsToShare =
-      cloudConfig.isEnabled() && (!hasHostedLogin() || cloudConfig.getSharing() !== false);
+      cloudConfig.isEnabled() &&
+      (!cloudConfig.hasHostedLogin() || cloudConfig.getSharing() !== false);
   }
 
   // Check if sharing is actually possible (cloud enabled or custom share URL configured)

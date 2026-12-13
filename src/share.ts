@@ -9,7 +9,6 @@ import { getDefaultShareViewBaseUrl, getShareApiBaseUrl, getShareViewBaseUrl } f
 import { getEnvBool, getEnvInt, getEnvString, isCI } from './envars';
 import { getUserEmail, setUserEmail } from './globalConfig/accounts';
 import { cloudConfig } from './globalConfig/cloud';
-import { hasHostedLogin, hostedShareConflict } from './hostedShare';
 import logger, { isDebugEnabled } from './logger';
 import {
   getStripFlags,
@@ -17,6 +16,7 @@ import {
   projectTracesForOutput,
   sanitizeResultForJsonlArtifact,
 } from './models/evalResult';
+import { hostedShareConflict } from './node/hostedShare';
 import {
   checkCloudPermissions,
   getOrgContext,
@@ -30,6 +30,8 @@ import type Eval from './models/eval';
 import type EvalResult from './models/evalResult';
 import type ModelAudit from './models/modelAudit';
 import type { Prompt, TestCase } from './types';
+
+export { ensureShareLogin } from './node/hostedShare';
 
 interface ShareDomainResult {
   domain: string;
@@ -769,7 +771,7 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
   }
 
   let email = getUserEmail();
-  if (!email && hasHostedLogin()) {
+  if (!email && cloudConfig.hasHostedLogin()) {
     // Hosted shares use the authenticated project even if it omits the user's email.
     return;
   }

@@ -3,9 +3,9 @@ import { request } from 'node:http';
 
 import opener from 'opener';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { requestShareLogin } from '../../src/commands/shareBrowser';
-import { HOSTED_ORIGIN } from '../../src/constants';
+import { HOSTED_ORIGIN } from '../../src/globalConfig/hosted';
 import logger from '../../src/logger';
+import { requestShareLogin } from '../../src/node/shareBrowser';
 
 vi.mock('opener');
 vi.mock('../../src/logger');
@@ -22,7 +22,7 @@ async function begin() {
       return { unref: vi.fn() } as unknown as ReturnType<typeof opener>;
     });
   });
-  const result = requestShareLogin();
+  const result = requestShareLogin((message) => logger.info(message));
   const url = await opened;
   expect(url.origin + url.pathname).toBe('https://promptfoo.openai.com/welcome');
   const port = Number(url.searchParams.get('cliPort'));

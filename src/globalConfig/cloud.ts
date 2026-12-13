@@ -1,5 +1,6 @@
 import logger from '../logger';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
+import { HOSTED_ORIGIN } from './hosted';
 
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
@@ -173,6 +174,13 @@ export class CloudConfig {
    */
   private resolveAuthHeaderName(): string {
     return this.config.authHeaderName || process.env.PROMPTFOO_CLOUD_AUTH_HEADER || 'Authorization';
+  }
+
+  hasHostedLogin(): boolean {
+    return (
+      this.getApiHost() === HOSTED_ORIGIN &&
+      Boolean(this.getApiKey()?.startsWith('sk-promptfoo-cli-'))
+    );
   }
 
   isEnabled(): boolean {

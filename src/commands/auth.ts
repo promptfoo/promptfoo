@@ -4,7 +4,6 @@ import dedent from 'dedent';
 import { isNonInteractive } from '../envars';
 import { getUserEmail, setUserEmail } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
-import { hasHostedLogin } from '../hostedShare';
 import logger from '../logger';
 import {
   canCreateTargets,
@@ -303,7 +302,7 @@ export function authCommand(program: Command) {
             API URL: ${chalk.cyan(sanitizeUrlForLogging(apiHost))}
             Auth header: ${chalk.cyan(cloudConfig.getAuthHeaderName())}`);
 
-        if (!apiKey || (!email && !hasHostedLogin())) {
+        if (!apiKey || (!email && !cloudConfig.hasHostedLogin())) {
           logger.info(`Not logged in. Run ${chalk.bold('promptfoo auth login')} to login.`);
           return;
         }

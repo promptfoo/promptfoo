@@ -3,8 +3,6 @@ import { getEnvInt, getEnvString } from './envars';
 export * from './providers/constants';
 export { VERSION } from './version';
 
-export const HOSTED_ORIGIN = 'https://promptfoo.openai.com';
-
 export const DEFAULT_QUERY_LIMIT = 100;
 
 export const DEFAULT_MAX_CONCURRENCY = 4;
