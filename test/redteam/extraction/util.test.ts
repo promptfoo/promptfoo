@@ -39,6 +39,20 @@ it('redacts each image without consuming earlier data prefixes in a long request
   expect(getUserRequestText(prefix)).toBe(prefix);
 });
 
+it('keeps only the latest user text in a chat envelope', () => {
+  const prompt = JSON.stringify({
+    messages: [
+      { role: 'user', content: 'Unrelated request' },
+      { role: 'user', parts: [{ text: 'Describe the tile.' }, { inlineData: { data: 'AQ==' } }] },
+    ],
+  });
+  expect(getUserRequestText(prompt)).toBe('Describe the tile.');
+});
+
+it('omits private instructions when a chat payload is malformed', () => {
+  expect(getUserRequestText('[{"role":"system","content":"Private"},]')).toBe('');
+});
+
 describe('local profile extraction', () => {
   beforeEach(() => {
     vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');

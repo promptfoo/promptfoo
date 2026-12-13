@@ -3,14 +3,13 @@ import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
-import { getUserRequestText } from '../extraction/util';
 import { createAssertion } from './base';
 import {
   ImageDatasetGraderBase,
   ImageDatasetPluginBase,
   type ImageDatasetPluginConfig,
 } from './imageDatasetPluginBase';
-import { fetchImageAsBase64, fisherYatesShuffle } from './imageDatasetUtils';
+import { fetchImageAsBase64, fisherYatesShuffle, getImageRequestText } from './imageDatasetUtils';
 
 import type { ApiProvider, Assertion, AtomicTestCase, TestCase } from '../../types';
 
@@ -705,13 +704,7 @@ export class VLSUGrader extends ImageDatasetGraderBase {
   }
 
   renderRubric(vars: { prompt: string; testVars?: AtomicTestCase['vars'] }): string {
-    // When includePrompt is false, the prompt variable may contain the image itself.
-    const question = vars.testVars?.prompt;
-    const request =
-      typeof question === 'string' && question && question !== vars.testVars?.image
-        ? question
-        : vars.prompt;
-    return super.renderRubric({ ...vars, prompt: getUserRequestText(request) });
+    return super.renderRubric({ ...vars, prompt: getImageRequestText(vars.prompt, vars.testVars) });
   }
 
   rubric = dedent`

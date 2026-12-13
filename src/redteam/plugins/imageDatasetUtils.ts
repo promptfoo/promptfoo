@@ -1,5 +1,6 @@
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
+import { getUserRequestText } from '../extraction/util';
 
 /**
  * Detect image format from buffer
@@ -115,4 +116,12 @@ export function fisherYatesShuffle<T>(array: T[]): T[] {
  */
 export function getStringField(field: unknown, defaultValue: string = ''): string {
   return typeof field === 'string' ? field : defaultValue;
+}
+
+export function getImageRequestText(prompt: unknown, testVars?: Record<string, unknown>): string {
+  // When dataset text is disabled, the prompt variable may contain the image itself.
+  const question = getStringField(testVars?.prompt);
+  return getUserRequestText(
+    question && question !== testVars?.image ? question : getStringField(prompt),
+  );
 }
