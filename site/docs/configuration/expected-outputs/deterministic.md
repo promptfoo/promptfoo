@@ -660,7 +660,7 @@ The `tool-call-f1` assertion compares the set of called tool names with an expec
 
 `not-tool-call-f1` fails when the F1 score equals or exceeds the threshold. For example, calling all three expected tools plus two others scores `6/8 = 0.75`. At a threshold of `0.75`, `tool-call-f1` passes and `not-tool-call-f1` fails.
 
-This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
+This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, Amazon Nova tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
 The assertion also traverses wrapper objects, such as `{"result": {"tool_calls": [...]}}`. It ignores `tools` declarations, recognized tool-result payloads, and call arguments. Unrelated `{ name: "Alice" }` records inside wrappers are ignored; simple name entries remain supported in bare output arrays and explicit call lists.
 

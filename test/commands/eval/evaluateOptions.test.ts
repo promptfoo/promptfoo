@@ -486,6 +486,29 @@ it('renders direct and nested credentials for the resumed Tempo request without 
   expect(JSON.stringify(saved?.config)).not.toContain('rotated-');
 });
 
+it.each([
+  { flags: {}, expected: ['Hello Alice'] },
+  { flags: { filterFirstN: 2 }, expected: ['Hello Alice', 'Hello Bob'] },
+  { flags: { filterRange: '1:' }, expected: ['Hello Bob'] },
+])('keeps the configured first tests on resume with $flags', async ({ flags, expected }) => {
+  const config = { tests, commandLineOptions: { filterFirstN: 1 } };
+  const result = await run(config, flags);
+  expect((await outputs(result)).sort()).toEqual(expected);
+  const empty = await Eval.create(result.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: result.runtimeOptions,
+  });
+  saved.push(empty);
+  const replay = await resume(empty.id, { filterFirstN: 3 });
+  expect((await outputs(replay)).sort()).toEqual(expected);
+});
+
+it('applies the configured first tests per scenario and honors a CLI override', async () => {
+  const scenarios = ['A', 'B'].map((description) => ({ description, config: [{}], tests }));
+  const config = { scenarios, commandLineOptions: { filterFirstN: 1 } };
+  expect(await outputs(await run(config))).toEqual(['Hello Alice', 'Hello Alice']);
+  expect(await outputs(await run(config, { filterFirstN: 2 }))).toHaveLength(4);
+});
+
 it('uses the configured sample seed to select two known inputs', async () => {
   const config = { tests, commandLineOptions: { filterSample: 2, filterSampleSeed: '42' } };
   expect(await outputs(await run(config))).toEqual(['Hello Bob', 'Hello Carol']);
@@ -498,6 +521,7 @@ it.each([
     flags: { filterMetadata: 'category=keep', filterRange: '0:1' },
     expected: ['Hello implicit'],
   },
+  { config: { commandLineOptions: { filterFirstN: 1 } }, flags: {}, expected: ['Hello implicit'] },
   { config: {}, flags: { filterMetadata: 'category=drop' }, expected: [] },
   { config: {}, flags: { filterPattern: 'no match' }, expected: [] },
   { config: {}, flags: { filterRange: '1:2' }, expected: [] },

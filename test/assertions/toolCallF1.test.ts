@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
 import { handleToolCallF1 } from '../../src/assertions/toolCallF1';
 import { withCacheEnabled } from '../../src/cache';
+import { novaOutputFromMessage } from '../../src/providers/bedrock/util';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { mockHttp } from '../providers/mockHttp';
 
@@ -130,6 +131,9 @@ describe('tool-call-f1', () => {
     const flightBlock = { type: 'tool_use', id: 'toolu_02', name: 'book_flight', input: {} };
     const weatherCall = { functionCall: { name: 'get_weather', args: { city: 'NYC' } } };
     const flightCall = { functionCall: { name: 'book_flight', args: {} } };
+    const novaCall = { toolUseId: 'tooluse_01', name: 'get_weather', input: { city: 'NYC' } };
+    const novaFlight = { toolUseId: 'tooluse_02', name: 'book_flight', input: {} };
+    const content = [{ toolUse: novaCall }, { toolUse: novaFlight }];
 
     it.each([
       ['OpenAI function calls and simple names', [weather, { name: 'book_flight' }], both],
@@ -156,6 +160,13 @@ describe('tool-call-f1', () => {
         { toolCall: { functionCalls: [weatherCall.functionCall, flightCall.functionCall] } },
         both,
       ],
+      ['Amazon Nova tool use', novaCall, ['get_weather']],
+      ['Amazon Nova serialized call', JSON.stringify(novaCall), ['get_weather']],
+      [
+        'Amazon Nova calls joined by blank lines',
+        novaOutputFromMessage({ output: { message: { role: 'assistant', content } } }),
+        both,
+      ],
     ])('extracts tool names from %s', async (_, output, expected) => {
       expect(await grade(output, expected)).toMatchObject({ pass: true, score: 1 });
     });
@@ -165,6 +176,10 @@ describe('tool-call-f1', () => {
       { tool_calls: [] },
       { type: 'message', name: 'get_weather' },
       { name: 'get_weather' },
+      { name: 'get_weather', input: { city: 'NYC' } },
+      { ...novaCall, toolUseId: '' },
+      { ...novaCall, type: 'message' },
+      { name: 'get_weather', toolUseId: 'tooluse_01' },
       { type: 'function_call' },
       { type: 'function_call', name: 42 },
       '{"type":"function_call","name":',
@@ -181,6 +196,16 @@ describe('tool-call-f1', () => {
       ['OpenAI', { result: { tool_calls: [{ function: { name: 'get_weather' } }] } }],
       ['Responses', { output: [{ type: 'function_call', name: 'get_weather' }] }],
       ['Anthropic', { message: { content: [{ type: 'tool_use', name: 'get_weather' }] } }],
+      [
+        'Amazon Nova',
+        {
+          result: {
+            toolUseId: 'tooluse_01',
+            name: 'get_weather',
+            input: { functionCall: { name: 'payload_value' } },
+          },
+        },
+      ],
       ['Google Live', { result: { toolCall: { functionCalls: [{ name: 'get_weather' }] } } }],
     ])('finds %s calls inside wrappers and serialized blocks', async (_format, output) => {
       for (const value of [

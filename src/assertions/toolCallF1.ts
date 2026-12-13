@@ -273,8 +273,14 @@ function collectToolNames(output: unknown, names: Set<string>): void {
       continue;
     }
 
+    // Nova serializes the toolUse payload without a type field.
+    const novaCall =
+      obj.type === undefined &&
+      typeof obj.toolUseId === 'string' &&
+      obj.toolUseId.trim() !== '' &&
+      'input' in obj;
     let name: unknown;
-    if (obj.type === 'tool_use' || obj.type === 'function_call') {
+    if (obj.type === 'tool_use' || obj.type === 'function_call' || novaCall) {
       name = obj.name;
     } else if ('functionCall' in obj) {
       name = (obj.functionCall as Record<string, unknown> | null)?.name;
