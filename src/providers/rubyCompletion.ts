@@ -160,7 +160,7 @@ export class RubyProvider implements ApiProvider {
 
     abortSignal?.throwIfAborted();
     validateScriptResult(apiType, functionName, result, 'Ruby');
-    if (shouldCacheScriptResult(result, 'Ruby')) {
+    if (shouldCacheScriptResult(result, 'Ruby', isCacheEnabled())) {
       await cache.set(cacheKey, JSON.stringify(result));
     }
     return applyFreshCallApiMetadata(apiType, result, 'Ruby');

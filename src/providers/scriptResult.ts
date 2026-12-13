@@ -1,4 +1,3 @@
-import { isCacheEnabled } from '../cache';
 import logger from '../logger';
 
 import type { CallApiContextParams, ProviderOptions } from '../types/providers';
@@ -37,19 +36,23 @@ function hasScriptResultProperty(
   );
 }
 
-export function shouldCacheScriptResult(result: any, language: ScriptLanguage): boolean {
+export function shouldCacheScriptResult(
+  result: any,
+  language: ScriptLanguage,
+  cacheEnabled: boolean,
+): boolean {
   // Inherited errors cannot make an otherwise valid result ineligible for caching.
   const hasError =
     hasScriptResultProperty(result, 'error') &&
     result.error !== null &&
     result.error !== undefined &&
     result.error !== '';
-  if (isCacheEnabled() && !hasError) {
+  if (cacheEnabled && !hasError) {
     logger.debug(`${language}Provider caching result`);
     return true;
   }
   logger.debug(
-    `${language}Provider not caching result: ${isCacheEnabled() ? (hasError ? 'has error' : 'unknown reason') : 'cache disabled'}`,
+    `${language}Provider not caching result: ${cacheEnabled ? 'has error' : 'cache disabled'}`,
   );
   return false;
 }

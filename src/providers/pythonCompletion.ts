@@ -252,7 +252,7 @@ export class PythonProvider implements ApiProvider {
     const result = await this.pool!.execute(functionName, args);
 
     validateScriptResult(apiType, functionName, result, 'Python');
-    if (shouldCacheScriptResult(result, 'Python')) {
+    if (shouldCacheScriptResult(result, 'Python', isCacheEnabled())) {
       await cache.set(cacheKey, JSON.stringify(result));
     }
     return applyFreshCallApiMetadata(apiType, result, 'Python');
