@@ -149,11 +149,8 @@
       "tinypool": "^2.2.0",
       "webpack-dev-server": "^6.1.0"
     },
-    "@openai/agents-core@0.22.0": {
-      "tar": "^8.0.2"
-    },
-    "@openai/agents-core@0.23.0": {
-      "tar": "^8.0.4"
+    "@openai/agents-core@>=0.23.0 <0.23.3": {
+      "tar": "^8.1.0"
     },
     "@opencode-ai/sdk": {
       "cross-spawn": "^8.0.0"
