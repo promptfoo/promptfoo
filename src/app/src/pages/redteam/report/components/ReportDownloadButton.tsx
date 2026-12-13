@@ -12,7 +12,6 @@ import { Spinner } from '@app/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { useTelemetry } from '@app/hooks/useTelemetry';
-import { downloadBlob } from '@app/utils/downloadBlob';
 import { displayNameOverrides } from '@promptfoo/redteam/constants';
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import { getPluginIdFromResult, getStrategyIdFromTest } from '../components/shared';
@@ -104,7 +103,12 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
       });
       const link = document.createElement('a');
       if (link.download !== undefined) {
-        downloadBlob(blob, getFilename(format), link);
+        const url = URL.createObjectURL(blob);
+        link.setAttribute('href', url);
+        link.setAttribute('download', getFilename(format));
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
       }
     } catch (error) {
       console.error(format === 'csv' ? 'Error generating CSV:' : 'Error generating JSON:', error);
