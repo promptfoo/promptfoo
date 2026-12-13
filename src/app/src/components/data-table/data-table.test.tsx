@@ -180,6 +180,18 @@ it('preserves the first filter when changing or removing a second filter default
   expect(displayedNames()).toEqual(originalOrder);
 });
 
+it('resets the text operator when clearing a header filter', async () => {
+  const user = userEvent.setup();
+  render(<DataTable {...table} />);
+  await user.click(button('Filter Name'));
+  await choose(user, 'Operator for Name filter', 'ends with');
+  await user.type(nameFilter(), 'fox');
+  expect(displayedNames()).toEqual(['Red fox']);
+  await user.click(button('Clear'));
+  await user.type(nameFilter(), 'Red');
+  expect(displayedNames().sort()).toEqual(['Red fox', 'Red kite']);
+});
+
 it('rehydrates text and select filters set from headers when the toolbar reopens', async () => {
   const user = userEvent.setup();
   render(<DataTable {...table} />);

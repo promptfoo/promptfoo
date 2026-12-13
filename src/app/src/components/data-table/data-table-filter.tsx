@@ -425,7 +425,7 @@ export function DataTableHeaderFilter<TData>({
     column.setFilterValue(nextValue === '' ? undefined : next);
   }
 
-  const handleClearFilter = () => setFilterValue(isSelectFilter ? 'equals' : operator, '');
+  const handleClearFilter = () => setFilterValue(isSelectFilter ? 'equals' : 'contains', '');
 
   const handleOperatorChange = (nextOperator: FilterOperator) => {
     setFilterValue(nextOperator, nextOperator === 'isAny' ? multiSelectValues : singleValue);
