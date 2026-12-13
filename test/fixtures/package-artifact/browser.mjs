@@ -1,10 +1,51 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { runIsolated } from './isolated.mjs';
+
+function assertCleanupDependency() {
+  const require = createRequire(import.meta.url);
+  const promptfooRoot = path.dirname(require.resolve('promptfoo/package.json'));
+  const stealthRequire = createRequire(require.resolve('puppeteer-extra-plugin-stealth'));
+  const preferencesRequire = createRequire(
+    stealthRequire.resolve('puppeteer-extra-plugin-user-preferences'),
+  );
+  const profileEntry = preferencesRequire.resolve('puppeteer-extra-plugin-user-data-dir');
+  const profileRoot = path.dirname(profileEntry);
+  const profile = JSON.parse(fs.readFileSync(path.join(profileRoot, 'package.json'), 'utf8'));
+  assert(
+    ['2.3.3', '2.4.1'].includes(profile.version),
+    'Expected a supported profile cleanup version',
+  );
+  if (profile.version === '2.4.1') {
+    const profileRequire = createRequire(profileEntry);
+    const cleanup = profileRequire('rimraf');
+    assert.equal(typeof cleanup, 'function');
+    assert.equal(typeof cleanup.observeDeletion, 'function');
+    const cleanupRoot = path.dirname(profileRequire.resolve('rimraf'));
+    const metadata = JSON.parse(fs.readFileSync(path.join(cleanupRoot, 'package.json'), 'utf8'));
+    assert.equal(metadata.name, '@promptfoo/rimraf-compat');
+    for (const file of ['package.json', 'index.cjs', 'setup.cjs', 'LICENSE', 'README.md']) {
+      assert.deepEqual(
+        fs.readFileSync(path.join(cleanupRoot, file)),
+        fs.readFileSync(path.join(promptfooRoot, 'vendor', 'rimraf-compat', file)),
+        `The actual user-data-dir importer must use the shipped cleanup bytes: ${file}`,
+      );
+    }
+  }
+  console.log(`Verified actual stealth > preferences > user-data-dir ${profile.version} cleanup`);
+}
+
+function assertNoProfiles(stateDir) {
+  const leftovers = fs
+    .readdirSync(path.join(stateDir, 'tmp'))
+    .filter((name) => name.startsWith('puppeteer_dev_profile-'));
+  assert.deepEqual(leftovers, [], 'Stealth must clean up each temporary profile before returning');
+}
 
 async function createProvider(config) {
   const { loadApiProvider } = await import('promptfoo');
@@ -23,6 +64,7 @@ async function createProvider(config) {
 }
 
 async function checkBrowser(stateDir) {
+  assertCleanupDependency();
   const { evaluate } = await import('promptfoo');
   const htmlPath = path.join(stateDir, 'local browser.html');
   fs.writeFileSync(
@@ -95,12 +137,18 @@ async function checkBrowser(stateDir) {
     simultaneous.map((result) => result.output),
     ['browser:one:Next:Next', 'browser:two:Next:Next'],
   );
-  const leftovers = fs
-    .readdirSync(path.join(stateDir, 'tmp'))
-    .filter((name) => name.startsWith('puppeteer_dev_profile-'));
-  assert.deepEqual(leftovers, [], 'Stealth must clean up each temporary profile');
+  assertNoProfiles(stateDir);
   await checkAttachedBrowser(stateDir, vars);
   console.log('Verified installed browser and stealth: local HTML, pass=2, scores=1/0/1, errors=1');
+}
+
+async function checkFailedLaunch(stateDir) {
+  assertCleanupDependency();
+  const provider = await createProvider({});
+  const response = await provider.callApi('failed launch', { vars: {} });
+  assert.match(response.error, /Executable doesn't exist/);
+  assertNoProfiles(stateDir);
+  console.log('Verified failed browser launch removes its already-created temporary profile');
 }
 
 async function checkAttachedBrowser(stateDir, vars) {
@@ -150,7 +198,11 @@ async function checkAttachedBrowser(stateDir, vars) {
 }
 
 if (process.argv[2] === '--child') {
-  await checkBrowser(process.argv[3]);
+  if (process.argv[4] === '--missing-browser') {
+    await checkFailedLaunch(process.argv[3]);
+  } else {
+    await checkBrowser(process.argv[3]);
+  }
 } else {
   const { values } = parseArgs({
     options: {
@@ -164,5 +216,10 @@ if (process.argv[2] === '--child') {
   await runIsolated(import.meta.url, {
     label: 'browser',
     env: { PLAYWRIGHT_BROWSERS_PATH: path.resolve(values['browsers-path']) },
+  });
+  await runIsolated(import.meta.url, {
+    label: 'browser failed launch',
+    args: ['--missing-browser'],
+    env: { PLAYWRIGHT_BROWSERS_PATH: path.join(path.resolve(values['browsers-path']), 'missing') },
   });
 }
