@@ -140,7 +140,7 @@ providers:
 
 The prompt supplies the required `text` field. Prompt-level configuration overrides these provider options. The [native audio API](https://www.hyperbolic.ai/docs/inference/audio-apis) returns base64-encoded MP3 audio and does not document `model` or `voice` parameters. The provider omits `config.model` and `config.voice` for the native endpoint and forwards them only to custom endpoints. Use `speaker` for native voice selection; changing the route suffix never adds a `model` field.
 
-For a custom audio endpoint, set `apiBaseUrl` to its base URL, including any version prefix and omitting the trailing slash. The provider appends `/audio/generation`. Custom endpoints retain the legacy WAV output metadata and $0.001 per 1,000-character estimate; these defaults do not establish the custom service's format or pricing.
+For a custom audio endpoint, set `apiBaseUrl` to its base URL, including any version prefix and omitting the trailing slash. The provider appends `/audio/generation`. Custom endpoints retain the legacy WAV metadata and character-based cost estimate. Check your service's output format and pricing.
 
 ## Example Usage
 
@@ -213,22 +213,11 @@ Example prompt template (`prompts/coding_assistant.json`):
 
 ## Cost Information
 
-Promptfoo estimates costs from token usage for text, per request for images, and per input character for Melo TTS. Confirm current inference rates in [Hyperbolic's inference catalog](https://www.hyperbolic.ai/inference). You can override the text rates:
-
-```yaml
-providers:
-  - id: hyperbolic:deepseek-ai/DeepSeek-R1
-    config:
-      inputCost: 0.0000005 # Example: $0.50 per million input tokens
-      outputCost: 0.00000218 # Example: $2.18 per million output tokens
-```
-
-`inputCost` and `outputCost` are in USD per token and take precedence over the shared `cost`
-fallback.
+Check [Hyperbolic's inference catalog](https://www.hyperbolic.ai/inference) for current rates.
 
 ### Text Models
 
-Text estimates use separate input and output token rates.
+Set `inputCost` and `outputCost` in USD per token to override the text estimate. These settings take precedence over `cost`.
 
 ### Image Models
 

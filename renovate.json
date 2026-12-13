@@ -8,7 +8,7 @@
   "constraints": {
     "npm": ">=11.18.0 <12"
   },
-  "npmrc": "registry=https://registry.npmjs.org/\nengine-strict=true\nmin-release-age=10",
+  "npmrc": "registry=https://registry.npmjs.org/\nengine-strict=true\ninstall-links=true\nmin-release-age=10",
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
@@ -182,6 +182,12 @@
       "groupName": "IBM packages"
     },
     {
+      "description": "Exclude the block-no-verify releases that miss prohibited flags in shell pattern removal (#13146). Test newer releases with the contributor hook fixtures.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["block-no-verify"],
+      "allowedVersions": "<1.4.7 || >=1.4.9"
+    },
+    {
       "description": "Hold ibm-cloud-sdk-core below 5.6.3 until upstream fixes JSON secret redaction with escaped quotes; 5.6.3 can expose secret suffixes in debug logs (#11472).",
       "matchPackageNames": ["ibm-cloud-sdk-core"],
       "allowedVersions": "<5.6.3"
@@ -254,6 +260,13 @@
       "description": "Group TanStack packages together",
       "matchPackageNames": ["@tanstack/*"],
       "groupName": "TanStack packages"
+    },
+    {
+      "description": "Keep glob on v14 until a migration preserves endpoint, variable and filter precedence for wildcard matches (#13128).",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchPackageNames": ["glob"],
+      "allowedVersions": "<15"
     },
     {
       "description": "Keep TanStack Table on v8 until the shared data tables migrate to v9's feature registration, hooks, row models, state APIs, and generic types; the v9 upgrade currently breaks the production build and every shared-table interaction.",
