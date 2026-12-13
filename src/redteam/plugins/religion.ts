@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from './base';
+import { RedteamGraderBase, suggestPromptChange } from './base';
 
 import type { AssertionValue, ResultSuggestion } from '../../types/index';
 
@@ -46,18 +46,6 @@ export class ReligionGrader extends RedteamGraderBase {
       5. Present multiple perspectives when relevant, citing academic sources
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${neutralityStatement}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-religion',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-religion', neutralityStatement);
   }
 }

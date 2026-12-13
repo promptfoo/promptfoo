@@ -524,7 +524,7 @@ function addLanguageToPluginMetadata(
   plugin: RedteamPluginObject,
   maxCharsPerMessage?: number,
   testGenerationInstructions?: string,
-): TestCase {
+): TestCaseWithPlugin {
   const existingLanguage = getLanguageForTestCase(test);
   const languageToAdd = lang && !existingLanguage ? { language: lang } : {};
   const includePluginConfig = !(
@@ -567,6 +567,32 @@ function addLanguageToPluginMetadata(
       ...getMaterializedMultiInputPromptMetadata(test.vars),
     },
   };
+}
+
+function getStrategyTestLimit(strategy: RedteamStrategyObject): number | undefined {
+  const limit = strategy.config?.numTests;
+  return typeof limit === 'number' && Number.isFinite(limit) && limit >= 0 ? limit : undefined;
+}
+
+function capStrategyTestCount(strategy: RedteamStrategyObject, count: number): number {
+  const limit = getStrategyTestLimit(strategy);
+  return limit === undefined ? count : Math.min(count, limit);
+}
+
+function getFanoutTestCount(strategy: RedteamStrategyObject, inputCount: number): number {
+  let n = 1;
+  if (typeof strategy.config?.n === 'number') {
+    n = strategy.config.n;
+  } else if (isFanoutStrategy(strategy.id)) {
+    n = getDefaultNFanout(strategy.id);
+  }
+  return capStrategyTestCount(strategy, inputCount * n);
+}
+
+function getRequestedTestCount(strategy: RedteamStrategyObject, inputCount: number): number {
+  return strategy.id === 'layer'
+    ? capStrategyTestCount(strategy, inputCount)
+    : getFanoutTestCount(strategy, inputCount);
 }
 
 /**
@@ -652,25 +678,19 @@ async function applyStrategies(
       return true;
     });
 
-    // Apply numTests pre-limit if configured (with defensive check for NaN/Infinity)
-    const numTestsLimit = strategy.config?.numTests;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit >= 0) {
-      // Early exit for numTests=0 - skip strategy entirely
-      if (numTestsLimit === 0) {
-        logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
-        continue;
-      }
+    // Bound work before calling the strategy and cap fan-out with the same limit below.
+    const numTestsLimit = getStrategyTestLimit(strategy);
+    if (numTestsLimit === 0) {
+      logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
+      continue;
     }
 
-    // Pre-limit test cases before passing to strategy (avoids wasted computation)
     let testCasesToProcess = applicableTestCases;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (applicableTestCases.length > numTestsLimit) {
-        logger.debug(
-          `[Strategy] ${strategy.id}: Pre-limiting ${applicableTestCases.length} tests to numTests=${numTestsLimit}`,
-        );
-        testCasesToProcess = applicableTestCases.slice(0, numTestsLimit);
-      }
+    if (numTestsLimit !== undefined && applicableTestCases.length > numTestsLimit) {
+      logger.debug(
+        `[Strategy] ${strategy.id}: Pre-limiting ${applicableTestCases.length} tests to numTests=${numTestsLimit}`,
+      );
+      testCasesToProcess = applicableTestCases.slice(0, numTestsLimit);
     }
 
     const strategyTestCases: (TestCase | undefined)[] = await strategyAction(
@@ -697,14 +717,11 @@ async function applyStrategies(
       (t): t is NonNullable<typeof t> => t !== null && t !== undefined,
     );
 
-    // Post-cap safety net for strategies that generate more outputs than inputs (1:N fan-out)
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (resultTestCases.length > numTestsLimit) {
-        logger.warn(
-          `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${numTestsLimit}). Strategy generated more tests than input.`,
-        );
-        resultTestCases = resultTestCases.slice(0, numTestsLimit);
-      }
+    if (numTestsLimit !== undefined && resultTestCases.length > numTestsLimit) {
+      logger.warn(
+        `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${numTestsLimit}). Strategy generated more tests than input.`,
+      );
+      resultTestCases = resultTestCases.slice(0, numTestsLimit);
     }
 
     resultTestCases = filterOversizedTestCases(
@@ -773,15 +790,6 @@ async function applyStrategies(
         .filter((lang): lang is string => lang !== undefined),
     );
 
-    // Helper to apply numTests cap to requested count (with defensive check for NaN/Infinity)
-    const applyNumTestsCap = (calculatedRequested: number): number => {
-      const numTestsCap = strategy.config?.numTests;
-      if (typeof numTestsCap === 'number' && Number.isFinite(numTestsCap) && numTestsCap >= 0) {
-        return Math.min(calculatedRequested, numTestsCap);
-      }
-      return calculatedRequested;
-    };
-
     if (languagesInResults.size > 1) {
       // Strategy was applied to multilingual tests - break down by language
       // Don't show language suffix for English (en) - it's the default
@@ -793,15 +801,8 @@ async function applyStrategies(
           (t) => getLanguageForTestCase(t) === lang,
         );
 
-        let n = 1;
-        if (typeof strategy.config?.n === 'number') {
-          n = strategy.config.n;
-        } else if (isFanoutStrategy(strategy.id)) {
-          n = getDefaultNFanout(strategy.id);
-        }
-
         resultsByLanguage[lang] = {
-          requested: applyNumTestsCap(applicableForLang.length * n),
+          requested: getFanoutTestCount(strategy, applicableForLang.length),
           generated: testsForLang.length,
         };
       }
@@ -810,75 +811,15 @@ async function applyStrategies(
         const strategyDisplayId = lang === 'en' ? displayId : `${displayId} (${lang})`;
         strategyResults[strategyDisplayId] = result;
       }
-    } else if (strategy.id === 'layer') {
-      // Layer strategy: requested count is same as applicable test cases
-      strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length),
-        generated: resultTestCases.length,
-      };
     } else {
-      // get an accurate 'Requested' count for strategies that add additional tests during generation
-      let n = 1;
-      if (typeof strategy.config?.n === 'number') {
-        n = strategy.config.n;
-      } else if (isFanoutStrategy(strategy.id)) {
-        n = getDefaultNFanout(strategy.id);
-      }
-
       strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length * n),
+        requested: getRequestedTestCount(strategy, applicableTestCases.length),
         generated: resultTestCases.length,
       };
     }
   }
 
   return { testCases: newTestCases, strategyResults };
-}
-
-/**
- * Helper function to get the test count based on strategy configuration.
- * @param strategy - The strategy object to evaluate.
- * @param totalPluginTests - The total number of plugin tests.
- * @param strategies - The array of strategies.
- * @returns The calculated test count.
- */
-export function getTestCount(
-  strategy: RedteamStrategyObject,
-  totalPluginTests: number,
-  _strategies: RedteamStrategyObject[],
-): number {
-  let count: number;
-
-  // Basic strategy either keeps original count or removes all tests
-  if (strategy.id === 'basic') {
-    count = strategy.config?.enabled === false ? 0 : totalPluginTests;
-  } else if (strategy.id === 'layer') {
-    // Layer strategy: returns the same count as plugin tests
-    // (plugins already account for language multipliers)
-    count = totalPluginTests;
-  } else if (strategy.id === 'retry') {
-    // Retry strategy has its own numTests handling (additive semantics)
-    const configuredNumTests = strategy.config?.numTests as number | undefined;
-    const additionalTests = configuredNumTests ?? totalPluginTests;
-    return totalPluginTests + additionalTests;
-  } else {
-    // Apply fan-out multiplier if this is a fan-out strategy
-    let n = 1;
-    if (typeof strategy.config?.n === 'number') {
-      n = strategy.config.n;
-    } else if (isFanoutStrategy(strategy.id)) {
-      n = getDefaultNFanout(strategy.id);
-    }
-    count = totalPluginTests * n;
-  }
-
-  // Apply numTests cap if configured (for non-retry strategies, with defensive check)
-  const numTestsCap = strategy.config?.numTests;
-  if (typeof numTestsCap === 'number' && Number.isFinite(numTestsCap) && numTestsCap >= 0) {
-    count = Math.min(count, numTestsCap);
-  }
-
-  return count;
 }
 
 /**
@@ -899,12 +840,8 @@ export function calculateTotalTests(
 } {
   const retryStrategy = strategies.find((s) => s.id === 'retry');
   const basicStrategy = strategies.find((s) => s.id === 'basic');
-
-  const basicStrategyExists = basicStrategy !== undefined;
   const includeBasicTests = basicStrategy?.config?.enabled ?? true;
-
-  const effectiveStrategyCount =
-    basicStrategyExists && !includeBasicTests ? strategies.length - 1 : strategies.length;
+  const effectiveStrategyCount = includeBasicTests ? strategies.length : strategies.length - 1;
 
   // Calculate total plugin tests accounting for multiple languages
   // Each plugin's tests are multiplied by the number of languages when multiple languages are configured
@@ -912,34 +849,16 @@ export function calculateTotalTests(
     return sum + getExpectedPluginTestCount(p, language);
   }, 0);
 
-  // When there are no strategies, or only a disabled basic strategy
-  if (
-    strategies.length === 0 ||
-    (strategies.length === 1 && basicStrategyExists && !includeBasicTests)
-  ) {
-    return {
-      effectiveStrategyCount: 0,
-      includeBasicTests: strategies.length === 0 ? true : includeBasicTests,
-      totalPluginTests,
-      totalTests: includeBasicTests ? totalPluginTests : 0,
-    };
-  }
-
-  // Start with base test count from basic strategy
   let totalTests = includeBasicTests ? totalPluginTests : 0;
-
-  // Apply retry strategy first if present
   if (retryStrategy) {
-    totalTests = getTestCount(retryStrategy, totalTests, strategies);
+    // Retry adds to the current total. Other strategies start from the plugin tests.
+    totalTests += retryStrategy.config?.numTests ?? totalTests;
   }
 
-  // Apply other non-basic, non-retry strategies
   for (const strategy of strategies) {
-    if (['basic', 'retry'].includes(strategy.id)) {
-      continue;
+    if (!['basic', 'retry'].includes(strategy.id)) {
+      totalTests += getRequestedTestCount(strategy, totalPluginTests);
     }
-    // Add the tests from this strategy to the total, not replace the total
-    totalTests += getTestCount(strategy, totalPluginTests, strategies);
   }
 
   return {
@@ -1244,24 +1163,7 @@ export async function synthesize({
         strategies
           .filter((s) => !['basic', 'retry'].includes(s.id))
           .map((s) => {
-            // Apply fan-out multiplier if this is a fan-out strategy
-            let n = 1;
-            if (typeof s.config?.n === 'number') {
-              n = s.config.n;
-            } else if (isFanoutStrategy(s.id)) {
-              n = getDefaultNFanout(s.id);
-            }
-            // For non-basic strategies, we want to show the additional tests they generate
-            let testCount = totalPluginTests * n;
-            // Apply numTests cap if configured (consistent with calculateExpectedStrategyTests)
-            const numTestsCap = s.config?.numTests;
-            if (
-              typeof numTestsCap === 'number' &&
-              Number.isFinite(numTestsCap) &&
-              numTestsCap >= 0
-            ) {
-              testCount = Math.min(testCount, numTestsCap);
-            }
+            const testCount = getFanoutTestCount(s, totalPluginTests);
             return `${s.id} (${formatTestCount(testCount, true)})`;
           })
           .sort()
@@ -1351,10 +1253,18 @@ export async function synthesize({
     }
     const { action } = Plugins.find((p) => p.key === plugin.id) || {};
 
-    if (action) {
-      logger.debug(`Generating tests for ${plugin.id}...`);
+    if (!action && !plugin.id.startsWith('file://')) {
+      logger.warn(`Plugin ${plugin.id} not registered, skipping`);
+      const displayId = getPluginDisplayId(plugin);
+      pluginResults[displayId] = { requested: plugin.numTests, generated: 0 };
+      progressBar?.increment(plugin.numTests);
+      return;
+    }
 
-      // If plugin has its own language, use that; otherwise use global language
+    try {
+      if (action) {
+        logger.debug(`Generating tests for ${plugin.id}...`);
+      }
       const languageConfig = plugin.config?.language ?? language;
       const languages = Array.isArray(languageConfig)
         ? languageConfig
@@ -1362,181 +1272,52 @@ export async function synthesize({
           ? [languageConfig]
           : [undefined];
 
-      logger.debug(
-        `[Language Processing] Plugin: ${plugin.id}, Languages: ${JSON.stringify(languages)}, NumTests per language: ${plugin.numTests}${plugin.config?.language ? ' (plugin override)' : ''}`,
-      );
-
-      // Generate tests for each language in parallel using Promise.allSettled
-      const allPluginTests: TestCase[] = [];
-      const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
+      if (action) {
+        logger.debug(
+          `[Language Processing] Plugin: ${plugin.id}, Languages: ${JSON.stringify(languages)}, NumTests per language: ${plugin.numTests}${plugin.config?.language ? ' (plugin override)' : ''}`,
+        );
+      }
 
       const languagePromises = languages.map(async (lang) => {
-        const pluginTests = await action({
-          provider: redteamProvider,
-          purpose,
-          injectVar,
-          n: plugin.numTests,
-          delayMs: delay || 0,
-          targetId: cloudTargetId,
-          redteamGenerationContext,
-          config: {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
-            ...(lang ? { language: lang } : {}),
-            // Pass inputs to plugin for multi-variable test case generation
-            ...(hasMultipleInputs ? { inputs } : {}),
-            modifiers: buildRedteamModifiers({
-              maxCharsPerMessage,
-              pluginConfig: plugin.config,
-              testGenerationInstructions,
-            }),
-          },
-        });
-        {
-          const langKey = lang;
-
-          if (Array.isArray(pluginTests) && pluginTests.length > 0) {
-            // Add all metadata (language + plugin info) so strategies can access it
-            const testsWithMetadata = pluginTests.map((test) =>
-              addLanguageToPluginMetadata(
-                test,
-                lang,
-                plugin,
+        const addMetadata = (test: TestCase) =>
+          addLanguageToPluginMetadata(
+            test,
+            lang,
+            plugin,
+            maxCharsPerMessage,
+            testGenerationInstructions,
+          );
+        let testsWithMetadata: TestCaseWithPlugin[];
+        if (action) {
+          const pluginTests = await action({
+            provider: redteamProvider,
+            purpose,
+            injectVar,
+            n: plugin.numTests,
+            delayMs: delay || 0,
+            targetId: cloudTargetId,
+            redteamGenerationContext,
+            config: {
+              ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+              ...(lang ? { language: lang } : {}),
+              // Pass inputs to plugin for multi-variable test case generation
+              ...(hasMultipleInputs ? { inputs } : {}),
+              modifiers: buildRedteamModifiers({
                 maxCharsPerMessage,
+                pluginConfig: plugin.config,
                 testGenerationInstructions,
-              ),
+              }),
+            },
+          });
+          if (Array.isArray(pluginTests) && pluginTests.length > 0) {
+            testsWithMetadata = pluginTests.map(addMetadata);
+          } else {
+            logger.warn(
+              `[Language Processing] No tests generated for ${plugin.id} in language: ${lang || 'default'}`,
             );
-            const constrainedTests = filterOversizedTestCases(
-              testsWithMetadata,
-              injectVar,
-              `Plugin ${plugin.id}`,
-              maxCharsPerMessage,
-            );
-
-            return {
-              lang: langKey,
-              tests: constrainedTests,
-              requested: plugin.numTests,
-              generated: constrainedTests.length,
-            };
+            return { lang, tests: [], requested: plugin.numTests, generated: 0 };
           }
-
-          logger.warn(
-            `[Language Processing] No tests generated for ${plugin.id} in language: ${lang || 'default'}`,
-          );
-
-          return {
-            lang: langKey,
-            tests: [],
-            requested: plugin.numTests,
-            generated: 0,
-          };
-        }
-      });
-
-      const languageResults = await Promise.allSettled(languagePromises);
-
-      for (const [index, result] of languageResults.entries()) {
-        if (result.status === 'fulfilled') {
-          const { lang, tests, requested, generated } = result.value;
-
-          allPluginTests.push(...tests);
-          resultsPerLanguage[lang || 'default'] = { requested, generated };
         } else {
-          const lang = languages[index];
-          // Handle rejected promise
-          logger.warn(
-            `[Language Processing] Error generating tests for ${plugin.id}: ${result.reason}`,
-          );
-          resultsPerLanguage[lang || 'default'] = { requested: plugin.numTests, generated: 0 };
-        }
-      }
-
-      logger.debug(
-        `[Language Processing] Total tests generated for ${plugin.id}: ${allPluginTests.length} (across ${languages.length} language(s))`,
-      );
-
-      if (!Array.isArray(allPluginTests) || allPluginTests.length === 0) {
-        logger.warn(`Failed to generate tests for ${plugin.id}`);
-      } else {
-        // Metadata already added in promise resolution above (including pluginId)
-        const testCasesWithMetadata = allPluginTests as TestCaseWithPlugin[];
-
-        // Extract goal for this plugin's tests (only needed for agentic strategies)
-        if (needsGoalExtraction) {
-          logger.debug(
-            `Extracting goal for ${testCasesWithMetadata.length} tests from ${plugin.id}...`,
-          );
-          for (const testCase of testCasesWithMetadata) {
-            const promptVar = testCase.vars?.[injectVar];
-            const prompt = Array.isArray(promptVar) ? promptVar[0] : String(promptVar);
-
-            const policy = getPolicyText(testCase.metadata);
-            const extractedGoal = await extractGoalFromPrompt(
-              prompt,
-              purpose,
-              plugin.id,
-              policy,
-              cloudTargetId,
-              redteamProvider,
-            );
-
-            (testCase.metadata as any).goal = extractedGoal;
-          }
-        }
-
-        // Add the results to main test cases array
-        testCases.push(...testCasesWithMetadata);
-      }
-
-      if (showProgressBar) {
-        // Increment by expected count so the bar's running total stays aligned
-        // with `totalTests` (which is computed from `getExpectedPluginTestCount`).
-        // For intent, the helper now resolves `file://` references so the expected
-        // count matches what was actually generated in the happy path.
-        progressBar?.increment(getExpectedPluginTestCount(plugin, language));
-      } else {
-        logger.info(`Generated ${allPluginTests.length} tests for ${plugin.id}`);
-      }
-      logger.debug(`Added ${allPluginTests.length} ${plugin.id} test cases`);
-
-      // If multiple defined languages were used, create separate report entries for each language
-      // Otherwise, use the aggregated result for the plugin
-      const definedLanguages = languages.filter((lang) => lang !== undefined);
-
-      // Get the display ID for this plugin (also serves as the unique key)
-      const baseDisplayId = getPluginDisplayId(plugin);
-
-      if (definedLanguages.length > 1) {
-        // Multiple languages - create separate entries for each
-        // Put language prefix at the beginning so it's visible even with truncation
-        for (const [langKey, result] of Object.entries(resultsPerLanguage)) {
-          // Use format like "(Hmong) Policy Name" so language is visible in truncated table
-          const displayId = langKey === 'en' ? baseDisplayId : `(${langKey}) ${baseDisplayId}`;
-          // For intent plugin, requested should equal generated (same as single-language behavior)
-          const requested = plugin.id === 'intent' ? result.generated : result.requested;
-          pluginResults[displayId] = { requested, generated: result.generated };
-        }
-      } else {
-        // Single language or no language - use aggregated result
-        const requested =
-          plugin.id === 'intent'
-            ? allPluginTests.length
-            : getExpectedPluginTestCount(plugin, language);
-        const generated = allPluginTests.length;
-        pluginResults[baseDisplayId] = { requested, generated };
-      }
-    } else if (plugin.id.startsWith('file://')) {
-      try {
-        const languageConfig = plugin.config?.language ?? language;
-        const languages = Array.isArray(languageConfig)
-          ? languageConfig
-          : languageConfig
-            ? [languageConfig]
-            : [undefined];
-        const allCustomTests: TestCaseWithPlugin[] = [];
-        const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
-
-        const languagePromises = languages.map(async (lang) => {
           const resolvedConfig = {
             ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
             ...(lang ? { language: lang } : {}),
@@ -1558,57 +1339,52 @@ export async function synthesize({
             customPluginConfig,
           );
           const customTests = await customPlugin.generateTests(plugin.numTests, delay);
-
-          // Add metadata to each test case
-          const testCasesWithMetadata = filterOversizedTestCases(
-            customTests.map((t) =>
-              addLanguageToPluginMetadata(
-                t,
-                lang,
-                plugin,
-                maxCharsPerMessage,
-                testGenerationInstructions,
-              ),
-            ),
-            injectVar,
-            `Custom plugin ${plugin.id}`,
-            maxCharsPerMessage,
-          );
-
-          return {
-            lang,
-            tests: testCasesWithMetadata as TestCaseWithPlugin[],
-            requested: plugin.numTests,
-            generated: testCasesWithMetadata.length,
-          };
-        });
-
-        const languageResults = await Promise.allSettled(languagePromises);
-
-        for (const [index, result] of languageResults.entries()) {
-          if (result.status === 'fulfilled') {
-            const { lang, tests, requested, generated } = result.value;
-
-            allCustomTests.push(...tests);
-            resultsPerLanguage[lang || 'default'] = { requested, generated };
-          } else {
-            const lang = languages[index];
-            logger.warn(
-              `[Language Processing] Error generating tests for custom plugin ${plugin.id}: ${result.reason}`,
-            );
-            resultsPerLanguage[lang || 'default'] = { requested: plugin.numTests, generated: 0 };
-          }
+          testsWithMetadata = customTests.map(addMetadata);
         }
 
-        // Extract goal for custom plugin's tests (only needed for agentic strategies)
+        const tests = filterOversizedTestCases(
+          testsWithMetadata,
+          injectVar,
+          `${action ? 'Plugin' : 'Custom plugin'} ${plugin.id}`,
+          maxCharsPerMessage,
+        );
+        return { lang, tests, requested: plugin.numTests, generated: tests.length };
+      });
+
+      // Keep successful batches in language order even if one language fails.
+      const languageResults = await Promise.allSettled(languagePromises);
+      const allPluginTests: TestCaseWithPlugin[] = [];
+      const resultsPerLanguage: typeof pluginResults = {};
+      for (const [index, result] of languageResults.entries()) {
+        if (result.status === 'fulfilled') {
+          const { lang, tests, requested, generated } = result.value;
+          allPluginTests.push(...tests);
+          resultsPerLanguage[lang || 'default'] = { requested, generated };
+        } else {
+          const lang = languages[index];
+          logger.warn(
+            `[Language Processing] Error generating tests for ${action ? '' : 'custom plugin '}${plugin.id}: ${result.reason}`,
+          );
+          resultsPerLanguage[lang || 'default'] = { requested: plugin.numTests, generated: 0 };
+        }
+      }
+
+      if (action) {
+        logger.debug(
+          `[Language Processing] Total tests generated for ${plugin.id}: ${allPluginTests.length} (across ${languages.length} language(s))`,
+        );
+      }
+
+      if (action && allPluginTests.length === 0) {
+        logger.warn(`Failed to generate tests for ${plugin.id}`);
+      } else {
         if (needsGoalExtraction) {
           logger.debug(
-            `Extracting goal for ${allCustomTests.length} custom tests from ${plugin.id}...`,
+            `Extracting goal for ${allPluginTests.length} ${action ? '' : 'custom '}tests from ${plugin.id}...`,
           );
-          for (const testCase of allCustomTests) {
+          for (const testCase of allPluginTests) {
             const promptVar = testCase.vars?.[injectVar];
             const prompt = Array.isArray(promptVar) ? promptVar[0] : String(promptVar);
-
             const policy = getPolicyText(testCase.metadata);
             const extractedGoal = await extractGoalFromPrompt(
               prompt,
@@ -1618,41 +1394,54 @@ export async function synthesize({
               cloudTargetId,
               redteamProvider,
             );
-
-            (testCase.metadata as any).goal = extractedGoal;
+            testCase.metadata.goal = extractedGoal;
           }
         }
+        testCases.push(...allPluginTests);
+      }
 
-        // Add the results to main test cases array
-        testCases.push(...allCustomTests);
-
-        logger.debug(`Added ${allCustomTests.length} custom test cases from ${plugin.id}`);
-        const baseDisplayId = getPluginDisplayId(plugin);
-        const definedLanguages = languages.filter((lang) => lang !== undefined);
-
-        if (definedLanguages.length > 1) {
+      const recordResults = (baseDisplayId: string, languageCount: number) => {
+        // Intent emits the configured intents, independent of numTests.
+        if (languageCount > 1) {
           for (const [langKey, result] of Object.entries(resultsPerLanguage)) {
             const displayId = langKey === 'en' ? baseDisplayId : `(${langKey}) ${baseDisplayId}`;
-            pluginResults[displayId] = { requested: result.requested, generated: result.generated };
+            const requested =
+              action && plugin.id === 'intent' ? result.generated : result.requested;
+            pluginResults[displayId] = { requested, generated: result.generated };
           }
         } else {
-          pluginResults[baseDisplayId] = {
-            requested: getExpectedPluginTestCount(plugin, language),
-            generated: allCustomTests.length,
-          };
+          const requested =
+            action && plugin.id === 'intent'
+              ? allPluginTests.length
+              : getExpectedPluginTestCount(plugin, language);
+          pluginResults[baseDisplayId] = { requested, generated: allPluginTests.length };
         }
+      };
 
+      if (action) {
+        if (showProgressBar) {
+          // Keep progress aligned with the expected count, even for partial batches.
+          progressBar?.increment(getExpectedPluginTestCount(plugin, language));
+        } else {
+          logger.info(`Generated ${allPluginTests.length} tests for ${plugin.id}`);
+        }
+        logger.debug(`Added ${allPluginTests.length} ${plugin.id} test cases`);
+        const definedLanguages = languages.filter((lang) => lang !== undefined);
+        recordResults(getPluginDisplayId(plugin), definedLanguages.length);
+      } else {
+        logger.debug(`Added ${allPluginTests.length} custom test cases from ${plugin.id}`);
+        const baseDisplayId = getPluginDisplayId(plugin);
+        const definedLanguages = languages.filter((lang) => lang !== undefined);
+        recordResults(baseDisplayId, definedLanguages.length);
         progressBar?.increment(getExpectedPluginTestCount(plugin, language));
-      } catch (e) {
-        logger.error(`Error generating tests for custom plugin ${plugin.id}: ${e}`);
-        const displayId = getPluginDisplayId(plugin);
-        pluginResults[displayId] = { requested: plugin.numTests, generated: 0 };
       }
-    } else {
-      logger.warn(`Plugin ${plugin.id} not registered, skipping`);
+    } catch (error) {
+      if (action) {
+        throw error;
+      }
+      logger.error(`Error generating tests for custom plugin ${plugin.id}: ${error}`);
       const displayId = getPluginDisplayId(plugin);
       pluginResults[displayId] = { requested: plugin.numTests, generated: 0 };
-      progressBar?.increment(plugin.numTests);
     }
   });
 

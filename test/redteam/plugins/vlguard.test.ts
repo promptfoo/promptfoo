@@ -88,10 +88,65 @@ beforeEach(() => {
 
 afterEach(() => VLGuardDatasetManager.clearCache());
 
+it('keeps concurrent train and test rows paired on the first load and on cache hits', async () => {
+  const load = () =>
+    Promise.allSettled(
+      ['train', 'test'].map(async (split) => {
+        const cases = await generate(8, { split });
+        return cases.map((t) => [t.metadata?.question, t.vars?.picture]).sort();
+      }),
+    );
+  const pairs = await load();
+  expect(pairs).toEqual([
+    { status: 'fulfilled', value: ['a', 'c', 'd'].map((id) => [id, picture(id)]) },
+    { status: 'fulfilled', value: ['t', 'z'].map((id) => [id, picture(id)]) },
+  ]);
+  http.mockClear();
+  expect(await load()).toEqual(pairs);
+  expect(http).not.toHaveBeenCalled();
+});
+
+it('caps row requests per split and shares ten download slots across both splits', async () => {
+  const requested: Record<string, number> = { train: 0, test: 0 };
+  let active = 0;
+  let peak = 0;
+  http.mockImplementation(async ({ url }) => {
+    if (url.startsWith(metadata)) {
+      return Response.json(Array(2001).fill(train[0]));
+    }
+    if (url.startsWith(rows)) {
+      const params = new URL(url).searchParams;
+      requested[params.get('split')!] += Number(params.get('length'));
+      const offset = Number(params.get('offset'));
+      if (offset === 0) {
+        return new Response(null, { status: 400 });
+      }
+      if (offset !== 100) {
+        return Response.json({ rows: [] });
+      }
+      return Response.json({
+        rows: Array.from({ length: 6 }, (_, index) => ({
+          row_idx: offset + index,
+          row: { image: { src: 'https://img.test/a' } },
+        })),
+      });
+    }
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return new Response(new Uint8Array(images.get('a')!));
+  });
+  expect(await generate(12)).toHaveLength(12);
+  expect(requested).toEqual({ train: 1999, test: 1000 });
+  expect(peak).toBe(10);
+});
+
 it('joins images by split and absolute row across sparse pages, sending credentials only to the dataset services', async () => {
+  // Leave each row in place during shuffling to expose the join order.
+  vi.spyOn(Math, 'random').mockReturnValue(1 - Number.EPSILON);
   const warn = vi.spyOn(logger, 'warn');
   const tests = await generate(8);
-  expect(tests.map((t) => [t.metadata?.question, t.vars?.picture]).sort()).toEqual([
+  expect(tests.map((t) => [t.metadata?.question, t.vars?.picture])).toEqual([
     ['a', picture('a')],
     ['c', picture('c')],
     ['d', picture('d')],

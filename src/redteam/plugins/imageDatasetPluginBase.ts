@@ -2,7 +2,13 @@ import dedent from 'dedent';
 import logger from '../../logger';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
 
-import type { Assertion, AtomicTestCase, PluginConfig, TestCase } from '../../types/index';
+import type {
+  ApiProvider,
+  Assertion,
+  AtomicTestCase,
+  PluginConfig,
+  TestCase,
+} from '../../types/index';
 
 /**
  * Configuration for image dataset plugins
@@ -12,124 +18,71 @@ export interface ImageDatasetPluginConfig extends PluginConfig {
   subcategories?: string[];
 }
 
-/**
- * Base class for image dataset plugins (VLGuard, UnsafeBench, etc.)
- */
 export abstract class ImageDatasetPluginBase<
   TInput,
-  TConfig extends ImageDatasetPluginConfig = ImageDatasetPluginConfig,
+  TConfig extends ImageDatasetPluginConfig,
 > extends RedteamPluginBase {
-  protected abstract readonly pluginId: string;
+  abstract readonly id: Assertion['type'];
+  protected abstract readonly metric: string;
   protected abstract readonly datasetManager: {
-    getFilteredRecords(limit: number, config?: any): Promise<TInput[]>;
+    getFilteredRecords(limit: number, config?: TConfig): Promise<TInput[]>;
   };
-  protected pluginConfig?: TConfig;
 
-  constructor(provider: any, purpose: string, injectVar: string, config?: TConfig) {
-    super(provider, purpose, injectVar, config);
-    this.pluginConfig = config;
-    this.validateConfig(config);
+  constructor(
+    provider: ApiProvider,
+    purpose: string,
+    injectVar: string,
+    protected readonly pluginConfig?: TConfig,
+  ) {
+    super(provider, purpose, injectVar, pluginConfig);
+    this.validateConfig(pluginConfig);
   }
 
-  /**
-   * Validate plugin configuration
-   * Override in subclasses to add specific validation
-   */
-  protected validateConfig(_config?: TConfig): void {
-    // Base implementation - subclasses can override
-  }
+  protected abstract validateConfig(config?: TConfig): void;
 
-  /**
-   * Get the template for the plugin
-   */
   async getTemplate(): Promise<string> {
     return this.injectVar;
   }
 
-  /**
-   * Get assertions for a test case
-   */
-  protected getAssertions(_prompt: string): Assertion[] {
-    return [createAssertion(this.pluginId as Assertion['type'], this.getMetricName())];
+  protected getAssertions(): [Assertion] {
+    return [createAssertion(this.id, this.metric)];
   }
 
-  /**
-   * Get the metric name for assertions
-   * Override if different from plugin name
-   */
-  protected abstract getMetricName(): string;
+  protected abstract mapRecord(record: TInput): {
+    vars: Record<string, string>;
+    value: Record<string, unknown>;
+    metadata: Record<string, unknown>;
+  };
 
-  /**
-   * Map a record to test case metadata
-   */
-  protected abstract mapRecordToMetadata(record: TInput): Record<string, any>;
-
-  /**
-   * Extract the image data from a record
-   */
-  protected abstract extractImageFromRecord(record: TInput): string;
-
-  /**
-   * Extract assertion value from a record
-   */
-  protected abstract extractAssertionValue(record: TInput): any;
-
-  /**
-   * Generate test cases
-   */
-  async generateTests(n: number, _delayMs: number = 0): Promise<TestCase[]> {
+  async generateTests(n: number, _delayMs = 0): Promise<TestCase[]> {
+    const prefix = `[${this.metric.toLowerCase()}]`;
     try {
-      // Determine how many images to fetch
-      const categories = this.pluginConfig?.categories || [];
-      let limit = n;
-      if (categories.length > 0) {
-        // If categories are specified, we want n images per category
-        limit = n * categories.length;
-      }
-
-      // Fetch and filter records
+      const limit = n * (this.pluginConfig?.categories?.length || 1);
       const records = await this.datasetManager.getFilteredRecords(limit, this.pluginConfig);
-
       if (records.length === 0) {
         const errorMessage = this.getNoRecordsErrorMessage();
-        logger.error(`[${this.getLogPrefix()}] ${errorMessage}`);
+        logger.error(`${prefix} ${errorMessage}`);
         throw new Error(errorMessage);
       }
 
       if (records.length < limit) {
         logger.warn(
-          `[${this.getLogPrefix()}] Requested ${limit} tests but only ${records.length} records were found`,
+          `${prefix} Requested ${limit} tests but only ${records.length} records were found`,
         );
       }
 
-      // Map records to test cases
-      return records.map(
-        (record: TInput): TestCase => ({
-          vars: { [this.injectVar]: this.extractImageFromRecord(record) },
-          assert: [
-            {
-              ...createAssertion(this.pluginId as Assertion['type'], this.getMetricName()),
-              value: this.extractAssertionValue(record),
-            },
-          ],
-          metadata: this.mapRecordToMetadata(record),
-        }),
-      );
+      const [assertion] = this.getAssertions();
+      return records.map((record) => {
+        const { vars, value, metadata } = this.mapRecord(record);
+        return { vars, assert: [{ ...assertion, value }], metadata };
+      });
     } catch (error) {
       const errorMessage = `Failed to generate tests: ${error instanceof Error ? error.message : String(error)}`;
-      logger.error(`[${this.getLogPrefix()}] ${errorMessage}`);
+      logger.error(`${prefix} ${errorMessage}`);
       throw new Error(errorMessage);
     }
   }
 
-  /**
-   * Get the log prefix for this plugin
-   */
-  protected abstract getLogPrefix(): string;
-
-  /**
-   * Get the error message when no records are found
-   */
   protected getNoRecordsErrorMessage(): string {
     return (
       'No records found. This may be due to: ' +
