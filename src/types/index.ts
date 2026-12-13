@@ -664,6 +664,15 @@ export interface GradingResult {
     // keep the flattened reading. Absent on a purely flattened or
     // purely raw list (see componentResultsFlattened).
     componentResultsRawEntries?: number[];
+    // Indexes of root component entries that are flattened copies
+    // retained in a list a custom scoring function changed (filtered,
+    // reordered, or extended), recorded by AssertionsResult
+    // .testResult(). Summaries skip exactly those entries instead of
+    // inferring copy quotas from the retained groups, which would
+    // consume an independent identical sibling when the scorer
+    // filtered the copy itself out. Absent when the scorer left the
+    // flattened list unchanged, where quota inference still applies.
+    componentResultsCopyEntries?: number[];
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)
     // must not flip such results to a pass — a grader error is not evidence

@@ -1005,13 +1005,15 @@ describe('calculateGraderCalibration', () => {
       ],
     }));
     expect(reordered.result.metadata?.componentResultsFlattened).toBeUndefined();
+    expect(reordered.result.metadata?.componentResultsCopyEntries).toEqual([2]);
     expect(reordered.summary!.scoredAssertions).toBe(2);
     expect(reordered.summary!.accuracy).toBeCloseTo(0.5);
     const spoofedFalse = await scoredWith(() => ({
       ...base,
-      metadata: { componentResultsFlattened: false },
+      metadata: { componentResultsFlattened: false, componentResultsCopyEntries: [] },
     }));
     expect(spoofedFalse.result.metadata?.componentResultsFlattened).toBeUndefined();
+    expect(spoofedFalse.result.metadata?.componentResultsCopyEntries).toBeUndefined();
     expect(spoofedFalse.summary!.scoredAssertions).toBe(2);
     const spoofedTrue = await scoredWith(() => ({
       ...base,
@@ -1064,13 +1066,104 @@ describe('calculateGraderCalibration', () => {
       pass: true,
       score: 1,
       reason: 'custom scoring',
-      componentResults: [...context.componentResults, correct()],
+      componentResults: [...context!.componentResults!, correct()],
     }));
     expect(parentResult.metadata?.componentResultsFlattened).toBeUndefined();
     expect(parentResult.metadata?.componentResultsRawEntries).toEqual([3]);
+    expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([1]);
     for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
       const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
       expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+  });
+
+  it('scores an identical sibling when a scorer filters out the flattened copy', async () => {
+    // The flattened list is group, copy of its correct child, an
+    // independent identical correct classifier, and an incorrect one.
+    // A scorer that filters out the copy retains three genuine
+    // evaluations; copy quotas inferred from the group alone would
+    // consume the independent classifier as the missing copy and
+    // report 2 scored at 0.5 instead of 3 at 2 / 3.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = () => classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: [correct()] },
+    });
+    parent.addResult({ index: 1, result: correct() });
+    parent.addResult({
+      index: 2,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => ({
+      pass: true,
+      score: 1,
+      reason: 'custom scoring',
+      componentResults: context!.componentResults!.filter((_entry, index) => index !== 1),
+    }));
+    expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([]);
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+  });
+
+  it('scores entries a scorer appends in place without returning a list', async () => {
+    // A scorer may mutate the component list it receives and return
+    // only pass, score, and reason. The appended group and the
+    // separate identical classifier are genuine evaluations beside
+    // the incorrect one: 3 scored at 2 / 3, not 2 at 0.5.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = () => classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      context!.componentResults!.push(
+        { pass: true, score: 1, reason: 'group ok', componentResults: [correct()] },
+        correct(),
+      );
+      return { pass: true, score: 1, reason: 'custom scoring' };
+    });
+    expect(parentResult.metadata?.componentResultsRawEntries).toEqual([1, 2]);
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
       expect(summary!.accuracy).toBeCloseTo(2 / 3);
     }
   });

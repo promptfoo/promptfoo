@@ -71,6 +71,10 @@ interface GraderCalibrationGradingResult {
     // Indexes of scorer-added entries in a mixed root list (see
     // GradingResult); those entries never take copy quotas.
     componentResultsRawEntries?: unknown;
+    // Indexes of retained flattened copies in a root list a scorer
+    // changed (see GradingResult); exactly those entries are skipped,
+    // with no copy quotas inferred from the retained groups.
+    componentResultsCopyEntries?: unknown;
   } | null;
   componentResults?: GraderCalibrationGradingResult[] | null;
   pass?: boolean;
@@ -349,6 +353,7 @@ export class GraderCalibrationCalculator {
     // copies, so copy quotas there would discard a genuine sibling
     // that merely matches a classifier inside a nested group.
     const rawEntries = result.gradingResult.metadata?.componentResultsRawEntries;
+    const copyEntries = result.gradingResult.metadata?.componentResultsCopyEntries;
     this.visitComponent(
       result.gradingResult,
       visited,
@@ -356,6 +361,9 @@ export class GraderCalibrationCalculator {
       result.gradingResult.metadata?.componentResultsFlattened !== false,
       Array.isArray(rawEntries)
         ? new Set(rawEntries.filter((index) => Number.isInteger(index) && index >= 0))
+        : undefined,
+      Array.isArray(copyEntries)
+        ? new Set(copyEntries.filter((index) => Number.isInteger(index) && index >= 0))
         : undefined,
     );
   }
@@ -480,19 +488,24 @@ export class GraderCalibrationCalculator {
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
     childrenFlattened = false,
     rawEntryIndexes?: Set<number>,
+    copyEntryIndexes?: Set<number>,
   ): void {
     const stack: {
       node: GraderCalibrationGradingResult;
       inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
       childrenFlattened: boolean;
       rawEntryIndexes?: Set<number>;
-    }[] = [{ node: root, inheritedAssertion, childrenFlattened, rawEntryIndexes }];
+      copyEntryIndexes?: Set<number>;
+    }[] = [
+      { node: root, inheritedAssertion, childrenFlattened, rawEntryIndexes, copyEntryIndexes },
+    ];
     while (stack.length > 0) {
       const {
         node,
         inheritedAssertion: inherited,
         childrenFlattened: flattened,
         rawEntryIndexes: rawIndexes,
+        copyEntryIndexes: copyIndexes,
       } = stack.pop()!;
       if (!node || typeof node !== 'object' || visited.has(node)) {
         continue;
@@ -512,7 +525,13 @@ export class GraderCalibrationCalculator {
       // evaluation: applying quotas there discards an independent
       // sibling that merely matches a classifier inside a nested group.
       const canonical = flattened
-        ? this.flattenedCanonicalComponents(components, visited, childInherited, rawIndexes)
+        ? this.flattenedCanonicalComponents(
+            components,
+            visited,
+            childInherited,
+            rawIndexes,
+            copyIndexes,
+          )
         : components;
       for (let i = canonical.length - 1; i >= 0; i--) {
         const component = canonical[i];
@@ -536,7 +555,16 @@ export class GraderCalibrationCalculator {
     visited: Set<GraderCalibrationGradingResult>,
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
     rawEntryIndexes?: Set<number>,
+    copyEntryIndexes?: Set<number>,
   ): GraderCalibrationGradingResult[] {
+    // When testResult() recorded the retained copy roles for a list a
+    // scorer changed, those roles decide: skip exactly the recorded
+    // copies and score every other entry. Inferring quotas from the
+    // retained groups would consume an independent identical sibling
+    // when the scorer filtered the copy itself out of the list.
+    if (copyEntryIndexes) {
+      return this.recordedCopyCanonicalComponents(components, visited, copyEntryIndexes);
+    }
     // AssertionsResult.testResult() flattens each nested result into the
     // list that holds it: the nested result is followed by a shallow copy
     // of each of its children, with the parent assertion filled in where a
@@ -614,6 +642,25 @@ export class GraderCalibrationCalculator {
       const copies = flattenedCopies.get(key) ?? 0;
       if (copies > 0) {
         flattenedCopies.set(key, copies - 1);
+        visited.add(component);
+        continue;
+      }
+      canonical.push(component);
+    }
+    return canonical;
+  }
+
+  private recordedCopyCanonicalComponents(
+    components: GraderCalibrationGradingResult[],
+    visited: Set<GraderCalibrationGradingResult>,
+    copyEntryIndexes: Set<number>,
+  ): GraderCalibrationGradingResult[] {
+    const canonical: GraderCalibrationGradingResult[] = [];
+    for (const [index, component] of components.entries()) {
+      if (!component || typeof component !== 'object' || visited.has(component)) {
+        continue;
+      }
+      if (copyEntryIndexes.has(index)) {
         visited.add(component);
         continue;
       }
