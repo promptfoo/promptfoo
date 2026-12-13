@@ -3,7 +3,7 @@ import { excludedProviderIdentities } from './eval/filterProviders';
 import { providerDeclarations } from './gradingProvider';
 import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
-import { sanitizeUrlForLogging } from './sanitizer';
+import { REDACTED, sanitizeUrlForLogging } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
 
@@ -70,9 +70,13 @@ export function sanitizeProviderIdForLog(providerId: string): string {
   // Sanitize the complete URL first: parentheses may be part of a password or query.
   const safe = sanitizeUrlForLogging(providerId);
   // URLSearchParams serializes spaces as "+" when redacting a query parameter.
-  const [prefix] = safe.split(/(?:[\s+]|%20)(?:\(|%28)/, 1);
-  if (prefix === safe) {
+  const [prefix, description, extra] = safe.split(/(?:[\s+]|%20)(?:\(|%28)/, 3);
+  if (description === undefined) {
     return safe;
+  }
+  // An earlier literal "+(" can hide the real boundary. Avoid guessing which part is safe.
+  if (extra !== undefined) {
+    return REDACTED;
   }
   // A description can disguise an opaque credential in the path or query.
   const masked = sanitizeUrlForLogging(prefix);

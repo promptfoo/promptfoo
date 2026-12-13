@@ -122,6 +122,14 @@ it('redacts credentials in complete provider URLs while keeping safe parameters'
   expect(sanitizeProviderIdForLog('/auth/opaquegateway7294%20%28Foo%29')).toBe(
     '/auth/%5BREDACTED%5D',
   );
+  expect(sanitizeProviderIdForLog('/v1/path+(beta)/auth/opaquegateway7294 (Model)')).toBe(
+    '[REDACTED]',
+  );
+  expect(
+    sanitizeProviderIdForLog(
+      `/v1?title=some+(test)&api_key=fake&cursor=${'abc12345'.repeat(8)} (Model)`,
+    ),
+  ).toBe('[REDACTED]');
   expect(sanitizeProviderIdForLog('/models/version (beta)')).toBe('/models/version (beta)');
   expect(sanitizeProviderIdForLog('openai:gpt-4.1')).toBe('openai:gpt-4.1');
 });
