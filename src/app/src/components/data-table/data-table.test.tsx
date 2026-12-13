@@ -206,6 +206,23 @@ it('rehydrates text and select filters set from headers when the toolbar reopens
   expect(displayedNames().sort()).toEqual(['Red fox', 'Red kite']);
 });
 
+it('keeps the toolbar selection when changing the header operator', async () => {
+  const user = userEvent.setup();
+  render(<DataTable {...table} />);
+  await user.click(button('Filters'));
+  await choose(user, 'Column for filter 1', 'Status');
+  await choose(user, 'Operator for Status filter', 'equals');
+  await choose(user, 'Value for Status filter', 'Live');
+  expect(displayedNames()).toEqual(['Red kite']);
+  await user.keyboard('{Escape}');
+  await user.click(button('Filter Status'));
+  expect(screen.getByRole('combobox', { name: 'Value for Status filter' })).toHaveTextContent(
+    'Live',
+  );
+  await choose(user, 'Operator for Status filter', 'not equals');
+  expect(displayedNames().sort()).toEqual(['Blackbird', 'Blue jay', 'Red fox']);
+});
+
 it('applies a toolbar multi-select filter using its labeled checkboxes', async () => {
   const user = userEvent.setup();
   render(<DataTable {...table} />);
@@ -262,6 +279,22 @@ it('emits controlled filter edits and reflects the caller’s filters without na
   expect(onColumnFiltersChange).toHaveBeenLastCalledWith([
     { id: 'name', value: { operator: 'contains', value: 'fox' } },
   ]);
+  await choose(user, 'Operator for Name filter', 'ends with');
+  expect(onColumnFiltersChange).toHaveBeenLastCalledWith([
+    { id: 'name', value: { operator: 'endsWith', value: 'fox' } },
+  ]);
+  const applyName = (value: string) =>
+    rerender(
+      <DataTable
+        {...props}
+        columnFilters={[{ id: 'name', value: { operator: 'contains', value } }]}
+      />,
+    );
+  applyName('blue');
+  expect(nameFilter()).toHaveValue('blue');
+  await user.type(nameFilter(), 'bird');
+  applyName('blue');
+  expect(nameFilter()).toHaveValue('bluebird');
   await user.keyboard('{Escape}');
   const selected = [{ id: 'status', value: { operator: 'equals', value: 'live' } }];
   rerender(<DataTable {...props} columnFilters={selected} />);

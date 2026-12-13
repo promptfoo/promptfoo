@@ -69,22 +69,29 @@ describe('copy feedback', () => {
     expect(timers.getTimerCount()).toBe(0);
   });
 
-  it('keeps copy feedback available after hover until its two-second deadline', async () => {
-    const { timers, user } = setupCopyFeedback();
-    mockClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
-    render(<EvaluationPanel gradingResults={gradingResults} />);
-    const value = screen.getByText('expected value');
-    await interact(() => user.hover(value));
-    const button = screen.getByLabelText('Copy assertion value 0');
-    await interact(() => user.click(button));
-    expect(button.querySelector('.lucide-check')).toBeInTheDocument();
-    await interact(() => user.unhover(button));
-    act(() => timers.advanceBy(1999));
-    expect(button).toBeVisible();
-    act(() => timers.advanceBy(1));
-    expect(button).not.toBeInTheDocument();
-    expect(timers.getTimerCount()).toBe(0);
-  });
+  it.each([false, true])(
+    'keeps feedback for two seconds after the last copy (repeat=%s)',
+    async (repeat) => {
+      const { timers, user } = setupCopyFeedback();
+      mockClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+      render(<EvaluationPanel gradingResults={gradingResults} />);
+      const value = screen.getByText('expected value');
+      await interact(() => user.hover(value));
+      const button = screen.getByLabelText('Copy assertion value 0');
+      await interact(() => user.click(button));
+      expect(button.querySelector('.lucide-check')).toBeInTheDocument();
+      if (repeat) {
+        act(() => timers.advanceBy(1000));
+        await interact(() => user.click(button));
+      }
+      await interact(() => user.unhover(button));
+      act(() => timers.advanceBy(1999));
+      expect(button).toBeVisible();
+      act(() => timers.advanceBy(1));
+      expect(button).not.toBeInTheDocument();
+      expect(timers.getTimerCount()).toBe(0);
+    },
+  );
 });
 
 const pass = { pass: true, score: 1, reason: 'passed' };

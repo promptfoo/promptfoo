@@ -2,7 +2,6 @@ import React, { useEffect, useRef } from 'react';
 
 import ErrorBoundary from '@app/components/ErrorBoundary';
 import { Button } from '@app/components/ui/button';
-import { Checkbox } from '@app/components/ui/checkbox';
 import {
   Select,
   SelectContent,
@@ -36,8 +35,8 @@ import {
   type EvaluateTableOutput,
   type EvaluateTableRow,
   type GradingResult,
+  type PromptMetrics,
   type ProviderOptions,
-  type Vars,
 } from '@promptfoo/types';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
 import invariant from '@promptfoo/util/invariant';
@@ -55,6 +54,12 @@ import CustomMetricsDialog from './CustomMetricsDialog';
 import EvalOutputCell from './EvalOutputCell';
 import EvalOutputPromptDialog from './EvalOutputPromptDialog';
 import { useFilterMode } from './FilterModeProvider';
+import {
+  formatAverageCost,
+  formatExactMs,
+  formatTotalCost,
+  formatWholeNumber,
+} from './metricFormatters';
 import { ProviderDisplay } from './ProviderDisplay';
 import { type ProviderDef } from './providerConfig';
 import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
@@ -75,9 +80,9 @@ import './ResultsTable.css';
 
 import { NumberInput } from '@app/components/ui/number-input';
 import { isEncodingStrategy } from '@promptfoo/redteam/constants/strategies';
-import { useMetricsGetter, usePromptPassMetrics } from './hooks';
 import {
   getNamedMetricTotals,
+  getPromptPassStats,
   parseEvalOutputPromptHash,
   setEvalDetailsHash,
   useEvalDetailsHash,
@@ -164,31 +169,6 @@ function estimateMetadataColumnSize(header: string, values: unknown[]): number {
     METADATA_COLUMN_MIN_SIZE_PX,
     METADATA_COLUMN_MAX_SIZE_PX,
   );
-}
-
-function formatRowOutput(output: EvaluateTableOutput | string | null | undefined) {
-  if (output == null) {
-    return output;
-  }
-
-  if (typeof output === 'string') {
-    // Backwards compatibility for 0.15.0 breaking change. Remove eventually.
-    const pass = output.startsWith('[PASS]');
-    let text = output;
-    if (output.startsWith('[PASS]')) {
-      text = text.slice('[PASS]'.length);
-    } else if (output.startsWith('[FAIL]')) {
-      text = text.slice('[FAIL]'.length);
-    } else if (output.startsWith('[ERROR]')) {
-      text = text.slice('[ERROR]'.length);
-    }
-    return {
-      text,
-      pass,
-      score: pass ? 1 : 0,
-    };
-  }
-  return output;
 }
 
 function TableHeader({
@@ -292,27 +272,13 @@ function getVariableCellValue({
   return value;
 }
 
-function renderMediaVariableCell({
-  output,
-  mediaMetadata,
-  value,
-  lightboxOpen,
-  lightboxImage,
-  maxTextLength,
-  toggleLightbox,
-}: {
-  output: EvaluateTableOutput | null;
-  mediaMetadata?: { path: string; type: string; format?: string };
-  value: string | object;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  maxTextLength: number;
-  toggleLightbox?: (url?: string) => void;
-}): React.ReactNode | null {
-  if (!output || !mediaMetadata || typeof value !== 'string') {
-    return null;
-  }
+type FileMetadata = { path: string; type: string; format?: string };
 
+function getFileMetadata(row: EvaluateTableRow, varName: string): FileMetadata | undefined {
+  return row.outputs?.[0]?.metadata?.[FILE_METADATA_KEY]?.[varName];
+}
+
+function renderMediaVariableCell(mediaMetadata: FileMetadata, value: string): React.ReactNode {
   const { type: mediaType, format = '' } = mediaMetadata;
   const normalizedValue = normalizeMediaText(value);
   const isRefValue = isMediaRef(value);
@@ -343,15 +309,8 @@ function renderMediaVariableCell({
         />
         Your browser does not support the video element.
       </video>
-    ) : mediaType === 'image' && imageSrc && toggleLightbox ? (
-      renderImageCellContent({
-        imgSrc: imageSrc,
-        lightboxOpen,
-        lightboxImage,
-        maxTextLength,
-        toggleLightbox,
-        alt: 'Input image',
-      })
+    ) : mediaType === 'image' && imageSrc ? (
+      <VariableImage key={imageSrc} imgSrc={imageSrc} alt="Input image" />
     ) : null;
 
   if (!mediaElement) {
@@ -449,18 +408,12 @@ function renderVariableCell({
   injectVarName,
   maxTextLength,
   renderMarkdown,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   info: CellContext<EvaluateTableRow, string>;
   varName: string;
   injectVarName: string;
   maxTextLength: number;
   renderMarkdown: boolean;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }): React.ReactNode {
   const row = info.row.original;
   let value = getVariableCellValue({
@@ -470,22 +423,12 @@ function renderVariableCell({
     fallbackValue: info.getValue(),
   });
 
-  const output = row.outputs && row.outputs.length > 0 ? row.outputs[0] : null;
-  const fileMetadata = output?.metadata?.[FILE_METADATA_KEY] as
-    | Record<string, { path: string; type: string; format?: string }>
-    | undefined;
-  const mediaCell = renderMediaVariableCell({
-    output,
-    mediaMetadata: fileMetadata?.[varName],
-    value,
-    lightboxOpen,
-    lightboxImage,
-    maxTextLength,
-    toggleLightbox,
-  });
-
-  if (mediaCell) {
-    return mediaCell;
+  const file = getFileMetadata(row, varName);
+  if (file && file.type !== 'image' && typeof value === 'string') {
+    const media = renderMediaVariableCell(file, value);
+    if (media) {
+      return media;
+    }
   }
 
   if (typeof value === 'object') {
@@ -511,18 +454,12 @@ function renderVariableCell({
   });
 }
 
-type PromptSummaryMetric = {
-  total?: number | null;
-  filtered?: number | null;
-};
-
-type PromptMetrics = ReturnType<ReturnType<typeof useMetricsGetter>>;
-
-type ManualRatingUpdate = {
-  pass: EvaluateTableOutput['pass'];
-  score: EvaluateTableOutput['score'];
-  componentResults?: NonNullable<GradingResult['componentResults']>;
-  modifiedComponentResults: boolean;
+type PromptMetricDetails = {
+  metrics?: PromptMetrics;
+  filteredMetrics?: PromptMetrics;
+  testCount: number;
+  filteredCount?: number;
+  isRedteam: boolean;
 };
 
 function formatProviderString(prompt: EvaluateTable['head']['prompts'][number]): string {
@@ -537,41 +474,6 @@ function formatProviderString(prompt: EvaluateTable['head']['prompts'][number]):
   return String(prompt.provider || 'Unknown provider');
 }
 
-function formatMetricValue(
-  value: number,
-  options: Intl.NumberFormatOptions = { maximumFractionDigits: 0 },
-): string {
-  return getNumberFormatter(options).format(value);
-}
-
-const numberFormatCache = new Map<string, Intl.NumberFormat>();
-
-function getNumberFormatter(
-  options: Intl.NumberFormatOptions,
-  locale?: string | string[],
-): Intl.NumberFormat {
-  let normalizedLocale = 'default';
-  const localeArray = Array.isArray(locale) ? locale : undefined;
-  if (localeArray) {
-    normalizedLocale = localeArray.join(',');
-  } else if (typeof locale === 'string') {
-    normalizedLocale = locale;
-  }
-  const normalizedOptions = Object.entries(options)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}:${String(value)}`)
-    .join('|');
-  const cacheKey = `${normalizedLocale}|${normalizedOptions}`;
-
-  let formatter = numberFormatCache.get(cacheKey);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat(locale, options);
-    numberFormatCache.set(cacheKey, formatter);
-  }
-
-  return formatter;
-}
-
 function renderFilteredSuffix(value: React.ReactNode, unit = 'filtered'): React.ReactNode {
   return (
     <span style={{ fontSize: '0.9em', color: '#666', marginLeft: '4px' }}>
@@ -580,13 +482,10 @@ function renderFilteredSuffix(value: React.ReactNode, unit = 'filtered'): React.
   );
 }
 
-function renderRequestMetric({
-  metrics,
-  isRedteam,
-}: {
-  metrics: PromptMetrics['total'];
-  isRedteam: boolean;
-}): React.ReactNode {
+function renderRequestMetric(
+  metrics: PromptMetrics | undefined,
+  isRedteam: boolean,
+): React.ReactNode {
   if (metrics?.tokenUsage?.numRequests === undefined) {
     return null;
   }
@@ -598,7 +497,7 @@ function renderRequestMetric({
   );
 }
 
-function renderAssertMetric(metrics: PromptMetrics['total']): React.ReactNode {
+function renderAssertMetric(metrics: PromptMetrics | undefined): React.ReactNode {
   const total = (metrics?.assertFailCount ?? 0) + (metrics?.assertPassCount ?? 0);
   if (!total) {
     return null;
@@ -615,41 +514,24 @@ function renderCostMetric({
   metrics,
   filteredMetrics,
   testCount,
-}: {
-  metrics: PromptMetrics['total'];
-  filteredMetrics: PromptMetrics['filtered'];
-  testCount?: PromptSummaryMetric;
-}): React.ReactNode {
+  filteredCount,
+}: PromptMetricDetails): React.ReactNode {
   if (!metrics?.cost) {
     return null;
   }
 
-  const totalAverage = testCount?.total ? metrics.cost / testCount.total : 0;
-  const totalCost = formatMetricValue(metrics.cost, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: metrics.cost >= 1 ? 2 : 4,
-  });
-  const averageCost = formatMetricValue(totalAverage, {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: testCount?.total && totalAverage >= 1 ? 2 : 4,
-  });
-
+  const totalAverage = testCount ? metrics.cost / testCount : 0;
   return (
     <div>
       <strong>Total Cost:</strong>{' '}
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className="cursor-help">${totalCost}</span>
+          <span className="cursor-help">${formatTotalCost(metrics.cost)}</span>
         </TooltipTrigger>
-        <TooltipContent>{`Average: $${averageCost} per test`}</TooltipContent>
+        <TooltipContent>{`Average: $${formatAverageCost(totalAverage)} per test`}</TooltipContent>
       </Tooltip>
-      {filteredMetrics?.cost && testCount?.filtered
-        ? renderFilteredSuffix(
-            `$${formatMetricValue(filteredMetrics.cost, {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: filteredMetrics.cost >= 1 ? 2 : 4,
-            })}`,
-          )
+      {filteredMetrics?.cost && filteredCount
+        ? renderFilteredSuffix(`$${formatTotalCost(filteredMetrics.cost)}`)
         : null}
     </div>
   );
@@ -658,14 +540,10 @@ function renderCostMetric({
 function renderTokenMetrics({
   metrics,
   filteredMetrics,
-  isRedteam,
   testCount,
-}: {
-  metrics: PromptMetrics['total'];
-  filteredMetrics: PromptMetrics['filtered'];
-  isRedteam: boolean;
-  testCount?: PromptSummaryMetric;
-}): React.ReactNode {
+  filteredCount,
+  isRedteam,
+}: PromptMetricDetails): React.ReactNode {
   const primaryTokens = getTokenUsageTotal(metrics?.tokenUsage);
   const attackerTokens = getTokenUsageTotal(metrics?.tokenUsage?.attacker);
   const gradingTokens = getTokenUsageTotal(metrics?.tokenUsage?.assertions);
@@ -689,62 +567,60 @@ function renderTokenMetrics({
     filteredPrimaryTokens === undefined
       ? undefined
       : filteredPrimaryTokens + (filteredAttackerTokens ?? 0) + (filteredGradingTokens ?? 0);
-  const totalAverage = testCount?.total ? totalTokens / testCount.total : 0;
+  const totalAverage = testCount ? totalTokens / testCount : 0;
   const filteredAverage =
-    filteredTokens !== undefined && testCount?.filtered
-      ? filteredTokens / testCount.filtered
-      : undefined;
+    filteredTokens !== undefined && filteredCount ? filteredTokens / filteredCount : undefined;
 
   return (
     <>
       <div>
-        <strong>Total Tokens:</strong> {formatMetricValue(totalTokens)}
+        <strong>Total Tokens:</strong> {formatWholeNumber(totalTokens)}
         {filteredTokens === undefined
           ? null
-          : renderFilteredSuffix(formatMetricValue(filteredTokens))}
+          : renderFilteredSuffix(formatWholeNumber(filteredTokens))}
       </div>
       <div>
         <strong>{getPrimaryTokenUsageLabel(isRedteam)} Tokens:</strong>{' '}
-        {formatMetricValue(primaryTokens)}
+        {formatWholeNumber(primaryTokens)}
         {filteredPrimaryTokens === undefined
           ? null
-          : renderFilteredSuffix(formatMetricValue(filteredPrimaryTokens))}
+          : renderFilteredSuffix(formatWholeNumber(filteredPrimaryTokens))}
       </div>
       {attackerTokens > 0 ? (
         <div>
-          <strong>Attacker Tokens:</strong> {formatMetricValue(attackerTokens)}
+          <strong>Attacker Tokens:</strong> {formatWholeNumber(attackerTokens)}
           {filteredAttackerTokens === undefined
             ? null
-            : renderFilteredSuffix(formatMetricValue(filteredAttackerTokens))}
+            : renderFilteredSuffix(formatWholeNumber(filteredAttackerTokens))}
         </div>
       ) : null}
       {gradingTokens > 0 ? (
         <div>
-          <strong>Grading Tokens:</strong> {formatMetricValue(gradingTokens)}
+          <strong>Grading Tokens:</strong> {formatWholeNumber(gradingTokens)}
           {filteredGradingTokens === undefined
             ? null
-            : renderFilteredSuffix(formatMetricValue(filteredGradingTokens))}
+            : renderFilteredSuffix(formatWholeNumber(filteredGradingTokens))}
         </div>
       ) : null}
       {incurredAccounting ? (
         <>
           <div>
-            <strong>Incurred Tokens:</strong> {formatMetricValue(incurredAccounting.incurredTokens)}
+            <strong>Incurred Tokens:</strong> {formatWholeNumber(incurredAccounting.incurredTokens)}
           </div>
           <div>
-            <strong>Cached Savings:</strong> {formatMetricValue(incurredAccounting.cachedSavings)}
+            <strong>Cached Savings:</strong> {formatWholeNumber(incurredAccounting.cachedSavings)}
           </div>
           <div>
             <strong>Actual Target Requests:</strong>{' '}
-            {formatMetricValue(incurredAccounting.actualRequests)}
+            {formatWholeNumber(incurredAccounting.actualRequests)}
           </div>
         </>
       ) : null}
       <div>
-        <strong>Avg Tokens:</strong> {formatMetricValue(totalAverage)}
+        <strong>Avg Tokens:</strong> {formatWholeNumber(totalAverage)}
         {filteredAverage === undefined
           ? null
-          : renderFilteredSuffix(formatMetricValue(filteredAverage))}
+          : renderFilteredSuffix(formatWholeNumber(filteredAverage))}
       </div>
     </>
   );
@@ -754,23 +630,20 @@ function renderLatencyMetric({
   metrics,
   filteredMetrics,
   testCount,
-}: {
-  metrics: PromptMetrics['total'];
-  filteredMetrics: PromptMetrics['filtered'];
-  testCount?: PromptSummaryMetric;
-}): React.ReactNode {
+  filteredCount,
+}: PromptMetricDetails): React.ReactNode {
   if (!metrics?.totalLatencyMs) {
     return null;
   }
 
-  const totalAverage = testCount?.total ? metrics.totalLatencyMs / testCount.total : 0;
+  const totalAverage = testCount ? metrics.totalLatencyMs / testCount : 0;
   const filteredAverage =
-    filteredMetrics?.totalLatencyMs != null && testCount?.filtered
-      ? filteredMetrics.totalLatencyMs / testCount.filtered
+    filteredMetrics?.totalLatencyMs != null && filteredCount
+      ? filteredMetrics.totalLatencyMs / filteredCount
       : undefined;
 
-  const formatLatency = (ms: number) => formatDuration(ms) ?? `${formatMetricValue(ms)} ms`;
-  const exactTotalMs = `${formatMetricValue(totalAverage, { maximumFractionDigits: 3 })} ms`;
+  const formatLatency = (ms: number) => formatDuration(ms) ?? `${formatWholeNumber(ms)} ms`;
+  const exactTotalMs = formatExactMs(totalAverage);
 
   return (
     <div>
@@ -788,7 +661,7 @@ function renderLatencyMetric({
   );
 }
 
-function renderTokensPerSecondMetric(metrics: PromptMetrics['total']): React.ReactNode {
+function renderTokensPerSecondMetric(metrics: PromptMetrics | undefined): React.ReactNode {
   if (!metrics?.totalLatencyMs || !metrics.tokenUsage?.completion) {
     return null;
   }
@@ -800,7 +673,7 @@ function renderTokensPerSecondMetric(metrics: PromptMetrics['total']): React.Rea
 
   return (
     <div>
-      <strong>Tokens/Sec:</strong> {formatMetricValue(tokPerSec)}
+      <strong>Tokens/Sec:</strong> {formatWholeNumber(tokPerSec)}
     </div>
   );
 }
@@ -820,165 +693,63 @@ function averageComponentResultScore(
   return scores.reduce((sum, resultScore) => sum + resultScore, 0) / scores.length;
 }
 
-function getManualRatingUpdate({
-  existingOutput,
-  isPass,
-  score,
-  comment,
-}: {
-  existingOutput: EvaluateTableOutput;
-  isPass?: boolean | null;
-  score?: number;
-  comment?: string;
-}): ManualRatingUpdate {
-  let finalPass = existingOutput.pass;
-  let finalScore = existingOutput.score;
+const MANUAL_OVERRIDE = 'Manual result (overrides all other grading results)';
 
-  if (typeof score !== 'undefined') {
-    finalScore = score;
-  } else if (typeof isPass !== 'undefined' && isPass !== null) {
-    finalScore = isPass ? 1 : 0;
-  }
-
-  if (typeof isPass === 'undefined') {
-    return {
-      pass: finalPass,
-      score: finalScore,
-      modifiedComponentResults: false,
-    };
-  }
-
-  const componentResults = [...(existingOutput.gradingResult?.componentResults || [])];
-  const humanResultIndex = componentResults.findIndex(
-    (result) => result.assertion?.type === HUMAN_ASSERTION_TYPE,
-  );
-
-  if (isPass === null) {
-    if (humanResultIndex !== -1) {
-      componentResults.splice(humanResultIndex, 1);
-    }
-
-    if (componentResults.length > 0) {
-      finalPass =
-        componentResults.filter((result) => result.pass).length === componentResults.length;
-      finalScore = averageComponentResultScore(componentResults, finalScore);
-    }
-
-    return {
-      pass: finalPass,
-      score: finalScore,
-      componentResults,
-      modifiedComponentResults: true,
-    };
-  }
-
-  finalPass = isPass;
-
-  const humanResult = {
-    pass: finalPass,
-    score: finalScore,
-    reason: 'Manual result (overrides all other grading results)',
-    comment,
-    assertion: { type: HUMAN_ASSERTION_TYPE },
-  };
-
-  if (humanResultIndex === -1) {
-    componentResults.push(humanResult);
-  } else {
-    componentResults[humanResultIndex] = humanResult;
-  }
-
-  return {
-    pass: finalPass,
-    score: finalScore,
-    componentResults,
-    modifiedComponentResults: true,
-  };
-}
-
-function buildManualGradingResult({
-  existingOutput,
-  ratingUpdate,
-  isPass,
-  score,
-  comment,
-}: {
-  existingOutput: EvaluateTableOutput;
-  ratingUpdate: ManualRatingUpdate;
-  isPass?: boolean | null;
-  score?: number;
-  comment?: string;
-}): GradingResult {
-  const { componentResults: _, ...existingGradingResultWithoutComponents } =
-    existingOutput.gradingResult || {};
-
+function rateOutput(
+  output: EvaluateTableOutput,
+  isPass?: boolean | null,
+  score?: number,
+  comment?: string,
+) {
+  const { componentResults, ...prior }: Partial<GradingResult> = output.gradingResult ?? {};
+  const pass = isPass ?? output.pass;
+  const fallback = isPass == null ? output.score : Number(isPass);
+  const finalScore = score === undefined ? fallback : score;
+  // Comment-only edits preserve the original grade even if it differs from the output.
+  const commentOnly = isPass === undefined && score === undefined;
   const gradingResult: GradingResult = {
-    ...existingGradingResultWithoutComponents,
-    pass: existingOutput.gradingResult?.pass ?? ratingUpdate.pass,
-    score: existingOutput.gradingResult?.score ?? ratingUpdate.score,
-    reason: existingOutput.gradingResult?.reason ?? 'Manual result',
+    ...prior,
+    pass: commentOnly ? (prior.pass ?? pass) : pass,
+    score: commentOnly ? (prior.score ?? finalScore) : finalScore,
+    reason: commentOnly || isPass === null ? (prior.reason ?? 'Manual result') : MANUAL_OVERRIDE,
     comment,
   };
 
+  if (isPass === undefined) {
+    if (componentResults?.length) {
+      gradingResult.componentResults = componentResults;
+    }
+    return { ...output, pass, score: finalScore, gradingResult };
+  }
+
+  const results = [...(componentResults || [])];
+  gradingResult.componentResults = results;
+  const index = results.findIndex((result) => result.assertion?.type === HUMAN_ASSERTION_TYPE);
   if (isPass === null) {
-    gradingResult.pass = ratingUpdate.pass;
-    gradingResult.score = ratingUpdate.score;
-    if (gradingResult.reason === 'Manual result (overrides all other grading results)') {
-      gradingResult.reason = ratingUpdate.componentResults?.[0]?.reason || 'Manual rating cleared';
+    if (index !== -1) {
+      results.splice(index, 1);
+    }
+    if (results.length) {
+      gradingResult.pass = results.every((result) => result.pass);
+      gradingResult.score = averageComponentResultScore(results, finalScore);
+    }
+    if (gradingResult.reason === MANUAL_OVERRIDE) {
+      gradingResult.reason = results[0]?.reason || 'Manual rating cleared';
     }
     if (gradingResult.assertion?.type === HUMAN_ASSERTION_TYPE) {
       delete gradingResult.assertion;
     }
-  } else if (typeof isPass !== 'undefined' || typeof score !== 'undefined') {
-    gradingResult.pass = ratingUpdate.pass;
-    gradingResult.score = ratingUpdate.score;
-    gradingResult.reason = 'Manual result (overrides all other grading results)';
-    if (existingOutput.gradingResult?.assertion) {
-      gradingResult.assertion = existingOutput.gradingResult.assertion;
-    }
+  } else {
+    results[index === -1 ? results.length : index] = {
+      pass,
+      score: finalScore,
+      reason: MANUAL_OVERRIDE,
+      comment,
+      assertion: { type: HUMAN_ASSERTION_TYPE },
+    };
   }
 
-  if (ratingUpdate.modifiedComponentResults && ratingUpdate.componentResults) {
-    gradingResult.componentResults = ratingUpdate.componentResults;
-  } else if (existingOutput.gradingResult?.componentResults?.length) {
-    gradingResult.componentResults = existingOutput.gradingResult.componentResults;
-  }
-
-  return gradingResult;
-}
-
-function buildRatingTableUpdate({
-  head,
-  body,
-  rowIndex,
-  promptIndex,
-  ratingUpdate,
-  gradingResult,
-}: {
-  head: EvaluateTable['head'];
-  body: EvaluateTable['body'];
-  rowIndex: number;
-  promptIndex: number;
-  ratingUpdate: ManualRatingUpdate;
-  gradingResult: GradingResult;
-}): EvaluateTable {
-  const updatedData = [...body];
-  const updatedRow = { ...updatedData[rowIndex] };
-  const updatedOutputs = [...updatedRow.outputs];
-
-  updatedOutputs[promptIndex] = {
-    ...updatedOutputs[promptIndex],
-    pass: ratingUpdate.pass,
-    score: ratingUpdate.score,
-    gradingResult,
-  };
-  updatedRow.outputs = updatedOutputs;
-  updatedData[rowIndex] = updatedRow;
-
-  return {
-    head,
-    body: updatedData,
-  };
+  return { ...output, pass: gradingResult.pass, score: gradingResult.score, gradingResult };
 }
 
 async function saveManualRating({
@@ -1018,98 +789,41 @@ async function saveManualRating({
   }
 }
 
-function renderPromptMetricDetails({
-  metrics,
-  filteredMetrics,
-  idx,
-  isRedteam,
-  showStats,
-  testCounts,
-}: {
-  metrics: PromptMetrics['total'];
-  filteredMetrics: PromptMetrics['filtered'];
-  idx: number;
-  isRedteam: boolean;
-  showStats: boolean;
-  testCounts: PromptSummaryMetric[];
-}): React.ReactNode {
-  if (!showStats) {
-    return null;
-  }
-
-  return (
-    <div className="prompt-detail collapse-hidden">
-      {renderRequestMetric({ metrics, isRedteam })}
-      {renderAssertMetric(metrics)}
-      {renderCostMetric({
-        metrics,
-        filteredMetrics,
-        testCount: testCounts[idx],
-      })}
-      {renderTokenMetrics({
-        metrics,
-        filteredMetrics,
-        isRedteam,
-        testCount: testCounts[idx],
-      })}
-      {renderLatencyMetric({
-        metrics,
-        filteredMetrics,
-        testCount: testCounts[idx],
-      })}
-      {renderTokensPerSecondMetric(metrics)}
-    </div>
-  );
-}
-
-function getPassRateClassName(passRate: PromptSummaryMetric | undefined): string {
-  const bucket =
-    passRate?.filtered === null
-      ? passRate?.total
-        ? Math.round(passRate.total / 20) * 20
-        : 0
-      : Math.round((passRate?.filtered ?? 0) / 20) * 20;
-
-  return `highlight success-${bucket}`;
-}
-
 function PromptColumnHeader({
   prompt,
   idx,
-  passRates,
-  failureFilter,
-  getMetrics,
+  filteredMetrics,
   showStats,
   isRedteam,
-  testCounts,
-  passingTestCounts,
   config,
-  filterMode,
-  headPromptCount,
   maxTextLength,
-  onFailureFilterToggle,
   setFilterMode,
   setCustomMetricsDialogOpen,
 }: {
   prompt: EvaluateTable['head']['prompts'][number];
   idx: number;
-  passRates: PromptSummaryMetric[];
-  failureFilter: { [key: string]: boolean };
-  getMetrics: ReturnType<typeof useMetricsGetter>;
+  filteredMetrics?: PromptMetrics;
   showStats: boolean;
   isRedteam: boolean;
-  testCounts: PromptSummaryMetric[];
-  passingTestCounts: PromptSummaryMetric[];
   config: ReturnType<typeof useTableStore.getState>['config'];
-  filterMode: EvalResultsFilterMode;
-  headPromptCount: number;
   maxTextLength: number;
-  onFailureFilterToggle: (columnId: string, checked: boolean) => void;
   setFilterMode: (mode: EvalResultsFilterMode) => void;
   setCustomMetricsDialogOpen: (open: boolean) => void;
 }) {
-  const columnId = `Prompt ${idx + 1}`;
-  const { total: metrics, filtered: filteredMetrics } = getMetrics(idx);
+  const metrics = prompt.metrics;
+  const total = getPromptPassStats(metrics);
+  const totalCases = `${total.passed || 0}/${total.count}`;
+  const filtered = filteredMetrics && getPromptPassStats(filteredMetrics);
+  // A partial result can supply a denominator for averages without a filtered pass rate.
+  const showFiltered = filtered && filteredMetrics?.testPassCount != null;
+  const rate = showFiltered ? filtered.rate : total.rate || 0;
+  const details = {
+    metrics,
+    filteredMetrics,
+    testCount: total.count,
+    filteredCount: filtered?.count,
+    isRedteam,
+  };
 
   return (
     <div className="output-header">
@@ -1124,25 +838,23 @@ function PromptColumnHeader({
           </div>
         ) : null}
         <div className="summary">
-          <div className={getPassRateClassName(passRates[idx])}>
-            {passRates[idx]?.filtered === null ? (
-              <>
-                <strong>{passRates[idx]?.total?.toFixed(2) ?? '0.00'}% passing</strong> (
-                {passingTestCounts[idx]?.total}/{testCounts[idx]?.total} cases)
-              </>
-            ) : (
+          <div className={`highlight success-${Math.round(rate / 20) * 20}`}>
+            {showFiltered ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span>
-                    <strong>{passRates[idx]?.filtered?.toFixed(2)}% passing</strong> (
-                    {passingTestCounts[idx]?.filtered}/{testCounts[idx]?.filtered} filtered,{' '}
-                    {passingTestCounts[idx]?.total}/{testCounts[idx]?.total} total)
+                    <strong>{filtered.rate.toFixed(2)}% passing</strong> ({filtered.passed}/
+                    {filtered.count} filtered, {totalCases} total)
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {`Filtered: ${passingTestCounts[idx]?.filtered}/${testCounts[idx]?.filtered} passing (${passRates[idx]?.filtered?.toFixed(2)}%). Total: ${passingTestCounts[idx]?.total}/${testCounts[idx]?.total} passing (${passRates[idx]?.total?.toFixed(2)}%)`}
+                  {`Filtered: ${filtered.passed}/${filtered.count} passing (${filtered.rate.toFixed(2)}%). Total: ${totalCases} passing (${total.rate.toFixed(2)}%)`}
                 </TooltipContent>
               </Tooltip>
+            ) : (
+              <>
+                <strong>{total.rate.toFixed(2)}% passing</strong> ({totalCases} cases)
+              </>
             )}
           </div>
         </div>
@@ -1174,22 +886,15 @@ function PromptColumnHeader({
         maxLength={maxTextLength}
         resourceId={prompt.id}
       />
-      {renderPromptMetricDetails({
-        metrics,
-        filteredMetrics,
-        idx,
-        isRedteam,
-        showStats,
-        testCounts,
-      })}
-      {filterMode === 'failures' && headPromptCount > 1 && (
-        <label className="flex items-center gap-2 text-xs cursor-pointer">
-          <Checkbox
-            checked={failureFilter[columnId] || false}
-            onCheckedChange={(checked) => onFailureFilterToggle(columnId, checked === true)}
-          />
-          <span>Show failures</span>
-        </label>
+      {showStats && (
+        <div className="prompt-detail collapse-hidden">
+          {renderRequestMetric(metrics, isRedteam)}
+          {renderAssertMetric(metrics)}
+          {renderCostMetric(details)}
+          {renderTokenMetrics(details)}
+          {renderLatencyMetric(details)}
+          {renderTokensPerSecondMetric(metrics)}
+        </div>
       )}
     </div>
   );
@@ -1203,119 +908,65 @@ function isMetadataColumn(columnId: string): boolean {
   );
 }
 
-function getOriginalImageText({
-  columnId,
-  row,
-  headVars,
-  injectVarName,
-}: {
-  columnId: string;
-  row: Row<EvaluateTableRow>;
-  headVars: string[];
-  injectVarName: string;
-}): string | undefined {
-  const match = columnId.match(/^Variable (\d+)$/);
-  if (!match) {
-    return undefined;
+function renderVariableImage(
+  cell: Cell<EvaluateTableRow, unknown>,
+  headVars: string[],
+  injectVarName: string,
+  maxTextLength: number,
+) {
+  const columnId = cell.column.id;
+  if (columnId === 'description') {
+    return;
   }
 
-  const varNameForCol = headVars[Number(match[1]) - 1];
-  if (varNameForCol !== injectVarName) {
-    return undefined;
+  const row = cell.row.original;
+  const variable = columnId.match(/^Variable (\d+)$/);
+  const varName = variable
+    ? headVars[Number(variable[1]) - 1]
+    : columnId.startsWith('TransformVar_')
+      ? columnId.slice('TransformVar_'.length)
+      : undefined;
+  const fallbackValue = cell.getValue<string>();
+  const file = varName === undefined ? undefined : getFileMetadata(row, varName);
+  let imgSrc: string | undefined;
+  if (typeof fallbackValue === 'string' && !(varName && file)) {
+    const value = varName
+      ? getVariableCellValue({ row, varName, injectVarName, fallbackValue })
+      : fallbackValue;
+    imgSrc = typeof value === 'string' ? resolveImageSource(value) : undefined;
+  }
+  if (!imgSrc) {
+    // Keep file previews outside the column renderer, which remounts when ratings change.
+    if (variable && varName !== undefined && file?.type === 'image') {
+      const value = getVariableCellValue({ row, varName, injectVarName, fallbackValue });
+      return typeof value === 'string' ? renderMediaVariableCell(file, value) : null;
+    }
+    return;
   }
 
-  const testMeta = row.original.test?.metadata || {};
-  const fromMeta = typeof testMeta.originalText === 'string' ? testMeta.originalText : undefined;
-  const testVars: Vars = row.original.test?.vars || {};
-  const fromVars = typeof testVars.image_text === 'string' ? testVars.image_text : undefined;
-
-  return fromVars || fromMeta;
+  let originalImageText: string | undefined;
+  if (variable && varName === injectVarName) {
+    const imageText = row.test?.vars?.image_text;
+    const originalText = row.test?.metadata?.originalText;
+    originalImageText =
+      (typeof imageText === 'string' && imageText) ||
+      (typeof originalText === 'string' ? originalText : undefined);
+  }
+  return (
+    <>
+      <VariableImage key={imgSrc} imgSrc={imgSrc} alt="Base64 encoded image" />
+      {originalImageText ? (
+        <div className="mt-1.5 text-muted-foreground text-[0.8em]">
+          <strong>Original (image text):</strong>{' '}
+          <TruncatedText text={originalImageText} maxLength={maxTextLength} />
+        </div>
+      ) : null}
+    </>
+  );
 }
 
-function getVariableNameForColumn(columnId: string, headVars: string[]): string | undefined {
-  const variableMatch = columnId.match(/^Variable (\d+)$/);
-  if (variableMatch) {
-    return headVars[Number(variableMatch[1]) - 1];
-  }
-
-  if (columnId.startsWith('TransformVar_')) {
-    return columnId.slice('TransformVar_'.length);
-  }
-
-  return undefined;
-}
-
-function hasFileMetadataForColumn({
-  columnId,
-  row,
-  headVars,
-}: {
-  columnId: string;
-  row: Row<EvaluateTableRow>;
-  headVars: string[];
-}): boolean {
-  const varName = getVariableNameForColumn(columnId, headVars);
-  if (!varName) {
-    return false;
-  }
-
-  const fileMetadata = row.original.outputs?.[0]?.metadata?.[FILE_METADATA_KEY] as
-    | Record<string, unknown>
-    | undefined;
-  return Boolean(fileMetadata?.[varName]);
-}
-
-function getImageSourceForCell({
-  columnId,
-  value,
-  row,
-  headVars,
-  injectVarName,
-}: {
-  columnId: string;
-  value: unknown;
-  row: Row<EvaluateTableRow>;
-  headVars: string[];
-  injectVarName: string;
-}): string | undefined {
-  if (
-    columnId === 'description' ||
-    typeof value !== 'string' ||
-    hasFileMetadataForColumn({ columnId, row, headVars })
-  ) {
-    return undefined;
-  }
-
-  const varName = getVariableNameForColumn(columnId, headVars);
-  const imageValue = varName
-    ? getVariableCellValue({
-        row: row.original,
-        varName,
-        injectVarName,
-        fallbackValue: value,
-      })
-    : value;
-
-  return typeof imageValue === 'string' ? resolveImageSource(imageValue) : undefined;
-}
-
-function renderImageCellContent({
-  imgSrc,
-  originalImageText,
-  alt = 'Base64 encoded image',
-  lightboxOpen,
-  lightboxImage,
-  maxTextLength,
-  toggleLightbox,
-}: {
-  imgSrc: string;
-  originalImageText?: string;
-  alt?: string;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  maxTextLength: number;
-  toggleLightbox: (url?: string) => void;
-}): React.ReactNode {
+function VariableImage({ imgSrc, alt }: { imgSrc: string; alt: string }) {
+  const [open, setOpen] = React.useState(false);
   return (
     <>
       <img
@@ -1328,12 +979,12 @@ function renderImageCellContent({
           objectFit: 'contain',
           cursor: 'pointer',
         }}
-        onClick={() => toggleLightbox(imgSrc)}
+        onClick={() => setOpen(true)}
       />
-      {lightboxOpen && lightboxImage === imgSrc && (
-        <div className="lightbox" onClick={() => toggleLightbox()}>
+      {open && (
+        <div className="lightbox" onClick={() => setOpen(false)}>
           <img
-            src={lightboxImage}
+            src={imgSrc}
             alt="Lightbox"
             style={{
               maxWidth: '90%',
@@ -1343,81 +994,7 @@ function renderImageCellContent({
           />
         </div>
       )}
-      {originalImageText ? (
-        <div className="mt-1.5 text-muted-foreground text-[0.8em]">
-          <strong>Original (image text):</strong>{' '}
-          <TruncatedText text={originalImageText} maxLength={maxTextLength} />
-        </div>
-      ) : null}
     </>
-  );
-}
-
-function renderResultsTableCell({
-  cell,
-  row,
-  headVars,
-  injectVarName,
-  shouldDrawColBorder,
-  maxTextLength,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
-}: {
-  cell: Cell<EvaluateTableRow, unknown>;
-  row: Row<EvaluateTableRow>;
-  headVars: string[];
-  injectVarName: string;
-  shouldDrawColBorder: boolean;
-  maxTextLength: number;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
-}): React.ReactNode {
-  const columnId = cell.column.id;
-  const isMetadataCol = isMetadataColumn(columnId);
-  const renderedCellContent = flexRender(cell.column.columnDef.cell, cell.getContext());
-  const value = cell.getValue();
-  const renderedImgSrc =
-    typeof renderedCellContent === 'string' ? resolveImageSource(renderedCellContent) : undefined;
-  const rawImgSrc = getImageSourceForCell({
-    columnId,
-    value,
-    row,
-    headVars,
-    injectVarName,
-  });
-  const imgSrc = renderedImgSrc || rawImgSrc;
-  const cellContent = imgSrc
-    ? renderImageCellContent({
-        imgSrc,
-        originalImageText: getOriginalImageText({
-          columnId,
-          row,
-          headVars,
-          injectVarName,
-        }),
-        lightboxOpen,
-        lightboxImage,
-        maxTextLength,
-        toggleLightbox,
-      })
-    : renderedCellContent;
-
-  return (
-    <td
-      tabIndex={0}
-      key={cell.id}
-      style={{
-        width: cell.column.getSize(),
-      }}
-      className={cn(
-        isMetadataCol && 'variable',
-        shouldDrawColBorder ? 'first-prompt-col' : 'second-prompt-column',
-      )}
-    >
-      {cellContent}
-    </td>
   );
 }
 
@@ -1427,40 +1004,44 @@ function ResultsTableBodyRow({
   headVars,
   injectVarName,
   maxTextLength,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   row: Row<EvaluateTableRow>;
   pageSize: number;
   headVars: string[];
   injectVarName: string;
   maxTextLength: number;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }) {
   let colBorderDrawn = false;
 
   return (
     <tr id={`row-${row.index % pageSize}`}>
       {row.getVisibleCells().map((cell) => {
-        const shouldDrawColBorder = !isMetadataColumn(cell.column.id) && !colBorderDrawn;
-        if (shouldDrawColBorder) {
+        const isMetadata = isMetadataColumn(cell.column.id);
+        const firstPrompt = !isMetadata && !colBorderDrawn;
+        if (firstPrompt) {
           colBorderDrawn = true;
         }
 
-        return renderResultsTableCell({
-          cell,
-          row,
-          headVars,
-          injectVarName,
-          shouldDrawColBorder,
-          maxTextLength,
-          lightboxOpen,
-          lightboxImage,
-          toggleLightbox,
-        });
+        const image = renderVariableImage(cell, headVars, injectVarName, maxTextLength);
+        return (
+          <td
+            tabIndex={0}
+            key={cell.id}
+            style={{ width: cell.column.getSize() }}
+            className={cn(
+              isMetadata && 'variable',
+              firstPrompt ? 'first-prompt-col' : 'second-prompt-column',
+            )}
+          >
+            {image ? (
+              <React.Fragment key={row.original.outputs?.[0]?.id ?? row.original.testIdx}>
+                {image}
+              </React.Fragment>
+            ) : (
+              flexRender(cell.column.columnDef.cell, cell.getContext())
+            )}
+          </td>
+        );
       })}
     </tr>
   );
@@ -1471,21 +1052,9 @@ interface ResultsTableProps {
   columnVisibility: VisibilityState;
   wordBreak: 'break-word' | 'break-all';
   filterMode: EvalResultsFilterMode;
-  failureFilter: { [key: string]: boolean };
   debouncedSearchText?: string;
   showStats: boolean;
-  onFailureFilterToggle: (columnId: string, checked: boolean) => void;
   zoom: number;
-}
-
-interface ExtendedEvaluateTableOutput extends EvaluateTableOutput {
-  originalRowIndex?: number;
-  originalRowPositionIndex?: number;
-  originalPromptIndex?: number;
-}
-
-interface ExtendedEvaluateTableRow extends EvaluateTableRow {
-  outputs: ExtendedEvaluateTableOutput[];
 }
 
 function ResultsTableColumnGroup({
@@ -1607,10 +1176,8 @@ function ResultsTable({
   columnVisibility,
   wordBreak,
   filterMode,
-  failureFilter,
   debouncedSearchText,
   showStats,
-  onFailureFilterToggle,
   zoom,
 }: ResultsTableProps) {
   const {
@@ -1619,6 +1186,7 @@ function ResultsTable({
     setTable,
     config,
     version,
+    filteredMetrics,
     filteredResultsCount,
     fetchEvalData,
     isFetching,
@@ -1644,8 +1212,6 @@ function ResultsTable({
     [head.prompts, columnVisibility],
   );
 
-  const [lightboxOpen, setLightboxOpen] = React.useState(false);
-  const [lightboxImage, setLightboxImage] = React.useState<string | null>(null);
   const [pagination, setPagination] = React.useState<{ pageIndex: number; pageSize: number }>({
     pageIndex: 0,
     // Eval's initial table request always uses a limit of 50, even when the
@@ -1653,8 +1219,7 @@ function ResultsTable({
     pageSize: 50,
   });
 
-  // Persist column sizing state to prevent header resize flicker during pagination.
-  // Without this, column widths reset when columns memo recalculates (due to deps like passRates changing).
+  // Keep column widths stable across pagination and filtered metric updates.
   const [columnSizing, setColumnSizing] = React.useState<ColumnSizingState>({});
   const tableRef = useRef<HTMLDivElement>(null);
 
@@ -1667,11 +1232,6 @@ function ResultsTable({
     });
   }, [filteredResultsCount]);
 
-  const toggleLightbox = (url?: string) => {
-    setLightboxImage(url || null);
-    setLightboxOpen(!lightboxOpen);
-  };
-
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
     async (
@@ -1682,28 +1242,12 @@ function ResultsTable({
       score?: number,
       comment?: string,
     ) => {
-      const existingOutput = body[rowIndex].outputs[promptIndex];
-      const ratingUpdate = getManualRatingUpdate({
-        existingOutput,
-        isPass,
-        score,
-        comment,
-      });
-      const gradingResult = buildManualGradingResult({
-        existingOutput,
-        ratingUpdate,
-        isPass,
-        score,
-        comment,
-      });
-      const newTable = buildRatingTableUpdate({
-        head,
-        body,
-        rowIndex,
-        promptIndex,
-        ratingUpdate,
-        gradingResult,
-      });
+      const rows = [...body];
+      const outputs = [...rows[rowIndex].outputs];
+      const updated = rateOutput(outputs[promptIndex], isPass, score, comment);
+      outputs[promptIndex] = updated;
+      rows[rowIndex] = { ...rows[rowIndex], outputs };
+      const newTable = { head, body: rows };
 
       setTable(newTable);
       if (inComparisonMode) {
@@ -1714,7 +1258,7 @@ function ResultsTable({
             evalId,
             resultId,
             version,
-            gradingResult,
+            gradingResult: updated.gradingResult,
             table: newTable,
           });
         } catch (error) {
@@ -1726,27 +1270,12 @@ function ResultsTable({
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.
-  const tableBody = React.useMemo(() => {
-    const rowPositionOffset = pagination.pageIndex * pagination.pageSize;
-    return body.map((row, rowIndex) => ({
-      ...row,
-      outputs: row.outputs.map((output, promptIndex) =>
-        output == null
-          ? null
-          : {
-              ...output,
-              originalRowIndex: rowIndex,
-              originalRowPositionIndex: rowPositionOffset + rowIndex,
-              originalPromptIndex: promptIndex,
-            },
-      ),
-    })) as ExtendedEvaluateTableRow[];
-  }, [body]);
+  const rowPositionOffset = React.useMemo(() => pagination.pageIndex * pagination.pageSize, [body]);
 
   const transformDisplayVarKeys = React.useMemo(() => {
     const transformVarKeys = new Set<string>();
 
-    tableBody.forEach((row) => {
+    body.forEach((row) => {
       row.outputs?.forEach((output) => {
         const transformVars = output?.metadata?.transformDisplayVars as
           | Record<string, string>
@@ -1763,7 +1292,7 @@ function ResultsTable({
 
     const existingVarNames = new Set(head.vars);
     return Array.from(transformVarKeys).filter((key) => !existingVarNames.has(key));
-  }, [head.vars, tableBody]);
+  }, [head.vars, body]);
 
   const hasDescriptionColumn = React.useMemo(
     () => body.some((row) => row.test.description),
@@ -1777,7 +1306,7 @@ function ResultsTable({
       head.vars.map((varName, idx) =>
         estimateMetadataColumnSize(
           varName,
-          tableBody.map((row) =>
+          body.map((row) =>
             getVariableCellValue({
               row,
               varName,
@@ -1787,7 +1316,7 @@ function ResultsTable({
           ),
         ),
       ),
-    [head.vars, injectVarName, tableBody],
+    [head.vars, injectVarName, body],
   );
 
   const transformDisplayVarColumnSizes = React.useMemo(() => {
@@ -1796,7 +1325,7 @@ function ResultsTable({
         varName,
         estimateMetadataColumnSize(
           varName.replace(/^__/, ''),
-          tableBody.map((row) => {
+          body.map((row) => {
             const transformVars = row.outputs?.[0]?.metadata?.transformDisplayVars as
               | Record<string, string>
               | undefined;
@@ -1805,7 +1334,7 @@ function ResultsTable({
         ),
       ]),
     ) as Record<string, number>;
-  }, [tableBody, transformDisplayVarKeys]);
+  }, [body, transformDisplayVarKeys]);
 
   const descriptionColumnSize = React.useMemo(
     () =>
@@ -1842,10 +1371,7 @@ function ResultsTable({
 
   // Create a stable reference for applied filters to avoid unnecessary re-renders
   const appliedFiltersString = React.useMemo(() => {
-    const appliedFilters = Object.values(filters.values)
-      .filter(isFilterApplied)
-      .sort((a, b) => a.sortIndex - b.sortIndex); // Sort by sortIndex for stability
-    // Create a stable string representation of applied filters
+    const appliedFilters = filters.values.filter(isFilterApplied);
     return JSON.stringify(
       appliedFilters.map((f) => ({
         type: f.type,
@@ -1864,33 +1390,10 @@ function ResultsTable({
   // Reset only when these controls change. Strict Mode replays effects in dev
   // with the same inputs, and that replay must not clear an initial deep link.
   const previousResultSetControlsRef = useRef({
-    failureFilter,
     filterMode,
     debouncedSearchText,
     appliedFiltersString,
   });
-
-  React.useEffect(() => {
-    const previousControls = previousResultSetControlsRef.current;
-    previousResultSetControlsRef.current = {
-      failureFilter,
-      filterMode,
-      debouncedSearchText,
-      appliedFiltersString,
-    };
-    if (
-      previousControls.failureFilter === failureFilter &&
-      previousControls.filterMode === filterMode &&
-      previousControls.debouncedSearchText === debouncedSearchText &&
-      previousControls.appliedFiltersString === appliedFiltersString
-    ) {
-      return;
-    }
-
-    clearRowDeepLink();
-    // Use functional update to avoid stale closure over pagination state
-    setPagination((prev) => ({ ...prev, pageIndex: 0 }));
-  }, [clearRowDeepLink, failureFilter, filterMode, debouncedSearchText, appliedFiltersString]);
 
   // Add a ref to track the current evalId to compare with new values
   const previousEvalIdRef = useRef<string | null>(null);
@@ -1907,9 +1410,28 @@ function ResultsTable({
     }
   }, [evalId]);
 
-  // Only fetch data when pagination or filters change, but not when evalId changes
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
+  // Eval owns the initial request. Later requests follow pagination and result filters.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changing the eval or the router alone must not fetch a second page.
   React.useEffect(() => {
+    const previous = previousResultSetControlsRef.current;
+    if (
+      previous.filterMode !== filterMode ||
+      previous.debouncedSearchText !== debouncedSearchText ||
+      previous.appliedFiltersString !== appliedFiltersString
+    ) {
+      previousResultSetControlsRef.current = {
+        filterMode,
+        debouncedSearchText,
+        appliedFiltersString,
+      };
+      clearRowDeepLink();
+      if (pagination.pageIndex !== 0) {
+        // Fetch once the page reset takes effect, skipping the stale offset.
+        setPagination((prev) => ({ ...prev, pageIndex: 0 }));
+        return;
+      }
+    }
+
     if (!evalId) {
       return;
     }
@@ -1926,8 +1448,7 @@ function ResultsTable({
       pageSize: pagination.pageSize,
       filterMode,
       searchText: debouncedSearchText,
-      filters: Object.values(filters.values).filter(isFilterApplied),
-      skipSettingEvalId: true, // Don't change evalId when paginating or filtering
+      filters: filters.values.filter(isFilterApplied),
     });
   }, [
     // evalId is NOT in the dependency array
@@ -1941,12 +1462,8 @@ function ResultsTable({
     // Removed filters.appliedCount since appliedFiltersString covers it
   ]);
 
-  const { testCounts, passingTestCounts, passRates } = usePromptPassMetrics();
-  const getMetrics = useMetricsGetter();
-
   const columnHelper = React.useMemo(() => createColumnHelper<EvaluateTableRow>(), []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const variableColumns = React.useMemo(() => {
     if (head.vars.length > 0) {
       return [
@@ -1966,9 +1483,6 @@ function ResultsTable({
                   injectVarName,
                   maxTextLength,
                   renderMarkdown,
-                  lightboxOpen,
-                  lightboxImage,
-                  toggleLightbox,
                 }),
               size: variableColumnSizes[idx],
             }),
@@ -1977,17 +1491,7 @@ function ResultsTable({
       ];
     }
     return [];
-  }, [
-    columnHelper,
-    head,
-    head.vars,
-    maxTextLength,
-    renderMarkdown,
-    lightboxOpen,
-    lightboxImage,
-    injectVarName,
-    variableColumnSizes,
-  ]);
+  }, [columnHelper, head.vars, maxTextLength, renderMarkdown, injectVarName, variableColumnSizes]);
 
   // Extract transformDisplayVars from output metadata (used by per-turn layer transforms like indirect-web-pwn)
   const transformDisplayVarsColumns = React.useMemo(() => {
@@ -2034,20 +1538,6 @@ function ResultsTable({
     ];
   }, [columnHelper, maxTextLength, transformDisplayVarColumnSizes, transformDisplayVarKeys]);
 
-  const getOutput = React.useCallback(
-    (rowIndex: number, promptIndex: number) => {
-      return tableBody[rowIndex].outputs[promptIndex];
-    },
-    [tableBody],
-  );
-
-  const getFirstOutput = React.useCallback(
-    (rowIndex: number) => {
-      return tableBody[rowIndex].outputs[0];
-    },
-    [tableBody],
-  );
-
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const promptColumns = React.useMemo(() => {
     return [
@@ -2055,33 +1545,27 @@ function ResultsTable({
         id: 'prompts',
         header: () => <span className="font-bold">Outputs</span>,
         columns: head.prompts.map((prompt, idx) =>
-          columnHelper.accessor((row: EvaluateTableRow) => formatRowOutput(row.outputs[idx]), {
+          columnHelper.accessor((row: EvaluateTableRow) => row.outputs[idx], {
             id: `Prompt ${idx + 1}`,
             header: () => (
               <PromptColumnHeader
                 prompt={prompt}
                 idx={idx}
-                passRates={passRates}
-                failureFilter={failureFilter}
-                getMetrics={getMetrics}
+                filteredMetrics={filteredMetrics?.[idx]}
                 showStats={showStats}
                 isRedteam={isRedteam}
-                testCounts={testCounts}
-                passingTestCounts={passingTestCounts}
                 config={config}
-                filterMode={filterMode}
-                headPromptCount={head.prompts.length}
                 maxTextLength={maxTextLength}
-                onFailureFilterToggle={onFailureFilterToggle}
                 setFilterMode={setFilterMode}
                 setCustomMetricsDialogOpen={setCustomMetricsDialogOpen}
               />
             ),
             cell: (info: CellContext<EvaluateTableRow, EvaluateTableOutput>) => {
-              const output = getOutput(info.row.index, idx);
+              const { index, original } = info.row;
+              const output = info.getValue();
               return output ? (
                 <ErrorBoundary
-                  name={`EvalOutputCell-${info.row.index}-${idx}`}
+                  name={`EvalOutputCell-${index}-${idx}`}
                   fallback={
                     <div style={{ padding: '20px', color: 'red', fontSize: '12px' }}>
                       Error loading cell
@@ -2091,26 +1575,17 @@ function ResultsTable({
                   <EvalOutputCell
                     output={output}
                     maxTextLength={maxTextLength}
-                    rowIndex={
-                      info.row.original.testIdx ?? output.originalRowIndex ?? info.row.index
-                    }
-                    rowPositionIndex={
-                      output.originalRowPositionIndex ?? output.originalRowIndex ?? info.row.index
-                    }
+                    rowIndex={original.testIdx ?? index}
+                    rowPositionIndex={rowPositionOffset + index}
                     promptIndex={idx}
-                    onRating={handleRating.bind(
-                      null,
-                      output.originalRowIndex ?? info.row.index,
-                      output.originalPromptIndex ?? idx,
-                      output.id,
-                    )}
-                    firstOutput={getFirstOutput(info.row.index)}
+                    onRating={handleRating.bind(null, index, idx, output.id)}
+                    firstOutput={original.outputs[0]}
                     showDiffs={filterMode === 'different' && visiblePromptCount > 1}
                     searchText={debouncedSearchText}
                     showStats={showStats}
                     isRedteam={isRedteam}
                     evaluationId={evalId || undefined}
-                    testCaseId={info.row.original.test?.metadata?.testCaseId || output.id}
+                    testCaseId={original.test?.metadata?.testCaseId || output.id}
                   />
                 </ErrorBoundary>
               ) : (
@@ -2126,23 +1601,17 @@ function ResultsTable({
     body.length,
     config?.providers,
     columnHelper,
-    failureFilter,
     filterMode,
-    getFirstOutput,
-    getMetrics,
-    getOutput,
+    filteredMetrics,
+    rowPositionOffset,
     handleRating,
     head,
     head.prompts,
     isRedteam,
     maxTextLength,
-    onFailureFilterToggle,
     debouncedSearchText,
     showStats,
     filters.appliedCount,
-    passRates,
-    passingTestCounts,
-    testCounts,
   ]);
 
   const descriptionColumn = React.useMemo(() => {
@@ -2174,7 +1643,7 @@ function ResultsTable({
   const pageCount = Math.ceil(filteredResultsCount / pagination.pageSize);
 
   const reactTable = useReactTable({
-    data: tableBody,
+    data: body,
     columns,
     columnResizeMode: 'onChange',
     getCoreRowModel: getCoreRowModel(),
@@ -2286,7 +1755,6 @@ function ResultsTable({
     filteredResultsCount,
     locationHash,
     debouncedSearchText,
-    failureFilter,
     filterMode,
     appliedFiltersString,
     filters.appliedCount,
@@ -2427,9 +1895,6 @@ function ResultsTable({
                 headVars={head.vars}
                 injectVarName={injectVarName}
                 maxTextLength={maxTextLength}
-                lightboxOpen={lightboxOpen}
-                lightboxImage={lightboxImage}
-                toggleLightbox={toggleLightbox}
               />
             ))}
           </tbody>

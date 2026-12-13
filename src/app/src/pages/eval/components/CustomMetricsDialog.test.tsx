@@ -7,7 +7,7 @@ import { useTableStore as store } from './store';
 import type { EvaluateTable } from '@promptfoo/types';
 
 beforeEach(() => store.setState(store.getInitialState(), true));
-const filters = () => Object.values(store.getState().filters.values);
+const filters = () => store.getState().filters.values;
 function show(...prompts: object[]) {
   const onClose = vi.fn();
   if (prompts.length) {

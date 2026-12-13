@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from '@app/components/ui/select';
 import { cn } from '@app/lib/utils';
+import deepEqual from 'fast-deep-equal';
 import { Filter, Plus, X } from 'lucide-react';
 import type { Column, ColumnFiltersState, Table } from '@tanstack/react-table';
 
@@ -157,52 +158,25 @@ export interface HeaderFilterState {
   value: string | string[];
 }
 
-export function getHeaderFilterState<TData>(column: Column<TData, unknown>): HeaderFilterState {
-  const { isSelectFilter } = getFilterMetadata(column);
-  const defaultOperator: FilterOperator = isSelectFilter ? 'equals' : 'contains';
-  const filterValue = column.getFilterValue();
+function getFilterOperator(isSelectFilter: boolean, operator: unknown): FilterOperator {
+  const options = isSelectFilter ? SELECT_OPERATORS : COMPARISON_OPERATORS;
+  return options.find((option) => option.value === operator)?.value ?? options[0].value;
+}
 
-  if (typeof filterValue !== 'object' || filterValue === null) {
-    return { operator: defaultOperator, value: isSelectFilter ? '' : '' };
-  }
-
-  const { operator, value } = filterValue as {
-    operator?: string;
-    value?: unknown;
-  };
-
-  if (isSelectFilter) {
-    const safeOperator =
-      operator === 'equals' || operator === 'notEquals' || operator === 'isAny'
-        ? operator
-        : 'equals';
-
-    if (Array.isArray(value)) {
-      return {
-        operator: safeOperator,
-        value: value.map((entry) => String(entry)),
-      };
-    }
-
-    return {
-      operator: safeOperator,
-      value: typeof value === 'string' ? value : '',
-    };
-  }
+function getHeaderFilterState(isSelectFilter: boolean, filterValue: unknown): HeaderFilterState {
+  const { operator, value } =
+    typeof filterValue === 'object' && filterValue !== null
+      ? (filterValue as { operator?: unknown; value?: unknown })
+      : {};
 
   return {
-    operator:
-      operator === 'contains' ||
-      operator === 'equals' ||
-      operator === 'startsWith' ||
-      operator === 'endsWith' ||
-      operator === 'gt' ||
-      operator === 'gte' ||
-      operator === 'lt' ||
-      operator === 'lte'
-        ? (operator as ComparisonOperator)
-        : 'contains',
-    value: typeof value === 'string' ? value : '',
+    operator: getFilterOperator(isSelectFilter, operator),
+    value:
+      isSelectFilter && Array.isArray(value)
+        ? value.map((entry) => String(entry))
+        : typeof value === 'string'
+          ? value
+          : '',
   };
 }
 
@@ -264,34 +238,56 @@ const formatMultiSelectSummary = (selectedValues: string[], options: FilterOptio
   return `${selectedValues.length} selected: ${labels.join(', ')}`;
 };
 
-// Select filter component for discrete values
-interface SelectFilterProps {
-  operator: SelectOperator;
-  value: string | string[];
-  options: FilterOption[];
-  operatorLabel: string;
-  valueLabel: string;
-  onOperatorChange: (operator: SelectOperator) => void;
-  onChange: (value: string | string[]) => void;
-  disabled?: boolean;
+function OperatorSelect({
+  operator,
+  options,
+  columnHeader,
+  className,
+  onChange,
+}: {
+  operator: FilterOperator;
+  options: { value: FilterOperator; label: string }[];
+  columnHeader: string;
+  className: string;
+  onChange: (operator: FilterOperator) => void;
+}) {
+  return (
+    <Select value={operator} onValueChange={onChange}>
+      <SelectTrigger aria-label={`Operator for ${columnHeader} filter`} className={className}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(({ value, label }) => (
+          <SelectItem key={value} value={value}>
+            {label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 function SelectFilterInput({
   operator,
   value,
   options,
-  operatorLabel,
-  valueLabel,
-  onOperatorChange,
+  columnHeader,
   onChange,
-  disabled = false,
-}: SelectFilterProps) {
-  const isMultiSelect = operator === 'isAny';
+}: {
+  operator: FilterOperator;
+  value: string | string[];
+  options: FilterOption[];
+  columnHeader: string;
+  onChange: (changes: { operator?: FilterOperator; value: string | string[] }) => void;
+}) {
+  const singleValue = Array.isArray(value) ? value[0] || '' : value;
   const selectedValues = Array.isArray(value) ? value : value ? [value] : [];
   const selectedSummary = formatMultiSelectSummary(selectedValues, options);
 
-  const handleSingleSelect = (newValue: string) => {
-    onChange(newValue);
+  const handleOperatorChange = (next: FilterOperator) => {
+    // The toolbar starts a new multi-selection instead of carrying over a single value.
+    const multiple = Array.isArray(value) ? value : [];
+    onChange({ operator: next, value: next === 'isAny' ? multiple : singleValue });
   };
 
   const handleMultiSelectToggle = (optionValue: string) => {
@@ -300,31 +296,25 @@ function SelectFilterInput({
     const newValues = selectedValues.includes(optionValue)
       ? selectedValues.filter((v) => v !== optionValue)
       : [...selectedValues, optionValue];
-    onChange(newValues);
+    onChange({ value: newValues });
   };
 
   return (
     <>
-      <Select value={operator} onValueChange={onOperatorChange} disabled={disabled}>
-        <SelectTrigger aria-label={operatorLabel} className="h-8 w-[110px] shrink-0">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {SELECT_OPERATORS.map((op) => (
-            <SelectItem key={op.value} value={op.value}>
-              {op.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <OperatorSelect
+        operator={operator}
+        options={SELECT_OPERATORS}
+        columnHeader={columnHeader}
+        className="h-8 w-[110px] shrink-0"
+        onChange={handleOperatorChange}
+      />
 
-      {isMultiSelect ? (
+      {operator === 'isAny' ? (
         <Popover>
           <PopoverTrigger asChild>
             <Button
               variant="outline"
-              disabled={disabled}
-              aria-label={`${valueLabel}: ${selectedSummary}`}
+              aria-label={`Value for ${columnHeader} filter: ${selectedSummary}`}
               className="h-8 min-w-[150px] flex-1 justify-start font-normal"
             >
               {selectedValues.length > 0 ? (
@@ -366,12 +356,11 @@ function SelectFilterInput({
           </PopoverContent>
         </Popover>
       ) : (
-        <Select
-          value={Array.isArray(value) ? value[0] || '' : value}
-          onValueChange={handleSingleSelect}
-          disabled={disabled}
-        >
-          <SelectTrigger aria-label={valueLabel} className="h-8 min-w-[150px] flex-1">
+        <Select value={singleValue} onValueChange={(value) => onChange({ value })}>
+          <SelectTrigger
+            aria-label={`Value for ${columnHeader} filter`}
+            className="h-8 min-w-[150px] flex-1"
+          >
             <SelectValue placeholder="Select value..." />
           </SelectTrigger>
           <SelectContent>
@@ -387,65 +376,23 @@ function SelectFilterInput({
   );
 }
 
-// Comparison filter component for text/numeric values
-interface ComparisonFilterProps {
-  operator: FilterOperator;
-  value: string;
-  operatorLabel: string;
-  valueLabel: string;
-  onOperatorChange: (operator: FilterOperator) => void;
-  onValueChange: (value: string) => void;
-  disabled?: boolean;
-}
-
-function ComparisonFilterInput({
-  operator,
-  value,
-  operatorLabel,
-  valueLabel,
-  onOperatorChange,
-  onValueChange,
-  disabled = false,
-}: ComparisonFilterProps) {
-  return (
-    <>
-      <Select value={operator} onValueChange={onOperatorChange} disabled={disabled}>
-        <SelectTrigger aria-label={operatorLabel} className="h-8 w-[110px] shrink-0">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {COMPARISON_OPERATORS.map((op) => (
-            <SelectItem key={op.value} value={op.value}>
-              {op.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Input
-        aria-label={valueLabel}
-        placeholder="Value..."
-        value={value}
-        onChange={(e) => onValueChange(e.target.value)}
-        disabled={disabled}
-        className="h-8 min-w-[150px] flex-1"
-      />
-    </>
-  );
-}
-
-export function DataTableHeaderFilter<TData>({ column }: { column: Column<TData, unknown> }) {
-  const canFilter = column.getCanFilter();
+export function DataTableHeaderFilter<TData>({
+  column,
+  filterValue,
+}: {
+  column: Column<TData, unknown>;
+  filterValue: unknown;
+}) {
   const { isSelectFilter, filterOptions } = getFilterMetadata(column);
-  const { operator: initialOperator, value } = getHeaderFilterState(column);
-  const [operator, setOperator] = React.useState<FilterOperator>(initialOperator);
   const hasActiveFilter = column.getIsFiltered();
-  const [textValue, setTextValue] = React.useState<string>(typeof value === 'string' ? value : '');
-  const [selectValue, setSelectValue] = React.useState<string>(
-    Array.isArray(value) ? (value[0] ?? '') : typeof value === 'string' ? value : '',
+  const applied = React.useMemo(
+    () => getHeaderFilterState(isSelectFilter, filterValue),
+    [isSelectFilter, filterValue],
   );
-  const [multiSelectValues, setMultiSelectValues] = React.useState<string[]>(
-    Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [],
-  );
+  const previousApplied = React.useRef(applied);
+  const [{ operator, value }, setDraft] = React.useState(applied);
+  const singleValue = Array.isArray(value) ? (value[0] ?? '') : value;
+  const multiSelectValues = Array.isArray(value) ? value : value ? [value] : [];
   const multiSelectSummary = formatMultiSelectSummary(multiSelectValues, filterOptions);
   const [isMultiSelectOpen, setIsMultiSelectOpen] = React.useState<boolean>(false);
   const multiSelectDropdownId = React.useId();
@@ -454,90 +401,40 @@ export function DataTableHeaderFilter<TData>({ column }: { column: Column<TData,
     typeof column.columnDef.header === 'string' ? column.columnDef.header : column.id;
 
   React.useEffect(() => {
-    if (isSelectFilter) {
-      setSelectValue(
-        Array.isArray(value) ? (value[0] ?? '') : typeof value === 'string' ? value : '',
-      );
-      setMultiSelectValues(
-        Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : [],
-      );
-    } else {
-      setTextValue(typeof value === 'string' ? value : '');
+    // A controlled caller can repeat the same filter while an edit is pending.
+    if (deepEqual(previousApplied.current, applied)) {
+      return;
     }
-  }, [isSelectFilter, value]);
+    previousApplied.current = applied;
+    setDraft((current) => {
+      // A blank text filter has no table entry, but can still have a chosen operator.
+      if (!isSelectFilter && filterValue === undefined && current.value === '') {
+        return current;
+      }
+      return applied;
+    });
+  }, [applied, isSelectFilter, filterValue]);
 
   React.useEffect(() => {
-    setOperator(initialOperator);
-    setIsMultiSelectOpen(initialOperator === 'isAny');
-  }, [initialOperator]);
+    setIsMultiSelectOpen(operator === 'isAny');
+  }, [operator]);
 
-  const setFilterValue = React.useCallback(
-    (nextOperator: FilterOperator, nextValue: string | string[]) => {
-      const nextHasValue = Array.isArray(nextValue) ? nextValue.length > 0 : Boolean(nextValue);
-
-      if (nextOperator === 'isAny') {
-        const nextValues = Array.isArray(nextValue) ? nextValue : nextValue ? [nextValue] : [];
-        column.setFilterValue({ operator: nextOperator, value: nextValues });
-        return;
-      }
-
-      if (!nextHasValue) {
-        column.setFilterValue(undefined);
-        return;
-      }
-      column.setFilterValue({ operator: nextOperator, value: nextValue });
-    },
-    [column],
-  );
-
-  if (!canFilter) {
-    return null;
+  function setFilterValue(nextOperator: FilterOperator, nextValue: string | string[]) {
+    const next = { operator: nextOperator, value: nextValue };
+    setDraft(next);
+    column.setFilterValue(nextValue === '' ? undefined : next);
   }
 
-  const handleClearFilter = () => {
-    if (isSelectFilter) {
-      setFilterValue('equals', '');
-      setOperator('equals');
-      setIsMultiSelectOpen(false);
-      setMultiSelectValues([]);
-      setSelectValue('');
-    } else {
-      setFilterValue('contains', '');
-      setTextValue('');
-    }
-  };
+  const handleClearFilter = () => setFilterValue(isSelectFilter ? 'equals' : operator, '');
 
   const handleOperatorChange = (nextOperator: FilterOperator) => {
-    setOperator(nextOperator);
-    setIsMultiSelectOpen(nextOperator === 'isAny');
-    setMultiSelectValues(
-      nextOperator === 'isAny'
-        ? isSelectFilter && Array.isArray(value)
-          ? value
-          : isSelectFilter && typeof value === 'string' && value
-            ? [value]
-            : []
-        : [],
-    );
-    const nextValue =
-      isSelectFilter && nextOperator === 'isAny'
-        ? Array.isArray(value)
-          ? value
-          : typeof value === 'string' && value
-            ? [value]
-            : []
-        : Array.isArray(value)
-          ? value[0] || ''
-          : value;
-
-    setFilterValue(nextOperator, nextValue);
+    setFilterValue(nextOperator, nextOperator === 'isAny' ? multiSelectValues : singleValue);
   };
 
   const handleMultiSelectChange = (optionValue: string) => {
     const nextValues = multiSelectValues.includes(optionValue)
       ? multiSelectValues.filter((entry) => entry !== optionValue)
       : [...multiSelectValues, optionValue];
-    setMultiSelectValues(nextValues);
     setFilterValue('isAny', nextValues);
   };
 
@@ -582,153 +479,108 @@ export function DataTableHeaderFilter<TData>({ column }: { column: Column<TData,
         <div className="space-y-3">
           <h4 className="text-sm font-medium truncate">{`Filter ${columnHeader}`}</h4>
           <div className="grid min-w-0 items-center gap-1.5 [grid-template-columns:110px_minmax(140px,1fr)_auto]">
+            <OperatorSelect
+              operator={operator}
+              options={isSelectFilter ? SELECT_OPERATORS : COMPARISON_OPERATORS}
+              columnHeader={columnHeader}
+              className="h-8 w-full"
+              onChange={handleOperatorChange}
+            />
             {isSelectFilter ? (
-              <>
-                <Select
-                  value={operator}
-                  onValueChange={(selectedOperator) =>
-                    handleOperatorChange(selectedOperator as FilterOperator)
-                  }
-                >
-                  <SelectTrigger
-                    aria-label={`Operator for ${columnHeader} filter`}
-                    className="h-8 w-full"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SELECT_OPERATORS.map((selectOperator) => (
-                      <SelectItem key={selectOperator.value} value={selectOperator.value}>
-                        {selectOperator.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                {operator === 'isAny' ? (
-                  <div className="relative min-w-0 w-full">
-                    <Button
-                      ref={multiSelectTriggerRef}
-                      variant="outline"
-                      aria-label={`Value for ${columnHeader} filter: ${multiSelectSummary}`}
-                      aria-haspopup="dialog"
-                      aria-controls={multiSelectDropdownId}
-                      aria-expanded={isMultiSelectOpen}
-                      className="h-8 w-full min-w-0 overflow-hidden justify-start font-normal"
-                      onMouseDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setIsMultiSelectOpen((prev) => !prev);
-                      }}
-                    >
-                      {multiSelectValues.length > 0 ? (
-                        <span className="truncate">{multiSelectSummary}</span>
-                      ) : (
-                        <span className="text-zinc-500 dark:text-zinc-400">Select values...</span>
-                      )}
-                    </Button>
-                    {isMultiSelectOpen && (
-                      <div
-                        id={multiSelectDropdownId}
-                        role="dialog"
-                        aria-label={`Select values for ${columnHeader} filter`}
-                        className="absolute left-0 right-0 top-full mt-1 w-full rounded-md border border-border bg-white dark:bg-zinc-900 shadow-md p-2 z-(--z-dropdown)"
-                      >
-                        <div className="space-y-1">
-                          {filterOptions.map((option) => {
-                            const isSelected = multiSelectValues.includes(option.value);
-
-                            return (
-                              <label
-                                key={option.value}
-                                className="flex w-full cursor-pointer items-center space-x-2 rounded-sm px-2 py-1.5 hover:bg-zinc-100 focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 dark:hover:bg-zinc-800"
-                                onMouseDown={(event) => event.stopPropagation()}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                }}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  onChange={() => handleMultiSelectChange(option.value)}
-                                  className="sr-only"
-                                />
-                                <div
-                                  className={`size-4 border rounded flex items-center justify-center ${
-                                    isSelected
-                                      ? 'bg-zinc-900 border-zinc-900 text-white dark:bg-zinc-100 dark:border-zinc-100 dark:text-zinc-900'
-                                      : 'border-zinc-300 dark:border-zinc-600'
-                                  }`}
-                                  aria-hidden="true"
-                                >
-                                  {isSelected && <span className="text-xs">✓</span>}
-                                </div>
-                                <span className="text-sm">{option.label}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <Select
-                    value={selectValue}
-                    onValueChange={(nextValue) => {
-                      setSelectValue(nextValue);
-                      setFilterValue(operator, nextValue);
+              operator === 'isAny' ? (
+                <div className="relative min-w-0 w-full">
+                  <Button
+                    ref={multiSelectTriggerRef}
+                    variant="outline"
+                    aria-label={`Value for ${columnHeader} filter: ${multiSelectSummary}`}
+                    aria-haspopup="dialog"
+                    aria-controls={multiSelectDropdownId}
+                    aria-expanded={isMultiSelectOpen}
+                    className="h-8 w-full min-w-0 overflow-hidden justify-start font-normal"
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setIsMultiSelectOpen((prev) => !prev);
                     }}
                   >
-                    <SelectTrigger
-                      aria-label={`Value for ${columnHeader} filter`}
-                      className="h-8 w-full min-w-0"
+                    {multiSelectValues.length > 0 ? (
+                      <span className="truncate">{multiSelectSummary}</span>
+                    ) : (
+                      <span className="text-zinc-500 dark:text-zinc-400">Select values...</span>
+                    )}
+                  </Button>
+                  {isMultiSelectOpen && (
+                    <div
+                      id={multiSelectDropdownId}
+                      role="dialog"
+                      aria-label={`Select values for ${columnHeader} filter`}
+                      className="absolute left-0 right-0 top-full mt-1 w-full rounded-md border border-border bg-white dark:bg-zinc-900 shadow-md p-2 z-(--z-dropdown)"
                     >
-                      <SelectValue placeholder="Select value..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {filterOptions.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </>
-            ) : (
-              <>
+                      <div className="space-y-1">
+                        {filterOptions.map((option) => {
+                          const isSelected = multiSelectValues.includes(option.value);
+
+                          return (
+                            <label
+                              key={option.value}
+                              className="flex w-full cursor-pointer items-center space-x-2 rounded-sm px-2 py-1.5 hover:bg-zinc-100 focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 dark:hover:bg-zinc-800"
+                              onMouseDown={(event) => event.stopPropagation()}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => handleMultiSelectChange(option.value)}
+                                className="sr-only"
+                              />
+                              <div
+                                className={`size-4 border rounded flex items-center justify-center ${
+                                  isSelected
+                                    ? 'bg-zinc-900 border-zinc-900 text-white dark:bg-zinc-100 dark:border-zinc-100 dark:text-zinc-900'
+                                    : 'border-zinc-300 dark:border-zinc-600'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                {isSelected && <span className="text-xs">✓</span>}
+                              </div>
+                              <span className="text-sm">{option.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
                 <Select
-                  value={operator}
-                  onValueChange={(selectedOperator) =>
-                    handleOperatorChange(selectedOperator as FilterOperator)
-                  }
+                  value={singleValue}
+                  onValueChange={(nextValue) => setFilterValue(operator, nextValue)}
                 >
                   <SelectTrigger
-                    aria-label={`Operator for ${columnHeader} filter`}
-                    className="h-8 w-full"
+                    aria-label={`Value for ${columnHeader} filter`}
+                    className="h-8 w-full min-w-0"
                   >
-                    <SelectValue />
+                    <SelectValue placeholder="Select value..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {COMPARISON_OPERATORS.map((comparisonOperator) => (
-                      <SelectItem key={comparisonOperator.value} value={comparisonOperator.value}>
-                        {comparisonOperator.label}
+                    {filterOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-                <Input
-                  aria-label={`Value for ${columnHeader} filter`}
-                  placeholder="Value..."
-                  value={textValue}
-                  onChange={(event) => {
-                    const nextValue = event.target.value;
-                    setTextValue(nextValue);
-                    setFilterValue(operator, nextValue);
-                  }}
-                  className="h-8 w-full min-w-0"
-                />
-              </>
+              )
+            ) : (
+              <Input
+                aria-label={`Value for ${columnHeader} filter`}
+                placeholder="Value..."
+                value={singleValue}
+                onChange={(event) => setFilterValue(operator, event.target.value)}
+                className="h-8 w-full min-w-0"
+              />
             )}
 
             <Button
@@ -902,35 +754,10 @@ export function DataTableFilter<TData>({ table, columnFilters }: DataTableFilter
 
         const { isSelectFilter, filterOptions } = getColumnMetadata(filterState.id);
         const filterValue = filterState.value;
-        const defaultOperator: FilterOperator = isSelectFilter ? 'equals' : 'contains';
-        const isRawObjectValue = filterValue !== null && typeof filterValue === 'object';
-
-        const parsedOperator = (() => {
-          if (!isRawObjectValue) {
-            return defaultOperator;
-          }
-
-          const { operator } = filterValue as { operator?: FilterOperator };
-          return isSelectFilter
-            ? operator === 'equals' || operator === 'notEquals' || operator === 'isAny'
-              ? operator
-              : 'equals'
-            : operator &&
-                (operator === 'contains' ||
-                  operator === 'equals' ||
-                  operator === 'startsWith' ||
-                  operator === 'endsWith' ||
-                  operator === 'gt' ||
-                  operator === 'gte' ||
-                  operator === 'lt' ||
-                  operator === 'lte')
-              ? operator
-              : 'contains';
-        })();
-
-        const rawValue = isRawObjectValue
-          ? (filterValue as { value?: unknown }).value
-          : filterValue;
+        const { operator, value: rawValue } =
+          filterValue !== null && typeof filterValue === 'object'
+            ? (filterValue as { operator?: unknown; value?: unknown })
+            : { operator: undefined, value: filterValue };
 
         const hasValue = hasFilterValue(rawValue);
         if (!hasValue) {
@@ -942,7 +769,7 @@ export function DataTableFilter<TData>({ table, columnFilters }: DataTableFilter
           columnId: filterState.id,
           columnHeader:
             typeof column.columnDef.header === 'string' ? column.columnDef.header : filterState.id,
-          operator: isSelectFilter ? parsedOperator : (parsedOperator as ComparisonOperator),
+          operator: getFilterOperator(isSelectFilter, operator),
           value: Array.isArray(rawValue)
             ? rawValue.map((entry) => String(entry))
             : String(rawValue),
@@ -1059,43 +886,31 @@ export function DataTableFilter<TData>({ table, columnFilters }: DataTableFilter
                     </SelectContent>
                   </Select>
 
-                  {/* Filter input - either select or comparison */}
                   {isSelectFilter ? (
                     <SelectFilterInput
-                      operator={filter.operator as SelectOperator}
+                      operator={filter.operator}
                       value={filter.value}
                       options={filterOptions}
-                      operatorLabel={`Operator for ${columnHeader} filter`}
-                      valueLabel={`Value for ${columnHeader} filter`}
-                      onOperatorChange={(operator) => {
-                        // When switching to/from isAny, reset value appropriately
-                        const newValue =
-                          operator === 'isAny'
-                            ? Array.isArray(filter.value)
-                              ? filter.value
-                              : []
-                            : Array.isArray(filter.value)
-                              ? filter.value[0] || ''
-                              : filter.value;
-                        updateFilter(filter.id, { operator, value: newValue });
-                      }}
-                      onChange={(value) => {
-                        updateFilter(filter.id, { value });
-                      }}
+                      columnHeader={columnHeader}
+                      onChange={(changes) => updateFilter(filter.id, changes)}
                     />
                   ) : (
-                    <ComparisonFilterInput
-                      operator={filter.operator as ComparisonOperator}
-                      value={typeof filter.value === 'string' ? filter.value : ''}
-                      operatorLabel={`Operator for ${columnHeader} filter`}
-                      valueLabel={`Value for ${columnHeader} filter`}
-                      onOperatorChange={(operator) => {
-                        updateFilter(filter.id, { operator });
-                      }}
-                      onValueChange={(value) => {
-                        updateFilter(filter.id, { value });
-                      }}
-                    />
+                    <>
+                      <OperatorSelect
+                        operator={filter.operator}
+                        options={COMPARISON_OPERATORS}
+                        columnHeader={columnHeader}
+                        className="h-8 w-[110px] shrink-0"
+                        onChange={(operator) => updateFilter(filter.id, { operator })}
+                      />
+                      <Input
+                        aria-label={`Value for ${columnHeader} filter`}
+                        placeholder="Value..."
+                        value={typeof filter.value === 'string' ? filter.value : ''}
+                        onChange={(event) => updateFilter(filter.id, { value: event.target.value })}
+                        className="h-8 min-w-[150px] flex-1"
+                      />
+                    </>
                   )}
 
                   {/* Remove button */}

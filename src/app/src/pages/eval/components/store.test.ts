@@ -41,7 +41,6 @@ it('counts rated outputs across rows on fetch, unload and local replacement', as
   state().setTable(null);
   expect(state().userRatedResultsCount).toBe(0);
   state().setTable(data!.table);
-  state().setFilterMode('failures');
   expect(state().userRatedResultsCount).toBe(3);
 });
 
@@ -58,6 +57,28 @@ describe('filter options from the table response', () => {
       });
     },
   );
+
+  it('lists each policy once and uses the last matching name or inline position', async () => {
+    const policy = (value?: unknown) => ({ id: 'policy', config: { policy: value } });
+    const plugins = [
+      policy({ id: 'bbbbbbbbbbbb', name: 'old' }),
+      'pii',
+      policy('hello'),
+      policy(),
+      policy({ id: 'aaaaaaaaaaaa' }),
+      policy('hello'),
+      policy({ id: 'bbbbbbbbbbbb', name: 'new' }),
+    ];
+    respondWithTable({ config: { redteam: { plugins } } });
+    await state().fetchEvalData('redteam');
+    const { options, policyIdToNameMap } = state().filters;
+    expect(options.policy).toEqual(['2cf24dba5fb0', 'aaaaaaaaaaaa', 'bbbbbbbbbbbb']);
+    expect(policyIdToNameMap).toStrictEqual({
+      '2cf24dba5fb0': 'Custom Policy 5',
+      aaaaaaaaaaaa: undefined,
+      bbbbbbbbbbbb: 'new',
+    });
+  });
 
   it('discards red team, metric and metadata options when switching to a regular eval', async () => {
     respondWithTable({
@@ -82,8 +103,7 @@ describe('filter options from the table response', () => {
 
 describe('filter editing', () => {
   const metric = { type: 'metric', field: 'accuracy', operator: 'gt', value: '0' } as const;
-  const filters = () =>
-    Object.values(state().filters.values).sort((a, b) => a.sortIndex - b.sortIndex);
+  const filters = () => state().filters.values;
 
   it('resets both applied and unfinished filters', () => {
     state().addFilter(metric);
@@ -94,6 +114,22 @@ describe('filter editing', () => {
     state().resetFilters();
     expect(state().filters).toMatchObject({ appliedCount: 0 });
     expect(filters()).toEqual([]);
+  });
+
+  it('uses current positions for delayed edits and ignores events after reset', () => {
+    state().addFilter(metric);
+    state().addFilter({ ...metric, field: 'recall', value: '' });
+    const [first, second] = filters();
+    state().removeFilter(first.id);
+    state().updateFilter({ ...second, value: '1' });
+    expect(filters()).toEqual([{ ...second, sortIndex: 0, value: '1' }]);
+    expect(state().filters.appliedCount).toBe(1);
+
+    state().resetFilters();
+    const cleared = state();
+    state().updateFilter(second);
+    state().removeFilter(second.id);
+    expect(state()).toBe(cleared);
   });
 
   it('inherits the edited first operator until there is a second filter', () => {
@@ -122,10 +158,12 @@ describe('fetchEvalData', () => {
       logicOperator: 'or',
     });
     expect(state().filters.appliedCount).toBe(1);
-    state().setFilterMode('user-rated');
     respondWithTable();
 
-    await state().fetchEvalData('eval', { filters: Object.values(state().filters.values) });
+    await state().fetchEvalData('eval', {
+      filterMode: 'user-rated',
+      filters: state().filters.values,
+    });
 
     expect(send).toHaveBeenCalledTimes(1);
     const url = new URL(String(send.mock.calls[0][0]), window.location.origin);
@@ -138,9 +176,10 @@ describe('fetchEvalData', () => {
       value: 'a+b & "c" #1',
       logicOperator: 'or',
     });
-    expect(state().filterMode).toBe('user-rated');
-    state().resetFilterMode();
-    expect(state().filterMode).toBe('all');
+    expect(state().activeEvalQuery?.options.filterMode).toBe('user-rated');
+    respondWithTable();
+    await state().fetchEvalData('eval');
+    expect(state().activeEvalQuery?.options.filterMode).toBe('all');
   });
 
   it('hides previous highlights during a new search and when clearing it', async () => {
@@ -222,16 +261,15 @@ describe('fetchEvalData', () => {
 it('keeps filtered scores on local edits and clears them when unfiltered or switching evals', async () => {
   const scores = [{ testPassCount: 0, namedScores: { accuracy: 0.9 } }];
   respondWithTable({ filteredMetrics: scores });
-  await state().fetchEvalData('eval');
-  const saved = state().filteredMetrics;
-  expect(saved).toEqual(scores);
+  await state().fetchEvalData('eval', { filterMode: 'failures' });
+  expect(state().filteredMetrics).toEqual(scores);
   state().setTable(emptyTable);
-  state().setFilterMode('failures');
   expect(state().filteredMetrics).toEqual(scores);
   respondWithTable({ filteredMetrics: null });
   await state().fetchEvalData('eval');
   expect(state().filteredMetrics).toBeNull();
-  state().setFilteredMetrics(saved);
+  respondWithTable({ filteredMetrics: scores });
+  await state().fetchEvalData('eval', { filterMode: 'failures' });
   expect(state().filteredMetrics).toEqual(scores);
   state().setEvalId('next');
   expect(state().filteredMetrics).toBeNull();
@@ -258,7 +296,7 @@ describe('fetchMetadataKeys', () => {
   it('reports a network error and stops loading', async () => {
     send.mockRejectedValueOnce(new Error('disconnected'));
     await state().fetchMetadataKeys('eval');
-    expect(state()).toMatchObject({ metadataKeysError: true, metadataKeysLoading: false });
+    expect(state()).toMatchObject({ metadataKeysError: true, currentMetadataKeysRequest: null });
   });
 
   it('aborts a stalled request after 30 seconds without displaying an error', async () => {
@@ -275,10 +313,10 @@ describe('fetchMetadataKeys', () => {
 
       const pending = state().fetchMetadataKeys('eval');
       await timers.advanceByAsync(29_999);
-      expect(state().metadataKeysLoading).toBe(true);
+      expect(state().currentMetadataKeysRequest).not.toBeNull();
       await timers.advanceByAsync(1);
       expect(state()).toMatchObject({
-        metadataKeysLoading: false,
+        currentMetadataKeysRequest: null,
         metadataKeysError: false,
       });
       await pending;

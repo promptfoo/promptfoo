@@ -28,6 +28,8 @@ const TYPE_LABELS: Record<ResultsFilter['type'], string> = {
   policy: 'Policy',
 };
 
+const FILTER_TYPES = Object.keys(TYPE_LABELS) as ResultsFilter['type'][];
+
 const OPERATOR_LABELS: Record<ResultsFilter['operator'], string> = {
   equals: 'equals',
   not_equals: 'not equals',
@@ -45,6 +47,19 @@ const OPERATOR_LABELS: Record<ResultsFilter['operator'], string> = {
 
 function solelyHasEqualsOperator(type: ResultsFilter['type']): boolean {
   return ['strategy', 'severity', 'policy'].includes(type);
+}
+
+function operatorsFor(type: ResultsFilter['type']): ResultsFilter['operator'][] {
+  if (type === 'metric') {
+    return ['is_defined', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte'];
+  }
+  if (type === 'plugin') {
+    return ['equals', 'not_equals'];
+  }
+  if (solelyHasEqualsOperator(type)) {
+    return ['equals'];
+  }
+  return ['equals', 'contains', 'not_contains', 'exists'];
 }
 
 function DebouncedInput({
@@ -81,116 +96,55 @@ function DebouncedInput({
   );
 }
 
-function FilterRow({
-  filter,
-  index,
-  totalFilters,
-  onRemove,
-}: {
-  filter: ResultsFilter;
-  index: number;
-  totalFilters: number;
-  onRemove: () => void;
-}) {
-  const [metadataValueInput, setMetadataValueInput] = useState(filter.value);
+function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () => void }) {
   const {
     filters,
     updateFilter,
     updateAllFilterLogicOperators,
     metadataKeys,
-    metadataKeysLoading,
+    currentMetadataKeysRequest,
     metadataKeysError,
     fetchMetadataKeys,
     evalId,
     metadataValues,
-    metadataValuesLoading,
-    metadataValuesError,
     fetchMetadataValues,
   } = useTableStore();
 
+  const metadataKeysLoading = Boolean(currentMetadataKeysRequest);
   const metadataKey = filter.field ?? '';
-  const metadataValueOptions = metadataKey ? (metadataValues[metadataKey] ?? []) : [];
-  const metadataValuesAreLoading = metadataKey
-    ? Boolean(metadataValuesLoading[metadataKey])
-    : false;
-  const metadataValuesHadError = metadataKey ? Boolean(metadataValuesError[metadataKey]) : false;
-  const hasMetadataValueCache = metadataKey
-    ? Object.prototype.hasOwnProperty.call(metadataValues, metadataKey)
-    : false;
+  const metadataValueInput = metadataKey ? filter.value : '';
+  const suggestValues = filter.type === 'metadata' && filter.operator === 'equals';
+  const suggestions = metadataValues.get(metadataKey);
 
   // Get already selected values for disabling duplicates
   const selectedValues = useMemo(() => {
-    const otherFilters = Object.values(filters.values).filter(
+    const otherFilters = filters.values.filter(
       (f) => f.id !== filter.id && f.type === filter.type && f.value,
     );
     return otherFilters.map((f) => f.value);
   }, [filters.values, filter.id, filter.type]);
 
   useEffect(() => {
-    setMetadataValueInput(filter.value);
-  }, [filter.value]);
-
-  useEffect(() => {
-    if (!metadataKey) {
-      setMetadataValueInput('');
+    if (suggestValues && evalId && metadataKey && !suggestions) {
+      fetchMetadataValues(evalId, metadataKey);
     }
-  }, [metadataKey]);
+  }, [suggestValues, evalId, metadataKey, suggestions, fetchMetadataValues]);
 
-  useEffect(() => {
+  function handleTypeChange(type: ResultsFilter['type']) {
+    const operators = operatorsFor(type);
+    const operator = operators.includes(filter.operator) ? filter.operator : operators[0];
+
     if (
-      !evalId ||
-      !metadataKey ||
-      hasMetadataValueCache ||
-      metadataValuesAreLoading ||
-      metadataValuesHadError
+      type === 'metadata' &&
+      evalId &&
+      !metadataKeysLoading &&
+      (!metadataKeys || metadataKeys.length === 0)
     ) {
-      return;
+      fetchMetadataKeys(evalId);
     }
-    fetchMetadataValues(evalId, metadataKey);
-  }, [
-    evalId,
-    metadataKey,
-    hasMetadataValueCache,
-    metadataValuesAreLoading,
-    metadataValuesHadError,
-    fetchMetadataValues,
-  ]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  const handleTypeChange = useCallback(
-    (type: ResultsFilter['type']) => {
-      const updatedFilter = { ...filter, type, value: '' };
-
-      if (type !== 'metadata' && type !== 'metric') {
-        updatedFilter.field = undefined;
-      }
-
-      if (solelyHasEqualsOperator(type) && filter.operator !== 'equals') {
-        updatedFilter.operator = 'equals';
-      }
-      if (type === 'plugin' && !['equals', 'not_equals'].includes(filter.operator)) {
-        updatedFilter.operator = 'equals';
-      }
-      if (
-        type === 'metric' &&
-        !['is_defined', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte'].includes(filter.operator)
-      ) {
-        updatedFilter.operator = 'is_defined';
-      }
-
-      if (
-        type === 'metadata' &&
-        evalId &&
-        !metadataKeysLoading &&
-        (!metadataKeys || metadataKeys.length === 0)
-      ) {
-        fetchMetadataKeys(evalId);
-      }
-
-      updateFilter(updatedFilter);
-    },
-    [filter, updateFilter, evalId, metadataKeysLoading, metadataKeys?.length, fetchMetadataKeys],
-  );
+    updateFilter({ ...filter, type, operator, field: undefined, value: '' });
+  }
 
   const handleFieldChange = useCallback(
     (field: string) => {
@@ -223,64 +177,10 @@ function FilterRow({
     [filter.sortIndex, updateAllFilterLogicOperators],
   );
 
-  // Get logic operator from second filter
-  const filterWithSortIndex1 = Object.values(filters.values).find((f) => f.sortIndex === 1);
-  const displayLogicOperator =
-    filter.sortIndex === 1
-      ? (filter.logicOperator ?? 'and')
-      : (filterWithSortIndex1?.logicOperator ?? filter.logicOperator ?? 'and');
-
-  // Build type options
-  const typeOptions = useMemo(() => {
-    const opts: { value: string; label: string }[] = [];
-    if (filters.options.metric.length > 0) {
-      opts.push({ value: 'metric', label: TYPE_LABELS.metric });
-    }
-    opts.push({ value: 'metadata', label: TYPE_LABELS.metadata });
-    if ((filters.options.plugin?.length ?? 0) > 0) {
-      opts.push({ value: 'plugin', label: TYPE_LABELS.plugin });
-    }
-    if ((filters.options.strategy?.length ?? 0) > 0) {
-      opts.push({ value: 'strategy', label: TYPE_LABELS.strategy });
-    }
-    if ((filters.options.severity?.length ?? 0) > 0) {
-      opts.push({ value: 'severity', label: TYPE_LABELS.severity });
-    }
-    if ((filters.options.policy?.length ?? 0) > 0) {
-      opts.push({ value: 'policy', label: TYPE_LABELS.policy });
-    }
-    return opts;
-  }, [filters.options]);
-
-  // Build operator options based on type
-  const operatorOptions = useMemo(() => {
-    if (filter.type === 'metric') {
-      return [
-        { value: 'is_defined', label: OPERATOR_LABELS.is_defined },
-        { value: 'eq', label: OPERATOR_LABELS.eq },
-        { value: 'neq', label: OPERATOR_LABELS.neq },
-        { value: 'gt', label: OPERATOR_LABELS.gt },
-        { value: 'gte', label: OPERATOR_LABELS.gte },
-        { value: 'lt', label: OPERATOR_LABELS.lt },
-        { value: 'lte', label: OPERATOR_LABELS.lte },
-      ];
-    }
-    if (filter.type === 'plugin') {
-      return [
-        { value: 'equals', label: OPERATOR_LABELS.equals },
-        { value: 'not_equals', label: OPERATOR_LABELS.not_equals },
-      ];
-    }
-    if (solelyHasEqualsOperator(filter.type)) {
-      return [{ value: 'equals', label: OPERATOR_LABELS.equals }];
-    }
-    return [
-      { value: 'equals', label: OPERATOR_LABELS.equals },
-      { value: 'contains', label: OPERATOR_LABELS.contains },
-      { value: 'not_contains', label: OPERATOR_LABELS.not_contains },
-      { value: 'exists', label: OPERATOR_LABELS.exists },
-    ];
-  }, [filter.type]);
+  const typeOptions = FILTER_TYPES.filter(
+    (type) => type === 'metadata' || (filters.options[type]?.length ?? 0) > 0,
+  );
+  const operatorOptions = operatorsFor(filter.type);
 
   // Build value options for select types
   const valueOptions = useMemo(() => {
@@ -342,11 +242,11 @@ function FilterRow({
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {/* AND/OR selector (spacer for first filter only when multiple filters exist) */}
-      {index === 0 && totalFilters > 1 ? (
+      {filter.sortIndex === 0 && filters.values.length > 1 ? (
         <span className="w-[70px] shrink-0" />
-      ) : index > 0 ? (
+      ) : filter.sortIndex > 0 ? (
         <Select
-          value={displayLogicOperator}
+          value={filters.values[1]?.logicOperator ?? filter.logicOperator ?? 'and'}
           onValueChange={(v) => handleLogicOperatorChange(v as ResultsFilter['logicOperator'])}
           disabled={filter.sortIndex > 1}
         >
@@ -369,9 +269,9 @@ function FilterRow({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {typeOptions.map((opt) => (
-            <SelectItem key={opt.value} value={opt.value}>
-              {opt.label}
+          {typeOptions.map((type) => (
+            <SelectItem key={type} value={type}>
+              {TYPE_LABELS[type]}
             </SelectItem>
           ))}
         </SelectContent>
@@ -431,9 +331,9 @@ function FilterRow({
           <SelectValue placeholder="Operator..." />
         </SelectTrigger>
         <SelectContent>
-          {operatorOptions.map((opt) => (
-            <SelectItem key={opt.value} value={opt.value}>
-              {opt.label}
+          {operatorOptions.map((operator) => (
+            <SelectItem key={operator} value={operator}>
+              {OPERATOR_LABELS[operator]}
             </SelectItem>
           ))}
         </SelectContent>
@@ -458,8 +358,7 @@ function FilterRow({
               ))}
             </SelectContent>
           </Select>
-        ) : filter.type === 'metric' &&
-          ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'].includes(filter.operator) ? (
+        ) : filter.type === 'metric' && operatorOptions.includes(filter.operator) ? (
           <NumberInput
             value={filter.value === '' ? undefined : Number(filter.value)}
             onChange={(v) => handleValueChange(v === undefined ? '' : String(v))}
@@ -468,15 +367,12 @@ function FilterRow({
             placeholder={valuePlaceholder}
             className="h-8 flex-1 min-w-[100px]"
           />
-        ) : filter.type === 'metadata' && filter.operator === 'equals' ? (
+        ) : suggestValues ? (
           <div className="relative flex-1 min-w-[150px]">
             <Input
               list={`metadata-values-${filter.id}`}
               value={metadataValueInput}
-              onChange={(e) => {
-                setMetadataValueInput(e.target.value);
-                handleValueChange(e.target.value);
-              }}
+              onChange={(e) => handleValueChange(e.target.value)}
               onFocus={() => {
                 if (metadataKey && evalId) {
                   fetchMetadataValues(evalId, metadataKey);
@@ -484,17 +380,19 @@ function FilterRow({
               }}
               placeholder={valuePlaceholder}
               disabled={!metadataKey || !evalId}
-              className={cn('h-8', metadataValuesHadError && 'border-destructive')}
+              className={cn('h-8', suggestions?.status === 'error' && 'border-destructive')}
             />
-            {metadataValuesAreLoading && <Spinner className="size-3 absolute right-2 top-2.5" />}
+            {suggestions?.status === 'loading' && (
+              <Spinner className="size-3 absolute right-2 top-2.5" />
+            )}
             <datalist id={`metadata-values-${filter.id}`}>
-              {metadataValueOptions.map((option) => (
-                <option key={option} value={option} />
-              ))}
+              {suggestions?.status === 'ready' &&
+                suggestions.values.map((option) => <option key={option} value={option} />)}
             </datalist>
           </div>
         ) : (
           <DebouncedInput
+            key={filter.type}
             value={filter.value}
             onChange={handleValueChange}
             placeholder={valuePlaceholder}
@@ -517,7 +415,7 @@ function FilterRow({
 
 export default function FiltersForm() {
   const [open, setOpen] = useState(false);
-  const { filters, addFilter, removeFilter, removeAllFilters } = useTableStore();
+  const { filters, addFilter, removeFilter, resetFilters } = useTableStore();
 
   const handleAddFilter = useCallback(() => {
     let defaultType: ResultsFilter['type'] = 'metadata';
@@ -535,16 +433,15 @@ export default function FiltersForm() {
 
     addFilter({
       type: defaultType,
-      operator: 'equals',
+      operator: defaultType === 'metric' ? 'eq' : 'equals',
       value: '',
     });
   }, [addFilter, filters.options]);
 
   const handleRemoveFilter = useCallback(
     (id: string) => {
-      const filterCount = Object.keys(filters.values).length;
       removeFilter(id);
-      if (filterCount === 1) {
+      if (filters.values.length === 1) {
         setOpen(false);
       }
     },
@@ -552,22 +449,16 @@ export default function FiltersForm() {
   );
 
   const handleClearAll = useCallback(() => {
-    removeAllFilters();
+    resetFilters();
     setOpen(false);
-  }, [removeAllFilters]);
+  }, [resetFilters]);
 
   // Auto-add filter when opening with none
   useEffect(() => {
-    if (open && Object.keys(filters.values).length === 0) {
+    if (open && filters.values.length === 0) {
       handleAddFilter();
     }
   }, [open, filters.values, handleAddFilter]);
-
-  const filterList = useMemo(() => {
-    return Object.values(filters.values).sort((a, b) => a.sortIndex - b.sortIndex);
-  }, [filters.values]);
-
-  const activeFilterCount = filters.appliedCount;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -575,9 +466,9 @@ export default function FiltersForm() {
         <Button variant="outline" size="sm">
           <SlidersHorizontal className="size-4 mr-2" />
           Filters
-          {activeFilterCount > 0 && (
+          {filters.appliedCount > 0 && (
             <span className="ml-1.5 flex size-5 items-center justify-center rounded-full bg-primary text-[10px] font-medium text-primary-foreground">
-              {activeFilterCount}
+              {filters.appliedCount}
             </span>
           )}
         </Button>
@@ -593,7 +484,7 @@ export default function FiltersForm() {
           {/* Header */}
           <div className="flex items-center justify-between">
             <h4 className="text-sm font-medium">Filters</h4>
-            {filterList.length > 0 && (
+            {filters.values.length > 0 && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -606,16 +497,14 @@ export default function FiltersForm() {
           </div>
 
           {/* Filter rows */}
-          {filterList.length === 0 ? (
+          {filters.values.length === 0 ? (
             <p className="text-sm text-muted-foreground">No filters applied</p>
           ) : (
             <div className="space-y-2">
-              {filterList.map((filter, index) => (
+              {filters.values.map((filter) => (
                 <FilterRow
                   key={filter.id}
                   filter={filter}
-                  index={index}
-                  totalFilters={filterList.length}
                   onRemove={() => handleRemoveFilter(filter.id)}
                 />
               ))}
