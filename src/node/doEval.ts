@@ -47,6 +47,7 @@ import {
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
 import { filterTests } from '../util/eval/filterTests';
+import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
@@ -1336,6 +1337,12 @@ async function doEvalWithEnv(
             ),
           ),
       );
+    } catch (error) {
+      // Scenario filters run during config resolution, before ordinary test filters.
+      if (error instanceof InvalidResultsFileError) {
+        throw new ConfigResolutionError(error.message);
+      }
+      throw error;
     } finally {
       removeSigtermHandler?.();
     }
