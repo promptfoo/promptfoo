@@ -811,10 +811,10 @@ export class AzureAssistantProvider extends AzureGenericProvider {
         },
       );
 
+      const allMessages = messagesResponse.data.sort((a, b) => a.created_at - b.created_at);
+      const assistantMessages = allMessages.filter((message) => message.role === 'assistant');
       if (isGrading) {
-        const output = messagesResponse.data
-          .filter((message) => message.role === 'assistant')
-          .sort((a, b) => a.created_at - b.created_at)
+        const output = assistantMessages
           .flatMap((message) => message.content)
           .filter((part) => part.type === 'text')
           .map((part) => part.text?.value)
@@ -833,9 +833,6 @@ export class AzureAssistantProvider extends AzureGenericProvider {
 
       // Process user messages first, then assistant messages and tool calls
       const outputBlocks: string[] = [];
-
-      // Get all messages - sort by creation time
-      const allMessages = messagesResponse.data.sort((a, b) => a.created_at - b.created_at); // Sort chronologically
 
       // We need to extract the user message that triggered this run
       // Since we create a new thread for each evaluation, the only user message is the one we created
@@ -905,10 +902,6 @@ export class AzureAssistantProvider extends AzureGenericProvider {
           }
         }
       }
-
-      // Next, extract the assistant's response -
-      // Filter assistant messages to only those created for this run
-      const assistantMessages = allMessages.filter((message) => message.role === 'assistant');
 
       // For each assistant message, add it to the output blocks
       for (const message of assistantMessages) {

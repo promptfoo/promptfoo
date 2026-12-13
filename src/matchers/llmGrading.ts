@@ -86,19 +86,20 @@ function buildFactualityResult(
 function parseFactualityResponse(responseText: string): { option: string; reason: string } {
   const objects = extractJsonObjectSpans(responseText);
   const verdict = extractGradingVerdict(responseText, ['category'], objects);
-  if (!verdict || !Object.prototype.hasOwnProperty.call(verdict, 'category')) {
-    // A legacy grade must start the response or its own line immediately after JSON evidence.
-    const [grade, extra] = responseText.matchAll(
-      /^[ \t]*(?:(?:final )?(?:verdict|answer|category):[ \t]*)?\(?([a-e])\)(?=\s|$)/gim,
-    );
-    if (grade && !extra) {
-      const prefix = responseText.slice(0, grade.index).trimEnd();
-      const evidenceEnd = prefix.replace(/[.!?]$/, '').length;
-      if (!prefix || objects.some(({ end, incomplete }) => !incomplete && end === evidenceEnd)) {
-        const reason = responseText.slice(grade.index + grade[0].length).trim();
-        return { option: grade[1].toUpperCase(), reason: reason || responseText };
-      }
+  // A legacy grade must start the response or its own line immediately after JSON evidence.
+  const [grade, extra] = responseText.matchAll(
+    /^[ \t]*(?:(?:final )?(?:verdict|answer|category):[ \t]*)?\(?([a-e])\)(?=\s|$)/gim,
+  );
+  const hasCategory = verdict && Object.prototype.hasOwnProperty.call(verdict, 'category');
+  if (grade && !extra && !hasCategory) {
+    const prefix = responseText.slice(0, grade.index).trimEnd();
+    const evidenceEnd = prefix.replace(/[.!?]$/, '').length;
+    if (!prefix || objects.some(({ end, incomplete }) => !incomplete && end === evidenceEnd)) {
+      const reason = responseText.slice(grade.index + grade[0].length).trim();
+      return { option: grade[1].toUpperCase(), reason: reason || responseText };
     }
+  }
+  if (!hasCategory || grade) {
     throw new Error(`Factuality checker output did not match expected format: ${responseText}`);
   }
 

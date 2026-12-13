@@ -762,10 +762,9 @@ export function extractGradingVerdict(
   keys: readonly string[],
   objects = extractJsonObjectSpans(text),
 ) {
-  const verdicts = objects.filter(({ value }) =>
+  const [verdict, competing] = objects.filter(({ value }) =>
     keys.some((key) => Object.prototype.hasOwnProperty.call(value, key)),
   );
-  const verdict = verdicts[0];
   if (!verdict) {
     // Leave missing fields to the matcher so it reports its usual grading error.
     return objects[0]?.value;
@@ -777,12 +776,15 @@ export function extractGradingVerdict(
   const final =
     !suffix &&
     (!prefix || /^analysis:$/i.test(prefix) || /(?:^|\n)[ \t]*(?:final )?verdict:$/i.test(prefix));
-  const fenced = objects.length === 1 && /(?:^|\n)```(?:json)?$/i.test(prefix) && suffix === '```';
+  // A fence following arbitrary prose can be a quotation of the candidate.
+  const fenced =
+    suffix === '```' &&
+    /^(?:(?:search complete\.|(?:final )?verdict:)\s*)?```(?:json)?$/i.test(prefix);
   const leading =
     !prefix &&
     (/^note:/i.test(suffix) ||
       objects.every(({ end }, i) => !text.slice(end, objects[i + 1]?.start).trim()));
-  if (verdicts.length > 1 || incomplete || !(final || fenced || leading)) {
+  if (competing || incomplete || !(final || fenced || leading)) {
     throw new Error('Expected a single, complete grading verdict');
   }
   return value;

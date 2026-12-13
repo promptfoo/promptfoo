@@ -87,6 +87,7 @@ it.each([
   'The candidate wrote:\n(A) Partial agreement.',
   '(A) Partial agreement.\n(D) Contradiction.',
   '(D) Contradiction.\n(A) Partial agreement.',
+  '(D) Contradiction.\nVerdict: {"category":"A"}',
   '{"category":,"reason":"(A)"}',
   '{"category":"D"} {"category":null,"reason":"(A)"}',
   '{"category":"A"} {"category":"D"}',

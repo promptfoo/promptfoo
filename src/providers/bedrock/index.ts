@@ -2729,10 +2729,6 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       guardrailHeaders,
     })}`;
 
-    // Reuse each model's native reasoning format for both fresh and cached grades.
-    const outputConfig = context?.isGrading
-      ? { ...mergedConfig, showThinking: false }
-      : mergedConfig;
     const parseOutput = (output: any): ProviderResponse => {
       const action = output?.['amazon-bedrock-guardrailAction'];
       if (guardrailHeaders.guardrailIdentifier && action !== 'NONE' && action !== 'INTERVENED') {
@@ -2740,7 +2736,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       }
       return {
         ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-        output: model.output(outputConfig, output),
+        output: model.output(
+          context?.isGrading ? { ...mergedConfig, showThinking: false } : mergedConfig,
+          output,
+        ),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };

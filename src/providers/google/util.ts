@@ -1532,27 +1532,14 @@ export function formatCandidateContents(candidate: Candidate, isGrading = false)
     throw new Error(errorMessage);
   }
 
-  if (candidate.content?.parts) {
-    let output = '';
-    let is_text = true;
-    const parts = isGrading
-      ? candidate.content.parts.filter((part) => !part.thought)
-      : candidate.content.parts;
-    for (const part of parts) {
-      if ('text' in part) {
-        output += part.text;
-      } else {
-        is_text = false;
-      }
-    }
-    if (is_text) {
-      return output;
-    } else {
-      return parts;
-    }
-  } else {
+  if (!candidate.content?.parts) {
     throw new Error(`No output found in response: ${JSON.stringify(candidate)}`);
   }
+  const { parts } = candidate.content;
+  const visible = isGrading ? parts.filter((part) => !part.thought) : parts;
+  return visible.every((part) => 'text' in part)
+    ? visible.map((part) => part.text).join('')
+    : visible;
 }
 
 export function mergeParts(parts1: Part[] | string | undefined, parts2: Part[] | string) {
