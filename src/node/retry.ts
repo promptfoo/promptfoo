@@ -70,8 +70,9 @@ async function resolveRetryConfigs(
     );
   }
 
+  const filterFirstN = originalEval.runtimeOptions?.filterFirstN;
   const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions }, {})
+    ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions, filterFirstN }, {})
     : await resolveConfigs(providerFilterOptions, originalEval.config);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
