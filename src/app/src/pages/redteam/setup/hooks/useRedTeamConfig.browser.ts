@@ -121,6 +121,25 @@ async function receiveCorrection(tab: Tab, delivery: Delivery, update: () => str
   }
 }
 
+it('requires re-entry after reloading gateway credentials supplied through provider env', async () => {
+  const tab = await openTab();
+  const id = 'openai:chat:gateway';
+  const apiBaseUrl = 'https://gateway.example.test/v1';
+  const target = { id, config: { apiBaseUrl }, env: { OPENAI_API_KEY: 'target-secret' } };
+  const provider = {
+    id,
+    config: { apiKeyEnvar: 'GATEWAY_KEY' },
+    env: { OPENAI_BASE_URL: apiBaseUrl, GATEWAY_KEY: 'generator-secret' },
+  };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(tab.config().config).toMatchObject({ target, provider });
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+
+  await reload(tab);
+  const config = { apiKey: '[Re-enter API key]' };
+  expect(tab.config().config).toMatchObject({ target: { config }, provider: { config } });
+});
+
 it('reconciles a corrected target by broadcast under storage pressure without sharing its credentials', async () => {
   const first = await openTab('broadcast');
   replace(first, 'danger-full-access');

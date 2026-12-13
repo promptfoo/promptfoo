@@ -4,7 +4,7 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { createDefaultProvider } from './providerCatalog';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
 
@@ -129,7 +129,8 @@ it('replaces old credentials on method changes and retains the selected keys on 
   const token = field('Bedrock Bearer Token');
   await expect.element(token).toHaveValue('old-token');
   await auth.selectOptions('keys');
-  saved(responses, { ...settings, accessKeyId: '', secretAccessKey: '' });
+  expect(liveTargetConfig()).toEqual({ ...settings, accessKeyId: '', secretAccessKey: '' });
+  saved(responses, settings);
   await expect.element(page.getByText(/Enter both an AWS access key/)).toBeVisible();
   const accessKeyId = 'test-access',
     secretAccessKey = 'test-secret',
@@ -142,11 +143,13 @@ it('replaces old credentials on method changes and retains the selected keys on 
   }
   await expect.element(page.getByText(/Enter both an AWS access key/)).not.toBeInTheDocument();
   const keys = { ...settings, accessKeyId, secretAccessKey, sessionToken };
-  saved(responses, keys);
+  expect(liveTargetConfig()).toEqual(keys);
+  saved(responses, settings);
   await api().selectOptions('chat');
   const chat = 'bedrock:mantle:openai.gpt-5.6-sol';
   await expect.element(auth).toHaveValue('keys');
-  saved(chat, keys);
+  expect(liveTargetConfig()).toEqual(keys);
+  saved(chat, settings);
   await auth.selectOptions('profile');
   await expect.element(page.getByText(/Enter an AWS profile name/)).toBeVisible();
   await field('AWS Profile').fill('work');
@@ -156,7 +159,8 @@ it('replaces old credentials on method changes and retains the selected keys on 
   await auth.selectOptions('bearer');
   await token.fill('new-token');
   await expect.element(token).toHaveAttribute('type', 'password');
-  saved(chat, { ...settings, apiKey: 'new-token' });
+  expect(liveTargetConfig()).toEqual({ ...settings, apiKey: 'new-token' });
+  saved(chat, settings);
   const section = page.getByRole('button', { name: /Bedrock Settings/ });
   await section.click();
   await advanced();
@@ -450,8 +454,8 @@ it('preserves MCP while typing a Converse model ID', async () => {
 });
 
 it('configures OpenAI Responses from the Vertex form without carrying over other API settings', async () => {
+  const credentials = 'file://fixture-credentials.json';
   const googleAuth = {
-    credentials: 'file://fixture-credentials.json',
     keyFilename: '/fixture-key.json',
     googleAuthOptions: { quotaProjectId: 'fixture-quota-project' },
     scopes: ['https://www.googleapis.com/auth/cloud-platform'],
@@ -460,6 +464,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
     id: 'vertex:claude-sonnet-5-5',
     config: {
       ...googleAuth,
+      credentials,
       googleAuthOptions: { ...googleAuth.googleAuthOptions, apiKey: 'fixture-key' },
       projectId: 'preview-project',
       region: 'us-central1',
@@ -481,6 +486,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
   await expect.element(page.getByLabelText('API Key', { exact: true })).not.toBeInTheDocument();
   await expect.element(page.getByLabelText('API Base URL')).not.toBeInTheDocument();
 
+  expect(liveTargetConfig().credentials).toBe(credentials);
   saved('vertex:responses', {
     model: 'gpt-6-luna',
     region: 'global',
@@ -491,6 +497,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
   });
 
   await page.getByLabelText('Vertex AI API').selectOptions('vertex');
+  expect(liveTargetConfig().credentials).toBe(credentials);
   saved('vertex:gemini-3.8-flash', {
     region: 'global',
     ...googleAuth,

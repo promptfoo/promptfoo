@@ -7,25 +7,42 @@ import type { Config } from '../types';
 
 const REENTER_API_KEY = '[Re-enter API key]';
 
+function removedField(original: unknown, saved: unknown) {
+  return (
+    isPlainObject(original) &&
+    Object.keys(original).some((name) => !isPlainObject(saved) || !(name in saved))
+  );
+}
+
 function protectEndpoint(original: unknown, saved: unknown) {
   if (!isPlainObject(original) || !isPlainObject(saved)) {
     return;
   }
-  // A missing key can make a custom gateway inherit the server's default key.
-  if (hasCustomOpenAiBaseUrl(original) && !saved.apiKey) {
-    const headers = saved.headers;
-    const removedHeader =
-      isPlainObject(original.headers) &&
-      Object.keys(original.headers).some((name) => !isPlainObject(headers) || !(name in headers));
-    if (original.apiKey || removedHeader) {
-      saved.apiKey = REENTER_API_KEY;
-    }
+  const config = isPlainObject(original.config) ? original.config : {};
+  const draft = isPlainObject(saved.config) ? saved.config : {};
+  const env = isPlainObject(original.env) ? original.env : {};
+  const endpoint =
+    config.apiHost || config.apiBaseUrl
+      ? config
+      : {
+          apiHost: env.OPENAI_API_HOST,
+          apiBaseUrl: env.OPENAI_API_BASE_URL || env.OPENAI_BASE_URL,
+        };
+
+  // A gateway could inherit a server credential after removing a provider-local override.
+  if (
+    hasCustomOpenAiBaseUrl(endpoint) &&
+    !draft.apiKey &&
+    (config.apiKey || removedField(config.headers, draft.headers) || removedField(env, saved.env))
+  ) {
+    draft.apiKey = REENTER_API_KEY;
+    saved.config = draft;
   }
   // The local editor accepts references as fallback selectors. The referenced
   // environment value was removed by the shared sanitizer.
-  const selector = original.useDefaultApiKey;
+  const selector = config.useDefaultApiKey;
   if (typeof selector === 'string' && /^(?:true|false|\{\{\s*env\.\w+\s*\}\})$/.test(selector)) {
-    saved.useDefaultApiKey = selector;
+    draft.useDefaultApiKey = selector;
   }
 }
 
@@ -56,9 +73,7 @@ export function wizardDraft(config: Config): Config | undefined {
   if (target?.inputs) {
     saved.target.inputs = target.inputs;
   }
-  protectEndpoint(target?.config, saved.target?.config);
-  if (typeof provider === 'object' && typeof saved.provider === 'object') {
-    protectEndpoint(provider?.config, saved.provider?.config);
-  }
+  protectEndpoint(target, saved.target);
+  protectEndpoint(provider, saved.provider);
   return saved;
 }
