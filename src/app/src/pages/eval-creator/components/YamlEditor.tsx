@@ -43,17 +43,17 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
   const [code, setCode] = React.useState('');
   const [originalCode, setOriginalCode] = React.useState('');
   const [parseError, setParseError] = React.useState<string | null>(null);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = React.useState(false);
+  const hasUnsavedChanges = code !== originalCode;
   const textareaId = React.useId();
   const editorContainerRef = React.useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
 
   const { getTestSuite, updateConfig } = useStore();
 
-  const parseAndUpdateStore = (yamlContent: string) => {
+  const handleSave = () => {
     try {
       // Remove the schema comment for parsing if it exists
-      const contentForParsing = yamlContent.replace(YAML_SCHEMA_COMMENT, '').trim();
+      const contentForParsing = code.replace(YAML_SCHEMA_COMMENT, '').trim();
       const validation = validateYamlConfigDraft(loadYaml(contentForParsing));
 
       if (validation.success) {
@@ -61,32 +61,21 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
 
         setParseError(null);
         showToast('Configuration saved successfully', 'success');
-        return true;
+        setOriginalCode(code);
       } else {
         setParseError(validation.error);
         showToast(validation.error, 'error');
-        return false;
       }
     } catch (err) {
       const errorMsg = `Failed to parse YAML: ${err instanceof Error ? err.message : String(err)}`;
       console.error(errorMsg, err);
       setParseError(errorMsg);
       showToast(errorMsg, 'error');
-      return false;
-    }
-  };
-
-  const handleSave = () => {
-    const success = parseAndUpdateStore(code);
-    if (success) {
-      setOriginalCode(code);
-      setHasUnsavedChanges(false);
     }
   };
 
   const handleCancel = () => {
     setCode(originalCode);
-    setHasUnsavedChanges(false);
     setParseError(null);
     showToast('Changes discarded', 'info');
   };
@@ -119,27 +108,13 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
   // Initial load effect
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   React.useEffect(() => {
-    if (initialYaml) {
-      const formattedCode = ensureSchemaComment(initialYaml);
-      setCode(formattedCode);
-      setOriginalCode(formattedCode);
-    } else if (initialConfig) {
-      const formattedCode = formatYamlWithSchema(initialConfig);
-      setCode(formattedCode);
-      setOriginalCode(formattedCode);
-    } else {
-      const currentConfig = getTestSuite();
-      const formattedCode = formatYamlWithSchema(currentConfig);
-      setCode(formattedCode);
-      setOriginalCode(formattedCode);
-    }
+    const formattedCode = initialYaml
+      ? ensureSchemaComment(initialYaml)
+      : formatYamlWithSchema(initialConfig || getTestSuite());
+    setCode(formattedCode);
+    setOriginalCode(formattedCode);
     // Deliberately omitting getTestSuite from dependencies to avoid potential re-render loops
   }, [initialYaml, initialConfig]);
-
-  // Track unsaved changes
-  React.useEffect(() => {
-    setHasUnsavedChanges(code !== originalCode);
-  }, [code, originalCode]);
 
   React.useEffect(() => {
     // react-simple-code-editor does not expose arbitrary textarea props directly.

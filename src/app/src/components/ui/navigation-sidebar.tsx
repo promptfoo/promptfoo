@@ -91,7 +91,7 @@ interface NavigationItemButtonProps {
   isActive: boolean;
   isExpanded: boolean;
   isCollapsed: boolean;
-  onSelect: (id: string) => void;
+  onSelect: () => void;
   onToggleExpand: (id: string) => void;
 }
 
@@ -110,7 +110,7 @@ function NavigationItemButton({
     if (item.disabled) {
       return;
     }
-    onSelect(item.id);
+    onSelect();
   };
 
   const handleChevronClick = (e: React.MouseEvent) => {
@@ -179,40 +179,6 @@ function NavigationItemButton({
   return button;
 }
 
-function findItemById(items: NavigationItem[], id: string): NavigationItem | undefined {
-  for (const item of items) {
-    if (item.id === id) {
-      return item;
-    }
-    if (item.children) {
-      const found = findItemById(item.children, id);
-      if (found) {
-        return found;
-      }
-    }
-  }
-  return undefined;
-}
-
-function findAncestorIds(
-  items: NavigationItem[],
-  targetId: string,
-  path: string[] = [],
-): string[] | null {
-  for (const item of items) {
-    if (item.id === targetId) {
-      return path;
-    }
-    if (item.children) {
-      const found = findAncestorIds(item.children, targetId, [...path, item.id]);
-      if (found) {
-        return found;
-      }
-    }
-  }
-  return null;
-}
-
 function getDefaultExpandedIds(items: NavigationItem[]): Set<string> {
   const ids = new Set<string>();
   const traverse = (items: NavigationItem[]) => {
@@ -243,23 +209,6 @@ export function NavigationSidebar({
   const [isHovered, setIsHovered] = useState(false);
   const isCollapsed = collapsible && !isHovered;
 
-  const handleSelect = useCallback(
-    (id: string) => {
-      const item = findItemById(items, id);
-      if (item && !item.disabled && onNavigate) {
-        onNavigate(id);
-        // Keep ancestors expanded, and open this item's children if it has any
-        const ancestors = findAncestorIds(items, id) || [];
-        const newExpanded = new Set(ancestors);
-        if (item.children && item.children.length > 0) {
-          newExpanded.add(id);
-        }
-        setExpandedIds(newExpanded);
-      }
-    },
-    [items, onNavigate],
-  );
-
   const handleToggleExpand = useCallback((id: string) => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -272,19 +221,13 @@ export function NavigationSidebar({
     });
   }, []);
 
-  const renderItems = (items: NavigationItem[], level: number) => {
+  const renderItems = (items: NavigationItem[], level: number, ancestors: string[]) => {
     if (level > 2) {
       return null; // Max 3 levels (0, 1, 2)
     }
-    // When collapsed, only render top-level non-group items
-    if (isCollapsed && level > 0) {
-      return null;
-    }
-
     return items.map((item) => {
       const hasChildren = item.children && item.children.length > 0;
-      const isExpanded = item.group || expandedIds.has(item.id);
-      const isActive = item.id === activeId;
+      const expandedPath = hasChildren ? [...ancestors, item.id] : ancestors;
 
       // Group headers are non-interactive labels
       if (item.group) {
@@ -293,7 +236,7 @@ export function NavigationSidebar({
           return (
             <div key={item.id} className="pt-3 first:pt-0">
               <div className="mb-2 border-t border-border" />
-              {hasChildren && renderItems(item.children!, level)}
+              {hasChildren && renderItems(item.children!, level, expandedPath)}
             </div>
           );
         }
@@ -307,20 +250,28 @@ export function NavigationSidebar({
                 {item.label}
               </span>
             </div>
-            {hasChildren && <div className="mt-1">{renderItems(item.children!, level)}</div>}
+            {hasChildren && (
+              <div className="mt-1">{renderItems(item.children!, level, expandedPath)}</div>
+            )}
           </div>
         );
       }
 
+      const isExpanded = expandedIds.has(item.id);
       return (
         <div key={item.id}>
           <NavigationItemButton
             item={item}
-            level={isCollapsed ? 0 : level}
-            isActive={isActive}
+            level={level}
+            isActive={item.id === activeId}
             isExpanded={isExpanded}
             isCollapsed={isCollapsed}
-            onSelect={handleSelect}
+            onSelect={() => {
+              if (onNavigate) {
+                onNavigate(item.id);
+                setExpandedIds(new Set(expandedPath));
+              }
+            }}
             onToggleExpand={handleToggleExpand}
           />
           {hasChildren && !isCollapsed && (
@@ -331,7 +282,7 @@ export function NavigationSidebar({
               )}
             >
               <div className="overflow-hidden">
-                <div className="mt-1">{renderItems(item.children!, level + 1)}</div>
+                <div className="mt-1">{renderItems(item.children!, level + 1, expandedPath)}</div>
               </div>
             </div>
           )}
@@ -356,7 +307,7 @@ export function NavigationSidebar({
         {!isCollapsed && header && <div className="mb-4">{header}</div>}
 
         <nav role="tree" aria-label="Navigation" className="flex-1 space-y-1">
-          {renderItems(items, 0)}
+          {renderItems(items, 0, [])}
         </nav>
 
         {!isCollapsed && footer && <div className="mt-4 pt-4 border-t border-border">{footer}</div>}

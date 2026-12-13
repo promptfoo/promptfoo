@@ -2,8 +2,8 @@ import React from 'react';
 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@app/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
-import { downloadBlob } from '@app/hooks/useDownloadEval';
 import { cn } from '@app/lib/utils';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { toPortableConfig } from '@app/utils/portableConfig';
 import * as yaml from 'js-yaml';
 import { Check, ClipboardCopy, Download } from 'lucide-react';

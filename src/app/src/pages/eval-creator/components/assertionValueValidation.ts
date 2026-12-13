@@ -4,13 +4,12 @@ import type { Assertion, AssertionType } from '@promptfoo/types';
 const BASE_ASSERTION_TYPE_SET = new Set<string>(BaseAssertionTypesSchema.options);
 const SPECIAL_ASSERTION_TYPES = new Set<string>(['max-score', 'select-best']);
 
-function isSupportedAssertionType(type: string): boolean {
-  return (
-    BASE_ASSERTION_TYPE_SET.has(type) ||
-    (type.startsWith('not-') && BASE_ASSERTION_TYPE_SET.has(type.slice(4))) ||
-    SPECIAL_ASSERTION_TYPES.has(type) ||
-    type.startsWith('promptfoo:redteam:')
-  );
+function getSupportedBaseType(type: string): AssertionType | undefined {
+  if (SPECIAL_ASSERTION_TYPES.has(type) || type.startsWith('promptfoo:redteam:')) {
+    return type as AssertionType;
+  }
+  const base = type.startsWith('not-') ? type.slice(4) : type;
+  return BASE_ASSERTION_TYPE_SET.has(base) ? (base as AssertionType) : undefined;
 }
 
 export const ARRAY_VALUE_ASSERTION_TYPES = new Set<AssertionType>([
@@ -84,77 +83,44 @@ export const TRAJECTORY_GOAL_SUCCESS_ASSERTION_TYPES = new Set<AssertionType>([
   'not-trajectory:goal-success',
 ]);
 
-const OPTIONAL_SQL_CONFIGURATION_TYPES = new Set<AssertionType>([
-  'is-sql',
-  'contains-sql',
-  'not-is-sql',
-  'not-contains-sql',
-]);
+const OPTIONAL_SQL_CONFIGURATION_TYPES = new Set<AssertionType>(['is-sql', 'contains-sql']);
 
 const REQUIRED_TEXT_OR_NUMBER_ASSERTION_TYPES = new Set<AssertionType>([
   'contains',
   'icontains',
-  'not-contains',
-  'not-icontains',
   'starts-with',
-  'not-starts-with',
 ]);
 
 const REQUIRED_STRING_ASSERTION_TYPES = new Set<AssertionType>([
   'regex',
   'webhook',
-  'not-regex',
-  'not-webhook',
   'context-recall',
-  'not-context-recall',
   'factuality',
-  'not-factuality',
   'finish-reason',
-  'not-finish-reason',
   'levenshtein',
-  'not-levenshtein',
   'model-graded-closedqa',
-  'not-model-graded-closedqa',
   'model-graded-factuality',
-  'not-model-graded-factuality',
   'pi',
-  'not-pi',
   'rouge-l',
-  'not-rouge-l',
   'rouge-n',
-  'not-rouge-n',
   'rouge-s',
-  'not-rouge-s',
   'search-rubric',
-  'not-search-rubric',
   'select-best',
   'javascript',
-  'not-javascript',
   'python',
-  'not-python',
   'ruby',
-  'not-ruby',
 ]);
 
 const REQUIRED_STRING_OR_ARRAY_ASSERTION_TYPES = new Set<AssertionType>([
   'bleu',
-  'not-bleu',
   'gleu',
-  'not-gleu',
   'g-eval',
-  'not-g-eval',
   'meteor',
-  'not-meteor',
   'similar',
   'similar:cosine',
   'similar:dot',
   'similar:euclidean',
-  'not-similar',
-  'not-similar:cosine',
-  'not-similar:dot',
-  'not-similar:euclidean',
   'tool-call-f1',
-  'not-tool-call-f1',
 ]);
 
 export const NAMED_MATCHER_ASSERTION_TYPES = new Set<AssertionType>([
@@ -185,9 +151,7 @@ function hasMatcherName(value: Record<string, unknown>): boolean {
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
-  return (
-    typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0
-  );
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
 function getTrajectoryToolSequenceSteps(value: unknown): unknown[] | undefined {
@@ -206,98 +170,63 @@ function isUsableTrajectorySequenceStep(step: unknown): boolean {
   return typeof step === 'string' ? step.trim() !== '' : isRecord(step) && hasMatcherName(step);
 }
 
-function getThresholdError(assertion: Assertion): string | undefined {
-  if (REQUIRED_THRESHOLD_ASSERTION_TYPES.has(assertion.type)) {
-    if (
-      typeof assertion.threshold !== 'number' ||
-      !Number.isFinite(assertion.threshold) ||
-      assertion.threshold < 0
-    ) {
-      return assertion.type === 'latency'
-        ? 'Enter a maximum latency in milliseconds, 0 or greater.'
-        : 'Enter a maximum cost, 0 or greater.';
-    }
+function getThresholdError(type: AssertionType, threshold: unknown): string | undefined {
+  const valid = typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0;
+  if (REQUIRED_THRESHOLD_ASSERTION_TYPES.has(type) && !valid) {
+    return type === 'latency'
+      ? 'Enter a maximum latency in milliseconds, 0 or greater.'
+      : 'Enter a maximum cost, 0 or greater.';
   }
-
-  if (
-    (assertion.type === 'perplexity-score' || assertion.type === 'not-perplexity-score') &&
-    assertion.threshold !== undefined &&
-    (typeof assertion.threshold !== 'number' ||
-      !Number.isFinite(assertion.threshold) ||
-      assertion.threshold < 0 ||
-      assertion.threshold > 1)
-  ) {
+  if (threshold === undefined || (valid && threshold <= 1)) {
+    return undefined;
+  }
+  if (type === 'perplexity-score') {
     return 'Enter a normalized score threshold from 0 to 1.';
   }
-
-  if (
-    THRESHOLD_ASSERTION_TYPES.has(assertion.type) &&
-    assertion.threshold !== undefined &&
-    (typeof assertion.threshold !== 'number' ||
-      !Number.isFinite(assertion.threshold) ||
-      assertion.threshold < 0)
-  ) {
+  if (!valid && THRESHOLD_ASSERTION_TYPES.has(type)) {
     return 'Enter a threshold value of 0 or greater.';
   }
-
   if (
-    (TEXT_SCORE_ASSERTION_TYPES.has(assertion.type) ||
-      RAG_SCORE_ASSERTION_TYPES.has(assertion.type) ||
-      MODEL_JUDGE_SCORE_ASSERTION_TYPES.has(assertion.type) ||
-      TRAJECTORY_GOAL_SUCCESS_ASSERTION_TYPES.has(assertion.type)) &&
-    assertion.threshold !== undefined &&
-    (typeof assertion.threshold !== 'number' ||
-      !Number.isFinite(assertion.threshold) ||
-      assertion.threshold < 0 ||
-      assertion.threshold > 1)
+    TEXT_SCORE_ASSERTION_TYPES.has(type) ||
+    RAG_SCORE_ASSERTION_TYPES.has(type) ||
+    MODEL_JUDGE_SCORE_ASSERTION_TYPES.has(type) ||
+    TRAJECTORY_GOAL_SUCCESS_ASSERTION_TYPES.has(type)
   ) {
     return 'Enter a score threshold from 0 to 1.';
   }
-
-  if (
-    PI_SCORE_ASSERTION_TYPES.has(assertion.type) &&
-    assertion.threshold !== undefined &&
-    (typeof assertion.threshold !== 'number' ||
-      !Number.isFinite(assertion.threshold) ||
-      assertion.threshold < 0)
-  ) {
+  if (!valid && PI_SCORE_ASSERTION_TYPES.has(type)) {
     return 'Enter a passing score threshold of 0 or greater.';
   }
-
   return undefined;
 }
 
-function isUsableWordCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
-}
-
-function getWordCountError(assertion: Assertion): string | undefined {
-  if (!WORD_COUNT_ASSERTION_TYPES.has(assertion.type)) {
+function getWordCountError(type: AssertionType, value: unknown): string | undefined {
+  if (!WORD_COUNT_ASSERTION_TYPES.has(type)) {
     return undefined;
   }
 
-  if (isUsableWordCount(assertion.value)) {
+  if (isNonNegativeInteger(value)) {
     return undefined;
   }
 
-  if (typeof assertion.value === 'string' && assertion.value.trim() !== '') {
-    const parsedValue = Number(assertion.value);
-    return isUsableWordCount(parsedValue)
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsedValue = Number(value);
+    return isNonNegativeInteger(parsedValue)
       ? undefined
       : 'Enter word counts as whole numbers, 0 or greater.';
   }
 
-  if (!isRecord(assertion.value)) {
+  if (!isRecord(value)) {
     return 'Enter an exact word count or at least one limit.';
   }
 
-  const { min, max } = assertion.value;
+  const { min, max } = value;
   if (min === undefined && max === undefined) {
     return 'Enter an exact word count or at least one limit.';
   }
   if (
-    (min !== undefined && !isUsableWordCount(min)) ||
-    (max !== undefined && !isUsableWordCount(max))
+    (min !== undefined && !isNonNegativeInteger(min)) ||
+    (max !== undefined && !isNonNegativeInteger(max))
   ) {
     return 'Enter word counts as whole numbers, 0 or greater.';
   }
@@ -388,91 +317,75 @@ function getTrajectoryToolSequenceValueError(value: unknown): string | undefined
   return undefined;
 }
 
-function getStructuredValueError(assertion: Assertion): string | undefined {
-  if (
-    OPTIONAL_SQL_CONFIGURATION_TYPES.has(assertion.type) &&
-    assertion.value !== undefined &&
-    !isRecord(assertion.value)
-  ) {
+function getStructuredValueError(type: AssertionType, value: unknown): string | undefined {
+  if (OPTIONAL_SQL_CONFIGURATION_TYPES.has(type) && value !== undefined && !isRecord(value)) {
     return 'Enter optional SQL validation settings as a JSON object.';
   }
 
-  if (assertion.type === 'trace-span-count' || assertion.type === 'not-trace-span-count') {
-    return getTraceSpanCountValueError(assertion.value);
+  if (type === 'trace-span-count') {
+    return getTraceSpanCountValueError(value);
   }
-  if (assertion.type === 'trace-span-duration' || assertion.type === 'not-trace-span-duration') {
-    return getTraceSpanDurationValueError(assertion.value);
+  if (type === 'trace-span-duration') {
+    return getTraceSpanDurationValueError(value);
   }
-  if (assertion.type === 'trace-error-spans' || assertion.type === 'not-trace-error-spans') {
-    return getTraceAttributeFiltersError(assertion.value);
+  if (type === 'trace-error-spans') {
+    return getTraceAttributeFiltersError(value);
   }
-  if (
-    assertion.type === 'trajectory:tool-args-match' ||
-    assertion.type === 'not-trajectory:tool-args-match'
-  ) {
-    return getTrajectoryToolArgsMatchValueError(assertion.value);
+  if (type === 'trajectory:tool-args-match') {
+    return getTrajectoryToolArgsMatchValueError(value);
   }
-  if (
-    assertion.type === 'trajectory:step-count' ||
-    assertion.type === 'not-trajectory:step-count'
-  ) {
-    return getTrajectoryStepCountValueError(assertion.value);
+  if (type === 'trajectory:step-count') {
+    return getTrajectoryStepCountValueError(value);
   }
-  if (
-    assertion.type === 'trajectory:tool-sequence' ||
-    assertion.type === 'not-trajectory:tool-sequence'
-  ) {
-    return getTrajectoryToolSequenceValueError(assertion.value);
+  if (type === 'trajectory:tool-sequence') {
+    return getTrajectoryToolSequenceValueError(value);
   }
 
   return undefined;
 }
 
-function getRequiredStringValueError(assertion: Assertion): string | undefined {
-  if (!REQUIRED_STRING_ASSERTION_TYPES.has(assertion.type) || hasNonBlankString(assertion.value)) {
+function getRequiredStringValueError(type: AssertionType, value: unknown): string | undefined {
+  if (!REQUIRED_STRING_ASSERTION_TYPES.has(type) || hasNonBlankString(value)) {
     return undefined;
   }
 
-  if (assertion.type === 'select-best') {
+  if (type === 'select-best') {
     return 'Enter criteria for selecting the best output.';
   }
-  if (assertion.type === 'finish-reason' || assertion.type === 'not-finish-reason') {
+  if (type === 'finish-reason') {
     return 'Select or enter the expected finish reason.';
   }
-  if (assertion.type === 'webhook' || assertion.type === 'not-webhook') {
+  if (type === 'webhook') {
     return 'Enter the webhook URL that will validate responses.';
   }
-  if (PI_SCORE_ASSERTION_TYPES.has(assertion.type)) {
+  if (PI_SCORE_ASSERTION_TYPES.has(type)) {
     return 'Enter criteria for Pi Labs scoring.';
   }
-  if (assertion.type === 'context-recall' || assertion.type === 'not-context-recall') {
+  if (type === 'context-recall') {
     return 'Enter the ground truth answer for context recall.';
   }
-  if (assertion.type === 'factuality' || assertion.type === 'not-factuality') {
+  if (type === 'factuality') {
     return 'Enter the factual reference statement.';
   }
-  if (
-    assertion.type === 'model-graded-closedqa' ||
-    assertion.type === 'not-model-graded-closedqa'
-  ) {
+  if (type === 'model-graded-closedqa') {
     return 'Enter the criterion the response must meet.';
   }
 
   return 'Enter an expected value before saving this check.';
 }
 
-function getModerationValueError(assertion: Assertion): string | undefined {
+function getModerationValueError(type: AssertionType, value: unknown): string | undefined {
   if (
-    (assertion.type === 'moderation' || assertion.type === 'not-moderation') &&
-    assertion.value !== undefined &&
+    type === 'moderation' &&
+    value !== undefined &&
     !(
-      (typeof assertion.value === 'string' && assertion.value.trim() === '') ||
+      (typeof value === 'string' && value.trim() === '') ||
       // An empty array is truthy, so the runtime handler's invariant
       // (`!value || (Array.isArray(value) && typeof value[0] === 'string')`)
       // throws on `[]`. Require a non-empty string array to match that.
-      (Array.isArray(assertion.value) &&
-        assertion.value.length > 0 &&
-        assertion.value.every((value) => typeof value === 'string'))
+      (Array.isArray(value) &&
+        value.length > 0 &&
+        value.every((category) => typeof category === 'string'))
     )
   ) {
     return 'Enter moderation categories as a comma-separated list.';
@@ -481,31 +394,28 @@ function getModerationValueError(assertion: Assertion): string | undefined {
   return undefined;
 }
 
-function getBasicExpectedValueError(assertion: Assertion): string | undefined {
-  if (
-    ARRAY_VALUE_ASSERTION_TYPES.has(assertion.type) &&
-    !hasNonBlankStringOrStringArray(assertion.value)
-  ) {
+function getBasicExpectedValueError(type: AssertionType, value: unknown): string | undefined {
+  if (ARRAY_VALUE_ASSERTION_TYPES.has(type) && !hasNonBlankStringOrStringArray(value)) {
     return 'Enter at least one comma-separated value for this check.';
   }
 
   if (
-    REQUIRED_TEXT_OR_NUMBER_ASSERTION_TYPES.has(assertion.type) &&
-    !hasNonBlankString(assertion.value) &&
-    !(typeof assertion.value === 'number' && Number.isFinite(assertion.value))
+    REQUIRED_TEXT_OR_NUMBER_ASSERTION_TYPES.has(type) &&
+    !hasNonBlankString(value) &&
+    !(typeof value === 'number' && Number.isFinite(value))
   ) {
     return 'Enter an expected value before saving this check.';
   }
 
   if (
-    REQUIRED_STRING_OR_ARRAY_ASSERTION_TYPES.has(assertion.type) &&
-    !hasNonBlankString(assertion.value) &&
-    !hasNonBlankStringArray(assertion.value)
+    REQUIRED_STRING_OR_ARRAY_ASSERTION_TYPES.has(type) &&
+    !hasNonBlankString(value) &&
+    !hasNonBlankStringArray(value)
   ) {
-    if (assertion.type.includes('similar')) {
+    if (type.includes('similar')) {
       return 'Enter an expected answer for semantic similarity.';
     }
-    if (assertion.type.includes('g-eval')) {
+    if (type.includes('g-eval')) {
       return 'Enter at least one grading criterion for G-Eval.';
     }
 
@@ -515,11 +425,11 @@ function getBasicExpectedValueError(assertion: Assertion): string | undefined {
   return undefined;
 }
 
-function getTrajectoryGoalValueError(assertion: Assertion): string | undefined {
+function getTrajectoryGoalValueError(type: AssertionType, value: unknown): string | undefined {
   if (
-    TRAJECTORY_GOAL_SUCCESS_ASSERTION_TYPES.has(assertion.type) &&
-    !hasNonBlankString(assertion.value) &&
-    !(isRecord(assertion.value) && hasNonBlankString(assertion.value.goal))
+    TRAJECTORY_GOAL_SUCCESS_ASSERTION_TYPES.has(type) &&
+    !hasNonBlankString(value) &&
+    !(isRecord(value) && hasNonBlankString(value.goal))
   ) {
     return 'Enter the goal that the agent should achieve.';
   }
@@ -527,14 +437,14 @@ function getTrajectoryGoalValueError(assertion: Assertion): string | undefined {
   return undefined;
 }
 
-function getNamedMatcherValueError(assertion: Assertion): string | undefined {
+function getNamedMatcherValueError(type: AssertionType, value: unknown): string | undefined {
   if (
-    NAMED_MATCHER_ASSERTION_TYPES.has(assertion.type) &&
-    !hasNonBlankString(assertion.value) &&
-    !hasNonBlankStringArray(assertion.value) &&
-    !(isRecord(assertion.value) && hasMatcherName(assertion.value))
+    NAMED_MATCHER_ASSERTION_TYPES.has(type) &&
+    !hasNonBlankString(value) &&
+    !hasNonBlankStringArray(value) &&
+    !(isRecord(value) && hasMatcherName(value))
   ) {
-    return assertion.type.includes('skill')
+    return type.includes('skill')
       ? 'Enter the expected skill name.'
       : 'Enter the expected traced tool name.';
   }
@@ -569,27 +479,27 @@ function getSkillCountValueError(assertion: Assertion): string | undefined {
   return undefined;
 }
 
-function getExpectedValueError(assertion: Assertion): string | undefined {
-  return (
-    getModerationValueError(assertion) ||
-    getBasicExpectedValueError(assertion) ||
-    getRequiredStringValueError(assertion) ||
-    getTrajectoryGoalValueError(assertion) ||
-    getNamedMatcherValueError(assertion) ||
-    getSkillCountValueError(assertion)
-  );
-}
-
 export function getRunnableAssertionValueError(assertion: Assertion): string | undefined {
-  if (!isSupportedAssertionType(assertion.type)) {
+  const type = getSupportedBaseType(assertion.type);
+  if (!type) {
     return 'Select a supported assertion type before running.';
   }
 
+  const thresholdError = getThresholdError(type, assertion.threshold);
+  if (thresholdError) {
+    return thresholdError;
+  }
+
+  const { value } = assertion;
   return (
-    getThresholdError(assertion) ||
-    getWordCountError(assertion) ||
-    getStructuredValueError(assertion) ||
-    getExpectedValueError(assertion)
+    getWordCountError(type, value) ||
+    getStructuredValueError(type, value) ||
+    getModerationValueError(type, value) ||
+    getBasicExpectedValueError(type, value) ||
+    getRequiredStringValueError(type, value) ||
+    getTrajectoryGoalValueError(type, value) ||
+    getNamedMatcherValueError(type, value) ||
+    getSkillCountValueError(assertion)
   );
 }
 
@@ -617,10 +527,6 @@ export function getFirstRunnableAssertionValueError(
         return nestedError;
       }
       continue;
-    }
-
-    if (!isSupportedAssertionType(assertion.type)) {
-      return 'Select a supported assertion type before running.';
     }
 
     const error = getRunnableAssertionValueError(assertion as Assertion);

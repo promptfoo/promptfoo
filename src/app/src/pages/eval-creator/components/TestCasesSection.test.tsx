@@ -80,10 +80,29 @@ describe('TestCasesSection', () => {
     };
     expect(savedCases()).toEqual([first]);
     expect(text('Description')).toHaveValue('');
+    expect(text('name')).toHaveValue('');
     expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
     await user.click(button('Add Test Case'));
     expect(savedCases()).toEqual([first, { description: '', vars: {}, assert: [] }]);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each(['Cancel', 'Escape'])('discards a new case on %s', async (action) => {
+    const { user } = renderCases([], ['name']);
+    await user.click(button('Add Test Case'));
+    await user.type(text('Description'), 'Draft');
+    await user.type(text('name'), 'Ada');
+    await user.click(button('Add Assertion'));
+    if (action === 'Escape') {
+      await user.keyboard('{Escape}');
+    } else {
+      await user.click(button('Cancel'));
+    }
+
+    expect(savedCases()).toEqual([]);
+    await user.click(button('Add Test Case'));
+    await user.click(button('Add Test Case'));
+    expect(savedCases()).toEqual([{ description: '', vars: {}, assert: [] }]);
   });
 
   it('edits the selected case from the keyboard and preserves untouched fields', async () => {
@@ -164,16 +183,33 @@ describe('TestCasesSection', () => {
     await user.click(button('Open test case 1 for editing'));
     expect(text('Description')).toHaveValue('Original');
     expect(text('name')).toHaveValue('Ada');
+    expect(text('Value')).toHaveValue('hello');
+    await user.type(text('name'), ' edit');
     changeVariables(['name', 'new']);
+    expect(text('name')).toHaveValue('Ada edit');
     expect(text('new')).toHaveValue('');
-    const incoming = { ...original, vars: { name: 'Bob', old: 'removed' } };
+    const incoming = { ...original, vars: { name: 'Bob', old: 'removed' }, assert: [] };
     act(() => {
       useStore.getState().setConfig({ tests: [incoming] });
     });
     expect(text('name')).toHaveValue('Bob');
     expect(savedCases()).toEqual([incoming]);
     expect(screen.queryByRole('textbox', { name: 'old' })).toBeNull();
-    expect(text('Value')).toHaveValue('hello');
+    expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
+  });
+
+  it('keeps raw variables and hidden assertion sets when only the description changes', async () => {
+    const imported: TestCase = {
+      vars: { visible: false, hidden: 0 },
+      assert: [{ type: 'assert-set', assert: [{ type: 'is-json' }] }],
+    };
+    const { user } = renderCases([imported], ['visible']);
+    await user.click(button('Open test case 1 for editing'));
+    expect(text('visible')).toHaveValue('');
+    expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
+    await user.type(text('Description'), 'Edit');
+    await user.click(button('Update Test Case'));
+    expect(savedCases()).toEqual([{ ...imported, description: 'Edit' }]);
   });
 
   it('supplies empty defaults for an imported case with missing fields', async () => {

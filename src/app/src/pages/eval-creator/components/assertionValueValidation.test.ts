@@ -14,13 +14,26 @@ it('reports the missing value when saving a contains assertion', () => {
   expect(getAssertionValueError({ type: 'contains', value: '' })).toMatch(/expected value/);
 });
 
-it('accepts numeric zero as expected text, but rejects blank text', () => {
+it('accepts numeric text values and distinguishes empty exact matches from blank substrings', () => {
   expect(error('contains', 0)).toBeUndefined();
   expect(error('icontains', 0)).toBeUndefined();
   expect(error('icontains', '  ')).toMatch(/expected value/);
   expect(error('contains', 'x')).toBeUndefined();
   expect(error('equals', 42)).toBeUndefined();
+  expect(error('equals', '')).toBeUndefined();
 });
+
+it.each(['starts-with', 'not-starts-with'] as const)(
+  'accepts finite numeric and nonblank text prefixes for %s',
+  (type) => {
+    for (const value of [0, 200, 'Infinity']) {
+      expect(error(type, value)).toBeUndefined();
+    }
+    for (const value of ['', NaN, Infinity, -Infinity]) {
+      expect(error(type, value)).toMatch(/expected value/);
+    }
+  },
+);
 
 it('allows lists in array or comma-separated form and rejects blank members', () => {
   expect(error('contains-any', [])).toMatch(/comma-separated/);
@@ -44,6 +57,7 @@ it('requires a threshold field for cost and latency', () => {
   expect(error('cost', 0.01)).toMatch(/maximum cost/);
   expect(error('cost', undefined, -1)).toMatch(/maximum cost/);
   expect(error('cost', undefined, 0)).toBeUndefined();
+  expect(error('not-latency')).toMatch(/maximum latency in milliseconds/);
   expect(error('latency')).toMatch(/maximum latency/);
   expect(error('latency', undefined, 500)).toBeUndefined();
 });
