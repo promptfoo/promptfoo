@@ -32,7 +32,7 @@ If you are using the Python `openai-agents` SDK, use the [OpenAI Agents Python S
 
 Promptfoo supports SDK versions `^0.23.0`, `^0.22.0`, `^0.21.0`, and `^0.14.1` as optional peers. For Promptfoo 0.127.0, use `^0.21.0` or `^0.14.1`. Use the project-local `npx promptfoo` command for file-exported agents so Promptfoo and the agent share the same SDK installation. Promptfoo checks SDK compatibility when you select `openai:agents:*`.
 
-SDK 0.22.0, 0.23.0, and 0.23.1 pin `tar` 7.5.22 through `@openai/agents-core`. For those releases, add a [scoped override](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) to your project's root `package.json` before installing. npm ignores overrides declared by dependencies.
+SDK 0.22.0, 0.23.0, and 0.23.1 pin `tar` 7.5.22 through `@openai/agents-core`. SDK 0.23.2 pins `tar` 8.0.4. For these releases, add a [scoped override](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) to your project's root `package.json` before installing. npm ignores overrides declared by dependencies.
 
 ```json
 {
