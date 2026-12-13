@@ -341,6 +341,17 @@ describe('synthesize', () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/aegis.*[Bb]asic/));
   });
 
+  it('reports a language omitted by the strategy limit with Basic disabled', async () => {
+    pluginAction().mockResolvedValue([row('seed')]);
+    const { testCases, failedPlugins } = await generate({
+      language: ['en', 'fr'],
+      strategies: [disableBasic, { id: 'base64', config: { numTests: 1 } }],
+    });
+    expect(failedPlugins).toEqual([{ pluginId: '(fr) contracts', requested: 1 }]);
+    expect(testCases).toMatchObject([{ metadata: { language: 'en' } }]);
+    expect(Object.getOwnPropertySymbols(testCases[0].metadata)).toEqual([]);
+  });
+
   it('keeps the failed variant when another configuration of the same plugin succeeds', async () => {
     pluginAction()
       .mockResolvedValueOnce([])
@@ -643,6 +654,27 @@ describe('strategy selection and results', () => {
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringMatching(/jailbreak:composite.*numTests=0/),
     );
+  });
+
+  it('does not let an unlabelled strategy result hide missing coverage', async () => {
+    pluginAction().mockResolvedValue([row('fresh')]);
+    strategyAction('retry').mockResolvedValue([{ ...row('unknown'), metadata: { retry: true } }]);
+    const { failedPlugins } = await generate({ strategies: [disableBasic, { id: 'retry' }] });
+    expect(failedPlugins).toEqual([{ pluginId: 'contracts', requested: 1 }]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('metadata.pluginId'));
+  });
+
+  it('keeps a replayed failure when Basic is disabled', async () => {
+    pluginAction().mockResolvedValue([row('fresh')]);
+    strategyAction('retry').mockResolvedValue([
+      { ...row('previous'), metadata: { pluginId: 'contracts', retry: true } },
+    ]);
+    const { testCases, failedPlugins } = await generate({
+      strategies: [disableBasic, { id: 'retry' }],
+    });
+    expect(testCases).toMatchObject([row('previous')]);
+    expect(failedPlugins).toEqual([]);
+    expect(logs()).toMatch(/Total tests:\s+1\b/);
   });
 
   it('encodes every basic row and keeps the replayed retry verbatim', async () => {

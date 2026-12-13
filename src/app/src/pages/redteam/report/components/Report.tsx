@@ -37,7 +37,7 @@ import {
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
 import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
-import { formatMissingCoverage } from '@promptfoo/redteam/types';
+import { PartialGenerationError } from '@promptfoo/redteam/types';
 import {
   type EvaluateResult,
   type EvaluateSummaryV2,
@@ -607,7 +607,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   const generationTokens = getTokenUsageTotal(scanTokenUsage?.generation);
   const generationRequests = scanTokenUsage?.generation?.numRequests ?? 0;
   const generation = evalData.config.metadata?.generation;
-  const missingCoverage = formatMissingCoverage(
+  const missingCoverage = PartialGenerationError.formatMessage(
     generation?.failedPlugins,
     generation?.emptyContexts,
   );

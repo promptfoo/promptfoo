@@ -927,7 +927,7 @@ Run the complete red teaming process (init, generate, and evaluate).
 | Option                                             | Description                                                                      | Default              |
 | -------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------- |
 | `-c, --config [path]`                              | Path to configuration file                                                       | promptfooconfig.yaml |
-| `-o, --output [path]`                              | Path to output file for generated tests                                          | redteam.yaml         |
+| `-o, --output [path]`                              | Use YAML to save reusable tests or JSON to export scan results                   | redteam.yaml         |
 | `-d, --description <text>`                         | Custom description/name for this scan run                                        |                      |
 | `--tag <key=value>`                                | Set an eval tag. Can be specified multiple times; CLI tags override config tags. |                      |
 | `--no-cache`                                       | Do not read or write results to disk cache                                       | false                |

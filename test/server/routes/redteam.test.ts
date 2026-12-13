@@ -15,7 +15,7 @@ import { setupTestServer } from '../../util/testServer';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 
 vi.mock('../../../src/redteam/providers/shared');
-vi.mock('../../../src/redteam/shared');
+vi.mock('../../../src/redteam/shared', { spy: true });
 vi.mock('../../../src/redteam/remoteGeneration', { spy: true });
 vi.mock('../../../src/util/fetch/index');
 

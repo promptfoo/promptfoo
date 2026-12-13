@@ -463,32 +463,32 @@ export interface FailedPluginInfo {
   contextId?: string;
 }
 
-/** Used by the CLI and by reports reopened from saved generation metadata. */
-export function formatMissingCoverage(
-  failedPlugins: FailedPluginInfo[] = [],
-  emptyContexts: string[] = [],
-): string {
-  const missing: string[] = [];
-  if (Array.isArray(failedPlugins)) {
-    for (const failure of failedPlugins) {
-      if (typeof failure?.pluginId === 'string') {
-        const { pluginId, requested, contextId } = failure;
-        missing.push(`${contextId ? `[${contextId}] ` : ''}${pluginId} (0/${requested} tests)`);
-      }
-    }
-  }
-  if (Array.isArray(emptyContexts)) {
-    missing.push(...emptyContexts.map((id) => `context "${id}"`));
-  }
-  return missing.length ? `The suite contains no tests for ${missing.join(', ')}.` : '';
-}
-
 /** A requested plugin or context generated no tests. */
 export class PartialGenerationError extends Error {
   public readonly failedPlugins: FailedPluginInfo[];
 
+  /** Used by the CLI and by reports reopened from saved generation metadata. */
+  static formatMessage(
+    failedPlugins: FailedPluginInfo[] = [],
+    emptyContexts: string[] = [],
+  ): string {
+    const missing: string[] = [];
+    if (Array.isArray(failedPlugins)) {
+      for (const failure of failedPlugins) {
+        if (typeof failure?.pluginId === 'string') {
+          const { pluginId, requested, contextId } = failure;
+          missing.push(`${contextId ? `[${contextId}] ` : ''}${pluginId} (0/${requested} tests)`);
+        }
+      }
+    }
+    if (Array.isArray(emptyContexts)) {
+      missing.push(...emptyContexts.map((id) => `context "${id}"`));
+    }
+    return missing.length ? `The suite contains no tests for ${missing.join(', ')}.` : '';
+  }
+
   constructor(failedPlugins: FailedPluginInfo[], emptyContexts: string[] = []) {
-    super(formatMissingCoverage(failedPlugins, emptyContexts));
+    super(PartialGenerationError.formatMessage(failedPlugins, emptyContexts));
     this.name = 'PartialGenerationError';
     this.failedPlugins = failedPlugins;
   }

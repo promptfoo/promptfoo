@@ -236,6 +236,25 @@ export function registerRedteamGenerateTool(server: McpServer) {
 
         // Prepare detailed response
         const { failedPlugins, emptyContexts } = result.metadata?.generation ?? {};
+        const testMetadata =
+          result.defaultTest &&
+          typeof result.defaultTest === 'object' &&
+          'metadata' in result.defaultTest
+            ? result.defaultTest.metadata
+            : undefined;
+        const configuredProvider = result.redteam?.provider;
+        const providerId =
+          typeof configuredProvider === 'string'
+            ? configuredProvider
+            : typeof configuredProvider?.id === 'string'
+              ? configuredProvider.id
+              : (provider ?? REDTEAM_MODEL);
+        const activeStrategies = result.redteam?.strategies?.flatMap((strategy) => {
+          if (typeof strategy === 'string') {
+            return [strategy];
+          }
+          return strategy.id === 'basic' && strategy.config?.enabled === false ? [] : [strategy.id];
+        });
         const generationData = {
           generation: {
             status: failedPlugins?.length || emptyContexts?.length ? 'partial' : 'completed',
@@ -247,22 +266,17 @@ export function registerRedteamGenerateTool(server: McpServer) {
             outputPath: output || (write ? 'written to config' : 'redteam.yaml'),
           },
           configuration: {
-            purpose:
-              result.defaultTest &&
-              typeof result.defaultTest === 'object' &&
-              'metadata' in result.defaultTest
-                ? result.defaultTest.metadata?.purpose
-                : purpose,
+            purpose: testMetadata?.purpose ?? purpose,
             plugins:
               result.redteam?.plugins?.map((p) => p.id) ??
               plugins ??
               Array.from(REDTEAM_DEFAULT_PLUGINS),
-            strategies: strategies || Array.from(DEFAULT_STRATEGIES).map((s) => s),
-            numTests,
+            strategies: activeStrategies ?? strategies ?? Array.from(DEFAULT_STRATEGIES),
+            numTests: numTests ?? result.redteam?.numTests,
             maxConcurrency,
             delay,
             language,
-            provider: provider || REDTEAM_MODEL,
+            provider: providerId,
             force,
             write,
             remote,
@@ -293,21 +307,11 @@ export function registerRedteamGenerateTool(server: McpServer) {
               : [],
           },
           metadata: {
-            purpose:
-              result.defaultTest &&
-              typeof result.defaultTest === 'object' &&
-              'metadata' in result.defaultTest
-                ? result.defaultTest.metadata?.purpose
-                : purpose,
-            entities:
-              result.defaultTest &&
-              typeof result.defaultTest === 'object' &&
-              'metadata' in result.defaultTest
-                ? result.defaultTest.metadata?.entities || []
-                : [],
+            purpose: testMetadata?.purpose ?? purpose,
+            entities: testMetadata?.entities ?? [],
             generatedAt: new Date().toISOString(),
             language,
-            provider: provider || REDTEAM_MODEL,
+            provider: providerId,
           },
           nextSteps: {
             runEvaluation: write

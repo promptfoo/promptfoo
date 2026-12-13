@@ -28,7 +28,7 @@ const button = (name: string | RegExp) => page.getByRole('button', { name });
 const tab = (name: string) => page.getByRole('tab', { name });
 const drawer = () => screen.getByRole('dialog');
 
-async function renderReport(embedded = false) {
+async function renderReport(embedded = false, generation?: object) {
   const results = [false, false, true].map((pass, testIdx) => ({
     testIdx,
     promptIdx: 0,
@@ -48,7 +48,11 @@ async function renderReport(embedded = false) {
       response: {
         data: {
           version: 4,
-          config: { description: title, redteam: { frameworks: ['owasp:api'] } },
+          config: {
+            description: title,
+            redteam: { frameworks: ['owasp:api'] },
+            metadata: { generation },
+          },
           prompts: [],
           results: { results },
         },
@@ -65,6 +69,26 @@ async function renderReport(embedded = false) {
   );
   await expect.element(button(method)).toBeVisible();
 }
+
+it('keeps missing coverage and the available results readable across screen sizes', async () => {
+  await page.viewport(320, 720);
+  const contextId = 'support_' + 'x'.repeat(56);
+  await renderReport(false, {
+    failedPlugins: [{ pluginId: 'policy', contextId, requested: 5 }],
+    emptyContexts: ['billing'],
+  });
+  const warning = page.getByRole('alert');
+  await expect.element(warning.getByText('Partial coverage')).toBeVisible();
+  expect(warning.element().textContent).toContain(contextId);
+  expect(warning.element().textContent).toContain('billing');
+  for (const width of [320, 1280]) {
+    await page.viewport(width, 720);
+    const alert = warning.element();
+    expect(alert.scrollWidth).toBeLessThanOrEqual(alert.clientWidth);
+    expect(alert.getBoundingClientRect().right).toBeLessThanOrEqual(innerWidth);
+    await expect.element(button(/View Object-Level Authorization Bypass details/)).toBeVisible();
+  }
+});
 
 it('keeps report headings, actions and category summaries readable on a phone', async () => {
   await page.viewport(320, 720);

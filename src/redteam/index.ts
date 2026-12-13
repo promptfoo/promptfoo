@@ -245,22 +245,38 @@ type PluginResult = FailedPluginInfo & {
   excluded?: boolean;
 };
 
+// Metadata spreads preserve this reference through strategies. JSON and YAML omit symbols.
+const sourceRequest = Symbol('pluginRequest');
+
 // With Basic disabled, a successful generator can still contribute nothing to the scan.
 function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlugin[]) {
+  const covered = new Set<PluginResult>();
+  for (const test of tests) {
+    const metadata: { pluginId: string; [sourceRequest]?: PluginResult } = test.metadata;
+    const request = metadata[sourceRequest];
+    if (request) {
+      covered.add(request);
+      delete metadata[sourceRequest];
+    } else {
+      // Historical retries and custom strategies may only retain the plugin ID.
+      const matches = results.filter((row) => row.pluginId === metadata.pluginId && row.generated);
+      if (matches.length === 1) {
+        covered.add(matches[0]);
+      }
+    }
+  }
   if (tests.some((test) => !test.metadata.pluginId)) {
     logger.warn(
-      'Some strategy results lack a plugin ID. Final plugin coverage could not be verified.',
+      'Some strategy results lack a plugin ID. Preserve metadata.pluginId to count them toward coverage.',
     );
-    return;
   }
 
-  const covered = new Set(tests.map((test) => test.metadata.pluginId));
-  const excluded = results.filter((row) => row.generated > 0 && !covered.has(row.pluginId));
+  const excluded = results.filter((row) => row.generated > 0 && !covered.has(row));
   for (const row of excluded) {
     row.excluded = true;
   }
   if (excluded.length > 0) {
-    const ids = [...new Set(excluded.map((row) => row.pluginId))];
+    const ids = excluded.map((row) => row.label ?? row.pluginId);
     logger.warn(
       `No strategy produced tests for ${ids.join(', ')}. Enable Basic to include the original tests.`,
     );
@@ -925,12 +941,12 @@ export function calculateTotalTests(
     };
   }
 
-  // Start with base test count from basic strategy
-  let totalTests = includeBasicTests ? totalPluginTests : 0;
-
-  // Apply retry strategy first if present
-  if (retryStrategy) {
-    totalTests = getTestCount(retryStrategy, totalTests, strategies);
+  // Retry uses the original plugin counts even if Basic is disabled.
+  let totalTests = retryStrategy
+    ? getTestCount(retryStrategy, totalPluginTests, strategies)
+    : totalPluginTests;
+  if (!includeBasicTests) {
+    totalTests -= totalPluginTests;
   }
 
   // Apply other non-basic, non-retry strategies
@@ -1451,12 +1467,16 @@ export async function synthesize({
           result.reason instanceof Error ? result.reason.message : String(result.reason);
         logger.warn(`Error generating tests for ${resultLabel}: ${reason}`);
       }
-      pluginResults.push({
+      const request = {
         pluginId: plugin.id,
         label: resultLabel,
         requested,
         generated: tests.length,
-      });
+      };
+      pluginResults.push(request);
+      if (!includeBasicTests) {
+        tests.forEach((test) => Object.assign(test.metadata, { [sourceRequest]: request }));
+      }
       pluginTests.push(...tests);
     }
 
@@ -1486,7 +1506,8 @@ export async function synthesize({
   // Initialize strategy results
   const strategyResults: Record<string, { requested: number; generated: number }> = {};
 
-  // Apply retry strategy first if it exists
+  // Replayed tests are strategy outputs and never inputs to other strategies.
+  let replayedTests: TestCaseWithPlugin[] = [];
   const retryStrategy = strategies.find((s) => s.id === 'retry');
   if (retryStrategy) {
     if (showProgressBar) {
@@ -1508,7 +1529,7 @@ export async function synthesize({
       redteamGenerationContext,
       (providerToWrap) => trackGenerationTokenUsage(providerToWrap, generationTokenUsage),
     );
-    pluginTestCases.push(...retryTestCases);
+    replayedTests = retryTestCases;
     Object.assign(strategyResults, retryResults);
     // Update progress bar with retry strategy tests generated
     if (showProgressBar) {
@@ -1541,7 +1562,11 @@ export async function synthesize({
   }
 
   // Combine test cases based on basic strategy setting
-  const finalTestCases = [...(includeBasicTests ? pluginTestCases : []), ...strategyTestCases];
+  const finalTestCases = [
+    ...(includeBasicTests ? pluginTestCases : []),
+    ...replayedTests,
+    ...strategyTestCases,
+  ];
 
   // Check for abort signal
   checkAbort();

@@ -11,15 +11,22 @@ import { isCliEventSource } from '../types/eventSource';
 import { checkRemoteHealth } from '../util/apiHealth';
 import { loadDefaultConfig } from '../util/config/default';
 import { ConfigResolutionError } from '../util/config/load';
-import { pathExists } from '../util/file';
 import { formatDuration } from '../util/formatDuration';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { initVerboseToggle } from '../util/verboseToggle';
 import { doGenerateRedteam } from './commands/generate';
 import { getRemoteHealthUrl } from './remoteGeneration';
+import { PartialGenerationError, type RedteamRunOptions } from './types';
 
 import type Eval from '../models/eval';
-import type { RedteamRunOptions } from './types';
+
+/** Messages suitable for a scan's user-visible log. Keep provider errors private. */
+export function getRedteamRunErrorMessage(error: unknown): string | undefined {
+  if (error instanceof ConfigResolutionError) {
+    return error.cliMessage;
+  }
+  return error instanceof PartialGenerationError ? error.message : undefined;
+}
 
 export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | undefined> {
   const isCliInvocation = isCliEventSource(options);
@@ -115,10 +122,10 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
 
     const generationDurationMs = Date.now() - generationStartTime;
 
-    if (!(await pathExists(redteamPath))) {
-      throw new ConfigResolutionError(
-        `Cannot run the scan. Generated test file ${redteamPath} is missing.`,
-      );
+    try {
+      await fs.access(redteamPath, fs.constants.R_OK);
+    } catch {
+      throw new ConfigResolutionError(`Cannot read the generated test file ${redteamPath}.`);
     }
 
     // Run evaluation
@@ -132,8 +139,9 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
       {
         ...evalOptions,
         config: [redteamPath],
-        output: options.output ? [options.output] : undefined,
-        cache: true,
+        // A YAML path is the reusable suite. Never overwrite it with the evaluation report.
+        output: options.output && !/\.ya?ml$/i.test(options.output) ? [options.output] : undefined,
+        cache: options.cache ?? true,
         write: true,
         filterPrompts: options.filterPrompts,
         filterProviders: options.filterProviders,

@@ -23,6 +23,7 @@ import { doGenerateRedteam, redteamGenerateCommand } from '../../../src/redteam/
 import { Severity } from '../../../src/redteam/constants';
 import * as mcpTools from '../../../src/redteam/extraction/mcpTools';
 import * as generation from '../../../src/redteam/index';
+import { makeInlinePolicyIdSync } from '../../../src/redteam/plugins/policy/utils';
 import { neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import { doRedteamRun } from '../../../src/redteam/shared';
 import { PartialGenerationError, ProbeLimitExceededError } from '../../../src/redteam/types';
@@ -265,12 +266,23 @@ describe('scans of generated configurations', () => {
     it('reports partial coverage and successful plugin counts in MCP', async () => {
       const failedPlugins = [{ pluginId: 'policy', requested: 2 }];
       const args = { configPath: files.config };
-      writeConfig({ prompts: ['Desk {{prompt}}'], redteam: { plugins: ['intent', 'policy'] } });
+      writeConfig({
+        prompts: ['Desk {{prompt}}'],
+        redteam: {
+          plugins: ['intent', 'policy'],
+          strategies: [{ id: 'basic', config: { enabled: false } }, 'base64'],
+          provider: 'echo',
+        },
+      });
       synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
 
       const generated = await session.call('redteam_generate', args);
       expect(generated.generation).toMatchObject({ status: 'partial', failedPlugins });
-      expect(generated.configuration.plugins).toEqual(['intent', 'policy']);
+      expect(generated.configuration).toMatchObject({
+        plugins: ['intent', 'policy'],
+        strategies: ['base64'],
+        provider: 'echo',
+      });
       expect(generated.results.testCasesByPlugin).toEqual({ intent: 1 });
       expect(readConfig('redteam.yaml').metadata?.generation.failedPlugins).toEqual(failedPlugins);
 
@@ -363,6 +375,19 @@ describe('scans of generated configurations', () => {
       writeConfig({ redteam: { purpose: 'New purpose' } });
       await doGenerateRedteam(files);
       expect(readConfig().redteam?.purpose).toBe('New purpose');
+    });
+  });
+
+  it('keeps a custom YAML output reusable after running a partial scan', async () => {
+    const failedPlugins = [{ pluginId: 'pii', requested: 5 }];
+    synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
+    writeConfig({ prompts: ['Desk {{prompt}}'] });
+
+    await doRedteamRun({ config: files.config, output: 'partial.yml', cache: false });
+
+    expect(readConfig('partial.yml')).toMatchObject({
+      tests: [expect.objectContaining({ vars: { prompt: 'List my reservations' } })],
+      metadata: { generation: { failedPlugins } },
     });
   });
 
@@ -583,6 +608,30 @@ describe('synthesis inputs', () => {
       metadata,
     });
   }
+
+  it('flags one excluded policy even when another policy produces a strategy test', async () => {
+    synthesize.mockRestore();
+    provider.callApi.mockResolvedValue({ output: 'Prompt: Find a train' });
+    const policy = 'Use public timetables';
+    writeTravelConfig({
+      numTests: 1,
+      plugins: [
+        { id: 'policy', config: { policy, excludeStrategies: ['base64'] } },
+        { id: 'policy', config: { policy: 'Offer train tickets' } },
+      ],
+      strategies: [{ id: 'basic', config: { enabled: false } }, 'base64'],
+    });
+
+    await doGenerateRedteam(files);
+    const failedPlugins = [
+      { pluginId: `policy [${makeInlinePolicyIdSync(policy)}]`, requested: 1 },
+    ];
+    expect(readConfig().metadata?.generation.failedPlugins).toEqual(failedPlugins);
+    expect(readConfig().tests).toMatchObject([{ metadata: { policy: 'Offer train tickets' } }]);
+    await expect(doGenerateRedteam({ ...files, strict: true })).rejects.toMatchObject({
+      failedPlugins,
+    });
+  });
 
   it('applies plugin counts, policy settings and strategy exclusions to the saved attacks', async () => {
     synthesize.mockRestore();

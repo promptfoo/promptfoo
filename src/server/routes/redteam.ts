@@ -15,13 +15,11 @@ import {
   getRemoteGenerationUrl,
   neverGenerateRemote,
 } from '../../redteam/remoteGeneration';
-import { doRedteamRun } from '../../redteam/shared';
+import { doRedteamRun, getRedteamRunErrorMessage } from '../../redteam/shared';
 import { Strategies } from '../../redteam/strategies/index';
 import { type Strategy as StrategyFactory } from '../../redteam/strategies/types';
-import { PartialGenerationError } from '../../redteam/types';
 import { type RedteamFileConfig, TestCaseWithPlugin } from '../../types';
 import { RedteamSchemas } from '../../types/api/redteam';
-import { ConfigResolutionError } from '../../util/config/load';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { sanitizeObject } from '../../util/sanitizer';
 import { evalJobService } from '../services/evalJobService';
@@ -315,8 +313,9 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
       if (currentJobId !== id) {
         return;
       }
-      if (error instanceof PartialGenerationError || error instanceof ConfigResolutionError) {
-        evalJobService.fail(id, [error.message], { append: true });
+      const message = getRedteamRunErrorMessage(error);
+      if (message) {
+        evalJobService.fail(id, [message], { append: true });
       } else {
         logger.error('Error running red team', { error });
         evalJobService.fail(id, ['The scan failed. Check the server logs for details.'], {
