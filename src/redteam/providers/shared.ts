@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 
+import deepEqual from 'fast-deep-equal';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../../blobs/extractor';
 import { shouldAttemptRemoteBlobUpload } from '../../blobs/remoteUpload';
 import cliState from '../../cliState';
@@ -802,23 +803,64 @@ export function logChatHistory(
   }
 }
 
-/**
- * Validates if a parsed JSON object is a valid chat message array
- */
-export function isValidChatMessageArray(parsed: unknown): parsed is Message[] {
-  return (
-    Array.isArray(parsed) &&
-    parsed.every(
-      (msg) =>
-        msg &&
-        typeof msg === 'object' &&
-        'role' in msg &&
-        'content' in msg &&
-        typeof msg.role === 'string' &&
-        typeof msg.content === 'string' &&
-        ['user', 'assistant', 'system', 'developer'].includes(msg.role),
-    )
-  );
+export interface ChatMessage {
+  role: string;
+  content: string | unknown[];
+}
+
+export interface TargetTurn {
+  input: Message;
+  chat?: ChatMessage[];
+  reply: Message;
+}
+
+/** Reports and graders see one rendered input per turn, even for chat templates. */
+export function getTargetMessages(turns: readonly TargetTurn[]): Message[] {
+  return turns.flatMap(({ input, reply }) => [input, reply]);
+}
+
+function chatTurn(raw: string, rendered: string, first?: ChatMessage[]): ChatMessage[] | undefined {
+  // Only the configured template can assign roles. A plain-text attack may itself be chat JSON.
+  if (!raw.trimStart().startsWith('[')) {
+    return undefined;
+  }
+  try {
+    const template = JSON.parse(raw);
+    const messages = JSON.parse(rendered);
+    if (
+      Array.isArray(template) &&
+      Array.isArray(messages) &&
+      messages.length === template.length &&
+      messages.length > 0 &&
+      messages.every(
+        (message, i) =>
+          ['user', 'assistant', 'system', 'developer', 'tool', 'function'].includes(
+            message?.role,
+          ) &&
+          message.role === template[i]?.role &&
+          (typeof message.content === 'string' || Array.isArray(message.content)),
+      )
+    ) {
+      // Keep shared instructions and examples once, even when the user repeats a question.
+      const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+      let start = 0;
+      while (start < lastUser && deepEqual(messages[start], first?.[start])) {
+        start++;
+      }
+      return messages.slice(start);
+    }
+  } catch {
+    // Bracketed text is also a valid plain prompt.
+  }
+  return undefined;
+}
+
+export function prepareTargetTurn(turns: readonly TargetTurn[], raw: string, rendered: string) {
+  const input: Message = { role: 'user', content: rendered };
+  const chat = chatTurn(raw, rendered, turns[0]?.chat);
+  const history = turns.flatMap((turn) => [...(turn.chat ?? [turn.input]), turn.reply]);
+  history.push(...(chat ?? [input]));
+  return { pending: { input, chat }, history };
 }
 
 export const getLastMessageContent = (

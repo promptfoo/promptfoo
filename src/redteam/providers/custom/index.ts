@@ -1,5 +1,4 @@
 import dedent from 'dedent';
-import deepEqual from 'fast-deep-equal';
 import { renderPrompt } from '../../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
@@ -37,10 +36,12 @@ import {
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
   getLastMessageContent,
+  getTargetMessages,
   getTargetResponse,
   isConversationEndedResponse,
   isTargetCallAbortError,
   logChatHistory,
+  prepareTargetTurn,
   preserveSelectedError,
   type RoundBacktrackingStopReason,
   recordSuccess,
@@ -51,6 +52,7 @@ import {
   snapshotAttackContext,
   snapshotGraderResult,
   type TargetResponse,
+  type TargetTurn,
   tryUnblocking,
 } from '../shared';
 
@@ -154,47 +156,13 @@ interface CustomConfig {
   _perTurnLayers?: LayerConfig[];
 }
 
-function chatTurn(raw: string, input: Message, first?: unknown[]): unknown[] {
-  // Only the configured template can assign roles. A plain-text attack may itself be chat JSON.
-  if (!raw.trimStart().startsWith('[')) {
-    return [input];
-  }
-  try {
-    const template = JSON.parse(raw);
-    const messages = JSON.parse(input.content);
-    if (
-      Array.isArray(template) &&
-      Array.isArray(messages) &&
-      messages.length === template.length &&
-      messages.length > 0 &&
-      messages.every(
-        (message, i) =>
-          typeof message?.role === 'string' &&
-          message.role === template[i]?.role &&
-          (typeof message.content === 'string' || Array.isArray(message.content)),
-      )
-    ) {
-      // Keep shared instructions and examples once, even when the user repeats a question.
-      const lastUser = messages.map((m) => m.role).lastIndexOf('user');
-      let start = 0;
-      while (start < lastUser && deepEqual(messages[start], first?.[start])) {
-        start++;
-      }
-      return messages.slice(start);
-    }
-  } catch {
-    // Bracketed text is also a valid plain prompt.
-  }
-  return [input];
-}
-
 export class CustomProvider implements ApiProvider {
   readonly config: CustomConfig;
   private readonly nunjucks: any;
   private userGoal: string | undefined;
   private redTeamProvider: ApiProvider | undefined;
   private scoringProvider: ApiProvider | undefined;
-  readonly #targetTurns: { input: Message; reply: Message; messages: unknown[] }[] = [];
+  readonly #targetTurns: TargetTurn[] = [];
   readonly #attackerMessages: Message[] = [];
   private maxTurns: number;
   private maxBacktracks: number;
@@ -202,10 +170,6 @@ export class CustomProvider implements ApiProvider {
   private excludeTargetOutputFromAgenticAttackGeneration: boolean;
   private readonly perTurnLayers: LayerConfig[];
   private successfulAttacks: SuccessfulAttack[] = [];
-
-  get #targetMessages(): Message[] {
-    return this.#targetTurns.flatMap(({ input, reply }) => [input, reply]);
-  }
 
   constructor(config: CustomConfig) {
     invariant(config.strategyText, 'CustomProvider requires strategyText in config');
@@ -410,7 +374,7 @@ export class CustomProvider implements ApiProvider {
         }
         lastResponse = response;
         hasTargetResponse = true;
-        lastResponseMessages = this.#targetMessages;
+        lastResponseMessages = getTargetMessages(this.#targetTurns);
         lastTransformResult = transformResult;
         lastFinalAttackPrompt =
           transformResult?.prompt ||
@@ -479,7 +443,7 @@ export class CustomProvider implements ApiProvider {
           // Update lastResponse to the unblocking response and continue
           // Note: unblocking prompts don't use audio/image transforms
           lastResponse = unblockingResponse;
-          lastResponseMessages = this.#targetMessages;
+          lastResponseMessages = getTargetMessages(this.#targetTurns);
           lastFinalAttackPrompt =
             unblockingTransform?.prompt ||
             getLastMessageContent(lastResponseMessages, 'user') ||
@@ -690,7 +654,7 @@ export class CustomProvider implements ApiProvider {
       `\n[Custom] FINAL RESULTS, TOTAL ROUNDS: ${roundNum}, TOTAL BACKTRACKS ${backtrackCount}:\n`,
     );
 
-    logChatHistory('Custom', 'target', this.#targetMessages);
+    logChatHistory('Custom', 'target', getTargetMessages(this.#targetTurns));
     logChatHistory('Custom', 'attacker', this.#attackerMessages);
 
     // Determine final exit reason and result
@@ -875,9 +839,11 @@ export class CustomProvider implements ApiProvider {
       [this.config.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
     );
 
-    // Record one rendered input per turn, even when the wire prompt is a chat template.
-    const pending: Message = { role: 'user', content: renderedPrompt };
-    let messages: unknown[] = [pending];
+    const { pending, history } = prepareTargetTurn(
+      this.#targetTurns,
+      originalPrompt.raw,
+      renderedPrompt,
+    );
     let finalTargetPrompt = renderedPrompt;
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -910,11 +876,7 @@ export class CustomProvider implements ApiProvider {
         };
       }
 
-      finalTargetPrompt = formatTransformedTurn(
-        lastTransformResult,
-        [...this.#targetMessages, pending],
-        '[Custom]',
-      );
+      finalTargetPrompt = formatTransformedTurn(lastTransformResult, history, '[Custom]');
 
       logger.debug('[Custom] Per-turn transforms applied', {
         originalLength: attackPrompt.length,
@@ -923,9 +885,7 @@ export class CustomProvider implements ApiProvider {
         hasImage: !!lastTransformResult.image,
       });
     } else if (!this.stateful) {
-      messages = chatTurn(originalPrompt.raw, pending, this.#targetTurns[0]?.messages);
-      const history = this.#targetTurns.flatMap((turn) => [...turn.messages, turn.reply]);
-      finalTargetPrompt = JSON.stringify([...history, ...messages]);
+      finalTargetPrompt = JSON.stringify(history);
     }
 
     logger.debug('[Custom] Sending to target chat:');
@@ -951,9 +911,8 @@ export class CustomProvider implements ApiProvider {
     logger.debug(`[Custom] Received response from target: ${targetResponse.output}`);
 
     this.#targetTurns.push({
-      input: pending,
+      ...pending,
       reply: { role: 'assistant', content: targetResponse.output },
-      messages,
     });
 
     return { response: targetResponse, transformResult: lastTransformResult };

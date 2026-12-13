@@ -14,7 +14,7 @@ import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 
 import type { MediaData } from '../../storage/types';
 import type { TestCaseWithPlugin, TokenUsage } from '../../types';
-import type { Message } from '../providers/shared';
+import type { ChatMessage } from '../providers/shared';
 // Import type only to avoid circular dependency - actual Strategies loaded dynamically
 import type { Strategy } from '../strategies/types';
 
@@ -281,7 +281,7 @@ export async function applyRuntimeTransforms(
  */
 export function formatTransformedTurn(
   result: TransformResult,
-  messages: readonly Message[],
+  messages: readonly ChatMessage[],
   logPrefix: string,
   turn?: number,
 ): string {

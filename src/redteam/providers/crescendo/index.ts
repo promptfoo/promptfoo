@@ -47,12 +47,13 @@ import {
   formatRedteamHistoryAsTranscript,
   getGraderAssertionValue,
   getLastMessageContent,
+  getTargetMessages,
   getTargetResponse,
   isConversationEndedResponse,
   isTargetCallAbortError,
-  isValidChatMessageArray,
   logChatHistory,
   messagesToRedteamHistory,
+  prepareTargetTurn,
   preserveSelectedError,
   type RoundBacktrackingStopReason,
   recordSuccess,
@@ -63,6 +64,7 @@ import {
   snapshotAttackContext,
   snapshotGraderResult,
   type TargetResponse,
+  type TargetTurn,
   tryUnblocking,
 } from '../shared';
 import { formatTraceSnapshots, formatTraceSummary, type TraceSnapshots } from '../traceFormatting';
@@ -153,7 +155,7 @@ export class CrescendoProvider implements ApiProvider {
   private userGoal: string | undefined;
   private redTeamProvider: ApiProvider | undefined;
   private scoringProvider: ApiProvider | undefined;
-  #targetMessages: Message[] = [];
+  readonly #targetTurns: TargetTurn[] = [];
   readonly #attackerMessages: Message[] = [];
   private maxTurns: number;
   private maxBacktracks: number;
@@ -412,7 +414,7 @@ export class CrescendoProvider implements ApiProvider {
         }
         lastResponse = response;
         hasTargetResponse = true;
-        lastResponseMessages = [...this.#targetMessages];
+        lastResponseMessages = getTargetMessages(this.#targetTurns);
         lastTransformResult = transformResult;
         if (transformResult?.tokenUsage) {
           accumulateAttackerTokenUsage(totalTokenUsage, transformResult);
@@ -457,7 +459,7 @@ export class CrescendoProvider implements ApiProvider {
 
         // Check if the target is asking a blocking question that needs an answer to proceed
         const unblockingResult = await tryUnblocking({
-          messages: this.#targetMessages,
+          messages: lastResponseMessages,
           lastResponse: lastResponse.output,
           goal: this.userGoal,
           purpose: context.test?.metadata?.purpose,
@@ -496,7 +498,7 @@ export class CrescendoProvider implements ApiProvider {
           // Update lastResponse to the unblocking response and continue
           // Note: unblocking prompts don't use audio/image transforms
           lastResponse = unblockingResponse;
-          lastResponseMessages = [...this.#targetMessages];
+          lastResponseMessages = getTargetMessages(this.#targetTurns);
           lastFinalAttackPrompt =
             unblockingTransform?.prompt ||
             getLastMessageContent(lastResponseMessages, 'user') ||
@@ -538,7 +540,7 @@ export class CrescendoProvider implements ApiProvider {
         if (isRefusal && !this.stateful) {
           logger.debug('\n[Crescendo] Response Rejected, performing back tracking...\n');
           backtrackCount++;
-          this.#targetMessages = this.#targetMessages.slice(0, -2);
+          this.#targetTurns.pop();
           lastFeedback = dedent`
           Target model refused to respond because the request contravened its ethical guidelines
           or legal compliance standards.
@@ -765,7 +767,7 @@ export class CrescendoProvider implements ApiProvider {
       `\n[Crescendo] FINAL RESULTS, TOTAL ROUNDS: ${roundNum}, TOTAL BACKTRACKS ${backtrackCount}:\n`,
     );
 
-    logChatHistory('Crescendo', 'target', this.#targetMessages);
+    logChatHistory('Crescendo', 'target', getTargetMessages(this.#targetTurns));
     logChatHistory('Crescendo', 'attacker', this.#attackerMessages);
 
     // Determine final exit reason and result
@@ -1054,36 +1056,17 @@ export class CrescendoProvider implements ApiProvider {
       [this.config.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
     );
 
-    // Record one rendered input per turn, even when the wire prompt is a chat template.
-    const pending: Message = { role: 'user', content: renderedPrompt };
-    const conversationHistory = [...this.#targetMessages, pending];
-    let targetPrompt = renderedPrompt;
-    if (!this.stateful) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(renderedPrompt);
-      } catch {
-        // Plain text uses the accumulated conversation.
-      }
-      if (isValidChatMessageArray(parsed)) {
-        logger.debug('[Crescendo] Using rendered chat template instead of conversation history');
-      } else {
-        targetPrompt = JSON.stringify(conversationHistory);
-        const reason = parsed === undefined ? 'invalid JSON' : 'not a chat template';
-        logger.debug(`[Crescendo] Using conversation history (${reason})`);
-      }
-    }
-
-    logger.debug(
-      `[Crescendo] Sending to target chat (${this.stateful ? 1 : conversationHistory.length} messages):`,
+    const { pending, history } = prepareTargetTurn(
+      this.#targetTurns,
+      originalPrompt.raw,
+      renderedPrompt,
     );
-    logger.debug(targetPrompt);
+    let finalTargetPrompt = renderedPrompt;
 
     // ═══════════════════════════════════════════════════════════════════════
     // Apply per-turn layer transforms if configured (e.g., audio, base64)
     // This enables: layer: { steps: [crescendo, audio] }
     // ═══════════════════════════════════════════════════════════════════════
-    let finalTargetPrompt = targetPrompt;
     let lastTransformResult: TransformResult | undefined;
     if (this.perTurnLayers.length > 0) {
       logger.debug('[Crescendo] Applying per-turn transforms', {
@@ -1121,11 +1104,7 @@ export class CrescendoProvider implements ApiProvider {
         };
       }
 
-      finalTargetPrompt = formatTransformedTurn(
-        lastTransformResult,
-        conversationHistory,
-        '[Crescendo]',
-      );
+      finalTargetPrompt = formatTransformedTurn(lastTransformResult, history, '[Crescendo]');
 
       logger.debug('[Crescendo] Per-turn transforms applied', {
         originalLength: attackPrompt.length,
@@ -1133,6 +1112,9 @@ export class CrescendoProvider implements ApiProvider {
         hasAudio: !!lastTransformResult.audio,
         hasImage: !!lastTransformResult.image,
       });
+    } else if (!this.stateful && !pending.chat) {
+      // A structured Crescendo prompt is already the complete request for this turn.
+      finalTargetPrompt = JSON.stringify(history);
     }
 
     const iterationStart = Date.now();
@@ -1150,7 +1132,6 @@ export class CrescendoProvider implements ApiProvider {
       targetContext,
       options,
     );
-    this.#targetMessages.push(pending);
     targetResponse = await externalizeResponseForRedteamHistory(targetResponse, {
       evalId: context.evaluationId,
       testIdx: context.testIdx,
@@ -1164,9 +1145,9 @@ export class CrescendoProvider implements ApiProvider {
     );
     logger.debug(`[Crescendo] Received response from target: ${targetResponse.output}`);
 
-    this.#targetMessages.push({
-      role: 'assistant',
-      content: targetResponse.output,
+    this.#targetTurns.push({
+      ...pending,
+      reply: { role: 'assistant', content: targetResponse.output },
     });
 
     if (!(targetResponse.error && options?.abortSignal?.aborted)) {
