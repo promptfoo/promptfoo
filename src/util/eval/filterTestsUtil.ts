@@ -127,7 +127,7 @@ function matchResults(
   defaultTest: TestSuite['defaultTest'],
   filteredResults: EvaluateResult[],
   config: Partial<UnifiedConfig> | undefined,
-  preserveScenarios: boolean,
+  hasHooks: boolean,
 ) {
   // Match in report order, but execute in config order. A newer report with merged
   // defaults outranks a legacy match, then prefer the row with saved session state.
@@ -139,11 +139,9 @@ function matchResults(
   const unmatched: EvaluateResult[] = [];
   const defaultTransform =
     typeof defaultTest === 'object' ? defaultTest?.options?.transformVars : undefined;
-  const scenarioTests = preserveScenarios
-    ? config?.scenarios?.flatMap((scenario) =>
-        typeof scenario === 'string' ? [] : scenario.config.map(() => scenario.tests),
-      )
-    : undefined;
+  const scenarioTests = config?.scenarios?.flatMap((scenario) =>
+    typeof scenario === 'string' ? [] : scenario.config.map(() => scenario.tests),
+  );
   // Older exports may lack the original config. In that case a unique
   // name and transform can still identify the definition without running it.
   function matchSource(result: EvaluateResult) {
@@ -151,7 +149,7 @@ function matchResults(
     const transform = previous?.options?.transformVars;
     const internal = previous?.metadata?.__promptfoo;
     const scenario = internal?.scenarioIndex;
-    if (scenario === undefined ? !transform : !preserveScenarios) {
+    if (!previous || (!transform && !hasHooks)) {
       return [];
     }
     const authored = scenario === undefined ? config?.tests : scenarioTests?.[scenario];
@@ -234,7 +232,7 @@ function matchResults(
  * @returns Filtered array of tests
  */
 export async function filterTestsByResults(
-  testSuite: TestSuite,
+  testSuite: TestSuite & { prepareReportTests?: (legacy: boolean) => Promise<Tests> },
   pathOrId: string,
   filterFn: ResultFilterFn,
   extractedTestFilter?: TestFilterFn,
@@ -254,8 +252,11 @@ export async function filterTestsByResults(
     return [];
   }
 
+  const legacy =
+    !config && filteredResults.every((result) => !result.testCase?.options?.transformVars);
+  const tests = (await testSuite.prepareReportTests?.(legacy)) ?? testSuite.tests;
   const { matchedTests, unmatched } = matchResults(
-    testSuite.tests,
+    tests,
     testSuite.defaultTest,
     filteredResults,
     config,

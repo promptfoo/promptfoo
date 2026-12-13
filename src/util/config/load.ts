@@ -1048,85 +1048,74 @@ function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
   });
 }
 
-// Match the whole report once. Filtering each group separately restores the
-// other groups' rows as runtime-generated tests.
+// Flatten only the selection, never the authored scenario groups. The evaluator
+// uses scenarioIndex after beforeAll to apply each row's selected tests.
 async function selectScenarioTests(
   suite: TestSuite & { tests: TestCase[]; scenarios: Scenario[]; defaultTest: TestCase },
   filters: FilterOptions,
   selection: ConfigOptions['testSelection'],
+  resolveProvider: (test: TestCase) => Promise<TestCase>,
 ) {
-  const byRow: Scenario[] = [];
-  // beforeAll must see each authored config array. Several selected rows may
-  // belong to the same group, identified individually by scenarioIndex.
-  const groups = suite.extensions?.length
-    ? suite.scenarios.map((scenario) => ({ ...scenario, tests: [] }))
-    : undefined;
-  const { metadata, vars, options } = suite.defaultTest;
-  const defaults = {
-    metadata,
-    vars,
-    options: { disableVarExpansion: options?.disableVarExpansion },
-  };
+  const scenarios: Scenario[] = suite.scenarios.map((scenario) => ({ ...scenario, tests: [] }));
+  const scope: { group: Scenario; data: Scenario['config'][number] }[] = [];
   const rows = [...suite.tests];
   for (const [index, scenario] of suite.scenarios.entries()) {
     for (const data of scenario.config) {
-      const merged = buildScenarioTests(scenario, data, byRow.length, defaults);
-      if (groups) {
-        rows.push(...merged.map(({ metadata }, i) => ({ ...scenario.tests?.[i], metadata })));
-        byRow.push(groups[index]);
-      } else {
-        rows.push(...merged);
-        byRow.push({ ...scenario, config: [{}], tests: [] });
-      }
+      const merged = buildScenarioTests(scenario, data, scope.length, suite.defaultTest);
+      rows.push(...merged.map(({ metadata }, i) => ({ ...scenario.tests?.[i], metadata })));
+      scope.push({ group: scenarios[index], data });
     }
   }
 
-  // Keep every row for disambiguation. Apply pattern/metadata after matching
-  // the report so an excluded failure cannot be mistaken for a renamed test.
-  const { metadata: matchMetadata, pattern, ...report } = filters;
-  const eligible = new Set(
-    await filterTests({ ...suite, tests: rows }, { metadata: matchMetadata, pattern }),
-  );
-  const expanded: TestCase[] = [];
-  for (const candidate of rows) {
-    const isScenario = candidate.metadata?.__promptfoo?.scenarioIndex !== undefined;
-    if (!eligible.has(candidate) || (isScenario && groups)) {
-      expanded.push(candidate);
-      continue;
-    }
-    const test = { ...candidate, vars: { ...vars, ...candidate.vars } };
-    if (test.options?.transformVars || options?.transformVars) {
-      // Plain tests must reach beforeAll with their authored inputs.
-      if (!isScenario) {
-        expanded.push(candidate);
+  const { metadata, pattern, ...report } = filters;
+  const eligible = new Set(await filterTests({ ...suite, tests: rows }, { metadata, pattern }));
+  const defaults = suite.defaultTest;
+  // Keep excluded definitions for disambiguation without expanding their files,
+  // loading their providers, or executing their transforms.
+  async function prepareReportTests(legacy: boolean) {
+    const expanded: TestCase[] = [];
+    for (const row of rows) {
+      const active = eligible.has(row);
+      const test = active && !selection && row.provider ? await resolveProvider(row) : row;
+      const data = scope[test.metadata?.__promptfoo?.scenarioIndex]?.data;
+      const options = { ...defaults.options, ...data?.options, ...test.options };
+      // Current reports identify transformed rows by their authored inputs.
+      // Only old scenario exports with just rendered values need a transform here.
+      if (suite.extensions?.length || (options.transformVars && (!legacy || !data || !active))) {
+        expanded.push(test);
         continue;
       }
-      await applyInputTransform(test, options?.transformVars);
-      test.metadata = {
-        ...test.metadata,
-        __promptfoo: { ...test.metadata?.__promptfoo, varsTransformed: true },
-      };
+      const merged = { ...test, vars: { ...defaults.vars, ...data?.vars, ...test.vars }, options };
+      if (!active) {
+        expanded.push({ ...test, vars: merged.vars });
+        continue;
+      }
+      if (options.transformVars) {
+        await applyInputTransform(merged, options.transformVars);
+        merged.metadata = {
+          ...test.metadata,
+          __promptfoo: { ...test.metadata?.__promptfoo, varsTransformed: true },
+        };
+      }
+      for (const vars of getTestVarCombinations(merged)) {
+        expanded.push({ ...test, metadata: merged.metadata, vars });
+      }
     }
-    for (const vars of getTestVarCombinations({
-      ...test,
-      options: { ...defaults.options, ...test.options },
-    })) {
-      expanded.push({ ...test, vars });
-    }
+    return expanded;
   }
+  const source = { ...suite, tests: rows, prepareReportTests };
   const selected = selection
-    ? restoreTestSelection(expanded, [
+    ? restoreTestSelection(selection.source === 'report' ? await prepareReportTests(false) : rows, [
         ...(selection.tests ?? []),
         ...(selection.scenarios ?? []).flatMap((s) => s.tests),
       ])
-    : await filterTests({ ...suite, tests: expanded }, report);
-  // Preserve groups so first-N and sampling still apply per scenario.
+    : await filterTests(source, report);
   const tests: TestCase[] = [];
   for (const test of selected) {
     const index = test.metadata?.__promptfoo?.scenarioIndex;
-    (byRow[index]?.tests ?? tests).push(test);
+    (scope[index]?.group.tests ?? tests).push(test);
   }
-  return { tests, scenarios: groups ?? byRow };
+  return { tests, scenarios };
 }
 
 async function resolveLoadedConfig(
@@ -1355,6 +1344,22 @@ async function resolveLoadedConfig(
     runtimeEnv,
     false,
   );
+  // The runtime ID of a file-backed provider can differ from its configured
+  // path. Use the instance for matching and execution, the declaration for replay.
+  const declarations = new Map<TestCase['provider'], TestCase['provider']>();
+  async function resolveProvider(test: TestCase) {
+    const parsed = await readTest(test, basePath, false, runtimeEnv);
+    if (isApiProvider(parsed.provider) && !isApiProvider(test.provider)) {
+      declarations.set(parsed.provider, test.provider);
+    }
+    return parsed;
+  }
+  function replayable(test: TestCase) {
+    return isApiProvider(test.provider)
+      ? { ...test, provider: declarations.get(test.provider) }
+      : test;
+  }
+
   let parsedScenarios: Scenario[] | undefined;
   const resultFilters = getResultFilters(cmdObj);
   const selection = cmdObj.testSelection;
@@ -1387,24 +1392,7 @@ async function resolveLoadedConfig(
       }
     }
 
-    if ((!resultFilters && cmdObj.filterMetadata) || selection?.source === 'metadata') {
-      // Each data row can give the same test a different metadata value.
-      parsedScenarios = parsedScenarios.flatMap((scenario) =>
-        scenario.config.map((data) => ({
-          ...scenario,
-          config: [data],
-          tests: (scenario.tests ?? [{}]).map((test) => ({
-            ...test,
-            metadata: {
-              ...(parsedDefaultTest?.metadata ?? config.metadata),
-              ...data.metadata,
-              ...test.metadata,
-            },
-          })),
-        })),
-      );
-    }
-    if (selection ? selection.source === 'report' : resultFilters) {
+    if (selection ? selection.source !== 'configured' : resultFilters || cmdObj.filterMetadata) {
       const suite = {
         tests: testConfigs,
         scenarios: parsedScenarios,
@@ -1430,6 +1418,7 @@ async function resolveLoadedConfig(
             suite,
             { ...resultFilters, metadata: cmdObj.filterMetadata, pattern: cmdObj.filterPattern },
             selection,
+            resolveProvider,
           ),
       ));
     }
@@ -1442,7 +1431,7 @@ async function resolveLoadedConfig(
       ) {
         throw new ConfigResolutionError('The retry config changed the original scenarios.');
       }
-      if (selection.source !== 'report') {
+      if (selection.source === 'configured') {
         testConfigs = restoreTestSelection(testConfigs, selection.tests ?? []);
         for (const [i, scenario] of parsedScenarios.entries()) {
           scenario.tests = restoreTestSelection(scenario.tests, saved[i].tests);
@@ -1473,22 +1462,23 @@ async function resolveLoadedConfig(
       invariant(filteredTests, 'filteredTests are undefined');
       config.scenarios[scenarioIndex] = clone({
         ...scenario,
-        tests: filteredTests.map((test) =>
-          isApiProvider(test.provider) ? { ...test, provider: undefined } : test,
-        ),
+        tests: filteredTests.map(replayable),
       });
       scenario.tests = await Promise.all(
         filteredTests.map((test) => readTest(test, basePath, false, runtimeEnv)),
       );
-      if (config.extensions?.length) {
+      if (
+        config.extensions?.length ||
+        parsedDefaultTest?.options?.transformVars ||
+        scenario.config.some((data) => data.options?.transformVars) ||
+        scenario.tests.some((test) => test.options?.transformVars)
+      ) {
         scenario.tests.forEach(markSourceTest);
       }
     }
   }
 
-  config.tests = testConfigs.map((test) =>
-    clone(isApiProvider(test.provider) ? { ...test, provider: undefined } : test),
-  );
+  config.tests = clone(testConfigs.map(replayable));
   const parsedTests = await Promise.all(
     testConfigs.map((test) => readTest(test, basePath, false, runtimeEnv)),
   );

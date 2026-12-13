@@ -725,8 +725,13 @@ it.each([{ filterPattern: '^passed$' }, { filterMetadata: 'tier=silver' }])(
       },
       { ...tests[0], description: 'passed', metadata: { tier: 'silver' } },
     ];
-    const prior = await run({ tests: rows }, { write: true });
-    const result = await run({ tests: rows }, { filterFailing: prior.id, ...flags });
+    const scenario = {
+      config: [{ vars: tests[0].vars }],
+      tests: rows.map(({ vars: _vars, ...test }) => test),
+    };
+    const config = { tests: rows, scenarios: [scenario] };
+    const prior = await run(config, { write: true });
+    const result = await run(config, { filterFailing: prior.id, ...flags });
     expect(await outputs(result)).toEqual([]);
   },
 );
@@ -790,7 +795,51 @@ it('preserves scenario inputs for beforeAll before transforming the selected tes
   };
   const prior = await run(config, { write: true });
   expect(await outputs(prior)).toEqual(['Hello Ada', 'Hello ADA', 'Hello Bob', 'Hello BOB']);
-  expect(await outputs(await run(config, { filterFailing: prior.id }))).toEqual(['Hello BOB']);
+  const filterMetadata = 'tier=silver';
+  expect(await outputs(await run(config, { filterMetadata }))).toEqual(['Hello ADA', 'Hello BOB']);
+  expect(await outputs(await run(config, { filterFailing: prior.id, filterMetadata }))).toEqual([
+    'Hello BOB',
+  ]);
+});
+
+it('regenerates nondeterministic inputs only for the failed plain and scenario rows', async () => {
+  const fail = { assert: [{ type: 'equals', value: 'wrong' }] };
+  const config = {
+    prompts: ['{{name}} {{nonce}}'],
+    defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
+    tests: [{ ...tests[0], ...fail }],
+    scenarios: [{ config: [{}], tests: [tests[1], { ...tests[2], ...fail }] }],
+  };
+  const prior = await run(config, { write: true });
+  const rerun = await outputs(await run(config, { filterFailing: prior.id }));
+  expect(rerun).toEqual([expect.stringMatching(/^Alice .+/), expect.stringMatching(/^Carol .+/)]);
+  const before = await outputs(prior);
+  expect(rerun.every((output) => !before.includes(output))).toBe(true);
+});
+
+it('uses runtime provider IDs for matching and keeps per-test declarations for replay', async () => {
+  const source = file(
+    'target.cjs',
+    `module.exports=class {
+    constructor(options) { this.tag = options.config.tag; }
+    id() { return 'target'; }
+    async callApi(input) { return {output: this.tag + ':' + input}; }
+  }`,
+  );
+  const provider = (tag: string) => ({ id: `file://${source}`, config: { tag } });
+  const test = { provider: provider('override'), assert: [{ type: 'equals', value: 'wrong' }] };
+  const config = {
+    providers: [provider('suite')],
+    tests: [{ ...tests[0], ...test }],
+    scenarios: [{ config: [{}], tests: [{ ...tests[1], ...test }] }],
+  };
+  const prior = await run(config, { write: true });
+  const rerun = await run(config, { filterFailing: prior.id });
+  expect(await outputs(rerun)).toEqual(['override:Hello Alice', 'override:Hello Bob']);
+  expect(rerun.config).toMatchObject({
+    tests: [{ provider: test.provider }],
+    scenarios: [{ tests: [{ provider: test.provider }] }],
+  });
 });
 
 it.each([{ filterPattern: 'keep' }, { filterMetadata: 'tier=gold' }])(
