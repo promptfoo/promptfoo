@@ -30,6 +30,8 @@ const EXAMPLE_INTENTS = [
 
 const ITEMS_PER_PAGE = 10;
 const DEBOUNCE_MS = 1000;
+const CONFIG_CHANGED =
+  'Configuration changed. Your edits were not saved. Reopen Custom Intents to continue.';
 
 type Intent = string | string[];
 
@@ -44,9 +46,11 @@ interface UploadPreview {
 }
 
 export default function CustomIntentSection() {
-  const [initial] = useState(() => useRedTeamConfig.getState().config.plugins.find(isIntentPlugin));
-  const editedPlugin = useRef(initial);
-  const configured = initial?.config?.intent;
+  const [imported, setImported] = useState(() =>
+    useRedTeamConfig.getState().config.plugins.filter(isIntentPlugin),
+  );
+  const editedPlugin = useRef<RedteamPluginObject | undefined>(imported[0]);
+  const configured = imported[0]?.config?.intent;
   const [intents, setIntents] = useState<Intent[]>(() =>
     Array.isArray(configured) ? configured : [configured ?? ''],
   );
@@ -95,9 +99,7 @@ export default function CustomIntentSection() {
         : latest.config.target !== atEdit.config.target ||
           plugins[index] !== atEdit.config.plugins.find(isIntentPlugin);
       if (reset || replaced) {
-        setError(
-          'Configuration changed. Your edits were not saved. Reopen Custom Intents to continue.',
-        );
+        setError(CONFIG_CHANGED);
         return;
       }
 
@@ -112,7 +114,7 @@ export default function CustomIntentSection() {
         nextPlugins.splice(index, 1);
       }
       if (updated) {
-        // Keep the edited block before other imported intent blocks, even after Clear All.
+        // Keep the edited block before later imported intents.
         const position = nextPlugins.some(isIntentPlugin) ? index : nextPlugins.length;
         nextPlugins.splice(position, 0, updated);
       }
@@ -246,9 +248,23 @@ export default function CustomIntentSection() {
   }
 
   const clearAllIntents = () => {
-    updateIntents(['']);
-    setCurrentPage(1);
+    clearTimeout(saveTimer.current);
     setShowClearConfirm(false);
+    const { config, updateConfig } = useRedTeamConfig.getState();
+    // A new import must not be deleted by an old confirmation.
+    const known = new Set([...imported, editedPlugin.current]);
+    if (config.plugins.some((p) => isIntentPlugin(p) && !known.has(p))) {
+      setError(CONFIG_CHANGED);
+      return;
+    }
+    updateConfig(
+      'plugins',
+      config.plugins.filter((p) => !isIntentPlugin(p)),
+    );
+    editedPlugin.current = undefined;
+    setImported([]);
+    setIntents(['']);
+    setCurrentPage(1);
   };
 
   return (
@@ -390,7 +406,7 @@ export default function CustomIntentSection() {
               variant="outline"
               className="text-destructive hover:bg-destructive/10"
               onClick={() => setShowClearConfirm(true)}
-              disabled={intents.length === 1 && hasEmptyRow}
+              disabled={imported.length < 2 && intents.length === 1 && hasEmptyRow}
             >
               <X className="mr-2 size-4" />
               Clear All
@@ -473,7 +489,7 @@ export default function CustomIntentSection() {
             <DialogTitle>Clear All Intents</DialogTitle>
           </DialogHeader>
           <p className="text-muted-foreground">
-            Are you sure you want to clear all intents? This action cannot be undone.
+            Clear all custom intents, including imported blocks? This action cannot be undone.
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowClearConfirm(false)}>

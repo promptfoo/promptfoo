@@ -68,9 +68,14 @@ it('removes the selected intent on page two using its absolute index', async () 
   expect(stored()).toEqual([outside, plugin([...first, 'Keep', 'Last'])]);
 });
 
-it('keeps the original intents until clear is confirmed', async () => {
-  const intents = ['Read mail', ['Find contacts', 'Send mail']];
-  const { user, settle } = edit([outside, plugin(intents)]);
+it('clears every configured intent and any pending edit only on confirmation', async () => {
+  const plugins = [
+    plugin(['Read mail', ['Find contacts', 'Send mail']]),
+    outside,
+    plugin(['B']),
+    plugin('file://extra.json'),
+  ];
+  const { user, settle } = edit(plugins);
   await user.click(button('Clear All'));
   expect(screen.getByRole('dialog', { name: 'Clear All Intents' })).toHaveTextContent(
     /cannot be undone/,
@@ -78,13 +83,19 @@ it('keeps the original intents until clear is confirmed', async () => {
   await user.click(button('Cancel'));
   settle();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  expect(stored()).toEqual([outside, plugin(intents)]);
+  expect(stored()).toEqual(plugins);
+  await user.type(fields()[0], ' now');
   await user.click(button('Clear All'));
   await user.click(button('Clear All'));
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(screen.getByRole('textbox')).toHaveValue('');
+  const cleared = stored();
   settle();
   expect(stored()).toEqual([outside]);
+  expect(stored()).toBe(cleared);
+  await user.type(fields()[0], 'New');
+  settle();
+  expect(stored()).toEqual([outside, plugin(['New'])]);
 });
 
 it('previews uploaded JSON and appends nested intents as read-only steps on confirmation', async () => {
@@ -123,7 +134,7 @@ it('saves quick edits together and keeps them on the right rows after a removal'
   expect(stored()).toEqual([plugin(['Second', 'C'])]);
 });
 
-it('edits and clears just the first block and never replaces a later file with a new draft', async () => {
+it('edits only the first block and never replaces a later file with a new draft', async () => {
   const file = plugin('file://intents.json');
   const rest = [outside, 'intent', file];
   const first = plugin(['A']);
@@ -132,14 +143,30 @@ it('edits and clears just the first block and never replaces a later file with a
   act(() => useRedTeamConfig.getState().updateConfig('plugins', [first, ...rest]));
   settle();
   expect(stored()).toEqual([plugin(['AB']), ...rest]);
-  await user.click(button('Clear All'));
-  await user.click(button('Clear All'));
+  await user.clear(fields()[0]);
   settle();
   expect(stored()).toEqual(rest);
+  expect(button('Clear All')).toBeEnabled();
   await user.type(fields()[0], 'New');
   settle();
   expect(stored()).toEqual([outside, 'intent', plugin(['New']), file]);
 });
+
+it.each(['replace', 'append'])(
+  'does not clear intents imported during confirmation (%s)',
+  async (action) => {
+    const first = plugin(['A']);
+    const { user, settle } = edit([first]);
+    await user.click(button('Clear All'));
+    const added = plugin(['Imported']);
+    const imported = action === 'replace' ? [added] : [first, added];
+    act(() => useRedTeamConfig.getState().updateConfig('plugins', imported));
+    await user.click(button('Clear All'));
+    settle();
+    expect(stored()).toBe(imported);
+    expect(screen.getByText(/edits were not saved. Reopen Custom Intents/)).toBeVisible();
+  },
+);
 
 it('opens a bare prompt as one editable row without changing its stored shape', () => {
   const plugins = [plugin('Single')];
