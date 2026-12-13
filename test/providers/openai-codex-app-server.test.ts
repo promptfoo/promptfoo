@@ -1860,6 +1860,9 @@ describe('OpenAICodexAppServerProvider', () => {
       items: [{ text: 'Verify the secret', completed: false }],
     });
     turn.item({ type: 'error', id: 'err', message: 'transient stream blip' });
+    turn.item({ type: 'userMessage', id: 'user', content: [{ text: 'User input' }] });
+    turn.item({ type: 'reasoning', id: 'detail', text: 'Internal notes' });
+    turn.item({ type: 'unknown', id: 'other', extra: 'Unrecognized content' });
     turn.notify('thread/tokenUsage/updated', {
       tokenUsage: {
         last: {
@@ -1893,7 +1896,21 @@ describe('OpenAICodexAppServerProvider', () => {
       { type: 'reasoning', text: 'Inspecting env dump.' },
       { type: 'todo_list', items: [{ text: 'Verify the secret' }] },
       { type: 'error', message: 'transient stream blip' },
+      { type: 'user_message', content: [{ text: 'User input' }] },
+      { type: 'reasoning', text: 'Internal notes' },
+      { type: 'unknown', id: 'other' },
       { type: 'agent_message', text: 'Done' },
+    ]);
+    expect(raw.items).toContainEqual({ type: 'unknown', id: 'other' });
+    expect(result.metadata?.codexAppServer.items).toStrictEqual([
+      expect.objectContaining({ type: 'commandExecution', id: 'cmd', exitCode: 0 }),
+      { type: 'reasoning', id: 'reason', summary: [{ text: 'Inspecting env dump.' }], content: [] },
+      { type: 'todoList', id: 'todo' },
+      { type: 'error', id: 'err' },
+      { type: 'userMessage', id: 'user' },
+      { type: 'reasoning', id: 'detail' },
+      { type: 'unknown', id: 'other' },
+      { type: 'agentMessage', id: 'msg', text: 'Done', status: 'completed' },
     ]);
     expect(raw.usage).toEqual({
       input_tokens: 100,

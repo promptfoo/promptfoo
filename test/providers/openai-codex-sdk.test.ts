@@ -487,6 +487,25 @@ describe('OpenAICodexSDKProvider', () => {
       expect(result.metadata).toBeUndefined();
     });
 
+    it('orders skill attempts and successes independently across retries', async () => {
+      const [a, b, c] = ['a', 'b', 'c'].map((name) => ({
+        name,
+        path: '.agents/skills/' + name + '/SKILL.md',
+        source: 'heuristic',
+      }));
+      reply.mockReturnValue(
+        answer('ok', undefined, [
+          { ...command('first', a.path, '', 1), status: 'completed' },
+          command('second', b.path),
+          command('retry', a.path),
+          { ...command('third', c.path), status: 'failed' },
+        ]),
+      );
+      const { metadata } = await createProvider().callApi('Read skills');
+      expect(metadata).toEqual({ skillCalls: [b, a], attemptedSkillCalls: [a, b, c] });
+      expect(metadata?.skillCalls[1]).not.toBe(metadata?.attemptedSkillCalls[0]);
+    });
+
     it('reports a failed skill read only as an attempt', async () => {
       const skillPath = '.agents/skills/token-skill/SKILL.md';
       reply.mockReturnValue(

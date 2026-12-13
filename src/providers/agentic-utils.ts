@@ -158,25 +158,6 @@ export interface AgenticCacheOptions {
 }
 
 /**
- * Result of cache check operation
- */
-export interface CacheCheckResult {
-  /** Whether we should read from cache (false when bustCache is true) */
-  shouldReadCache: boolean;
-  /** Whether we should write to cache */
-  shouldWriteCache: boolean;
-  /** The cache instance (if caching is enabled) */
-  cache?: Awaited<ReturnType<typeof getCache>>;
-  /** The generated cache key (if caching is enabled) */
-  cacheKey?: string;
-}
-
-const createDisabledCacheResult = (): CacheCheckResult => ({
-  shouldReadCache: false,
-  shouldWriteCache: false,
-});
-
-/**
  * Generate a cache key from arbitrary data using SHA-256 hash
  *
  * @param prefix - Cache key prefix (provider identifier)
@@ -200,20 +181,20 @@ export function generateCacheKey(prefix: string, data: Record<string, unknown>):
  *
  * @param options - Cache options including prefix and working directory
  * @param cacheKeyData - Data to include in the cache key
- * @returns Cache configuration and optional cached response
+ * @returns A key and its scoped cache, or undefined when caching is disabled.
  */
 export async function initializeAgenticCache(
   options: AgenticCacheOptions,
   cacheKeyData: Record<string, unknown>,
-): Promise<CacheCheckResult> {
+) {
   if (!isCacheEnabled()) {
-    return createDisabledCacheResult();
+    return undefined;
   }
 
   // MCP tools typically interact with external state, so disable caching by default.
   // Users can opt in with cacheMcp: true for deterministic MCP tools.
   if (options.mcp && !options.cacheMcp) {
-    return createDisabledCacheResult();
+    return undefined;
   }
 
   let workingDirFingerprint: string | null = null;
@@ -227,7 +208,7 @@ export async function initializeAgenticCache(
 
         Caching is disabled.`,
       );
-      return createDisabledCacheResult();
+      return undefined;
     }
   }
 
@@ -238,13 +219,10 @@ export async function initializeAgenticCache(
     ...(options.mcp ? { mcp: options.mcp } : {}),
   });
 
-  return {
-    shouldReadCache: !options.bustCache,
-    shouldWriteCache: true,
-    cache,
-    cacheKey,
-  };
+  return { cache, cacheKey, bustCache: options.bustCache };
 }
+
+type AgenticCache = Awaited<ReturnType<typeof initializeAgenticCache>>;
 
 /**
  * Try to get a cached response
@@ -254,10 +232,10 @@ export async function initializeAgenticCache(
  * @returns Cached ProviderResponse if found, undefined otherwise
  */
 export async function getCachedResponse(
-  cacheResult: CacheCheckResult,
+  cacheResult: AgenticCache,
   debugContext?: string,
 ): Promise<ProviderResponse | undefined> {
-  if (!cacheResult.shouldReadCache || !cacheResult.cache || !cacheResult.cacheKey) {
+  if (!cacheResult || cacheResult.bustCache) {
     return undefined;
   }
 
@@ -284,11 +262,11 @@ export async function getCachedResponse(
  * @param debugContext - Context for debug logging
  */
 export async function cacheResponse(
-  cacheResult: CacheCheckResult,
+  cacheResult: AgenticCache,
   response: ProviderResponse,
   debugContext?: string,
 ): Promise<void> {
-  if (!cacheResult.shouldWriteCache || !cacheResult.cache || !cacheResult.cacheKey) {
+  if (!cacheResult) {
     return;
   }
 

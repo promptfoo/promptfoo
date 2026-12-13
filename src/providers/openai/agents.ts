@@ -11,6 +11,7 @@ import {
 import { SandboxAgent } from '@openai/agents/sandbox';
 import { getEnvString } from '../../envars';
 import logger from '../../logger';
+import { createDeferred } from '../../util/deferred';
 import { getConfiguredTracingExport } from '../tracing';
 import {
   loadAgentDefinition,
@@ -434,32 +435,15 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     const runOptions = { ...(this.agentConfig.runOptions ?? {}) } as Record<string, any>;
     delete runOptions.stream;
 
-    if (typeof runOptions.sessionInputCallback === 'string') {
-      runOptions.sessionInputCallback = await loadValueFromFile(
-        runOptions.sessionInputCallback,
-        'session input callback',
-      );
-    }
-
-    if (typeof runOptions.callModelInputFilter === 'string') {
-      runOptions.callModelInputFilter = await loadValueFromFile(
-        runOptions.callModelInputFilter,
-        'call model input filter',
-      );
-    }
-
-    if (typeof runOptions.toolErrorFormatter === 'string') {
-      runOptions.toolErrorFormatter = await loadValueFromFile(
-        runOptions.toolErrorFormatter,
-        'tool error formatter',
-      );
-    }
-
-    if (typeof runOptions.errorHandlers === 'string') {
-      runOptions.errorHandlers = await loadValueFromFile(
-        runOptions.errorHandlers,
-        'run error handlers',
-      );
+    for (const [key, label] of [
+      ['sessionInputCallback', 'session input callback'],
+      ['callModelInputFilter', 'call model input filter'],
+      ['toolErrorFormatter', 'tool error formatter'],
+      ['errorHandlers', 'run error handlers'],
+    ] as const) {
+      if (typeof runOptions[key] === 'string') {
+        runOptions[key] = await loadValueFromFile(runOptions[key], label);
+      }
     }
 
     if (runOptions.session) {
@@ -524,10 +508,7 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
 
   private async withSessionLock<T>(session: Session, callback: () => Promise<T>): Promise<T> {
     const previousRun = this.sessionQueues.get(session) ?? Promise.resolve();
-    let release: () => void = () => {};
-    const currentRun = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: currentRun, resolve: release } = createDeferred<void>();
     this.sessionQueues.set(session, currentRun);
 
     await previousRun;

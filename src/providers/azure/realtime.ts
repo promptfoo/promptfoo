@@ -1,4 +1,4 @@
-import { type EnvVarKey, getEnvString, getProviderEnvString } from '../../envars';
+import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
 import { generateIdFromPrompt } from '../../models/prompt';
 import { OpenAiRealtimeProvider } from '../openai/realtime';
@@ -68,7 +68,7 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
       promptConfig?.apiKey ??
       (promptConfig?.apiKeyEnvar
         ? (getProviderEnvString(this.env, promptConfig.apiKeyEnvar) ??
-          getEnvString(promptConfig.apiKeyEnvar as EnvVarKey))
+          getEnvString(promptConfig.apiKeyEnvar))
         : undefined);
     const promptEndpoint =
       promptConfig?.apiBaseUrl !== undefined || promptConfig?.apiHost !== undefined;

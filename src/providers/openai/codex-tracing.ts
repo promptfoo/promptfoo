@@ -1,4 +1,28 @@
-import { getConfiguredTracingExport, getTracingEndpoint } from '../tracing';
+import { type GenAISpanContext, getConfiguredTracingExport, getTracingEndpoint } from '../tracing';
+
+import type { CallApiContextParams } from '../../types/index';
+
+export function buildCodexSpanContext(
+  agentName: string,
+  providerId: string,
+  prompt: string,
+  context: CallApiContextParams | undefined,
+  requestedModel: string | undefined,
+): GenAISpanContext {
+  return {
+    system: 'openai',
+    operationName: 'invoke_agent',
+    model: requestedModel ?? agentName,
+    agentName,
+    providerId,
+    evalId: context?.evaluationId || context?.test?.metadata?.evaluationId,
+    testIndex:
+      typeof context?.test?.vars?.__testIdx === 'number' ? context.test.vars.__testIdx : undefined,
+    promptLabel: context?.prompt?.label,
+    traceparent: context?.traceparent,
+    requestBody: prompt,
+  };
+}
 
 const DEFAULT_OTLP_EXPORT_TIMEOUT_MS = 10_000;
 const MINIMUM_CODEX_TRACE_SHUTDOWN_GRACE_MS = 5_000;
