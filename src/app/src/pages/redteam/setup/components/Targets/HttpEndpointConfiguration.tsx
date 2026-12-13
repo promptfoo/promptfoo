@@ -45,8 +45,8 @@ import {
 } from 'lucide-react';
 import HttpAdvancedConfiguration from './HttpAdvancedConfiguration';
 import PostmanImportDialog from './PostmanImportDialog';
-import ResponseParserTestModal from './ResponseParserTestModal';
 import TestSection from './TestSection';
+import TransformTestDialog from './TransformTestDialog';
 
 import type { ProviderOptions } from '../../types';
 import type { TestResult } from './TestSection';
@@ -59,8 +59,6 @@ interface HttpEndpointConfigurationProps {
   setBodyError: (error: string | React.ReactNode | null) => void;
   urlError: string | null;
   setUrlError: (error: string | null) => void;
-  onTargetTested?: (success: boolean) => void;
-  onSessionTested?: (success: boolean) => void;
   isTargetConfigInvalid?: () => boolean;
 }
 
@@ -78,6 +76,10 @@ interface GeneratedConfig {
   };
 }
 
+function headerRows(headers: Record<string, string>) {
+  return Object.entries(headers).map(([key, value]) => ({ key, value: String(value) }));
+}
+
 const HttpEndpointConfiguration = ({
   getParentConfig,
   selectedTarget,
@@ -86,8 +88,6 @@ const HttpEndpointConfiguration = ({
   setBodyError,
   urlError,
   setUrlError,
-  onTargetTested,
-  onSessionTested,
   isTargetConfigInvalid,
 }: HttpEndpointConfigurationProps): React.ReactElement => {
   const [requestBody, setRequestBody] = useState(
@@ -95,12 +95,14 @@ const HttpEndpointConfiguration = ({
       ? selectedTarget.config.body
       : JSON.stringify(selectedTarget.config.body, null, 2) || '',
   );
-  const [headers, setHeaders] = useState<Array<{ key: string; value: string }>>(
-    Object.entries(selectedTarget.config.headers || {}).map(([key, value]) => ({
-      key,
-      value: String(value),
-    })),
-  );
+  const [headers, setHeaderRows] = useState(() => headerRows(selectedTarget.config.headers || {}));
+
+  // Batched edits need the latest rows before React renders them.
+  const latestHeaders = useRef(headers);
+  const setHeaders = useCallback((next: typeof headers) => {
+    latestHeaders.current = next;
+    setHeaderRows(next);
+  }, []);
 
   const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [request, setRequest] = useState(
@@ -158,7 +160,6 @@ Content-Type: application/json
   // Handle test target
   const handleTestTarget = useCallback(async () => {
     if (isTargetConfigInvalid?.()) {
-      onTargetTested?.(false);
       return;
     }
     setIsTestRunning(true);
@@ -174,7 +175,6 @@ Content-Type: application/json
         });
         setTestDetailsExpanded(true);
         setIsTestRunning(false);
-        onTargetTested?.(false);
         return;
       }
     }
@@ -208,7 +208,6 @@ Content-Type: application/json
           changes_needed_suggestions: data.testResult?.changes_needed_suggestions,
         });
         setTestDetailsExpanded(!isSuccess || hasConfigIssues);
-        onTargetTested?.(isSuccess);
       } else {
         const errorData = await response.json();
         setTestResult({
@@ -218,7 +217,6 @@ Content-Type: application/json
           transformedRequest: errorData.transformedRequest,
         });
         setTestDetailsExpanded(true);
-        onTargetTested?.(false);
       }
     } catch (error) {
       console.error('Error testing target:', error);
@@ -239,11 +237,10 @@ Content-Type: application/json
         message: errorMessage,
       });
       setTestDetailsExpanded(true);
-      onTargetTested?.(false);
     } finally {
       setIsTestRunning(false);
     }
-  }, [selectedTarget, onTargetTested, targetUrl, isTargetConfigInvalid]);
+  }, [selectedTarget, targetUrl, isTargetConfigInvalid]);
 
   // Auto-size the raw request textarea between 10rem and 40rem based on line count
   const computeRawTextareaHeight = useCallback((text: string) => {
@@ -285,76 +282,31 @@ Content-Type: application/json
         updateCustomTarget('useHttps', false);
       }
     },
-    [updateCustomTarget, setBodyError, setUrlError],
+    [updateCustomTarget, setBodyError, setUrlError, setHeaders],
   );
 
   // Header management
-  const addHeader = useCallback(() => {
-    setHeaders((prev) => [...prev, { key: '', value: '' }]);
-  }, []);
+  function addHeader() {
+    setHeaders([...latestHeaders.current, { key: '', value: '' }]);
+  }
 
-  const removeHeader = useCallback(
-    (index: number) => {
-      setHeaders((prev) => {
-        const newHeaders = [...prev];
-        newHeaders.splice(index, 1);
+  function updateHeader(index: number, change: { key: string } | { value: string } | null) {
+    const next = [...latestHeaders.current];
+    if (change) {
+      next[index] = { ...next[index], ...change };
+    } else {
+      next.splice(index, 1);
+    }
 
-        // Update target configuration inside setState callback
-        const headerObj = newHeaders.reduce<Record<string, string>>((acc, { key, value }) => {
-          if (key) {
-            acc[key] = value;
-          }
-          return acc;
-        }, {});
-        updateCustomTarget('headers', headerObj);
-
-        return newHeaders;
-      });
-    },
-    [updateCustomTarget],
-  );
-
-  const updateHeaderKey = useCallback(
-    (index: number, newKey: string) => {
-      setHeaders((prev) => {
-        const newHeaders = [...prev];
-        newHeaders[index] = { ...newHeaders[index], key: newKey };
-
-        // Update target configuration inside setState callback
-        const headerObj = newHeaders.reduce<Record<string, string>>((acc, { key, value }) => {
-          if (key) {
-            acc[key] = value;
-          }
-          return acc;
-        }, {});
-        updateCustomTarget('headers', headerObj);
-
-        return newHeaders;
-      });
-    },
-    [updateCustomTarget],
-  );
-
-  const updateHeaderValue = useCallback(
-    (index: number, newValue: string) => {
-      setHeaders((prev) => {
-        const newHeaders = [...prev];
-        newHeaders[index] = { ...newHeaders[index], value: newValue };
-
-        // Update target configuration inside setState callback
-        const headerObj = newHeaders.reduce<Record<string, string>>((acc, { key, value }) => {
-          if (key) {
-            acc[key] = value;
-          }
-          return acc;
-        }, {});
-        updateCustomTarget('headers', headerObj);
-
-        return newHeaders;
-      });
-    },
-    [updateCustomTarget],
-  );
+    const values: Record<string, string> = {};
+    for (const { key, value } of next) {
+      if (key) {
+        values[key] = value;
+      }
+    }
+    setHeaders(next);
+    updateCustomTarget('headers', values);
+  }
 
   const formatJsonError = (error: unknown): string => {
     if (!(error instanceof SyntaxError)) {
@@ -482,12 +434,7 @@ ${exampleRequest}`;
         }
         if (generatedConfig.config.headers) {
           updateCustomTarget('headers', generatedConfig.config.headers);
-          setHeaders(
-            Object.entries(generatedConfig.config.headers).map(([key, value]) => ({
-              key,
-              value: String(value),
-            })),
-          );
+          setHeaders(headerRows(generatedConfig.config.headers));
         }
         if (generatedConfig.config.body) {
           // First update the internal state
@@ -519,12 +466,7 @@ ${exampleRequest}`;
     updateCustomTarget('url', config.url);
     updateCustomTarget('method', config.method);
     updateCustomTarget('headers', config.headers);
-    setHeaders(
-      Object.entries(config.headers).map(([key, value]) => ({
-        key,
-        value: String(value),
-      })),
-    );
+    setHeaders(headerRows(config.headers));
 
     if (config.body) {
       setRequestBody(config.body);
@@ -646,13 +588,13 @@ ${exampleRequest}`;
               >
                 <Input
                   value={key}
-                  onChange={(e) => updateHeaderKey(index, e.target.value)}
+                  onChange={(e) => updateHeader(index, { key: e.target.value })}
                   placeholder="Name"
                   className="flex-1"
                 />
                 <Input
                   value={value}
-                  onChange={(e) => updateHeaderValue(index, e.target.value)}
+                  onChange={(e) => updateHeader(index, { value: e.target.value })}
                   placeholder="Value"
                   className="flex-1"
                 />
@@ -660,7 +602,7 @@ ${exampleRequest}`;
                   variant="ghost"
                   size="icon"
                   aria-label={`Remove header ${index + 1}`}
-                  onClick={() => removeHeader(index)}
+                  onClick={() => updateHeader(index, null)}
                   className="self-end sm:self-auto"
                 >
                   <Trash2 className="size-4" />
@@ -958,12 +900,12 @@ ${exampleRequest}`;
         selectedTarget={selectedTarget}
         updateCustomTarget={updateCustomTarget}
         defaultRequestTransform={selectedTarget.config.transformRequest}
-        onSessionTested={onSessionTested}
         isTargetConfigInvalid={isTargetConfigInvalid}
       />
 
       {/* Response Transform Test Dialog */}
-      <ResponseParserTestModal
+      <TransformTestDialog
+        kind="response"
         open={responseTestOpen}
         onClose={() => setResponseTestOpen(false)}
         currentTransform={selectedTarget.config.transformResponse || ''}

@@ -1,5 +1,5 @@
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { renderTarget, savedConfig } from './testutils';
 import { importTarget, resetWizard, wizard } from './wizardTestutils';
@@ -70,7 +70,7 @@ it.each(['formdata', 'urlencoded'])(
   },
 );
 
-it('keeps the newly imported token when changing other headers and testing the target', async () => {
+it('keeps the imported token through edits and testing, then clears it in raw mode', async () => {
   const token = 'Bearer ' + 'x'.repeat(128);
   resetWizard();
   importTarget({
@@ -91,6 +91,40 @@ it('keeps the newly imported token when changing other headers and testing the t
   const headers = { Authorization: token, 'X-Trace': '{{request_id}}' };
   expect(saved().headers).toEqual(headers);
   expect(await testTarget(user)).toEqual({ url, headers });
+
+  act(() => {
+    screen.getByRole('button', { name: 'Add Header' }).click();
+    screen.getByRole('button', { name: 'Remove header 2' }).click();
+    toggle('Use Raw HTTP Request').click();
+  });
+  expect(saved().request).toBeTruthy();
+  expect(saved().headers).toBeUndefined();
+});
+
+it('keeps draft headers editable and restores an earlier duplicate after removal', async () => {
+  const { user, replace } = renderTarget('http', target);
+  const add = screen.getByRole('button', { name: 'Add Header' });
+  await user.click(add);
+  expect(saved().headers).toBeUndefined();
+  await replace(screen.getByPlaceholderText('Value'), 'first');
+  expect(saved().headers).toEqual({});
+  await replace(screen.getByPlaceholderText('Name'), ' ');
+  expect(saved().headers).toEqual({ ' ': 'first' });
+
+  await user.click(add);
+  await replace(screen.getAllByPlaceholderText('Name')[1], ' ');
+  await replace(screen.getAllByPlaceholderText('Value')[1], 'second');
+  expect(saved().headers).toEqual({ ' ': 'second' });
+  await user.click(screen.getByRole('button', { name: 'Remove header 2' }));
+  expect(saved().headers).toEqual({ ' ': 'first' });
+
+  const remove = screen.getByRole('button', { name: 'Remove header 1' });
+  act(() => {
+    add.click();
+    remove.click();
+  });
+  expect(saved().headers).toEqual({});
+  expect(screen.getByPlaceholderText('Name')).toHaveValue('');
 });
 
 it('uses the configured token multiplier when enabling estimation, and its default after a reset', async () => {
@@ -113,6 +147,28 @@ it('uses the configured token multiplier when enabling estimation, and its defau
     'href',
     'https://www.promptfoo.dev/docs/providers/http/#token-estimation',
   );
+});
+
+it('masks the OAuth password again after changing grants', async () => {
+  const client = { type: 'oauth', grantType: 'client_credentials', clientSecret: 'fixture' };
+  const auth = { ...client, username: 'user', password: 'old' };
+  const { user, select } = renderTarget('http', { id: 'http', config: { url, auth } });
+  await user.click(tab('Authorization'));
+  const grant = screen.getByRole('combobox', { name: 'Grant Type' });
+  await select(grant, 'Username & Password');
+  const password = screen.getByLabelText(/^Password/);
+  expect(password).toHaveValue('old');
+  await user.click(screen.getByRole('button', { name: 'Show password' }));
+  await user.type(password, '1');
+  expect(password).toHaveFocus();
+  expect(password).toHaveAttribute('type', 'text');
+  expect(saved().auth.password).toBe('old1');
+
+  await select(grant, 'Client Credentials');
+  expect(saved().auth).toEqual(client);
+  await select(grant, 'Username & Password');
+  expect(screen.getByLabelText(/^Password/)).toHaveValue('');
+  expect(screen.getByLabelText(/^Password/)).toHaveAttribute('type', 'password');
 });
 
 it('replaces signature credentials as the key format and auth type change', async () => {
@@ -330,3 +386,59 @@ it('saves PEM paths, a PFX bundle and a JKS alias in their respective TLS fields
   });
   expect(saved().tls.pfx).toBeUndefined();
 });
+
+it('keeps the configured key until upload and saves an invalid key with a warning', async () => {
+  const tls = {
+    enabled: false,
+    rejectUnauthorized: false,
+    certificateType: 'pem',
+    cert: 'client',
+    keyPath: './client.key',
+  };
+  const { user } = renderTarget('http', { id: 'http', config: { tls } });
+  await user.click(tab('TLS/HTTPS Config'));
+  await user.click(toggle('Enable TLS configuration'));
+  const key = within(screen.getByText('Private Key').parentElement!);
+  expect(key.queryByRole('textbox')).toBeNull();
+  expect(key.queryByLabelText('Choose Key File')).toBeNull();
+  await user.click(key.getByRole('button', { name: 'Upload' }));
+  expect(saved().tls).toEqual({ ...tls, enabled: true, keyInputType: 'upload' });
+
+  await user.upload(key.getByLabelText('Choose Key File'), new File(['bad!'], 'new.key'));
+  expect(await screen.findByText(/Key loaded but validation failed/)).toBeVisible();
+  expect(saved().tls).toMatchObject({ key: 'bad!', cert: 'client', rejectUnauthorized: false });
+  expect(saved().tls.keyPath).toBeUndefined();
+});
+
+it('keeps the CA editable when switching to server-only verification', async () => {
+  const tls = { enabled: true, certificateType: 'pem', caPath: './server.crt', key: 'client' };
+  const { user, select } = renderTarget('http', { id: 'http', config: { tls } });
+  await user.click(tab('TLS/HTTPS Config'));
+  const type = within(screen.getByRole('tabpanel')).getByRole('combobox');
+  await select(type, 'No Client Certificate');
+  await user.click(screen.getByRole('button', { name: 'Paste Inline' }));
+  expect(saved().tls).toMatchObject({ certificateType: 'none', caPath: './server.crt' });
+  expect(saved().tls.key).toBeUndefined();
+  await user.type(screen.getByPlaceholderText(/CA certificate content/), 'issuer');
+  expect(saved().tls.ca).toBe('issuer');
+  expect(saved().tls.caPath).toBeUndefined();
+});
+
+it.each([
+  { type: 'pfx', file: 'bundle.p12', expected: { pfx: 'AP8=' } },
+  { type: 'jks', file: 'client.jks', expected: { jksContent: 'AP8=', jksFileName: 'client.jks' } },
+])(
+  'encodes a binary $type upload and replaces its server path',
+  async ({ type, file, expected }) => {
+    const tls = { enabled: true, certificateType: type, [`${type}InputType`]: 'upload' };
+    const { user } = renderTarget('http', {
+      id: 'http',
+      config: { tls: { ...tls, [`${type}Path`]: file } },
+    });
+    await user.click(tab('TLS/HTTPS Config'));
+    const input = screen.getByLabelText(`Choose ${type.toUpperCase()} File`);
+    await user.upload(input, new File([Uint8Array.of(0, 255)], file));
+    expect(await screen.findByText(/uploaded successfully/)).toBeVisible();
+    expect(saved().tls).toEqual({ ...tls, ...expected });
+  },
+);

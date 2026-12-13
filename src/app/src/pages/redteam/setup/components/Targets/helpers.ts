@@ -7,6 +7,7 @@ import {
   getOpenAiTokenLimitField,
   isOpenRouterEndpointConfig,
 } from '@promptfoo/providers/constants';
+import { isProviderOptionKey } from '@promptfoo/validators/providers';
 import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 
 import type { ProviderOptions } from '../../types';
@@ -512,22 +513,12 @@ export function withLocalProviderType(
     : config;
 }
 
-const PROVIDER_OPTION_KEYS = new Set([
-  'id',
-  'label',
-  'config',
-  'prompts',
-  'transform',
-  'delay',
-  'env',
-  'inputs',
-]);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 export const isProviderOptionsMap = (value: unknown): value is Record<string, unknown> =>
   isRecord(value) &&
-  Object.keys(value).some((key) => !PROVIDER_OPTION_KEYS.has(key)) &&
+  Object.keys(value).some((key) => !isProviderOptionKey(key)) &&
   Object.values(value).every(isRecord);
 
 // Preserve editable selector strings so persistence can redact their references.
