@@ -1180,11 +1180,12 @@ export async function applyInputTransform(
     typeof transformedVars === 'object',
     'Transform function did not return a valid object',
   );
-  testCase.vars = { ...testCase.vars, ...transformedVars };
+  const vars: Record<string, VarValue> = { ...testCase.vars, ...transformedVars };
   if (selected) {
-    const output = testCase.vars[choices.key];
+    const output = vars[choices.key];
     const kept = Array.isArray(output) ? output.filter((value) => selected.has(value)) : [];
     invariant(new Set(kept).size === selected.size, 'Missing selected array members.');
-    testCase.vars[choices.key] = kept;
+    vars[choices.key] = kept;
   }
+  testCase.vars = vars;
 }
