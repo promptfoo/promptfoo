@@ -62,33 +62,40 @@ describe('ProviderRateLimitState', () => {
     }
   });
 
-  it('propagates finalization failure without replaying paid work or releasing a sibling slot', async () => {
-    const sibling = createDeferred<string>();
-    const other = state.executeWithRetry('other', () => sibling.promise, {});
-    const call = vi.fn(async () => 'paid');
-    const failure = new Error('HTTP 503 in finalizer');
-    const pending = state.executeWithRetry('paid', call, {
-      finalizeResult: () => {
+  it.each(['finalizer', 'slot:released'])(
+    'propagates a %s failure without replaying paid work or releasing a sibling slot',
+    async (source) => {
+      const sibling = createDeferred<string>();
+      const other = state.executeWithRetry('other', () => sibling.promise, {});
+      const call = vi.fn(async () => 'paid');
+      const failure = new Error(`HTTP 503 in ${source}`);
+      const fail = () => {
         throw failure;
-      },
-    });
-    const rejected = expect(pending).rejects.toBe(failure);
-    await vi.runAllTimersAsync();
-    await rejected;
-    expect(call).toHaveBeenCalledOnce();
-    expect(state.getMetrics()).toMatchObject({
-      activeRequests: 1,
-      failedRequests: 1,
-      retriedRequests: 0,
-    });
-    sibling.resolve('sibling');
-    await other;
-    expect(state.getMetrics()).toMatchObject({
-      activeRequests: 0,
-      completedRequests: 1,
-      totalRequests: 2,
-    });
-  });
+      };
+      if (source === 'slot:released') {
+        state.once(source, fail);
+      }
+      const pending = state.executeWithRetry('paid', call, {
+        finalizeResult: source === 'finalizer' ? fail : undefined,
+      });
+      const rejected = expect(pending).rejects.toBe(failure);
+      await vi.runAllTimersAsync();
+      await rejected;
+      expect(call).toHaveBeenCalledOnce();
+      expect(state.getMetrics()).toMatchObject({
+        activeRequests: 1,
+        failedRequests: 1,
+        retriedRequests: 0,
+      });
+      sibling.resolve('sibling');
+      await other;
+      expect(state.getMetrics()).toMatchObject({
+        activeRequests: 0,
+        completedRequests: 1,
+        totalRequests: 2,
+      });
+    },
+  );
 
   it('finalizes the last throttled result without merging prior throttles', async () => {
     const call = vi.fn().mockResolvedValueOnce('first').mockResolvedValue('last');
