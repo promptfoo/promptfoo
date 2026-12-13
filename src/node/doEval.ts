@@ -871,8 +871,16 @@ async function doEvalWithEnv(
       providerSelectorMode: 'runtime-first',
     };
 
-    if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {
-      const { generationAccounting: _staleGenerationAccounting, ...metadata } = config.metadata;
+    if (!resumeEval && (config.metadata || (config.redteam && cliState.remote))) {
+      // Describe the actual run for display. Saved metadata never enables remote grading.
+      const {
+        generationAccounting: _previousUsage,
+        redteamRemote: _previousRemote,
+        ...metadata
+      } = config.metadata ?? {};
+      if (config.redteam && cliState.remote && !neverGenerateRemote()) {
+        metadata.redteamRemote = true;
+      }
       config = { ...config, metadata };
     }
 

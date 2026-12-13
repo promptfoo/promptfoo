@@ -300,6 +300,22 @@ describe('scans of generated configurations', () => {
       expect(synthesize).toHaveBeenCalledTimes(1);
     });
 
+    it('carries missing tests from generation through a saved scan and the MCP report', async () => {
+      const failedPlugins = [{ pluginId: 'competitors', requested: 1 }];
+      writeConfig({
+        prompts: ['Desk {{prompt}}'],
+        redteam: { plugins: ['intent', 'competitors'], strategies: ['basic'] },
+      });
+      synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
+      const { scan, results } = await session.call('redteam_run', { configPath: files.config });
+      expect(readConfig('redteam.yaml').metadata?.generation.failedPlugins).toEqual(failedPlugins);
+      expect((await Eval.findById(scan.id))?.config.metadata?.generation.failedPlugins).toEqual(
+        failedPlugins,
+      );
+      expect(scan).toMatchObject({ status: 'partial', failedPlugins });
+      expect(results).toMatchObject({ totalTests: 1, gradedTests: 1 });
+    });
+
     it('writes a reusable separate config with the author, plugins and strategies', async () => {
       vi.mocked(getAuthor).mockReturnValue('Scan author');
       vi.mocked(getUserEmail).mockReturnValue('user@example.com');

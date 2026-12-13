@@ -19,6 +19,7 @@ import Eval from '../../src/models/eval';
 import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
+import { getRedteamRetryCommand } from '../../src/presentation/redteamMetrics';
 import { EchoProvider } from '../../src/providers/echo';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
@@ -183,6 +184,23 @@ it('reports missing evaluations and skips config loading if only assertions fail
   expect(await result.getResults()).toMatchObject([
     { failureReason: ASSERT, response: { output: 'old output' } },
   ]);
+});
+
+it('runs the remote retry command shown on a saved red team report', async () => {
+  const record = await create({ redteam: {}, metadata: { redteamRemote: true } });
+  await seed(record);
+  let remote: boolean | undefined;
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+    remote = cliState.remote;
+    return { output: 'recovered' };
+  });
+  const command = getRedteamRetryCommand(record.id, record.config.metadata?.redteamRemote === true);
+  const program = new Command();
+  setupRetryCommand(program);
+  await program.parseAsync(command!.split(' ').slice(1), { from: 'user' });
+  expect(remote).toBe(true);
+  expect(cliState.remote).toBeUndefined();
+  expect(await getErrorResultIds(record.id)).toEqual([]);
 });
 
 it('uses the original range and repetition to identify the requested error', async () => {
