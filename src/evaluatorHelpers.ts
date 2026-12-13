@@ -4,6 +4,7 @@ import * as path from 'path';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
+import { snapshotHookValue } from './evaluator/runtime';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
 import { getPrompt as getPortkeyPrompt } from './integrations/portkey';
@@ -912,7 +913,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
 
   logger.debug(`Running ${hookName} hook with ${extensions.length} extension(s)`);
 
-  let updatedContext: ExtensionHookContextMap[HookName] = { ...context };
+  let updatedContext = context;
 
   for (const extension of extensions) {
     invariant(typeof extension === 'string', 'extension must be a string');
@@ -936,6 +937,12 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
         `Skipping extension ${extension} for hook ${hookName} (extension targets ${extensionHookName} only)`,
       );
       continue;
+    }
+
+    // Columns share the authored test. Isolate its mutable fields once, only
+    // when a matching beforeEach hook will actually run.
+    if (updatedContext === context) {
+      updatedContext = hookName === 'beforeEach' ? snapshotHookValue(context) : { ...context };
     }
 
     // Determine calling convention based on function name:

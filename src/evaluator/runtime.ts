@@ -1,10 +1,11 @@
-import type {
-  CompletedPrompt,
-  EvalRuntimeOptions,
-  EvaluateResult,
-  TestSuite,
-  UnifiedConfig,
-  Vars,
+import {
+  type CompletedPrompt,
+  type EvalRuntimeOptions,
+  type EvaluateResult,
+  isApiProvider,
+  type TestSuite,
+  type UnifiedConfig,
+  type Vars,
 } from '../types/index';
 
 export type EvaluationStoreResult = Pick<
@@ -101,4 +102,32 @@ export function filterRuntimeVars(vars: Vars | undefined): Vars | undefined {
     return vars;
   }
   return Object.fromEntries(Object.entries(vars).filter(([key]) => !isRuntimeVar(key)));
+}
+
+// Copy mutable hook data without cloning live providers or their SDK clients.
+export function snapshotHookValue<T>(value: T, seen = new WeakMap<object, unknown>()): T {
+  if (!value || typeof value !== 'object' || isApiProvider(value)) {
+    return value;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+    return value;
+  }
+  if (seen.has(value)) {
+    return seen.get(value) as T;
+  }
+  const snapshot = Array.isArray(value) ? new Array(value.length) : {};
+  seen.set(value, snapshot);
+  // Loaded file metadata can use enumerable symbol keys.
+  for (const key of Reflect.ownKeys(value)) {
+    if (Object.prototype.propertyIsEnumerable.call(value, key)) {
+      Object.defineProperty(snapshot, key, {
+        value: snapshotHookValue(Reflect.get(value, key), seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return snapshot as T;
 }

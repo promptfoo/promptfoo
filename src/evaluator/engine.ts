@@ -127,7 +127,7 @@ import {
   promptUsesConversationVariable,
   runEvalInternal,
 } from './runEval';
-import { filterRuntimeVars } from './runtime';
+import { filterRuntimeVars, snapshotHookValue } from './runtime';
 
 import type {
   EvalConversations,
@@ -1745,33 +1745,6 @@ function restoreComparisonProvider(
   return saved;
 }
 
-function snapshotComparisonProvider(
-  provider: GradingConfig['provider'],
-  seen = new WeakMap<object, GradingConfig['provider']>(),
-): GradingConfig['provider'] {
-  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) {
-    return provider;
-  }
-  const prototype = Object.getPrototypeOf(provider);
-  if (!Array.isArray(provider) && prototype !== Object.prototype && prototype !== null) {
-    return provider;
-  }
-  if (seen.has(provider)) {
-    return seen.get(provider);
-  }
-  const snapshot = Array.isArray(provider) ? new Array(provider.length) : {};
-  seen.set(provider, snapshot);
-  for (const [key, value] of Object.entries(provider)) {
-    Object.defineProperty(snapshot, key, {
-      value: snapshotComparisonProvider(value, seen),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return snapshot;
-}
-
 function persistComparisonProvider(provider: GradingConfig['provider']): GradingConfig['provider'] {
   const options = isProviderTypeMap(provider)
     ? { ...provider, text: persistComparisonProvider(provider.text) }
@@ -1786,7 +1759,7 @@ function persistComparisonProvider(provider: GradingConfig['provider']): Grading
 function getComparisonProviders(test: AtomicTestCase, currentResult = false) {
   const assertion = test.assert?.find((a): a is Assertion => a.type === 'select-best');
   return {
-    provider: snapshotComparisonProvider(assertion?.provider || test.options?.provider),
+    provider: snapshotHookValue(assertion?.provider || test.options?.provider),
     currentResult,
   };
 }
