@@ -156,6 +156,48 @@ it('selects no cases from a valid empty results file', async () => {
   expect(await filterTests(suite, { failing: resultsFile([]) })).toEqual([]);
 });
 
+it.each([
+  ['filterFailing', ['plain', '__scenario_0__', '__scenario_1__']],
+  ['filterFailingOnly', ['plain', '__scenario_0__']],
+  ['filterErrorsOnly', ['__scenario_1__']],
+] as const)('applies %s once across plain tests and expanded scenarios', async (flag, expected) => {
+  const vars = { input: 'shared', lang: 'fr' };
+  const file = resultsFile([
+    { ...failed, testCase: failed, success: false, failureReason: ASSERT },
+    {
+      vars,
+      testCase: { vars, metadata: { conversationId: '__scenario_3__' } },
+      success: false,
+      failureReason: ERROR,
+    },
+    ...[ASSERT, ERROR, NONE].map((failureReason, index) => ({
+      vars,
+      testCase: { vars, metadata: { conversationId: `__scenario_${index}__` } },
+      success: failureReason === NONE,
+      failureReason,
+    })),
+  ]);
+  const record = await doEval(
+    { [flag]: file, write: false, share: false, table: false },
+    {
+      providers: ['echo'],
+      prompts: ['{{input}}'],
+      tests: [passed, failed],
+      scenarios: [
+        {
+          config: [0, 1, 2].map(() => ({ vars: { lang: 'fr' } })),
+          tests: [{ description: 'current', vars: { input: 'shared' } }, passed],
+        },
+      ],
+    },
+    undefined,
+    {},
+  );
+  const rows = (await record.getResults()).sort((a, b) => a.testIdx - b.testIdx);
+  expect(rows.map((row) => row.testCase.metadata?.conversationId ?? 'plain')).toEqual(expected);
+  expect(rows.at(-1)?.testCase).toMatchObject({ description: 'current', vars });
+});
+
 it('reruns current cases with their saved session, custom state or supplied history (#5770, #7071)', async () => {
   const states: Record<string, Vars> = {
     plain: {},

@@ -75,10 +75,15 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
   return deepEqual(vars1, vars2);
 }
 
+export function getScenarioId(test?: TestCase) {
+  const id = test?.metadata?.conversationId;
+  return typeof id === 'string' && /^__scenario_\d+__$/.test(id) ? id : undefined;
+}
+
 /**
  * Generate a unique key for a test case for deduplication purposes.
- * Excludes runtime variables and includes strategyId to distinguish tests
- * with the same prompt but different strategies.
+ * Excludes runtime variables and distinguishes strategies and scenarios
+ * that share the same input.
  *
  * @param testCase - The test case to generate a key for
  * @returns A JSON string that uniquely identifies the test case
@@ -86,12 +91,15 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 export function getTestCaseDeduplicationKey(testCase: TestCase): string {
   const filteredVars = filterRuntimeVars(testCase.vars);
   const strategyId = testCase.metadata?.strategyId || 'none';
-  return JSON.stringify({ vars: filteredVars, strategyId });
+  return JSON.stringify({
+    vars: filteredVars,
+    strategyId,
+    scenarioId: getScenarioId(testCase),
+  });
 }
 
 /**
- * Deduplicates an array of test cases based on their vars and strategyId.
- * Tests with the same vars but different strategies are considered different.
+ * Deduplicates test cases by vars, strategy and scenario.
  * Runtime variables (like _conversation, sessionId) are filtered out before comparison.
  *
  * @param tests - Array of test cases to deduplicate
@@ -110,6 +118,11 @@ export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
 }
 
 export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
+  // Legacy reports without a testCase still match by vars and provider.
+  if (result.testCase && getScenarioId(result.testCase) !== getScenarioId(testCase)) {
+    return false;
+  }
+
   const testProviderId = testCase.provider ? providerToIdentifier(testCase.provider) : undefined;
   const resultProviderId = providerToIdentifier(result.provider);
 

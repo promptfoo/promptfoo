@@ -334,6 +334,8 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   providerFilter?: string;
   /** @internal Older evaluations selected providers by result ID or label only. */
   providerSelectorMode?: 'runtime-first';
+  /** @internal The saved tests and scenarios are a selection from a results report. */
+  filteredScenarios?: boolean;
 };
 
 const PromptMetricsSchema = z.object({

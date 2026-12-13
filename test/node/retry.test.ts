@@ -227,6 +227,26 @@ it('preserves errors when a replacement config excludes a recorded pair', async 
   expect(await getErrorResultIds(record.id)).toEqual([id]);
 });
 
+it('keeps report-selected scenario rows when retrying with a replacement config', async () => {
+  const selected = { ...testCase, metadata: { conversationId: '__scenario_0__' } };
+  const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
+  record.runtimeOptions = { filteredScenarios: true };
+  await record.save();
+  const id = await seed(record);
+  const stale = override({ providers: ['echo'], scenarios: [{ config: [{}], tests: [] }] });
+  await expect(retryCommand(record.id, { ...flags, config: stale })).rejects.toThrow(
+    /missing a previously selected test/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  const config = override({
+    providers: ['echo'],
+    tests: [{ vars: { name: 'unrelated' } }],
+    scenarios: [{ config: [{}], tests: [testCase] }],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.getResults()).toMatchObject([{ response: { output: 'Hello World' } }]);
+});
+
 it('replays default, case and scenario prompt IDs in their saved columns', async () => {
   const prompts = [
     { id: 'other-id', raw: 'other text', label: 'Other' },

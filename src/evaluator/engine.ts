@@ -13,7 +13,7 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import { buildScenarioTests, runExtensionHook } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -1019,7 +1019,7 @@ function buildTestsFromSuite(testSuite: TestSuite): AtomicTestCase[] {
   let scenarioIndex = 0;
   for (const scenario of testSuite.scenarios) {
     for (const data of scenario.config) {
-      tests.push(...buildScenarioTests(testSuite, scenario, data, scenarioIndex));
+      tests.push(...buildScenarioTests(scenario, data, scenarioIndex, getDefaultTest(testSuite)));
       scenarioIndex++;
     }
   }
@@ -1031,49 +1031,6 @@ function getInitialTests(testSuite: TestSuite): AtomicTestCase[] {
     return testSuite.tests as AtomicTestCase[];
   }
   return testSuite.scenarios ? [] : [{} as AtomicTestCase];
-}
-
-function buildScenarioTests(
-  testSuite: TestSuite,
-  scenario: NonNullable<TestSuite['scenarios']>[number],
-  data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
-  scenarioIndex: number,
-): AtomicTestCase[] {
-  const scenarioTests = scenario.tests || [{}];
-  return scenarioTests.map((test) => mergeScenarioTest(testSuite, data, test, scenarioIndex));
-}
-
-function mergeScenarioTest(
-  testSuite: TestSuite,
-  data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
-  test: NonNullable<TestSuite['scenarios']>[number]['tests'][number],
-  scenarioIndex: number,
-): AtomicTestCase {
-  const defaultTest = getDefaultTest(testSuite);
-  const mergedMetadata = {
-    ...(defaultTest?.metadata || {}),
-    ...data.metadata,
-    ...test.metadata,
-  };
-  mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
-
-  return {
-    ...(defaultTest || {}),
-    ...data,
-    ...test,
-    vars: {
-      ...(defaultTest?.vars || {}),
-      ...data.vars,
-      ...test.vars,
-    },
-    options: {
-      ...(defaultTest?.options || {}),
-      ...data.options,
-      ...test.options,
-    },
-    assert: [...(data.assert || []), ...(test.assert || [])],
-    metadata: mergedMetadata,
-  } as AtomicTestCase;
 }
 
 async function prepareTestVariables(

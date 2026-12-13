@@ -37,6 +37,7 @@ import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
 import {
   ConfigResolutionError,
+  getResultFilters,
   logConfigResolutionError,
   renderConfigEnvTemplates,
   resolveConfigs,
@@ -697,11 +698,10 @@ async function doEvalWithEnv(
     const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    const resultFilters = getResultFilters(cmdObj);
     const hasActiveTestFilter =
       filterRange !== undefined ||
-      cmdObj.filterFailing !== undefined ||
-      cmdObj.filterFailingOnly !== undefined ||
-      cmdObj.filterErrorsOnly !== undefined ||
+      resultFilters !== undefined ||
       filterFirstN !== undefined ||
       cmdObj.filterMetadata !== undefined ||
       cmdObj.filterPattern !== undefined ||
@@ -717,9 +717,8 @@ async function doEvalWithEnv(
         testSuite.tests = defaultMetadata ? [{ metadata: defaultMetadata }] : [{}];
       }
       const filterOptions: FilterOptions = {
-        failing: cmdObj.filterFailing,
-        failingOnly: cmdObj.filterFailingOnly,
-        errorsOnly: cmdObj.filterErrorsOnly,
+        // Scenario suites already matched the report across all groups in resolveConfigs.
+        ...(!hasScenarios && resultFilters),
         firstN: filterFirstN,
         metadata: cmdObj.filterMetadata,
         pattern: cmdObj.filterPattern,
@@ -869,6 +868,7 @@ async function doEvalWithEnv(
       filterFirstN,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
+      filteredScenarios: hasScenarios && resultFilters ? true : undefined,
     };
 
     if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {

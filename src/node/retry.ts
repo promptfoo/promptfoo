@@ -22,7 +22,7 @@ import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
+import type { PromptMetrics, TestSuite } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -52,9 +52,15 @@ async function resolveRetryConfigs(
   originalEval: Eval,
   cmdObj: RetryCommandOptions,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
-  const providerFilterOptions = getPersistedProviderFilterOptions(
-    originalEval.runtimeOptions?.providerFilter,
-  );
+  const providerFilterOptions = {
+    ...getPersistedProviderFilterOptions(originalEval.runtimeOptions?.providerFilter),
+    // A replacement config contains the full suite. Preserve the selected indices
+    // without having to reopen the original (possibly changed) report.
+    scenarioSelection:
+      cmdObj.config && originalEval.runtimeOptions?.filteredScenarios
+        ? (originalEval.config as Pick<TestSuite, 'tests' | 'scenarios'>)
+        : undefined,
+  };
   const providerFilter = providerFilterOptions.filterProviders;
 
   // Validate the stored pattern up front so a regex failure is attributed to the filter,
