@@ -43,6 +43,7 @@
     ".agents/plugins/marketplace.json",
     ".claude-plugin/marketplace.json",
     "plugins/promptfoo",
+    "vendor/rimraf-compat",
     "dist",
     "!dist/test",
     "!dist/src/__mocks__",
@@ -149,13 +150,16 @@
       "webpack-dev-server": "^6.1.0"
     },
     "@openai/agents-core@0.22.0": {
-      "tar": "^8.0.2"
+      "tar": "^8.1.0"
     },
     "@opencode-ai/sdk": {
-      "cross-spawn": "^7.1.2"
+      "cross-spawn": "^8.0.0"
     },
     "puppeteer-extra-plugin-user-preferences@2.4.1": {
-      "puppeteer-extra-plugin-user-data-dir": "2.3.3"
+      "puppeteer-extra-plugin-user-data-dir": {
+        ".": "2.4.1",
+        "rimraf": "file:./vendor/rimraf-compat"
+      }
     },
     "launch-editor": "2.14.2",
     "engine.io": {
@@ -303,6 +307,7 @@
     "commander": "^15.0.0",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
+    "cross-spawn": "^8.0.0",
     "csv-parse": "^7.0.3",
     "csv-stringify": "^6.9.0",
     "dedent": "^1.7.2",
