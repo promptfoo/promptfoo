@@ -242,6 +242,7 @@ it.each([
   ['openinterpreter', 'other:model', {}, /Open Interpreter Provider ID must be/],
   ['openinterpreter', '', {}, /Provider ID is required/],
   ['go', '', {}, /Provider ID is required/],
+  ['sagemaker', '   ', {}, /Provider ID is required/],
   ['bedrock-agent', '', {}, /Provider ID is required/],
   ['claude-agent-sdk', '', {}, /Provider ID is required/],
 ] as const)('blocks an invalid %s destination %j %j', async (type, id, config, error) => {
