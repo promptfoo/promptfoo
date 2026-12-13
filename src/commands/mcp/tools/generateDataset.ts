@@ -1,11 +1,9 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import { synthesizeFromTestSuite } from '../../../testCase/synthesis';
+import { synthesize } from '../../../testCase/synthesis';
 import { validateFilePath, validateProviderId } from '../lib/security';
-import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
+import { DEFAULT_TOOL_TIMEOUT_MS, toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-
-import type { TestSuite } from '../../../types/index';
 
 /**
  * Tool to generate test datasets using AI
@@ -64,16 +62,10 @@ export function registerGenerateDatasetTool(server: McpServer) {
           validateProviderId(provider);
         }
 
-        // Create a minimal test suite for dataset generation
-        const testSuite: TestSuite = {
-          prompts: [{ label: 'dataset-generation', raw: prompt }],
-          providers: [],
-          tests: [],
-        };
-
-        // Generate the dataset with timeout protection
         const results = await withTimeout(
-          synthesizeFromTestSuite(testSuite, {
+          synthesize({
+            prompts: [prompt],
+            tests: [],
             instructions,
             numPersonas: 1,
             numTestCasesPerPersona: numSamples,
@@ -84,16 +76,11 @@ export function registerGenerateDatasetTool(server: McpServer) {
         );
 
         if (!results || results.length === 0) {
-          return createToolResponse(
-            'generate_dataset',
-            false,
-            undefined,
-            'Failed to generate dataset. No data returned.',
-          );
+          return toolError('generate_dataset', 'Failed to generate dataset. No data returned.');
         }
 
         // Format results as test cases
-        const dataset = results.map((vars: any) => ({ vars }));
+        const dataset = results.map((vars) => ({ vars }));
 
         // Save to file if outputPath is provided
         if (destination) {
@@ -103,23 +90,15 @@ export function registerGenerateDatasetTool(server: McpServer) {
           await fs.writeFile(destination, yamlContent);
         }
 
-        // Extract useful information from the result
-        const summary = {
-          totalGenerated: dataset.length,
-          outputPath: outputPath || 'Not saved to file',
-          provider: provider || 'default',
-          prompt: prompt,
-        };
-
-        // Sample the first few items for preview
-        const preview = dataset.slice(0, 3).map((item: any) => ({
-          vars: item.vars,
-        }));
-
-        return createToolResponse('generate_dataset', true, {
+        return toolSuccess('generate_dataset', {
           dataset,
-          summary,
-          preview,
+          summary: {
+            totalGenerated: dataset.length,
+            outputPath: outputPath || 'Not saved to file',
+            provider: provider || 'default',
+            prompt,
+          },
+          preview: dataset.slice(0, 3),
           message: `Successfully generated ${dataset.length} test cases`,
         });
       } catch (error: unknown) {
@@ -127,38 +106,18 @@ export function registerGenerateDatasetTool(server: McpServer) {
 
         // Provide specific error guidance
         if (errorMessage.includes('provider')) {
-          return createToolResponse(
-            'generate_dataset',
-            false,
-            undefined,
-            'Failed to load AI provider for dataset generation',
-          );
+          return toolError('generate_dataset', 'Failed to load AI provider for dataset generation');
         }
 
         if (errorMessage.includes('rate limit')) {
-          return createToolResponse(
-            'generate_dataset',
-            false,
-            undefined,
-            'Rate limit exceeded while generating dataset',
-          );
+          return toolError('generate_dataset', 'Rate limit exceeded while generating dataset');
         }
 
         if (errorMessage.includes('timed out')) {
-          return createToolResponse(
-            'generate_dataset',
-            false,
-            undefined,
-            'Dataset generation timed out',
-          );
+          return toolError('generate_dataset', 'Dataset generation timed out');
         }
 
-        return createToolResponse(
-          'generate_dataset',
-          false,
-          undefined,
-          `Failed to generate dataset: ${errorMessage}`,
-        );
+        return toolError('generate_dataset', `Failed to generate dataset: ${errorMessage}`);
       }
     },
   );

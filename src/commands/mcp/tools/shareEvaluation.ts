@@ -10,7 +10,7 @@ import {
   isSharingEnabled,
 } from '../../../share';
 import { loadDefaultConfig } from '../../../util/config/default';
-import { createToolResponse } from '../lib/utils';
+import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 /**
@@ -79,20 +79,16 @@ export function registerShareEvaluationTool(server: McpServer) {
         if (evalId) {
           evalRecord = await Eval.findById(evalId);
           if (!evalRecord) {
-            return createToolResponse(
+            return toolError(
               'share_evaluation',
-              false,
-              undefined,
               `Could not find evaluation with ID: ${evalId}. Use list_evaluations to find valid IDs.`,
             );
           }
         } else {
           evalRecord = await Eval.latest();
           if (!evalRecord) {
-            return createToolResponse(
+            return toolError(
               'share_evaluation',
-              false,
-              undefined,
               'No evaluations found. Run an evaluation first using run_evaluation or the CLI.',
             );
           }
@@ -111,10 +107,8 @@ export function registerShareEvaluationTool(server: McpServer) {
 
         // Validate that the evaluation can be shared
         if (evalRecord.prompts.length === 0) {
-          return createToolResponse(
+          return toolError(
             'share_evaluation',
-            false,
-            undefined,
             dedent`
               Evaluation ${evalRecord.id} cannot be shared.
               This may be because:
@@ -130,12 +124,8 @@ export function registerShareEvaluationTool(server: McpServer) {
         // Check if sharing is enabled
         if (isSharingEnabled(evalRecord) === false) {
           const isCloudEnabled = cloudConfig.isEnabled();
-          return createToolResponse(
+          return toolError(
             'share_evaluation',
-            false,
-            {
-              evalId: evalRecord.id,
-            },
             dedent`
               Sharing is not enabled for this evaluation.
               ${
@@ -162,7 +152,7 @@ export function registerShareEvaluationTool(server: McpServer) {
                 isExisting: true,
                 message: 'Evaluation already shared',
               };
-              return createToolResponse('share_evaluation', true, shareData);
+              return toolSuccess('share_evaluation', shareData);
             }
           }
         }
@@ -172,12 +162,8 @@ export function registerShareEvaluationTool(server: McpServer) {
         const shareUrl = await createShareableUrl(evalRecord, { showAuth });
 
         if (!shareUrl) {
-          return createToolResponse(
+          return toolError(
             'share_evaluation',
-            false,
-            {
-              evalId: evalRecord.id,
-            },
             'Failed to create shareable URL. Check connectivity and authentication.',
           );
         }
@@ -206,20 +192,12 @@ export function registerShareEvaluationTool(server: McpServer) {
           },
         };
 
-        return createToolResponse('share_evaluation', true, shareData);
+        return toolSuccess('share_evaluation', shareData);
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
         logger.error(`Share evaluation failed: ${errorMessage}`);
 
-        const errorData = {
-          evalId: args.evalId || 'latest',
-          sharing: {
-            showAuth: args.showAuth || false,
-            cloudEnabled: cloudConfig.isEnabled(),
-          },
-        };
-
-        return createToolResponse('share_evaluation', false, errorData);
+        return toolError('share_evaluation');
       }
     },
   );

@@ -1,29 +1,10 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import { prepareTestCaseGeneration, synthesizeFromTestSuite } from '../../../testCase/synthesis';
-import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
+import { prepareTestCaseGeneration, synthesize } from '../../../testCase/synthesis';
+import { DEFAULT_TOOL_TIMEOUT_MS, toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { VarMapping } from '../../../types/index';
-
-/**
- * A generated test case with variables and assertions
- */
-interface GeneratedTestCase {
-  vars: VarMapping;
-  assert: Array<{ type: string }>;
-}
-
-/**
- * Analysis results for generated test cases
- */
-interface TestCaseAnalysis {
-  totalCases: number;
-  casesWithAssertions: number;
-  assertionTypes: Record<string, number>;
-  variableCoverage: Record<string, number>;
-  insights: string[];
-}
 
 /**
  * Tool to generate test cases with assertions for existing prompts
@@ -82,20 +63,20 @@ export function registerGenerateTestCasesTool(server: McpServer) {
       const { prompt, instructions, numTestCases = 5, assertionTypes, provider, outputPath } = args;
 
       try {
-        const { testSuite, variables } = prepareTestCaseGeneration(prompt);
+        const { prompts, variables } = prepareTestCaseGeneration(prompt);
 
         if (variables.length === 0) {
-          return createToolResponse(
+          return toolError(
             'generate_test_cases',
-            false,
-            undefined,
             'No variables found in prompt. Use {{variable}} syntax to define variables.',
           );
         }
 
         // Generate test cases with variables (with timeout protection)
         const results = await withTimeout(
-          synthesizeFromTestSuite(testSuite, {
+          synthesize({
+            prompts,
+            tests: [],
             instructions,
             numPersonas: 1,
             numTestCasesPerPersona: numTestCases,
@@ -106,16 +87,14 @@ export function registerGenerateTestCasesTool(server: McpServer) {
         );
 
         if (!results || results.length === 0) {
-          return createToolResponse(
+          return toolError(
             'generate_test_cases',
-            false,
-            undefined,
             'Failed to generate test cases. No data returned.',
           );
         }
 
         const types = assertionTypes?.length ? assertionTypes : ['is-json'];
-        const tests: GeneratedTestCase[] = results.map((vars) => ({
+        const tests = results.map((vars) => ({
           vars,
           assert: types.map((type) => ({ type })),
         }));
@@ -128,12 +107,9 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           await fs.writeFile(outputPath, yamlContent);
         }
 
-        // Analyze the generated test cases
-        const analysis = analyzeTestCases(tests, variables);
-
-        return createToolResponse('generate_test_cases', true, {
+        return toolSuccess('generate_test_cases', {
           testCases: tests,
-          analysis,
+          analysis: analyzeTestCases(results, variables, types),
           summary: {
             totalGenerated: tests.length,
             prompt,
@@ -148,98 +124,64 @@ export function registerGenerateTestCasesTool(server: McpServer) {
 
         // Provide specific error guidance
         if (errorMessage.includes('provider')) {
-          return createToolResponse(
+          return toolError(
             'generate_test_cases',
-            false,
-            undefined,
             'Failed to load AI provider for test case generation',
           );
         }
 
         if (errorMessage.includes('rate limit')) {
-          return createToolResponse(
+          return toolError(
             'generate_test_cases',
-            false,
-            undefined,
             'Rate limit exceeded while generating test cases',
           );
         }
 
         if (errorMessage.includes('timed out')) {
-          return createToolResponse(
-            'generate_test_cases',
-            false,
-            undefined,
-            'Test case generation timed out',
-          );
+          return toolError('generate_test_cases', 'Test case generation timed out');
         }
 
-        return createToolResponse(
-          'generate_test_cases',
-          false,
-          undefined,
-          `Failed to generate test cases: ${errorMessage}`,
-        );
+        return toolError('generate_test_cases', `Failed to generate test cases: ${errorMessage}`);
       }
     },
   );
 }
 
-function analyzeTestCases(testCases: GeneratedTestCase[], variables: string[]): TestCaseAnalysis {
-  const analysis: TestCaseAnalysis = {
-    totalCases: testCases.length,
-    casesWithAssertions: 0,
-    assertionTypes: {},
-    variableCoverage: {},
-    insights: [],
+function analyzeTestCases(rows: VarMapping[], variables: string[], types: string[]) {
+  // Every row gets the same nonempty list of types, including repeated entries.
+  const assertionTypes: Record<string, number> = {};
+  for (const requested of types) {
+    const type = requested || 'unknown';
+    assertionTypes[type] = (assertionTypes[type] || 0) + rows.length;
+  }
+  const [mostCommon, count] = Object.entries(assertionTypes).reduce((a, b) =>
+    a[1] > b[1] ? a : b,
+  );
+
+  const variableCoverage: Record<string, number> = {};
+  for (const vars of rows) {
+    if (!vars) {
+      continue;
+    }
+    for (const name of Object.keys(vars)) {
+      if (variables.includes(name)) {
+        variableCoverage[name] = (variableCoverage[name] || 0) + 1;
+      }
+    }
+  }
+  const uncovered = variables.filter((name) => !variableCoverage[name]);
+
+  return {
+    totalCases: rows.length,
+    casesWithAssertions: rows.length,
+    assertionTypes,
+    variableCoverage,
+    insights: [
+      'All test cases have assertions ✓',
+      uncovered.length
+        ? `Variables not covered: ${uncovered.join(', ')}`
+        : 'All variables have test coverage ✓',
+      `Most common assertion type: ${mostCommon} (${count} uses)`,
+    ],
   };
-
-  // Analyze each test case
-  testCases.forEach((testCase) => {
-    // Count assertions
-    if (testCase.assert && testCase.assert.length > 0) {
-      analysis.casesWithAssertions++;
-
-      // Count assertion types
-      testCase.assert.forEach((assertion) => {
-        const type = assertion.type || 'unknown';
-        analysis.assertionTypes[type] = (analysis.assertionTypes[type] || 0) + 1;
-      });
-    }
-
-    // Check variable coverage
-    if (testCase.vars) {
-      Object.keys(testCase.vars).forEach((varName) => {
-        if (variables.includes(varName)) {
-          analysis.variableCoverage[varName] = (analysis.variableCoverage[varName] || 0) + 1;
-        }
-      });
-    }
-  });
-
-  // Generate insights
-  if (analysis.casesWithAssertions === analysis.totalCases) {
-    analysis.insights.push('All test cases have assertions ✓');
-  } else {
-    analysis.insights.push(
-      `${analysis.totalCases - analysis.casesWithAssertions} test cases missing assertions`,
-    );
-  }
-
-  // Check variable coverage
-  const uncoveredVars = variables.filter((v) => !analysis.variableCoverage[v]);
-  if (uncoveredVars.length > 0) {
-    analysis.insights.push(`Variables not covered: ${uncoveredVars.join(', ')}`);
-  } else {
-    analysis.insights.push('All variables have test coverage ✓');
-  }
-
-  // Most common assertion type
-  const assertionEntries = Object.entries(analysis.assertionTypes);
-  if (assertionEntries.length > 0) {
-    const mostCommon = assertionEntries.reduce((a, b) => (a[1] > b[1] ? a : b));
-    analysis.insights.push(`Most common assertion type: ${mostCommon[0]} (${mostCommon[1]} uses)`);
-  }
-
-  return analysis;
 }

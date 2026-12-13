@@ -1,153 +1,55 @@
-import { ResultFailureReason as ResultFailureReasonEnum } from '../../../types/index';
+import { ResultFailureReason } from '../../../types/index';
 import { truncateText } from './utils';
 
-import type {
-  EvaluateResult,
-  EvaluateSummaryV2,
-  EvaluateSummaryV3,
-  ResultFailureReason,
-} from '../../../types/index';
+import type { EvaluateResult, EvaluateSummaryV2, EvaluateSummaryV3 } from '../../../types/index';
 
-/**
- * Union type for evaluation summaries
- * The formatter handles both V2 and V3 formats
- */
 type EvaluateSummary = EvaluateSummaryV2 | EvaluateSummaryV3;
 
-/**
- * Options for formatting evaluation results
- */
-export interface ResultFormattingOptions {
-  /** Maximum number of results to include (default: 20) */
-  resultLimit?: number;
-  /** Number of results to skip for pagination (default: 0) */
-  resultOffset?: number;
-  /** Maximum number of assertions to show per result (default: 5) */
-  assertionLimit?: number;
-  /** Maximum length for text truncation (default: 200) */
-  maxTextLength?: number;
-}
-
-/**
- * Formatted evaluation result for MCP response
- */
-export interface FormattedEvalResult {
-  index: number;
-  testCase: {
-    description?: string;
-    vars: Record<string, unknown>;
-  };
-  prompt: {
-    label?: string;
-    raw: string;
-  };
-  provider: {
-    id: string;
-    label?: string;
-  };
-  response: {
-    output: string | null;
-    tokenUsage?: unknown;
-    cost?: number;
-    latencyMs?: number;
-  };
-  eval: {
-    success: boolean;
-    score: number;
-    namedScores?: Record<string, number>;
-    error?: string;
-    failureReason?: string;
-  };
-  assertions: {
-    totalAssertions: number;
-    passedAssertions: number;
-    failedAssertions: number;
-    componentResults: Array<{
-      index: number;
-      type: string;
-      pass: boolean;
-      score: number;
-      reason: string;
-      metric?: string;
-    }>;
-  } | null;
-}
-
-/**
- * Pagination metadata for results
- */
-export interface PaginationInfo {
-  totalResults: number;
-  limit: number;
-  offset: number;
-  hasMore: boolean;
-  returnedCount: number;
-}
-
-/**
- * Convert numeric ResultFailureReason to string representation
- * Returns undefined for NONE (test passed) or string for ASSERT/ERROR
- */
 function formatFailureReason(reason: ResultFailureReason): string | undefined {
-  if (reason === ResultFailureReasonEnum.ASSERT) {
+  if (reason === ResultFailureReason.ASSERT) {
     return 'assertion_failed';
   }
-  if (reason === ResultFailureReasonEnum.ERROR) {
+  if (reason === ResultFailureReason.ERROR) {
     return 'error';
   }
   // NONE or unknown - return undefined
   return undefined;
 }
 
-/**
- * Format a single evaluation result for MCP response
- */
-function formatSingleResult(
-  result: EvaluateResult,
-  index: number,
-  options: ResultFormattingOptions,
-): FormattedEvalResult {
-  const maxTextLength = options.maxTextLength ?? 200;
-  const assertionLimit = options.assertionLimit ?? 5;
+function formatAssertions(result: EvaluateResult) {
+  if (!result.gradingResult) {
+    return null;
+  }
+  const componentResults = result.gradingResult.componentResults || [];
+  return {
+    totalAssertions: result.testCase.assert?.length || 0,
+    passedAssertions: componentResults.filter((r) => r.pass).length,
+    failedAssertions: componentResults.filter((r) => !r.pass).length,
+    componentResults: componentResults.slice(0, 5).map((cr, idx) => {
+      // Grading flattens assertion sets, so component indexes can differ from config indexes.
+      const assertionSet = cr.metadata?.assertionSet;
+      const assertion =
+        cr.assertion ??
+        (assertionSet?.type === 'assert-set' ? assertionSet : result.testCase.assert?.[idx]);
+      return {
+        index: idx,
+        type: assertion?.type || 'unknown',
+        pass: cr.pass,
+        score: cr.score,
+        reason: truncateText(cr.reason || '', 100),
+        metric: typeof assertion?.metric === 'string' ? assertion.metric : undefined,
+      };
+    }),
+  };
+}
 
-  // Format output safely
+function formatSingleResult(result: EvaluateResult, index: number) {
   const output = result.response?.output;
-  let outputText: string | null = null;
-  if (output !== null && output !== undefined) {
-    outputText =
-      typeof output === 'string'
-        ? truncateText(output, maxTextLength)
-        : truncateText(JSON.stringify(output), maxTextLength);
-  }
-
-  // Format prompt raw text safely
+  const outputText =
+    output == null
+      ? null
+      : truncateText(typeof output === 'string' ? output : JSON.stringify(output), 200);
   const promptRaw = result.prompt?.raw ? truncateText(result.prompt.raw, 100) : '';
-
-  // Format assertions if present
-  let assertions: FormattedEvalResult['assertions'] = null;
-  if (result.gradingResult) {
-    const componentResults = result.gradingResult.componentResults || [];
-    assertions = {
-      totalAssertions: result.testCase.assert?.length || 0,
-      passedAssertions: componentResults.filter((r) => r.pass).length,
-      failedAssertions: componentResults.filter((r) => !r.pass).length,
-      componentResults: componentResults.slice(0, assertionLimit).map((cr, idx) => {
-        // Grading flattens assertion sets, so component indexes can differ from config indexes.
-        const assertionSet = cr.metadata?.assertionSet;
-        const assertion =
-          cr.assertion ??
-          (assertionSet?.type === 'assert-set' ? assertionSet : result.testCase.assert?.[idx]);
-        return {
-          index: idx,
-          type: assertion?.type || 'unknown',
-          pass: cr.pass,
-          score: cr.score,
-          reason: truncateText(cr.reason || '', 100),
-          metric: typeof assertion?.metric === 'string' ? assertion.metric : undefined,
-        };
-      }),
-    };
-  }
 
   return {
     index,
@@ -176,7 +78,7 @@ function formatSingleResult(
       error: result.error ?? undefined,
       failureReason: formatFailureReason(result.failureReason),
     },
-    assertions,
+    assertions: formatAssertions(result),
   };
 }
 
@@ -186,11 +88,8 @@ function formatSingleResult(
  */
 export function formatEvaluationResults(
   summary: EvaluateSummary,
-  options: ResultFormattingOptions = {},
-): {
-  results: FormattedEvalResult[];
-  pagination: PaginationInfo;
-} {
+  options: { resultLimit?: number; resultOffset?: number } = {},
+) {
   const limit = Math.min(Math.max(options.resultLimit ?? 20, 1), 100);
   const offset = Math.max(options.resultOffset ?? 0, 0);
 
@@ -198,7 +97,7 @@ export function formatEvaluationResults(
   const paginatedResults = summary.results.slice(offset, offset + limit);
 
   const formattedResults = paginatedResults.map((result, idx) =>
-    formatSingleResult(result, offset + idx, options),
+    formatSingleResult(result, offset + idx),
   );
 
   return {
@@ -216,11 +115,7 @@ export function formatEvaluationResults(
 /**
  * Format prompts summary from evaluation
  */
-export function formatPromptsSummary(summary: EvaluateSummary): Array<{
-  label?: string;
-  provider?: string;
-  metrics?: unknown;
-}> {
+export function formatPromptsSummary(summary: EvaluateSummary) {
   if (summary.version === 3 && 'prompts' in summary) {
     return summary.prompts.map((prompt) => ({
       label: prompt.label,

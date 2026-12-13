@@ -1,16 +1,23 @@
 import logger from '../logger';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
 
+import type { GlobalConfig } from '../configTypes';
+
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
+const DEFAULT_APP_URL = 'https://www.promptfoo.app';
 const CLOUD_HOSTNAMES = new Set([
   new URL(CLOUD_API_HOST).hostname,
-  new URL('https://www.promptfoo.app').hostname,
+  new URL(DEFAULT_APP_URL).hostname,
   new URL('https://promptfoo.app').hostname,
 ]);
 
 // Free customers created before this date are grandfathered into auto-share.
 export const SHARING_CUTOFF_DATE = new Date('2026-03-09T00:00:00Z');
+
+function normalizeApiHost(host: string): string {
+  return host.replace(/\/+$/, '');
+}
 
 function isPromptfooCloudHost(url: string): boolean {
   try {
@@ -70,26 +77,7 @@ interface CloudTokenValidation {
   hasActiveLicense?: boolean;
 }
 
-interface CloudConfigState {
-  appUrl: string;
-  apiHost?: string;
-  apiKey?: string;
-  authHeaderName?: string;
-  sharing?: boolean;
-  currentOrganizationId?: string;
-  currentTeamId?: string;
-  teams?: {
-    [organizationId: string]: {
-      currentTeamId?: string;
-      cache?: Array<{
-        id: string;
-        name: string;
-        slug: string;
-        lastFetched: string;
-      }>;
-    };
-  };
-}
+type CloudConfigState = NonNullable<GlobalConfig['cloud']> & { appUrl: string };
 
 export class CloudConfig {
   private configState: CloudConfigState | null = null;
@@ -105,14 +93,10 @@ export class CloudConfig {
     return this.configState;
   }
 
-  private set config(config: CloudConfigState) {
-    this.configState = config;
-  }
-
   private readConfig(): CloudConfigState {
     const savedConfig = readGlobalConfig()?.cloud || {};
     return {
-      appUrl: savedConfig.appUrl || 'https://www.promptfoo.app',
+      appUrl: savedConfig.appUrl || DEFAULT_APP_URL,
       apiHost: savedConfig.apiHost,
       apiKey: savedConfig.apiKey,
       authHeaderName: savedConfig.authHeaderName,
@@ -159,7 +143,7 @@ export class CloudConfig {
     ) {
       warnOnceAboutLegacyApiHost();
     }
-    return host.replace(/\/+$/, '');
+    return normalizeApiHost(host);
   }
 
   /**
@@ -180,9 +164,7 @@ export class CloudConfig {
   }
 
   setApiHost(apiHost: string): void {
-    // Persist without a trailing slash so the stored host stays clean regardless of
-    // caller (defense in depth alongside the strip in resolveApiHost()).
-    this.config.apiHost = apiHost.replace(/\/+$/, '');
+    this.config.apiHost = normalizeApiHost(apiHost);
     this.saveConfig();
   }
 
@@ -246,17 +228,12 @@ export class CloudConfig {
   }
 
   delete(): void {
-    writeGlobalConfigPartial({ cloud: {} });
-    this.reload();
+    this.saveConfig({});
   }
 
-  private saveConfig(): void {
-    writeGlobalConfigPartial({ cloud: this.config });
-    this.reload();
-  }
-
-  private reload(): void {
-    this.config = this.readConfig();
+  private saveConfig(cloud: GlobalConfig['cloud'] = this.config): void {
+    writeGlobalConfigPartial({ cloud });
+    this.configState = this.readConfig();
   }
 
   saveValidatedApiToken(
@@ -267,11 +244,15 @@ export class CloudConfig {
     hasActiveLicense?: boolean,
     authHeaderName?: string,
   ): void {
-    this.setApiKey(token);
-    this.setApiHost(apiHost);
-    this.setAppUrl(app.url);
+    // Never expose a new key with the previous host or header, even if saving fails.
+    const cloud = {
+      ...this.config,
+      apiKey: token,
+      apiHost: normalizeApiHost(apiHost),
+      appUrl: app.url || DEFAULT_APP_URL,
+    };
     if (authHeaderName) {
-      this.setAuthHeaderName(authHeaderName);
+      cloud.authHeaderName = authHeaderName;
     }
     // On-prem installations are always enterprise deployments. Applying the
     // public-cloud hasActiveLicense gate to on-prem hosts incorrectly disables
@@ -280,12 +261,13 @@ export class CloudConfig {
     // URL keeps hosted Cloud behind an API proxy on the public-cloud license gate.
     const isPublicCloud = isPromptfooCloudHost(apiHost) || isPromptfooCloudHost(app.url);
     if (!isPublicCloud) {
-      this.setSharing(true);
+      cloud.sharing = true;
     } else if (typeof hasActiveLicense === 'boolean') {
       const createdAt = user?.createdAt ? new Date(user.createdAt) : null;
       const isGrandfathered = createdAt != null && createdAt < SHARING_CUTOFF_DATE;
-      this.setSharing(hasActiveLicense || isGrandfathered);
+      cloud.sharing = hasActiveLicense || isGrandfathered;
     }
+    this.saveConfig(cloud);
   }
 
   async validateApiToken(
@@ -365,42 +347,23 @@ export class CloudConfig {
     return this.config.currentTeamId;
   }
 
+  private organizationTeams(organizationId: string) {
+    this.config.teams ||= {};
+    return (this.config.teams[organizationId] ||= {});
+  }
+
   setCurrentTeamId(teamId: string, organizationId?: string): void {
     if (organizationId) {
-      if (!this.config.teams) {
-        this.config.teams = {};
-      }
-      if (!this.config.teams[organizationId]) {
-        this.config.teams[organizationId] = {};
-      }
-      this.config.teams[organizationId].currentTeamId = teamId;
+      this.organizationTeams(organizationId).currentTeamId = teamId;
     } else {
       this.config.currentTeamId = teamId;
     }
     this.saveConfig();
   }
 
-  clearCurrentTeamId(organizationId?: string): void {
-    if (organizationId) {
-      if (this.config.teams?.[organizationId]) {
-        delete this.config.teams[organizationId].currentTeamId;
-      }
-    } else {
-      delete this.config.currentTeamId;
-    }
-    this.saveConfig();
-  }
-
   cacheTeams(teams: CloudTeam[], organizationId?: string): void {
     if (organizationId) {
-      if (!this.config.teams) {
-        this.config.teams = {};
-      }
-      if (!this.config.teams[organizationId]) {
-        this.config.teams[organizationId] = {};
-      }
-
-      this.config.teams[organizationId].cache = teams.map((t) => ({
+      this.organizationTeams(organizationId).cache = teams.map((t) => ({
         id: t.id,
         name: t.name,
         slug: t.slug,
@@ -408,15 +371,6 @@ export class CloudConfig {
       }));
     }
     this.saveConfig();
-  }
-
-  getCachedTeams(
-    organizationId?: string,
-  ): Array<{ id: string; name: string; slug: string }> | undefined {
-    if (organizationId) {
-      return this.config.teams?.[organizationId]?.cache;
-    }
-    return undefined;
   }
 }
 

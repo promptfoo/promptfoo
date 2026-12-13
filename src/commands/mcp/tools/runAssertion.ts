@@ -2,7 +2,7 @@ import dedent from 'dedent';
 import { z } from 'zod';
 import { runAssertions } from '../../../assertions/index';
 import logger from '../../../logger';
-import { createToolResponse } from '../lib/utils';
+import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { Assertion, AtomicTestCase } from '../../../types/index';
@@ -86,10 +86,8 @@ export function registerRunAssertionTool(server: McpServer) {
         const { output, assertion, prompt, vars = {}, latencyMs, cost } = args;
 
         if (cost === undefined && (assertion.type === 'cost' || assertion.type === 'not-cost')) {
-          return createToolResponse(
+          return toolError(
             'run_assertion',
-            false,
-            undefined,
             'Provide the response cost in USD using the top-level cost parameter.',
           );
         }
@@ -157,25 +155,12 @@ export function registerRunAssertionTool(server: McpServer) {
           },
         };
 
-        return createToolResponse('run_assertion', true, assertionData);
+        return toolSuccess('run_assertion', assertionData);
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
         logger.error(`Assertion execution failed: ${errorMessage}`);
 
-        const errorData = {
-          assertion: {
-            type: args.assertion?.type || 'unknown',
-            value: args.assertion?.value,
-          },
-          input: {
-            output:
-              args.output?.slice(0, 100) + (args.output && args.output.length > 100 ? '...' : ''),
-            prompt:
-              args.prompt?.slice(0, 100) + (args.prompt && args.prompt.length > 100 ? '...' : ''),
-          },
-        };
-
-        return createToolResponse('run_assertion', false, errorData);
+        return toolError('run_assertion');
       }
     },
   );
