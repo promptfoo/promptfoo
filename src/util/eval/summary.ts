@@ -1,14 +1,21 @@
 import chalk from 'chalk';
 import { getRedteamRetryCommand } from '../../presentation/redteamMetrics';
 import { formatDuration } from '../../util/formatDuration';
+import { getRedteamInterruption } from '../providerResponse';
 
-import type { EvaluateStats, RepeatStabilitySummary, TokenUsage } from '../../types/index';
+import type {
+  EvaluateStats,
+  EvaluateSummaryV3,
+  RepeatStabilitySummary,
+  TokenUsage,
+} from '../../types/index';
 import type { TokenUsageTracker } from '../../util/tokenUsage';
 
 interface CoverageParams extends Pick<EvaluateStats, 'successes' | 'failures' | 'errors'> {
   /** Unique identifier for the evaluation */
   evalId: string;
   redteamRemote?: boolean;
+  scan?: Pick<EvaluateSummaryV3, 'prompts' | 'results'>;
   /** Requests omitted during red team generation. */
   generation?: { failedPlugins?: unknown[]; emptyContexts?: string[] };
   /** Whether results should be written to database */
@@ -60,13 +67,15 @@ function getTokenUsageTotal(usage: TokenUsageBreakdown | undefined): number {
 }
 
 export function getRedteamCoverage(params: CoverageParams) {
-  const { errors, generation, writeToDatabase, evalId, redteamRemote } = params;
+  const { errors, generation, writeToDatabase, evalId, redteamRemote, scan } = params;
+  const recovery = scan && getRedteamInterruption(scan.prompts, scan.results);
   const gradedTests = params.successes + params.failures;
   const gradingIncomplete = errors > 0 || gradedTests === 0;
   const plugins = generation?.failedPlugins?.length ?? 0;
   const contexts = generation?.emptyContexts?.length ?? 0;
   return {
     gradedTests,
+    recovery,
     gradingIncomplete,
     partial: gradingIncomplete || plugins > 0 || contexts > 0,
     generationGaps: [
@@ -76,7 +85,9 @@ export function getRedteamCoverage(params: CoverageParams) {
       .filter(Boolean)
       .join(' and '),
     retryCommand:
-      errors > 0 && writeToDatabase ? getRedteamRetryCommand(evalId, redteamRemote) : undefined,
+      !recovery && errors > 0 && writeToDatabase
+        ? getRedteamRetryCommand(evalId, redteamRemote)
+        : undefined,
   };
 }
 
@@ -112,7 +123,7 @@ function getAbortSummaryLines(targetErrorStatus: number | undefined): string[] {
     chalk.yellow('  • Target endpoint does not exist (404)'),
     chalk.yellow('  • Server does not support the request (501)'),
     '',
-    chalk.cyan('To fix: Check your target configuration and credentials.'),
+    chalk.cyan('Check your target configuration and credentials, then rerun the full scan.'),
   ];
 }
 

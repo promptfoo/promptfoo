@@ -955,7 +955,10 @@ function buildCompletedPrompts(
     // Explicit retry configs retain their current definitions, but metrics belong to
     // saved column positions, not potentially duplicated provider/prompt identities.
     prompts.forEach((prompt, index) => {
-      const metrics = store.prompts[index].metrics;
+      const { metrics, plannedTests } = store.prompts[index];
+      if (plannedTests !== undefined) {
+        prompt.plannedTests = plannedTests;
+      }
       if (metrics) {
         prompt.metrics = structuredClone(metrics);
         backfillNamedScoreWeights(prompt.metrics);
@@ -3970,6 +3973,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite,
       tests,
     });
+    // Count actual steps after filtering and expansion. A retry may only run a subset.
+    if (!cliState.resume && (options.isRedteam || this.store.config.redteam)) {
+      const planned = prompts.map(() => 0);
+      for (const { promptIdx } of runEvalOptions) {
+        planned[promptIdx]++;
+      }
+      prompts.forEach((prompt, index) => {
+        prompt.plannedTests = planned[index];
+      });
+    }
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
       const providerMap = buildConfiguredProviderMap(testSuite.providers);

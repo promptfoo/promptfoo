@@ -190,8 +190,9 @@ export function registerRedteamRunTool(server: McpServer) {
         const { stats, results } = await evalResult.toEvaluateSummary();
         const { successes, failures, errors } = stats;
         const { generation, redteamRemote } = evalResult.config.metadata ?? {};
-        const { partial, gradedTests, retryCommand } = getRedteamCoverage({
+        const { partial, gradedTests, retryCommand, recovery } = getRedteamCoverage({
           ...stats,
+          scan: { prompts: evalResult.prompts, results },
           generation,
           evalId: evalResult.id,
           writeToDatabase: evalResult.persisted,
@@ -203,7 +204,8 @@ export function registerRedteamRunTool(server: McpServer) {
         const scanData = {
           scan: {
             id: evalResult.id,
-            status: partial ? 'partial' : 'completed',
+            status: recovery ? 'aborted' : partial ? 'partial' : 'completed',
+            recovery,
             failedPlugins: generation?.failedPlugins,
             emptyContexts: generation?.emptyContexts,
             ...(errors > 0 && getPluginErrors(results)),

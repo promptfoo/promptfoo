@@ -63,6 +63,19 @@ it('excludes errors from risk, rates and findings and reports gaps by plugin', a
   expect(evaluation).toMatchObject({ errorEvals: 3, failedEvals: 1, riskLevel: 'High' });
 });
 
+it('recommends a full scan when the target stopped evaluation', async () => {
+  const { scan } = await runScan([
+    passed,
+    {
+      ...error('intent'),
+      response: { metadata: { http: { status: 401, statusText: 'Unauthorized' } } },
+    },
+  ]);
+  expect(scan.status).toBe('aborted');
+  expect(scan.recovery).toMatch(/HTTP 401.*rerun the full scan/);
+  expect(scan).not.toHaveProperty('retryCommand');
+});
+
 it('gives no risk rating or rates when every test errored', async () => {
   const { scan, results, evaluation } = await runScan([error('intent')]);
   expect(scan).toMatchObject({ status: 'partial', pluginsWithoutVerdicts: ['intent'] });

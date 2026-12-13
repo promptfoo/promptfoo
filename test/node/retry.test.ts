@@ -235,6 +235,31 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  { remote: true, expected: true },
+  { remote: false, expected: false },
+  { remote: true, replacement: 'redteam', expected: true },
+  { remote: true, replacement: 'ordinary', expected: false },
+])('resolves iterative providers with retry mode %j', async ({ remote, replacement, expected }) => {
+  const provider = { id: 'promptfoo:redteam:iterative', config: { injectVar: 'name' } };
+  const tests = [{ ...testCase, provider }];
+  const record = await create({ redteam: {}, tests });
+  await seed(record);
+  const config = replacement
+    ? override({ providers: ['echo'], tests, redteam: replacement === 'redteam' ? {} : undefined })
+    : undefined;
+  const run = vi
+    .spyOn(evaluator, 'evaluate')
+    .mockRejectedValueOnce(new Error('stop before inference'));
+  await expect(retryCommand(record.id, { ...flags, remote, config })).rejects.toThrow(
+    'stop before inference',
+  );
+  expect(run.mock.calls[0][0].tests?.[0].provider).toMatchObject({
+    attackerUsesRemoteProvider: expected,
+  });
+  expect(cliState.remote).toBeUndefined();
+});
+
 it('preserves errors when a replacement config excludes a recorded pair', async () => {
   const record = await create();
   const id = await seed(record);

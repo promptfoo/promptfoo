@@ -42,7 +42,10 @@ async function scan(statuses: number[]) {
   const tests = statuses.map((status) => ({ vars: { status } }));
   const record = await Eval.create({}, prompts, { id: randomUUID() });
   await withCacheEnabled(false, () =>
-    evaluate({ providers: [provider], prompts, tests }, record, { maxConcurrency: 1 }),
+    evaluate({ providers: [provider], prompts, tests }, record, {
+      maxConcurrency: 1,
+      isRedteam: true,
+    }),
   );
   record.clearResults();
   return { sent, record };
@@ -64,6 +67,7 @@ it.each([401, 403, 404, 501])(
   async (status) => {
     const { record, sent } = await scan([200, status, 200]);
     expect(sent).toEqual([200, status]);
+    expect((await Eval.findById(record.id))?.prompts[0].plannedTests).toBe(3);
     expect(await readBack(record)).toEqual({ statuses: [200, status], stopped: status });
     vi.spyOn(await getDb(), 'select').mockImplementation(() => {
       throw new Error('database locked');

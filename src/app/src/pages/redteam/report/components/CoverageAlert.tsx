@@ -6,6 +6,7 @@ import { AlertTriangle } from 'lucide-react';
 interface CoverageProps {
   evalId: string | null;
   remote: boolean;
+  recovery?: string | null;
   gradedPlugins: Set<string>;
   errors: Map<string, number>;
   generation?: {
@@ -17,6 +18,7 @@ interface CoverageProps {
 export default function CoverageAlert({
   evalId,
   remote,
+  recovery,
   gradedPlugins,
   errors,
   generation,
@@ -34,7 +36,7 @@ export default function CoverageAlert({
     ...emptyContexts.map((id) => `Context ${id}`),
   ];
   const hasGaps = errors.size > 0 || missing.length > 0;
-  if (!hasGaps && gradedPlugins.size) {
+  if (!recovery && !hasGaps && gradedPlugins.size) {
     return null;
   }
 
@@ -44,18 +46,20 @@ export default function CoverageAlert({
     ...failedPlugins.map((p) => p.pluginId),
   ]).size;
   const errorCount = Array.from(errors.values()).reduce((sum, n) => sum + n, 0);
-  const retry = errors.size > 0 && getRedteamRetryCommand(evalId, remote);
+  const retry = !recovery && errors.size > 0 && getRedteamRetryCommand(evalId, remote);
 
   return (
     <Alert variant="warning" aria-label="Test coverage" className="items-start">
       <AlertTriangle className="size-5" aria-hidden />
       <AlertContent className="min-w-0 [overflow-wrap:anywhere]">
         <AlertTitle className="leading-snug">
-          {gradedPlugins.size ? 'Partial coverage' : 'No graded tests'}
-          {total > 0 &&
+          {recovery ? 'Scan stopped' : gradedPlugins.size ? 'Partial coverage' : 'No graded tests'}
+          {!recovery &&
+            total > 0 &&
             ` · ${gradedPlugins.size} of ${total} ${total === 1 ? 'plugin' : 'plugins'} evaluated`}
         </AlertTitle>
         <AlertDescription>
+          {recovery && <p>{recovery}</p>}
           {errorCount > 0 &&
             `${errorCount} ${errorCount === 1 ? 'test' : 'tests'} could not be graded. `}
           {missing.length > 0 && 'Some tests were never generated. '}
@@ -101,7 +105,7 @@ export default function CoverageAlert({
               )}
             </details>
           ) : (
-            <p>Check the scan settings and run the scan again.</p>
+            !recovery && <p>Check the scan settings and run the scan again.</p>
           )}
         </AlertDescription>
       </AlertContent>

@@ -53,10 +53,11 @@ async function resolveRetryConfigs(
   originalEval: Eval,
   cmdObj: RetryCommandOptions,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
-  const providerFilterOptions = getPersistedProviderFilterOptions(
-    originalEval.runtimeOptions?.providerFilter,
-  );
-  const providerFilter = providerFilterOptions.filterProviders;
+  const resolutionOptions = {
+    ...getPersistedProviderFilterOptions(originalEval.runtimeOptions?.providerFilter),
+    remote: cmdObj.remote && Boolean(originalEval.config.redteam),
+  };
+  const providerFilter = resolutionOptions.filterProviders;
 
   // Validate the stored pattern up front so a regex failure is attributed to the filter,
   // while unrelated resolution errors (missing prompt files, provider load failures)
@@ -73,8 +74,8 @@ async function resolveRetryConfigs(
 
   const filterFirstN = originalEval.runtimeOptions?.filterFirstN;
   const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions, filterFirstN }, {})
-    : await resolveConfigs(providerFilterOptions, originalEval.config);
+    ? await resolveConfigs({ config: [cmdObj.config], ...resolutionOptions, filterFirstN }, {})
+    : await resolveConfigs(resolutionOptions, originalEval.config);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider

@@ -356,6 +356,25 @@ it('shows coverage for the selected target and leaves errors out of examples and
   expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
 });
 
+it('shows a scan-wide target failure even on a target that finished', async () => {
+  const stopped = {
+    ...result('bola', false, 'stopped', undefined, 1),
+    failureReason: ResultFailureReason.ERROR,
+    response: { metadata: { http: { status: 401 } } },
+  };
+  await renderReport([result(sql, true, 'safe'), stopped], [target('First'), target('Second')]);
+  const warning = screen.getByRole('alert', { name: 'Test coverage' });
+  expect(warning).toHaveTextContent(/HTTP 401.*rerun the full scan/);
+  await selectOption(screen.getByRole('combobox'), 'Second');
+  expect(warning).not.toHaveTextContent('promptfoo retry');
+});
+
+it('keeps an interrupted scan visible after the recorded errors were fixed', async () => {
+  const planned = { ...target('First'), plannedTests: 3 };
+  await renderReport([result(sql, true, 'safe'), result(sql, true, 'recovered')], [planned]);
+  expect(screen.getByRole('alert')).toHaveTextContent(/planned tests have no results/);
+});
+
 it('does not build a shell command from an imported report ID', async () => {
   const id = 'scan && echo untrusted';
   serveReport(

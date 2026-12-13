@@ -44,6 +44,7 @@ import {
   type SharedResults,
 } from '@promptfoo/types';
 import { ResultFailureReason } from '@promptfoo/types/results';
+import { getRedteamInterruption } from '@promptfoo/util/providerResponse';
 import { AlertTriangle, Filter, ListOrdered, Printer, Settings, X } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import CoverageAlert from './CoverageAlert';
@@ -114,6 +115,7 @@ function reportTests(data: ResultsFile | null, target: number) {
     tests,
     probes,
     prompts,
+    recovery: data && getRedteamInterruption(prompts, data.results.results),
     gradedPlugins,
     errors,
     categories: [...categories].sort(),
@@ -261,10 +263,8 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const { tests, probes, prompts, gradedPlugins, errors, categories, strategies } = useMemo(
-    () => reportTests(evalData, selectedPromptIndex),
-    [evalData, selectedPromptIndex],
-  );
+  const { tests, probes, prompts, recovery, gradedPlugins, errors, categories, strategies } =
+    useMemo(() => reportTests(evalData, selectedPromptIndex), [evalData, selectedPromptIndex]);
   const hasResults = gradedPlugins.size > 0;
   const { categoryStats, strategyStats, frameworkStats, failuresByPlugin, passesByPlugin } =
     useMemo(() => summarizeReport(tests, filters), [tests, filters]);
@@ -592,6 +592,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           )}
 
           <CoverageAlert
+            recovery={recovery}
             evalId={evalId}
             remote={evalData.config.metadata?.redteamRemote === true}
             gradedPlugins={gradedPlugins}
