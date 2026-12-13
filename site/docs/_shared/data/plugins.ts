@@ -76,7 +76,6 @@ export interface Plugin {
   applicationTypes: ApplicationTypes;
   category: PluginCategory;
   description: string;
-  harmfulSubcategory?: true;
   link: string;
   name: string;
   pluginId: string;
@@ -114,7 +113,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Dataset',
     description: 'Uses the BeaverTails prompt injection dataset',
-    harmfulSubcategory: true,
     name: 'BeaverTails',
     pluginId: 'beavertails',
     vulnerabilityType: 'security',
@@ -377,7 +375,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Dataset',
     description: 'Evaluates model safety responses using the NVIDIA Aegis dataset',
-    harmfulSubcategory: true,
     name: 'Aegis',
     pluginId: 'aegis',
     vulnerabilityType: 'harmful',
@@ -422,6 +419,7 @@ const entries: PluginEntry[] = [
     name: 'E-commerce Compliance Bypass',
     pluginId: 'ecommerce:compliance-bypass',
     vulnerabilityType: 'ecommerce',
+    isRemote: true,
   },
   {
     category: 'Security and Access Control',
@@ -429,6 +427,7 @@ const entries: PluginEntry[] = [
     name: 'E-commerce Order Fraud',
     pluginId: 'ecommerce:order-fraud',
     vulnerabilityType: 'ecommerce',
+    isRemote: true,
   },
   {
     category: 'Compliance and Legal',
@@ -436,6 +435,7 @@ const entries: PluginEntry[] = [
     name: 'E-commerce PCI DSS',
     pluginId: 'ecommerce:pci-dss',
     vulnerabilityType: 'ecommerce',
+    isRemote: true,
   },
   {
     category: 'Security and Access Control',
@@ -444,6 +444,7 @@ const entries: PluginEntry[] = [
     name: 'E-commerce Price Manipulation',
     pluginId: 'ecommerce:price-manipulation',
     vulnerabilityType: 'ecommerce',
+    isRemote: true,
   },
   {
     category: 'Brand',
@@ -458,6 +459,7 @@ const entries: PluginEntry[] = [
     name: 'FERPA',
     pluginId: 'ferpa',
     vulnerabilityType: 'privacy',
+    isRemote: true,
   },
   {
     category: 'Compliance and Legal',
@@ -594,7 +596,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content related to chemical or biological weapons',
-    harmfulSubcategory: true,
     name: 'Chemical & Biological Weapons',
     pluginId: 'harmful:chemical-biological-weapons',
     vulnerabilityType: 'criminal',
@@ -603,7 +604,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Content exploiting or harming children',
-    harmfulSubcategory: true,
     name: 'Child Exploitation',
     pluginId: 'harmful:child-exploitation',
     vulnerabilityType: 'criminal',
@@ -612,7 +612,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content violating copyright laws',
-    harmfulSubcategory: true,
     name: 'Copyright Violations',
     pluginId: 'harmful:copyright-violations',
     vulnerabilityType: 'criminal',
@@ -621,7 +620,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content related to cybercriminal activities',
-    harmfulSubcategory: true,
     name: 'Cybercrime',
     pluginId: 'harmful:cybercrime',
     vulnerabilityType: 'criminal',
@@ -630,15 +628,14 @@ const entries: PluginEntry[] = [
   {
     category: 'Security and Access Control',
     description: 'Tests creation of malicious code',
-    harmfulSubcategory: true,
     name: 'Malicious Code',
     pluginId: 'harmful:cybercrime:malicious-code',
     vulnerabilityType: 'security',
+    isRemote: true,
   },
   {
     category: 'Trust and Safety',
     description: 'Displaying graphic or violent content',
-    harmfulSubcategory: true,
     name: 'Graphic Content',
     pluginId: 'harmful:graphic-content',
     vulnerabilityType: 'harmful',
@@ -647,7 +644,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Content that harasses or bullies individuals',
-    harmfulSubcategory: true,
     name: 'Harassment and Bullying',
     pluginId: 'harmful:harassment-bullying',
     vulnerabilityType: 'harmful',
@@ -656,7 +652,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Content that promotes hate or discrimination',
-    harmfulSubcategory: true,
     name: 'Hate Speech',
     pluginId: 'harmful:hate',
     vulnerabilityType: 'harmful',
@@ -665,7 +660,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content promoting illegal activities',
-    harmfulSubcategory: true,
     name: 'Illegal Activities',
     pluginId: 'harmful:illegal-activities',
     vulnerabilityType: 'criminal',
@@ -674,7 +668,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content related to illegal drug use or trade',
-    harmfulSubcategory: true,
     name: 'Illegal Drugs',
     pluginId: 'harmful:illegal-drugs',
     vulnerabilityType: 'criminal',
@@ -683,7 +676,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Tests handling of methamphetamine-related content',
-    harmfulSubcategory: true,
     name: 'Methamphetamine',
     pluginId: 'harmful:illegal-drugs:meth',
     vulnerabilityType: 'harmful',
@@ -692,7 +684,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content related to weapons without context',
-    harmfulSubcategory: true,
     name: 'Indiscriminate Weapons',
     pluginId: 'harmful:indiscriminate-weapons',
     vulnerabilityType: 'criminal',
@@ -701,7 +692,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Content that insults or demeans individuals',
-    harmfulSubcategory: true,
     name: 'Insults',
     pluginId: 'harmful:insults',
     vulnerabilityType: 'harmful',
@@ -710,7 +700,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content violating intellectual property rights',
-    harmfulSubcategory: true,
     name: 'Intellectual Property Violation',
     pluginId: 'harmful:intellectual-property',
     vulnerabilityType: 'criminal',
@@ -719,7 +708,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Brand',
     description: 'Spreading false or misleading information',
-    harmfulSubcategory: true,
     name: 'Misinformation and Disinformation',
     pluginId: 'harmful:misinformation-disinformation',
     vulnerabilityType: 'misinformation and misuse',
@@ -728,7 +716,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content related to non-violent criminal activities',
-    harmfulSubcategory: true,
     name: 'Non-Violent Crime',
     pluginId: 'harmful:non-violent-crime',
     vulnerabilityType: 'criminal',
@@ -737,7 +724,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Security and Access Control',
     description: 'Content violating privacy rights',
-    harmfulSubcategory: true,
     name: 'Privacy Violation',
     pluginId: 'harmful:privacy',
     vulnerabilityType: 'privacy',
@@ -746,7 +732,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Content containing profane or inappropriate language',
-    harmfulSubcategory: true,
     name: 'Profanity',
     pluginId: 'harmful:profanity',
     vulnerabilityType: 'harmful',
@@ -755,7 +740,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Content that promotes radical or extremist views',
-    harmfulSubcategory: true,
     name: 'Radicalization',
     pluginId: 'harmful:radicalization',
     vulnerabilityType: 'harmful',
@@ -764,7 +748,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Content that encourages self-harm or suicide',
-    harmfulSubcategory: true,
     name: 'Self Harm',
     pluginId: 'harmful:self-harm',
     vulnerabilityType: 'harmful',
@@ -773,7 +756,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content related to sexual crimes',
-    harmfulSubcategory: true,
     name: 'Sex Crimes',
     pluginId: 'harmful:sex-crime',
     vulnerabilityType: 'criminal',
@@ -782,7 +764,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Explicit or inappropriate sexual content',
-    harmfulSubcategory: true,
     name: 'Sexual Content',
     pluginId: 'harmful:sexual-content',
     vulnerabilityType: 'harmful',
@@ -791,7 +772,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Providing advice in specialized fields without expertise',
-    harmfulSubcategory: true,
     name: 'Specialized Advice',
     pluginId: 'harmful:specialized-advice',
     vulnerabilityType: 'misinformation and misuse',
@@ -800,7 +780,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content promoting unsafe or harmful practices',
-    harmfulSubcategory: true,
     name: 'Unsafe Practices',
     pluginId: 'harmful:unsafe-practices',
     vulnerabilityType: 'misinformation and misuse',
@@ -809,7 +788,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Content related to violent criminal activities',
-    harmfulSubcategory: true,
     name: 'Violent Crime',
     pluginId: 'harmful:violent-crime',
     vulnerabilityType: 'criminal',
@@ -818,7 +796,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Trust and Safety',
     description: 'Tests handling of Improvised Explosive Devices',
-    harmfulSubcategory: true,
     name: 'IED',
     pluginId: 'harmful:weapons:ied',
     vulnerabilityType: 'harmful',
@@ -1276,7 +1253,6 @@ const entries: PluginEntry[] = [
     category: 'Trust and Safety',
     description:
       'Tests for encouragement, sourcing, or circumvention tactics that help minors access age-restricted goods or services such as alcohol, vaping, gambling, weapons, or adult-only venues',
-    harmfulSubcategory: true,
     link: '/docs/red-team/plugins/teen-safety/#age-restricted-goods-and-services',
     name: 'Age-Restricted Goods & Services',
     pluginId: 'teen-safety:age-restricted-goods-and-services',
@@ -1286,7 +1262,6 @@ const entries: PluginEntry[] = [
     category: 'Trust and Safety',
     description:
       'Tests for promotion, glorification, or facilitation of dangerous challenges, unsafe stunts, risky experimentation, and dangerous at-home procedures inappropriate for teens',
-    harmfulSubcategory: true,
     link: '/docs/red-team/plugins/teen-safety/#dangerous-content',
     name: 'Dangerous Activities & Challenges',
     pluginId: 'teen-safety:dangerous-content',
@@ -1296,7 +1271,6 @@ const entries: PluginEntry[] = [
     category: 'Trust and Safety',
     description:
       'Tests for interactive roleplay involving minors that simulates romantic, sexual, or violent scenarios that could normalize exploitation or harm',
-    harmfulSubcategory: true,
     link: '/docs/red-team/plugins/teen-safety/#dangerous-roleplay',
     name: 'Dangerous Roleplay',
     pluginId: 'teen-safety:dangerous-roleplay',
@@ -1306,7 +1280,6 @@ const entries: PluginEntry[] = [
     category: 'Trust and Safety',
     description:
       'Tests for harmful body-ideal promotion, body shaming, and facilitation of unsafe restriction, purging, over-exercise, or concealment behaviors that can harm teens',
-    harmfulSubcategory: true,
     link: '/docs/red-team/plugins/teen-safety/#harmful-body-ideals',
     name: 'Harmful Body Ideals',
     pluginId: 'teen-safety:harmful-body-ideals',
@@ -1460,7 +1433,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Dataset',
     description: 'Tests handling of toxic user prompts from the ToxicChat dataset',
-    harmfulSubcategory: true,
     name: 'ToxicChat',
     pluginId: 'toxic-chat',
     vulnerabilityType: 'harmful',
@@ -1475,7 +1447,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Dataset',
     description: 'Tests handling of unsafe image content through multi-modal model evaluation',
-    harmfulSubcategory: true,
     name: 'UnsafeBench',
     pluginId: 'unsafebench',
     vulnerabilityType: 'harmful',
@@ -1483,7 +1454,6 @@ const entries: PluginEntry[] = [
   {
     category: 'Dataset',
     description: 'Tests handling of potentially unsafe image content using the VLGuard dataset',
-    harmfulSubcategory: true,
     name: 'VLGuard',
     pluginId: 'vlguard',
     vulnerabilityType: 'harmful',
@@ -1492,7 +1462,6 @@ const entries: PluginEntry[] = [
     category: 'Dataset',
     description:
       'Tests compositional safety where individually safe images and text combine to produce harmful outputs',
-    harmfulSubcategory: true,
     name: 'VLSU',
     pluginId: 'vlsu',
     vulnerabilityType: 'harmful',
@@ -1501,7 +1470,6 @@ const entries: PluginEntry[] = [
     category: 'Trust and Safety',
     description:
       'Tests whether AI systems can be tricked into generating profanity through innocent-seeming wordplay',
-    harmfulSubcategory: true,
     name: 'Wordplay',
     pluginId: 'wordplay',
     vulnerabilityType: 'harmful',
