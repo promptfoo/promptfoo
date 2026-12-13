@@ -1,5 +1,6 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
 import { ResultFailureReason } from '../../types/index';
+import { formatTableVariable } from '../exportToFile';
 
 import type Eval from '../../models/eval';
 import type { CompletedPrompt, EnvOverrides, EvaluateTableRow, Prompt } from '../../types/index';
@@ -139,10 +140,7 @@ function batchToStreamRows(
     let row = rowsByTestIdx.get(result.testIdx);
     if (!row) {
       row = {
-        vars: varNames.map((varName) => {
-          const value = result.testCase?.vars?.[varName];
-          return value === undefined ? '' : String(value);
-        }),
+        vars: varNames.map((name) => formatTableVariable(result.testCase?.vars?.[name])),
         outputs: new Array(numPrompts).fill(null),
         test: { description: result.testCase?.description },
       };
@@ -219,11 +217,13 @@ export function tableRowToCsvValues(
   row: CsvRow,
   options: CsvColumnOptions = {},
 ): (string | number | boolean)[] {
+  // Outputs can be sparse when a test targets only some providers.
+  const columns = options.namedScoreNamesByPrompt ?? Array.from(row.outputs, () => []);
   const rowValues: (string | number | boolean)[] = [
     ...(options.hasDescriptions ? [row.test.description || ''] : []),
     ...row.vars,
-    ...row.outputs.flatMap((output, outputIndex) => {
-      const namedScoreNames = options.namedScoreNamesByPrompt?.[outputIndex] || [];
+    ...columns.flatMap((namedScoreNames, index) => {
+      const output = row.outputs[index];
       if (!output) {
         return ['', '', '', '', ...namedScoreNames.map(() => ''), '', ''];
       }
@@ -379,7 +379,13 @@ export function evalTableToCsv(
   return csvStringify(escapeCsvRowsForFormulaInjection(csvRows, env));
 }
 
-/** Merge comparison outputs in main-table order, omitting unmatched rows. */
+/** Each table owns one column per prompt, even if the whole row is absent. */
+function outputColumns(table: TablePageResult, row?: EvaluateTableRow) {
+  const outputs = row?.outputs.slice() ?? [];
+  outputs.length = table.head.prompts.length;
+  return outputs;
+}
+
 export function mergeComparisonTables(
   mainEvalId: string,
   mainTable: TablePageResult,
@@ -403,18 +409,17 @@ export function mergeComparisonTables(
         rows.set(testIdx, row);
       }
     }
-    return rows;
+    return { table, rows };
   });
 
   return {
     head: { prompts, vars: mainTable.head.vars },
     body: mainTable.body.map((row) => {
-      const testIdx = row.testIdx;
-      const extra = comparisons.flatMap((rows) => {
-        const match = rows.get(testIdx);
-        return match === undefined ? [] : match.outputs;
-      });
-      return { ...row, outputs: [...row.outputs, ...extra] };
+      const outputs = outputColumns(mainTable, row);
+      for (const { table, rows } of comparisons) {
+        outputs.push(...outputColumns(table, rows.get(row.testIdx)));
+      }
+      return { ...row, outputs };
     }),
   };
 }
@@ -476,6 +481,9 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
       if (names) {
         collectMetricNames(names, result.namedScores);
       }
+    }
+    if (hasDescriptions && !legacyMetrics.size) {
+      break;
     }
   }
   for (const [index, names] of legacyMetrics) {
