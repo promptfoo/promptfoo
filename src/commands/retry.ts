@@ -2,11 +2,15 @@ import chalk from 'chalk';
 import dedent from 'dedent';
 import logger from '../logger';
 import { getFailedTestExitCode } from '../node/doEval';
-import { getErrorResultIds, retryCommand } from '../node/retry';
+import {
+  deleteErrorResults,
+  getErrorResultIds,
+  type RetryCommandOptions,
+  recalculatePromptMetrics,
+  retryCommand,
+} from '../node/retry';
 import { ConfigResolutionError, logConfigResolutionError } from '../util/config/load';
 import type { Command } from 'commander';
-
-import type { RetryCommandOptions } from '../node/retry';
 
 /**
  * Set up the retry command.
@@ -58,12 +62,6 @@ export function setupRetryCommand(program: Command) {
     });
 }
 
-// Preserve established command-module imports while the implementation lives in the node layer.
-export {
-  deleteErrorResults,
-  getErrorResultIds,
-  recalculatePromptMetrics,
-  retryCommand,
-} from '../node/retry';
-
 export type { RetryCommandOptions };
+// Preserve established command-module imports while the implementation lives in the node layer.
+export { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics, retryCommand };
