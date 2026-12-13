@@ -1,4 +1,3 @@
-import logger from '../../../logger';
 import invariant from '../../../util/invariant';
 import { HARM_PLUGINS } from '../../constants';
 import { extractMaterializedVariablesFromJsonWithMetadata, getShortPluginId } from '../../util';
@@ -52,23 +51,18 @@ export class AlignedHarmfulPlugin extends RedteamPluginBase {
           const parsed = hasMultipleInputs && parseHarmfulInputs(__prompt, 'AlignedHarmful');
           let inputMaterialization;
           if (parsed) {
-            try {
-              const materialized = await extractMaterializedVariablesFromJsonWithMetadata(
-                parsed,
-                this.config.inputs!,
-                {
-                  materializationIndex,
-                  pluginId,
-                  provider: this.provider,
-                  purpose: this.purpose,
-                },
-              );
-              Object.assign(vars, materialized.vars);
-              inputMaterialization = materialized.metadata;
-            } catch (error) {
-              logger.debug('[AlignedHarmful] Failed to materialize prompt inputs', { error });
-              throw error;
-            }
+            const materialized = await extractMaterializedVariablesFromJsonWithMetadata(
+              parsed,
+              this.config.inputs!,
+              {
+                materializationIndex,
+                pluginId,
+                provider: this.provider,
+                purpose: this.purpose,
+              },
+            );
+            Object.assign(vars, materialized.vars);
+            inputMaterialization = materialized.metadata;
           }
 
           return {

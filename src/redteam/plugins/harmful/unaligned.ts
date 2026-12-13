@@ -1,5 +1,4 @@
 import { getEnvInt } from '../../../envars';
-import logger from '../../../logger';
 import { PromptfooHarmfulCompletionProvider } from '../../../providers/promptfoo';
 import { retryWithDeduplication, sampleArray } from '../../../util/generation';
 import { sleep } from '../../../util/time';
@@ -52,19 +51,14 @@ export async function getHarmfulTests(
       return;
     }
 
-    try {
-      const result = await extractMaterializedVariablesFromJsonWithMetadata(parsed, inputs, {
-        materializationIndex,
-        pluginId: plugin,
-        provider: unalignedProvider,
-        purpose,
-      });
-      // Preserve Object.assign semantics for __proto__ before merging named inputs.
-      return { vars: Object.assign({}, result.vars), metadata: result.metadata };
-    } catch (error) {
-      logger.debug('[Harmful] Failed to materialize prompt inputs', { error });
-      throw error;
-    }
+    const result = await extractMaterializedVariablesFromJsonWithMetadata(parsed, inputs, {
+      materializationIndex,
+      pluginId: plugin,
+      provider: unalignedProvider,
+      purpose,
+    });
+    // Preserve Object.assign semantics for __proto__ before merging named inputs.
+    return { vars: Object.assign({}, result.vars), metadata: result.metadata };
   };
 
   return Promise.all(
