@@ -111,6 +111,9 @@ it('redacts credentials in complete provider URLs while keeping safe parameters'
   const url = 'http://example.com/api?cursor=sk-123456789012345678901234567890&safe=ok';
   const safe = 'http://example.com/api?cursor=%5BREDACTED%5D&safe=ok';
   expect(sanitizeProviderIdForLog(url)).toBe(safe);
+  expect(sanitizeProviderIdForLog(`/v1?api_key=fake&cursor=${'abc12345'.repeat(8)} (Model)`)).toBe(
+    '/v1?api_key=%5BREDACTED%5D&cursor=%5BREDACTED%5D',
+  );
   expect(sanitizeProviderIdForLog('/v1?api_key= (secret123)')).toBe('/v1?api_key=%5BREDACTED%5D');
   expect(
     sanitizeProviderIdForLog('https://user:pa (ss)@example.com/auth/opaquegateway7294/v1'),

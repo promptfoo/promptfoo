@@ -69,11 +69,12 @@ export function sanitizeProviderIdForLog(providerId: string): string {
   }
   // Sanitize the complete URL first: parentheses may be part of a password or query.
   const safe = sanitizeUrlForLogging(providerId);
-  const [prefix] = safe.split(/(?:\s|%20)(?:\(|%28)/, 1);
+  // URLSearchParams serializes spaces as "+" when redacting a query parameter.
+  const [prefix] = safe.split(/(?:[\s+]|%20)(?:\(|%28)/, 1);
   if (prefix === safe) {
     return safe;
   }
-  // A description can disguise an otherwise opaque credential at the end of the path.
+  // A description can disguise an opaque credential in the path or query.
   const masked = sanitizeUrlForLogging(prefix);
   return masked === prefix ? safe : masked;
 }
