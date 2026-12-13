@@ -660,7 +660,7 @@ The `tool-call-f1` assertion computes the [F1 score](https://en.wikipedia.org/wi
 
 `not-tool-call-f1` fails when F1 meets or exceeds the threshold. It reports `1 - F1` for weighted averages and test-level thresholds. For example, calling all three expected tools plus two others gives an F1 of `6/8 = 0.75`. At a threshold of `0.75`, `tool-call-f1` passes with a score of `0.75` and `not-tool-call-f1` fails with a score of `0.25`.
 
-This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
+This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, Amazon Nova tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
 In mixed text, JSON calls must start and end on their own lines and may span multiple lines. Inline JSON examples and Markdown code fences are ignored. Complete calls after an unfinished JSON fragment can still be scored.
 
