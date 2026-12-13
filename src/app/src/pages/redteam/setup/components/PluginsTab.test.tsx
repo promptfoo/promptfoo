@@ -10,7 +10,7 @@ import {
   MINIMAL_TEST_PLUGINS,
   RAG_PLUGINS,
 } from '@promptfoo/redteam/constants';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { load } from 'js-yaml';
 import { MemoryRouter } from 'react-router';
@@ -70,6 +70,17 @@ beforeEach(() => {
   useRedTeamConfig.setState(useRedTeamConfig.getInitialState(), true);
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   useRecentlyUsedPlugins.setState(useRecentlyUsedPlugins.getInitialState(), true);
+});
+
+it('saves the last intent edit when switching tabs before the debounce expires', async () => {
+  const user = renderPlugins(['bola', intent]);
+  await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
+  fireEvent.change(screen.getByDisplayValue('Find contacts'), { target: { value: 'New draft' } });
+  await user.click(screen.getByRole('tab', { name: /Custom Policies/ }));
+  expect(selected()).toEqual([
+    'bola',
+    { id: 'intent', config: { intent: ['New draft', 'Search mail'] } },
+  ]);
 });
 
 it('counts each kind of selection and preserves it while navigating tabs', async () => {
@@ -286,7 +297,17 @@ describe('editing plugin selections', () => {
         ...(config === undefined ? {} : { config }),
       };
       const other = { id: 'bola', numTests: 9, severity: 'low' };
-      const user = renderPlugins([plugin, other]);
+      const duplicate = config
+        ? [
+            {
+              id: plugin.id,
+              numTests: 1,
+              severity: 'low',
+              config: { indirectInjectionVar: 'original', systemPrompt: 'first' },
+            },
+          ]
+        : [];
+      const user = renderPlugins([...duplicate, plugin, other]);
       expect(next()).toHaveProperty('disabled', !config);
       const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
       await user.click(
@@ -299,6 +320,7 @@ describe('editing plugin selections', () => {
       await user.click(dialog.getByRole('button', { name: 'Save' }));
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(selected()).toEqual([
+        ...duplicate,
         { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } },
         other,
       ]);
