@@ -246,9 +246,15 @@ describe('useRedTeamConfig', () => {
     );
   });
 
-  it.each([{ apiKey: 'inline-key' }, { headers: { Authorization: 'Bearer inline-key' } }])(
+  it.each([
+    [{ apiKey: 'inline-key' }, { apiKey: '[Re-enter API key]' }],
+    [
+      { headers: { Authorization: 'Bearer inline-key' } },
+      { headers: { Authorization: '[Re-enter API key]' } },
+    ],
+  ])(
     'requires fresh keys instead of falling back to ambient credentials after stripping %j',
-    async (credentials) => {
+    async (credentials, masked) => {
       const gateway = {
         id: 'openai:chat:example',
         config: { apiBaseUrl: 'https://private.example.test/v1', ...credentials },
@@ -259,9 +265,7 @@ describe('useRedTeamConfig', () => {
       const tab = (await reloadConfigStores()).config;
       const restored = tab.getState().config;
       expect(getDraftCredentialError(restored)).toMatch(/target API key/);
-      expect(getRuntimeRedteamConfig(restored).targets).toMatchObject([
-        { config: { apiKey: '[Re-enter API key]' } },
-      ]);
+      expect(getRuntimeRedteamConfig(restored).targets).toMatchObject([{ config: masked }]);
       const reference = {
         ...gateway,
         config: { apiBaseUrl: gateway.config.apiBaseUrl, apiKey: '{{ env.GATEWAY_KEY }}' },
@@ -272,6 +276,15 @@ describe('useRedTeamConfig', () => {
       expect(getDraftCredentialError(readStoredConfig())).toBeNull();
       expect(readStoredConfig()).toMatchObject({ target: reference, provider: reference });
       expect(window.localStorage.getItem('redTeamConfig')).not.toContain('inline-key');
+    },
+  );
+
+  it.each(['apiUrl', 'baseUrl', 'gatewayUrl', 'apiHost', 'apiEndpoint', 'endpoint', 'url'])(
+    'protects credentials for gateway endpoint %s',
+    (name) => {
+      const config = { [name]: 'https://gateway.example.test', apiKey: 'private-test-key' };
+      useRedTeamConfig.getState().updateConfig('target', { id: 'custom', config });
+      expect(getDraftCredentialError(readStoredConfig())).toMatch(/target API key/);
     },
   );
 

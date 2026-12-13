@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import configUrl from './useRedTeamConfig.ts?url';
 import validationUrl from './useRedTeamTargetConfigValidation.ts?url';
 
@@ -138,6 +139,42 @@ it('requires re-entry after reloading gateway credentials supplied through provi
   await reload(tab);
   const config = { apiKey: '[Re-enter API key]' };
   expect(tab.config().config).toMatchObject({ target: { config }, provider: { config } });
+});
+
+it('requires a Portkey gateway key after reload even with an upstream key', async () => {
+  const tab = await openTab();
+  const id = 'portkey:example';
+  const portkeyApiBaseUrl = 'https://gateway.example.test/v1';
+  const apiKey = '{{ env.UPSTREAM_KEY }}';
+  const target = { id, config: { portkeyApiBaseUrl, apiKey, portkeyApiKey: 'target-secret' } };
+  const provider = {
+    id,
+    config: { apiKey, headers: { 'x-portkey-api-key': 'generator-secret' } },
+    env: { PORTKEY_API_BASE_URL: portkeyApiBaseUrl },
+  };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(tab.config().config).toMatchObject({ target, provider });
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+
+  await reload(tab);
+  const restored = structuredClone(tab.config().config);
+  expect(restored).toMatchObject({
+    target: { config: { apiKey, portkeyApiKey: '[Re-enter API key]' } },
+    provider: { config: { apiKey, headers: { 'x-portkey-api-key': '[Re-enter API key]' } } },
+  });
+  expect(getDraftCredentialError(restored)).toMatch(/target API key/);
+  const reference = {
+    id,
+    config: { portkeyApiBaseUrl, apiKey, portkeyApiKey: '{{ env.GATEWAY_KEY }}' },
+  };
+  tab.config().updateConfig('target', tab.structuredClone(reference));
+  expect(getDraftCredentialError(structuredClone(tab.config().config))).toMatch(
+    /test generation API key/,
+  );
+  tab.config().updateConfig('provider', tab.structuredClone(reference));
+  await reload(tab);
+  expect(tab.config().config).toMatchObject({ target: reference, provider: reference });
+  expect(getDraftCredentialError(structuredClone(tab.config().config))).toBeNull();
 });
 
 it('reconciles a corrected target by broadcast under storage pressure without sharing its credentials', async () => {

@@ -120,6 +120,19 @@ it('advances with an arbitrary custom route', async () => {
   expect(target()).toEqual(provider);
 });
 
+it('lets a restored gateway key be replaced in the provider editor', async () => {
+  const config = { portkeyApiBaseUrl: endpoint, portkeyApiKey: 'private-test-key' };
+  importTarget({ id: 'portkey:example', label: 'Gateway', config });
+  await useRedTeamConfig.persist.rehydrate();
+  const { replace, user } = wizard('config');
+  expect(JSON.parse(editor().value).portkeyApiKey).toBe('[Re-enter API key]');
+  const corrected = { ...config, portkeyApiKey: '{{ env.GATEWAY_KEY }}' };
+  await replace(editor(), JSON.stringify(corrected));
+  await user.click(next());
+  expect(details()).toBeVisible();
+  expect(exported().config).toEqual(corrected);
+});
+
 it('retains the selected server and key isolation after complete JSON and ID replacement', async () => {
   const { user, replace } = await select('Text Generation WebUI');
   const type = 'text-generation-webui';

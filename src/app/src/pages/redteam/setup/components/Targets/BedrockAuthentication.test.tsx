@@ -63,7 +63,7 @@ it('warns about overriding headers and removes the no-auth flag on an explicit m
     headers: config.headers,
     profile: '',
   });
-  expect(saved().headers).not.toHaveProperty('Authorization');
+  expect(saved().headers).toEqual({ Authorization: '[Re-enter API key]' });
 });
 
 it.each([
