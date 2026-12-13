@@ -182,6 +182,12 @@
       "groupName": "IBM packages"
     },
     {
+      "description": "Exclude the block-no-verify releases that miss prohibited flags in shell pattern removal (#13146). Test newer releases with the contributor hook fixtures.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["block-no-verify"],
+      "allowedVersions": "<1.4.7 || >=1.4.9"
+    },
+    {
       "description": "Hold ibm-cloud-sdk-core below 5.6.3 until upstream fixes JSON secret redaction with escaped quotes; 5.6.3 can expose secret suffixes in debug logs (#11472).",
       "matchPackageNames": ["ibm-cloud-sdk-core"],
       "allowedVersions": "<5.6.3"
