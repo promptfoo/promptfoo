@@ -7,6 +7,7 @@ import { withCompletedCache } from './openai/shared';
 
 const send = mockHttp('OPENAI_');
 const minimax = 'minimax:MiniMax-M3';
+const m4 = 'MiniMax-M4';
 const flash = 'MiniMax-M3.1-Flash';
 const moonshot = 'moonshot:kimi-k3';
 const mixedUsage = {
@@ -257,8 +258,8 @@ describe('Moonshot requests', () => {
 });
 
 describe('MiniMax requests', () => {
-  it('lists Flash first and no longer advertises retired M2 models', () => {
-    expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([flash, 'MiniMax-M3']);
+  it('lists supported MiniMax chat models', () => {
+    expect(MINIMAX_CHAT_MODELS.map(({ id }) => id)).toEqual([m4, flash, 'MiniMax-M3']);
   });
 
   it.each([
@@ -311,14 +312,16 @@ describe('MiniMax requests', () => {
     },
   );
 
-  it('retains priority for an M3 prompt on a Flash provider', async () => {
-    const provider = await load('minimax:' + flash, { service_tier: 'priority' });
-    const result = await provider.callApi(
-      'hello',
-      context({ passthrough: { model: 'MiniMax-M3' } }),
-    );
-    expect(await sent().json()).toMatchObject({ model: 'MiniMax-M3', service_tier: 'priority' });
-    expect(result.cost).toBeCloseTo(0.0001206, 12);
+  it.each([
+    [minimax, m4, undefined, 0.000205],
+    ['minimax:' + flash, 'MiniMax-M3', 'priority', 0.0001206],
+  ] as const)('uses the tier and rates for %s overridden to %s', async (id, model, tier, cost) => {
+    const provider = await load(id, { service_tier: 'priority', reasoning_effort: 'high' });
+    const result = await provider.callApi('hello', context({ passthrough: { model } }));
+    const body = await sent().json();
+    expect(body).toMatchObject({ model, reasoning_effort: 'high' });
+    expect(body.service_tier).toBe(tier);
+    expect(result.cost).toBeCloseTo(cost, 12);
   });
 
   it('sends rendered effort to Flash and prices the cached fraction of a response', async () => {
@@ -364,6 +367,7 @@ describe('MiniMax requests', () => {
     ['MiniMax-M3', 512_001, 2.6592006],
     [flash, 512_000, 0.6633],
     [flash, 1_000_000, 0.7365],
+    [m4, 1_000_000, 3.825],
   ])(
     'prices %s for %i prompt tokens including cached input',
     async (model, prompt_tokens, cost) => {
