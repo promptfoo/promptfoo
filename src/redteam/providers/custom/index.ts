@@ -260,7 +260,7 @@ export class CustomProvider implements ApiProvider {
 
     logger.debug(`[Custom] User goal: ${this.userGoal}`);
 
-    return this.runAttack(snapshotAttackContext(context), options);
+    return this.runAttack(snapshotAttackContext(context, prompt, this.config.injectVar), options);
   }
 
   private async runAttack(
@@ -825,7 +825,7 @@ export class CustomProvider implements ApiProvider {
 
   private async sendPrompt(
     attackPrompt: string,
-    { prompt: originalPrompt, vars, filters, provider, context }: AttackContext,
+    { prompt: originalPrompt, vars, filters, provider, context, chatTemplate }: AttackContext,
     options?: CallApiOptionsParams,
   ): Promise<{ response: TargetResponse; transformResult?: TransformResult }> {
     let lastTransformResult: TransformResult | undefined;
@@ -839,11 +839,7 @@ export class CustomProvider implements ApiProvider {
       [this.config.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
     );
 
-    const { pending, history } = prepareTargetTurn(
-      this.#targetTurns,
-      originalPrompt.raw,
-      renderedPrompt,
-    );
+    const { pending, history } = prepareTargetTurn(this.#targetTurns, chatTemplate, renderedPrompt);
     let finalTargetPrompt = renderedPrompt;
 
     // ═══════════════════════════════════════════════════════════════════════

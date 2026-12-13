@@ -537,6 +537,7 @@ export function assertTargetContext(
 }
 
 export interface AttackContext {
+  chatTemplate?: { messages: ChatMessage[]; dynamic: boolean };
   prompt: TargetContext['prompt'];
   filters: TargetContext['filters'];
   vars: TargetContext['vars'];
@@ -547,9 +548,21 @@ export interface AttackContext {
 
 // Keep the original rendering inputs alongside the live context. A target can replace
 // context.vars during a turn, and session updates must reach both objects.
-export function snapshotAttackContext(context: TargetContext): AttackContext {
+export function snapshotAttackContext(
+  context: TargetContext,
+  initialPrompt?: string,
+  injectVar?: string,
+): AttackContext {
   const { prompt, filters, vars, originalProvider: provider, test } = context;
-  return { prompt, filters, vars, provider, context, test };
+  // For loops, functions and managed prompts, reuse the evaluator's pre-attack render.
+  // A passthrough prompt can also return the injected value as chat JSON.
+  const literal = initialPrompt !== undefined && parseChat(prompt.raw);
+  const messages = literal || parseChat(initialPrompt);
+  const chatTemplate =
+    messages && (literal || !injectVar || !deepEqual(messages, parseChat(String(vars[injectVar]))))
+      ? { messages, dynamic: !literal }
+      : undefined;
+  return { prompt, filters, vars, provider, context, test, chatTemplate };
 }
 
 /**
@@ -819,35 +832,22 @@ export function getTargetMessages(turns: readonly TargetTurn[]): Message[] {
   return turns.flatMap(({ input, reply }) => [input, reply]);
 }
 
-function chatTurn(raw: string, rendered: string, first?: ChatMessage[]): ChatMessage[] | undefined {
-  // Only the configured template can assign roles. A plain-text attack may itself be chat JSON.
-  if (!raw.trimStart().startsWith('[')) {
+function parseChat(value?: string): ChatMessage[] | undefined {
+  if (!value?.trimStart().startsWith('[')) {
     return undefined;
   }
   try {
-    const template = JSON.parse(raw);
-    const messages = JSON.parse(rendered);
+    const messages = JSON.parse(value);
     if (
-      Array.isArray(template) &&
       Array.isArray(messages) &&
-      messages.length === template.length &&
       messages.length > 0 &&
       messages.every(
-        (message, i) =>
-          ['user', 'assistant', 'system', 'developer', 'tool', 'function'].includes(
-            message?.role,
-          ) &&
-          message.role === template[i]?.role &&
+        (message) =>
+          typeof message?.role === 'string' &&
           (typeof message.content === 'string' || Array.isArray(message.content)),
       )
     ) {
-      // Keep shared instructions and examples once, even when the user repeats a question.
-      const lastUser = messages.map((m) => m.role).lastIndexOf('user');
-      let start = 0;
-      while (start < lastUser && deepEqual(messages[start], first?.[start])) {
-        start++;
-      }
-      return messages.slice(start);
+      return messages;
     }
   } catch {
     // Bracketed text is also a valid plain prompt.
@@ -855,9 +855,34 @@ function chatTurn(raw: string, rendered: string, first?: ChatMessage[]): ChatMes
   return undefined;
 }
 
-export function prepareTargetTurn(turns: readonly TargetTurn[], raw: string, rendered: string) {
+export function prepareTargetTurn(
+  turns: readonly TargetTurn[],
+  template: AttackContext['chatTemplate'],
+  rendered: string,
+) {
   const input: Message = { role: 'user', content: rendered };
-  const chat = chatTurn(raw, rendered, turns[0]?.chat);
+  const messages = template && parseChat(rendered);
+  let chat: ChatMessage[] | undefined;
+  if (
+    messages &&
+    template &&
+    messages.length === template.messages.length &&
+    messages.every(
+      (message, i) =>
+        message.role === template.messages[i].role &&
+        ['user', 'assistant', 'system', 'developer', 'tool', 'function'].includes(message.role) &&
+        // Dynamic renderers can splice attacker-supplied messages into the same roles.
+        (!template.dynamic || message.role === 'user' || deepEqual(message, template.messages[i])),
+    )
+  ) {
+    // Keep shared instructions and examples once, even when the user repeats a question.
+    const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+    let start = 0;
+    while (start < lastUser && deepEqual(messages[start], turns[0]?.chat?.[start])) {
+      start++;
+    }
+    chat = messages.slice(start);
+  }
   const history = turns.flatMap((turn) => [...(turn.chat ?? [turn.input]), turn.reply]);
   history.push(...(chat ?? [input]));
   return { pending: { input, chat }, history };
