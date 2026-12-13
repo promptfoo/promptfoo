@@ -12,7 +12,6 @@ import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
-import { buildScenarioTests } from '../../evaluatorHelpers';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
 import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
@@ -1035,28 +1034,33 @@ async function selectScenarioTests(
   filters: FilterOptions,
   selection: ConfigOptions['scenarioSelection'],
 ) {
+  const { buildScenarioTests, getTestVarCombinations } = await import('../../evaluator/engine');
   const scenarios: Scenario[] = [];
-  const groups = new Map<TestCase['metadata'], TestCase[]>();
-  const defaults = { metadata: suite.defaultTest.metadata };
+  const { metadata, vars, options } = suite.defaultTest;
+  const defaults = {
+    metadata,
+    vars,
+    options: { disableVarExpansion: options?.disableVarExpansion },
+  };
   for (const scenario of suite.scenarios) {
     for (const data of scenario.config) {
-      const tests: TestCase[] = [];
       for (const test of buildScenarioTests(scenario, data, scenarios.length, defaults)) {
-        groups.set(test.metadata, tests);
-        suite.tests.push(test);
+        for (const vars of getTestVarCombinations(test)) {
+          suite.tests.push({ ...test, vars });
+        }
       }
-      scenarios.push({ ...scenario, config: [{}], tests });
+      scenarios.push({ ...scenario, config: [{}], tests: [] });
     }
   }
 
   const selected = selection
     ? restoreScenarioSelection(suite.tests, selection)
     : await filterTests(suite, filters);
-  // Each expanded row keeps its metadata object when runtime vars are restored.
   // Preserve groups so first-N and sampling still apply per scenario.
   const tests: TestCase[] = [];
   for (const test of selected) {
-    (groups.get(test.metadata) ?? tests).push(test);
+    const index = test.metadata?.__promptfoo?.scenarioIndex;
+    (scenarios[index]?.tests ?? tests).push(test);
   }
   return { tests, scenarios };
 }

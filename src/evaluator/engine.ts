@@ -13,7 +13,7 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { buildScenarioTests, runExtensionHook } from '../evaluatorHelpers';
+import { runExtensionHook } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -61,6 +61,8 @@ import {
   type Prompt,
   ResultFailureReason,
   type RunEvalOptions,
+  type Scenario,
+  type TestCase,
   type TestSuite,
   TestSuiteConfigSchema,
 } from '../types/index';
@@ -1033,6 +1035,37 @@ function getInitialTests(testSuite: TestSuite): AtomicTestCase[] {
   return testSuite.scenarios ? [] : [{} as AtomicTestCase];
 }
 
+// Result filters must see exactly the same rows as the evaluator.
+export function buildScenarioTests(
+  scenario: Scenario,
+  data: Scenario['config'][number],
+  scenarioIndex: number,
+  defaultTest?: TestCase,
+): AtomicTestCase[] {
+  return (scenario.tests || [{}]).map((test) => {
+    const metadata = { ...defaultTest?.metadata, ...data.metadata, ...test.metadata };
+    metadata.conversationId ??= `__scenario_${scenarioIndex}__`;
+    // Multiple scenarios can intentionally share a conversation.
+    metadata[PROMPTFOO_METADATA_KEY] = { ...metadata[PROMPTFOO_METADATA_KEY], scenarioIndex };
+
+    return {
+      ...defaultTest,
+      ...data,
+      ...test,
+      vars: { ...defaultTest?.vars, ...data.vars, ...test.vars },
+      options: { ...defaultTest?.options, ...data.options, ...test.options },
+      assert: [...(data.assert || []), ...(test.assert || [])],
+      metadata,
+    } as AtomicTestCase;
+  });
+}
+
+export function getTestVarCombinations(test: AtomicTestCase) {
+  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion
+    ? [test.vars]
+    : generateVarCombinations(test.vars || {});
+}
+
 async function prepareTestVariables(
   tests: AtomicTestCase[],
   testSuite: TestSuite,
@@ -1237,10 +1270,7 @@ function appendRunEvalOptionsForTestCase({
 }) {
   const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
   const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
-  const varCombinations =
-    getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-      ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+  const varCombinations = getTestVarCombinations(testCase);
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);

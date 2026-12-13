@@ -75,11 +75,6 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
   return deepEqual(vars1, vars2);
 }
 
-export function getScenarioId(test?: TestCase) {
-  const id = test?.metadata?.conversationId;
-  return typeof id === 'string' && /^__scenario_\d+__$/.test(id) ? id : undefined;
-}
-
 /**
  * Generate a unique key for a test case for deduplication purposes.
  * Excludes runtime variables and distinguishes strategies and scenarios
@@ -94,7 +89,8 @@ export function getTestCaseDeduplicationKey(testCase: TestCase): string {
   return JSON.stringify({
     vars: filteredVars,
     strategyId,
-    scenarioId: getScenarioId(testCase),
+    scenarioIndex: testCase.metadata?.__promptfoo?.scenarioIndex,
+    conversationId: testCase.metadata?.conversationId,
   });
 }
 
@@ -118,8 +114,15 @@ export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
 }
 
 export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase): boolean {
-  // Legacy reports without a testCase still match by vars and provider.
-  if (result.testCase && getScenarioId(result.testCase) !== getScenarioId(testCase)) {
+  // Older reports may only have the conversation ID, or no testCase at all.
+  const index = result.testCase?.metadata?.__promptfoo?.scenarioIndex;
+  if (index !== undefined && index !== testCase.metadata?.__promptfoo?.scenarioIndex) {
+    return false;
+  }
+  if (
+    result.testCase &&
+    result.testCase.metadata?.conversationId !== testCase.metadata?.conversationId
+  ) {
     return false;
   }
 

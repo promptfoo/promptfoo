@@ -13,13 +13,11 @@ import { runPython } from './python/pythonUtils';
 import telemetry from './telemetry';
 import {
   type ApiProvider,
-  type AtomicTestCase,
   type CompletedPrompt,
   type EvaluateResult,
   isApiProvider,
   type NunjucksFilterMap,
   type Prompt,
-  type Scenario,
   type TestCase,
   type TestSuite,
   type UnifiedConfig,
@@ -1048,27 +1046,4 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
   }
 
   return updatedContext;
-}
-
-// Result filters must see exactly the same rows as the evaluator.
-export function buildScenarioTests(
-  scenario: Scenario,
-  data: Scenario['config'][number],
-  scenarioIndex: number,
-  defaultTest?: TestCase,
-): AtomicTestCase[] {
-  return (scenario.tests || [{}]).map((test) => {
-    const metadata = { ...defaultTest?.metadata, ...data.metadata, ...test.metadata };
-    metadata.conversationId ??= `__scenario_${scenarioIndex}__`;
-
-    return {
-      ...defaultTest,
-      ...data,
-      ...test,
-      vars: { ...defaultTest?.vars, ...data.vars, ...test.vars },
-      options: { ...defaultTest?.options, ...data.options, ...test.options },
-      assert: [...(data.assert || []), ...(test.assert || [])],
-      metadata,
-    } as AtomicTestCase;
-  });
 }

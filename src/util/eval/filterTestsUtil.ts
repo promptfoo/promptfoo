@@ -3,12 +3,7 @@ import path from 'node:path';
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
-import {
-  deduplicateTestCases,
-  extractRuntimeVars,
-  filterRuntimeVars,
-  getScenarioId,
-} from '../../util/comparison';
+import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
 import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
@@ -36,6 +31,7 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   }
   return {
     ...test,
+    metadata: { ...defaultTest.metadata, ...test.metadata },
     vars: {
       ...defaultTest.vars,
       ...test.vars,
@@ -236,7 +232,10 @@ export async function filterTestsByResults(
     }
 
     // An unmatched configured scenario row is not a runtime-generated test.
-    if (getScenarioId(result.testCase)) {
+    if (
+      result.testCase.metadata?.__promptfoo?.scenarioIndex !== undefined ||
+      /^__scenario_\d+__$/.test(result.testCase.metadata?.conversationId)
+    ) {
       continue;
     }
     if (extractedTestFilter && !extractedTestFilter(result.testCase)) {

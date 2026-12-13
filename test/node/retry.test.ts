@@ -228,7 +228,10 @@ it('preserves errors when a replacement config excludes a recorded pair', async 
 });
 
 it('keeps report-selected scenario rows when retrying with a replacement config', async () => {
-  const selected = { ...testCase, metadata: { conversationId: '__scenario_0__' } };
+  const selected = {
+    ...testCase,
+    metadata: { conversationId: '__scenario_0__', __promptfoo: { scenarioIndex: 0 } },
+  };
   const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
   record.runtimeOptions = { filteredScenarios: true };
   await record.save();

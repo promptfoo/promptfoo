@@ -157,10 +157,11 @@ it('selects no cases from a valid empty results file', async () => {
 });
 
 it.each([
-  ['filterFailing', ['plain', '__scenario_0__', '__scenario_1__']],
-  ['filterFailingOnly', ['plain', '__scenario_0__']],
-  ['filterErrorsOnly', ['__scenario_1__']],
+  ['filterFailing', ['plain', 'east', 'west']],
+  ['filterFailingOnly', ['plain', 'east']],
+  ['filterErrorsOnly', ['west']],
 ] as const)('applies %s once across plain tests and expanded scenarios', async (flag, expected) => {
+  const ids = ['east', 'west', 'west'];
   const vars = { input: 'shared', lang: 'fr' };
   const file = resultsFile([
     { ...failed, testCase: failed, success: false, failureReason: ASSERT },
@@ -172,7 +173,10 @@ it.each([
     },
     ...[ASSERT, ERROR, NONE].map((failureReason, index) => ({
       vars,
-      testCase: { vars, metadata: { conversationId: `__scenario_${index}__` } },
+      testCase: {
+        vars,
+        metadata: { conversationId: ids[index], __promptfoo: { scenarioIndex: index } },
+      },
       success: failureReason === NONE,
       failureReason,
     })),
@@ -185,8 +189,11 @@ it.each([
       tests: [passed, failed],
       scenarios: [
         {
-          config: [0, 1, 2].map(() => ({ vars: { lang: 'fr' } })),
-          tests: [{ description: 'current', vars: { input: 'shared' } }, passed],
+          config: ids.map((conversationId) => ({
+            vars: { lang: 'fr' },
+            metadata: { conversationId },
+          })),
+          tests: [{ description: 'current', vars: { input: ['other', 'shared'] } }, passed],
         },
       ],
     },
