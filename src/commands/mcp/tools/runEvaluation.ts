@@ -175,18 +175,13 @@ export function registerRunEvaluationTool(server: McpServer) {
           }
         }
 
+        const path = configPath || 'promptfooconfig.yaml';
         const hasNumericPromptFilter = promptFilters && promptFilters.every((f) => /^\d+$/.test(f));
 
         // Manual filtering path: handle test case, prompt, and provider filtering locally
         // to avoid process.exit(1) and maintain MCP backwards compatibility
         if (testCaseIndices !== undefined || promptFilter || providerFilter) {
-          const configPaths = configPath ? [configPath] : ['promptfooconfig.yaml'];
-          const { config, testSuite } = await resolveConfigs(
-            {
-              config: configPaths,
-            },
-            defaultConfig,
-          );
+          const { config, testSuite } = await resolveConfigs({ config: [path] }, defaultConfig);
 
           const filteredTestSuite = { ...testSuite };
 
@@ -398,7 +393,7 @@ export function registerRunEvaluationTool(server: McpServer) {
         } else {
           // For simple cases without any filtering, use doEval directly
           const cmdObj = {
-            config: configPath ? [configPath] : ['promptfooconfig.yaml'],
+            config: [path],
             maxConcurrency,
             repeat,
             delay,
