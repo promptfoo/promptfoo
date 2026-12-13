@@ -2,49 +2,43 @@ import { renderMetricName } from '../assertions/index';
 
 import type { EvaluateResult, PromptMetrics } from '../types/index';
 
-export function accumulateNamedMetric(
-  accumulator: PromptMetrics,
-  row: Pick<EvaluateResult, 'gradingResult' | 'testCase'>,
-  metricName: string,
-  metricValue: number,
+export function accumulateNamedMetrics(
+  metrics: PromptMetrics,
+  row: Pick<EvaluateResult, 'namedScores' | 'gradingResult' | 'testCase'>,
 ): void {
-  const { gradingResult, testCase } = row;
-  const testVars = testCase?.vars || {};
-  const contributingAssertions =
-    gradingResult?.componentResults?.reduce((count, componentResult) => {
-      const renderedMetric = renderMetricName(componentResult.assertion?.metric, testVars);
-      return renderedMetric === metricName ? count + 1 : count;
-    }, 0) ?? 0;
+  const entries = Object.entries(row.namedScores ?? {});
+  if (entries.length === 0) {
+    return;
+  }
 
-  const assertionCount = contributingAssertions > 0 ? contributingAssertions : 1;
+  const counts = new Map<string, number>();
+  const vars = row.testCase?.vars ?? {};
+  for (const { assertion } of row.gradingResult?.componentResults ?? []) {
+    const key = renderMetricName(assertion?.metric, vars);
+    if (key !== undefined) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
 
   // Legacy rows store sums. Undo averaging only for metrics with an explicit weight.
-  const namedScoreWeights = gradingResult?.namedScoreWeights;
-  const hasNamedScoreWeight = Object.prototype.hasOwnProperty.call(
-    namedScoreWeights ?? {},
-    metricName,
-  );
-  const metricWeightTotal = hasNamedScoreWeight
-    ? (namedScoreWeights?.[metricName] ?? 0)
-    : assertionCount;
-
-  const weightedScoreTotal = hasNamedScoreWeight ? metricValue * metricWeightTotal : metricValue;
-
-  accumulator.namedScores[metricName] =
-    (accumulator.namedScores[metricName] ?? 0) + weightedScoreTotal;
-  accumulator.namedScoresCount[metricName] =
-    (accumulator.namedScoresCount[metricName] ?? 0) + assertionCount;
-
-  accumulator.namedScoreWeights ||= {};
-  accumulator.namedScoreWeights[metricName] =
-    (accumulator.namedScoreWeights[metricName] ?? 0) + metricWeightTotal;
+  const weights = row.gradingResult?.namedScoreWeights ?? {};
+  metrics.namedScoreWeights ??= {};
+  for (const [key, value] of entries) {
+    const count = counts.get(key) ?? 1;
+    const weighted = Object.hasOwn(weights, key);
+    const weight = weighted ? (weights[key] ?? 0) : count;
+    metrics.namedScores[key] =
+      (metrics.namedScores[key] ?? 0) + (weighted ? value * weight : value);
+    metrics.namedScoresCount[key] = (metrics.namedScoresCount[key] ?? 0) + count;
+    metrics.namedScoreWeights[key] = (metrics.namedScoreWeights[key] ?? 0) + weight;
+  }
 }
 
 export function backfillNamedScoreWeights(accumulator: PromptMetrics): void {
   accumulator.namedScoreWeights ||= {};
 
   for (const [metricName, assertionCount] of Object.entries(accumulator.namedScoresCount)) {
-    if (!Object.prototype.hasOwnProperty.call(accumulator.namedScoreWeights, metricName)) {
+    if (!Object.hasOwn(accumulator.namedScoreWeights, metricName)) {
       accumulator.namedScoreWeights[metricName] = assertionCount;
     }
   }
