@@ -4,7 +4,7 @@ import { request } from 'node:http';
 import opener from 'opener';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requestShareLogin } from '../../src/commands/shareBrowser';
-import { HOSTED_ORIGIN } from '../../src/hostedShare';
+import { HOSTED_ORIGIN } from '../../src/constants';
 import logger from '../../src/logger';
 
 vi.mock('opener');

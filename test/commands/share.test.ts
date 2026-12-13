@@ -281,7 +281,19 @@ describe('interactive hosted share', () => {
     await share();
     expect(messages('error')).toContain('conflicts with the saved Promptfoo login');
     const evaluation = await Eval.findById('eval-local');
-    await expect(createShareableUrl(evaluation!, { silent: true })).rejects.toThrow('conflicts');
+    await expect(createShareableUrl(evaluation!, { silent: true })).resolves.toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('respects a custom destination from the saved eval environment', async () => {
+    const evaluation = await Eval.findById('eval-local');
+    evaluation!.config.env = { PROMPTFOO_REMOTE_API_BASE_URL: api };
+    vi.spyOn(Eval, 'findById').mockResolvedValue(evaluation);
+    await share('eval-local');
+    expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+    cloudConfig.saveBrowserLogin(host, token, identity.user.email, 'org', 'project');
+    await share('eval-local');
+    expect(messages('error')).toContain('conflicts with the saved Promptfoo login');
     expect(send).not.toHaveBeenCalled();
   });
 

@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
 
 import opener from 'opener';
-import { HOSTED_ORIGIN } from '../hostedShare';
+import { HOSTED_ORIGIN } from '../constants';
 import logger from '../logger';
 
 const CALLBACK = '/promptfoo/callback';

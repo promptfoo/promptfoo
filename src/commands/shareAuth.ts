@@ -1,9 +1,10 @@
 import confirm from '@inquirer/confirm';
 import { z } from 'zod';
-import { getEnvBool, getEnvString, isNonInteractive } from '../envars';
+import { HOSTED_ORIGIN } from '../constants';
+import { getEnvBool, isNonInteractive } from '../envars';
 import { cloudConfig } from '../globalConfig/cloud';
 import { readGlobalConfig } from '../globalConfig/globalConfig';
-import { checkShareDestination, HOSTED_ORIGIN, hasHostedLogin } from '../hostedShare';
+import { hasCustomDestination, hasHostedLogin, hostedShareConflict } from '../hostedShare';
 import logger from '../logger';
 import { fetchWithProxy } from '../util/fetch/index';
 import { requestShareLogin } from './shareBrowser';
@@ -70,8 +71,9 @@ export async function ensureShareLogin(
   if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
     throw new Error('Sharing is disabled by PROMPTFOO_DISABLE_SHARING.');
   }
-  if (hasHostedLogin()) {
-    checkShareDestination(evaluation);
+  const conflict = hostedShareConflict(evaluation);
+  if (conflict) {
+    throw new Error(conflict);
   }
   if (
     isNonInteractive() ||
@@ -92,10 +94,7 @@ export async function ensureShareLogin(
     }
   } else if (
     sharingEnabled ||
-    getEnvBool('PROMPTFOO_SELF_HOSTED') ||
-    getEnvString('PROMPTFOO_REMOTE_API_BASE_URL') ||
-    getEnvString('PROMPTFOO_REMOTE_APP_BASE_URL') ||
-    getEnvString('PROMPTFOO_SHARING_APP_BASE_URL') ||
+    hasCustomDestination(evaluation) ||
     (saved?.appUrl && saved.appUrl !== HOSTED_ORIGIN) ||
     (typeof evaluation.config.sharing === 'object' && evaluation.config.sharing?.appBaseUrl)
   ) {

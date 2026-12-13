@@ -9,7 +9,7 @@ import { getDefaultShareViewBaseUrl, getShareApiBaseUrl, getShareViewBaseUrl } f
 import { getEnvBool, getEnvInt, getEnvString, isCI } from './envars';
 import { getUserEmail, setUserEmail } from './globalConfig/accounts';
 import { cloudConfig } from './globalConfig/cloud';
-import { checkShareDestination, hasHostedLogin } from './hostedShare';
+import { hasHostedLogin, hostedShareConflict } from './hostedShare';
 import logger, { isDebugEnabled } from './logger';
 import {
   getStripFlags,
@@ -852,8 +852,11 @@ export async function createShareableUrl(
     return null;
   }
 
-  if (hasHostedLogin()) {
-    checkShareDestination(evalRecord);
+  const conflict = hostedShareConflict(evalRecord);
+  if (conflict) {
+    // Background callers finish writing local reports even when sharing fails.
+    logger.error(conflict);
+    return null;
   }
 
   // Show org/team context before uploading (only when cloud is enabled and not silent)
@@ -964,6 +967,12 @@ export async function createShareableModelAuditUrl(
 ): Promise<string | null> {
   if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
     logger.debug('Skipping model audit share because PROMPTFOO_DISABLE_SHARING is enabled');
+    return null;
+  }
+
+  const conflict = hostedShareConflict();
+  if (conflict) {
+    logger.error(conflict);
     return null;
   }
 
