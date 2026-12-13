@@ -768,6 +768,10 @@ export async function runAssertions({
   const mainAssertResult = new AssertionsResult({
     threshold: test.threshold,
   });
+  if (test.assert.length === 1 && test.assert[0].type === 'select-best') {
+    // The comparison keeps the winner's score and zeros the others.
+    return mainAssertResult.testResult(assertScoringFunction, 1);
+  }
   const subAssertResults: AssertionsResult[] = [];
   const asserts: {
     assertion: Assertion;

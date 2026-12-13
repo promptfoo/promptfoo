@@ -224,6 +224,16 @@ function arrayCall(item: unknown) {
   return isObject(item.function) ? item.function : item;
 }
 
+// Nova serializes the toolUse payload without a type field.
+function isNovaToolCall(output: Record<string, unknown>): boolean {
+  return (
+    output.type === undefined &&
+    typeof output.toolUseId === 'string' &&
+    output.toolUseId.trim() !== '' &&
+    'input' in output
+  );
+}
+
 function collectToolNames(output: unknown, names: Set<string>): void {
   if (typeof output === 'string') {
     let parsed: unknown;
@@ -251,7 +261,7 @@ function collectToolNames(output: unknown, names: Set<string>): void {
       }
     }
   } else if (
-    (output.type === 'tool_use' || output.type === 'function_call') &&
+    (output.type === 'tool_use' || output.type === 'function_call' || isNovaToolCall(output)) &&
     typeof output.name === 'string'
   ) {
     names.add(output.name);
