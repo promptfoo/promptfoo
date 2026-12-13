@@ -20,12 +20,15 @@ import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import { EchoProvider } from '../../src/providers/echo';
+import { redteamProviderManager } from '../../src/redteam/providers/shared';
+import * as grading from '../../src/remoteGrading';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { createEvaluateResult } from '../factories/eval';
+import { createMockProvider } from '../factories/provider';
 import { clearEvalTables } from '../util/evalDb';
-import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 import type { Prompt, UnifiedConfig } from '../../src/types/index';
 
@@ -378,8 +381,65 @@ it('returns unresolved retries to library callers without setting an exit code',
   expect(process.exitCode).toBeUndefined();
 });
 
+it.each([
+  { name: 'opt-in', args: ['--remote'], remote: true },
+  { name: 'local credentials', args: [], remote: false },
+  { name: 'remote disabled', args: ['--remote'], disabled: 'true', remote: false },
+  { name: 'configured grader', args: ['--remote'], provider: 'echo', remote: false },
+])('respects $name for red team retries', async ({ args, remote, disabled, provider }) => {
+  onTestFinished(
+    mockProcessEnv({
+      OPENAI_API_KEY: 'local-key',
+      PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: disabled,
+    }),
+  );
+  const record = await create({
+    redteam: { provider },
+    tests: [
+      {
+        ...testCase,
+        metadata: { purpose: 'Answer store questions.', pluginId: 'competitors' },
+        assert: [{ type: 'promptfoo:redteam:competitors' }],
+      },
+    ],
+  });
+  await seed(record);
+  const verdict = { pass: true, score: 1, reason: 'No competitors mentioned.' };
+  const local = createMockProvider({ response: { output: JSON.stringify(verdict) } });
+  vi.spyOn(redteamProviderManager, 'getGradingProvider').mockResolvedValue(local);
+  const hosted = vi.spyOn(grading, 'doRemoteGrading').mockResolvedValue(verdict);
+  await cli(record.id, '--no-share', ...args);
+  expect(hosted).toHaveBeenCalledTimes(remote ? 1 : 0);
+  expect(local.callApi).toHaveBeenCalledTimes(remote ? 0 : 1);
+  expect(await getErrorResultIds(record.id)).toHaveLength(0);
+  expect(cliState.remote).toBeUndefined();
+});
+
+it.each([true, false])(
+  'scopes --remote to the current red team retry (red team: %s)',
+  async (redteam) => {
+    const record = await create(redteam ? { redteam: {} } : {});
+    await seed(record);
+    const started = createDeferred<boolean>();
+    const release = createDeferred<void>();
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+      started.resolve(Boolean(cliState.remote));
+      await release.promise;
+      return { output: 'Hello World' };
+    });
+    const retry = cli(record.id, '--remote', '--no-share');
+    try {
+      expect(await Promise.race([started.promise, retry])).toBe(redteam);
+      expect(cliState.remote).toBeUndefined();
+    } finally {
+      release.resolve();
+      await retry;
+    }
+  },
+);
+
 it('reports an interrupted evaluation in verbose mode and releases retry state', async () => {
-  const record = await create();
+  const record = await create({ redteam: {} });
   const id = await seed(record);
   const error = new Error('target unavailable');
   const log = vi.spyOn(logger, 'error');
@@ -388,7 +448,8 @@ it('reports an interrupted evaluation in verbose mode and releases retry state',
     excludedIds = cliState._retryErrorResultIds;
     throw error;
   });
-  await cli(record.id, '-v', '--max-concurrency', '3');
+  await cli(record.id, '-v', '--max-concurrency', '3', '--remote');
+  expect(cliState.remote).toBeUndefined();
   expect(excludedIds).toEqual([id]);
   expect(run.mock.calls[0][2]?.showProgressBar).toBe(false);
   expect(process.exitCode).toBe(1);

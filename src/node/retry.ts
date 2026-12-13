@@ -31,6 +31,7 @@ export interface RetryCommandOptions {
   maxConcurrency?: number;
   delay?: number;
   share?: boolean;
+  remote?: boolean;
 }
 
 function assertRetryProviderFilterMatched(
@@ -374,6 +375,9 @@ async function retryWithConfig(
   };
 
   try {
+    if (cmdObj.remote && originalEval.config.redteam && testSuite.redteam) {
+      cliState.remote = true;
+    }
     // Run the retry evaluation - this will only run ERROR test cases due to retry mode
     const retriedEval = await evaluate(testSuite, originalEval, evaluateOptions);
     const jsonlOutputPaths = getJsonlOutputPaths(originalEval.config.outputPath);

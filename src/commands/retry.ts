@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { getEnvInt } from '../envars';
 import logger from '../logger';
+import { getFailedTestExitCode } from '../node/doEval';
 import { getErrorResultIds, retryCommand } from '../node/retry';
 import { ConfigResolutionError, logConfigResolutionError } from '../util/config/load';
 import type { Command } from 'commander';
@@ -22,6 +22,7 @@ export function setupRetryCommand(program: Command) {
     .option('-v, --verbose', 'Verbose output')
     .option('--max-concurrency <number>', 'Maximum number of concurrent evaluations', parseInt)
     .option('--delay <number>', 'Delay between evaluations in milliseconds', parseInt)
+    .option('--remote', 'Prefer remote inference for red team retries')
     .option('--share', 'Share results to cloud (auto-shares when cloud is configured)')
     .option('--no-share', 'Do not share results to cloud')
     .action(async (evalId: string, cmdObj: RetryCommandOptions) => {
@@ -33,8 +34,7 @@ export function setupRetryCommand(program: Command) {
           logger.error(
             `Retry left ${remaining} error${remaining === 1 ? '' : 's'}. Review the results and run this command again after fixing the cause.`,
           );
-          const exitCode = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
-          process.exitCode = Number.isSafeInteger(exitCode) ? exitCode : 100;
+          process.exitCode = getFailedTestExitCode();
         } else {
           logger.info('No errors remain in this evaluation.');
         }
