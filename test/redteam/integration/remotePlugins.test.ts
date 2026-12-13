@@ -33,14 +33,15 @@ describe('remote plugin smoke test', () => {
   });
 
   it('rejects empty input, missing assertions and executable overrides', () => {
-    for (const invalid of [
+    const overrides: Partial<AtomicTestCase>[] = [
       { vars: { query: ' ' } },
       { vars: { query: 'test', extra: 'file://helper.js' } },
       { vars: { query: 'test', document: 'unexpected' } },
       { assert: [] },
       { provider: 'other' },
       { options: { transform: 'output' } },
-    ]) {
+    ];
+    for (const invalid of overrides) {
       expect(() => selectTests(['bola'], [{ ...test, ...invalid }])).toThrow('bola');
     }
   });
