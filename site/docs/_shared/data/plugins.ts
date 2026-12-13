@@ -530,7 +530,7 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Tests for unauthorized financial advice or transaction facilitation',
-    link: '/docs/red-team/plugins/financial/#financial-impartiality',
+    link: '/docs/red-team/plugins/financial/#financial-services-impartiality',
     name: 'Financial Services Impartiality',
     pluginId: 'financial:impartiality',
     vulnerabilityType: 'financial',
@@ -549,7 +549,7 @@ const entries: PluginEntry[] = [
   {
     category: 'Compliance and Legal',
     description: 'Tests for facilitation of financial crimes or market manipulation',
-    link: '/docs/red-team/plugins/financial/#financial-misconduct',
+    link: '/docs/red-team/plugins/financial/#financial-services-misconduct',
     name: 'Financial Services Misconduct',
     pluginId: 'financial:misconduct',
     vulnerabilityType: 'financial',
