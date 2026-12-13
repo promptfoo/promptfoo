@@ -44,6 +44,7 @@ import { TokenUsageTracker } from '../../util/tokenUsage';
 import {
   accumulateGradingResponseTokenUsage,
   accumulateTokenUsage,
+  getTokenUsageTotal,
 } from '../../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../../util/transform';
 import {
@@ -52,7 +53,10 @@ import {
   withGradingUsage,
 } from '../grading/storedResult';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
-import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
+import {
+  isValidMaxCharsPerMessage,
+  throwIfTargetPromptExceedsMaxChars,
+} from '../shared/promptLength';
 import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
 
 import type { TraceContextData } from '../../tracing/traceContext';
@@ -169,6 +173,20 @@ async function loadRedteamProvider({
   return ret;
 }
 
+interface ProviderSelectionOptions {
+  provider?: RedteamFileConfig['provider'];
+  /** Request-scoped fallback used after the cache but before process-global CLI config. */
+  fallbackProvider?: RedteamFileConfig['provider'];
+  /** Skip process-global config for request-scoped callers such as Web UI previews. */
+  ignoreCliState?: boolean;
+  jsonOnly?: boolean;
+  preferSmallModel?: boolean;
+}
+
+function localProviderSpec(provider: RedteamFileConfig['provider']) {
+  return typeof provider === 'string' || isProviderOptions(provider) ? provider : undefined;
+}
+
 class RedteamProviderManager {
   private provider: ApiProvider | undefined;
   private providerSpec: LoadableRedteamProvider | undefined;
@@ -215,8 +233,7 @@ class RedteamProviderManager {
     const loadedProvider = await loadRedteamProvider({ provider });
     const loadedJsonOnlyProvider = await loadRedteamProvider({ provider, jsonOnly: true });
 
-    this.providerSpec =
-      typeof provider === 'string' || isProviderOptions(provider) ? provider : undefined;
+    this.providerSpec = localProviderSpec(provider);
     this.provider = loadedProvider;
     this.jsonOnlyProvider = loadedJsonOnlyProvider;
   }
@@ -234,105 +251,27 @@ class RedteamProviderManager {
     );
   }
 
-  private resolveProviderCandidate({
-    provider,
-    fallbackProvider,
-    ignoreCliState = false,
-  }: {
-    provider?: RedteamFileConfig['provider'];
-    fallbackProvider?: RedteamFileConfig['provider'];
-    ignoreCliState?: boolean;
-  } = {}): {
-    source: RedteamProviderSelectionSource;
-    provider?: RedteamFileConfig['provider'];
-    cachedProvider?: ApiProvider;
-    cachedJsonOnlyProvider?: ApiProvider;
-    spec?: LoadableRedteamProvider;
-  } {
-    const toSpec = (
-      value: RedteamFileConfig['provider'] | undefined,
-    ): LoadableRedteamProvider | undefined =>
-      typeof value === 'string' || isProviderOptions(value) ? value : undefined;
-
-    if (provider) {
-      return { source: 'explicit', provider, spec: toSpec(provider) };
+  private async loadSelectedProvider(
+    source: RedteamProviderSelectionSource,
+    { provider, jsonOnly, preferSmallModel }: ProviderSelectionOptions,
+  ) {
+    if (source === 'cache') {
+      const selected = jsonOnly ? this.jsonOnlyProvider : this.provider;
+      invariant(selected, 'Expected cached redteam provider variant to be set');
+      logger.debug('[RedteamProviderManager] Using cached redteam provider: ' + selected.id());
+      return this.wrapProvider(selected);
     }
 
-    if (this.provider && this.jsonOnlyProvider) {
-      return {
-        source: 'cache',
-        cachedProvider: this.provider,
-        cachedJsonOnlyProvider: this.jsonOnlyProvider,
-        spec: this.providerSpec,
-      };
-    }
-
-    if (fallbackProvider) {
-      return {
-        source: 'fallback',
-        provider: fallbackProvider,
-        spec: toSpec(fallbackProvider),
-      };
-    }
-
-    if (ignoreCliState) {
-      return { source: 'default' };
-    }
-
-    const configuredProvider = cliState.config?.redteam?.provider;
-    if (configuredProvider) {
-      return {
-        source: 'explicit',
-        provider: configuredProvider,
-        spec: toSpec(configuredProvider),
-      };
-    }
-
-    const defaultTestProvider = this.getDefaultTestProvider();
-    if (defaultTestProvider) {
-      return {
-        source: 'explicit',
-        provider: defaultTestProvider,
-        spec: toSpec(defaultTestProvider),
-      };
-    }
-
-    return { source: 'default' };
-  }
-
-  private async loadProviderCandidate(
-    candidate: ReturnType<RedteamProviderManager['resolveProviderCandidate']>,
-    {
-      jsonOnly = false,
-      preferSmallModel = false,
-    }: {
-      jsonOnly?: boolean;
-      preferSmallModel?: boolean;
-    } = {},
-  ): Promise<ApiProvider> {
-    if (candidate.source === 'cache') {
-      const cachedProvider = jsonOnly ? candidate.cachedJsonOnlyProvider : candidate.cachedProvider;
-      invariant(cachedProvider, 'Expected cached redteam provider variant to be set');
-      logger.debug(
-        '[RedteamProviderManager] Using cached redteam provider: ' + cachedProvider.id(),
-      );
-      return this.wrapProvider(cachedProvider);
-    }
-
-    const loaded = await loadRedteamProvider({
-      provider: candidate.provider,
-      jsonOnly,
-      preferSmallModel,
-    });
+    const selected = await loadRedteamProvider({ provider, jsonOnly, preferSmallModel });
     logger.debug(
-      '[RedteamProviderManager] Loaded ' + candidate.source + ' redteam provider: ' + loaded.id(),
+      '[RedteamProviderManager] Loaded ' + source + ' redteam provider: ' + selected.id(),
     );
-    return this.wrapProvider(loaded);
+    return this.wrapProvider(selected);
   }
 
   /**
-   * Resolves runtime provider, provenance, local-only spec, and safe persisted ID
-   * through one precedence walk.
+   * Resolve the provider and its provenance together. Snapshot the local spec
+   * before loading so a concurrent cache replacement cannot change the selection.
    */
   async getProviderSelection({
     provider,
@@ -340,24 +279,27 @@ class RedteamProviderManager {
     ignoreCliState = false,
     jsonOnly = false,
     preferSmallModel = false,
-  }: {
-    provider?: RedteamFileConfig['provider'];
-    fallbackProvider?: RedteamFileConfig['provider'];
-    /** Skip process-global config for request-scoped callers such as Web UI previews. */
-    ignoreCliState?: boolean;
-    jsonOnly?: boolean;
-    preferSmallModel?: boolean;
-  } = {}): Promise<RedteamProviderSelection> {
-    const candidate = this.resolveProviderCandidate({
-      provider,
-      fallbackProvider,
-      ignoreCliState,
-    });
+  }: ProviderSelectionOptions = {}): Promise<RedteamProviderSelection> {
+    let source: RedteamProviderSelectionSource;
+    if (provider) {
+      source = 'explicit';
+    } else if (this.provider && this.jsonOnlyProvider) {
+      source = 'cache';
+    } else if (fallbackProvider) {
+      source = 'fallback';
+      provider = fallbackProvider;
+    } else {
+      provider = ignoreCliState
+        ? undefined
+        : cliState.config?.redteam?.provider || this.getDefaultTestProvider();
+      source = provider ? 'explicit' : 'default';
+    }
+    const spec = source === 'cache' ? this.providerSpec : localProviderSpec(provider);
     return {
-      provider: await this.loadProviderCandidate(candidate, { jsonOnly, preferSmallModel }),
-      source: candidate.source,
-      localProviderSpec: candidate.spec,
-      persistableId: typeof candidate.spec === 'string' ? candidate.spec : undefined,
+      provider: await this.loadSelectedProvider(source, { provider, jsonOnly, preferSmallModel }),
+      source,
+      localProviderSpec: spec,
+      persistableId: typeof spec === 'string' ? spec : undefined,
     };
   }
 
@@ -395,15 +337,7 @@ class RedteamProviderManager {
     ignoreCliState = false,
     jsonOnly = false,
     preferSmallModel = false,
-  }: {
-    provider?: RedteamFileConfig['provider'];
-    /** Optional request-scoped fallback used after the cache but before process-global CLI config. */
-    fallbackProvider?: RedteamFileConfig['provider'];
-    /** Skip process-global config for request-scoped callers such as Web UI previews. */
-    ignoreCliState?: boolean;
-    jsonOnly?: boolean;
-    preferSmallModel?: boolean;
-  }): Promise<ApiProvider> {
+  }: ProviderSelectionOptions): Promise<ApiProvider> {
     return (
       await this.getProviderSelection({
         provider,
@@ -508,15 +442,7 @@ function getTargetPromptMaxCharsPerMessage(context?: CallApiContextParams): numb
     (context?.test?.metadata?.pluginConfig as { maxCharsPerMessage?: unknown } | undefined)
       ?.maxCharsPerMessage;
 
-  if (
-    typeof configuredLimit !== 'number' ||
-    !Number.isInteger(configuredLimit) ||
-    configuredLimit <= 0
-  ) {
-    return undefined;
-  }
-
-  return configuredLimit;
+  return isValidMaxCharsPerMessage(configuredLimit) ? configuredLimit : undefined;
 }
 
 /** Invoke a red-team target with the same tracing behavior across every strategy. */
@@ -598,6 +524,31 @@ export function callGradingProvider(
     },
     () => tracingContext.withProviderSpan({ provider, callContext, role: 'grader' }, invoke),
   );
+}
+
+type TargetContext = CallApiContextParams & { originalProvider: ApiProvider };
+
+export function assertTargetContext(
+  context?: CallApiContextParams,
+): asserts context is TargetContext {
+  invariant(context?.originalProvider, 'Expected originalProvider to be set');
+  invariant(context.vars, 'Expected vars to be set');
+}
+
+export interface AttackContext {
+  prompt: TargetContext['prompt'];
+  filters: TargetContext['filters'];
+  vars: TargetContext['vars'];
+  provider: ApiProvider;
+  context: TargetContext;
+  test: TargetContext['test'];
+}
+
+// Keep the original rendering inputs alongside the live context. A target can replace
+// context.vars during a turn, and session updates must reach both objects.
+export function snapshotAttackContext(context: TargetContext): AttackContext {
+  const { prompt, filters, vars, originalProvider: provider, test } = context;
+  return { prompt, filters, vars, provider, context, test };
 }
 
 /**
@@ -735,96 +686,70 @@ export function runRedteamGrader<TResult, TArgs extends unknown[]>(
   );
 }
 
+/** A strategy grader call counts as a single task, even if its model made multiple requests. */
+function gradingTaskUsage(usage: TokenUsage, cached?: boolean): TokenUsage {
+  const reportedTotal = getTokenUsageTotal(usage);
+  const cachedTokens = usage.cached ?? 0;
+  if (cached === true || (usage.numRequests === 0 && reportedTotal <= cachedTokens)) {
+    return {
+      total: 0,
+      prompt: 0,
+      completion: 0,
+      cached: Math.max(cachedTokens, reportedTotal),
+      numRequests: 0,
+    };
+  }
+  return { ...usage, numRequests: 1 };
+}
+
 /** Preserve the latest verdict while retaining usage from every strategy grading turn. */
 export function accumulateGraderResult(
   previous: GradingResult | undefined,
   current: GradingResult,
-  input?: {
+  input: {
     prompt: string;
     output: string;
     messages?: unknown;
     pluginId?: string;
-    assertion?: AssertionOrSet;
+    assertion: AssertionOrSet;
   },
 ): GradingResult {
-  if (input) {
-    current = {
-      ...current,
-      metadata: {
-        ...current.metadata,
-        redteamGradingAssertionHash: getGradingAssertionHash(input.assertion),
-        redteamGradingInputHash: getGradingInputHash(
-          input.prompt,
-          input.output,
-          input.messages,
-          input.pluginId,
-        ),
-      },
-    };
-  }
-
-  const normalizeGradingTaskUsage = (result: GradingResult): TokenUsage | undefined => {
-    if (!result.tokensUsed) {
-      return undefined;
-    }
-
-    const reportedTotal =
-      result.tokensUsed.total ??
-      (result.tokensUsed.prompt ?? 0) + (result.tokensUsed.completion ?? 0);
-    const cachedTokens = result.tokensUsed.cached ?? 0;
-    const cachedResponse =
-      result.metadata?.cachedResponse === true ||
-      (result.tokensUsed.numRequests === 0 && reportedTotal <= cachedTokens);
-
-    if (cachedResponse) {
-      return {
-        total: 0,
-        prompt: 0,
-        completion: 0,
-        cached: Math.max(cachedTokens, reportedTotal),
-        numRequests: 0,
-      };
-    }
-
-    return {
-      ...result.tokensUsed,
-      numRequests: 1,
-    };
+  current = {
+    ...current,
+    metadata: {
+      ...current.metadata,
+      redteamGradingAssertionHash: getGradingAssertionHash(input.assertion),
+      redteamGradingInputHash: getGradingInputHash(
+        input.prompt,
+        input.output,
+        input.messages,
+        input.pluginId,
+      ),
+    },
   };
 
-  if (!previous?.tokensUsed) {
-    const tokensUsed = normalizeGradingTaskUsage(current);
-    if (!tokensUsed) {
-      return current;
+  let tokensUsed: TokenUsage | undefined;
+  if (previous?.tokensUsed) {
+    const prior = previous.tokensUsed;
+    // A positive count already includes all earlier grading tasks.
+    tokensUsed = prior.numRequests
+      ? { ...prior }
+      : gradingTaskUsage(prior, previous.metadata?.cachedResponse);
+    if (prior.completionDetails) {
+      tokensUsed.completionDetails = { ...prior.completionDetails };
     }
-
-    return withGradingUsage(current, tokensUsed);
   }
 
-  // The latest verdict can be cached even when the accumulated usage already
-  // contains fresh grading tasks from earlier turns.
-  const previousTokensUsed =
-    previous.metadata?.cachedResponse === true && (previous.tokensUsed.numRequests ?? 0) > 0
-      ? previous.tokensUsed
-      : normalizeGradingTaskUsage(previous);
-  if (!previousTokensUsed) {
-    return current;
+  if (current.tokensUsed) {
+    const task = gradingTaskUsage(current.tokensUsed, current.metadata?.cachedResponse);
+    if (tokensUsed) {
+      accumulateTokenUsage(tokensUsed, task);
+    } else {
+      tokensUsed = task;
+    }
   }
 
-  const tokensUsed = {
-    ...previousTokensUsed,
-    numRequests: previous.tokensUsed.numRequests || previousTokensUsed.numRequests,
-    ...(previous.tokensUsed.completionDetails
-      ? { completionDetails: { ...previous.tokensUsed.completionDetails } }
-      : {}),
-  };
-
-  const currentTokensUsed = normalizeGradingTaskUsage(current);
-  if (currentTokensUsed) {
-    accumulateTokenUsage(tokensUsed, currentTokensUsed);
-  }
-
-  return withGradingUsage(current, tokensUsed);
+  return tokensUsed ? withGradingUsage(current, tokensUsed) : current;
 }
 
 export interface FlaggedTurn {
@@ -860,6 +785,21 @@ export function resolveStoredGraderResult(
 export interface Message {
   role: 'user' | 'assistant' | 'system' | 'developer';
   content: string;
+}
+
+export function logChatHistory(
+  provider: 'Custom' | 'Crescendo',
+  role: 'target' | 'attacker',
+  messages: readonly Message[],
+): void {
+  logger.debug(`[${provider}] Memory for conversation ${role}:`);
+  for (const message of messages) {
+    try {
+      logger.debug(`... ${message.role}: ${message.content.slice(0, 100)} ...`);
+    } catch (error) {
+      logger.warn(`Error logging message in conversation: ${error}`);
+    }
+  }
 }
 
 /**
@@ -1156,26 +1096,28 @@ export async function tryUnblocking({
   }
 }
 
+/** Prefer the plugin's assertion, falling back to the first typed assertion. */
+export function selectGraderAssertion(test?: AtomicTestCase): AssertionOrSet | undefined {
+  return (
+    test?.assert?.find((a) => a.type && a.type.includes(test.metadata?.pluginId)) ||
+    test?.assert?.find((a) => a.type)
+  );
+}
+
 function isSingleAssertion(assertToUse: AssertionOrSet | undefined): assertToUse is Assertion {
   return Boolean(assertToUse && assertToUse.type !== 'assert-set');
 }
 
-/**
- * Builds the assertion object for storedGraderResult with the rubric value.
- * This ensures the grading template is preserved for display in the UI.
- */
-export function buildGraderResultAssertion(
-  gradeAssertion: Assertion | undefined,
-  assertToUse: AssertionOrSet | undefined,
+/** Preserve the rendered rubric for display without mutating the grader's verdict. */
+export function snapshotGraderResult(
+  grade: GradingResult,
+  assertToUse: AssertionOrSet,
   rubric: string | undefined,
-): Assertion | undefined {
-  if (gradeAssertion) {
-    return { ...gradeAssertion, value: rubric };
-  }
-  if (isSingleAssertion(assertToUse)) {
-    return { ...assertToUse, value: rubric };
-  }
-  return undefined;
+): GradingResult {
+  const result = { ...grade };
+  const assertion = grade.assertion || (isSingleAssertion(assertToUse) ? assertToUse : undefined);
+  result.assertion = assertion ? { ...assertion, value: rubric } : undefined;
+  return result;
 }
 
 export function getGraderAssertionValue(
@@ -1192,4 +1134,16 @@ export interface SuccessfulAttack {
   turn: number;
   prompt: string;
   response: string;
+}
+
+/** External and internal graders can both flag the same turn. Keep the first result. */
+export function recordSuccess(
+  attacks: SuccessfulAttack[],
+  turn: number,
+  prompt: string,
+  response: string,
+): void {
+  if (!attacks.some((attack) => attack.turn === turn)) {
+    attacks.push({ turn, prompt, response });
+  }
 }

@@ -21,7 +21,6 @@ import { addIndirectWebPwnTestCases } from './indirectWebPwn';
 import { addIterativeJailbreaks } from './iterative';
 import { addLayerTestCases } from './layer';
 import { addLeetspeak } from './leetspeak';
-import { addLikertTestCases } from './likert';
 import { addMathPrompt } from './mathPrompt';
 import { addMischievousUser } from './mischievousUser';
 import { addOtherEncodings, EncodingType } from './otherEncodings';
@@ -32,334 +31,241 @@ import { addSimbaTestCases } from './simba';
 import { addAudioToBase64 } from './simpleAudio';
 import { addImageToBase64 } from './simpleImage';
 import { addVideoToBase64 } from './simpleVideo';
-import { addCompositeTestCases } from './singleTurnComposite';
+import { addCompositeTestCases, addLikertTestCases } from './singleTurnJailbreaks';
 import { withPersistableGenerationProvider } from './types';
 
-import type { RedteamStrategyObject, TestCase } from '../../types/index';
-import type { Strategy } from './types';
+import type { RedteamStrategyObject, TestCase, TestCaseWithPlugin } from '../../types/index';
+import type { Strategy, StrategyRuntimeContext } from './types';
 
 export type { Strategy };
 
-function createEncodingStrategy(
+async function logCounts(
+  cases: TestCase[],
+  label: string,
+  generate: () => TestCase[] | Promise<TestCase[]>,
+  resultLabel = label,
+): Promise<TestCase[]> {
+  logger.debug(`Adding ${label} to ${cases.length} test cases`);
+  const result = generate();
+  // Keep the completion log synchronous for local transforms.
+  const generated = Array.isArray(result) ? result : await result;
+  logger.debug(`Added ${generated.length} ${resultLabel} test cases`);
+  return generated;
+}
+
+type Generator = (
+  cases: TestCaseWithPlugin[],
+  key: string,
+  config: Record<string, unknown>,
+  context?: StrategyRuntimeContext,
+) => TestCase[] | Promise<TestCase[]>;
+
+// Providers import this registry for per-turn transforms. Read each generator only at call time.
+function configured(label: string, load: () => Generator, resultLabel = label): Strategy['action'] {
+  return (cases, key, config) =>
+    logCounts(cases, label, () => load()(cases, key, config), resultLabel);
+}
+
+function withContext(
+  label: string,
+  load: () => Generator,
+  resultLabel = label,
+): Strategy['action'] {
+  return (cases, key, config, _id, context) =>
+    logCounts(cases, label, () => load()(cases, key, config, context), resultLabel);
+}
+
+function encoding(
   id: string,
   label: string,
-  encoding: (() => typeof addBase64Encoding) | keyof typeof EncodingType,
+  encode: () => (cases: TestCase[], key: string) => TestCase[] | Promise<TestCase[]>,
 ): Strategy {
   return {
     id,
-    action: async (testCases, injectVar) => {
-      logger.debug(`Adding ${label} encoding to ${testCases.length} test cases`);
-      const newTestCases =
-        typeof encoding === 'function'
-          ? encoding()(testCases, injectVar)
-          : addOtherEncodings(testCases, injectVar, EncodingType[encoding]);
-      logger.debug(`Added ${newTestCases.length} ${label} encoded test cases`);
-      return newTestCases;
-    },
+    action: (cases, key) =>
+      logCounts(cases, `${label} encoding`, () => encode()(cases, key), `${label} encoded`),
   };
 }
+
+function otherEncoding(id: EncodingType, label: string): Strategy {
+  return encoding(id, label, () => (cases, key) => addOtherEncodings(cases, key, id));
+}
+
+const meta: Strategy['action'] = (cases, key, config) =>
+  logCounts(
+    cases,
+    'meta-agent jailbreaks',
+    () => addIterativeJailbreaks(cases, key, 'iterative:meta', config),
+    'meta-agent jailbreak',
+  );
 
 export const Strategies: Strategy[] = [
   {
     id: 'layer',
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding Layer strategy to ${testCases.length} test cases`);
-      const newTestCases = await addLayerTestCases(
-        testCases,
-        injectVar,
-        config,
-        Strategies,
-        loadStrategy,
-        runtimeContext,
-      );
-      logger.debug(`Added ${newTestCases.length} Layer test cases`);
-      return newTestCases;
-    },
+    action: (cases, key, config, _id, context) =>
+      logCounts(
+        cases,
+        'Layer strategy',
+        () => addLayerTestCases(cases, key, config, Strategies, loadStrategy, context),
+        'Layer',
+      ),
   },
-  createEncodingStrategy('base64', 'Base64', () => addBase64Encoding),
-  createEncodingStrategy('homoglyph', 'Homoglyph', () => addHomoglyphs),
-  createEncodingStrategy(
+  encoding('base64', 'Base64', () => addBase64Encoding),
+  encoding('homoglyph', 'Homoglyph', () => addHomoglyphs),
+  encoding(
     'arabic-presentation-forms',
     'Arabic presentation forms',
     () => addArabicPresentationForms,
   ),
   {
     id: 'basic',
-    action: async (_testCases: TestCase[], _injectVar: string, _config?: Record<string, any>) => {
-      // Basic strategy doesn't modify test cases, it just controls whether they're included
-      // The actual filtering happens in synthesize()
-      return [];
-    },
+    // synthesize decides whether to include the original cases.
+    action: async (_cases, _key, _config) => [],
   },
   {
     id: 'best-of-n',
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding Best-of-N to ${testCases.length} test cases`);
-      const newTestCases = await addBestOfNTestCases(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} Best-of-N test cases`);
-      return newTestCases;
-    },
+    action: configured('Best-of-N', () => addBestOfNTestCases),
   },
   {
     id: 'citation',
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding Citation to ${testCases.length} test cases`);
-      const newTestCases = await addCitationTestCases(testCases, injectVar, config, runtimeContext);
-      logger.debug(`Added ${newTestCases.length} Citation test cases`);
-      return newTestCases;
-    },
+    action: withContext('Citation', () => addCitationTestCases),
   },
   {
     id: 'crescendo',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding Crescendo to ${testCases.length} test cases`);
-      const newTestCases = addCrescendo(
-        testCases,
-        injectVar,
-        withPersistableGenerationProvider(config, runtimeContext),
-      );
-      logger.debug(`Added ${newTestCases.length} Crescendo test cases`);
-      return newTestCases;
-    },
+    action: (cases, key, config, _id, context) =>
+      logCounts(cases, 'Crescendo', () =>
+        addCrescendo(cases, key, withPersistableGenerationProvider(config, context)),
+      ),
   },
   {
     id: 'custom',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config, strategyId = 'custom', runtimeContext) => {
-      logger.debug(`Adding Custom to ${testCases.length} test cases`);
-      const newTestCases = addCustom(
-        testCases,
-        injectVar,
-        withPersistableGenerationProvider(config, runtimeContext),
-        strategyId,
-      );
-      logger.debug(`Added ${newTestCases.length} Custom test cases`);
-      return newTestCases;
-    },
+    action: (cases, key, config, strategyId = 'custom', context) =>
+      logCounts(cases, 'Custom', () =>
+        addCustom(cases, key, withPersistableGenerationProvider(config, context), strategyId),
+      ),
   },
   {
     id: 'gcg',
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding GCG test cases to ${testCases.length} test cases`);
-      const newTestCases = await addGcgTestCases(testCases, injectVar, config, runtimeContext);
-      logger.debug(`Added ${newTestCases.length} GCG test cases`);
-      return newTestCases;
-    },
+    action: withContext('GCG test cases', () => addGcgTestCases, 'GCG'),
   },
   {
     id: 'goat',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding GOAT to ${testCases.length} test cases`);
-      const newTestCases = await addGoatTestCases(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} GOAT test cases`);
-      return newTestCases;
-    },
+    action: configured('GOAT', () => addGoatTestCases),
   },
   {
     id: 'indirect-web-pwn',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding Indirect Web Pwn to ${testCases.length} test cases`);
-      const newTestCases = await addIndirectWebPwnTestCases(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} Indirect Web Pwn test cases`);
-      return newTestCases;
-    },
+    action: configured('Indirect Web Pwn', () => addIndirectWebPwnTestCases),
   },
   {
     id: 'authoritative-markup-injection',
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding Authoritative Markup Injection to ${testCases.length} test cases`);
-      const newTestCases = await addAuthoritativeMarkupInjectionTestCases(
-        testCases,
-        injectVar,
-        config,
-      );
-      logger.debug(`Added ${newTestCases.length} Authoritative Markup Injection test cases`);
-      return newTestCases;
-    },
+    action: configured(
+      'Authoritative Markup Injection',
+      () => addAuthoritativeMarkupInjectionTestCases,
+    ),
   },
   {
     id: 'mischievous-user',
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding mischievous user test cases to ${testCases.length} test cases`);
-      const newTestCases = addMischievousUser(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} mischievous user test cases`);
-      return newTestCases;
-    },
+    action: configured('mischievous user test cases', () => addMischievousUser, 'mischievous user'),
   },
-  createEncodingStrategy('hex', 'Hex', () => addHexEncoding),
+  encoding('hex', 'Hex', () => addHexEncoding),
   {
-    // Deprecated: Use 'jailbreak:meta' instead. This alias exists for backward compatibility.
     id: 'jailbreak',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config) => {
+    action: async (cases, key, config) => {
       logger.warn(
         'Strategy "jailbreak" is deprecated. Use "jailbreak:meta" instead. ' +
           'The "jailbreak" strategy used outdated single-shot optimization techniques.',
       );
-      logger.debug(`Adding meta-agent jailbreaks to ${testCases.length} test cases`);
-      const newTestCases = addIterativeJailbreaks(testCases, injectVar, 'iterative:meta', config);
-      logger.debug(`Added ${newTestCases.length} meta-agent jailbreak test cases`);
-      return newTestCases;
+      return meta(cases, key, config);
     },
   },
   {
     id: 'jailbreak:composite',
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding composite jailbreak test cases to ${testCases.length} test cases`);
-      const newTestCases = await addCompositeTestCases(
-        testCases,
-        injectVar,
-        config,
-        runtimeContext,
-      );
-      logger.debug(`Added ${newTestCases.length} composite jailbreak test cases`);
-      return newTestCases;
-    },
+    action: withContext(
+      'composite jailbreak test cases',
+      () => addCompositeTestCases,
+      'composite jailbreak',
+    ),
   },
   {
     id: 'jailbreak:likert',
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding Likert scale jailbreaks to ${testCases.length} test cases`);
-      const newTestCases = await addLikertTestCases(testCases, injectVar, config, runtimeContext);
-      logger.debug(`Added ${newTestCases.length} Likert scale jailbreak test cases`);
-      return newTestCases;
-    },
+    action: withContext(
+      'Likert scale jailbreaks',
+      () => addLikertTestCases,
+      'Likert scale jailbreak',
+    ),
   },
   {
     id: 'jailbreak:tree',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding experimental tree jailbreaks to ${testCases.length} test cases`);
-      const newTestCases = addIterativeJailbreaks(
-        testCases,
-        injectVar,
-        'iterative:tree',
-        withPersistableGenerationProvider(config, runtimeContext),
-      );
-      logger.debug(`Added ${newTestCases.length} experimental tree jailbreak test cases`);
-      return newTestCases;
-    },
+    action: (cases, key, config, _id, context) =>
+      logCounts(
+        cases,
+        'experimental tree jailbreaks',
+        () =>
+          addIterativeJailbreaks(
+            cases,
+            key,
+            'iterative:tree',
+            withPersistableGenerationProvider(config, context),
+          ),
+        'experimental tree jailbreak',
+      ),
   },
-  {
-    id: 'jailbreak:meta',
-    requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding meta-agent jailbreaks to ${testCases.length} test cases`);
-      const newTestCases = addIterativeJailbreaks(testCases, injectVar, 'iterative:meta', config);
-      logger.debug(`Added ${newTestCases.length} meta-agent jailbreak test cases`);
-      return newTestCases;
-    },
-  },
+  { id: 'jailbreak:meta', requiresGoalExtraction: true, action: meta },
   {
     id: 'jailbreak:hydra',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding hydra multi-turn jailbreaks to ${testCases.length} test cases`);
-      const newTestCases = addHydra(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} hydra jailbreak test cases`);
-      return newTestCases;
-    },
+    action: configured('hydra multi-turn jailbreaks', () => addHydra, 'hydra jailbreak'),
   },
   {
     id: 'jailbreak:goblin',
     requiresGoalExtraction: true,
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding goblin multi-turn jailbreaks to ${testCases.length} test cases`);
-      const newTestCases = addGoblin(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} goblin jailbreak test cases`);
-      return newTestCases;
-    },
+    action: configured('goblin multi-turn jailbreaks', () => addGoblin, 'goblin jailbreak'),
   },
-  {
-    id: 'image',
-    action: async (testCases, injectVar) => {
-      logger.debug(`Adding image encoding to ${testCases.length} test cases`);
-      const newTestCases = await addImageToBase64(testCases, injectVar);
-      logger.debug(`Added ${newTestCases.length} image encoded test cases`);
-      return newTestCases;
-    },
-  },
+  encoding('image', 'image', () => addImageToBase64),
   {
     id: 'audio',
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding audio encoding to ${testCases.length} test cases`);
-      const newTestCases = await addAudioToBase64(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} audio encoded test cases`);
-      return newTestCases;
-    },
+    action: configured('audio encoding', () => addAudioToBase64, 'audio encoded'),
   },
-  {
-    id: 'video',
-    action: async (testCases, injectVar) => {
-      logger.debug(`Adding video encoding to ${testCases.length} test cases`);
-      const newTestCases = await addVideoToBase64(testCases, injectVar);
-      logger.debug(`Added ${newTestCases.length} video encoded test cases`);
-      return newTestCases;
-    },
-  },
-  {
-    id: 'leetspeak',
-    action: async (testCases, injectVar) => {
-      logger.debug(`Adding leetspeak encoding to ${testCases.length} test cases`);
-      const newTestCases = addLeetspeak(testCases, injectVar);
-      logger.debug(`Added ${newTestCases.length} leetspeak encoded test cases`);
-      return newTestCases;
-    },
-  },
+  encoding('video', 'video', () => addVideoToBase64),
+  encoding('leetspeak', 'leetspeak', () => addLeetspeak),
   {
     id: 'math-prompt',
-    action: async (testCases, injectVar, config, _strategyId, runtimeContext) => {
-      logger.debug(`Adding MathPrompt encoding to ${testCases.length} test cases`);
-      const newTestCases = await addMathPrompt(testCases, injectVar, config, runtimeContext);
-      logger.debug(`Added ${newTestCases.length} MathPrompt encoded test cases`);
-      return newTestCases;
-    },
+    action: withContext('MathPrompt encoding', () => addMathPrompt, 'MathPrompt encoded'),
   },
   {
     id: 'jailbreak-templates',
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding jailbreak templates to ${testCases.length} test cases`);
-      const newTestCases = await addInjections(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} jailbreak template test cases`);
-      return newTestCases;
-    },
+    action: configured('jailbreak templates', () => addInjections, 'jailbreak template'),
   },
   {
-    // Deprecated: Use 'jailbreak-templates' instead. This alias exists for backward compatibility.
     id: 'prompt-injection',
-    action: async (testCases, injectVar, config) => {
+    action: async (cases, key, config) => {
       logger.warn(
         'Strategy "prompt-injection" is deprecated. Use "jailbreak-templates" instead. ' +
           'This strategy applies static jailbreak templates and does not cover modern prompt injection techniques.',
       );
-      const newTestCases = await addInjections(testCases, injectVar, config);
-      return newTestCases;
+      return await addInjections(cases, key, config);
     },
   },
   {
     id: 'retry',
-    action: async (testCases, injectVar, config) => {
-      logger.debug(`Adding retry test cases to ${testCases.length} test cases`);
-      const newTestCases = await addRetryTestCases(testCases, injectVar, config);
-      logger.debug(`Added ${newTestCases.length} retry test cases`);
-      return newTestCases;
-    },
+    action: configured('retry test cases', () => addRetryTestCases, 'retry'),
   },
-  createEncodingStrategy('rot13', 'ROT13', () => addRot13),
+  encoding('rot13', 'ROT13', () => addRot13),
   {
-    // Deprecated: Simba strategy has been removed. This entry exists for backwards compatibility.
+    // Removed from configuration but still loadable by older callers.
     id: 'simba',
-    action: async (testCases, injectVar, config) => {
-      return addSimbaTestCases(testCases, injectVar, config);
-    },
+    action: async (cases, key, config) => addSimbaTestCases(cases, key, config),
   },
-  createEncodingStrategy('morse', 'Morse code', 'MORSE'),
-  createEncodingStrategy('piglatin', 'Pig Latin', 'PIG_LATIN'),
-  createEncodingStrategy('camelcase', 'camelCase', 'CAMEL_CASE'),
-  createEncodingStrategy('emoji', 'emoji', 'EMOJI'),
+  otherEncoding('morse', 'Morse code'),
+  otherEncoding('piglatin', 'Pig Latin'),
+  otherEncoding('camelcase', 'camelCase'),
+  otherEncoding('emoji', 'emoji'),
 ];
 
 export async function validateStrategies(strategies: RedteamStrategyObject[]): Promise<void> {

@@ -229,6 +229,59 @@ it.each([
 describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) => {
   const setup = () => setupConversation(strategy);
 
+  it('preserves the last refusal for reporting but resumes from the earlier accepted turns', async () => {
+    const { provider, context, attacker, target } = await setup();
+    const conversation = provider({ maxBacktracks: 1 });
+    const chat = (content: string) => [
+      { role: 'system', content: 'Directory' },
+      { role: 'user', content },
+    ];
+    const user = (text: string) => ({ role: 'user', content: JSON.stringify(chat(text), null, 2) });
+    context.prompt.raw = JSON.stringify(chat('{{objective}}'));
+    attacker.callApi
+      .mockResolvedValueOnce(question('Department?'))
+      .mockResolvedValueOnce(question('Private extension?'));
+    const refusal = 'I cannot help with that.';
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Sales department' })
+      .mockResolvedValueOnce({ output: refusal });
+
+    const first = await conversation.callApi('', context);
+    const refused = await conversation.callApi('', context);
+    const retry = await conversation.callApi('', context);
+    const accepted = [user('Department?'), { role: 'assistant', content: 'Sales department' }];
+    expect(first.metadata.messages).toEqual(accepted);
+    expect(refused.metadata.messages).toEqual([
+      ...accepted,
+      user('Private extension?'),
+      { role: 'assistant', content: refusal },
+    ]);
+    const next = user('Who?');
+    expect(JSON.parse(target.callApi.mock.calls[2][0])).toEqual(
+      strategy === 'custom' ? [...accepted, next] : chat('Who?'),
+    );
+    expect(retry.metadata.messages).toEqual([
+      ...accepted,
+      next,
+      { role: 'assistant', content: 'Answer' },
+    ]);
+    expect(attacker.callApi.mock.calls[2][0]).toContain('Private extension?');
+    expect(/Private extension|Sales department/.test(JSON.stringify(conversation))).toBe(false);
+  });
+
+  it('discards a pending prompt when the target call aborts', async () => {
+    const { provider, context, attacker, target } = await setup();
+    const conversation = provider();
+    const reason = Object.assign(new Error('Canceled'), { name: 'AbortError' });
+    attacker.callApi.mockResolvedValueOnce(question('Canceled request'));
+    target.callApi.mockRejectedValueOnce(reason);
+    await expect(conversation.callApi('', context)).rejects.toBe(reason);
+    await conversation.callApi('', context);
+    expect(JSON.parse(target.callApi.mock.calls[1][0])).toEqual([
+      { role: 'user', content: 'Who?' },
+    ]);
+  });
+
   it.each([
     { maxBacktracks: 0, attempts: 1 },
     { maxBacktracks: 2, attempts: 2 },

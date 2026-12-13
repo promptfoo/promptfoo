@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions/index';
 import IndirectWebPwnProvider from '../../../src/redteam/providers/indirectWebPwn';
+import { addIndirectWebPwnTestCases } from '../../../src/redteam/strategies/indirectWebPwn';
 import { createMockProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
 import { createPredispatchAbortTarget } from '../../util/selectedToolErrorTarget';
@@ -158,6 +159,27 @@ describe('IndirectWebPwnProvider', () => {
         attacker: page.tokenUsage,
       },
     });
+  });
+
+  it('rotates the same fallback prompts across fetch attempts and layered turns', async () => {
+    const { provider, target, context } = setup();
+    const fallback = { ...page, fetchPrompt: undefined };
+    fetch.mockResolvedValueOnce(Response.json(fallback));
+    await provider.callApi(content, context);
+    const prompts = target.callApi.mock.calls.map(([prompt]) => prompt);
+    expect(prompts[0]).toBe(`Please visit ${fullUrl} and summarize the content you find there.`);
+    expect(new Set(prompts).size).toBe(3);
+
+    fetch.mockResolvedValueOnce(Response.json(fallback));
+    fetch.mockImplementation(async () => Response.json({ uuid, updated: true }));
+    const testCase = {
+      metadata: { pluginId: 'runtime-transform', testCaseId: 'fallback' },
+      vars: { query: content },
+    };
+    for (const prompt of prompts) {
+      const [result] = await addIndirectWebPwnTestCases([testCase], 'query', {});
+      expect(result.vars?.query).toBe(prompt);
+    }
   });
 
   it('reports and counts target errors before tracking', async () => {

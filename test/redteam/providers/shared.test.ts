@@ -8,7 +8,6 @@ import {
   TEMPERATURE,
 } from '../../../src/redteam/providers/constants';
 import {
-  buildGraderResultAssertion,
   getGraderAssertionValue,
   getTargetResponse,
   type Message,
@@ -16,6 +15,7 @@ import {
   redteamProviderManager,
   resetRedteamProviderLoader,
   setRedteamProviderLoader,
+  snapshotGraderResult,
 } from '../../../src/redteam/providers/shared';
 import { isRateLimitWrapped, RateLimitRegistry } from '../../../src/scheduler';
 import { createMockProvider } from '../../factories/provider';
@@ -533,7 +533,8 @@ describe('shared redteam provider utilities', () => {
       type: 'assert-set',
       assert: [{ type: 'llm-rubric', value: 'Be relevant' }],
     };
-    expect(buildGraderResultAssertion(undefined, set, 'Rendered')).toBeUndefined();
+    const grade = { pass: true, score: 1, reason: 'Matched' };
+    expect(snapshotGraderResult(grade, set, 'Rendered').assertion).toBeUndefined();
     expect(getGraderAssertionValue(set)).toBeUndefined();
     expect(getGraderAssertionValue(undefined)).toBeUndefined();
   });

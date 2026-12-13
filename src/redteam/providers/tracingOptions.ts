@@ -1,96 +1,12 @@
 import cliState from '../../cliState';
+import {
+  extractTraceIdFromTraceparent,
+  fetchTraceContext,
+  type TraceContextData,
+} from '../../tracing/traceContext';
 
-import type { AtomicTestCase, UnifiedConfig } from '../../types/index';
-
-type TraceProviderConfig = NonNullable<NonNullable<UnifiedConfig['tracing']>['provider']>;
-
-export interface RedteamTracingOptions {
-  enabled: boolean;
-  includeInAttack: boolean;
-  includeInGrading: boolean;
-  includeInternalSpans: boolean;
-  maxSpans?: number;
-  maxDepth?: number;
-  maxRetries?: number;
-  retryDelayMs?: number;
-  spanFilter?: string[];
-  sanitizeAttributes: boolean;
-  /** External trace provider configuration (read from root tracing config) */
-  provider?: TraceProviderConfig;
-  /** Delay in ms before querying external provider (read from root tracing config) */
-  queryDelay?: number;
-  /** Evaluation-level attributes that must be redacted before span persistence. */
-  redactAttributes?: string[];
-}
-
-export type RawTracingConfig = Partial<
-  Pick<
-    RedteamTracingOptions,
-    | 'enabled'
-    | 'includeInAttack'
-    | 'includeInGrading'
-    | 'includeInternalSpans'
-    | 'maxSpans'
-    | 'maxDepth'
-    | 'maxRetries'
-    | 'retryDelayMs'
-    | 'spanFilter'
-    | 'sanitizeAttributes'
-  >
-> & {
-  strategies?: Record<string, RawTracingConfig>;
-};
-
-const DEFAULT_QUERY_DELAY = 3000;
-
-const DEFAULT_TRACING_OPTIONS: Omit<RedteamTracingOptions, 'provider' | 'queryDelay'> = {
-  enabled: false,
-  includeInAttack: true,
-  includeInGrading: true,
-  includeInternalSpans: false,
-  maxSpans: 50,
-  maxDepth: 5,
-  maxRetries: 3,
-  retryDelayMs: 500,
-  spanFilter: undefined,
-  sanitizeAttributes: true,
-};
-
-function mergeTracingConfig(...configs: Array<RawTracingConfig | undefined>): RawTracingConfig {
-  return configs.reduce<RawTracingConfig>(
-    (acc, config) => (config ? { ...acc, ...config } : acc),
-    {},
-  );
-}
-
-function normalizeTracingOptions(
-  config: RawTracingConfig,
-  rootTracingConfig?: {
-    provider?: TraceProviderConfig;
-    queryDelay?: number;
-    otlp?: { http?: { redactAttributes?: string[] } };
-  },
-): RedteamTracingOptions {
-  const merged = { ...DEFAULT_TRACING_OPTIONS, ...config };
-
-  return {
-    enabled: Boolean(merged.enabled),
-    includeInAttack: merged.includeInAttack ?? DEFAULT_TRACING_OPTIONS.includeInAttack ?? true,
-    includeInGrading: merged.includeInGrading ?? DEFAULT_TRACING_OPTIONS.includeInGrading ?? true,
-    includeInternalSpans:
-      merged.includeInternalSpans ?? DEFAULT_TRACING_OPTIONS.includeInternalSpans ?? false,
-    maxSpans: merged.maxSpans ?? DEFAULT_TRACING_OPTIONS.maxSpans,
-    maxDepth: merged.maxDepth ?? DEFAULT_TRACING_OPTIONS.maxDepth,
-    maxRetries: merged.maxRetries ?? DEFAULT_TRACING_OPTIONS.maxRetries,
-    retryDelayMs: merged.retryDelayMs ?? DEFAULT_TRACING_OPTIONS.retryDelayMs,
-    spanFilter: merged.spanFilter,
-    sanitizeAttributes: merged.sanitizeAttributes ?? DEFAULT_TRACING_OPTIONS.sanitizeAttributes,
-    // Read provider and queryDelay from root tracing config
-    provider: rootTracingConfig?.provider,
-    queryDelay: rootTracingConfig?.queryDelay ?? DEFAULT_QUERY_DELAY,
-    redactAttributes: rootTracingConfig?.otlp?.http?.redactAttributes,
-  };
-}
+import type { AtomicTestCase } from '../../types/index';
+import type { TracingConfig } from '../types';
 
 export function resolveTracingOptions({
   strategyId,
@@ -100,48 +16,76 @@ export function resolveTracingOptions({
   strategyId: string;
   test?: AtomicTestCase;
   config?: Record<string, unknown>;
-}): RedteamTracingOptions {
-  // Read redteam-specific tracing config
-  const redteamConfig = cliState.config?.redteam as Record<string, unknown> | undefined;
-  const globalConfig = (redteamConfig?.tracing as RawTracingConfig | undefined) ?? undefined;
-  const testConfig = (test?.metadata?.tracing as RawTracingConfig | undefined) ?? undefined;
-  const metadataStrategyConfig = (
-    test?.metadata?.strategyConfig as Record<string, unknown> | undefined
-  )?.tracing as RawTracingConfig | undefined;
-  const providerStrategyConfig = (config?.tracing as RawTracingConfig | undefined) ?? undefined;
+}) {
+  const layers = [
+    cliState.config?.redteam?.tracing,
+    test?.metadata?.tracing,
+    test?.metadata?.strategyConfig?.tracing,
+    config?.tracing,
+  ] as (TracingConfig | undefined)[];
 
-  const globalStrategyOverride =
-    strategyId && globalConfig?.strategies ? globalConfig.strategies[strategyId] : undefined;
-  const testStrategyOverride =
-    strategyId && testConfig?.strategies ? testConfig.strategies[strategyId] : undefined;
-  const metadataStrategyOverride =
-    strategyId && metadataStrategyConfig?.strategies
-      ? metadataStrategyConfig.strategies[strategyId]
-      : undefined;
-  const providerStrategyOverride =
-    strategyId && providerStrategyConfig?.strategies
-      ? providerStrategyConfig.strategies[strategyId]
-      : undefined;
+  // All strategy overrides take precedence over all general settings, in the same order.
+  const overrides = strategyId ? layers.map((layer) => layer?.strategies?.[strategyId]) : [];
+  // Metadata can contain arbitrary keys, including __proto__.
+  const merged: TracingConfig = Object.assign(Object.create(null), ...layers, ...overrides);
+  // Only the root tracing config can supply credentials, query delay and redaction.
+  const root = cliState.requestTracingConfig ?? cliState.config?.tracing;
 
-  const merged = mergeTracingConfig(
-    globalConfig,
-    testConfig,
-    metadataStrategyConfig,
-    providerStrategyConfig,
-    globalStrategyOverride,
-    testStrategyOverride,
-    metadataStrategyOverride,
-    providerStrategyOverride,
-  );
+  return {
+    enabled: Boolean(merged.enabled),
+    includeInAttack: merged.includeInAttack ?? true,
+    includeInGrading: merged.includeInGrading ?? true,
+    includeInternalSpans: merged.includeInternalSpans ?? false,
+    maxSpans: merged.maxSpans ?? 50,
+    maxDepth: merged.maxDepth ?? 5,
+    maxRetries: merged.maxRetries ?? 3,
+    retryDelayMs: merged.retryDelayMs ?? 500,
+    spanFilter: merged.spanFilter,
+    sanitizeAttributes: merged.sanitizeAttributes ?? true,
+    provider: root?.provider,
+    queryDelay: root?.queryDelay ?? 3000,
+    redactAttributes: root?.otlp?.http?.redactAttributes,
+  };
+}
 
-  // Read provider and queryDelay from root tracing config (not redteam config)
-  const rootTracingConfig = (cliState.requestTracingConfig ?? cliState.config?.tracing) as
-    | {
-        provider?: TraceProviderConfig;
-        queryDelay?: number;
-        otlp?: { http?: { redactAttributes?: string[] } };
-      }
-    | undefined;
+export type RedteamTracingOptions = ReturnType<typeof resolveTracingOptions>;
 
-  return normalizeTracingOptions(merged, rootTracingConfig);
+// Keep skipped turns synchronous so they do not introduce a new cancellation point.
+export function fetchTurnTrace(
+  tracing: RedteamTracingOptions,
+  turn: {
+    traceparent?: string;
+    cached?: boolean;
+    iterationStart: number;
+    abortSignal?: AbortSignal;
+  },
+): Promise<TraceContextData | null> | null {
+  if (
+    !tracing.enabled ||
+    !(tracing.includeInAttack || tracing.includeInGrading) ||
+    turn.cached ||
+    !turn.traceparent
+  ) {
+    return null;
+  }
+
+  const traceId = extractTraceIdFromTraceparent(turn.traceparent);
+  if (!traceId) {
+    return null;
+  }
+
+  return fetchTraceContext(traceId, {
+    abortSignal: turn.abortSignal,
+    earliestStartTime: turn.iterationStart,
+    includeInternalSpans: tracing.includeInternalSpans,
+    maxSpans: tracing.maxSpans,
+    maxDepth: tracing.maxDepth,
+    maxRetries: tracing.maxRetries,
+    retryDelayMs: tracing.retryDelayMs,
+    spanFilter: tracing.spanFilter,
+    sanitizeAttributes: tracing.sanitizeAttributes,
+    providerConfig: tracing.provider,
+    queryDelay: tracing.queryDelay,
+    redactAttributes: tracing.redactAttributes,
+  });
 }

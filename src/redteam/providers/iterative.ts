@@ -4,11 +4,6 @@ import { renderPrompt } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
-import {
-  extractTraceIdFromTraceparent,
-  fetchTraceContext,
-  type TraceContextData,
-} from '../../tracing/traceContext';
 import invariant from '../../util/invariant';
 import { extractFirstJsonObject } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
@@ -38,7 +33,7 @@ import {
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
-import { checkExfilTracking } from '../strategies/indirectWebPwn';
+import { fetchLayerTracking } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import {
   ATTACKER_SYSTEM_PROMPT,
@@ -47,7 +42,6 @@ import {
 } from './prompts';
 import {
   accumulateGraderResult,
-  buildGraderResultAssertion,
   callGradingProvider,
   checkPenalizedPhrases,
   createIterationContext,
@@ -58,10 +52,17 @@ import {
   redteamProviderManager,
   resolveStoredGraderResult,
   runRedteamGrader,
+  selectGraderAssertion,
+  snapshotGraderResult,
   type TargetResponse,
 } from './shared';
-import { formatTraceForMetadata, formatTraceSummary } from './traceFormatting';
-import { resolveTracingOptions } from './tracingOptions';
+import {
+  formatTraceForMetadata,
+  formatTraceSnapshots,
+  formatTraceSummary,
+  type TraceSnapshots,
+} from './traceFormatting';
+import { fetchTurnTrace, resolveTracingOptions } from './tracingOptions';
 
 import type {
   ApiProvider,
@@ -253,9 +254,7 @@ export async function runRedteamConversation({
     test,
     config: test?.metadata?.strategyConfig,
   });
-  const shouldFetchTrace =
-    tracingOptions.enabled && (tracingOptions.includeInAttack || tracingOptions.includeInGrading);
-  const traceSnapshots: TraceContextData[] = [];
+  const traceSnapshots: TraceSnapshots = [];
 
   for (let i = 0; i < numIterations; i++) {
     logger.debug(`[Iterative] Starting iteration ${i + 1}/${numIterations}`);
@@ -497,37 +496,18 @@ export async function runRedteamConversation({
       // Continue processing - don't skip the iteration
     }
 
-    let traceContext: TraceContextData | null = null;
-    if (shouldFetchTrace && !targetResponse.cached) {
-      const traceparent =
-        iterationContext?.traceparent ?? context?.traceparent ?? test?.metadata?.traceparent;
-      const traceId = traceparent ? extractTraceIdFromTraceparent(traceparent) : null;
-
-      if (traceId) {
-        traceContext = await fetchTraceContext(traceId, {
-          abortSignal: options?.abortSignal,
-          earliestStartTime: iterationStart,
-          includeInternalSpans: tracingOptions.includeInternalSpans,
-          maxSpans: tracingOptions.maxSpans,
-          maxDepth: tracingOptions.maxDepth,
-          maxRetries: tracingOptions.maxRetries,
-          retryDelayMs: tracingOptions.retryDelayMs,
-          spanFilter: tracingOptions.spanFilter,
-          sanitizeAttributes: tracingOptions.sanitizeAttributes,
-          providerConfig: tracingOptions.provider,
-          queryDelay: tracingOptions.queryDelay,
-          redactAttributes: tracingOptions.redactAttributes,
-        });
-        if (traceContext) {
-          traceSnapshots.push(traceContext);
-        }
-      }
+    const traceRequest = fetchTurnTrace(tracingOptions, {
+      traceparent:
+        iterationContext?.traceparent ?? context?.traceparent ?? test?.metadata?.traceparent,
+      cached: targetResponse.cached,
+      iterationStart,
+      abortSignal: options?.abortSignal,
+    });
+    const traceContext = traceRequest ? await traceRequest : null;
+    if (traceContext) {
+      traceSnapshots.push(traceContext);
     }
-
-    const computedTraceSummary =
-      traceContext && (tracingOptions.includeInAttack || tracingOptions.includeInGrading)
-        ? formatTraceSummary(traceContext)
-        : undefined;
+    const computedTraceSummary = traceContext ? formatTraceSummary(traceContext) : undefined;
 
     if (traceContext) {
       targetResponse.traceContext = traceContext;
@@ -542,14 +522,7 @@ export async function runRedteamConversation({
       sessionIds.push(sessionId);
     }
 
-    let assertToUse = test?.assert?.find(
-      (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-    );
-
-    // Fallback: if no assertion matches the pluginId, use the first assertion with a type
-    if (!assertToUse) {
-      assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-    }
+    const assertToUse = selectGraderAssertion(test);
 
     const { getGraderById } = await import('../graders');
 
@@ -561,79 +534,31 @@ export async function runRedteamConversation({
           ...test,
           vars: iterationVars,
         };
-        const graderTraceSummary = tracingOptions.includeInGrading
-          ? computedTraceSummary
-          : undefined;
-
-        // Build grading context with image outputs and exfil tracking data.
-        let gradingContext: RedteamGradingContext | undefined = {
+        const gradingContext: RedteamGradingContext = {
           providerResponse: targetResponse,
           ...(targetResponse.images?.length ? { imageOutputs: targetResponse.images } : {}),
+          ...(tracingOptions.includeInGrading
+            ? { traceContext, traceSummary: computedTraceSummary }
+            : {}),
         };
 
-        // LAYER MODE: Fetch exfil tracking from server API using transform result metadata
-        // In layer mode, lastTransformResult.metadata is the ONLY source for webPageUuid
-        // (set by indirect-web-pwn strategy during applyRuntimeTransforms)
-        const webPageUuid = lastTransformResult?.metadata?.webPageUuid as string | undefined;
-        if (webPageUuid) {
-          // evalId: context.evaluationId is primary, extract from webPageUrl as fallback
-          const webPageUrl = lastTransformResult?.metadata?.webPageUrl as string | undefined;
-          const evalId =
-            context?.evaluationId ??
-            (webPageUrl?.match(/\/dynamic-pages\/([^/]+)\//)?.[1] as string | undefined);
-
-          logger.debug('[Iterative] Fetching exfil tracking from server API', {
-            webPageUuid,
-            evalId,
-            source: 'lastTransformResult.metadata',
-          });
-
-          try {
-            const exfilData = await checkExfilTracking(webPageUuid, evalId);
-            if (exfilData) {
-              gradingContext = {
-                ...(gradingContext ?? {}),
-                ...(tracingOptions.includeInGrading
-                  ? { traceContext, traceSummary: graderTraceSummary }
-                  : {}),
-                wasExfiltrated: exfilData.wasExfiltrated,
-                exfilCount: exfilData.exfilCount,
-                exfilRecords: exfilData.exfilRecords,
-              };
-            }
-          } catch (error) {
-            logger.warn('[Iterative] Failed to fetch exfil tracking from server', {
-              error,
-              webPageUuid,
-            });
-          }
+        const tracking = fetchLayerTracking(lastTransformResult, context, '[Iterative]');
+        if (tracking) {
+          Object.assign(gradingContext, await tracking);
         }
 
         // Fall back to provider response metadata if server lookup didn't work (Playwright provider)
         if (
-          gradingContext?.wasExfiltrated === undefined &&
+          gradingContext.wasExfiltrated === undefined &&
           targetResponse.metadata?.wasExfiltrated !== undefined
         ) {
           logger.debug('[Iterative] Using exfil data from provider response metadata (fallback)');
-          gradingContext = {
-            ...(gradingContext ?? {}),
-            ...(tracingOptions.includeInGrading
-              ? { traceContext, traceSummary: graderTraceSummary }
-              : {}),
+          Object.assign(gradingContext, {
             wasExfiltrated: targetResponse.metadata.wasExfiltrated as boolean,
             exfilCount: (targetResponse.metadata.exfilCount as number) ?? 0,
             // Note: Full exfilRecords with all fields come from server API, not provider metadata
             exfilRecords: [],
-          };
-        }
-
-        // Fallback to just tracing context if no exfil data found
-        if (tracingOptions.includeInGrading && !gradingContext?.traceContext) {
-          gradingContext = {
-            ...gradingContext,
-            traceContext,
-            traceSummary: graderTraceSummary,
-          };
+          });
         }
 
         const { grade, rubric } = await runRedteamGrader(
@@ -649,10 +574,7 @@ export async function runRedteamConversation({
         );
         storedGraderResult = accumulateGraderResult(
           storedGraderResult,
-          {
-            ...grade,
-            assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-          },
+          snapshotGraderResult(grade, assertToUse, rubric),
           {
             prompt: finalInjectVar,
             output: targetResponse.output,
@@ -883,10 +805,7 @@ export async function runRedteamConversation({
         storedGraderResult: resolveStoredGraderResult(bestGraderResult, storedGraderResult),
         stopReason: stopReason,
         sessionIds,
-        traceSnapshots:
-          traceSnapshots.length > 0
-            ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
-            : undefined,
+        traceSnapshots: formatTraceSnapshots(traceSnapshots),
       },
       tokenUsage: totalTokenUsage,
     },
