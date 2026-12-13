@@ -1,17 +1,12 @@
-function hasAbortName(error: Error): boolean {
-  return error.name === 'AbortError' || error.name === 'AbortException';
-}
-
-export function isAbortError(error: unknown): boolean {
-  return error instanceof Error && hasAbortName(error);
-}
-
 export function getCallerAbortError(
   signal: AbortSignal,
   defaultMessage = 'Request was aborted',
 ): Error {
   const reason: unknown = signal.reason;
-  if (reason instanceof Error && hasAbortName(reason)) {
+  if (
+    reason instanceof Error &&
+    (reason.name === 'AbortError' || reason.name === 'AbortException')
+  ) {
     return reason;
   }
   const message =
@@ -36,7 +31,7 @@ export function isCallerAbortError(
   return (
     error === signal.reason ||
     (error instanceof Error &&
-      ((!requireReasonMatch && hasAbortName(error)) ||
+      ((!requireReasonMatch && (error.name === 'AbortError' || error.name === 'AbortException')) ||
         (signal.reason !== undefined &&
           (error as Error & { cause?: unknown }).cause === signal.reason)))
   );

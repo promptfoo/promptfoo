@@ -68,7 +68,9 @@ vi.mock('../../../src/util/fetch/index', async (importOriginal) => {
 vi.mock('../../../src/providers/google/util', async (importOriginal) => {
   return {
     ...(await importOriginal()),
-    getGoogleAccessToken: vi.fn(),
+    // Mock getGoogleAccessToken to return undefined (no OAuth2 credentials)
+    // This prevents the test from actually trying to authenticate with Google
+    getGoogleAccessToken: vi.fn().mockResolvedValue(undefined),
   };
 });
 
