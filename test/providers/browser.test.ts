@@ -262,6 +262,9 @@ it.each(['playwright', 'playwright-extra', 'puppeteer-extra-plugin-stealth'])(
     expect(error).toMatch(
       /npm install promptfoo .*playwright-extra.*puppeteer-extra-plugin-stealth.*npx playwright install chromium/,
     );
+    expect(error).toMatch(
+      /pnpm-workspace.yaml.*user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir.*user-data-dir@2.4.1>rimraf.*file:\.\/vendor\/rimraf-compat.*pnpm add .*playwright.*playwright-extra.*puppeteer-extra-plugin-stealth.*pnpm exec playwright install chromium/,
+    );
     expect(chromium.launch).not.toHaveBeenCalled();
   },
 );
@@ -297,6 +300,9 @@ it.each([function legacyCallback() {}, null, undefined])(
     const response = await create([]).callApi('p');
     expect(response.error).toContain('cleanup requires the compatibility package');
     expect(response.error).toContain('ordinary npm update');
+    expect(response.error).toMatch(
+      /pnpm-workspace.yaml.*user-data-dir@2.4.1>rimraf.*file:\.\/vendor\/rimraf-compat.*pnpm install/,
+    );
     expect(chromium.launch).not.toHaveBeenCalled();
   },
 );
