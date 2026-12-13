@@ -10,6 +10,7 @@ it.each([
   'azure:embedding:text-embedding-ada-002',
   'azure:responses:gpt-4o',
   'openai:chat:gpt-4o',
+  'openrouter:gpt-4o-mini',
   'openai:completion:babbage-002',
   'openai:embedding:text-embedding-3-small',
   'openai:responses:gpt-4o',
