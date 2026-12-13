@@ -25,7 +25,7 @@ Ensure you have Python 3.10 or later and Node.js installed on your system.
 In Windows PowerShell, use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`
 in the commands below. This avoids PowerShell script execution-policy restrictions.
 
-1. Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, the browser packages, and Chromium with the profile cleanup override.
+1. Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, copy its cleanup package into this project's `vendor/`, and configure the nested npm override before installing browser packages and Chromium. Keep the vendor files, project `.npmrc`, manifest and lockfile together. Existing pnpm projects retain their 2.3.3 cleanup rule.
 
 2. **Install Python dependencies** (for the demo application):
 
@@ -44,7 +44,7 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-That's it! No additional setup scripts or configuration needed.
+The browser setup's explicit copy step runs once for the maintained cleanup package.
 
 The demo application uses Gradio 6. Browser automation uses the Node.js Playwright
 packages installed above; the Python Playwright package is not needed.
