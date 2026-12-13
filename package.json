@@ -107,6 +107,7 @@
     "test:vitest:watch": "vitest",
     "test:watch": "vitest",
     "test:redteam:integration": "npm run build && ./test/redteam/integration/test.sh",
+    "test:redteam:remote": "tsx test/redteam/integration/remotePlugins.ts",
     "test:smoke": "vitest run --config vitest.smoke.config.ts",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage && npm run test:coverage --prefix src/app",
