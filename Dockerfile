@@ -53,6 +53,15 @@ FROM base AS production-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor/rimraf-compat ./vendor/rimraf-compat
+ARG INCLUDE_OPENCODE_SDK=false
+# Promote the locked OpenCode peer only for custom images. npm ci still applies
+# the root overrides and checks package integrity without running install scripts.
+RUN case "$INCLUDE_OPENCODE_SDK" in \
+      false) ;; \
+      true) version=$(node -p "require('./package-lock.json').packages['node_modules/@opencode-ai/sdk'].version") && \
+            npm pkg set "dependencies.@opencode-ai/sdk=$version" ;; \
+      *) echo "INCLUDE_OPENCODE_SDK must be true or false" >&2; exit 1 ;; \
+    esac
 # npm omits packages declared as both dev and optional dependencies with --omit=dev.
 # Remove this stage's dev declarations to retain those SDKs. Keep the lockfile
 # unchanged and copy the original manifest from the builder into the final image.

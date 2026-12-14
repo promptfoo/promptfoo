@@ -72,6 +72,24 @@ try {
   if (includeNpm) {
     assert.equal(run('npx', ['--version']), run('npm', ['--version']));
   }
+  const openCodeVersion = process.env.PROMPTFOO_TEST_OPENCODE_VERSION;
+  const openCodePath = path.join(app, 'node_modules/@opencode-ai/sdk');
+  assert.equal(fs.existsSync(openCodePath), Boolean(openCodeVersion));
+  if (openCodeVersion) {
+    assert.equal(require(path.join(openCodePath, 'package.json')).version, openCodeVersion);
+    assert.throws(() => fs.accessSync(openCodePath, fs.constants.W_OK), { code: 'EACCES' });
+    // Exercise Promptfoo's client entry point without a CLI or an external service.
+    const { createOpencodeClient } = await import('@opencode-ai/sdk/v2/client');
+    const client = createOpencodeClient({
+      baseUrl: base,
+      fetch: async (request) => {
+        assert.equal(request.method, 'POST');
+        assert.equal(new URL(request.url).pathname, '/session');
+        return Response.json({ id: 'image-test' });
+      },
+    });
+    assert.equal((await client.session.create({})).data.id, 'image-test');
+  }
   const manifest = require('./package.json');
   const { version } = manifest;
   // npm's dev+optional overlap must not silently remove supported runtime SDKs.
