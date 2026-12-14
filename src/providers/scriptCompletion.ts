@@ -7,6 +7,7 @@ import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { sanitizeScriptContext } from './scriptContext';
 import { waitForPromiseWithAbort } from './shared';
 
 import type {
@@ -72,31 +73,32 @@ export class ScriptCompletionProvider implements ApiProvider {
     const [command, ...args] = parts;
     invariant(command, 'No command found in script path');
 
-    const hashes = isCacheEnabled() ? getFileHashes(parts) : [];
-    const cache = hashes.length > 0 ? await getCache() : undefined;
-    const cacheKey = `exec:${this.scriptPath}:${hashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`;
-    if (cache) {
+    const { value, usesCustomSerialization } = sanitizeScriptContext(
+      'ScriptCompletionProvider',
+      context,
+      '',
+    );
+    const canCache = isCacheEnabled() && !usesCustomSerialization;
+    const hashes = canCache ? getFileHashes(parts) : [];
+    const cacheKey =
+      hashes.length > 0
+        ? `exec:${this.scriptPath}:${hashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
+        : undefined;
+    if (cacheKey !== undefined) {
+      const cache = await getCache();
       const cached = await waitForPromiseWithAbort(cache.get<string>(cacheKey), signal);
       signal?.throwIfAborted();
       if (cached) {
         return { ...JSON.parse(cached), cached: true };
       }
-    } else if (isCacheEnabled()) {
+    } else if (canCache) {
       logger.warn('No script files could be hashed. Skipping the exec provider cache.');
     }
 
-    // Exclude callbacks and circular provider references without mutating the caller's context.
-    const {
-      getCache: _getCache,
-      logger: _logger,
-      filters: _filters,
-      originalProvider: _provider,
-      ...scriptContext
-    } = context ?? {};
     args.push(
       prompt,
       safeJsonStringify(this.options ?? {}) as string,
-      safeJsonStringify(scriptContext) as string,
+      safeJsonStringify(value === undefined ? {} : value) as string,
     );
     signal?.throwIfAborted();
     const output = await new Promise<string>((resolve, reject) => {
@@ -129,7 +131,8 @@ export class ScriptCompletionProvider implements ApiProvider {
 
     signal?.throwIfAborted();
     const result = { output };
-    if (cache) {
+    if (cacheKey !== undefined && isCacheEnabled()) {
+      const cache = await getCache();
       await waitForPromiseWithAbort(cache.set(cacheKey, JSON.stringify(result)), signal);
     }
     return result;
