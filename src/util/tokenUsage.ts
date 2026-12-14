@@ -21,7 +21,7 @@ import {
  */
 export class TokenUsageTracker {
   private static instance: TokenUsageTracker;
-  private providersMap: Map<string, TokenUsage> = new Map();
+  private providersMap = new Map<string, { label: string; usage: TokenUsage }>();
 
   private constructor() {}
 
@@ -36,28 +36,13 @@ export class TokenUsageTracker {
   }
 
   /**
-   * Track token usage for a provider
-   * @param provider The provider to track usage for
-   * @param usage The token usage to track
-   */
-  public trackUsage(providerId: string, usage: TokenUsage = { numRequests: 1 }): void {
-    const current = this.providersMap.get(providerId) ?? createEmptyTokenUsage();
-    // Create a copy and accumulate the usage
-    const updated = { ...current };
-    accumulateTokenUsage(updated, usage);
-    this.providersMap.set(providerId, updated);
-    logger.debug(
-      `Tracked token usage for ${sanitizeProviderIdForLog(providerId)}: total=${usage.total ?? 0}, cached=${usage.cached ?? 0}`,
-    );
-  }
-
-  /**
    * Track token usage from one provider response while preserving the shared
    * response-aware request-counting contract.
    */
   public trackResponseUsage(
     providerId: string,
     response: { cached?: boolean; tokenUsage?: TokenUsage } | undefined,
+    classSuffix = '',
   ): void {
     if (!response) {
       return;
@@ -75,7 +60,8 @@ export class TokenUsageTracker {
     } catch {
       tokenUsage = undefined;
     }
-    const current = this.providersMap.get(providerId) ?? createEmptyTokenUsage();
+    const key = providerId + classSuffix;
+    const current = this.providersMap.get(key)?.usage ?? createEmptyTokenUsage();
     const updated = { ...current };
     const accounting = createEmptyTokenUsage();
     accumulateResponseTokenUsage(accounting, { cached: response.cached, tokenUsage });
@@ -83,9 +69,11 @@ export class TokenUsageTracker {
       ...(accounting.incurredTokenUsage ?? accounting),
       cached: accounting.cached,
     });
-    this.providersMap.set(providerId, updated);
+    // Only the evaluator knows the class suffix. A URL can itself end in parentheses.
+    const safeId = sanitizeProviderIdForLog(providerId);
+    this.providersMap.set(key, { label: safeId.split(' (', 1)[0], usage: updated });
     logger.debug(
-      `Tracked response usage for ${sanitizeProviderIdForLog(providerId)}: total=${tokenUsage?.total ?? 0}, cached=${tokenUsage?.cached ?? 0}`,
+      `Tracked response usage for ${safeId}${classSuffix}: total=${tokenUsage?.total ?? 0}, cached=${tokenUsage?.cached ?? 0}`,
     );
   }
 
@@ -95,30 +83,12 @@ export class TokenUsageTracker {
    * @returns A detached snapshot of the token usage for the provider
    */
   public getProviderUsage(providerId: string): TokenUsage | undefined {
-    return structuredClone(this.providersMap.get(providerId));
+    return structuredClone(this.providersMap.get(providerId)?.usage);
   }
 
-  /**
-   * Get all provider IDs that have token usage tracked
-   * @returns Array of provider IDs
-   */
-  public getProviderIds(): string[] {
-    return Array.from(this.providersMap.keys());
-  }
-
-  /**
-   * Get aggregated token usage across all providers
-   * @returns Aggregated token usage
-   */
-  public getTotalUsage(): TokenUsage {
-    const result: TokenUsage = createEmptyTokenUsage();
-
-    // Accumulate totals from all providers
-    for (const usage of this.providersMap.values()) {
-      accumulateTokenUsage(result, usage);
-    }
-
-    return result;
+  // Different credentials can yield the same label. Keep each provider's totals separate.
+  public getProviderBreakdown() {
+    return structuredClone([...this.providersMap.values()]);
   }
 
   /**
@@ -133,13 +103,6 @@ export class TokenUsageTracker {
    * Reset token usage for all providers
    */
   public resetAllUsage(): void {
-    this.providersMap.clear();
-  }
-
-  /**
-   * Cleanup method to prevent memory leaks
-   */
-  public cleanup(): void {
     this.providersMap.clear();
   }
 }

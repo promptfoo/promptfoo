@@ -78,36 +78,23 @@ export function cloneTokenUsageBreakdown(
   usage: Partial<TokenUsage>,
 ): NonNullable<TokenUsage['incurredTokenUsage']> {
   const { incurredTokenUsage: _incurredTokenUsage, ...breakdown } = usage;
-  return {
-    ...breakdown,
-    ...(breakdown.completionDetails && {
-      completionDetails: { ...breakdown.completionDetails },
-    }),
-    ...(breakdown.attacker && {
-      attacker: {
-        ...breakdown.attacker,
-        ...(breakdown.attacker.completionDetails && {
-          completionDetails: { ...breakdown.attacker.completionDetails },
-        }),
-      },
-    }),
-    ...(breakdown.assertions && {
-      assertions: {
-        ...breakdown.assertions,
-        ...(breakdown.assertions.completionDetails && {
-          completionDetails: { ...breakdown.assertions.completionDetails },
-        }),
-      },
-    }),
-    ...(breakdown.generation && {
-      generation: {
-        ...breakdown.generation,
-        ...(breakdown.generation.completionDetails && {
-          completionDetails: { ...breakdown.generation.completionDetails },
-        }),
-      },
-    }),
-  };
+  if (breakdown.completionDetails) {
+    breakdown.completionDetails = { ...breakdown.completionDetails };
+  }
+  for (const key of ['attacker', 'assertions', 'generation'] as const) {
+    const bucket = breakdown[key];
+    if (bucket) {
+      breakdown[key] = {
+        ...bucket,
+        ...(bucket.completionDetails && { completionDetails: { ...bucket.completionDetails } }),
+      };
+    }
+  }
+  return breakdown;
+}
+
+export function getTokenUsageTotal(usage: TokenUsage | undefined): number {
+  return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
 }
 
 /** Derive omitted totals without turning a response-cache replay into fresh usage. */
@@ -125,17 +112,6 @@ function getAccumulatedTokenTotal(usage: Partial<TokenUsage>): number {
   return componentTotal;
 }
 
-function accumulateCompletionDetails(
-  target: CompletionTokenDetails | undefined,
-  update: CompletionTokenDetails | undefined,
-): CompletionTokenDetails | undefined {
-  if (!update) {
-    return target;
-  }
-
-  return addCompletionDetails(target, update);
-}
-
 /**
  * Accumulate token usage into a target object. Mutates {@code target}.
  * @param target Object to update
@@ -151,85 +127,56 @@ export function accumulateTokenUsage(
     return;
   }
 
-  // Existing legacy usage predates dual accounting. When the first response with
-  // provenance arrives, retain that earlier work as incurred rather than losing it.
-  const trackIncurredUsage = Boolean(target.incurredTokenUsage || update.incurredTokenUsage);
-  if (trackIncurredUsage && !target.incurredTokenUsage) {
-    target.incurredTokenUsage = cloneTokenUsageBreakdown(target);
+  const reported = update.incurredTokenUsage;
+  if (reported) {
+    // Preserve earlier work when a provider first distinguishes incurred usage.
+    target.incurredTokenUsage ??= cloneTokenUsageBreakdown(target);
   }
+  // A provider may return the accumulator itself as its incurred breakdown.
+  const incurred = reported === target ? cloneTokenUsageBreakdown(target) : reported;
+  accumulateBreakdown(target, update, incrementRequests);
+  if (target.incurredTokenUsage) {
+    accumulateBreakdown(
+      target.incurredTokenUsage,
+      incurred ?? cloneTokenUsageBreakdown(update),
+      incrementRequests,
+    );
+  }
+}
 
-  // Accumulate basic fields
+function accumulateBreakdown(
+  target: TokenUsage,
+  update: TokenUsage,
+  incrementRequests: boolean,
+): void {
   target.prompt = addNumbers(target.prompt, update.prompt);
   target.completion = addNumbers(target.completion, update.completion);
   target.cached = addNumbers(target.cached, update.cached);
   target.total = addNumbers(target.total, getAccumulatedTokenTotal(update));
 
-  // Handle numRequests
   if (update.numRequests !== undefined) {
     target.numRequests = addNumbers(target.numRequests, update.numRequests);
   } else if (incrementRequests) {
     target.numRequests = (target.numRequests ?? 0) + 1;
   }
 
-  // Handle completion details
   if (update.completionDetails) {
-    target.completionDetails = accumulateCompletionDetails(
+    target.completionDetails = addCompletionDetails(
       target.completionDetails,
       update.completionDetails,
     );
   }
 
-  // Handle assertions
   if (update.assertions) {
-    if (!target.assertions) {
-      target.assertions = {
-        total: 0,
-        prompt: 0,
-        completion: 0,
-        cached: 0,
-        numRequests: 0,
-      };
+    target.assertions ??= {};
+    accumulateAssertionTokenUsage(target.assertions, update.assertions);
+  }
+
+  for (const key of ['attacker', 'generation'] as const) {
+    if (update[key]) {
+      target[key] ??= createEmptyAssertions();
+      accumulateTokenUsage(target[key], update[key]);
     }
-
-    target.assertions.total = addNumbers(
-      target.assertions.total,
-      getAccumulatedTokenTotal(update.assertions),
-    );
-    target.assertions.prompt = addNumbers(target.assertions.prompt, update.assertions.prompt);
-    target.assertions.completion = addNumbers(
-      target.assertions.completion,
-      update.assertions.completion,
-    );
-    target.assertions.cached = addNumbers(target.assertions.cached, update.assertions.cached);
-    target.assertions.numRequests = addNumbers(
-      target.assertions.numRequests,
-      update.assertions.numRequests,
-    );
-
-    if (update.assertions.completionDetails) {
-      target.assertions.completionDetails = accumulateCompletionDetails(
-        target.assertions.completionDetails,
-        update.assertions.completionDetails,
-      );
-    }
-  }
-
-  if (update.attacker) {
-    target.attacker ??= createEmptyAssertions();
-    accumulateTokenUsage(target.attacker, update.attacker);
-  }
-
-  if (update.generation) {
-    target.generation ??= createEmptyAssertions();
-    accumulateTokenUsage(target.generation, update.generation);
-  }
-
-  if (trackIncurredUsage && target.incurredTokenUsage) {
-    accumulateTokenUsage(
-      target.incurredTokenUsage,
-      update.incurredTokenUsage ?? cloneTokenUsageBreakdown(update),
-      incrementRequests,
-    );
   }
 }
 
@@ -296,9 +243,7 @@ export function accumulateGradingResponseTokenUsage(
     return;
   }
 
-  const reportedTotal =
-    response.tokenUsage?.total ??
-    (response.tokenUsage?.prompt ?? 0) + (response.tokenUsage?.completion ?? 0);
+  const reportedTotal = getTokenUsageTotal(response.tokenUsage);
   const cachedTokens = response.tokenUsage?.cached ?? 0;
   const cachedResponse =
     response.cached === true ||
@@ -327,25 +272,46 @@ export function accumulateGradingResponseTokenUsage(
   });
 }
 
+function isCachedGradingResponse(usage: TokenUsage | undefined, cached?: boolean): boolean {
+  if (cached !== undefined) {
+    return cached === true;
+  }
+  const cachedTokens = usage?.cached ?? 0;
+  return usage?.numRequests === 0 && cachedTokens > 0 && getTokenUsageTotal(usage) <= cachedTokens;
+}
+
+/** Comparison grades already carry their request counts, including explicit zeros. */
+export function accumulateComparisonTokenUsage(
+  target: TokenUsage,
+  update: TokenUsage,
+  cached?: boolean,
+): void {
+  const replay = isCachedGradingResponse(update, cached);
+  if (replay) {
+    target.incurredTokenUsage ??= cloneTokenUsageBreakdown(target);
+  }
+  target.assertions ??= createEmptyAssertions();
+  accumulateAssertionTokenUsage(target.assertions, update);
+  if (target.incurredTokenUsage && !replay) {
+    target.incurredTokenUsage.assertions ??= createEmptyAssertions();
+    accumulateAssertionTokenUsage(
+      target.incurredTokenUsage.assertions,
+      update.incurredTokenUsage ?? update,
+    );
+  }
+}
+
 /** Record logical grading alongside the subset of grading work executed during this run. */
 export function accumulateGradingTokenUsage(
   target: TokenUsage,
   tokensUsed: Partial<TokenUsage> | undefined,
   options?: { cached?: boolean; fresh?: boolean },
 ): void {
-  const reportedTotal =
-    tokensUsed?.total ?? (tokensUsed?.prompt ?? 0) + (tokensUsed?.completion ?? 0);
+  const cachedResponse = isCachedGradingResponse(tokensUsed, options?.cached);
   const cachedTokens = tokensUsed?.cached ?? 0;
-  const cachedResponse =
-    options?.cached === true ||
-    (options?.cached === undefined &&
-      tokensUsed?.numRequests === 0 &&
-      cachedTokens > 0 &&
-      reportedTotal <= cachedTokens);
-
   const logicalAssertions = createEmptyAssertions();
   const logicalTokensUsed =
-    cachedResponse && reportedTotal === 0 && cachedTokens > 0
+    cachedResponse && getTokenUsageTotal(tokensUsed) === 0 && cachedTokens > 0
       ? { ...tokensUsed, total: cachedTokens }
       : tokensUsed;
   accumulateGradingRequest(logicalAssertions, logicalTokensUsed, {
@@ -385,16 +351,14 @@ export function accumulateAssertionTokenUsage(
     return;
   }
 
-  // Accumulate basic token counts
   target.total = addNumbers(target.total, getAccumulatedTokenTotal(update));
   target.prompt = addNumbers(target.prompt, update.prompt);
   target.completion = addNumbers(target.completion, update.completion);
   target.cached = addNumbers(target.cached, update.cached);
   target.numRequests = addNumbers(target.numRequests, update.numRequests);
 
-  // Handle completion details
   if (update.completionDetails) {
-    target.completionDetails = accumulateCompletionDetails(
+    target.completionDetails = addCompletionDetails(
       target.completionDetails,
       update.completionDetails,
     );
@@ -422,21 +386,11 @@ export function accumulateGradingRequest(
     return;
   }
 
-  const reportedTotal = tokensUsed.total ?? (tokensUsed.prompt ?? 0) + (tokensUsed.completion ?? 0);
-  const cachedTokens = tokensUsed.cached ?? 0;
-  const inferredCachedResponse =
-    options?.cached === undefined &&
-    tokensUsed.numRequests === 0 &&
-    cachedTokens > 0 &&
-    reportedTotal <= cachedTokens;
-  const cachedResponse = options?.cached === true || inferredCachedResponse;
-  const hasFreshUsage = options?.fresh === true || reportedTotal > 0;
-
   let numRequests: number;
-  if (cachedResponse) {
+  if (isCachedGradingResponse(tokensUsed, options?.cached)) {
     numRequests = 0;
   } else if (tokensUsed.numRequests === 0) {
-    numRequests = hasFreshUsage ? 1 : 0;
+    numRequests = options?.fresh === true || getTokenUsageTotal(tokensUsed) > 0 ? 1 : 0;
   } else {
     numRequests = tokensUsed.numRequests ?? 1;
   }
@@ -456,7 +410,7 @@ export function accumulateGradingRequest(
 export function accumulateResponseTokenUsage(
   target: TokenUsage,
   response: { cached?: boolean; tokenUsage?: Partial<TokenUsage> } | undefined,
-  options?: { countAsRequest?: boolean; countCachedAsRequest?: boolean },
+  options?: { countAsRequest?: boolean },
 ): void {
   if (!response) {
     return;
@@ -464,8 +418,7 @@ export function accumulateResponseTokenUsage(
 
   const countAsRequest = options?.countAsRequest ?? true;
   const reportedUsage = response.tokenUsage ?? {};
-  const reportedTotal =
-    reportedUsage.total ?? (reportedUsage.prompt ?? 0) + (reportedUsage.completion ?? 0);
+  const reportedTotal = getTokenUsageTotal(reportedUsage);
   const logicalRequests = countAsRequest
     ? response.cached
       ? Math.max(reportedUsage.numRequests ?? 0, 1)
@@ -483,27 +436,24 @@ export function accumulateResponseTokenUsage(
     numRequests: logicalRequests,
   };
 
-  const incurredUsage = reportedUsage.incurredTokenUsage
-    ? cloneTokenUsageBreakdown(reportedUsage.incurredTokenUsage)
-    : response.cached
-      ? {
-          ...(reportedUsage.attacker && { attacker: reportedUsage.attacker }),
-          ...(reportedUsage.assertions && { assertions: reportedUsage.assertions }),
-          ...(reportedUsage.generation && { generation: reportedUsage.generation }),
-          numRequests: 0,
-        }
-      : cloneTokenUsageBreakdown(logicalUsage);
-
-  if (!countAsRequest) {
-    incurredUsage.numRequests = 0;
+  const incurred = reportedUsage.incurredTokenUsage;
+  if (incurred) {
+    logicalUsage.incurredTokenUsage = cloneTokenUsageBreakdown(incurred);
+    if (!countAsRequest) {
+      logicalUsage.incurredTokenUsage.numRequests = 0;
+    }
+  } else if (response.cached) {
+    // Replaying the target can still involve fresh attacker, grading or generation work.
+    logicalUsage.incurredTokenUsage = {
+      attacker: reportedUsage.attacker,
+      assertions: reportedUsage.assertions,
+      generation: reportedUsage.generation,
+      numRequests: 0,
+    };
+  } else if (target.incurredTokenUsage) {
+    logicalUsage.incurredTokenUsage = cloneTokenUsageBreakdown(logicalUsage);
   }
-
-  accumulateTokenUsage(target, {
-    ...logicalUsage,
-    ...((target.incurredTokenUsage || reportedUsage.incurredTokenUsage || response.cached) && {
-      incurredTokenUsage: incurredUsage,
-    }),
-  });
+  accumulateTokenUsage(target, logicalUsage);
 }
 
 /**

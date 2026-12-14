@@ -40,7 +40,7 @@ it('counts comparison rows exactly once in CI progress', () => {
 it('logs web progress using the provider label or the provider ID', () => {
   const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
   const row = { provider: { id: () => 'fixture' }, prompt: { raw: 'sample' }, test: {} };
-  const progress = { numComplete: 1, runEvalOptionsLength: 2 };
+  const progress = { numComplete: 1, runEvalOptions: [row, row] };
   logWebUiEvalStepStart(false, progress, row);
   expect(info).not.toHaveBeenCalled();
   logWebUiEvalStepStart(true, progress, row);
