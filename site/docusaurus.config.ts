@@ -21,20 +21,25 @@ const darkCodeTheme = themes.duotoneDark;
  */
 const BUILD_TIMESTAMP = new Date().toISOString();
 
-/**
- * Bakes `BUILD_TIMESTAMP` into both the server and the client bundle as the same string
- * literal, so modules that need a stable "now" (event statuses) cannot produce a different
- * answer during hydration than they did during prerendering.
- */
-function buildTimestampPlugin(): Plugin {
+function siteWebpackPlugin(): Plugin {
   return {
-    name: 'build-timestamp-plugin',
+    name: 'site-webpack-plugin',
     configureWebpack() {
       return {
         plugins: [
+          // Use the same instant during server rendering and client hydration.
           new webpack.DefinePlugin({
             __SITE_BUILD_TIMESTAMP__: JSON.stringify(BUILD_TIMESTAMP),
           }),
+          // Monaco imports a vendored copy by relative path, outside npm overrides.
+          new webpack.NormalModuleReplacementPlugin(
+            /^\.\/dompurify\/dompurify\.js$/,
+            (resource) => {
+              if (/[\\/]monaco-editor[\\/]/.test(resource.context)) {
+                resource.request = require.resolve('./src/components/monacoDomPurify.ts');
+              }
+            },
+          ),
         ],
       };
     },
@@ -329,10 +334,6 @@ const config: Config = {
               to: 'https://www.promptfoo.dev/models/',
             },
             {
-              label: 'Language Model Security DB',
-              to: 'https://www.promptfoo.dev/lm-security-db/',
-            },
-            {
               label: 'Running Benchmarks',
               to: '/docs/guides/censored-vs-uncensored-ollama/',
             },
@@ -416,7 +417,7 @@ const config: Config = {
             },
             {
               label: 'Trust Center',
-              href: 'https://trust.promptfoo.dev',
+              href: 'https://trust.openai.com',
             },
             {
               html: '<a href="#manage-cookies" class="footer__link-item">Cookie Settings</a>',
@@ -464,7 +465,7 @@ const config: Config = {
 
   plugins: [
     browserInventoryPlugin,
-    buildTimestampPlugin,
+    siteWebpackPlugin,
     require.resolve('docusaurus-plugin-image-zoom'),
     require.resolve('./src/plugins/docusaurus-plugin-og-image'),
     // GA/analytics loaded conditionally via consent.js (GDPR)
