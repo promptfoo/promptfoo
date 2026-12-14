@@ -5,8 +5,7 @@ import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
 import { type Assertion, type AssertionSet, isApiProvider, type TestCase } from '../types/index';
-import { parseFileUrl } from '../util/fileExtensions';
-import { localFilePath } from '../util/functions/loadFunction';
+import { localFilePath, parseFileUrl } from '../util/functions/loadFunction';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
