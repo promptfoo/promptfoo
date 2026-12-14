@@ -101,13 +101,12 @@ export function createProviderRateLimitOptions(
     // Keep that evidence when the scheduler has no retries left.
     onRateLimitExhausted: (result, error) =>
       result.error ? result : { ...result, error: error.message },
-    // Non-retryable rate limits must not feed the shared
-    // rate-limit state either: a billing 429 that also carries
-    // `x-ratelimit-remaining-*: 0` and a reset timestamp would otherwise
-    // park every queued and subsequent call until that reset instead of
-    // letting them fail fast.
+    // Cached headers describe a past window. Billing failures are terminal,
+    // not a reason to put other calls in the pool on hold.
     getHeaders: (result: ProviderResponse | undefined) =>
-      result?.metadata?.rateLimitRetryable === false || result?.metadata?.rateLimitKind === 'quota'
+      result?.cached ||
+      result?.metadata?.rateLimitRetryable === false ||
+      result?.metadata?.rateLimitKind === 'quota'
         ? undefined
         : getProviderResponseHeaders(result),
     isRateLimited: isProviderResponseRateLimited,
