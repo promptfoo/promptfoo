@@ -31,6 +31,8 @@ When testing LLM agents and workflows that generate invoices, financial quotes, 
 2. **Currency code confusion**: A model might return the correct numeric amount (e.g. `150.00`) but with the wrong currency code (`USD` instead of `EUR`). Comparing the supplied currency code with the expected code rejects cross-currency false positives.
 3. **Temporal UTC boundaries**: The example accepts a quote if its validity ends on or before the latest permitted timestamp, `cutoffUtc`. A later expiry fails.
 
+The expiry fixtures exercise the cutoff exactly and one millisecond on either side. The wrong-currency and late-expiry fixtures use `not-javascript` so the evaluation passes when the validators reject those outputs.
+
 ## Configuration
 
 The evaluation config `promptfooconfig.yaml` connects test cases with deterministic JavaScript assertion handlers in `assert-boundary.cjs`:

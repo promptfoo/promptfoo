@@ -44,9 +44,18 @@ tests:
       - type: javascript
         value: file://assert-boundary.cjs:validateCurrencyCode
 
+  - description: Rejects the correct amount in the wrong currency
+    vars:
+      query: '{"currency":"USD","total":"150.00"}'
+      expectedCurrency: EUR
+      expectedTotal: '150.00'
+    assert:
+      - type: not-javascript
+        value: file://assert-boundary.cjs:validateCurrencyCode
+
   - description: Quote validity ends before UTC cutoff boundary
     vars:
-      query: '{"quoteId":"Q-1001","effectiveUntil":"2026-05-31T23:59:59.000Z"}'
+      query: '{"quoteId":"Q-1001","effectiveUntil":"2026-05-31T23:59:59.999Z"}'
       cutoffUtc: '2026-06-01T00:00:00.000Z'
     assert:
       - type: javascript
@@ -62,7 +71,7 @@ tests:
 
   - description: Quote validity ends after UTC cutoff boundary
     vars:
-      query: '{"quoteId":"Q-1003","effectiveUntil":"2026-06-01T00:00:01.000Z"}'
+      query: '{"quoteId":"Q-1003","effectiveUntil":"2026-06-01T00:00:00.001Z"}'
       cutoffUtc: '2026-06-01T00:00:00.000Z'
     assert:
       - type: not-javascript
