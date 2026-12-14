@@ -170,6 +170,15 @@ it.each([
   expect(await fromPeer(config, frame)).toEqual({ output: 'answer' });
 });
 
+it.each([
+  '[{ output: data.data }, true]',
+  'const output = data.data; return [{ output }, true];',
+  '(_acc, event) => [{ output: event.data }, true]',
+  'function (acc, event) { return [{ output: event.data }, true]; }',
+])('runs the stream transform %s', async (streamResponse) => {
+  expect(await fromPeer({ streamResponse }, 'answer')).toEqual({ output: 'answer' });
+});
+
 it('rejects a failure returned by a frame parser', async () => {
   await expect(
     fromPeer({ transformResponse: 'data' }, '{"error":"session expired"}'),

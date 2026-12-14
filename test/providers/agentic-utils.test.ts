@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { clearCache, getCache, withCacheEnabled } from '../../src/cache';
 import {
   type AgenticCacheOptions,
@@ -75,8 +75,9 @@ describe('agentic-utils', () => {
         metadata: { custom: 'data' },
         cached: false,
       };
+      assert.isDefined(entry);
       expect(entry.cacheKey).toMatch(/^agent:/);
-      await getCache().set(entry.cacheKey!, JSON.stringify(response));
+      await getCache().set(entry.cacheKey, JSON.stringify(response));
       await expect(getCachedResponse(entry, 'test context')).resolves.toEqual({
         ...response,
         cached: true,
@@ -92,6 +93,7 @@ describe('agentic-utils', () => {
 
     it('bypasses cache reads while busting the cache and writes the replacement', async () => {
       const entry = await initialize();
+      assert.isDefined(entry);
       await cacheResponse(entry, { output: 'before' });
       const refresh = await initialize({ bustCache: true });
       const read = vi.spyOn(getCache(), 'get');
@@ -100,25 +102,30 @@ describe('agentic-utils', () => {
       expect(read).not.toHaveBeenCalled();
       const response = { output: 'after', tokenUsage: { total: 100 } };
       await cacheResponse(refresh, response);
-      expect(JSON.parse((await getCache().get<string>(entry.cacheKey!))!)).toEqual(response);
+      expect(JSON.parse((await getCache().get<string>(entry.cacheKey))!)).toEqual(response);
     });
 
-    it('avoids storage when a key is missing or writes are disabled', async () => {
-      const entry = await initialize();
+    it.each([
+      { reason: 'global switch', options: {}, enabled: false },
+      {
+        reason: 'MCP without opt-in',
+        options: { mcp: { servers: [{ name: 'search' }] } },
+        enabled: true,
+      },
+      {
+        reason: 'failed fingerprint',
+        options: { workingDir: import.meta.filename },
+        enabled: true,
+      },
+    ])('avoids reads and writes on $reason', async ({ options, enabled }) => {
       const read = vi.spyOn(getCache(), 'get');
       const write = vi.spyOn(getCache(), 'set');
-      await expect(getCachedResponse({ ...entry, cacheKey: undefined })).resolves.toBeUndefined();
-      await cacheResponse({ ...entry, shouldWriteCache: false }, { output: 'ignored' });
+      const entry = await initialize(options, enabled);
+      expect(entry).toBeUndefined();
+      await expect(getCachedResponse(entry)).resolves.toBeUndefined();
+      await cacheResponse(entry, { output: 'ignored' });
       expect(read).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
-    });
-
-    it('disables caching with the global switch or an MCP server without opt-in', async () => {
-      const disabled = { shouldReadCache: false, shouldWriteCache: false };
-      await expect(initialize({}, false)).resolves.toEqual(disabled);
-      await expect(initialize({ mcp: { servers: [{ name: 'search' }] } })).resolves.toEqual(
-        disabled,
-      );
     });
 
     it('isolates opted-in responses by MCP server', async () => {

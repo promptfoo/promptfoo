@@ -48,7 +48,12 @@ export async function loadAgentDefinition(
   // If it's a file path, load from file
   if (typeof agentConfig === 'string' && agentConfig.startsWith('file://')) {
     logger.debug('[AgentsLoader] Loading agent from file', { path: agentConfig });
-    return await loadAgentFromFile(agentConfig);
+    return await readExport(agentConfig, 'agent', (value, resolvedPath) => {
+      if (!isAgentInstance(value)) {
+        throw new Error(`File ${resolvedPath} does not export an Agent instance`);
+      }
+      return value;
+    });
   }
 
   // If it's an inline definition, convert to Agent
@@ -69,114 +74,81 @@ export async function loadAgentDefinition(
   );
 }
 
-/**
- * Load tools from file path or return inline definitions
- */
+function readList<T>(
+  config: string | T[] | undefined,
+  label: string,
+  inlineLabel = label,
+): T[] | Promise<T[]> | undefined {
+  if (!config) {
+    return undefined;
+  }
+
+  if (typeof config === 'string' && config.startsWith('file://')) {
+    logger.debug(`[AgentsLoader] Loading ${label} from file`, { path: config });
+    return readExport<T[]>(config, label, (value, resolvedPath) => {
+      if (!Array.isArray(value)) {
+        throw new Error(`File ${resolvedPath} does not export an array of ${label}`);
+      }
+      return value;
+    });
+  }
+
+  if (Array.isArray(config)) {
+    logger.debug(`[AgentsLoader] Using inline ${inlineLabel}`);
+    return config;
+  }
+
+  logger.debug(`[AgentsLoader] Invalid ${label} configuration`, {
+    type: typeof config,
+    isArray: Array.isArray(config),
+  });
+  throw new Error(`Invalid ${label} configuration: expected file:// URL or array`);
+}
+
+// Validate the export before converting its entries. Conversion errors belong to the
+// definition, and empty file exports stay explicit even when inline [] means omitted.
+async function normalizeFileList<T, U>(
+  source: Promise<T[]>,
+  normalize: (items: T[]) => Promise<U[] | undefined>,
+): Promise<U[]> {
+  const items = await source;
+  return (await normalize(items)) ?? [];
+}
+
 export async function loadTools(
   toolsConfig?: string | Array<OpenAiTool<any> | ToolDefinition>,
 ): Promise<OpenAiTool<any>[] | undefined> {
-  if (!toolsConfig) {
+  const tools = readList(toolsConfig, 'tools', 'tool definitions');
+  if (!tools) {
     return undefined;
   }
-
-  // If it's a file path, load from file
-  if (typeof toolsConfig === 'string' && toolsConfig.startsWith('file://')) {
-    logger.debug('[AgentsLoader] Loading tools from file', { path: toolsConfig });
-    return await loadToolsFromFile(toolsConfig);
-  }
-
-  if (Array.isArray(toolsConfig)) {
-    logger.debug('[AgentsLoader] Using inline tool definitions');
-    return normalizeTools(toolsConfig);
-  }
-
-  logger.debug('[AgentsLoader] Invalid tools configuration', {
-    type: typeof toolsConfig,
-    isArray: Array.isArray(toolsConfig),
-  });
-  throw new Error('Invalid tools configuration: expected file:// URL or array');
+  return Array.isArray(tools)
+    ? normalizeTools(tools)
+    : await normalizeFileList(tools, normalizeTools);
 }
 
-/**
- * Load handoffs from file path or return inline definitions
- */
 export async function loadHandoffs(
   handoffsConfig?: string | Array<Agent<any, any> | Handoff<any, any> | HandoffDefinition>,
 ): Promise<Array<Agent<any, any> | Handoff<any, any>> | undefined> {
-  if (!handoffsConfig) {
+  const handoffs = readList(handoffsConfig, 'handoffs', 'handoff definitions');
+  if (!handoffs) {
     return undefined;
   }
-
-  // If it's a file path, load from file
-  if (typeof handoffsConfig === 'string' && handoffsConfig.startsWith('file://')) {
-    logger.debug('[AgentsLoader] Loading handoffs from file', { path: handoffsConfig });
-    return await loadHandoffsFromFile(handoffsConfig);
-  }
-
-  if (Array.isArray(handoffsConfig)) {
-    logger.debug('[AgentsLoader] Using inline handoff definitions');
-    return normalizeHandoffs(handoffsConfig);
-  }
-
-  logger.debug('[AgentsLoader] Invalid handoffs configuration', {
-    type: typeof handoffsConfig,
-    isArray: Array.isArray(handoffsConfig),
-  });
-  throw new Error('Invalid handoffs configuration: expected file:// URL or array');
+  return Array.isArray(handoffs)
+    ? normalizeHandoffs(handoffs)
+    : await normalizeFileList(handoffs, normalizeHandoffs);
 }
 
-/**
- * Load input guardrails from file path or return inline definitions
- */
 export async function loadInputGuardrails(
   guardrailsConfig?: string | InputGuardrail[],
 ): Promise<InputGuardrail[] | undefined> {
-  if (!guardrailsConfig) {
-    return undefined;
-  }
-
-  if (typeof guardrailsConfig === 'string' && guardrailsConfig.startsWith('file://')) {
-    logger.debug('[AgentsLoader] Loading input guardrails from file', { path: guardrailsConfig });
-    return await loadArrayFromFile<InputGuardrail>(guardrailsConfig, 'input guardrails');
-  }
-
-  if (Array.isArray(guardrailsConfig)) {
-    logger.debug('[AgentsLoader] Using inline input guardrails');
-    return guardrailsConfig;
-  }
-
-  logger.debug('[AgentsLoader] Invalid input guardrails configuration', {
-    type: typeof guardrailsConfig,
-    isArray: Array.isArray(guardrailsConfig),
-  });
-  throw new Error('Invalid input guardrails configuration: expected file:// URL or array');
+  return await readList(guardrailsConfig, 'input guardrails');
 }
 
-/**
- * Load output guardrails from file path or return inline definitions
- */
 export async function loadOutputGuardrails(
   guardrailsConfig?: string | OutputGuardrail<any>[],
 ): Promise<OutputGuardrail<any>[] | undefined> {
-  if (!guardrailsConfig) {
-    return undefined;
-  }
-
-  if (typeof guardrailsConfig === 'string' && guardrailsConfig.startsWith('file://')) {
-    logger.debug('[AgentsLoader] Loading output guardrails from file', { path: guardrailsConfig });
-    return await loadArrayFromFile<OutputGuardrail<any>>(guardrailsConfig, 'output guardrails');
-  }
-
-  if (Array.isArray(guardrailsConfig)) {
-    logger.debug('[AgentsLoader] Using inline output guardrails');
-    return guardrailsConfig;
-  }
-
-  logger.debug('[AgentsLoader] Invalid output guardrails configuration', {
-    type: typeof guardrailsConfig,
-    isArray: Array.isArray(guardrailsConfig),
-  });
-  throw new Error('Invalid output guardrails configuration: expected file:// URL or array');
+  return await readList(guardrailsConfig, 'output guardrails');
 }
 
 /**
@@ -227,49 +199,6 @@ export async function loadSandboxConfig(
   }
 
   return normalizeSandboxRunConfig(resolved as SandboxRunConfig);
-}
-
-/**
- * Load agent from file
- */
-async function loadAgentFromFile(filePath: string): Promise<Agent<any, any>> {
-  const resolvedPath = resolveFilePath(filePath);
-  logger.debug('[AgentsLoader] Loading agent from resolved path', { path: resolvedPath });
-
-  try {
-    const module = await importModule(resolvedPath);
-    const agent = module.default || module;
-
-    if (!isAgentInstance(agent)) {
-      throw new Error(`File ${resolvedPath} does not export an Agent instance`);
-    }
-
-    return agent;
-  } catch (error) {
-    logger.error('[AgentsLoader] Failed to load agent from file', { path: resolvedPath, error });
-    throw new Error(`Failed to load agent from ${resolvedPath}: ${error}`);
-  }
-}
-
-/**
- * Load tools from file
- */
-async function loadToolsFromFile(filePath: string): Promise<OpenAiTool<any>[]> {
-  const tools = await loadArrayFromFile<OpenAiTool<any> | ToolDefinition>(filePath, 'tools');
-  return (await normalizeTools(tools)) ?? [];
-}
-
-/**
- * Load handoffs from file
- */
-async function loadHandoffsFromFile(
-  filePath: string,
-): Promise<Array<Agent<any, any> | Handoff<any, any>>> {
-  const handoffs = await loadArrayFromFile<Agent<any, any> | Handoff<any, any> | HandoffDefinition>(
-    filePath,
-    'handoffs',
-  );
-  return (await normalizeHandoffs(handoffs)) ?? [];
 }
 
 /**
@@ -398,35 +327,21 @@ async function normalizeHandoffs(
   );
 }
 
-async function loadArrayFromFile<T>(filePath: string, label: string): Promise<T[]> {
-  const resolvedPath = resolveFilePath(filePath);
-  logger.debug(`[AgentsLoader] Loading ${label} from resolved path`, { path: resolvedPath });
-
-  try {
-    const module = await importModule(resolvedPath);
-    const exported = module.default || module;
-
-    if (!Array.isArray(exported)) {
-      throw new Error(`File ${resolvedPath} does not export an array of ${label}`);
-    }
-
-    return exported as T[];
-  } catch (error) {
-    logger.error(`[AgentsLoader] Failed to load ${label} from file`, {
-      path: resolvedPath,
-      error,
-    });
-    throw new Error(`Failed to load ${label} from ${resolvedPath}: ${error}`);
-  }
+export function loadValueFromFile<T>(filePath: string, label: string): Promise<T> {
+  return readExport(filePath, label, (value) => value as T);
 }
 
-export async function loadValueFromFile<T>(filePath: string, label: string): Promise<T> {
+async function readExport<T>(
+  filePath: string,
+  label: string,
+  read: (value: unknown, resolvedPath: string) => T,
+): Promise<T> {
   const resolvedPath = resolveFilePath(filePath);
   logger.debug(`[AgentsLoader] Loading ${label} from resolved path`, { path: resolvedPath });
 
   try {
     const module = await importModule(resolvedPath);
-    return (module.default || module) as T;
+    return read(module.default || module, resolvedPath);
   } catch (error) {
     logger.error(`[AgentsLoader] Failed to load ${label} from file`, {
       path: resolvedPath,

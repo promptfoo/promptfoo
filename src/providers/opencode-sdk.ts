@@ -456,14 +456,10 @@ interface OpenCodeSessionQuery {
   workspace?: string;
 }
 
-interface OpenCodeSessionPath {
-  id: string;
-  sessionID: string;
-}
-
 interface OpenCodeSessionHandle {
   id: string;
-  query?: OpenCodeSessionQuery;
+  query: OpenCodeSessionQuery | undefined;
+  ephemeral: boolean;
 }
 
 interface OpenCodePreparedCall {
@@ -471,12 +467,6 @@ interface OpenCodePreparedCall {
   inIsolatedWorkspace: boolean;
   isTempDir: boolean;
   workingDir?: string;
-}
-
-interface OpenCodeSessionContext {
-  sessionId: string;
-  sessionQuery?: OpenCodeSessionQuery;
-  ephemeralSession?: OpenCodeSessionHandle;
 }
 
 type OpenCodeTokenCache =
@@ -645,11 +635,12 @@ function buildOpenCodeTokenUsage(
   };
 }
 
-function getSessionPath(sessionId: string): OpenCodeSessionPath {
-  return {
-    id: sessionId,
-    sessionID: sessionId,
-  };
+function getV1SessionPath({ id }: OpenCodeSessionHandle) {
+  return { id, sessionID: id };
+}
+
+function getV2SessionParameters({ id, query }: OpenCodeSessionHandle) {
+  return { sessionID: id, ...query };
 }
 
 /**
@@ -1292,35 +1283,13 @@ export class OpenCodeSDKProvider implements ApiProvider {
       throw new Error('OpenCode SDK module is not loaded');
     }
 
-    if (this.opencodeModule.apiVersion === 'v2') {
-      return {
-        sessionID: session.id,
-        ...session.query,
-      };
-    }
-
-    return {
-      path: getSessionPath(session.id),
-      query: session.query,
-    };
+    return this.opencodeModule.apiVersion === 'v2'
+      ? getV2SessionParameters(session)
+      : { path: getV1SessionPath(session), query: session.query };
   }
 
-  private async deleteSession(session: OpenCodeSessionHandle | undefined): Promise<void> {
-    if (!session) {
-      return;
-    }
+  private async deleteSession(session: OpenCodeSessionHandle): Promise<void> {
     await this.client?.session?.delete?.(this.buildDeleteSessionParameters(session));
-  }
-
-  private buildAbortSessionParameters(
-    sessionId: string,
-    sessionQuery: OpenCodeSessionQuery | undefined,
-  ): Record<string, unknown> {
-    // session.abort is v2-only. v1 has no equivalent endpoint.
-    return {
-      sessionID: sessionId,
-      ...sessionQuery,
-    };
   }
 
   /**
@@ -1597,29 +1566,24 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private async getOrCreateSession(
     config: OpenCodeSDKConfig,
     workingDir: string | undefined,
-  ): Promise<OpenCodeSessionContext> {
+  ): Promise<OpenCodeSessionHandle> {
     if (!this.client || !this.opencodeModule) {
       throw new Error('OpenCode SDK client is not initialized');
     }
 
-    const sessionQuery = this.buildQuery(config, workingDir);
+    const query = this.buildQuery(config, workingDir);
     if (config.session_id) {
-      return {
-        sessionId: config.session_id,
-        sessionQuery,
-      };
+      return { id: config.session_id, query, ephemeral: false };
     }
 
     const sessionCacheKey = this.buildSessionKey(config, workingDir);
-    if (config.persist_sessions && this.sessions.has(sessionCacheKey)) {
-      return {
-        sessionId: this.sessions.get(sessionCacheKey)!.id,
-        sessionQuery,
-      };
+    const cached = config.persist_sessions && this.sessions.get(sessionCacheKey);
+    if (cached) {
+      return { id: cached.id, query, ephemeral: false };
     }
 
     const createResult = await this.client.session.create(
-      this.buildCreateSessionParameters(config, sessionQuery),
+      this.buildCreateSessionParameters(config, query),
     );
     const createData = unwrapOpenCodeResult(createResult);
     const sessionId =
@@ -1630,24 +1594,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
       throw new Error('Failed to get session ID from OpenCode SDK response');
     }
 
-    const session = {
-      id: sessionId,
-      query: sessionQuery,
-    };
-
-    if (config.persist_sessions) {
+    const session = { id: sessionId, query, ephemeral: !config.persist_sessions };
+    if (!session.ephemeral) {
       this.addSession(sessionCacheKey, session);
-      return {
-        sessionId,
-        sessionQuery,
-      };
     }
-
-    return {
-      sessionId,
-      sessionQuery,
-      ephemeralSession: session,
-    };
+    return session;
   }
 
   private buildPromptBody(config: OpenCodeSDKConfig, prompt: string): Record<string, unknown> {
@@ -1748,8 +1699,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private buildPromptParameters(
     config: OpenCodeSDKConfig,
     prompt: string,
-    sessionId: string,
-    sessionQuery: OpenCodeSessionQuery | undefined,
+    session: OpenCodeSessionHandle,
   ): Record<string, unknown> {
     if (!this.opencodeModule) {
       throw new Error('OpenCode SDK module is not loaded');
@@ -1758,16 +1708,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
     const promptBody = this.buildPromptBody(config, prompt);
     if (this.opencodeModule.apiVersion === 'v2') {
       return {
-        sessionID: sessionId,
-        ...sessionQuery,
+        ...getV2SessionParameters(session),
         ...promptBody,
       };
     }
 
     return {
-      path: getSessionPath(sessionId),
+      path: getV1SessionPath(session),
       body: promptBody,
-      query: sessionQuery,
+      query: session.query,
     };
   }
 
@@ -1804,7 +1753,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
    */
   private async fetchCurrentPromptParts(
     client: OpenCodeClient,
-    session: OpenCodeSessionContext,
+    session: OpenCodeSessionHandle,
     response: OpenCodeSdkResult<OpenCodePromptResponse>,
     abortSignal?: AbortSignal,
   ): Promise<OpenCodePromptPart[]> {
@@ -1820,12 +1769,12 @@ export class OpenCodeSDKProvider implements ApiProvider {
     const messagesResult =
       this.opencodeModule?.apiVersion === 'v2'
         ? await client.session.messages(
-            { sessionID: session.sessionId, ...session.sessionQuery },
+            getV2SessionParameters(session),
             abortSignal ? { signal: abortSignal } : undefined,
           )
         : await client.session.messages({
-            path: getSessionPath(session.sessionId),
-            query: session.sessionQuery,
+            path: getV1SessionPath(session),
+            query: session.query,
             ...(abortSignal ? { signal: abortSignal } : {}),
           });
     const messages = unwrapOpenCodeResult(messagesResult) ?? [];
@@ -2011,7 +1960,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
         sensitiveMcpConfig ||
         sensitiveBaseUrl ||
         perCallTracing
-          ? { shouldReadCache: false, shouldWriteCache: false }
+          ? undefined
           : await initializeAgenticCache(
               {
                 cacheKeyPrefix: 'opencode:sdk',
@@ -2040,23 +1989,18 @@ export class OpenCodeSDKProvider implements ApiProvider {
         ? SERVER_LIFECYCLE_QUEUE_KEY
         : this.getSessionQueueKey(config, workingDir);
       return await this.sessionQueues.run(sessionQueueKey, callOptions?.abortSignal, async () => {
-        let ephemeralSession: OpenCodeSessionHandle | undefined;
+        let session: OpenCodeSessionHandle | undefined;
         let abortListener: (() => void) | undefined;
         try {
           await this.ensureClient(config, context?.traceparent);
           this.assertServerWorkspace(config, inIsolatedWorkspace);
-          const session = await this.getOrCreateSession(config, workingDir);
-          ephemeralSession = session.ephemeralSession;
+          session = await this.getOrCreateSession(config, workingDir);
           if (callOptions?.abortSignal?.aborted) {
             return { error: 'OpenCode SDK call aborted before it started' };
           }
 
-          const promptOptions = this.buildPromptParameters(
-            config,
-            prompt,
-            session.sessionId,
-            session.sessionQuery,
-          );
+          const sessionId = session.id;
+          const promptOptions = this.buildPromptParameters(config, prompt, session);
           logger.debug(`OpenCode SDK prompt options:`, promptOptions);
 
           const client = this.client;
@@ -2070,13 +2014,10 @@ export class OpenCodeSDKProvider implements ApiProvider {
           // honor cancellation locally via the response check below.
           const abortSignal = callOptions?.abortSignal;
           if (abortSignal && client.session.abort && this.opencodeModule?.apiVersion === 'v2') {
-            const abortParams = this.buildAbortSessionParameters(
-              session.sessionId,
-              session.sessionQuery,
-            );
+            const abortParams = getV2SessionParameters(session);
             abortListener = () => {
               client.session.abort?.(abortParams).catch((err) => {
-                logger.debug(`[OpenCode SDK] Failed to abort session ${session.sessionId}: ${err}`);
+                logger.debug(`[OpenCode SDK] Failed to abort session ${sessionId}: ${err}`);
               });
             };
             abortSignal.addEventListener('abort', abortListener, { once: true });
@@ -2122,7 +2063,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
           const providerResponse = this.buildProviderResponse(
             config,
             response,
-            session.sessionId,
+            sessionId,
             allSessionParts,
           );
           await cacheResponse(cacheResult, providerResponse, 'OpenCode SDK');
@@ -2132,13 +2073,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
           if (abortListener && callOptions?.abortSignal) {
             callOptions.abortSignal.removeEventListener('abort', abortListener);
           }
-          if (ephemeralSession) {
+          if (session?.ephemeral) {
             try {
-              await this.deleteSession(ephemeralSession);
+              await this.deleteSession(session);
             } catch (err) {
-              logger.debug(
-                `Failed to delete non-persistent session ${ephemeralSession.id}: ${err}`,
-              );
+              logger.debug(`Failed to delete non-persistent session ${session.id}: ${err}`);
             }
           }
         }

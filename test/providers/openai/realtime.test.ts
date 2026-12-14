@@ -2,6 +2,7 @@ import { once } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiRealtimeProvider } from '../../../src/providers/openai/realtime';
 import * as util from '../../../src/util/index';
@@ -442,6 +443,48 @@ describe('Realtime session and response payloads', () => {
     },
   );
 
+  it('uses fallback text without logging prompts, response content or socket credentials', async () => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const pending = provider().webSocketRequest('private-secret', 'private-prompt');
+    const ws = await connect();
+    ws.receive('session.created');
+    await acknowledge(ws);
+    ws.receive('response.output_audio.delta', { delta: '!' });
+    ws.receive('response.done', {
+      response: { content: [{ type: 'text', text: 'private-answer' }] },
+    });
+    const result = await pending;
+    expect(result.output).toBe('private-answer');
+    expect(result.metadata).not.toHaveProperty('audio');
+    const logs = JSON.stringify(debug.mock.calls);
+    expect(logs).toContain('response.done');
+    expect(logs).not.toContain('private-');
+  });
+
+  it('replaces partial text with the final transcript without logging either', async () => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const { pending, ws } = await startResponse(provider(), 'direct');
+    ws.receive('response.audio_transcript.delta', { delta: 'private-partial' });
+    ws.receive('response.output_audio_transcript.done', { text: 'private-final' });
+    done(ws);
+    expect((await pending).output).toBe('private-final');
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('private-');
+  });
+
+  it('keeps 403 details in the returned error and logs only the guidance', async () => {
+    const error = vi.spyOn(logger, 'error').mockImplementation(() => logger);
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const { pending, ws } = await startResponse(provider(), 'direct');
+    ws.receive('response.audio_transcript.delta', { delta: 'private-transcript' });
+    ws.disconnect(1000, '403 private-reason');
+    expect((await pending).error).toContain('403 private-reason');
+    expect(JSON.stringify(error.mock.calls)).toContain('403 Forbidden');
+    expect(JSON.stringify([error.mock.calls, debug.mock.calls])).not.toContain('private-');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe.each(modes)('%s audio', (mode) => {
   it.each([
     ['pcm16', 'wav'],
     ['g711_ulaw', 'g711_ulaw'],
@@ -449,16 +492,19 @@ describe('Realtime session and response payloads', () => {
   ] as const)(
     'returns %s samples as %s with their transcript',
     async (output_audio_format, format) => {
-      const { pending, ws } = await startResponse(provider({ output_audio_format }), 'persistent');
+      const { pending, ws } = await startResponse(provider({ output_audio_format }), mode);
       ws.receive('response.audio.delta', { item_id: 'audio', audio: 'AQI=' });
       ws.receive('response.audio.delta', { item_id: 'audio', audio: 'AwQ=' });
-      ws.receive('response.audio.done', { item_id: 'audio' });
+      ws.receive('response.audio.done', { item_id: 'audio', format: 'other' });
       ws.receive('response.text.done', { text: 'Hello' });
       ws.receive('response.done', { response: { status: 'completed' } });
       const result = await pending;
       const audio = result.metadata?.audio;
       expect(audio).toMatchObject({ format, transcript: 'Hello' });
-      expect(result).toMatchObject({ output: 'Hello', audio });
+      expect(result.output).toBe('Hello');
+      if (mode !== 'client-secret') {
+        expect(result.audio).toEqual(audio);
+      }
       const data = Buffer.from(audio.data, 'base64');
       if (format === 'wav') {
         expect(data.subarray(0, 4).toString()).toBe('RIFF');

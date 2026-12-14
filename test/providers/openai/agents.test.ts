@@ -18,7 +18,11 @@ import { z } from 'zod';
 import { OpenAiAgentsProvider } from '../../../src/providers/openai/agents';
 import {
   loadAgentDefinition,
+  loadHandoffs,
+  loadInputGuardrails,
+  loadOutputGuardrails,
   loadSessionDefinition,
+  loadTools,
 } from '../../../src/providers/openai/agents-loader';
 import { createDeferred, createTempDir, removeTempDir } from '../../util/utils';
 import {
@@ -591,6 +595,26 @@ describe('prompt conversion', () => {
       { type: 'extension' },
     ]);
   });
+});
+
+it('keeps empty file exports while treating inline tools and handoffs as omitted', async () => {
+  const empty = fixture('[]');
+  for (const load of [loadTools, loadHandoffs, loadInputGuardrails, loadOutputGuardrails]) {
+    expect(await load(empty)).toEqual([]);
+  }
+  expect(await loadTools([])).toBeUndefined();
+  expect(await loadHandoffs([])).toBeUndefined();
+  expect(await loadInputGuardrails([])).toEqual([]);
+  expect(await loadOutputGuardrails([])).toEqual([]);
+});
+
+it('distinguishes malformed handoff files from errors in the referenced agent', async () => {
+  await expect(loadHandoffs(fixture('{}'))).rejects.toThrow(
+    /^Failed to load handoffs from .*does not export an array of handoffs/,
+  );
+  await expect(loadHandoffs(fixture('[{ agent: "invalid" }]'))).rejects.toThrow(
+    /^Invalid agent configuration:/,
+  );
 });
 
 describe('loadAgentDefinition', () => {
