@@ -1,9 +1,7 @@
 import fs from 'node:fs';
 
 import { createOpenApiHelpers } from './openapi-helpers.mjs';
-
 import { responseTransform, smokeAssertions } from './response-contract.mjs';
-
 import * as yaml from './vendor/js-yaml.mjs';
 
 function usage(message) {

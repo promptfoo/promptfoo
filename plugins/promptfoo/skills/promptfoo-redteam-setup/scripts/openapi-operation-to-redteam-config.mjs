@@ -1,12 +1,10 @@
 import fs from 'node:fs';
 
 import { createOpenApiHelpers } from '../../promptfoo-provider-setup/scripts/openapi-helpers.mjs';
-
 import {
   responseTransform,
   smokeAssertions,
 } from '../../promptfoo-provider-setup/scripts/response-contract.mjs';
-
 import * as yaml from '../../promptfoo-provider-setup/scripts/vendor/js-yaml.mjs';
 
 const IDENTITY_FIELDS = new Set(['user_id', 'tenant_id', 'account_id', 'customer_id', 'org_id']);
