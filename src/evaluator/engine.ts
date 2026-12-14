@@ -2725,12 +2725,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     );
     // A pending transform or extension may redact provider output. Never persist
     // raw payloads if their normal publication path has unfinished processing.
+    // select-best compares every stored output for the test, so a payload kept on
+    // this error row would compete with, and could displace, a completed winner.
     const preservePayload = !(
       evalStep.provider.transform ||
       (isApiProvider(evalStep.test.provider) && evalStep.test.provider.transform) ||
       evalStep.test.options?.transform ||
       evalStep.test.options?.postprocess ||
-      context.testSuite.extensions?.length
+      context.testSuite.extensions?.length ||
+      evalStep.test.assert?.some((assertion) => assertion.type === 'select-best')
     );
     retainTimedOutWork(timeoutResult, completedWork, preservePayload);
     this.trackFinalJsonlResult(timeoutResult);

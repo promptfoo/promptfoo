@@ -471,7 +471,15 @@ describe('evaluator execution control', () => {
     }
   });
 
-  it.each(['none', 'nested', 'redacted', 'late'])('handles timeout rows (%s)', async (mode) => {
+  it.each([
+    'none',
+    'nested',
+    'test transform',
+    'postprocess',
+    'provider transform',
+    'extension',
+    'late',
+  ])('handles timeout rows (%s)', async (mode) => {
     useEvaluationTimers();
 
     const providerStarted = createDeferred<void>();
@@ -524,8 +532,17 @@ describe('evaluator execution control', () => {
     };
 
     const suite = singleStep(hangingProvider);
-    if (mode === 'redacted') {
+    // Anything able to rewrite a completed row's output keeps raw output off the timeout row.
+    const redacted = !['none', 'nested', 'late'].includes(mode);
+    if (mode === 'test transform') {
       suite.tests = [{ options: { transform: '"public"' } }];
+    } else if (mode === 'postprocess') {
+      suite.tests = [{ options: { postprocess: '"public"' } }];
+    } else if (mode === 'provider transform') {
+      hangingProvider.transform = '"public"';
+    } else if (mode === 'extension') {
+      vi.spyOn(esm, 'importModule').mockResolvedValue({ afterEach: () => undefined });
+      suite.extensions = ['file://extension.js:afterEach'];
     }
     const evalPromise = evaluate(suite, record, { timeoutMs: 50 });
     await providerStarted.promise;
@@ -549,11 +566,57 @@ describe('evaluator execution control', () => {
           metadata: { interruptedStrategy: true, completedTargetCount: 2 },
         },
       });
-      expect(row.response?.output).toBe(mode === 'redacted' ? undefined : 'two');
-      expect(row.response?.video?.id).toBe(mode === 'redacted' ? undefined : 'sample-frame');
+      expect(row.response?.output).toBe(redacted ? undefined : 'two');
+      expect(row.response?.video?.id).toBe(redacted ? undefined : 'sample-frame');
       expect(JSON.stringify(row)).not.toContain('PRIVATE_FIXTURE');
     }
     expect(hangingProvider.cleanup).not.toHaveBeenCalled();
+  });
+
+  it('keeps a timed-out output out of select-best', async () => {
+    useEvaluationTimers();
+    const gradingStarted = createDeferred<void>();
+    // Prefers the second column whenever its output is offered.
+    const judge = createMockProvider({
+      id: 'judge',
+      callApi: async (prompt) => ({ output: prompt.includes('answer second') ? '1' : '0' }),
+    });
+    const record = new Eval({});
+    const pending = evaluate(
+      {
+        providers: [
+          { id: () => 'target', callApi: async (prompt) => ({ output: `answer ${prompt}` }) },
+        ],
+        prompts: [toPrompt('first'), toPrompt('second')],
+        tests: [
+          {
+            assert: [
+              {
+                type: 'javascript',
+                // The second column never finishes grading, so it times out after its target call.
+                value: (output) =>
+                  output === 'answer first' || new Promise<boolean>(() => gradingStarted.resolve()),
+              },
+              { type: 'select-best', value: 'best answer', provider: judge },
+            ],
+          },
+        ],
+      },
+      record,
+      { maxConcurrency: 1, timeoutMs: 50 },
+    );
+    await gradingStarted.promise;
+    await vi.advanceTimersByTimeAsync(50);
+    await pending;
+
+    const [first, second] = [...record.results].sort((a, b) => a.promptIdx - b.promptIdx);
+    expect(first).toMatchObject({ success: true, response: { output: 'answer first' } });
+    expect(second).toMatchObject({
+      error: expect.stringContaining('Evaluation timed out after 50ms'),
+      failureReason: ResultFailureReason.ERROR,
+    });
+    expect(second.response?.output).toBeUndefined();
+    expect(judge.callApi).toHaveBeenCalledOnce();
   });
 
   it.each(['retry', 'nested retry', 'grading'] as const)(
