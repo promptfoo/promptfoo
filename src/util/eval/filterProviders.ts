@@ -49,6 +49,23 @@ export function getProviderIdAndLabel(
   return normalizeProviderRef(provider, { index });
 }
 
+// Keep excluded identities with the selection, never on shared provider instances.
+// A later test selector must not switch to an alias when the CLI removed its owner.
+type ProviderIdentity = ReturnType<typeof getProviderIdAndLabel>;
+export const excludedProviderIdentities = new WeakMap<ApiProvider[], readonly ProviderIdentity[]>();
+
+function matchesProviderFilter(
+  filter: RegExp,
+  { id, label }: ProviderIdentity,
+  excluded?: ProviderIdentity[],
+): boolean {
+  if (filter.test(id) || (label && filter.test(label))) {
+    return true;
+  }
+  excluded?.push({ id, label });
+  return false;
+}
+
 /**
  * Filters raw provider configs BEFORE instantiation.
  * This prevents providers from being loaded if they don't match the filter,
@@ -57,6 +74,7 @@ export function getProviderIdAndLabel(
 export function filterProviderConfigs(
   providers: TestSuiteConfig['providers'],
   filterOption?: string,
+  excluded?: ProviderIdentity[],
 ): TestSuiteConfig['providers'] {
   if (!filterOption) {
     return providers;
@@ -84,10 +102,9 @@ export function filterProviderConfigs(
 
   const filterRegex = new RegExp(filterOption);
 
-  return providers.filter((provider, index) => {
-    const { id, label } = getProviderIdAndLabel(provider, index);
-    return filterRegex.test(id) || (label && filterRegex.test(label));
-  });
+  return providers.filter((provider, index) =>
+    matchesProviderFilter(filterRegex, getProviderIdAndLabel(provider, index), excluded),
+  );
 }
 
 /**
@@ -104,10 +121,12 @@ export function filterProviders(
 
   const filterRegex = new RegExp(filterProvidersOption);
 
-  return providers.filter((provider) => {
-    const providerId = provider.id();
-    const providerLabel = provider.label;
-
-    return filterRegex.test(providerId) || (providerLabel && filterRegex.test(providerLabel));
-  });
+  const excluded = [...(excludedProviderIdentities.get(providers) ?? [])];
+  const selected = providers.filter((provider) =>
+    matchesProviderFilter(filterRegex, { id: provider.id(), label: provider.label }, excluded),
+  );
+  if (excluded.length) {
+    excludedProviderIdentities.set(selected, excluded);
+  }
+  return selected;
 }

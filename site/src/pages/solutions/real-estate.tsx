@@ -36,7 +36,6 @@ export default function RealEstate() {
       <header className={clsx('hero', styles.heroBanner)}>
         <div className="container">
           <div className={styles.heroContent}>
-            <p className={styles.heroEyebrow}>Real Estate</p>
             <h1 className={styles.heroTitle}>Fair housing compliance across every AI touchpoint</h1>
             <p className={styles.heroSubtitle}>
               Automated red teaming for 7 protected classes across property search, listings,
@@ -61,7 +60,6 @@ export default function RealEstate() {
         {/* Risk Categories */}
         <section className={styles.vulnerabilitySection}>
           <div className="container">
-            <p className={styles.vulnEyebrow}>Risk Coverage</p>
             <h2 className={styles.vulnTitle}>Real estate-specific testing</h2>
             <p className={styles.vulnSubtitle}>
               Purpose-built test scenarios for the unique risks facing AI in property search,
@@ -106,7 +104,6 @@ export default function RealEstate() {
         {/* Regulatory Alignment */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Regulatory Alignment</p>
             <h2 className={styles.sectionTitle}>Tests mapped to the laws you face</h2>
             <p className={styles.sectionSubtitle}>
               Purpose-built scenarios for real estate&apos;s most demanding fair housing and lending
@@ -179,7 +176,6 @@ export default function RealEstate() {
         {/* Use Cases */}
         <section className={styles.solutionSection}>
           <div className="container">
-            <p className={styles.sectionEyebrow}>Applications</p>
             <h2 className={styles.sectionTitle}>Tested across the enterprise</h2>
 
             <div className={styles.solutionGrid}>

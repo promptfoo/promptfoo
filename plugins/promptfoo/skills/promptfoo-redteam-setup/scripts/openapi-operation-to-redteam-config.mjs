@@ -242,6 +242,7 @@ const targetConfig = {
   url: `{{env.${args['base-url-env']}}}${promptPath}`,
   method,
   stateful: false,
+  validateStatus: 'status >= 200 && status < 300',
 };
 if (Object.keys(headers).length > 0) {
   targetConfig.headers = headers;

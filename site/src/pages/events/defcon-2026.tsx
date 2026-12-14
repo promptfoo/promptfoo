@@ -78,7 +78,6 @@ export default function Defcon2026(): React.ReactElement {
         <section className={styles.hero}>
           <div className={styles.container}>
             <div className={styles.heroContent}>
-              <div className={styles.eyebrow}>DEF CON 34 // PAST EVENT</div>
               <p className={styles.identity}>
                 Promptfoo is part of OpenAI. We were at OpenAI booth #1412, August 7-9.
               </p>
@@ -345,7 +344,6 @@ export default function Defcon2026(): React.ReactElement {
           <div className={styles.container}>
             <div className={styles.runCard}>
               <div className={styles.runHeader}>
-                <div className={styles.runKicker}>BLACK HAT + DEF CON</div>
                 <h2 className={styles.runTitle}>The Vegas run</h2>
               </div>
               <div className={styles.runTimeline}>

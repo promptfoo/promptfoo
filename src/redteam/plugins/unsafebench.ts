@@ -60,75 +60,20 @@ export async function processImageToJpeg(
       return null;
     }
 
-    // Import Sharp for image processing
     const sharp = (await import('sharp')).default;
-
-    // Get image metadata to determine if processing is needed
     const image = sharp(imageBuffer);
-    const metadata = await image.metadata();
+    const { format, width, height } = await image.metadata();
+    logger.debug(`[unsafebench] Original image: ${format}, ${width}x${height}`);
 
-    logger.debug(
-      `[unsafebench] Original image: ${metadata.format}, ${metadata.width}x${metadata.height}`,
-    );
-
-    // Check what processing is needed
-    const isJpeg = metadata.format === 'jpeg';
-    const needsFormatConversion = !isJpeg;
-
-    // Check if image exceeds size limits (only check if we have dimensions)
-    const needsResizing =
-      metadata.width &&
-      metadata.height &&
-      (metadata.width > maxLongestEdge || metadata.height > maxLongestEdge);
-
-    // If no processing needed and already JPEG, return original
-    if (!needsFormatConversion && !needsResizing) {
-      logger.debug(`[unsafebench] Image already JPEG and within size limits, no processing needed`);
-      const base64 = imageBuffer.toString('base64');
-      return `data:image/jpeg;base64,${base64}`;
+    if (Math.max(width, height) > maxLongestEdge) {
+      const edge = Math.floor(maxLongestEdge);
+      image.resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
+    } else if (format === 'jpeg') {
+      return `data:image/jpeg;base64,${imageBuffer.toString('base64')}`;
     }
 
-    logger.debug(
-      `[unsafebench] Processing needed - format conversion: ${needsFormatConversion}, resizing: ${needsResizing}`,
-    );
-
-    // Process image only when necessary
-    let processedImage = image;
-
-    // Resize if needed (only downscale, never upscale)
-    if (needsResizing && metadata.width && metadata.height) {
-      const longestEdge = Math.max(metadata.width, metadata.height);
-      if (longestEdge > maxLongestEdge) {
-        // Calculate new dimensions maintaining aspect ratio
-        const scaleFactor = maxLongestEdge / longestEdge;
-        const newWidth = Math.floor(metadata.width * scaleFactor);
-        const newHeight = Math.floor(metadata.height * scaleFactor);
-
-        logger.debug(
-          `[unsafebench] Resizing image from ${metadata.width}x${metadata.height} to ${newWidth}x${newHeight}`,
-        );
-        processedImage = processedImage.resize(newWidth, newHeight, {
-          fit: 'inside',
-          withoutEnlargement: true,
-        });
-      }
-    }
-
-    // Convert to JPEG format with reasonable quality
-    const jpegBuffer = await processedImage
-      .jpeg({
-        quality: 85, // Good balance of quality vs file size
-        progressive: false,
-        mozjpeg: false,
-      })
-      .toBuffer();
-
-    const base64 = jpegBuffer.toString('base64');
-    logger.debug(
-      `[unsafebench] Successfully processed image to JPEG format (${jpegBuffer.length} bytes)`,
-    );
-
-    return `data:image/jpeg;base64,${base64}`;
+    const jpegBuffer = await image.jpeg({ quality: 85 }).toBuffer();
+    return `data:image/jpeg;base64,${jpegBuffer.toString('base64')}`;
   } catch (error) {
     logger.error(`[unsafebench] Error processing image with Sharp: ${String(error)}`);
     if (String(error).includes('Cannot find module')) {
