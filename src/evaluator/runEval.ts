@@ -1,6 +1,6 @@
 import { LRUCache } from 'lru-cache';
 import { hasTraceAwareAssertions, runAssertions } from '../assertions/index';
-import { extractAndStoreBinaryData } from '../blobs/extractor';
+import { extractAndStoreBinaryData, hasExternalizedOutput } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
@@ -270,15 +270,7 @@ function createRunEvalState({
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
   const fileMetadata = collectFileMetadata(vars);
-  // Provider identifiers and prompt ids can both collide, but every result-table
-  // column has a unique index. Encode the components as a tuple because identifiers
-  // can contain separators that would make concatenated keys ambiguous.
-  const conversationKey = JSON.stringify([
-    getProviderIdentifier(provider),
-    prompt.id,
-    promptIndex,
-    test.metadata?.conversationId,
-  ]);
+  const conversationKey = getConversationKey(provider, prompt, promptIndex, test);
 
   const setup = createRunEvalSetup({
     provider,
@@ -294,6 +286,23 @@ function createRunEvalState({
     setup,
     vars,
   };
+}
+
+export function getConversationKey(
+  provider: ApiProvider,
+  prompt: Prompt,
+  promptIndex: number,
+  test: AtomicTestCase,
+) {
+  // Provider identifiers and prompt ids can both collide, but every result-table
+  // column has a unique index. Encode the components as a tuple because identifiers
+  // can contain separators that would make concatenated keys ambiguous.
+  return JSON.stringify([
+    getProviderIdentifier(provider),
+    prompt.id,
+    promptIndex,
+    test.metadata?.conversationId,
+  ]);
 }
 
 /**
@@ -341,6 +350,14 @@ function omitEvalRuntimeVars(vars: Vars): Vars {
   return result;
 }
 
+export function usesConversationHistory(prompt: Prompt, test: AtomicTestCase) {
+  return (
+    !getEnvBool('PROMPTFOO_DISABLE_CONVERSATION_VAR') &&
+    !test.options?.disableConversationVar &&
+    promptUsesConversationVariable(prompt)
+  );
+}
+
 function attachConversationVar({
   conversations,
   conversationKey,
@@ -354,12 +371,7 @@ function attachConversationVar({
   test: AtomicTestCase;
   vars: Vars;
 }) {
-  const usesConversation = promptUsesConversationVariable(prompt);
-  if (
-    !getEnvBool('PROMPTFOO_DISABLE_CONVERSATION_VAR') &&
-    !test.options?.disableConversationVar &&
-    usesConversation
-  ) {
+  if (usesConversationHistory(prompt, test)) {
     vars._conversation = conversations?.[conversationKey] || [];
   }
 }
@@ -876,6 +888,36 @@ function getConversationLastInput(renderedJson: unknown) {
   }
   const lastElt = renderedJson[renderedJson.length - 1];
   return lastElt?.content || lastElt;
+}
+
+export function restoreConversationTurn(
+  step: RunEvalOptions,
+  result: Pick<EvaluateResult, 'prompt' | 'response' | 'testCase'>,
+) {
+  const { response, testCase } = result;
+  if (!response || response.error) {
+    return;
+  }
+  const conversationKey = getConversationKey(step.provider, step.prompt, step.promptIdx, testCase);
+  // Transforms, media storage and accounting-only rows can lose the original output. Without
+  // separate conversation output, the original turn cannot be reconstructed.
+  if (
+    response.conversationOutput == null &&
+    (response.output === undefined ||
+      hasExternalizedOutput(response) ||
+      step.provider.transform ||
+      testCase.options?.transform ||
+      testCase.options?.postprocess)
+  ) {
+    return conversationKey;
+  }
+  updateConversationHistory({
+    conversations: step.conversations,
+    conversationKey,
+    renderedJson: tryParseJson(result.prompt.raw),
+    renderedPrompt: result.prompt.raw,
+    response,
+  });
 }
 
 async function applyProviderDelayIfNeeded(

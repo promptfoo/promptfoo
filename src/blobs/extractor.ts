@@ -8,6 +8,16 @@ import { type BlobRef, recordBlobReference, storeBlob } from './index';
 
 import type { ProviderResponse } from '../types/providers';
 
+/** True when persisted media references have replaced the original output. */
+export function hasExternalizedOutput(response: ProviderResponse): boolean {
+  return (
+    typeof response.output === 'string' &&
+    (response.output.startsWith(BLOB_SCHEME) ||
+      (Array.isArray(response.metadata?.blobUris) &&
+        response.output.startsWith(`["${BLOB_SCHEME}`)))
+  );
+}
+
 interface BlobContext {
   evalId?: string;
   testIdx?: number;
