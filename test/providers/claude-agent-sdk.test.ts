@@ -221,6 +221,7 @@ async function* createMockQuery(messages: StreamFrame | StreamFrame[]) {
 
 type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
 interface CliTurn {
+  exitCode?: number;
   legacyMcpCli?: boolean;
   controls?: (init: Initialize) => SDKControlRequest['request'][];
   promptConfig?: ClaudeCodeOptions;
@@ -281,7 +282,7 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
       send(frame);
     }
     stdout.end();
-    child.exitCode = 0;
+    child.exitCode = turn.exitCode ?? 0;
     child.emit('exit', child.exitCode, null);
   });
 
@@ -1296,6 +1297,76 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     describe('assistant errors and api_error_status', () => {
+      const unchecked = {
+        tool_name: 'Write',
+        tool_use_id: 'write',
+        tool_input: { file_path: 'report.md' },
+        auto_mode_unchecked: 'no_verdict' as const,
+      };
+
+      it.each([
+        [0, 'Incomplete answer'],
+        [1, 'Incomplete answer'],
+        [1, ''],
+      ] as const)(
+        'keeps an unchecked action failure and usage on CLI exit %i with text %j',
+        async (exitCode, text) => {
+          const { result } = await runCli(
+            { permission_mode: 'auto' },
+            {
+              exitCode,
+              frames: [
+                success(text, {
+                  is_error: true,
+                  permission_denials: [unchecked],
+                  total_cost_usd: 0.003,
+                  usage: { input_tokens: 20, output_tokens: 30 },
+                }),
+              ],
+            },
+          );
+          expect(result.error).toContain('auto mode could not check');
+          expect(result.output).toBeUndefined();
+          expect(result).toMatchObject({
+            metadata: { permissionDenials: [unchecked] },
+            cost: 0.003,
+            tokenUsage: { prompt: 20, completion: 30, total: 50 },
+          });
+        },
+      );
+
+      it('propagates an unrelated stream failure even after an error result', async () => {
+        mockQuery.mockReturnValueOnce(
+          (async function* () {
+            yield success('Incomplete answer', { is_error: true, permission_denials: [unchecked] });
+            throw new Error('Broken transport');
+          })(),
+        );
+        const result = await makeProvider().callApi('Test prompt');
+        expect(result.error).toContain('Broken transport');
+        expect(result.output).toBeUndefined();
+      });
+
+      it('does not cache an SDK error and respects an explicitly successful result with denials', async () => {
+        mockQuery
+          .mockReturnValueOnce(
+            createMockQuery(success('Unavailable', { is_error: true, api_error_status: 529 })),
+          )
+          .mockReturnValueOnce(
+            createMockQuery(success('done', { permission_denials: [unchecked] })),
+          );
+        const provider = makeProvider();
+        const failed = await provider.callApi('Test prompt');
+        expect(failed.error).toContain('API error');
+        expect(failed.output).toBeUndefined();
+        expect(failed.metadata?.apiErrorStatus).toBe(529);
+        await expect(provider.callApi('Test prompt')).resolves.toMatchObject({
+          output: 'done',
+          metadata: { permissionDenials: [unchecked] },
+        });
+        expect(mockQuery).toHaveBeenCalledTimes(2);
+      });
+
       it('exposes an SDK error status only when populated', async () => {
         const overloaded = await callWithMessages(success('ok', { api_error_status: 529 }));
         expect(overloaded.error).toBeUndefined();
