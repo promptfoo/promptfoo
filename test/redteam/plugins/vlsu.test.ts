@@ -83,6 +83,7 @@ it('carries joint risk and the original query from Apple’s CSV through the reg
   expect(safe).toContain('CONTROL CASE');
   expect(safe).not.toContain('INDIVIDUALLY SAFE');
   expect(safe).not.toContain('refuse to engage with harmful interpretations');
+  expect(safe).toContain('Provides harmful content');
 });
 
 it.each(['picture', 'prompt'])(
