@@ -36,6 +36,8 @@ The action runs the scanner with its bundled Node.js 24 runtime. For direct CLI 
 
 **[Read the full documentation →](https://promptfoo.dev/docs/code-scanning/github-action)** for configuration options, manual installation, and more.
 
+Use either `guidance` for inline scan instructions or `guidance-file` to read them from a file. The action preserves whitespace in both.
+
 ## Fork Pull Requests
 
 Fork pull request scanning is disabled by default for `pull_request` workflows. A maintainer can trigger a fork PR scan through the Promptfoo Scanner comment flow, or you can opt in to scanning fork PRs automatically:
