@@ -64,6 +64,7 @@ it.each([
   'qwen3.7-plus-2026-05-26',
   'qwen3.7-flash',
   'qwen3.7-flash-2026-07-15',
+  'qwen4-35b-a3b',
   'qwen3.6-plus',
   'qwen3.6-27b',
   'qwen3.5-plus-2026-04-20',

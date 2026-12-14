@@ -48,6 +48,8 @@ The built-in Alibaba provider implements OpenAI-compatible Chat Completions and 
 
 - `qwen4-max` - Flagship model with text, image, and video input, thinking enabled by default, and a 1M-token context window
 
+For `alibaba:qwen4-35b-a3b`, use the OpenAI-compatible `config.apiBaseUrl` from the same Alibaba Cloud workspace and region as your `DASHSCOPE_API_KEY`. Set `config.omitDefaults: true` to skip Promptfoo’s built-in token limit and temperature defaults.
+
 ### Qwen 3 Flagship
 
 - `qwen3.8-max` / `qwen3.8-max-0902` - Qwen3.8 flagship with text, image, and video input and a 1M-token context window

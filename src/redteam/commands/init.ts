@@ -11,7 +11,7 @@ import dedent from 'dedent';
 import { getUserEmail, setUserEmail } from '../../globalConfig/accounts';
 import { readGlobalConfig, writeGlobalConfigPartial } from '../../globalConfig/globalConfig';
 import logger from '../../logger';
-import { GEMINI_TARGET_MODELS, getVertexModelDefaultRegion } from '../../providers/google/shared';
+import { getGeminiTargetModels, getVertexModelDefaultRegion } from '../../providers/google/shared';
 import telemetry, { type EventProperties } from '../../telemetry';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { extractVariablesFromTemplate, getNunjucksEngine } from '../../util/templates';
@@ -312,6 +312,7 @@ export async function redteamInit(directory: string | undefined) {
   } else {
     const providerChoices = [
       { name: `I'll choose later`, value: 'Other' },
+      { name: 'openai:gpt-6.3-astra', value: 'openai:gpt-6.3-astra' },
       { name: 'openai:gpt-6.2-sol', value: 'openai:gpt-6.2-sol' },
       { name: 'openai:gpt-6.2-astra', value: 'openai:gpt-6.2-astra' },
       { name: 'openai:gpt-5.6', value: 'openai:gpt-5.6' },
@@ -361,7 +362,7 @@ export async function redteamInit(directory: string | undefined) {
         value: 'anthropic:messages:claude-haiku-4-5',
       },
       ...['google', 'vertex'].flatMap((provider) =>
-        GEMINI_TARGET_MODELS.map(({ id, name }) => ({
+        getGeminiTargetModels(provider).map(({ id, name }) => ({
           name: `Google${provider === 'vertex' ? ' Vertex' : ''} ${name}`,
           value: `${provider}:${id}`,
         })),

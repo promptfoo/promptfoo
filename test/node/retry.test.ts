@@ -198,6 +198,25 @@ it('uses the original range and repetition to identify the requested error', asy
   ]);
 });
 
+it.each([false, true])(
+  'preserves retry indices across limited tests and scenarios (override: %s)',
+  async (useConfig) => {
+    const tests = ['first', 'excluded'].map((name) => ({ vars: { name } }));
+    const last = { config: [{}], tests: [testCase] };
+    const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
+    record.runtimeOptions = { filterFirstN: 1 };
+    await record.save();
+    await seed(record, ERROR, 2);
+    const config = useConfig
+      ? override({ providers: ['echo'], tests, scenarios: [{ config: [{}], tests }, last] })
+      : undefined;
+    await retryCommand(record.id, { ...flags, config });
+    expect(await record.getResults()).toMatchObject([
+      { testIdx: 2, success: true, response: { output: 'Hello World' } },
+    ]);
+  },
+);
+
 it('preserves errors when a replacement config excludes a recorded pair', async () => {
   const record = await create();
   const id = await seed(record);
