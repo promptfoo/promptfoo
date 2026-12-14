@@ -493,7 +493,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
     model: 'gpt-6-luna',
     region: 'global',
     ...googleAuth,
-    credentials: '[Re-enter API key]',
+    credentials,
     projectId: 'another-preview-project',
     max_output_tokens: 48,
     store: false,
@@ -504,7 +504,7 @@ it('configures OpenAI Responses from the Vertex form without carrying over other
   saved('vertex:gemini-3.8-flash', {
     region: 'global',
     ...googleAuth,
-    credentials: '[Re-enter API key]',
+    credentials,
     projectId: 'another-preview-project',
     maxOutputTokens: 48,
   });

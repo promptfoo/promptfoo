@@ -53,7 +53,9 @@ function protectProviderCredentials(original: unknown, saved: unknown, removedCo
         continue;
       }
       if (model && value && !(name in stored) && !/^cookies?$/i.test(name)) {
-        stored[name] = REENTER_API_KEY;
+        // A file reference names a credential kept on the server; it is not the secret.
+        stored[name] =
+          typeof value === 'string' && value.startsWith('file://') ? value : REENTER_API_KEY;
       }
       // A surviving template must not switch from a local override to the
       // server's value. Mark the field that needs editing, not an unrelated key.

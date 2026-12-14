@@ -428,6 +428,7 @@ describe('evalConfig store', () => {
         max_tokens_to_sample: 64,
         maxResponseTokens: 128,
         max_thinking_tokens: 4096,
+        thinking: { type: 'enabled', budget_tokens: 2048 },
         isPayPerToken: true,
         prompt_cache_key: 'partition-a',
         session_key: 'session-continuity-id',
@@ -438,7 +439,11 @@ describe('evalConfig store', () => {
         tokenEstimation: { enabled: true, multiplier: 1.5 },
         privateKeyPath: '/var/run/certs/signing-key.pem',
         keyAlias: 'service-signing-key',
-        tls: { keyPath: '/var/run/certs/client.key', certPath: '/var/run/certs/client.crt' },
+        tls: {
+          keyInputType: 'path',
+          keyPath: '/var/run/certs/client.key',
+          certPath: '/var/run/certs/client.crt',
+        },
       };
       const publicEnv = {
         AZURE_TOKEN_SCOPE: 'https://cognitiveservices.azure.com/.default',

@@ -340,6 +340,23 @@ describe('useRedTeamConfig', () => {
   });
 
   it.each([
+    [
+      'anthropic:messages:claude-example',
+      { max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 2048 } },
+    ],
+    ['vertex:gemini-example', { projectId: 'example', credentials: 'file://service-account.json' }],
+    ['http', { url: 'https://example.test/api', tls: { keyInputType: 'path', keyPath: '/key' } }],
+  ])('restores %s settings that hold no secret without asking for a key', async (id, config) => {
+    useRedTeamConfig.getState().updateConfig('target', { id, config });
+    const live = useRedTeamConfig.getState().config.target;
+    expect(live.config).toMatchObject(config);
+    expect(readStoredConfig().target).toEqual(live);
+    const restored = (await reloadConfigStores()).config.getState().config;
+    expect(restored.target).toEqual(live);
+    expect(getDraftCredentialError(restored)).toBeNull();
+  });
+
+  it.each([
     ['go:path/to/my/go/script.go', 'go'],
     ['unknown-provider', 'custom'],
   ])('selects the editor for %s with an empty configuration', (id, providerType) => {
