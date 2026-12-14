@@ -887,7 +887,7 @@ When Promptfoo generates attacks or grades plugin results locally with your Open
 
 The `redteam.provider` configuration controls both attack generation and grading. For details on configuring grading behavior, see [Configuring the Grader](/docs/red-team/troubleshooting/grading-results/).
 
-You can force 100% local generation by setting the `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION` environment variable to `true`. Note that the quality of local generation depends greatly on the model that you configure, and is generally low for most models.
+Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` to disable supported Promptfoo-hosted red team generation paths. This does not make the run offline: your configured provider and target can still receive requests, and remote-only plugins and strategies have no local fallback. See [Data Handling](/docs/red-team/troubleshooting/data-handling/#disabling-remote-generation) for what the flag does and does not disable.
 
 :::note
 Custom plugins and strategies require an OpenAI key or your own provider configuration.
