@@ -426,14 +426,16 @@ async function fetchRemoteTestCases(
   }
 
   const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
+  // An empty or unusable generation is requested again on the next run, not replayed from the cache.
   const canCacheResponse = (data: unknown) =>
     isRecord(data) &&
     Array.isArray(data.result) &&
     data.result.length > 0 &&
     data.result.every(hasGeneratedInput) &&
     (!needsMaterialization || data.materializationHandled === true);
-  const request = () =>
-    fetchWithCache<PluginGenerationResponse>(
+  let responseRecorded = false;
+  try {
+    const response = await fetchWithCache<PluginGenerationResponse>(
       getRemoteGenerationUrl(),
       {
         method: 'POST',
@@ -444,14 +446,6 @@ async function fetchRemoteTestCases(
       'json',
       { canCacheResponse },
     );
-  let responseRecorded = false;
-  try {
-    let response = await request();
-    // Older clients cached empty HTTP 200 responses. Recover on this run.
-    if (response.cached && (response.status !== 200 || !canCacheResponse(response.data))) {
-      await response.deleteFromCache?.();
-      response = await request();
-    }
     const { cached, data, status, statusText, headers } = response;
     if (provider) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });

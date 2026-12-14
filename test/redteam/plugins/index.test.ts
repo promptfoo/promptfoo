@@ -164,29 +164,6 @@ describe('remote generation', () => {
     expect(usage).toMatchObject({ total: 19, cached: 8, incurredTokenUsage: { total: 11 } });
   });
 
-  it('replaces an empty result cached by an older CLI on the first retry', async () => {
-    const cache = getCache();
-    const write = vi.spyOn(cache, 'set');
-    const usage = {};
-    const provider = trackGenerationTokenUsage(createMockProvider(), usage);
-    http.mockImplementation(async () =>
-      Response.json({ result: [test], tokenUsage: { total: 8 } }),
-    );
-
-    await withCacheEnabled(true, async () => {
-      await generate('ssrf');
-      const [key] = write.mock.calls[0];
-      await cache.set(
-        key,
-        JSON.stringify({ status: 200, data: { result: [], tokenUsage: { total: 42 } } }),
-      );
-      expect(await generate('ssrf', { provider })).toMatchObject([test]);
-      expect(await generate('ssrf', { provider })).toMatchObject([test]);
-    });
-    expect(http).toHaveBeenCalledTimes(2);
-    expect(usage).toMatchObject({ total: 16, cached: 8, incurredTokenUsage: { total: 8 } });
-  });
-
   it('counts the cached generation in the scan footprint but incurs only the initial request', async () => {
     const usage = {};
     const provider = trackGenerationTokenUsage(createMockProvider(), usage);
