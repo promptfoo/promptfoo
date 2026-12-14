@@ -437,7 +437,7 @@ async function fetchRemoteTestCases(
       getRemoteGenerationUrl(),
       {
         method: 'POST',
-        headers: getRemoteGenerationHeaders({ 'x-promptfoo-silent': 'true' }),
+        headers: getRemoteGenerationHeaders(),
         body,
       },
       getRequestTimeoutMs(),

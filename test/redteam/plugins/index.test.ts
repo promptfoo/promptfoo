@@ -227,7 +227,7 @@ describe('remote generation', () => {
         message: /HTTP 403\): CLI team context is not authorized\. /,
       },
     ])('reports the $kind denial once', async ({ body, ray, total, message }) => {
-      const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'error'), vi.spyOn(logger, 'debug')];
+      const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'warn'), vi.spyOn(logger, 'error')];
       http.mockResolvedValueOnce(new Response(body, { status: 403, headers: { 'cf-ray': ray } }));
       const usage = {};
       const provider = trackGenerationTokenUsage(createMockProvider(), usage);
