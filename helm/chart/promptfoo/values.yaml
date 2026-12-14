@@ -7,6 +7,8 @@ replicaCount: 1
 image:
   repository: ghcr.io/promptfoo/promptfoo
   pullPolicy: IfNotPresent
+  # The 0.128.0 image omits npm, npx, and the OpenCode SDK. If your providers need
+  # them, build a custom image (https://www.promptfoo.dev/docs/usage/self-hosting/).
   # Keep the default image immutable. Set a tag or tag@sha256:digest to override it.
   tag: 'latest@sha256:d45b8c04d3779c62ab225717879285f75589b3e856add9ae10ef965bfa3836f0'
 
