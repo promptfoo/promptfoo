@@ -2,12 +2,20 @@
 
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import docker
 import epicbox
 import epicbox.sandboxes
 from validate_and_run_code import DOCKER_IMAGE, get_assert
+
+
+def supported_daemon():
+    return patch.object(
+        epicbox.utils,
+        "get_docker_client",
+        return_value=Mock(info=lambda: {"MemoryLimit": True, "PidsLimit": True}),
+    )
 
 
 class SandboxTest(unittest.TestCase):
@@ -20,6 +28,7 @@ class SandboxTest(unittest.TestCase):
                     {"DOCKER_HOST": endpoint} if endpoint else {},
                     clear=True,
                 ),
+                supported_daemon(),
                 patch.object(epicbox, "configure") as configure,
                 patch.object(
                     epicbox,
@@ -40,6 +49,19 @@ class SandboxTest(unittest.TestCase):
                 self.assertTrue(result["pass"])
                 self.assertEqual(configure.call_args.kwargs["docker_url"], endpoint)
 
+    def test_missing_limits_block_execution(self) -> None:
+        for info in ({"MemoryLimit": True}, {"PidsLimit": True}, {}):
+            with (
+                self.subTest(info=info),
+                patch.object(epicbox, "configure"),
+                patch.object(epicbox.utils, "get_docker_client") as client,
+                patch.object(epicbox, "run") as run,
+            ):
+                client.return_value.info.return_value = info
+                with self.assertRaisesRegex(RuntimeError, "memory and process limits"):
+                    get_assert("```python\ndef check(x):\n    return x\n```", {})
+                run.assert_not_called()
+
     def test_missing_code_is_rejected(self) -> None:
         self.assertEqual(
             get_assert("No Python code", {}),
@@ -50,6 +72,7 @@ class SandboxTest(unittest.TestCase):
         # Epicbox can report this result for a memory kill when Docker's first
         # inspection has OOMKilled=False. The exit code must still fail grading.
         with (
+            supported_daemon(),
             patch.object(epicbox, "configure"),
             patch.object(
                 epicbox,
@@ -86,7 +109,7 @@ class SandboxTest(unittest.TestCase):
         created_ids = []
         container_limits = []
         executions = []
-        execution_files = []
+        programs = []
         original_create = epicbox.sandboxes.create
         original_run = epicbox.run
 
@@ -99,7 +122,7 @@ class SandboxTest(unittest.TestCase):
         def run_sandbox(*args, **kwargs):
             result = original_run(*args, **kwargs)
             executions.append(result)
-            execution_files.append(kwargs["files"])
+            programs.append(kwargs["stdin"])
             return result
 
         def clean_created_containers():
@@ -117,6 +140,12 @@ class SandboxTest(unittest.TestCase):
 
         self.addCleanup(clean_created_containers)
         cases = [
+            (
+                "non-root and read-only",
+                "import os\n    return os.getuid() != 0 and bool(os.statvfs('/').f_flag & os.ST_RDONLY)",
+                "True",
+                True,
+            ),
             ("success", "return x * 2", "10", True),
             ("wrong result", "return 0", "10", False),
             ("runtime error", 'raise ValueError("fixture failure")', "10", False),
@@ -152,7 +181,9 @@ class SandboxTest(unittest.TestCase):
                     )
                     self.assertEqual(result["pass"], passed)
                     self.assertEqual(result["score"], int(passed))
-                    if name == "runtime error":
+                    if name == "non-root and read-only":
+                        self.assertEqual(container_limits[-1]["PidsLimit"], 16)
+                    elif name == "runtime error":
                         self.assertIn("fixture failure", result["reason"])
                     elif name == "CPU limit":
                         self.assertTrue(executions[-1]["timeout"], executions[-1])
@@ -170,9 +201,9 @@ class SandboxTest(unittest.TestCase):
                         # with more memory and the unchanged one-second CPU cap.
                         control = epicbox.run(
                             "python",
-                            "python main.py",
-                            files=execution_files[-1],
-                            limits={"cputime": 1, "memory": 512},
+                            "python -I -",
+                            stdin=programs[-1],
+                            limits={"cputime": 1, "memory": 512, "processes": 16},
                         )
                         self.assertEqual(control["exit_code"], 0, control)
                         self.assertEqual(control["stdout"].strip(), b"268435456")
