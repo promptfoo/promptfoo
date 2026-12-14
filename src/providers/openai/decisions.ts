@@ -587,9 +587,35 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     options?.abortSignal?.throwIfAborted();
-    const apiKey = this.getApiKey(config);
-    if ((config.apiKeyRequired ?? true) && !apiKey) {
-      throw new Error(this.getMissingApiKeyErrorMessage(config));
+    // Choose the endpoint as a pair. Undefined prompt fields must not erase the provider's host.
+    const prompt = context?.prompt?.config;
+    const override =
+      prompt?.apiHost !== undefined || prompt?.apiBaseUrl !== undefined ? prompt : undefined;
+    const endpoint = override ?? this.config;
+    config.apiHost = endpoint.apiHost;
+    config.apiBaseUrl = endpoint.apiBaseUrl;
+
+    // A prompt-selected endpoint can use its own literal credentials, never an environment selector.
+    const credentials = override ? this.config : config;
+    const configuredKey = this.getApiKey(credentials);
+    const apiKey = override ? override.apiKey : configuredKey;
+    if ((config.apiKeyRequired ?? true) && !apiKey && !configuredKey) {
+      throw new Error(this.getMissingApiKeyErrorMessage(credentials));
+    }
+    if (override) {
+      config.headers =
+        override.headers ??
+        Object.fromEntries(
+          Object.entries(this.config.headers ?? {}).filter(
+            ([name, value]) =>
+              /^(?:x-)?(?:routing|partition|cache|idempotency)-key$/i.test(name) &&
+              !isCredentialHeader(name, value) &&
+              value.trim() !== configuredKey,
+          ),
+        );
+      if (!override.organization && !hasHeaderOverride(config.headers, 'OpenAI-Organization')) {
+        config.headers = { ...config.headers, 'OpenAI-Organization': '' };
+      }
     }
 
     let body: z.infer<typeof requestSchema>;
