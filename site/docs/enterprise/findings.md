@@ -85,15 +85,15 @@ There are several ways to share findings outside of the Promptfoo application:
 
 ### Share an existing eval
 
-Copy the eval URL from your browser, or run `promptfoo share` to upload a local eval and get its URL. A private eval URL only works for signed-in users who already have access.
+Copy the eval URL from your browser, or run `promptfoo share <evalId>` to upload a local eval and get its URL. A private eval URL only works for signed-in users who already have access.
 
 ### Invitation links
 
-In release 125, **Eval actions → Create Share Link** is available only in hosted Promptfoo Cloud organizations without red team access. You need permission to update the eval. Only organization administrators using personal credentials can create or revoke invitations. Other callers with update permission, including service accounts and users of team-scoped API tokens, get an ordinary eval URL.
+**Eval actions → Create Share Link** is available only in hosted Promptfoo Cloud organizations without red team access. You need permission to update the eval. Only organization administrators using personal credentials can create or revoke invitations. Other callers with update permission, including service accounts and users of team-scoped API tokens, get an ordinary eval URL.
 
 :::warning
 
-Anyone who joins through the invitation becomes an organization member with the **Administrator** role on the default team. This gives them access to view and modify other private evals on that team. These organizations disable team role changes.
+Anyone who joins through the invitation becomes an organization member with the **Administrator** permission on the default team. This gives them access to view and modify other private evals on that team. These organizations disable team role changes.
 
 :::
 
@@ -105,7 +105,7 @@ The **Share Evaluation** dialog identifies invitations and shows when they expir
 
 The deployment must enable public evals and your role must have **Manage Evaluations** permissions (create, read, update, and delete). On-prem administrators can enable this control with `ENABLE_MAKE_PUBLIC=true`.
 
-**Make Private** restores access checks for requests that reach the server. In release 125, changing visibility leaves existing shared cache entries in place. Public responses can stay cached for up to 5 minutes for the results table, 15 minutes for metadata values, and 30 minutes for metadata keys.
+**Make Private** restores access checks for requests that reach the server. Changing visibility leaves existing shared cache entries in place. Public responses can stay cached for up to 5 minutes for the results table, 15 minutes for metadata values, and 30 minutes for metadata keys.
 
 ![Eval actions showing Make Public for a sample Customer Support eval](/img/enterprise-docs/sharing-access.png)
 
