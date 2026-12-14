@@ -202,6 +202,14 @@ The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By defau
 Customize the installation using a `values.yaml` file or `--set` flags.
 The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
+If you need the OpenCode SDK or npm and npx, [build a custom image](#2-build-the-docker-image) for your cluster's architecture. Push it to a registry your cluster can pull from, then set both fields in your Helm values file. Replace the repository, tag and digest with those from your push.
+
+```yaml
+image:
+  repository: registry.example.com/team/promptfoo
+  tag: 'custom@sha256:<digest>'
+```
+
 **Example (`my-values.yaml`):**
 
 ```yaml title="my-values.yaml"
@@ -278,6 +286,14 @@ If a custom provider or MCP server launches through `npx`, build with npm and np
 ```sh
 docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
 ```
+
+For the [OpenCode provider](/docs/providers/opencode-sdk), include the SDK version from `package-lock.json` at build time. The SDK works without npm or npx. Add `--build-arg INCLUDE_NPM=true` to the same command if you need both options.
+
+```sh
+docker build --build-arg INCLUDE_OPENCODE_SDK=true -t promptfoo:custom .
+```
+
+Set the provider's `config.baseUrl` to a trusted OpenCode server. To launch a local server, also install a verified OpenCode CLI for your architecture and Alpine Linux on `PATH` in your custom image. Keep the runtime user as `promptfoo`.
 
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,
 first advance the checkout to the desired release, then rebuild and redeploy. Choose a base image with a
