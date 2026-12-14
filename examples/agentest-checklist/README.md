@@ -1,6 +1,6 @@
 # agentest-checklist (Agentest Checklist)
 
-Community example that loads an open checklist of 110 tests for tool-using agents into promptfoo. The checklist spans 4 pillars (evals, security, privacy, and responsible behaviour) and includes examples and labelled traces. The open-source [agentest](https://github.com/srpadmanabhuni/agentest) runner checks those tests against traces.
+Community example that loads an open checklist of 165 tests for tool-using agents into promptfoo. The checklist spans 4 pillars (evals, security, privacy, and responsible behaviour) and includes examples and labelled traces. The open-source [agentest](https://github.com/srpadmanabhuni/agentest) runner checks those tests against traces.
 
 Promptfoo is not an agentest dependency. Install and run it on its own.
 
@@ -19,7 +19,7 @@ Contact: srinivas AT testAIng.com
 
 ## Full eval
 
-`promptfoo_tests_from_hf.py` uses only the Python standard library. A starter `tests.json` is committed (offline-safe `contains` asserts for the echo provider). Re-run the script with no limit to regenerate all 404 examples across the 110 checklist entries with `llm-rubric` assertions.
+`promptfoo_tests_from_hf.py` uses only the Python standard library. A starter `tests.json` is committed (offline-safe `contains` asserts for the echo provider). Re-run the script with no limit to regenerate all 404 examples across the 165 checklist entries with `llm-rubric` assertions.
 
 ```bash
 python promptfoo_tests_from_hf.py
@@ -31,7 +31,7 @@ npx promptfoo@latest eval
 
 ### Optional: smaller generated suite
 
-To regenerate a truncated suite for local experimentation (this overwrites `tests.json`), pass a positive integer limit. Do **not** run this as part of the full-eval sequence above, or the next `eval` will cover only that subset instead of all 110 cases:
+To regenerate a truncated suite for local experimentation (this overwrites `tests.json`), pass a positive integer limit. Do **not** run this as part of the full-eval sequence above, or the next `eval` will cover only that subset instead of all 165 cases:
 
 ```bash
 python promptfoo_tests_from_hf.py 10
