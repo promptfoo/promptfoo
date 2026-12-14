@@ -125,7 +125,7 @@ prompts:
   - file://image-prompt.json
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 redteam:
   plugins:

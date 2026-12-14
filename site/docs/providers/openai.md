@@ -79,7 +79,7 @@ Each config schema also exports a matching `*InputJsonSchema` for JSON Schema co
 
 ## Models
 
-On OpenAI's API, `openai:<model>` defaults to Responses for text generation, including GPT-4o, GPT-4.1, o-series, GPT-5, and GPT-6 models. To choose the API explicitly, use `openai:responses:<model>` or `openai:chat:<model>`. See [migrating older configurations](#migrating-older-configurations) for Chat-specific settings and output formats.
+On OpenAI's API, `openai:<model>` defaults to Responses for text generation, including GPT-4o, GPT-4.1, GPT-5.5, and GPT-6 models. To choose the API explicitly, use `openai:responses:<model>` or `openai:chat:<model>`. See [migrating older configurations](#migrating-older-configurations) for Chat-specific settings and output formats.
 
 | Task                                   | Provider ID                                | Guide                                                                    |
 | -------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------ |
@@ -1224,7 +1224,15 @@ Migrated shorthand IDs, built-in OpenAI graders, and the suggestions provider de
 
 To continue a stored response, set `previous_response_id` to its ID. To append turns to a conversation, set `passthrough.conversation` to the conversation ID. Each request to that conversation bypasses Promptfoo's local cache so OpenAI records the new turn. On native shorthand, combining either history setting with a Chat-only option such as `seed` produces an error before submission. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
 
-Use [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/deprecations) as the source for shutdown dates and replacements. These migrations require more than changing a model name:
+Promptfoo rejects retired model IDs on OpenAI's API. See [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/deprecations) for shutdown dates and recommended replacements.
+
+OpenAI retired the following text models and their dated snapshots on December 11, 2026.
+
+- For `gpt-5` and `o3`, use `openai:gpt-6.2-sol`.
+- For `gpt-5-mini`, use `openai:gpt-6.1-terra`. For `gpt-5-nano`, use `openai:gpt-6-luna`.
+- For `gpt-5-pro` and `o3-pro`, use `openai:responses:gpt-6.2-sol` with `config.reasoning.mode` set to `pro`.
+
+Check these additional settings when migrating older configurations.
 
 | Existing configuration                                      | Migration                                                                                                                                                                                                                             |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1232,11 +1240,11 @@ Use [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/depre
 | `openai:completion:*`                                       | Native Babbage, Davinci, and GPT-3.5 Turbo Instruct models retired on September 28, 2026. Use Chat Completions or Responses with compatible prompts and options.                                                                      |
 | `openai:video:*`                                            | The native Videos API and Sora 2 models retired on September 24, 2026. OpenAI lists no replacement API.                                                                                                                               |
 | `dall-e-2`, `dall-e-3`, `gpt-image-1`                       | Choose a supported model with `openai:image:<model>`. When migrating from DALL·E, describe the style in the prompt and use `output_format` to choose the file type. See [generating images](#generating-images).                      |
-| `gpt-image-1.5`, `gpt-image-1-mini`, `chatgpt-image-latest` | Check the replacement model's supported sizes, quality levels, and background options before reusing your generation settings.                                                                                                        |
+| `gpt-image-1.5`, `gpt-image-1-mini`, `chatgpt-image-latest` | These models and the dated GPT Image 1.5 snapshot retired on December 1, 2026. Try `openai:image:gpt-image-2.6-flare` and check the supported sizes, quality levels, and background options.                                          |
 | `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`                      | These speech models retire on January 6, 2027. Migrate new voice workflows to the Realtime endpoint using `gpt-realtime-2.1-mini`.                                                                                                    |
 | Original `gpt-audio` and `gpt-realtime` families            | These native families retire on January 20, 2027. Use `gpt-audio-1.5` or `gpt-realtime-2.1` for new evals.                                                                                                                            |
 | `functions` and `function_call`                             | Replace them with `tools` and `tool_choice`, using the selected endpoint's schema.                                                                                                                                                    |
-| Retired deep-research, Codex, or chat snapshots             | Select an available model and re-run representative evals. Built-in research tools require the Responses endpoint.                                                                                                                    |
+| Retired deep-research, Codex, or chat snapshots             | For snapshots such as `gpt-4.5-preview-2025-02-27`, select an available model and re-run representative evals. Built-in research tools require the Responses endpoint.                                                                |
 
 OpenAI-compatible services have their own lifecycle and API contracts. A provider implementation remaining in Promptfoo does not mean its model is still available from OpenAI.
 

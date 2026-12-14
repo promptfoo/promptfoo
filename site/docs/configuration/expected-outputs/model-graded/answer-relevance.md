@@ -37,7 +37,7 @@ Here's a complete example showing how to use answer relevance:
 prompts:
   - 'Tell me about {{topic}}'
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 tests:
   - vars:
       topic: quantum computing

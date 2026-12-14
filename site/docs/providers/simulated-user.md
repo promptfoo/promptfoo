@@ -129,7 +129,7 @@ prompts:
   - You are a helpful customer service agent. Answer questions politely and try to resolve issues.
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 defaultTest:
   provider:
@@ -148,7 +148,7 @@ For complex scenarios with function calling, you can define structured APIs with
 
 ```yaml
 providers:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     config:
       tools:
         - file://functions/search_flights.json

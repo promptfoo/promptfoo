@@ -48,7 +48,7 @@ prompts:
   - file://prompt.json
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests:
   - vars:
@@ -285,7 +285,7 @@ Here's the associated config:
 prompts:
   - file://prompt.json
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 tests:
   - vars:
       query: how you doing
@@ -315,7 +315,7 @@ prompts:
   - 'Respond to the user: {{message}}'
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 tests:
   - vars:
