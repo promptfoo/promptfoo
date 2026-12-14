@@ -355,24 +355,34 @@ await writeFile('results.json', JSON.stringify(results, null, 2));
 
 ### Example 12: Tracking Evaluation Progress {#example-12-streaming-results-processing}
 
-Use `progressCallback` to report the number of completed evaluations and `toEvaluateSummary()` to read the final results.
+Use `progressCallback` for counts and `toEvaluateSummary()` for the final results. This example runs one row at a time so you can see each count. When rows finish concurrently, callbacks can report the same count.
 
 ```typescript
 import { evaluate } from 'promptfoo';
 
-const record = await evaluate(
+const evalRecord = await evaluate(
   {
-    prompts: ['Summarize {{ topic }} in one sentence.'],
-    providers: ['openai:gpt-5.5'],
-    tests: ['photosynthesis', 'gravity'].map((topic) => ({ vars: { topic } })),
+    prompts: ['{{ city }}'],
+    providers: ['echo'],
+    tests: [
+      { description: 'France', vars: { city: 'Paris' } },
+      { description: 'Japan', vars: { city: 'Tokyo' } },
+    ],
+    defaultTest: { assert: [{ type: 'equals', value: '{{ city }}' }] },
   },
   {
-    progressCallback: (completed, total) => console.log(`${completed}/${total} complete`),
+    maxConcurrency: 1,
+    progressCallback: (completed, total) => {
+      console.log(`${completed}/${total} rows completed`);
+    },
   },
 );
 
-const summary = await record.toEvaluateSummary();
+const summary = await evalRecord.toEvaluateSummary();
 console.log(`${summary.stats.successes}/${summary.results.length} passed`);
+for (const result of summary.results) {
+  console.log(`${result.testCase.description}: ${result.score.toFixed(2)}`);
+}
 ```
 
 ---
