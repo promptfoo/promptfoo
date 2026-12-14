@@ -521,35 +521,21 @@ jobs:
       - name: Install shfmt 3.12.0
         timeout-minutes: 3
         run: |
-          # Both public endpoints serve the same pinned release asset. Only retry
-          # transport failures; a completed download with the wrong hash must fail.
-          urls=(
-            'https://api.github.com/repos/mvdan/sh/releases/assets/270490140'
-            'https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64'
-          )
-          download=''
-          trap 'rm -f -- "$download"' EXIT
-          for endpoint in "${!urls[@]}"; do
-            download="$(mktemp "$RUNNER_TEMP/shfmt.part.XXXXXXXX")" || exit 1
-            curl_exit=0
-            http_status="$(curl --fail --location --retry 3 --retry-max-time 30 \
+          # Either public endpoint for the pinned asset can fail on its own: the download
+          # host with a 5xx, the unauthenticated API with a 403. Try both; the checksum
+          # decides whether the result is usable.
+          for url in \
+            https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64 \
+            https://api.github.com/repos/mvdan/sh/releases/assets/270490140; do
+            if curl --fail --location --retry 3 --retry-max-time 30 \
               --connect-timeout 15 --max-time 60 \
               --header 'Accept: application/octet-stream' \
-              --write-out '%{http_code}' --output "$download" "${urls[$endpoint]}")" || curl_exit=$?
-            printf 'shfmt endpoint %s: curl exit %s, HTTP %s\n' "$((endpoint + 1))" "$curl_exit" "$http_status"
-            if [[ "$curl_exit" == 0 && "$http_status" == 2?? ]]; then
-              if ! printf '%s  %s\n' 'd9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea' "$download" | sha256sum --check; then
-                echo 'shfmt checksum verification failed; refusing fallback' >&2
-                exit 1
-              fi
-              chmod +x "$download" || exit 1
-              mv -- "$download" "$RUNNER_TEMP/shfmt" || exit 1
-              exit 0
+              --output "$RUNNER_TEMP/shfmt" "$url"; then
+              break
             fi
-            rm -f -- "$download"
           done
-          echo 'Both official shfmt download endpoints failed' >&2
-          exit 1
+          printf '%s  %s\n' 'd9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea' "$RUNNER_TEMP/shfmt" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/shfmt"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
