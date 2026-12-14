@@ -135,7 +135,6 @@ describe('CSV expectation syntax', () => {
       'context-relevance',
       'cost',
       'latency',
-      'levenshtein',
       'perplexity-score',
       'perplexity',
       'rouge-l',
@@ -152,7 +151,9 @@ describe('CSV expectation syntax', () => {
       type: 'similar',
       value: 'cosine similarity text',
     });
-    expect(parseExpectation('bleu:answer')).not.toHaveProperty('threshold');
+    for (const type of ['bleu', 'levenshtein', 'not-levenshtein']) {
+      expect(parseExpectation(type + ':answer')).toEqual({ type, value: 'answer' });
+    }
   });
 
   it('keeps explicit thresholds with and without defaults and for colon-qualified metrics', () => {

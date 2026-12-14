@@ -13,8 +13,7 @@
   "dependencies": {
     "express": "^5.3.0",
     "express-rate-limit": "^8.2.2",
-    "pem": "^1.15.1",
-    "promptfoo": "^0.125.0"
+    "promptfoo": "^0.126.0"
   },
   "keywords": [
     "promptfoo",

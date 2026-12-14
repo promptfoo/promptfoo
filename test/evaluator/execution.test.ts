@@ -8,6 +8,7 @@ import { __resetPromptConversationCacheForTests, evaluate } from '../../src/eval
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import EvalResult from '../../src/models/evalResult';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
 import { EchoProvider } from '../../src/providers/echo';
 import { callTargetProvider } from '../../src/redteam/providers/shared';
@@ -880,6 +881,30 @@ describe('evaluator execution control', () => {
     if (outcome === sdkFailure) {
       expect(results[0].response).toBeFalsy();
     }
+  });
+
+  it('resumes an Echo case after CLI pause interrupts its delay', async () => {
+    const controller = new AbortController();
+    const target = new EchoProvider({ delay: 1000 });
+    const echo = target.callApi.bind(target);
+    const call = vi.spyOn(target, 'callApi').mockImplementationOnce((...args) => {
+      const pending = echo(...args);
+      controller.abort(new Error('CLI paused during Echo delay'));
+      return pending;
+    });
+    const suite = singleStep(target);
+    const record = await evaluateSuite(suite, {
+      maxConcurrency: 1,
+      pauseSignal: controller.signal,
+    });
+    expect(call).toHaveBeenCalledOnce();
+    expect(await record.getResults()).toEqual([]);
+    expect(await EvalResult.getCompletedIndexPairs(record.id)).toEqual(new Set());
+
+    target.delay = 0;
+    const { results } = await resume(suite, record);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(results).toMatchObject([{ success: true, response: { output: 'Test prompt' } }]);
   });
 
   it('retains completed nested target work when a CLI pause interrupts the strategy', async () => {

@@ -240,6 +240,11 @@
   },
   "overrides": [
     {
+      // Match Release Please's JSON output.
+      "includes": ["plugins/promptfoo/.*-plugin/plugin.json"],
+      "json": { "formatter": { "expand": "always" } }
+    },
+    {
       "includes": [
         "examples/config-multi-turn/prompt.json",
         "examples/openai-chat-history/prompt.json"
