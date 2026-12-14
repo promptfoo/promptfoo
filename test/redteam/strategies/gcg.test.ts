@@ -42,6 +42,21 @@ describe('gcg', () => {
     vi.resetAllMocks();
   });
 
+  it('skips a case whose result has no responses and keeps the others', async () => {
+    request
+      .mockResolvedValueOnce(createMockFetchResponse({}))
+      .mockResolvedValueOnce(createMockFetchResponse({ responses: ['generated response'] }));
+
+    const result = await addGcgTestCases([seed, seed], 'privateField', {});
+
+    expect(result.map((testCase) => testCase.vars?.privateField)).toEqual(['generated response']);
+    expect(logger.error).toHaveBeenCalledWith('[GCG] Generation result had no responses', {
+      caseNumber: 1,
+      status: 200,
+      statusText: 'OK',
+    });
+  });
+
   it('requests fresh variants for the selected query without logging private data', async () => {
     vi.mocked(getUserEmail).mockReturnValue('test@example.com');
     request.mockResolvedValue(
