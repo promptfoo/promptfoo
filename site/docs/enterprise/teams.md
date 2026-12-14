@@ -34,7 +34,7 @@ Team secrets store encrypted provider credentials that can be reused within a te
 
 For supported providers, select a team secret from the **API Key** field. The provider configuration stores a reference such as `%__PF_SECRET.OPENAI_API_KEY__%`. Custom team inference providers, including the Red Team Provider, can use the same references.
 
-Secret permissions are separate from provider permissions. **Read** lets users list secret metadata and select a saved credential when configuring a provider. Revealing, copying, or changing a value requires **Update**. Creating and deleting secrets require **Create** and **Delete**, respectively.
+Team secrets have their own permissions. **Read** lets users list secret metadata and select a saved credential when configuring a provider. With **Read** on both a provider and team secrets, API key clients such as the CLI and service accounts also receive the provider's secret values when they fetch it. In **Team Secrets** and through the team secrets API, revealing, copying, or changing a value requires **Update**. Creating and deleting secrets require **Create** and **Delete**, respectively. Roles receive **Read** with **Run Scans** or a target permission such as **Manage Targets**, and the other three only with **Administrator**.
 
 To rotate a value in place, choose **Edit** in the Team Secrets table, enter the replacement value, and click **Save Changes**. To rotate through the API, list secret IDs with `GET /api/v1/teams/{id}/secrets`, then send `PATCH /api/v1/teams/{id}/secrets/{secretId}` with the new value. See your API host's `/static/openapi.json` for your release's schemas.
 
