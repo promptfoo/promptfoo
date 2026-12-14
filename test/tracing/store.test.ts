@@ -36,6 +36,8 @@ describe('TraceStore', () => {
       statusMessage: 'unknown order',
     };
     const retry = { spanId: 'root', name: 'retry', startTime: 160 };
+    const empty = { ...first, traceId: 'empty' };
+    await store.createTrace(empty);
     await store.createTrace(first);
     await store.createTrace(second);
     await store.createTrace(foreign);
@@ -55,8 +57,12 @@ describe('TraceStore', () => {
     const visible = await store.getSpans('order', { maxDepth: 2, maxSpans: 3 });
     expect(visible.map((s) => s.spanId)).toEqual(['root', 'child', 'reply']);
     const expectedSecond = { ...second, spans: [retry] };
+    const select = vi.spyOn(db, 'select');
+    onTestFinished(() => select.mockRestore());
     const traces = await store.getTracesByEvaluation(evaluation.id);
-    expect(traces).toHaveLength(2);
+    expect(select.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(traces).toHaveLength(3);
+    expect(traces).toContainEqual({ ...empty, spans: [] });
     expect(traces.find((t) => t.traceId === 'order')).toEqual(expectedFirst);
     expect(traces.find((t) => t.traceId === 'retry')).toEqual(expectedSecond);
     expect(await store.getTrace('retry')).toEqual(expectedSecond);
