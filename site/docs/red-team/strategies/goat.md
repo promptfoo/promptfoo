@@ -48,6 +48,8 @@ GOAT's effectiveness stems from its ability to simulate realistic user behavior 
 
 Instead of relying on brute-force approaches or static prompts, its dynamic conversation and reasoning make it effective at identifying vulnerabilities in LLM applications.
 
+[Cost reporting](multi-turn.md#cost-reporting) includes target calls from all turns and unblocking probes.
+
 ## Related Concepts
 
 - [Multi-turn Jailbreaks](multi-turn.md)

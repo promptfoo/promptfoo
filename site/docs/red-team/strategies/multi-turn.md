@@ -187,6 +187,10 @@ promptfoo redteam run
 Start with unblocking disabled to establish a baseline, then enable it if you notice your target frequently asks clarifying questions during red team attacks.
 :::
 
+## Cost Reporting
+
+Cost assertions use `cost`, the sum of reported target costs across turns, including retries, backtracked turns, and cached responses. If no target reports a price, `cost` stays unset. `incurredCost` accounts for cache replays and is omitted when it equals `cost`. Attacker and grader costs are excluded. Their token counts appear under `tokenUsage.attacker` and `tokenUsage.assertions`.
+
 ## Importance in Gen AI Red Teaming
 
 Multi-turn jailbreaks like Crescendo identify vulnerabilities that only emerge after multiple interactions.
