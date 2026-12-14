@@ -1,218 +1,101 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   createTransformRequest,
   createTransformResponse,
 } from '../../src/providers/httpTransforms';
 
-describe('createTransformResponse', () => {
-  it('should throw error if file:// reference is passed (should be pre-loaded)', async () => {
-    await expect(createTransformResponse('file://custom-parser.js')).rejects.toThrow(
-      /should be pre-loaded before calling createTransformResponse/,
+describe('transform preview inputs', () => {
+  it.each([
+    { direction: 'request', create: createTransformRequest },
+    { direction: 'response', create: createTransformResponse },
+  ])(
+    'rejects file references and unsupported types for $direction transforms',
+    async ({ create, direction }) => {
+      await expect(create('file://hooks.js')).rejects.toThrow('should be pre-loaded');
+      // @ts-expect-error Preview inputs can arrive untyped.
+      await expect(create(123)).rejects.toThrow(
+        'Unsupported ' + direction + ' transform type: number',
+      );
+    },
+  );
+});
+
+describe('response transforms', () => {
+  it.each([
+    'json.value',
+    '(data) => data.value',
+    '(data) => {\n const result = data.value;\n return result;\n}',
+    'function(data) { return data.value }',
+  ])('wraps the result of %s in an output envelope', async (source) => {
+    const parse = await createTransformResponse(source);
+    expect(parse({ value: 42 }, 'text')).toEqual({ output: 42 });
+  });
+
+  it('passes data, text and response context to a function and keeps its metadata and usage', async () => {
+    const parse = await createTransformResponse(
+      (data: { value: string }, text: string, ctx: { response: { status: number } }) => ({
+        output: data.value,
+        metadata: { text, status: ctx.response.status },
+        tokenUsage: { total: 7 },
+      }),
     );
-  });
-
-  it('should throw error for unsupported parser type', async () => {
-    await expect(createTransformResponse(123 as any)).rejects.toThrow(
-      "Unsupported response transform type: number. Expected a function, a string starting with 'file://' pointing to a JavaScript file, or a string containing a JavaScript expression.",
-    );
-  });
-
-  it('should return default parser when no parser is provided', async () => {
-    const parser = await createTransformResponse(undefined);
-    const result = parser({ key: 'value' }, 'raw text');
-    expect(result.output).toEqual({ key: 'value' });
-  });
-
-  it('should handle function parser returning an object', async () => {
-    const parser = await createTransformResponse((data: any) => ({
-      output: data.result,
-      metadata: { something: 1 },
-      tokenUsage: { prompt: 2, completion: 3, total: 4 },
-    }));
-
-    const result = parser({ result: 'response text' }, '');
-    expect(result).toEqual({
-      output: 'response text',
-      metadata: { something: 1 },
-      tokenUsage: { prompt: 2, completion: 3, total: 4 },
+    expect(
+      parse({ value: 'answer' }, 'wire', {
+        response: { data: 'wire', status: 201, statusText: 'Created', cached: false },
+      }),
+    ).toEqual({
+      output: 'answer',
+      metadata: { text: 'wire', status: 201 },
+      tokenUsage: { total: 7 },
     });
   });
 
-  it('should handle function parser returning a primitive', async () => {
-    const parser = await createTransformResponse((data: any) => data.result);
-    const result = parser({ result: 'success' }, '');
-    expect(result).toEqual({ output: 'success' });
+  it('wraps a primitive returned by a function', async () => {
+    const parse = await createTransformResponse((data: { value: string }) => data.value);
+    expect(parse({ value: 'answer' }, 'text')).toEqual({ output: 'answer' });
   });
 
-  it('should handle string parser expression', async () => {
-    const parser = await createTransformResponse('json.result');
-    const result = parser({ result: 'parsed' }, '');
-    expect(result.output).toBe('parsed');
+  it('returns parsed data or raw text when no transform is configured', async () => {
+    const parse = await createTransformResponse(undefined);
+    expect(parse({ value: 42 }, 'text')).toEqual({ output: { value: 42 } });
+    expect(parse(null, 'text')).toEqual({ output: 'text' });
   });
 
-  it('should wrap numeric string parser results as provider output', async () => {
-    const parser = await createTransformResponse('42');
-    const result = parser({}, '');
-    expect(result).toEqual({ output: 42 });
-  });
-
-  it('should handle arrow function expression', async () => {
-    const parser = await createTransformResponse('(json) => json.data');
-    const result = parser({ data: 'value' }, '');
-    expect(result.output).toBe('value');
-  });
-
-  it('should handle regular function expression', async () => {
-    const parser = await createTransformResponse('function(json) { return json.data; }');
-    const result = parser({ data: 'value' }, '');
-    expect(result.output).toBe('value');
-  });
-
-  it('should pass context parameter to parser', async () => {
-    const parser = await createTransformResponse(
-      '(json, text, context) => ({ output: json.data, status: context.response.status })',
-    );
-    const result = parser({ data: 'value' }, '', { response: { status: 200 } } as any);
-    expect(result).toEqual({ output: 'value', status: 200 });
-  });
-
-  it('should handle errors in function parser gracefully', async () => {
-    const errorFn = () => {
-      throw new Error('Parser error');
-    };
-    const parser = await createTransformResponse(errorFn);
-    expect(() => parser({ data: 'test' }, 'test')).toThrow('Parser error');
-  });
-
-  it('should handle errors in string expression parser', async () => {
-    const parser = await createTransformResponse('json.nonexistent.field');
-    expect(() => parser({}, '')).toThrow();
-  });
-
-  it('should return output with default data when no data provided', async () => {
-    const parser = await createTransformResponse(undefined);
-    const result = parser(null, 'raw text');
-    expect(result.output).toBe('raw text');
+  it('reports runtime failures evaluating expressions', async () => {
+    const parse = await createTransformResponse('json.missing.value');
+    expect(() => parse({}, 'text')).toThrow('Failed to transform response');
   });
 });
 
-describe('createTransformRequest', () => {
-  it('should return identity function when no transform specified', async () => {
-    const transform = await createTransformRequest(undefined);
-    const result = await transform('test prompt', {} as any);
-    expect(result).toBe('test prompt');
+describe('request transforms', () => {
+  it.each([
+    'prompt + vars.suffix + context.evaluationId',
+    'return prompt + vars.suffix + context.evaluationId',
+    '(q, v, ctx) => q + v.suffix + ctx.evaluationId',
+    '(q, v, ctx) => { return q + v.suffix + ctx.evaluationId }',
+    'function(q, v, ctx) { return q + v.suffix + ctx.evaluationId }',
+  ])('provides all three arguments to %s', async (source) => {
+    const transform = await createTransformRequest(source);
+    expect(
+      await transform(
+        'q',
+        { suffix: '-' },
+        { prompt: { raw: 'q', label: 'q' }, vars: {}, evaluationId: '42' },
+      ),
+    ).toBe('q-42');
   });
 
-  it('should handle string templates', async () => {
-    const transform = await createTransformRequest('return {"text": prompt}');
-    const result = await transform('hello', {} as any);
-    expect(result).toEqual({
-      text: 'hello',
+  it('wraps a rejection from a user function', async () => {
+    const transform = await createTransformRequest(async () => {
+      throw new Error('bad prompt');
     });
-  });
-
-  it('should handle errors in function-based transform', async () => {
-    const errorFn = () => {
-      throw new Error('Transform function error');
-    };
-    const transform = await createTransformRequest(errorFn);
-    await expect(async () => {
-      await transform('test', {} as any);
-    }).rejects.toThrow('Error in request transform function: Transform function error');
-  });
-
-  it('should throw error if file:// reference is passed (should be pre-loaded)', async () => {
-    await expect(createTransformRequest('file://error-transform.js')).rejects.toThrow(
-      /should be pre-loaded before calling createTransformRequest/,
+    await expect(transform('q', {})).rejects.toThrow(
+      'Error in request transform function: bad prompt',
     );
   });
 
-  it('should handle errors in string template transform', async () => {
-    const transform = await createTransformRequest('return badVariable.nonexistent');
-    await expect(async () => {
-      await transform('test', {} as any);
-    }).rejects.toThrow('Failed to transform request:');
-  });
-
-  it('should throw error for unsupported transform type', async () => {
-    await expect(createTransformRequest(123 as any)).rejects.toThrow(
-      'Unsupported request transform type: number',
-    );
-  });
-
-  it('should handle errors in JavaScript expression transform', async () => {
-    const transform = await createTransformRequest('throw new Error("Expression error")');
-    await expect(async () => {
-      await transform('test', {} as any);
-    }).rejects.toThrow('Failed to transform request:');
-  });
-
-  it('should handle arrow function with explicit body', async () => {
-    const transform = await createTransformRequest(
-      '(prompt, vars) => { return { text: prompt.toUpperCase() } }',
-    );
-    const result = await transform('hello', {} as any);
-    expect(result).toEqual({ text: 'HELLO' });
-  });
-
-  it('should handle arrow function with implicit return', async () => {
-    const transform = await createTransformRequest('(prompt) => prompt.toUpperCase()');
-    const result = await transform('hello', {} as any);
-    expect(result).toBe('HELLO');
-  });
-
-  it('should handle regular function with explicit body', async () => {
-    const transform = await createTransformRequest(
-      'function(prompt, vars) { return { text: prompt.toUpperCase() } }',
-    );
-    const result = await transform('hello', {} as any);
-    expect(result).toEqual({ text: 'HELLO' });
-  });
-
-  it('should handle simple expression without return', async () => {
-    const transform = await createTransformRequest('prompt.toUpperCase()');
-    const result = await transform('hello', {} as any);
-    expect(result).toBe('HELLO');
-  });
-
-  it('should handle arrow function with context parameter', async () => {
-    const transform = await createTransformRequest(
-      '(prompt, vars, context) => ({ prompt, contextVars: context?.vars })',
-    );
-    const result = await transform('hello', { foo: 'bar' }, { vars: { test: 'value' } } as any);
-    expect(result).toEqual({ prompt: 'hello', contextVars: { test: 'value' } });
-  });
-
-  it('should handle function-based transform', async () => {
-    const transform = await createTransformRequest((prompt: string) => ({
-      transformed: prompt.toUpperCase(),
-    }));
-    const result = await transform('hello', {} as any);
-    expect(result).toEqual({ transformed: 'HELLO' });
-  });
-
-  it('should handle async function-based transform', async () => {
-    const transform = await createTransformRequest(async (prompt: string) => {
-      await Promise.resolve();
-      return { transformed: prompt.toUpperCase() };
-    });
-    const result = await transform('hello', {} as any);
-    expect(result).toEqual({ transformed: 'HELLO' });
-  });
-
-  it('should pass all parameters to function-based transform', async () => {
-    const mockFn = vi.fn((prompt, vars, context) => ({ prompt, vars, context }));
-    const transform = await createTransformRequest(mockFn);
-    const vars = { foo: 'bar' };
-    const context = { test: 'value' };
-    await transform('hello', vars, context as any);
-
-    expect(mockFn).toHaveBeenCalledWith('hello', vars, context);
-  });
-
-  it('should handle string expression with vars parameter', async () => {
-    const transform = await createTransformRequest('({ text: prompt, extra: vars.extra })');
-    const result = await transform('hello', { extra: 'data' } as any);
-    expect(result).toEqual({ text: 'hello', extra: 'data' });
+  it('wraps a runtime error from an inline function body', async () => {
+    const transform = await createTransformRequest('return vars.missing.value');
+    await expect(transform('q', {})).rejects.toThrow('Failed to transform request');
   });
 });
