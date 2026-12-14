@@ -167,6 +167,35 @@ describe('GolangProvider', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('hits the cache across eval runs that differ only in eval runtime vars', async () => {
+    const callWithVars = (vars: Record<string, string | number>) =>
+      provider.callApi('hello', { prompt: { raw: 'hello', label: 'test' }, vars });
+
+    const first = await callWithVars({
+      name: 'world',
+      __evalId: 'eval-1',
+      __evalStepId: 'test-1-prompt-0-repeat-0',
+      __repeatIndex: 0,
+    });
+    // A filtered rerun shifts the test's position, which changes `__evalStepId`.
+    const rerun = await callWithVars({
+      name: 'world',
+      __evalId: 'eval-2',
+      __evalStepId: 'test-0-prompt-0-repeat-0',
+      __repeatIndex: 0,
+    });
+    // Repeats are kept apart by the cache namespace that `runEval` sets.
+    const repeat = await withCacheNamespace('repeat:1', () =>
+      callWithVars({ name: 'world', __repeatIndex: 1 }),
+    );
+    const otherInput = await callWithVars({ name: 'there', __evalId: 'eval-2' });
+
+    expect(first.cached).toBeFalsy();
+    expect(rerun.cached).toBe(true);
+    expect(repeat.cached).toBeFalsy();
+    expect(otherInput.cached).toBeFalsy();
+  });
+
   it('executes again after a provider error', async () => {
     stdout = '{"error":"rate limited"}';
     expect(await provider.callApi('hello')).toEqual({ error: 'rate limited' });
