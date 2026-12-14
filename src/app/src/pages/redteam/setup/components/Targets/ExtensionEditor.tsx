@@ -5,7 +5,7 @@ import { HelperText } from '@app/components/ui/helper-text';
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { cn } from '@app/lib/utils';
-import { isJavascriptFile } from '@promptfoo/validation/fileExtensions';
+import { isJavascriptFile } from '@promptfoo/util/fileExtensions';
 import { SetupSection } from '../SetupSection';
 
 interface ValidationError {
