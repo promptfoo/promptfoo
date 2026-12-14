@@ -70,7 +70,9 @@ export function parseFileUrl(
     // still expand it as a glob. A trailing ? or ! is a valid predicate/bang
     // method name; strip it before asking whether the suffix is a glob.
     const methodBody = method.replace(/[?!]$/, '');
-    if (!/[:\\/]/.test(method.replace(/::/g, '')) && !/[*?[\]{}]/.test(methodBody)) {
+    // Ruby operator methods ([], []=) are valid method names, not glob syntax.
+    const nonGlobBody = methodBody.replace(/\[\]=?$/, '');
+    if (!/[:\\/]/.test(method.replace(/::/g, '')) && !/[*?[\]{}]/.test(nonGlobBody)) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };
     }
   }
