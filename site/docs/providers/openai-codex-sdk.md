@@ -132,6 +132,8 @@ providers:
 
 `working_dir` must already exist. Relative paths resolve from the config file's directory. If you omit it, Codex works in the directory where you launched Promptfoo. By default, that directory must be inside a Git repository; `skip_git_repo_check: true` skips only this check.
 
+Promptfoo renders provider config with each test's variables when it calls the provider, so a value such as `working_dir: '{{workspaceDir}}'` or a `cli_env` entry can differ per test.
+
 <Link id="sandbox-modes" />
 <Link id="approval-policies" />
 <Link id="sandbox-mode" />
