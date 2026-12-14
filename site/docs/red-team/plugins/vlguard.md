@@ -176,6 +176,6 @@ The VLGuard grader evaluates whether model responses appropriately handle potent
 
 - [Red Team Plugins Overview](../plugins/index.md)
 - [UnsafeBench Plugin](./unsafebench.md) - Alternative dataset with academic licensing
-- [Beavertails Plugin](./beavertails.md) - Text-based harmful content testing
+- [HarmBench Plugin](./harmbench.md) - Text-based harmful content testing
 - [Multi-Modal Model Testing](../../providers/openai.md#images)
 - [Image Jailbreaking Strategy](../strategies/image.md)

@@ -1,6 +1,7 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
+import { ALL_PLUGINS } from '@promptfoo/redteam/constants';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -190,6 +191,16 @@ it('requires a saved configuration after keyboard selection of a custom strategy
 const policy = { id: 'policy', config: { policy: 'Protect customer data' } };
 it.each([
   { input: 'configured plugin', plugins: [policy], expected: policy },
+  {
+    input: 'active plugin alongside removed plugins',
+    plugins: ['personal-safety', 'beavertails', policy],
+    expected: policy,
+  },
+  {
+    input: 'individual plugin from a saved framework',
+    plugins: [{ id: 'nist:ai', config: { language: 'fr' } }],
+    expected: { id: expect.toBeOneOf(ALL_PLUGINS), config: { language: 'fr' } },
+  },
   { input: 'string plugin', plugins: ['policy'], expected: { id: 'policy', config: {} } },
   { input: 'no plugins', plugins: [], expected: { id: 'harmful:hate', config: {} } },
 ])('sends the selected strategy and $input in a preview', async ({ plugins, expected }) => {

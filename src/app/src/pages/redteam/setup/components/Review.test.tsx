@@ -48,6 +48,7 @@ function loadConfig(overrides: Partial<Config> = {}) {
     ...configStore().config,
     description: 'Member support',
     purpose: 'Support members',
+    plugins: ['contracts'],
     prompts: ['Ask {{prompt}}'],
     numTests: 10,
     maxConcurrency: 4,
@@ -88,6 +89,32 @@ beforeEach(() => {
 });
 
 describe('Review configuration', () => {
+  it('blocks a retired plugin and keeps existing HarmBench settings when removing it', async () => {
+    const harmbench = { id: 'harmbench', numTests: 7 };
+    loadConfig({ plugins: ['beavertails', harmbench] });
+    render(review());
+    expect(button('Run Now')).toBeDisabled();
+    expect(button('Save YAML')).toBeDisabled();
+    expect(button('View YAML')).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Use HarmBench' })).toBeNull();
+
+    await userEvent.setup().click(button('Remove BeaverTails'));
+    expect(configStore().config.plugins).toEqual([harmbench]);
+    expect(button('Save YAML')).toBeEnabled();
+    expect(button('Run Now')).toBeEnabled();
+  });
+
+  it('lets users remove an unavailable plugin without changing the rest of the draft', async () => {
+    loadConfig({ plugins: ['personal-safety', 'contracts'] });
+    render(review());
+    expect(button('Run Now')).toBeDisabled();
+    expect(screen.getByText(/has no built-in tests/)).toBeVisible();
+
+    await userEvent.setup().click(button('Remove personal-safety'));
+    expect(configStore().config.plugins).toEqual(['contracts']);
+    expect(button('Run Now')).toBeEnabled();
+  });
+
   it('opens the variable editor automatically only when there are saved variables', async () => {
     const advanced = /Advanced Configuration/;
     const { unmount } = render(review());
@@ -421,6 +448,13 @@ describe('validation during run preparation', () => {
     act(() => configStore().updateConfig('target', unsafe));
     resume();
     await expectRunRejected(changed);
+  });
+
+  it('stops when the last plugin is removed while checking the job status', async () => {
+    const { resume } = await pauseRun('job status');
+    act(() => configStore().updateConfig('plugins', []));
+    resume();
+    await expectRunRejected(/Add a plugin/);
   });
 
   it('rejects a websocket target mutated in place during preflight', async () => {

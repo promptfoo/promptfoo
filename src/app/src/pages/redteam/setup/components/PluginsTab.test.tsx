@@ -8,6 +8,7 @@ import {
   HARM_PLUGINS,
   MCP_PLUGINS,
   MINIMAL_TEST_PLUGINS,
+  type Plugin,
   RAG_PLUGINS,
 } from '@promptfoo/redteam/constants';
 import { act, screen, waitFor, within } from '@testing-library/react';
@@ -134,6 +135,59 @@ describe('editing plugin selections', () => {
     numTests: 7,
     config: { graderGuidance: 'Keep this guidance' },
   };
+
+  it('lets users replace BeaverTails without carrying its filters into HarmBench', async () => {
+    const retired = {
+      id: 'beavertails',
+      numTests: 7,
+      config: { subcategories: ['self_harm'], language: 'fr' },
+    };
+    const user = renderPlugins([retired, policy]);
+    expect(next()).toBeDisabled();
+    expect(row('beavertails')).not.toBeInTheDocument();
+    expect(screen.getByText(/filters won’t transfer/)).toBeVisible();
+    expect(selected()).toEqual([retired, policy]);
+    const sidebar = within(screen.getByTestId('redteam-setup-sidebar'));
+    expect(sidebar.getByRole('tab', { name: 'Plugins (1)' })).toBeVisible();
+    await user.click(sidebar.getByRole('button', { name: 'Save Config' }));
+    expect(screen.getByRole('button', { name: 'Export YAML' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('button', { name: 'Use HarmBench' }));
+    expect(selected()).toEqual([
+      { id: 'harmbench', numTests: 7, config: { language: 'fr' } },
+      policy,
+    ]);
+    expect(next()).toBeEnabled();
+    expect(screen.queryByText(/BeaverTails/)).not.toBeInTheDocument();
+  });
+
+  it('returns to the picker when removing the only plugin from Review', async () => {
+    const user = renderPlugins(['beavertails']);
+    mockCallApiRoutes([{ path: '/redteam/status', response: { hasRunningJob: false } }]);
+    await user.click(screen.getByRole('tab', { name: 'Review' }));
+    await user.click(screen.getByRole('button', { name: 'Remove BeaverTails' }));
+
+    expect(selected()).toEqual([]);
+    expect(screen.getByRole('tab', { name: 'Plugins (0)', selected: true })).toBeVisible();
+    expect(next()).toBeDisabled();
+  });
+
+  it('allows an empty draft to be saved and guides the user to Plugins before export or run', async () => {
+    const user = renderPlugins([]);
+    mockCallApiRoutes([{ path: '/redteam/status', response: { hasRunningJob: false } }]);
+    await user.click(screen.getByRole('tab', { name: 'Review' }));
+    expect(screen.getByRole('button', { name: 'Run Now' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save YAML' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Add a plugin' }));
+    expect(screen.getByRole('tab', { name: 'Plugins (0)', selected: true })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Save Config' }));
+    expect(screen.getByText(/You can save this draft/)).toBeVisible();
+    await user.type(screen.getByLabelText('Configuration Name'), 'Draft');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Export YAML' })).toBeDisabled();
+  });
 
   it('replaces the regular selection with a preset, retaining overrides and custom plugins', async () => {
     const user = renderPlugins([counted, configured, policy, intent, 'indirect-prompt-injection']);
@@ -291,7 +345,9 @@ describe('presets', () => {
 
 describe('finding plugins', () => {
   it('counts and lists distinct recent plugins only', async () => {
-    useRecentlyUsedPlugins.setState({ plugins: ['sql-injection', 'competitors', 'sql-injection'] });
+    useRecentlyUsedPlugins.setState({
+      plugins: ['sql-injection', 'competitors', 'sql-injection', 'beavertails' as Plugin],
+    });
     const user = renderPlugins();
     await user.click(screen.getByRole('button', { name: /^Recently Used\s*2$/ }));
     expect(row('sql-injection')).toBeInTheDocument();

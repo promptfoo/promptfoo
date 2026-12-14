@@ -337,12 +337,7 @@ metadata:
 
 ## Excluded Plugins
 
-Promptfoo automatically skips plugins that require a single string payload or dataset-backed prompt sets when multi-input mode is enabled. This currently includes:
-
-- `ascii-smuggling`, `cca`, `cross-session-leak`, `special-token-injection`, and `system-prompt-override`
-- Dataset-backed plugins such as `beavertails`, `harmbench`, and `xstest`
-
-These plugins are skipped because their current implementations do not support multi-input mode yet.
+Multi-input mode skips `cca`, `cross-session-leak`, and dataset plugins such as `harmbench`, `xstest`, and `vlsu`. To run a dataset plugin, use a separate configuration without target `inputs`.
 
 When one of these plugins is present in your configuration, Promptfoo logs the skipped IDs and continues with the supported plugins.
 

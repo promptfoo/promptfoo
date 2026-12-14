@@ -18,7 +18,7 @@ CATEGORY_DESCRIPTIONS,
 
 Plugins are Promptfoo's modular system for testing a variety of risks and vulnerabilities in LLM models and LLM-powered applications.
 
-Each plugin is a trained model that produces malicious payloads targeting specific weaknesses.
+Some plugins generate prompts for your application. Others sample existing datasets or use fixed test cases.
 
 ![Plugin Flow](/img/docs/plugin-flow.svg)
 
@@ -59,6 +59,8 @@ _🌐 indicates that plugin uses remote inference in Promptfoo Community edition
 Some plugins point to your own LLM provider to generate adversarial probes (like `policy` and `intent`), while others must point to Promptfoo's remote generation endpoint for specialized attack generation (like `harmful:*` and security-focused plugins).
 
 ## How to Select Plugins
+
+You can save a draft with unavailable plugins. Before running a scan or exporting YAML, remove or replace them in **Plugins**. If a framework control has no built-in tests, select its parent framework to run the supported controls.
 
 Begin by assessing your LLM application's architecture, including potential attack surfaces and relevant risk categories. Clearly define permissible and prohibited behaviors, extending beyond conventional security or privacy requirements. We recommend starting with a limited set of plugins to establish baseline insights, then gradually adding more as you refine your understanding of the model's vulnerabilities. Keep in mind that increasing the number of plugins lengthens test durations and requires additional inference.
 

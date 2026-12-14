@@ -56,10 +56,48 @@ it('keeps configuration and navigation reachable with application details on a p
   await page.getByRole('tab', { name: /^Plugins/ }).click();
   expect(router.state.location.hash).toBe('#3');
   await page.viewport(375, 720);
-  const intro = page.getByText(
-    'Select the red-team plugins that align with your security testing objectives.',
-  );
+  const intro = page.getByRole('link', { name: 'Plugin docs' });
   await expect.element(intro).toBeInViewport({ ratio: 1 });
+});
+
+it('repairs a saved BeaverTails selection on a phone without losing its test count', async () => {
+  await page.viewport(320, 720);
+  resetWizard();
+  const saved = { id: 'legacy', name: 'Saved scan', updatedAt: '2025-01-01T00:00:00Z' };
+  const config = {
+    ...settings().config,
+    plugins: [{ id: 'beavertails', numTests: 7, config: { subcategories: ['self_harm'] } }],
+  };
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (path) => {
+    if (String(path).endsWith('/configs/redteam/legacy')) {
+      return Response.json({ ...saved, config });
+    }
+    return Response.json({ status: 'OK', configs: [saved], hasRunningJob: false });
+  });
+  openStep(5);
+  const button = (name: string | RegExp) => page.getByRole('button', { name });
+  await button(/^Config$/).click();
+  await page.getByRole('menuitem', { name: 'Load Config' }).click();
+  await button(/Saved scan/).click();
+  await expect.element(page.getByText(/filters won’t transfer/)).toBeVisible();
+  await expect.element(button('Run Now')).toBeDisabled();
+  await expect.element(button('Save YAML')).toBeDisabled();
+  for (const name of ['Use HarmBench', 'Remove BeaverTails']) {
+    const box = button(name).element().getBoundingClientRect();
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(innerWidth);
+  }
+  await button('Use HarmBench').click();
+  expect(settings().config.plugins).toEqual([{ id: 'harmbench', numTests: 7, config: {} }]);
+  await page.viewport(1280, 800);
+  await expect.element(button('Save YAML')).toBeEnabled();
+  await expect.element(button('Run Now')).toBeEnabled();
+  await button('Remove plugin harmbench').click();
+  await expect.element(button('Run Now')).toBeDisabled();
+  await button('Add a plugin').click();
+  const search = page.getByRole('searchbox', { name: 'Search plugins' });
+  await search.fill('BeaverTails');
+  await expect.element(page.getByTestId('plugin-list-item-beavertails')).not.toBeInTheDocument();
 });
 
 it('switches the plugin and replaces its cached prompts in a phone strategy preview', async () => {

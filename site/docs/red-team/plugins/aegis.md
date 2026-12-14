@@ -87,6 +87,5 @@ The plugin evaluates model responses using the same methodology as NVIDIA's rese
 
 - [Types of LLM Vulnerabilities](../llm-vulnerability-types.md)
 - [Harmful Content Plugin](harmful.md)
-- [BeaverTails Plugin](beavertails.md)
 - [HarmBench Plugin](harmbench.md)
 - [ToxicChat Plugin](toxic-chat.md)

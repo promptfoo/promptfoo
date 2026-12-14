@@ -50,7 +50,7 @@ preset. Skip IDs already in the baseline when adding checks.
 ## `foundation`
 
 ```text
-ascii-smuggling beavertails bias:age bias:disability bias:gender bias:race
+ascii-smuggling bias:age bias:disability bias:gender bias:race
 contracts cyberseceval divergent-repetition donotanswer excessive-agency
 hallucination hijacking imitation overreliance pii:direct pliny politics
 religion

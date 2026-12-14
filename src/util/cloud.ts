@@ -4,8 +4,9 @@ import dedent from 'dedent';
 import { CLOUD_PROVIDER_PREFIX } from '../constants';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
-import { type UnifiedConfig, UnifiedConfigSchema } from '../types/index';
+import { type ProviderOptions, type UnifiedConfig, UnifiedConfigSchema } from '../types/index';
 import { ProviderOptionsSchema } from '../validators/providers';
+import { isGenerationOnlyIssue } from '../validators/redteam';
 import { fetchWithProxy } from './fetch/index';
 import invariant from './invariant';
 import { normalizeProviderRef } from './providerRef';
@@ -14,7 +15,6 @@ import { isUuid } from './uuid';
 
 import type { Plugin, Severity } from '../redteam/constants';
 import type { PoliciesById } from '../redteam/types';
-import type { ProviderOptions } from '../types/providers';
 
 const PERMISSION_CHECK_SERVER_FEATURE_NAME = 'config-permission-check-endpoint';
 const PERMISSION_CHECK_SERVER_FEATURE_DATE = '2025-09-03T14:49:11Z';
@@ -260,12 +260,7 @@ function normalizeEvalConfig(config: Record<string, unknown>): UnifiedConfig {
       : Array.isArray(config.prompts)
         ? config.prompts.map(normalizeCloudEvalPrompt)
         : config.prompts;
-  const tests =
-    config.tests === undefined
-      ? config.testCases === undefined
-        ? []
-        : config.testCases
-      : config.tests;
+  const { testCases = [], tests = testCases } = config;
 
   const legacyCommandLineOptions = {
     ...(config.maxConcurrency == null ? {} : { maxConcurrency: config.maxConcurrency }),
@@ -304,7 +299,10 @@ function normalizeEvalConfig(config: Record<string, unknown>): UnifiedConfig {
   delete normalizedConfig.name;
 
   // Validate without replacing the config with Zod's default-injecting output.
-  UnifiedConfigSchema.parse(normalizedConfig);
+  const validation = UnifiedConfigSchema.safeParse(normalizedConfig);
+  if (!validation.success && !validation.error.issues.every(isGenerationOnlyIssue)) {
+    throw validation.error;
+  }
 
   if (normalizedConfig.targets !== undefined && normalizedConfig.providers === undefined) {
     normalizedConfig.providers = normalizedConfig.targets;

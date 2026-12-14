@@ -40,6 +40,7 @@ import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
+import { isGenerationOnlyIssue } from '../../validators/redteam';
 import { filterPrompts } from '../eval/filterPrompts';
 import {
   excludedProviderIdentities,
@@ -426,9 +427,11 @@ function normalizeLoadedConfig(
     : UnifiedConfigSchema;
   const validationResult = validationSchema.safeParse(ret);
   if (!validationResult.success) {
-    logger.warn(
-      `Invalid configuration file ${configPath}:\n${z.prettifyError(validationResult.error)}`,
-    );
+    // Saved tests can still be graded. Check generation-only issues after applying overrides.
+    const issues = validationResult.error.issues.filter((issue) => !isGenerationOnlyIssue(issue));
+    if (issues.length > 0) {
+      logger.warn(`Invalid configuration file ${configPath}:\n${z.prettifyError({ issues })}`);
+    }
   }
 
   if (ret.targets) {
@@ -642,21 +645,20 @@ async function prepareCombinedConfig(
   for (const config of configs) {
     if (config.redteam) {
       if (!redteam) {
-        redteam = {
-          plugins: [],
-          strategies: [],
-        };
+        // An omitted plugin list uses the defaults. An explicit [] must stay empty.
+        redteam = { strategies: [] };
       }
       for (const redteamKey of Object.keys(config.redteam) as Array<keyof typeof redteam>) {
         if (['entities', 'plugins', 'strategies'].includes(redteamKey)) {
-          if (Array.isArray(config.redteam[redteamKey])) {
+          const newValue = config.redteam[redteamKey];
+          if (Array.isArray(newValue)) {
             const currentValue = redteam[redteamKey] || [];
-            const newValue = config.redteam[redteamKey];
-            if (Array.isArray(newValue)) {
-              (redteam[redteamKey] as unknown[]) = [
-                ...new Set([...(currentValue as unknown[]), ...(newValue as unknown[])]),
-              ].sort();
-            }
+            (redteam[redteamKey] as unknown[]) = [
+              ...new Set([...(currentValue as unknown[]), ...newValue]),
+            ].sort();
+          } else if (redteamKey === 'plugins') {
+            // A malformed list has already been reported. Never run defaults in its place.
+            redteam.plugins ??= [];
           }
         } else {
           (redteam as Record<string, unknown>)[redteamKey] =
