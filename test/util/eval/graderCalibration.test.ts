@@ -1168,6 +1168,109 @@ describe('calculateGraderCalibration', () => {
     }
   });
 
+  it('tracks surviving aliases when a scorer removes an assert-set wrapper', async () => {
+    // An assert-set holding a grader group with one correct classifier
+    // flattens twice: the set result carries the group and a copy of
+    // the classifier, and the outer list carries the set, a copy of
+    // the group, and a copy of that classifier copy, beside an
+    // incorrect classifier. A scorer that filters out only the set
+    // wrapper retains the group copy, whose subtree still holds the
+    // classifier, so the classifier copy is still a copy: 2 scored
+    // assertions at accuracy 1 / 2, not 3 at 2 / 3.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const setResult = new AssertionsResult({});
+    setResult.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await setResult.testResult() });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => ({
+      pass: true,
+      score: 1,
+      reason: 'custom scoring',
+      componentResults: context!.componentResults!.filter((_entry, index) => index !== 0),
+    }));
+    expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([1]);
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
+  it('records copy roles when a scorer mutates a nested component list', async () => {
+    // The flattened list is an empty group, an independent correct
+    // classifier, and an incorrect one. A scorer that appends a
+    // correct classifier to the group's own component list, leaving
+    // every root entry in place, adds a genuine evaluation: 3 scored
+    // assertions at accuracy 2 / 3. Quota inference from the mutated
+    // group would assume a flattened copy was emitted for the added
+    // child and discard the independent classifier, reporting 2 at
+    // 0.5, so the mutation must record explicit copy roles.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = () => classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: [] },
+    });
+    parent.addResult({ index: 1, result: correct() });
+    parent.addResult({
+      index: 2,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      context!.componentResults![0].componentResults!.push(correct());
+      return { pass: true, score: 1, reason: 'custom scoring' };
+    });
+    expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([]);
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+  });
+
   it('does not serialize every subtree for deeply nested grader results', () => {
     // 2,000 nested wrappers with no classifier anywhere: keying each
     // occurrence by its whole serialized subtree made this quadratic
