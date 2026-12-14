@@ -10,7 +10,10 @@ export interface ParsedRateLimitHeaders {
 /**
  * Parse rate limit headers from response.
  */
-export function parseRateLimitHeaders(headers: Record<string, string>): ParsedRateLimitHeaders {
+export function parseRateLimitHeaders(
+  headers: Record<string, string>,
+  now = Date.now(),
+): ParsedRateLimitHeaders {
   const result: ParsedRateLimitHeaders = {};
   const h = lowercaseKeys(headers);
 
@@ -52,7 +55,7 @@ export function parseRateLimitHeaders(headers: Record<string, string>): ParsedRa
     'ratelimit-reset',
   ]) {
     if (h[name] !== undefined) {
-      const parsed = parseResetTime(h[name]);
+      const parsed = parseResetTime(h[name], now);
       if (parsed !== null) {
         result.resetAt = parsed;
         break;
@@ -60,11 +63,11 @@ export function parseRateLimitHeaders(headers: Record<string, string>): ParsedRa
     }
   }
 
-  const retryAfterMs = parseRetryHeaders(h, (value) => value !== undefined);
+  const retryAfterMs = parseRetryHeaders(h, (value) => value !== undefined, now);
   if (retryAfterMs !== null) {
     result.retryAfterMs = retryAfterMs;
     if (result.resetAt === undefined) {
-      result.resetAt = Date.now() + retryAfterMs;
+      result.resetAt = now + retryAfterMs;
     }
   }
 
@@ -80,6 +83,7 @@ export function parseProviderRetryAfter(headers: Record<string, string>): number
 function parseRetryHeaders(
   headers: Record<string, string>,
   isPresent: (value: string | undefined) => boolean,
+  now = Date.now(),
 ): number | null {
   if (isPresent(headers['retry-after-ms'])) {
     const ms = Number.parseInt(headers['retry-after-ms'], 10);
@@ -87,7 +91,7 @@ function parseRetryHeaders(
       return ms;
     }
   }
-  return isPresent(headers['retry-after']) ? parseRetryAfter(headers['retry-after']) : null;
+  return isPresent(headers['retry-after']) ? parseRetryAfter(headers['retry-after'], now) : null;
 }
 
 /**
@@ -95,7 +99,7 @@ function parseRetryHeaders(
  * Returns duration in milliseconds.
  * Exported for integration use.
  */
-export function parseRetryAfter(value: string): number | null {
+export function parseRetryAfter(value: string, now = Date.now()): number | null {
   // Try as integer seconds (must be non-negative)
   const seconds = Number.parseInt(value, 10);
   const durationMs = seconds * 1000;
@@ -111,7 +115,7 @@ export function parseRetryAfter(value: string): number | null {
   // Try HTTP-date format
   const httpDate = parseHttpDate(value);
   if (httpDate !== null) {
-    return Math.max(0, httpDate - Date.now());
+    return Math.max(0, httpDate - now);
   }
 
   return null;
@@ -145,11 +149,11 @@ const BARE_NUMBER_RE = /^\d+(?:\.\d+)?$/;
  * Parse reset time from various formats.
  * Returns absolute Unix timestamp in milliseconds.
  */
-function parseResetTime(value: string): number | null {
+function parseResetTime(value: string, now: number): number | null {
   // Try duration format first (e.g., "1s", "100ms", "1m30s")
   const durationMs = parseDuration(value);
   if (durationMs !== null) {
-    return Date.now() + durationMs;
+    return now + durationMs;
   }
 
   // Try as numeric, but only when the whole value is a bare number
@@ -161,7 +165,7 @@ function parseResetTime(value: string): number | null {
       // - 1-10 billion: Unix seconds (10 digits)
       // - > 10 billion: Unix milliseconds (13 digits)
       if (num < 1_000_000_000) {
-        return Date.now() + num * 1000;
+        return now + num * 1000;
       } else if (num < 10_000_000_000) {
         return num * 1000;
       } else {
