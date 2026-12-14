@@ -54,6 +54,17 @@ interface MemoryTrace {
   spans: Map<string, SpanData>;
 }
 
+function attributesForStorage({ attributes }: SpanData) {
+  // Scrub URL credentials but retain untruncated assertion inputs.
+  return (
+    attributes &&
+    sanitizeTraceAttributes(attributes, {
+      sanitizeSensitiveAttributes: false,
+      truncateValues: false,
+    })
+  );
+}
+
 function serializeMemoryTrace({ trace, spans }: MemoryTrace, sanitize: boolean): TraceData {
   return {
     ...trace,
@@ -191,7 +202,7 @@ export class TraceStore {
     if (memory) {
       for (const span of spans) {
         if (!memory.spans.has(span.spanId)) {
-          memory.spans.set(span.spanId, span);
+          memory.spans.set(span.spanId, { ...span, attributes: attributesForStorage(span) });
         }
       }
       return { stored: true };
@@ -235,7 +246,7 @@ export class TraceStore {
           name: span.name,
           startTime: span.startTime,
           endTime: span.endTime,
-          attributes: span.attributes,
+          attributes: attributesForStorage(span),
           statusCode: span.statusCode,
           statusMessage: span.statusMessage,
         };
