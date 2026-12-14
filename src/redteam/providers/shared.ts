@@ -5,7 +5,7 @@ import { shouldAttemptRemoteBlobUpload } from '../../blobs/remoteUpload';
 import cliState from '../../cliState';
 import { getEnvBool } from '../../envars';
 import logger from '../../logger';
-import { OpenAiChatCompletionProvider } from '../../providers/openai/chat';
+import { createOpenAiTextProvider } from '../../providers/openai/responses';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
 import {
   createProviderRateLimitOptions,
@@ -160,7 +160,7 @@ async function loadRedteamProvider({
   } else {
     const defaultModel = preferSmallModel ? ATTACKER_MODEL_SMALL : ATTACKER_MODEL;
     logger.debug(`Using default ${purpose} provider: ${defaultModel}`);
-    ret = new OpenAiChatCompletionProvider(defaultModel, {
+    ret = createOpenAiTextProvider(defaultModel, {
       config: {
         temperature: TEMPERATURE,
         response_format: jsonOnly ? { type: 'json_object' } : undefined,
@@ -838,12 +838,17 @@ export interface FlaggedTurn {
   transformDisplayVars?: Record<string, string>;
 }
 
+/** An error preserves the grading result for diagnostics but supplies no verdict. */
+export function getGraderVerdict(grade: GradingResult): boolean | undefined {
+  return grade.metadata?.graderError === true ? undefined : grade.pass;
+}
+
 /** Keep the verdict and its inputs together; grader errors do not identify vulnerabilities. */
 export function captureFlaggedTurn(
   graderResult: GradingResult,
   turn: Omit<FlaggedTurn, 'graderResult'>,
 ): FlaggedTurn | undefined {
-  if (graderResult.pass || graderResult.metadata?.graderError === true) {
+  if (getGraderVerdict(graderResult) !== false) {
     return undefined;
   }
   return { graderResult, ...turn, messages: [...turn.messages] };

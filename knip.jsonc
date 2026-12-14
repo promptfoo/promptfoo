@@ -10,6 +10,10 @@
       "entry": [
         "scripts/**/*.{js,cjs,mjs,ts}",
         "plugins/**/scripts/**/*.{js,cjs,mjs,ts}",
+        // Loaded as rimraf by the scoped user-data-dir compatibility override.
+        "vendor/rimraf-compat/index.cjs",
+        // Public Node setup command copies the shipped source to consumer-owned vendor/.
+        "vendor/rimraf-compat/setup.cjs",
         "src/redteam/plugins/policy/evals/**/*.{js,cjs,mjs,ts}",
         // Referenced by path string in src/app/vite.shared.ts browserModuleReplacements.
         "src/logger.browser.ts",
@@ -28,6 +32,7 @@
         "src/**/*.{js,ts,tsx}",
         "scripts/**/*.{js,cjs,mjs,ts}",
         "plugins/**/*.{js,cjs,mjs,ts}",
+        "vendor/rimraf-compat/**/*.cjs",
         "test/**/*.{js,ts,tsx,cjs,mjs}",
         "!src/app/**/*"
       ],
@@ -41,14 +46,14 @@
         // Optional peer loaded lazily only by Transformers providers. Consumers opt
         // in; unit tests mock it and the package artifact test installs the real SDK.
         "@huggingface/transformers",
+        // src/providers/opencode-sdk.ts resolves both SDK entry points dynamically.
+        // Provider tests exercise the real SDK up to the process and HTTP boundaries.
+        "@opencode-ai/sdk",
         // Optional peer loaded lazily for JKS signature auth and mTLS. Consumers opt
         // in; installed-package fixtures exercise the missing and installed cases.
         "jks-js",
         // Install-side-effect git-hook tool; never imported.
-        "block-no-verify",
-        // Transitive pin for google-auth-library behavior (see comments in
-        // src/providers/google/auth.ts); never imported directly.
-        "gcp-metadata"
+        "block-no-verify"
       ],
       "paths": {
         "@promptfoo/*": ["./src/*"]

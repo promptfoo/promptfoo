@@ -32,6 +32,7 @@ import { formatDataGridDate } from '@app/utils/date';
 import { Link as RouterLink, useNavigate } from 'react-router';
 import { type ListScansQuery, MODEL_AUDIT_SORT_FIELDS } from '../../../../types/api/modelAudit';
 import { useModelAuditConfigStore, useModelAuditHistoryStore } from '../model-audit/stores';
+import { getCheckSummary } from '../model-audit/utils';
 import type { ColumnDef } from '@tanstack/react-table';
 
 import type { HistoricalScan } from '../model-audit/stores';
@@ -182,20 +183,27 @@ export default function ModelAuditHistory() {
         accessorKey: 'hasErrors',
         header: 'Status',
         size: 130,
-        accessorFn: (row) => (row.hasErrors ? 'Issues Found' : 'Clean'),
-        cell: ({ row }) => {
-          const hasErrors = row.original.hasErrors;
+        accessorFn: (row) => {
+          const { hasFindings, allPassed } = getCheckSummary(row.results, row);
+          return hasFindings ? 'Issues Found' : allPassed ? 'Clean' : 'Incomplete';
+        },
+        cell: ({ getValue }) => {
+          const status = getValue<string>();
+          const Icon =
+            status === 'Clean'
+              ? CheckCircleIcon
+              : status === 'Issues Found'
+                ? ErrorIcon
+                : AlertTriangleIcon;
           return (
             <Badge
-              variant={hasErrors ? 'critical' : 'success'}
+              variant={
+                status === 'Clean' ? 'success' : status === 'Issues Found' ? 'critical' : 'warning'
+              }
               className="gap-1.5 min-w-[100px] justify-center"
             >
-              {hasErrors ? (
-                <ErrorIcon className="size-3.5" />
-              ) : (
-                <CheckCircleIcon className="size-3.5" />
-              )}
-              {hasErrors ? 'Issues Found' : 'Clean'}
+              <Icon className="size-3.5" />
+              {status}
             </Badge>
           );
         },
@@ -204,6 +212,7 @@ export default function ModelAuditHistory() {
           filterOptions: [
             { label: 'Issues Found', value: 'Issues Found' },
             { label: 'Clean', value: 'Clean' },
+            { label: 'Incomplete', value: 'Incomplete' },
           ],
         },
       },
@@ -219,7 +228,7 @@ export default function ModelAuditHistory() {
           return (
             <div className="flex items-center gap-1">
               <span className="text-sm text-emerald-600 dark:text-emerald-400">
-                {row.original.passedChecks || 0}
+                {getCheckSummary(row.original.results, row.original).passed ?? '–'}
               </span>
               <span className="text-sm text-muted-foreground">/</span>
               <span className="text-sm">{value}</span>
