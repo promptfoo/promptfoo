@@ -148,6 +148,8 @@ By default the `eval` command will read the `promptfooconfig.yaml` configuration
 | `-w, --watch`                        | Watch for changes in config and re-run                                                                                                                                                |
 | `-x, --extension <paths...>`         | Extension hooks to run, such as `file://handler.js:afterAll`                                                                                                                          |
 
+When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` uses a `.json` export, `promptfoo eval` exits with code 1 if the file is missing, unreadable, or malformed.
+
 Use `--tag` for run-specific eval tags that should not change `promptfooconfig.yaml`:
 
 ```sh
@@ -455,7 +457,9 @@ Deletes a specific resource.
 
 ## `promptfoo retry <evalId>`
 
-Retry all ERROR results from a specific eval. This command finds test cases that resulted in errors (e.g., from network issues, rate limits, or API failures) and re-runs only those test cases. The results are updated in place in the original eval.
+Retry only the ERROR results in a specific eval and update the original eval in place. Tests that failed an assertion are left unchanged.
+
+If errors remain, the CLI reports how many and exits with code `100`. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this code.
 
 | Option                       | Description                                                                            |
 | ---------------------------- | -------------------------------------------------------------------------------------- |
@@ -762,7 +766,7 @@ promptfoo auth teams set engineering
 promptfoo auth teams set team_12345
 ```
 
-Your team selection is remembered across CLI sessions and applies to all promptfoo operations including evals and red team testing.
+Your team selection persists across CLI sessions and is the default when sharing local results. Saved cloud scans use the [team assigned by the server](/docs/enterprise/authentication/#checking-current-team).
 
 If your saved team is no longer accessible, promptfoo falls back to the oldest team in your current organization. It never switches organizations on its own. To use another organization, run `promptfoo auth login --api-key <apiKey>` with a key from that organization.
 

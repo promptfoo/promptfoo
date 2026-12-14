@@ -20,7 +20,7 @@ For direct model API calls, use the [OpenAI provider](/docs/providers/openai).
 
 ### Install
 
-Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). Promptfoo supports Codex SDK versions `>=0.156.1 <0.173.0`. For Promptfoo 0.127.0, use `>=0.156.1 <0.170.0`.
+Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). Promptfoo supports Codex SDK versions `>=0.156.1 <0.175.0`. For Promptfoo 0.127.0, use `>=0.156.1 <0.170.0`.
 
 The GPT-6.2 examples need SDK 0.169.1 or later within the supported range. Its [bundled CLI catalog](https://github.com/openai/codex/blob/rust-v0.169.1/codex-rs/models-manager/models.json) includes Astra and Sol. Model access depends on your account.
 
