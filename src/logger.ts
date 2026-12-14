@@ -7,7 +7,12 @@ import cliState from './cliState';
 import { getEnvBool, getEnvString } from './envars';
 import { getConfigDirectoryPath } from './util/config/manage';
 import { safeJsonStringify } from './util/json';
-import { type RequestLogOptions, requestLogContext, sanitizeLogContext } from './util/logContext';
+import {
+  type RequestLogOptions,
+  requestLogContext,
+  sanitizeLogContext,
+  sanitizeUrlAttribute,
+} from './util/logContext';
 import { getLogFiles } from './util/logFiles';
 
 // Named construction also works when the CommonJS bundle loads Chalk as an ES module.
@@ -355,6 +360,8 @@ export function setLogger(customLogger: Pick<StrictLogger, 'debug' | 'info' | 'w
 
   internalLogger = customLogger as StrictLogger;
 }
+
+export { sanitizeUrlAttribute };
 
 /**
  * Creates a log method that accepts an optional context parameter.

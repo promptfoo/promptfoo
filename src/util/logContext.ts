@@ -1,11 +1,24 @@
 import { readBoundedText } from './fetch/responseBody';
-import { sanitizeObject, sanitizeUrl } from './sanitizer';
+import { sanitizeObject, sanitizeUrl, sanitizeUrlEncodedString } from './sanitizer';
+
+const URL_ATTRIBUTES = new Set(['url', 'url.full', 'url.original', 'url.path', 'http.target']);
+
+/** Keep non-secret URL components in OpenTelemetry spans and log contexts. */
+export function sanitizeUrlAttribute(key: string, value: string) {
+  if (key === 'url.query' || key === 'url.fragment') {
+    const prefix = /^[?#]/.test(value) ? value[0] : '';
+    return prefix + sanitizeUrlEncodedString(value.slice(prefix.length));
+  }
+  return URL_ATTRIBUTES.has(key) || key.endsWith('.url') ? sanitizeUrl(value) : value;
+}
 
 export function sanitizeLogContext(context: Record<string, unknown>): Record<string, unknown> {
-  return sanitizeObject(
-    typeof context.url === 'string' ? { ...context, url: sanitizeUrl(context.url) } : context,
-    { context: 'log context' },
-  );
+  const fields: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(context)) {
+    fields[key] =
+      typeof value === 'string' ? sanitizeUrlAttribute(key.toLowerCase(), value) : value;
+  }
+  return sanitizeObject(fields, { context: 'log context' });
 }
 
 export interface RequestLogOptions {

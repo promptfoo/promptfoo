@@ -874,7 +874,7 @@ const containsRemoteToolEndpoint = (value: unknown): boolean => {
   }
   return (
     (typeof value.type === 'string' &&
-      /^(?:mcp|(?:web_(?:search(?:_preview)?|fetch)|(?:code|computer)_(?:interpreter|execution|use)(?:_preview)?|computer|bash|text_editor|memory)(?:_\d+(?:_\d+)*)?|x_search|(?:file|collections)_search|(?:local_)?shell|apply_patch|image_generation)$/i.test(
+      /^(?:mcp|(?:web_(?:search(?:_preview)?|fetch)|(?:code|computer)_(?:interpreter|execution|use)(?:_preview)?|computer|bash|text_editor|memory)(?:_\d+(?:_\d+)*)?|x_search|(?:file|collections)_search|(?:local_)?shell|apply_patch|image_generation|clock|video_read)$/i.test(
         value.type,
       )) ||
     Object.keys(value).some((name) =>
@@ -1526,9 +1526,10 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
       updatePlugins: (plugins) => {
         const finishNonObjectTargetRecovery = prepareNonObjectTargetRecovery(get().config.target);
         set((state) => {
-          // First compute the merged plugins
+          const existingPlugins = new Set(state.config.plugins);
           const newPlugins = plugins.map((plugin) => {
-            if (typeof plugin === 'string' || !plugin.config) {
+            // An unchanged entry already has its own overrides, even when IDs repeat.
+            if (typeof plugin === 'string' || !plugin.config || existingPlugins.has(plugin)) {
               return plugin;
             }
 
