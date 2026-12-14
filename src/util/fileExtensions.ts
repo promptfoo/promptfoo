@@ -1,4 +1,3 @@
-import { hasMagic } from 'glob/raw';
 import {
   isAudioFile,
   isImageFile,
@@ -71,10 +70,7 @@ export function parseFileUrl(
     // still expand it as a glob. A trailing ? or ! is a valid predicate/bang
     // method name; strip it before asking whether the suffix is a glob.
     const methodBody = method.replace(/[?!]$/, '');
-    if (
-      !/[:\\/]/.test(method.replace(/::/g, '')) &&
-      !hasMagic(methodBody, { windowsPathsNoEscape: true })
-    ) {
+    if (!/[:\\/]/.test(method.replace(/::/g, '')) && !/[*?[\]{}]/.test(methodBody)) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };
     }
   }
