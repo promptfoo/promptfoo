@@ -167,7 +167,15 @@ export const deferredGradingPromises = new WeakMap<EvaluateResult, Promise<void>
 function applyGradingResult(row: EvaluateResult, checkResult: GradingResult) {
   if (!checkResult.pass) {
     row.error = checkResult.reason;
-    row.failureReason = ResultFailureReason.ASSERT;
+    // Failed children already appear alongside their assertion set. Keep the
+    // set itself when its threshold fails despite all children passing.
+    const failures = checkResult.componentResults?.filter(
+      (result) => !result.pass && !result.componentResults?.some((child) => !child.pass),
+    );
+    const redteamGraderError =
+      failures?.some(({ assertion }) => assertion && isGeneratedRedteamAssertion(assertion)) &&
+      failures.every(({ metadata }) => metadata?.graderError === true);
+    row.failureReason = redteamGraderError ? ResultFailureReason.ERROR : ResultFailureReason.ASSERT;
   }
   row.success = checkResult.pass;
   row.score = checkResult.score;

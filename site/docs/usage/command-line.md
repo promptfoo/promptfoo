@@ -457,7 +457,9 @@ Deletes a specific resource.
 
 ## `promptfoo retry <evalId>`
 
-Retry all ERROR results from a specific eval. This command finds test cases that resulted in errors (e.g., from network issues, rate limits, or API failures) and re-runs only those test cases. The results are updated in place in the original eval.
+Retry only the ERROR results in a specific eval and update the original eval in place. Tests that failed an assertion are left unchanged.
+
+If errors remain, the CLI reports how many and exits with code `100`. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this code.
 
 | Option                       | Description                                                                            |
 | ---------------------------- | -------------------------------------------------------------------------------------- |
