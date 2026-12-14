@@ -15,3 +15,11 @@ export function getOutputFileFormat(outputPath: string): OutputFileFormat | unde
 
   return OutputFileExtension.safeParse(path.extname(outputPath).slice(1).toLowerCase()).data;
 }
+
+export function getJsonlOutputPaths(outputPath: string | string[] | undefined): string[] {
+  return [outputPath]
+    .flat()
+    .filter(
+      (path): path is string => typeof path === 'string' && getOutputFileFormat(path) === 'jsonl',
+    );
+}
