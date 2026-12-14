@@ -59,6 +59,12 @@ Cloudflare documents these [OpenAI-compatible endpoints](https://developers.clou
 
 Supported parameters and capabilities vary by model. Check the model's Cloudflare documentation before configuring sampling options, tools, or multimodal inputs.
 
+For [Clairic](https://developers.cloudflare.com/workers-ai/models/clairic/) and
+[Clairic Flash](https://developers.cloudflare.com/workers-ai/models/clairic-flash/), use the
+[HTTP provider](./http.md) with the Workers AI `/ai/run` endpoint. These models accept a
+`state` and typed `fields`. The [ticket routing example](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-decision-models)
+compares their enum predictions with SubQ Snap and ScaleDown Toolcall.
+
 ## Provider Types
 
 Use the `chat` or `embedding` provider type for the documented endpoints. The legacy `completion` type is described below.

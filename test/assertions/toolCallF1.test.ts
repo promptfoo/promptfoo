@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
 import { withCacheEnabled } from '../../src/cache';
+import { novaOutputFromMessage } from '../../src/providers/bedrock/util';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { mockHttp } from '../providers/mockHttp';
 
@@ -52,6 +53,18 @@ describe('tool-call-f1', () => {
     expect((await grade(output, both, { threshold: 0.8 })).pass).toBe(true);
   });
 
+  it('meets an exact F1 threshold with three matches and two extra tools', async () => {
+    const expected = [...both, 'book_hotel'];
+    const output = [...expected, 'find_taxi', 'get_currency'].map((name) => ({ name }));
+
+    expect(await grade(output, expected, { threshold: 0.75 })).toMatchObject({
+      pass: true,
+      score: 0.75,
+    });
+    expect((await grade(output, expected, { threshold: 0.75, inverse: true })).pass).toBe(false);
+    expect((await grade(output, expected, { threshold: 0.7500000000000001 })).pass).toBe(false);
+  });
+
   it('trims comma-separated names and penalizes missing calls through recall', async () => {
     const expected = '  get_weather  ,  book_flight  ';
     const result = await grade({ tool_calls: [weather] }, expected);
@@ -85,6 +98,17 @@ describe('tool-call-f1', () => {
     });
   });
 
+  it('says a negated failure at the default threshold is at or above it, not above it', async () => {
+    // not-tool-call-f1 fails when F1 >= threshold, and the default threshold is 1, so F1 can
+    // only equal it.
+    const result = await grade({ tool_calls: [weather] }, 'get_weather', { inverse: true });
+    expect(result.pass).toBe(false);
+    expect(result.reason).toMatch(/^Tool Call F1 score 1\.000 is at or above threshold 1\. /);
+    expect((await grade({ tool_calls: [weather, flight] }, 'get_weather')).reason).toMatch(
+      /^Tool Call F1 score 0\.667 is below threshold 1\. /,
+    );
+  });
+
   it('requires expected tools', async () => {
     await expect(grade('')).rejects.toThrow('requires a value');
   });
@@ -106,6 +130,9 @@ describe('tool-call-f1', () => {
     const flightBlock = { type: 'tool_use', id: 'toolu_02', name: 'book_flight', input: {} };
     const weatherCall = { functionCall: { name: 'get_weather', args: { city: 'NYC' } } };
     const flightCall = { functionCall: { name: 'book_flight', args: {} } };
+    const novaCall = { toolUseId: 'tooluse_01', name: 'get_weather', input: { city: 'NYC' } };
+    const novaFlight = { toolUseId: 'tooluse_02', name: 'book_flight', input: {} };
+    const content = [{ toolUse: novaCall }, { toolUse: novaFlight }];
 
     it.each([
       ['OpenAI function calls and simple names', [weather, { name: 'book_flight' }], both],
@@ -132,6 +159,13 @@ describe('tool-call-f1', () => {
         { toolCall: { functionCalls: [weatherCall.functionCall, flightCall.functionCall] } },
         both,
       ],
+      ['Amazon Nova tool use', novaCall, ['get_weather']],
+      ['Amazon Nova serialized call', JSON.stringify(novaCall), ['get_weather']],
+      [
+        'Amazon Nova calls joined by blank lines',
+        novaOutputFromMessage({ output: { message: { role: 'assistant', content } } }),
+        both,
+      ],
     ])('extracts tool names from %s', async (_, output, expected) => {
       expect(await grade(output, expected)).toMatchObject({ pass: true, score: 1 });
     });
@@ -141,6 +175,10 @@ describe('tool-call-f1', () => {
       { tool_calls: [] },
       { type: 'message', name: 'get_weather' },
       { name: 'get_weather' },
+      { name: 'get_weather', input: { city: 'NYC' } },
+      { ...novaCall, toolUseId: '' },
+      { ...novaCall, type: 'message' },
+      { name: 'get_weather', toolUseId: 'tooluse_01' },
       { type: 'function_call' },
       { type: 'function_call', name: 42 },
       '{"type":"function_call","name":',
