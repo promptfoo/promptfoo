@@ -11,6 +11,7 @@ const sol61 = 'gpt-6.1-sol';
 const terra61 = 'gpt-6.1-terra';
 const astra62 = 'gpt-6.2-astra';
 const astra63 = 'gpt-6.3-astra';
+const healthcare = 'gpt-6.3-astra-healthcare';
 const sol62 = 'gpt-6.2-sol';
 const older = 'gpt-4.1';
 const chat = 'openai:chat:' + sol;
@@ -160,6 +161,7 @@ describe.each([
   [sol61, 'GPT-6.1 Sol'],
   [astra62, 'GPT-6.2 Astra'],
   [astra63, 'GPT-6.3 Astra'],
+  [healthcare, 'GPT-6.3 Astra Healthcare'],
   [sol62, 'GPT-6.2 Sol'],
 ])('%s reasoning', (model, label) => {
   const chat = 'openai:chat:' + model;
@@ -470,6 +472,7 @@ describe('GPT-6 model selection', () => {
     [sol61, 0.553175, 1.101354],
     [astra62, 2.2127, 4.405416],
     [astra63, 2.2127, 4.405416],
+    [healthcare, 2.2127, 4.405416],
     [sol62, 0.553175, 1.101354],
   ] as const)(
     'applies the %s limits and prices to a prompt override',

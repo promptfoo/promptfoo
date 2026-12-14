@@ -16,6 +16,10 @@ export const predefinedTargets: RedteamUITarget[] = [
   { value: 'websocket', label: 'WebSocket Endpoint' },
   { value: 'browser', label: 'Web Browser Automation' },
   { value: 'openai:gpt-6.3-astra', label: 'OpenAI GPT-6.3 Astra' },
+  {
+    value: 'openai:gpt-6.3-astra-healthcare',
+    label: 'OpenAI GPT-6.3 Astra Healthcare (limited access)',
+  },
   { value: 'openai:gpt-6.2-astra', label: 'OpenAI GPT-6.2 Astra' },
   { value: 'openai:gpt-6.2-sol', label: 'OpenAI GPT-6.2 Sol' },
   { value: 'openai:gpt-6-astra', label: 'OpenAI GPT-6 Astra' },
