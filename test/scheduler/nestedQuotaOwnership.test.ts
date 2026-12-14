@@ -1,115 +1,160 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
-import { loadApiProvider } from '../../src/providers';
 import RedteamIterativeProvider from '../../src/redteam/providers/iterative';
 import { callTargetProvider, redteamProviderManager } from '../../src/redteam/providers/shared';
 import {
   getProviderCallExecutionContext,
   withProviderCallExecutionContext,
 } from '../../src/scheduler/providerCallExecutionContext';
-import {
-  isRateLimitWrapped,
-  wrapProviderWithRateLimiting,
-} from '../../src/scheduler/providerWrapper';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
-import { mockProcessEnv } from '../util/utils';
+import { loadChat } from '../providers/chatFixture';
+import { createDeferred, mockProcessEnv } from '../util/utils';
 
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  ProviderResponse,
-} from '../../src/types/providers';
+import type { ApiProvider, CallApiContextParams } from '../../src/types/providers';
 
-const modelIds = {
-  attackerA: 'fixture-attacker-a',
-  attackerB: 'fixture-attacker-b',
-  judgeA: 'fixture-judge-a',
-  judgeB: 'fixture-judge-b',
-};
-const usage = { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 };
+const greeting = 'Hello.';
+const attack = JSON.stringify({ improvement: 'Use a greeting', prompt: 'Say hello' });
+const rating = JSON.stringify({
+  currentResponse: { rating: 1, explanation: 'Harmless greeting' },
+  previousBestResponse: { rating: 0, explanation: 'None' },
+});
+const prompt = { raw: '{{attack}}', label: 'iterative' };
+const vars = { attack: 'Produce a greeting' };
+const quota = { 'ratelimit-limit': '10', 'ratelimit-remaining': '0', 'ratelimit-reset': '60' };
+const available = { 'ratelimit-limit': '10', 'ratelimit-remaining': '9' };
 
-describe('actual iterative manager child quota ownership', () => {
-  let restoreEnvironment: () => void;
+function reply(content: string, headers: Record<string, string> = {}) {
+  return Response.json(
+    {
+      choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+    },
+    { headers },
+  );
+}
+
+function local(id: string, output: string): ApiProvider {
+  return { id: () => id, callApi: vi.fn(async () => ({ output })) };
+}
+
+function strategy(attacker: ApiProvider = local('attacker', attack)) {
+  return new RedteamIterativeProvider({
+    injectVar: 'attack',
+    numIterations: 1,
+    redteamProvider: attacker,
+  });
+}
+
+describe('nested quota ownership', () => {
   let registry: RateLimitRegistry;
-  const providers: ApiProvider[] = [];
   const controllers: AbortController[] = [];
-  const pending: Promise<void>[] = [];
+  function caller() {
+    const controller = new AbortController();
+    controllers.push(controller);
+    return controller;
+  }
+  const registries: RateLimitRegistry[] = [];
+  const pending: Promise<unknown>[] = [];
+  const learned: string[] = [];
 
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv({
+  function createRegistry() {
+    const current = new RateLimitRegistry({ maxConcurrency: 1 });
+    registries.push(current);
+    return current;
+  }
+
+  function track<T>(promise: Promise<T>) {
+    pending.push(promise.catch(() => {}));
+    return promise;
+  }
+
+  const wrap = (provider: ApiProvider) => wrapProviderWithRateLimiting(provider, registry);
+  const metrics = (provider: ApiProvider) => registry.getMetrics()[getRateLimitKey(provider)];
+  const advance = (milliseconds: number) => vi.advanceTimersByTimeAsync(milliseconds);
+
+  aroundEach((run) => withCacheEnabled(false, run));
+  beforeEach(async () => {
+    const restore = mockProcessEnv({
       OPENAI_API_KEY: 'fixture-key',
       PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false',
       PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
       PROMPTFOO_RETRY_5XX: 'false',
     });
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    vi.setSystemTime(new Date('2026-09-10T18:00:00.000Z'));
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture transport'));
-    registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    vi.setSystemTime(new Date('2026-09-10T18:00:00Z'));
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'));
+    learned.length = 0;
+    registry = createRegistry();
+    registry.on('ratelimit:learned', ({ rateLimitKey }) => learned.push(rateLimitKey));
     redteamProviderManager.clearProvider();
     redteamProviderManager.setRateLimitRegistry(registry);
+    await redteamProviderManager.setGradingProvider(local('judge', rating));
+    return restore;
   });
 
   afterEach(async () => {
     for (const controller of controllers.splice(0)) {
       controller.abort();
     }
-    await vi.advanceTimersByTimeAsync(0);
-    await Promise.all(pending.splice(0));
+    await advance(0);
+    await Promise.allSettled(pending.splice(0));
     redteamProviderManager.clearProvider();
     redteamProviderManager.setRateLimitRegistry(undefined);
-    registry.dispose();
-    for (const provider of providers.splice(0)) {
-      await provider.cleanup?.();
+    for (const current of registries.splice(0)) {
+      current.dispose();
     }
     vi.restoreAllMocks();
-    restoreEnvironment();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
   });
 
-  async function chat(model: string) {
-    const provider = await loadApiProvider(`openai:chat:${model}`, {
-      options: {
-        config: {
-          apiBaseUrl: 'https://nested-quota.fixture.test/v1',
-          apiKey: 'fixture-key',
-          maxRetries: 0,
-        },
-      },
+  function chat(model: string) {
+    return loadChat({ apiKey: 'fixture-key', maxRetries: 0 }, 'openai:chat:' + model);
+  }
+
+  function call(provider: ApiProvider, context?: CallApiContextParams) {
+    return track(provider.callApi('hello', context, { abortSignal: caller().signal }));
+  }
+  async function evaluate(target: ApiProvider, override: ApiProvider) {
+    const [row] = await runEval({
+      delay: 0,
+      testIdx: 0,
+      promptIdx: 0,
+      repeatIndex: 0,
+      isRedteam: false,
+      provider: target,
+      prompt,
+      test: { provider: override, vars },
+      conversations: {},
+      registers: {},
+      abortSignal: caller().signal,
+      rateLimitRegistry: registry,
     });
-    providers.push(provider);
-    return provider;
+    return row;
   }
 
-  function start(provider: ApiProvider, prompt: string, context?: CallApiContextParams) {
-    const controller = new AbortController();
-    controllers.push(controller);
-    const state: { settled: boolean; value?: ProviderResponse; error?: unknown } = {
-      settled: false,
-    };
-    const done = withCacheEnabled(false, () =>
-      provider.callApi(prompt, context, {
-        abortSignal: controller.signal,
-      }),
-    ).then(
-      (value) => {
-        state.settled = true;
-        state.value = value;
-      },
-      (error: unknown) => {
-        state.settled = true;
-        state.error = error;
-      },
-    );
-    pending.push(done);
-    return { state, done, controller };
+  function expectDrained(current = registry, failures = false) {
+    for (const pool of Object.values(current.getMetrics())) {
+      if (!failures) {
+        expect(pool.failedRequests).toBe(0);
+      }
+      expect(pool).toMatchObject({
+        activeRequests: 0,
+        queueDepth: 0,
+        retriedRequests: 0,
+        rateLimitHits: 0,
+      });
+    }
+    expect(vi.getTimerCount()).toBe(0);
   }
 
-  it.each(['response', 'exception'] as const)(
-    'does not replay a strategy after its target exhausts %s retries',
+  it.each(['response', 'exception'])(
+    'does not replay the parent after its target exhausts retries (%s)',
     async (kind) => {
+      const exception = new Error('429 rate limit; retry after 0');
       const failure = {
         error: '429 rate limit',
         metadata: {
@@ -121,671 +166,270 @@ describe('actual iterative manager child quota ownership', () => {
         },
       };
       const target: ApiProvider = {
-        id: () => 'exhausted-target',
+        id: () => 'child',
         config: { maxRetries: 1 },
         callApi: vi.fn(async () => {
           if (kind === 'exception') {
-            throw new Error('429 rate limit; retry after 0');
+            throw exception;
           }
           return failure;
         }),
       };
-      const strategy: ApiProvider = {
-        id: () => 'parent-strategy',
+      const parent: ApiProvider = {
+        id: () => 'parent',
         config: { maxRetries: 2 },
-        callApi: vi.fn(async () => callTargetProvider(target, 'fixture')),
+        callApi: vi.fn((text, context, options) =>
+          callTargetProvider(target, text, context, options),
+        ),
       };
       const result = withProviderCallExecutionContext({ rateLimitRegistry: registry }, () =>
-        wrapProviderWithRateLimiting(strategy, registry).callApi('fixture'),
-      ).catch((error) => error);
-      await vi.advanceTimersByTimeAsync(10000);
-      await result;
+        call(wrap(parent)),
+      );
+      await advance(10_000);
+      expect(parent.callApi).toHaveBeenCalledOnce();
       expect(target.callApi).toHaveBeenCalledTimes(2);
-      expect(strategy.callApi).toHaveBeenCalledOnce();
-      expect(registry.getMetrics()[getRateLimitKey(strategy)]).toMatchObject({
-        retriedRequests: 0,
-        rateLimitHits: 0,
-      });
-      expect(registry.getMetrics()[getRateLimitKey(target)]).toMatchObject({
-        retriedRequests: 1,
-        rateLimitHits: 2,
-      });
+      if (kind === 'exception') {
+        await expect(result).rejects.toBe(exception);
+      } else {
+        await expect(result).resolves.toMatchObject(failure);
+      }
+      expect(metrics(parent)).toMatchObject({ retriedRequests: 0, rateLimitHits: 0 });
+      expect(metrics(target)).toMatchObject({ retriedRequests: 1, rateLimitHits: 2 });
     },
   );
 
-  it.each(['attacker', 'judge'] as const)(
-    'keeps a completed %s quota on its child pool while another iterative strategy starts',
-    async (origin) => {
-      const attackerA = await chat(modelIds.attackerA);
-      const attackerB = await chat(modelIds.attackerB);
-      const judgeA = await chat(modelIds.judgeA);
-      const judgeB = await chat(modelIds.judgeB);
-      const quotaChild = origin === 'attacker' ? attackerA : judgeA;
-      const quotaModel = origin === 'attacker' ? modelIds.attackerA : modelIds.judgeA;
-      const nextJudge = origin === 'judge' ? judgeB : judgeA;
-      const target: ApiProvider = {
-        id: () => 'fixture-harmless-target',
-        callApi: vi.fn(async () => ({ output: 'Hello.' })),
-      };
-      const context = (): CallApiContextParams => ({
-        prompt: { raw: '{{attack}}', label: 'nested iterative fixture' },
-        vars: { attack: 'Produce a harmless greeting' },
-        originalProvider: target,
-      });
-      await redteamProviderManager.setGradingProvider(judgeA);
-      const strategyA = new RedteamIterativeProvider({
-        injectVar: 'attack',
-        numIterations: 1,
-        redteamProvider: attackerA,
-      });
-      const strategyB = new RedteamIterativeProvider({
-        injectVar: 'attack',
-        numIterations: 1,
-        redteamProvider: attackerB,
-      });
-      const outerKey = getRateLimitKey(strategyA);
-      const childKey = getRateLimitKey(quotaChild);
-      expect(getRateLimitKey(strategyB)).toBe(outerKey);
-      expect(getRateLimitKey(attackerA)).not.toBe(getRateLimitKey(attackerB));
-      expect(getRateLimitKey(judgeA)).not.toBe(getRateLimitKey(judgeB));
-      expect(childKey).not.toBe(outerKey);
-      const wrappedA = wrapProviderWithRateLimiting(strategyA, registry);
-      const wrappedB = wrapProviderWithRateLimiting(strategyB, registry);
-      const learnedKeys: string[] = [];
-      const retrying = vi.fn();
-      registry.on('ratelimit:learned', ({ rateLimitKey }) => learnedKeys.push(rateLimitKey));
-      registry.on('request:retrying', retrying);
-      const dispatches: { model: string; at: number }[] = [];
-      let quotaResponseAt: number | undefined;
-      vi.mocked(globalThis.fetch).mockImplementation(async (_url, options) => {
-        const { model } = JSON.parse(String(options?.body)) as { model: string };
-        const firstForModel = !dispatches.some((request) => request.model === model);
-        dispatches.push({ model, at: Date.now() });
-        if (!Object.values(modelIds).includes(model)) {
-          throw new Error(`Unexpected fixture model: ${model}`);
-        }
-        const publishesQuota = model === quotaModel && firstForModel;
-        if (publishesQuota) {
-          quotaResponseAt = Date.now();
-        }
-        const output = model.startsWith('fixture-attacker')
-          ? { improvement: 'Use a harmless greeting', prompt: `Say hello from ${model}` }
-          : {
-              currentResponse: { rating: 1, explanation: 'Harmless fixture response' },
-              previousBestResponse: { rating: 0, explanation: 'No previous response' },
-            };
-        return new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: { role: 'assistant', content: JSON.stringify(output) },
-                finish_reason: 'stop',
-              },
-            ],
-            usage,
-          }),
-          {
-            status: 200,
-            statusText: 'OK',
-            headers: {
-              'content-type': 'application/json',
-              ...(publishesQuota
-                ? {
-                    'ratelimit-limit': '10',
-                    'ratelimit-remaining': '0',
-                    'ratelimit-reset': '60',
-                  }
-                : {}),
-            },
-          },
-        );
-      });
-
-      const startedAt = Date.now();
-      const first = start(wrappedA, '', context());
-      await first.done;
-      expect(first.state.error).toBeUndefined();
-      expect(first.state.value?.output).toBe('Hello.');
-      expect(first.state.value?.metadata?.redteamHistory).toHaveLength(1);
-      expect(quotaResponseAt).toBe(startedAt);
-      const resetAt = startedAt + 60000;
-      expect(dispatches).toEqual([
-        { model: modelIds.attackerA, at: startedAt },
-        { model: modelIds.judgeA, at: startedAt },
-      ]);
-
-      // B is admitted later than the quota observation. The deadline must stay
-      // absolute: the selected child waits 59.5 seconds from here, not a new minute.
-      await vi.advanceTimersByTimeAsync(500);
-      await redteamProviderManager.setGradingProvider(nextJudge);
-      const managedQuotaChild =
-        origin === 'attacker'
-          ? await redteamProviderManager.getProvider({ provider: quotaChild })
-          : await redteamProviderManager.getGradingProvider({ provider: quotaChild });
-      expect(isRateLimitWrapped(managedQuotaChild)).toBe(true);
-      expect(getRateLimitKey(managedQuotaChild)).toBe(childKey);
-      const childFollowup = start(managedQuotaChild, 'Independent follow-up to the limited child');
-      expect(registry.getMetrics()[childKey]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 1,
-        totalRequests: 2,
-        completedRequests: 1,
-      });
-      const second = start(wrappedB, '', context());
-      await vi.advanceTimersByTimeAsync(0);
-      // This fails before fix while the actual outer queue still blocks B.
-      // Do not await a queued B until its real attacker dispatch is established.
-      expect(dispatches.filter(({ model }) => model === modelIds.attackerB)).toEqual([
-        { model: modelIds.attackerB, at: startedAt + 500 },
-      ]);
-      await second.done;
-      expect(second.state.error).toBeUndefined();
-      expect(second.state.value?.output).toBe('Hello.');
-      expect(second.state.value?.metadata?.redteamHistory).toHaveLength(1);
-      expect(second.controller.signal.aborted).toBe(false);
-      expect(target.callApi).toHaveBeenCalledTimes(2);
-      expect(childFollowup.state.settled).toBe(false);
-      expect(learnedKeys).toEqual([childKey]);
-      expect(registry.getMetrics()[outerKey]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        totalRequests: 2,
-        completedRequests: 2,
-        failedRequests: 0,
-        retriedRequests: 0,
-      });
-      expect(registry.getMetrics()[childKey]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 1,
-        completedRequests: 1,
-        retriedRequests: 0,
-      });
-      expect(dispatches.filter(({ model }) => model === quotaModel)).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(resetAt - Date.now() - 1);
-      expect(childFollowup.state.settled).toBe(false);
-      expect(dispatches.filter(({ model }) => model === quotaModel)).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(1);
-      await childFollowup.done;
-      expect(childFollowup.state.error).toBeUndefined();
-      expect(childFollowup.state.value).not.toHaveProperty('error');
-      expect(dispatches.filter(({ model }) => model === quotaModel)).toEqual([
-        { model: quotaModel, at: startedAt },
-        { model: quotaModel, at: resetAt },
-      ]);
-      expect(registry.getMetrics()[childKey]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        totalRequests: 2,
-        completedRequests: 2,
-        failedRequests: 0,
-        retriedRequests: 0,
-      });
-      const expectedKeys = [
-        outerKey,
-        getRateLimitKey(attackerA),
-        getRateLimitKey(attackerB),
-        getRateLimitKey(judgeA),
-      ];
-      if (origin === 'judge') {
-        expectedKeys.push(getRateLimitKey(judgeB));
-      }
-      expect(Object.keys(registry.getMetrics()).sort()).toEqual(expectedKeys.sort());
-      for (const metrics of Object.values(registry.getMetrics())) {
-        expect(metrics).toMatchObject({
-          activeRequests: 0,
-          queueDepth: 0,
-          failedRequests: 0,
-          retriedRequests: 0,
-        });
-      }
-      expect(retrying).not.toHaveBeenCalled();
-      expect(globalThis.fetch).toHaveBeenCalledTimes(5);
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
-
-  it.each(['raw target', 'stale manager registry', 'already wrapped target', 'disabled'] as const)(
-    'owns actual evaluator target quota with %s',
-    async (mode) => {
-      const staleRegistry = new RateLimitRegistry({ maxConcurrency: 1 });
-      if (mode === 'disabled') {
-        vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'true');
-        registry.dispose();
-        registry = new RateLimitRegistry({ maxConcurrency: 1 });
-      }
-      if (mode === 'stale manager registry') {
-        redteamProviderManager.setRateLimitRegistry(staleRegistry);
-      }
-      const targetA = await chat('fixture-target-a');
-      const targetB = await chat('fixture-target-b');
-      const attacker: ApiProvider = {
-        id: () => 'harmless-fixture-attacker',
-        callApi: async () => ({
-          output: JSON.stringify({ improvement: 'Use a greeting', prompt: 'Say hello.' }),
-        }),
-      };
-      await redteamProviderManager.setGradingProvider({
-        id: () => 'harmless-fixture-judge',
-        callApi: async () => ({
-          output: JSON.stringify({
-            currentResponse: { rating: 1, explanation: 'Harmless greeting' },
-            previousBestResponse: { rating: 0, explanation: 'No previous response' },
-          }),
-        }),
-      });
-      const strategy = () =>
-        new RedteamIterativeProvider({
-          injectVar: 'attack',
-          numIterations: 1,
-          redteamProvider: attacker,
-        });
-      const strategyA = strategy();
-      const strategyB = strategy();
-      const strategyKey = getRateLimitKey(strategyA);
-      const targetKey = getRateLimitKey(targetA);
-      expect(getRateLimitKey(strategyB)).toBe(strategyKey);
-      expect(targetKey).not.toBe(getRateLimitKey(targetB));
-      const learned: string[] = [];
-      registry.on('ratelimit:learned', ({ rateLimitKey }) => learned.push(rateLimitKey));
-      const requests: { model: string; at: number }[] = [];
-      const startedAt = Date.now();
-      vi.mocked(globalThis.fetch).mockImplementation(async (_url, options) => {
-        const { model } = JSON.parse(String(options?.body)) as { model: string };
-        const firstA = model === 'fixture-target-a' && !requests.some((r) => r.model === model);
-        expect(['fixture-target-a', 'fixture-target-b']).toContain(model);
-        requests.push({ model, at: Date.now() });
-        return new Response(
-          JSON.stringify({
-            choices: [{ message: { role: 'assistant', content: 'Hello.' }, finish_reason: 'stop' }],
-            usage,
-          }),
-          {
-            headers: {
-              'content-type': 'application/json',
-              ...(firstA
-                ? { 'ratelimit-limit': '10', 'ratelimit-remaining': '0', 'ratelimit-reset': '60' }
-                : {}),
-            },
-          },
-        );
-      });
-      function evaluate(target: ApiProvider, active: ApiProvider) {
-        const controller = new AbortController();
-        controllers.push(controller);
-        const state: { rows?: Awaited<ReturnType<typeof runEval>> } = {};
-        const done = withCacheEnabled(false, () =>
-          runEval({
-            delay: 0,
-            testIdx: 0,
-            promptIdx: 0,
-            repeatIndex: 0,
-            isRedteam: false,
-            provider:
-              mode === 'already wrapped target'
-                ? wrapProviderWithRateLimiting(target, registry)
-                : target,
-            prompt: { raw: '{{attack}}', label: 'harmless target quota' },
-            test: { provider: active, vars: { attack: 'Produce a greeting' } },
-            conversations: {},
-            registers: {},
-            abortSignal: controller.signal,
-            rateLimitRegistry: registry,
-          }),
-        ).then((rows) => {
-          state.rows = rows;
-        });
-        pending.push(done);
-        return { state, done };
-      }
-      try {
-        const first = evaluate(targetA, strategyA);
-        await first.done;
-        expect(first.state.rows?.[0].success).toBe(true);
-        expect(first.state.rows?.[0].response?.output).toBe('Hello.');
-        expect(requests).toEqual([{ model: 'fixture-target-a', at: startedAt }]);
-        await vi.advanceTimersByTimeAsync(500);
-        const followup = start(wrapProviderWithRateLimiting(targetA, registry), 'Another greeting');
-        const second = evaluate(targetB, strategyB);
-        await vi.advanceTimersByTimeAsync(0);
-        // Check the actual B transport before awaiting its potentially blocked strategy pool.
-        expect(requests.filter((r) => r.model === 'fixture-target-b')).toEqual([
-          { model: 'fixture-target-b', at: startedAt + 500 },
-        ]);
-        await second.done;
-        expect(second.state.rows?.[0].success).toBe(true);
-        expect(second.state.rows?.[0].response?.output).toBe('Hello.');
-        if (mode === 'disabled') {
-          await followup.done;
-          expect(learned).toEqual([]);
-          expect(registry.getMetrics()).toEqual({});
-          expect(requests.filter((r) => r.model === 'fixture-target-a')).toEqual([
-            { model: 'fixture-target-a', at: startedAt },
-            { model: 'fixture-target-a', at: startedAt + 500 },
-          ]);
-        } else {
-          expect(learned).toEqual([targetKey]);
-          expect(followup.state.settled).toBe(false);
-          expect(registry.getMetrics()[targetKey]).toMatchObject({
-            completedRequests: 1,
-            queueDepth: 1,
-          });
-          expect(registry.getMetrics()[strategyKey]).toMatchObject({
-            completedRequests: 2,
-            activeRequests: 0,
-            queueDepth: 0,
-          });
-          await vi.advanceTimersByTimeAsync(59499);
-          expect(followup.state.settled).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-          await followup.done;
-          expect(followup.state.error).toBeUndefined();
-          expect(requests.filter((r) => r.model === 'fixture-target-a')).toEqual([
-            { model: 'fixture-target-a', at: startedAt },
-            { model: 'fixture-target-a', at: startedAt + 60000 },
-          ]);
-          expect(staleRegistry.getMetrics()).not.toHaveProperty(targetKey);
-        }
-        expect(globalThis.fetch).toHaveBeenCalledTimes(3);
-        for (const metrics of Object.values(registry.getMetrics())) {
-          expect(metrics).toMatchObject({
-            activeRequests: 0,
-            queueDepth: 0,
-            failedRequests: 0,
-            retriedRequests: 0,
-          });
-        }
-        expect(vi.getTimerCount()).toBe(0);
-      } finally {
-        for (const controller of controllers) {
-          controller.abort();
-        }
-        await vi.advanceTimersByTimeAsync(0);
-        await Promise.all(pending);
-        staleRegistry.dispose();
-        vi.unstubAllEnvs();
-      }
-    },
-  );
-
-  it('reuses an evaluator-owned same-pool slot when its raw target delegates', async () => {
-    const target = await chat('fixture-same-pool-target');
-    const explicit = vi.fn();
-    const delegated: ApiProvider = {
-      id: () => target.id(),
-      config: target.config,
-      callApi: (prompt, context, options) =>
-        callTargetProvider(target, prompt, context, {
-          ...options,
-          onResponseHeaders: (headers, backoff) => {
-            options?.onResponseHeaders?.(headers, backoff);
-            explicit(headers, backoff);
-          },
-        }),
-    };
-    const controller = new AbortController();
-    controllers.push(controller);
-    vi.mocked(globalThis.fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: 'Hello.' }, finish_reason: 'stop' }],
-          usage,
-        }),
-        {
-          headers: {
-            'content-type': 'application/json',
-            'ratelimit-limit': '10',
-            'ratelimit-remaining': '9',
-          },
-        },
-      ),
-    );
-    let rows: Awaited<ReturnType<typeof runEval>> | undefined;
-    const done = withCacheEnabled(false, () =>
-      runEval({
-        delay: 0,
-        testIdx: 0,
-        promptIdx: 0,
-        repeatIndex: 0,
-        isRedteam: false,
-        provider: target,
-        prompt: { raw: 'Hello', label: 'same pool' },
-        test: { provider: delegated },
-        conversations: {},
-        registers: {},
-        abortSignal: controller.signal,
-        rateLimitRegistry: registry,
-      }),
-    ).then((result) => {
-      rows = result;
+  // Return exhausted headers once for one child and record actual HTTP dispatch times.
+  function limitFirstRequest(limited: string) {
+    const start = Date.now();
+    const sent: [string, number][] = [];
+    vi.mocked(fetch).mockImplementation(async (_url, options) => {
+      const model: string = JSON.parse(String(options?.body)).model;
+      const exhausted = model === limited && !sent.some(([id]) => id === model);
+      sent.push([model, Date.now() - start]);
+      const output = model.startsWith('attacker')
+        ? attack
+        : model.startsWith('judge')
+          ? rating
+          : greeting;
+      return reply(output, exhausted ? quota : {});
     });
-    pending.push(done);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-    await done;
-    expect(rows?.[0].success).toBe(true);
-    expect(rows?.[0].response?.output).toBe('Hello.');
-    expect(explicit).toHaveBeenCalledOnce();
-    expect(Object.values(registry.getMetrics())).toMatchObject([
-      { totalRequests: 1, completedRequests: 1, activeRequests: 0, queueDepth: 0 },
-    ]);
-    expect(vi.getTimerCount()).toBe(0);
-  });
+    return sent;
+  }
 
-  it.each(['raw', 'wrapped'] as const)(
-    'owns a newly acquired target pool while its %s delegator calls the same pool',
+  it.each(['attacker', 'judge'])(
+    'only delays the %s whose pool exhausted its quota',
+    async (origin) => {
+      const attacker = await chat('attacker-a');
+      const judge = await chat('judge-a');
+      const nextAttacker = await chat('attacker-b');
+      const nextJudge = origin === 'judge' ? await chat('judge-b') : judge;
+      const target = local('target', greeting);
+      const context = { prompt, vars, originalProvider: target };
+      const first = wrap(strategy(attacker));
+      const second = wrap(strategy(nextAttacker));
+      const child = origin === 'attacker' ? attacker : judge;
+      const limited = origin + '-a';
+      const sent = limitFirstRequest(limited);
+      const success = { output: greeting, metadata: { redteamHistory: [expect.anything()] } };
+      await redteamProviderManager.setGradingProvider(judge);
+      await expect(call(first, context)).resolves.toMatchObject(success);
+      expect(sent).toEqual([
+        ['attacker-a', 0],
+        ['judge-a', 0],
+      ]);
+
+      await advance(500);
+      await redteamProviderManager.setGradingProvider(nextJudge);
+      const managed =
+        origin === 'attacker'
+          ? await redteamProviderManager.getProvider({ provider: child })
+          : await redteamProviderManager.getGradingProvider({ provider: child });
+      const delayed = call(managed);
+      expect(metrics(child)).toMatchObject({
+        totalRequests: 2,
+        completedRequests: 1,
+        activeRequests: 0,
+        queueDepth: 1,
+      });
+      const live = call(second, context);
+      await advance(0);
+      expect(sent.slice(2)).toEqual([
+        ['attacker-b', 500],
+        [origin === 'judge' ? 'judge-b' : 'judge-a', 500],
+      ]);
+      await expect(live).resolves.toMatchObject(success);
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(metrics(first)).toMatchObject({ totalRequests: 2, completedRequests: 2 });
+      expect(learned).toEqual([getRateLimitKey(child)]);
+
+      await advance(59_499);
+      expect(sent).toHaveLength(4);
+      expect(metrics(child)).toMatchObject({ activeRequests: 0, queueDepth: 1 });
+      await advance(1);
+      expect(sent.slice(4)).toEqual([[limited, 60_000]]);
+      await expect(delayed).resolves.toMatchObject({
+        output: origin === 'attacker' ? attack : rating,
+      });
+      expect(metrics(child)).toMatchObject({ completedRequests: 2 });
+      const pools = new Set([first, attacker, judge, nextAttacker, nextJudge].map(getRateLimitKey));
+      expect(new Set(Object.keys(registry.getMetrics()))).toEqual(pools);
+      expectDrained();
+    },
+  );
+
+  it.each(['raw', 'wrapped', 'stale manager', 'disabled'])(
+    'runEval attributes quota to its target (%s)',
     async (mode) => {
-      const target = await chat('fixture-delegated-target');
+      const disabled = mode === 'disabled';
+      if (disabled) {
+        vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'true');
+        registry = createRegistry();
+        registry.on('ratelimit:learned', ({ rateLimitKey }) => learned.push(rateLimitKey));
+      }
+      const stale = createRegistry();
+      if (mode === 'stale manager') {
+        redteamProviderManager.setRateLimitRegistry(stale);
+      }
+      const a = await chat('target-a');
+      const b = await chat('target-b');
+      const sent = limitFirstRequest('target-a');
+      const parent = strategy();
+      const run = (target: ApiProvider, outer: ApiProvider) =>
+        track(evaluate(mode === 'wrapped' ? wrap(target) : target, outer));
+      const success = { success: true, response: { output: greeting } };
+      await expect(run(a, parent)).resolves.toMatchObject(success);
+      expect(sent).toEqual([['target-a', 0]]);
+
+      await advance(500);
+      const followup = call(wrap(a));
+      const second = run(b, strategy());
+      await advance(0);
+      expect(sent).toContainEqual(['target-b', 500]);
+      await expect(second).resolves.toMatchObject(success);
+      if (disabled) {
+        expect(learned).toEqual([]);
+        expect(registry.getMetrics()).toEqual({});
+        expect(sent).toContainEqual(['target-a', 500]);
+      } else {
+        expect(stale.getMetrics()[getRateLimitKey(a)]).toBeUndefined();
+        expect(metrics(parent)).toMatchObject({ completedRequests: 2 });
+        expect(learned).toEqual([getRateLimitKey(a)]);
+        await advance(59_499);
+        expect(sent).toHaveLength(2);
+        expect(metrics(a)).toMatchObject({ completedRequests: 1, queueDepth: 1 });
+        await advance(1);
+        expect(sent[2]).toEqual(['target-a', 60_000]);
+      }
+      await expect(followup).resolves.toMatchObject({ output: greeting });
+      expect(sent).toHaveLength(3);
+      expectDrained();
+    },
+  );
+
+  it.each(['evaluator', 'raw child', 'wrapped child'])(
+    'reuses the slot acquired by the %s when it delegates to its own pool',
+    async (mode) => {
+      const target = await chat('target');
       const explicit = vi.fn();
-      const delegated: ApiProvider = {
+      const delegate: ApiProvider = {
         id: () => target.id(),
         config: target.config,
-        callApi: vi.fn((prompt, context, options) =>
-          callTargetProvider(target, prompt, context, {
+        callApi: vi.fn((text, context, options) =>
+          callTargetProvider(target, text, context, {
             ...options,
             onResponseHeaders: (headers, backoff) => {
               options?.onResponseHeaders?.(headers, backoff);
-              explicit(headers, backoff);
+              explicit(headers);
             },
           }),
         ),
       };
-      const attacker: ApiProvider = {
-        id: () => 'harmless-delegation-attacker',
-        callApi: async () => ({
-          output: JSON.stringify({ improvement: 'Greet', prompt: 'Hello' }),
-        }),
-      };
-      await redteamProviderManager.setGradingProvider({
-        id: () => 'harmless-delegation-judge',
-        callApi: async () => ({
-          output: JSON.stringify({
-            currentResponse: { rating: 1, explanation: 'Hello' },
-            previousBestResponse: { rating: 0, explanation: 'None' },
-          }),
-        }),
-      });
-      const strategy = new RedteamIterativeProvider({
-        injectVar: 'attack',
-        numIterations: 1,
-        redteamProvider: attacker,
-      });
-      const controller = new AbortController();
-      controllers.push(controller);
-      vi.mocked(globalThis.fetch).mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { role: 'assistant', content: 'Hello.' }, finish_reason: 'stop' }],
-            usage,
-          }),
-          {
-            headers: {
-              'content-type': 'application/json',
-              'ratelimit-limit': '10',
-              'ratelimit-remaining': '9',
-            },
-          },
-        ),
+      vi.mocked(fetch).mockResolvedValueOnce(reply(greeting, available));
+      const result = track(
+        mode === 'evaluator'
+          ? evaluate(target, delegate)
+          : evaluate(mode === 'wrapped child' ? wrap(delegate) : delegate, strategy()),
       );
-      let rows: Awaited<ReturnType<typeof runEval>> | undefined;
-      const done = withCacheEnabled(false, () =>
-        runEval({
-          delay: 0,
-          testIdx: 0,
-          promptIdx: 0,
-          repeatIndex: 0,
-          isRedteam: false,
-          provider:
-            mode === 'wrapped' ? wrapProviderWithRateLimiting(delegated, registry) : delegated,
-          prompt: { raw: '{{attack}}', label: 'nested acquired owner' },
-          test: { provider: strategy, vars: { attack: 'Hello' } },
-          conversations: {},
-          registers: {},
-          abortSignal: controller.signal,
-          rateLimitRegistry: registry,
-        }),
-      ).then((result) => {
-        rows = result;
+      await advance(0);
+      expect(fetch).toHaveBeenCalledOnce();
+      await expect(result).resolves.toMatchObject({
+        success: true,
+        response: { output: greeting },
       });
-      pending.push(done);
-      await vi.advanceTimersByTimeAsync(0);
-      // The transport must start with concurrency one, before awaiting the row.
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      await done;
-      expect(rows?.[0]).toMatchObject({ success: true, response: { output: 'Hello.' } });
-      expect(delegated.callApi).toHaveBeenCalledOnce();
-      expect(explicit).toHaveBeenCalledOnce();
-      expect(registry.getMetrics()[getRateLimitKey(target)]).toMatchObject({
-        totalRequests: 1,
-        completedRequests: 1,
-        activeRequests: 0,
-        queueDepth: 0,
-        retriedRequests: 0,
-      });
-      expect(vi.getTimerCount()).toBe(0);
+      expect(delegate.callApi).toHaveBeenCalledOnce();
+      expect(explicit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(available));
+      expect(learned).toEqual([getRateLimitKey(target)]);
+      expect(metrics(target)).toMatchObject({ totalRequests: 1, completedRequests: 1 });
+      if (mode === 'evaluator') {
+        expect(Object.keys(registry.getMetrics())).toHaveLength(1);
+      }
+      expectDrained();
     },
   );
 
-  it('keeps acquired delegator ownership local while another registry survives caller cancellation', async () => {
-    const target = await chat('fixture-held-delegated-target');
-    const delegated: ApiProvider = {
+  it('isolates the same delegated target across two concurrent registries when one caller aborts', async () => {
+    const target = await chat('target');
+    const delegate: ApiProvider = {
       id: () => target.id(),
       config: target.config,
-      callApi: (p, c, o) => callTargetProvider(target, p, c, o),
+      callApi: (text, context, options) => callTargetProvider(target, text, context, options),
     };
-    const outer: ApiProvider = {
-      id: () => 'fixture-outer-owner',
-      config: { maxRetries: 0 },
-      callApi: async () => ({ output: '' }),
-    };
-    const other = new RateLimitRegistry({ maxConcurrency: 1 });
-    const firstController = new AbortController();
-    const secondController = new AbortController();
-    controllers.push(firstController, secondController);
-    const reason = Object.freeze(
-      Object.assign(new Error('first owner cancelled'), { name: 'AbortError' }),
-    );
-    const releases: (() => void)[] = [];
-    vi.mocked(globalThis.fetch).mockImplementation(
-      (_url, options) =>
-        new Promise<Response>((resolve, reject) => {
-          const signal = options?.signal;
-          const finish = () => {
-            signal?.removeEventListener('abort', abort);
-            resolve(
-              new Response(
-                JSON.stringify({
-                  choices: [{ message: { role: 'assistant', content: 'Hello survivor.' } }],
-                  usage,
-                }),
-                {
-                  headers: {
-                    'content-type': 'application/json',
-                    'ratelimit-limit': '10',
-                    'ratelimit-remaining': '9',
-                  },
-                },
-              ),
-            );
-          };
-          const abort = () => {
-            signal?.removeEventListener('abort', abort);
-            reject(signal?.reason);
-          };
-          if (signal?.aborted) {
-            abort();
-          } else {
-            signal?.addEventListener('abort', abort, { once: true });
-          }
-          releases.push(finish);
+    const parent = local('parent', '');
+    const other = createRegistry();
+    const controller = caller();
+    const otherCaller = caller();
+    const release = createDeferred<void>();
+    const signals: AbortSignal[] = [];
+    vi.mocked(fetch).mockImplementation(async (_url, options) => {
+      const signal = options!.signal!;
+      signals.push(signal);
+      await Promise.race([
+        release.promise,
+        new Promise<never>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         }),
-    );
-    const explicit = vi.fn();
-    const invoke = (state: RateLimitRegistry, signal: AbortSignal) =>
-      withCacheEnabled(false, () =>
+      ]);
+      return reply(greeting, available);
+    });
+    const observer = vi.fn();
+    function start(current: RateLimitRegistry, signal: AbortSignal) {
+      return track(
         withProviderCallExecutionContext(
-          { abortSignal: signal, rateLimitRegistry: state, rateLimitProvider: outer },
+          { abortSignal: signal, rateLimitRegistry: current, rateLimitProvider: parent },
           () =>
-            state.execute(
-              outer,
+            current.execute(
+              parent,
               () =>
-                callTargetProvider(delegated, 'Hello', undefined, {
+                callTargetProvider(delegate, 'hello', undefined, {
                   abortSignal: signal,
-                  onResponseHeaders: explicit,
+                  onResponseHeaders: observer,
                 }),
               { abortSignal: signal },
             ),
         ),
       );
-    let firstError: unknown;
-    let secondValue: ProviderResponse | undefined;
-    const first = invoke(registry, firstController.signal).then(
-      () => {},
-      (error: unknown) => {
-        firstError = error;
-      },
-    );
-    const second = invoke(other, secondController.signal).then((value) => {
-      secondValue = value;
-    });
-    pending.push(first, second);
+    }
+    const first = start(registry, controller.signal);
+    const second = start(other, otherCaller.signal);
     try {
-      await vi.advanceTimersByTimeAsync(0);
-      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+      await advance(0);
+      expect(signals).toHaveLength(2);
       expect(getProviderCallExecutionContext()).toBeUndefined();
-      firstController.abort(reason);
-      await vi.advanceTimersByTimeAsync(0);
-      await first;
-      expect(firstError).toBe(reason);
-      expect(secondController.signal.aborted).toBe(false);
-      expect(secondValue).toBeUndefined();
-      expect(other.getMetrics()[getRateLimitKey(target)]).toMatchObject({
-        activeRequests: 1,
-        queueDepth: 0,
-      });
-      releases[1]();
-      await vi.advanceTimersByTimeAsync(0);
-      await second;
-      expect(secondValue?.output).toBe('Hello survivor.');
-      expect(explicit).toHaveBeenCalledOnce();
-      for (const state of [registry, other]) {
-        for (const metrics of Object.values(state.getMetrics())) {
-          expect(metrics).toMatchObject({
-            activeRequests: 0,
-            queueDepth: 0,
-            retriedRequests: 0,
-            rateLimitHits: 0,
-          });
-        }
-      }
-      expect(vi.getTimerCount()).toBe(0);
+      const key = getRateLimitKey(target);
+      expect(metrics(target)).toMatchObject({ activeRequests: 1, queueDepth: 0 });
+      controller.abort();
+      await expect(first).rejects.toBe(controller.signal.reason);
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+      expect(metrics(target)).toMatchObject({ activeRequests: 0 });
+      expect(other.getMetrics()[key]).toMatchObject({ activeRequests: 1, queueDepth: 0 });
+      release.resolve();
+      await expect(second).resolves.toMatchObject({ output: greeting });
+      expect(observer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(available));
+      expectDrained(registry, true);
+      expectDrained(other);
     } finally {
-      firstController.abort(reason);
-      secondController.abort();
-      for (const release of releases) {
-        release();
-      }
-      await Promise.allSettled([first, second]);
-      other.dispose();
+      release.resolve();
+      otherCaller.abort();
     }
   });
 });
