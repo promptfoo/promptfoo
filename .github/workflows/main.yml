@@ -519,11 +519,21 @@ jobs:
       contents: read
     steps:
       - name: Install shfmt 3.12.0
+        timeout-minutes: 3
         run: |
-          curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \
-            --header 'Accept: application/octet-stream' \
-            https://api.github.com/repos/mvdan/sh/releases/assets/270490140 \
-            --output "$RUNNER_TEMP/shfmt"
+          # Either public endpoint for the pinned asset can fail on its own: the download
+          # host with a 5xx, the unauthenticated API with a 403. Try both; the checksum
+          # decides whether the result is usable.
+          for url in \
+            https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64 \
+            https://api.github.com/repos/mvdan/sh/releases/assets/270490140; do
+            if curl --fail --location --retry 3 --retry-max-time 30 \
+              --connect-timeout 15 --max-time 60 \
+              --header 'Accept: application/octet-stream' \
+              --output "$RUNNER_TEMP/shfmt" "$url"; then
+              break
+            fi
+          done
           printf '%s  %s\n' 'd9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea' "$RUNNER_TEMP/shfmt" | sha256sum --check
           chmod +x "$RUNNER_TEMP/shfmt"
 
