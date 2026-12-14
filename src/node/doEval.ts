@@ -47,6 +47,7 @@ import {
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
 import { filterTests } from '../util/eval/filterTests';
+import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
@@ -303,11 +304,19 @@ export async function doEval(
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
+  useEnvironmentDelay = false,
 ): Promise<Eval> {
   const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
   setupEnv(cmdObj.envPath, { processEnv: envFileOverrides });
   return cliState.withEnvFileOverrides(envFileOverrides, () =>
-    doEvalWithEnv(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions, envFileOverrides),
+    doEvalWithEnv(
+      cmdObj,
+      defaultConfig,
+      defaultConfigPath,
+      evaluateOptions,
+      envFileOverrides,
+      useEnvironmentDelay,
+    ),
   );
 }
 
@@ -317,6 +326,7 @@ async function doEvalWithEnv(
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
   envFileOverrides: EnvOverrides | undefined,
+  useEnvironmentDelay: boolean,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
@@ -643,7 +653,12 @@ async function doEvalWithEnv(
         commandLineOptions?.maxConcurrency ??
         evaluateOptions.maxConcurrency ??
         DEFAULT_MAX_CONCURRENCY;
-      delay = cmdObj.delay ?? commandLineOptions?.delay ?? evaluateOptions.delay ?? 0;
+      // Read the CLI default after the selected config and env files are in scope.
+      delay =
+        cmdObj.delay ??
+        commandLineOptions?.delay ??
+        evaluateOptions.delay ??
+        (useEnvironmentDelay ? getEnvInt('PROMPTFOO_DELAY_MS', 0) : 0);
     }
 
     if (cache === false) {
@@ -693,6 +708,7 @@ async function doEvalWithEnv(
     const filterRange = resumeEval
       ? resumeFilterRange
       : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
+    const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     const hasActiveTestFilter =
@@ -700,7 +716,7 @@ async function doEvalWithEnv(
       cmdObj.filterFailing !== undefined ||
       cmdObj.filterFailingOnly !== undefined ||
       cmdObj.filterErrorsOnly !== undefined ||
-      cmdObj.filterFirstN !== undefined ||
+      filterFirstN !== undefined ||
       cmdObj.filterMetadata !== undefined ||
       cmdObj.filterPattern !== undefined ||
       filterSample !== undefined;
@@ -718,7 +734,7 @@ async function doEvalWithEnv(
         failing: cmdObj.filterFailing,
         failingOnly: cmdObj.filterFailingOnly,
         errorsOnly: cmdObj.filterErrorsOnly,
-        firstN: cmdObj.filterFirstN,
+        firstN: filterFirstN,
         metadata: cmdObj.filterMetadata,
         pattern: cmdObj.filterPattern,
         range: hasScenarios ? undefined : filterRange,
@@ -864,6 +880,7 @@ async function doEvalWithEnv(
 
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
+      filterFirstN,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };
@@ -1336,6 +1353,12 @@ async function doEvalWithEnv(
             ),
           ),
       );
+    } catch (error) {
+      // Scenario filters run during config resolution, before ordinary test filters.
+      if (error instanceof InvalidResultsFileError) {
+        throw new ConfigResolutionError(error.message);
+      }
+      throw error;
     } finally {
       removeSigtermHandler?.();
     }

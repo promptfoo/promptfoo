@@ -28,17 +28,6 @@ export class RateLimitExhaustedError extends Error {
   }
 }
 
-/**
- * Wraps a finalizeResult throw so the retry classifier below skips it: a
- * finalizer failure is not provider work and must never trigger another call.
- */
-class ResultFinalizationError extends Error {
-  constructor(readonly original: unknown) {
-    super('finalizeResult failed');
-    this.name = 'ResultFinalizationError';
-  }
-}
-
 export interface ProviderStateOptions {
   rateLimitKey: string;
   maxConcurrency: number;
@@ -236,29 +225,22 @@ export class ProviderRateLimitState extends EventEmitter {
             (!isRateLimited && !isRetryableResult) ||
             (options.abortSignal?.aborted && hasRefusalResponse)
           ) {
-            let finalizedResult: T;
-            try {
-              finalizedResult = options.finalizeResult?.(result, retryResults) ?? result;
-            } catch (finalizerError) {
-              throw new ResultFinalizationError(finalizerError);
-            }
+            const finalizedResult = options.finalizeResult?.(result, retryResults) ?? result;
             this.applyConcurrencyChange(this.adaptiveConcurrency.recordSuccess());
             this.completedRequests++;
             return finalizedResult;
           }
         } catch (error) {
-          if (ownsSlot) {
-            if (this.latencies.push(Date.now() - startTime) > 100) {
-              this.latencies.shift();
-            }
-          }
-
-          if (isResponseHeadersObserverError(onResponseHeaders, error)) {
+          // After release the provider is done. Retrying a listener or finalizer
+          // failure here would repeat the provider call.
+          if (!ownsSlot) {
             throw error;
           }
-
-          if (error instanceof ResultFinalizationError) {
-            throw error.original;
+          if (this.latencies.push(Date.now() - startTime) > 100) {
+            this.latencies.shift();
+          }
+          if (isResponseHeadersObserverError(onResponseHeaders, error)) {
+            throw error;
           }
 
           // Cancellation is final, even for a custom reason or a message that

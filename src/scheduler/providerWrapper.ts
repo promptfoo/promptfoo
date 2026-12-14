@@ -7,7 +7,7 @@
 
 import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
-import { parseRetryAfter } from './headerParser';
+import { parseProviderRetryAfter } from './headerParser';
 import {
   getProviderResponseHeaders,
   isProviderResponseRateLimited,
@@ -116,24 +116,9 @@ export function createProviderRateLimitOptions(
       }
       const rawHeaders = getProviderResponseHeaders(result);
       if (rawHeaders) {
-        // Normalize header keys to lowercase for consistent access
-        const headers: Record<string, string> = {};
-        for (const [key, value] of Object.entries(rawHeaders)) {
-          headers[key.toLowerCase()] = value;
-        }
-        // Check retry-after-ms first (milliseconds)
-        if (headers['retry-after-ms']) {
-          const ms = Number.parseInt(headers['retry-after-ms'], 10);
-          if (Number.isFinite(ms) && ms >= 0) {
-            return ms;
-          }
-        }
-        // Check retry-after (uses robust parsing for seconds/HTTP-date)
-        if (headers['retry-after']) {
-          const parsed = parseRetryAfter(headers['retry-after']);
-          if (parsed !== null) {
-            return parsed;
-          }
+        const retryAfterMs = parseProviderRetryAfter(rawHeaders);
+        if (retryAfterMs !== null) {
+          return retryAfterMs;
         }
       }
       // Providers with transport-specific recovery guidance can attach a

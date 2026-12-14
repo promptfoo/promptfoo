@@ -7,41 +7,6 @@ export interface ParsedRateLimitHeaders {
   retryAfterMs?: number; // Relative duration in milliseconds
 }
 
-// ============================================================================
-// Header names by provider
-// ============================================================================
-
-// OpenAI-style headers (also used by Azure, many OpenAI-compatible APIs)
-const OPENAI_HEADERS = {
-  remainingRequests: 'x-ratelimit-remaining-requests',
-  remainingTokens: 'x-ratelimit-remaining-tokens',
-  limitRequests: 'x-ratelimit-limit-requests',
-  limitTokens: 'x-ratelimit-limit-tokens',
-  resetRequests: 'x-ratelimit-reset-requests',
-  resetTokens: 'x-ratelimit-reset-tokens',
-} as const;
-
-// Anthropic-style headers
-const ANTHROPIC_HEADERS = {
-  remainingRequests: 'anthropic-ratelimit-requests-remaining',
-  remainingTokens: 'anthropic-ratelimit-tokens-remaining',
-  limitRequests: 'anthropic-ratelimit-requests-limit',
-  limitTokens: 'anthropic-ratelimit-tokens-limit',
-  resetRequests: 'anthropic-ratelimit-requests-reset',
-  resetTokens: 'anthropic-ratelimit-tokens-reset',
-} as const;
-
-// Standard/generic headers (RFC 6585 style)
-const STANDARD_HEADERS = {
-  remaining: 'ratelimit-remaining',
-  limit: 'ratelimit-limit',
-  reset: 'ratelimit-reset',
-  // Fallback variants
-  remainingAlt: 'x-ratelimit-remaining',
-  limitAlt: 'x-ratelimit-limit',
-  resetAlt: 'x-ratelimit-reset',
-} as const;
-
 /**
  * Parse rate limit headers from response.
  */
@@ -54,40 +19,40 @@ export function parseRateLimitHeaders(
 
   // --- Remaining counts (ordered: OpenAI, Anthropic, Standard) ---
   result.remainingRequests = parseFirstMatch(h, [
-    OPENAI_HEADERS.remainingRequests,
-    ANTHROPIC_HEADERS.remainingRequests,
-    STANDARD_HEADERS.remainingAlt,
-    STANDARD_HEADERS.remaining,
+    'x-ratelimit-remaining-requests',
+    'anthropic-ratelimit-requests-remaining',
+    'x-ratelimit-remaining',
+    'ratelimit-remaining',
   ]);
 
   result.remainingTokens = parseFirstMatch(h, [
-    OPENAI_HEADERS.remainingTokens,
-    ANTHROPIC_HEADERS.remainingTokens,
+    'x-ratelimit-remaining-tokens',
+    'anthropic-ratelimit-tokens-remaining',
   ]);
 
   // --- Limits (ordered: OpenAI, Anthropic, Standard) ---
   result.limitRequests = parseFirstMatch(h, [
-    OPENAI_HEADERS.limitRequests,
-    ANTHROPIC_HEADERS.limitRequests,
-    STANDARD_HEADERS.limitAlt,
-    STANDARD_HEADERS.limit,
+    'x-ratelimit-limit-requests',
+    'anthropic-ratelimit-requests-limit',
+    'x-ratelimit-limit',
+    'ratelimit-limit',
   ]);
 
   result.limitTokens = parseFirstMatch(h, [
-    OPENAI_HEADERS.limitTokens,
-    ANTHROPIC_HEADERS.limitTokens,
+    'x-ratelimit-limit-tokens',
+    'anthropic-ratelimit-tokens-limit',
   ]);
 
   // --- Reset time (ordered: OpenAI, Anthropic, Standard) ---
   for (const name of [
-    OPENAI_HEADERS.resetRequests,
-    OPENAI_HEADERS.resetTokens,
-    ANTHROPIC_HEADERS.resetRequests,
+    'x-ratelimit-reset-requests',
+    'x-ratelimit-reset-tokens',
+    'anthropic-ratelimit-requests-reset',
     // Token limits bind before request limits on eval workloads, and a
     // token-limited 429 may carry only the tokens reset.
-    ANTHROPIC_HEADERS.resetTokens,
-    STANDARD_HEADERS.resetAlt,
-    STANDARD_HEADERS.reset,
+    'anthropic-ratelimit-tokens-reset',
+    'x-ratelimit-reset',
+    'ratelimit-reset',
   ]) {
     if (h[name] !== undefined) {
       const parsed = parseResetTime(h[name], now);
@@ -98,29 +63,35 @@ export function parseRateLimitHeaders(
     }
   }
 
-  // --- Retry-After ---
-  if (h['retry-after-ms'] !== undefined) {
-    const ms = Number.parseInt(h['retry-after-ms'], 10);
-    // Accept 0 as valid (means "retry immediately")
-    if (Number.isFinite(ms) && ms >= 0) {
-      result.retryAfterMs = ms;
-      if (result.resetAt === undefined) {
-        result.resetAt = now + ms;
-      }
-    }
-  }
-
-  if (result.retryAfterMs === undefined && h['retry-after'] !== undefined) {
-    const parsed = parseRetryAfter(h['retry-after'], now);
-    if (parsed !== null) {
-      result.retryAfterMs = parsed;
-      if (result.resetAt === undefined) {
-        result.resetAt = now + parsed;
-      }
+  const retryAfterMs = parseRetryHeaders(h, (value) => value !== undefined, now);
+  if (retryAfterMs !== null) {
+    result.retryAfterMs = retryAfterMs;
+    if (result.resetAt === undefined) {
+      result.resetAt = now + retryAfterMs;
     }
   }
 
   return result;
+}
+
+// Legacy provider metadata can contain falsy non-string values. Ignore them,
+// while still accepting the string '0' for an immediate retry.
+export function parseProviderRetryAfter(headers: Record<string, string>): number | null {
+  return parseRetryHeaders(lowercaseKeys(headers), Boolean);
+}
+
+function parseRetryHeaders(
+  headers: Record<string, string>,
+  isPresent: (value: string | undefined) => boolean,
+  now = Date.now(),
+): number | null {
+  if (isPresent(headers['retry-after-ms'])) {
+    const ms = Number.parseInt(headers['retry-after-ms'], 10);
+    if (Number.isFinite(ms) && ms >= 0) {
+      return ms;
+    }
+  }
+  return isPresent(headers['retry-after']) ? parseRetryAfter(headers['retry-after'], now) : null;
 }
 
 /**
