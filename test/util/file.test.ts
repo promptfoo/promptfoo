@@ -181,6 +181,20 @@ describe('maybeLoadFromExternalFile', () => {
     );
   });
 
+  it.each([undefined, true])(
+    'loads scalar and array paths with skipPathRendering=%s',
+    (skipPathRendering) => {
+      restoreEnv = mockProcessEnv({ TEST_FILE: 'rendered' });
+      write('rendered/data.txt', 'rendered');
+      write('{{ env.TEST_FILE }}/data.txt', 'literal');
+      const input = 'file://{{ env.TEST_FILE }}/data.txt';
+      const options = skipPathRendering ? { skipPathRendering } : undefined;
+      const expected = skipPathRendering ? 'literal' : 'rendered';
+      expect(maybeLoadFromExternalFile(input, undefined, options)).toBe(expected);
+      expect(maybeLoadFromExternalFile([input], undefined, options)).toEqual([expected]);
+    },
+  );
+
   it('renders the reference using the process environment before loading', () => {
     restoreEnv = mockProcessEnv({ TEST_FILE: 'content.txt' });
     write('content.txt', 'loaded');
@@ -279,6 +293,24 @@ describe('maybeLoadToolsFromExternalFile', () => {
     await expect(maybeLoadToolsFromExternalFile([tool], vars)).resolves.toEqual([expected]);
     expect(tool.function.description).toBe('{{ description }}');
   });
+
+  it.each([undefined, true])(
+    'loads scalar and array tool paths with skipPathRendering=%s',
+    async (skipPathRendering) => {
+      restoreEnv = mockProcessEnv({ TEST_TOOLS_FILE: 'rendered' });
+      write('rendered.json', '{"name":"rendered"}');
+      write('{{ env.TEST_TOOLS_FILE }}.json', '{"name":"literal"}');
+      const input = 'file://{{ env.TEST_TOOLS_FILE }}.json';
+      const options = skipPathRendering ? { skipPathRendering } : undefined;
+      const tool = { name: skipPathRendering ? 'literal' : 'rendered' };
+      await expect(
+        maybeLoadToolsFromExternalFile(input, undefined, undefined, options),
+      ).resolves.toEqual(tool);
+      await expect(
+        maybeLoadToolsFromExternalFile([input], undefined, undefined, options),
+      ).resolves.toEqual([tool]);
+    },
+  );
 
   it('loads and flattens templated data and function references with literal tool definitions', async () => {
     write('tools.json', '[{"name":"json","description":"{{ name }}"}]');

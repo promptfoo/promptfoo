@@ -132,6 +132,92 @@ describe('scheduler recovery outside provider transport retries', () => {
     }
   });
 
+  describe('Cohere transcription rate limits', () => {
+    function recording() {
+      vi.setTimerTickMode('nextTimerAsync');
+      const dir = createTempDir();
+      onTestFinished(() => removeTempDir(dir));
+      const file = path.join(dir, 'clip.wav');
+      writeFileSync(file, 'sample');
+      return file;
+    }
+
+    function throttle(code?: string, headers: Record<string, string> = { 'retry-after': '0' }) {
+      return Response.json(
+        { error: { message: 'private recording details', code } },
+        {
+          status: 429,
+          statusText: 'private status',
+          headers: { ...headers, 'x-private': 'secret' },
+        },
+      );
+    }
+
+    it('recovers after transport retries are exhausted and resends the same recording', async () => {
+      reply(throttle(), throttle(), { text: 'recovered' });
+      const result = await call(
+        'cohere:transcription',
+        { apiBaseUrl: gateway.apiBaseUrl, maxRetries: 1 },
+        recording(),
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('recovered');
+      expect(fetch).toHaveBeenCalledTimes(3);
+      for (const [request] of fetch.mock.calls) {
+        const data = await request.formData();
+        expect(await (data.get('file') as File).text()).toBe('sample');
+      }
+    });
+
+    it.each([
+      {
+        maxRetries: 0,
+        code: undefined,
+        kind: 'rate_limit',
+        header: 'retry-after',
+        value: '2',
+        delay: '2000',
+      },
+      {
+        maxRetries: 0,
+        code: undefined,
+        kind: 'rate_limit',
+        header: 'x-ratelimit-reset',
+        value: '5s',
+        delay: '5000',
+      },
+      {
+        maxRetries: 1,
+        code: 'credit_balance_exhausted',
+        kind: 'quota',
+        header: 'retry-after',
+        value: '2',
+        delay: '2000',
+      },
+    ])(
+      'preserves safe $kind metadata with maxRetries=$maxRetries and $header',
+      async ({ maxRetries, code, kind, header, value, delay }) => {
+        reply(throttle(code, { [header]: value }), { text: 'unexpected retry' });
+        const result = await call(
+          'cohere:transcription',
+          { apiBaseUrl: gateway.apiBaseUrl, maxRetries },
+          recording(),
+        );
+        expect(result.error).toContain('HTTP 429');
+        expect(result.metadata).toEqual({
+          rateLimitKind: kind,
+          http: {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'retry-after-ms': delay },
+          },
+        });
+        expect(JSON.stringify(result)).not.toMatch(/private|secret/);
+        expect(fetch).toHaveBeenCalledOnce();
+      },
+    );
+  });
+
   it.each([
     { name: 'gateway', config: gateway, failure: { error: { message: 'Rate limit exceeded' } } },
     {
