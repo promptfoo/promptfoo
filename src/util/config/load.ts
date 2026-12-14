@@ -600,6 +600,35 @@ function scopeTestAssertions<T extends Partial<TestCase>>(
     : row;
 }
 
+function scopeTestProvider<T extends Partial<TestCase>>(
+  row: T,
+  sourceBasePath: string,
+  suiteBasePath: string | undefined,
+): T {
+  // A bare provider in a row from another directory resolves against that
+  // directory later; keep the source so the row is not rebound to the suite.
+  if (sourceBasePath === suiteBasePath || row.metadata?.__promptfoo?.providerBasePath) {
+    return row;
+  }
+  const providerId =
+    typeof row.provider === 'string'
+      ? row.provider
+      : (row.provider as { id?: unknown } | undefined)?.id;
+  if (typeof providerId !== 'string' || isApiProvider(row.provider)) {
+    return row;
+  }
+  return {
+    ...row,
+    metadata: {
+      ...row.metadata,
+      __promptfoo: {
+        ...row.metadata?.__promptfoo,
+        providerBasePath: path.resolve(sourceBasePath),
+      },
+    },
+  };
+}
+
 async function readTestSources(
   sources: TestSource[],
   env: TestSuite['env'],
@@ -612,7 +641,10 @@ async function readTestSources(
     try {
       const rows = await read(source.tests, source.basePath, env);
       for (const row of rows) {
-        tests.push(scopeTestAssertions(row, source.basePath, suiteBasePath));
+        const scoped = scopeTestAssertions(row, source.basePath, suiteBasePath);
+        tests.push(
+          loadProviders ? scoped : scopeTestProvider(scoped, source.basePath, suiteBasePath),
+        );
       }
     } catch (error) {
       throw new ConfigResolutionError(
