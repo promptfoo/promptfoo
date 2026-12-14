@@ -74,6 +74,10 @@ export function registerCompareProvidersTool(server: McpServer) {
                 `Provider ${provider.id} test`,
               );
 
+              if (response.error) {
+                throw new Error(response.error);
+              }
+
               const providerEndTime = Date.now();
 
               return {

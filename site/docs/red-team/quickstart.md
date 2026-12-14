@@ -128,6 +128,8 @@ If you don't want to use the UI to start a red team, you can use the `init` comm
 promptfoo redteam init --no-gui
 ```
 
+When entering an inline prompt, include an injectable variable such as `{{prompt}}`. The CLI reopens the editor if the variable is missing. To use an external prompt, enter a `file://` reference.
+
 For a new Google Vertex AI target, the CLI offers `vertex:gemini-3.1-pro-preview` and writes
 `region: global` for it. Existing configurations can still be imported with their saved model IDs.
 
@@ -195,7 +197,7 @@ Clicking into a specific test case to view logs will display the raw inputs and 
 
 ### Understanding the report view
 
-The red teaming results provide insights into various aspects of your LLM application's behavior:
+The red teaming results provide insights into aspects of your LLM application's behavior:
 
 1. **Vulnerability categories**: Identifies the types of vulnerabilities discovered, such as prompt injections, context poisoning, or unintended behaviors.
 2. **Severity levels**: Classifies vulnerabilities based on their potential impact and likelihood of occurrence.
