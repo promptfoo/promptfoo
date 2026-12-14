@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, lt, ne } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -225,7 +225,11 @@ export default class EvalResult {
           eq(evalResultsTable.evalId, evalId),
           testIndices.length === 1
             ? eq(evalResultsTable.testIdx, testIndices[0])
-            : inArray(evalResultsTable.testIdx, testIndices),
+            : inArray(
+                evalResultsTable.testIdx,
+                // Full exports can exceed SQLite's bound parameter limit.
+                sql`(SELECT value FROM json_each(${JSON.stringify(testIndices)}))`,
+              ),
         ),
       );
 
