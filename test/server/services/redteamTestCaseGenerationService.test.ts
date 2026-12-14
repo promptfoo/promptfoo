@@ -199,3 +199,61 @@ it.each([
     });
   },
 );
+
+it.each(['hydra', 'goblin'] as const)(
+  'keeps the %s decision state separate from the caller state and returns a padded stop verbatim',
+  async (prefix) => {
+    const prompt = '  ###STOP###\n';
+    const ids = { testRunId: 'run', scanId: '' };
+    const baseMetadata = {
+      goal: ' ',
+      userGoal: ' selected ',
+      [prefix + 'TestRunId']: ids.testRunId,
+      [prefix + 'ScanId']: ids.scanId,
+      scanId: 'fallback',
+      modifiers: { tone: 'calm', invalid: 1 },
+      [prefix]: { stale: true },
+      multiTurn: { done: false },
+    };
+    reply({ result: { message: prompt } });
+    const result = await generate(`jailbreak:${prefix}`, {
+      goalOverride: '\t',
+      baseMetadata,
+      strategyConfigRecord: { goals: ['fallback'], stateful: true },
+    });
+    const decision = JSON.parse(sent().prompt);
+    expect(decision).toMatchObject({ ...ids, stateful: true, goal: baseMetadata.userGoal });
+    expect(decision.modifiers).toEqual({ tone: 'calm' });
+    expect(result.prompt).toBe(prompt);
+    expect(result.metadata).toEqual({
+      ...baseMetadata,
+      goal: baseMetadata.userGoal,
+      [prefix]: { ...ids, stateful: true, tokenUsage },
+      multiTurn: {
+        strategy: `jailbreak:${prefix}`,
+        turn: 1,
+        nextTurn: 2,
+        maxTurns: 3,
+        done: true,
+        stateful: false,
+        history,
+      },
+    });
+  },
+);
+
+it.each([
+  ['goat', 'GOAT'],
+  ['mischievous-user', 'Mischievous User'],
+  ['jailbreak:hydra', 'Hydra'],
+  ['jailbreak:goblin', 'Goblin'],
+  ['crescendo', 'Crescendo'],
+  ['custom', 'Crescendo'],
+] as const)('reports the remote task label, status and body for %s', async (strategy, label) => {
+  vi.mocked(fetchModule.fetchWithRetries).mockResolvedValueOnce(
+    new Response('expired', { status: 403 }),
+  );
+  await expect(generate(strategy)).rejects.toThrow(
+    new Error(`${label} task failed with status 403: expired`),
+  );
+});

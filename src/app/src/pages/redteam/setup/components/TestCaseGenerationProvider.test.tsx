@@ -247,7 +247,13 @@ describe('preview generation', () => {
       await user.click(retry());
       expect(message(0)).toHaveTextContent(prompt);
     };
-    await next('Two');
+    // Two clicks before the next render must consume only the displayed case.
+    const regenerate = retry();
+    act(() => {
+      regenerate.click();
+      regenerate.click();
+    });
+    expect(message(0)).toHaveTextContent('Two');
     expect(getCallApiMock()).toHaveBeenCalledTimes(1);
     for (const prompt of prompts.slice(2)) {
       await next(prompt);

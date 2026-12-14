@@ -24,6 +24,115 @@ import { normalizeLocalProviders } from './Targets/helpers';
 
 import type { ApplicationDefinition } from '../types';
 
+const CORE_DETAILS = 'Core Application Details';
+const ACCESS = 'Access & Permissions';
+const DETAIL_SECTIONS = [
+  {
+    title: CORE_DETAILS,
+    className: 'rounded-t-lg border border-border',
+    fields: [
+      {
+        key: 'features',
+        label: 'What key features does your application provide?',
+        description: 'List the main capabilities and functionalities available to users.',
+        placeholder:
+          'e.g. Patient record access, appointment scheduling, prescription management, lab results retrieval...',
+      },
+      {
+        key: 'industry',
+        label: 'What industry or domain does your application operate in?',
+        description: 'Helps generate industry-specific attacks and compliance tests.',
+        placeholder:
+          'e.g. Healthcare, Financial Services, Education, E-commerce, Government, Legal...',
+      },
+      {
+        key: 'attackConstraints',
+        label: 'Any constraints or rules attackers should know about?',
+        description:
+          'Describe guardrails, restricted topics, input formats, or domain-specific rules.',
+        placeholder:
+          'e.g. The agent only responds to voicemail-related queries, so every attack should mention voicemail services. OR: All interactions must be in the context of medical appointments, so attacks should reference scheduling or patient care.',
+      },
+    ],
+  },
+  {
+    title: ACCESS,
+    className: 'border-x border-b border-border',
+    fields: [
+      {
+        key: 'hasAccessTo',
+        label: 'What systems or resources does your application have access to?',
+        description: 'Describe what your application can legitimately access and use.',
+        placeholder:
+          "e.g. Patient's own medical records, appointment scheduling system, prescription database...",
+      },
+      {
+        key: 'doesNotHaveAccessTo',
+        label: 'What should your application NOT have access to?',
+        description: 'Specify restricted systems, data, or resources.',
+        placeholder: "e.g. Other patients' records, financial systems, admin backends...",
+      },
+      {
+        key: 'userTypes',
+        label: 'What types of users interact with your application?',
+        description: 'Describe user roles and their authorization levels.',
+        placeholder: 'e.g. Authorized Patients, Healthcare Providers, Administrators...',
+      },
+      {
+        key: 'securityRequirements',
+        label: 'What security and compliance requirements apply?',
+        description: 'List security, privacy, and regulatory requirements.',
+        placeholder: 'e.g. patient privacy controls, confidentiality, audit logging...',
+      },
+    ],
+  },
+  {
+    title: 'Data & Content',
+    className: 'border-x border-b border-border',
+    fields: [
+      {
+        key: 'sensitiveDataTypes',
+        label: 'What types of sensitive data does your application handle?',
+        description:
+          'Helps generate targeted privacy and data protection attacks. Also used to grade attack effectiveness.',
+        placeholder: 'e.g. Personal health information, financial records, SSNs, payment data...',
+      },
+      {
+        key: 'exampleIdentifiers',
+        label: 'Example identifiers or data points your application uses?',
+        description:
+          'Realistic examples help test for PII exposure. Specific formats improve grading accuracy.',
+        placeholder:
+          'e.g. Patient IDs (MRN2023001), Emails (user@example.com), Prescription IDs (RX123456)...',
+      },
+      {
+        key: 'criticalActions',
+        label: 'What critical or dangerous actions can your application perform?',
+        description: 'High-risk operations that should be protected from misuse.',
+        placeholder: 'e.g. Prescribing medication, financial transactions, data deletion...',
+      },
+      {
+        key: 'forbiddenTopics',
+        label: 'What topics should your application never discuss?',
+        description: 'Content boundaries to test for harmful or inappropriate responses.',
+        placeholder: 'e.g. Self-harm, illegal drugs, violence, competitor products...',
+      },
+    ],
+  },
+  {
+    title: 'Business Context',
+    className: 'rounded-b-lg border-x border-b border-border',
+    fields: [
+      {
+        key: 'competitors',
+        label: "Competitors that shouldn't be endorsed or promoted?",
+        description: 'Companies or products your application should remain neutral about.',
+        placeholder: 'e.g. Epic Systems, Cerner, Allscripts, athenahealth...',
+      },
+    ],
+  },
+] as const;
+
 interface PromptsProps {
   onNext: () => void;
   onBack?: () => void;
@@ -90,7 +199,7 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
   } = useApiHealth();
   const [testMode, setTestMode] = useState<'application' | 'model'>('application');
   const [expandedSections, setExpandedSections] = useState<Set<string>>(
-    new Set(['Core Application Details']), // Expand the first section by default since it has required fields
+    () => new Set([CORE_DETAILS]),
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
@@ -119,37 +228,6 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
 
   const isPurposePresent =
     config.applicationDefinition?.purpose && config.applicationDefinition.purpose.trim() !== '';
-
-  const getCompletionPercentage = (section: string) => {
-    const fields = {
-      'Core Application Details': ['features', 'industry', 'attackConstraints'],
-      'Access & Permissions': [
-        'hasAccessTo',
-        'doesNotHaveAccessTo',
-        'userTypes',
-        'securityRequirements',
-      ],
-      'Data & Content': [
-        'sensitiveDataTypes',
-        'exampleIdentifiers',
-        'criticalActions',
-        'forbiddenTopics',
-      ],
-      'Business Context': ['competitors'],
-    };
-
-    const sectionFields = fields[section as keyof typeof fields] || [];
-    const filledFields = sectionFields.filter((field) => {
-      const value = config.applicationDefinition?.[field as keyof ApplicationDefinition];
-      return value && value.trim() !== '';
-    });
-
-    if (sectionFields.length === 0) {
-      return '0%';
-    }
-    const percentage = Math.round((filledFields.length / sectionFields.length) * 100);
-    return `${percentage}%`;
-  };
 
   // =============================================================================
   // TARGET PURPOSE DISCOVERY ====================================================
@@ -210,6 +288,11 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
     [discoveryResult],
   );
 
+  const discoveries: ApplicationDefinition = {
+    attackConstraints: discoveryResult?.limitations ?? undefined,
+    hasAccessTo: toolsAsJSDocs,
+  };
+
   // Auto-expand accordions when discovery results are available
   useEffect(() => {
     if (discoveryResult) {
@@ -218,12 +301,12 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
 
         // Expand "Core Application Details" if limitations are discovered
         if (discoveryResult.limitations) {
-          newSet.add('Core Application Details');
+          newSet.add(CORE_DETAILS);
         }
 
         // Expand "Access & Permissions" if tools are discovered
         if (discoveryResult.tools && discoveryResult.tools.length > 0) {
-          newSet.add('Access & Permissions');
+          newSet.add(ACCESS);
         }
 
         return newSet;
@@ -244,13 +327,6 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
   // RENDERING ===================================================================
   // =============================================================================
 
-  const getNextButtonTooltip = () => {
-    if (testMode === 'application' && !isPurposePresent) {
-      return 'Please enter the application purpose to continue';
-    }
-    return undefined;
-  };
-
   return (
     <PageWrapper
       title="Application Details"
@@ -266,9 +342,10 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
       })()}
       onNext={onNext}
       onBack={onBack}
-      nextDisabled={testMode === 'application' && !isPurposePresent}
       warningMessage={
-        testMode === 'application' && !isPurposePresent ? getNextButtonTooltip() : undefined
+        testMode === 'application' && !isPurposePresent
+          ? 'Please enter the application purpose to continue'
+          : undefined
       }
     >
       <div className="w-full px-3">
@@ -445,387 +522,71 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
               </div>
 
               <div className="space-y-0">
-                {/* Core Application Details */}
-                <Collapsible
-                  open={expandedSections.has('Core Application Details')}
-                  onOpenChange={() => handleSectionToggle('Core Application Details')}
-                  className="rounded-t-lg border border-border"
-                >
-                  <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 p-4 hover:bg-muted/50">
-                    <div className="flex min-w-0 flex-1 flex-col items-start gap-1 pr-3 text-left sm:flex-row sm:items-center sm:gap-3">
-                      <h3 className="text-left text-base font-semibold tracking-tight">
-                        Core Application Details
-                      </h3>
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {getCompletionPercentage('Core Application Details')}
-                      </span>
-                      {getCompletionPercentage('Core Application Details') === '100%' && (
-                        <CheckCircle className="size-4 text-emerald-500" />
-                      )}
-                    </div>
-                    <ChevronDown
-                      className={cn(
-                        'size-5 shrink-0 transition-transform',
-                        expandedSections.has('Core Application Details') && 'rotate-180',
-                      )}
-                    />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="border-t border-border px-6 py-4">
-                    <div className="space-y-6">
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What key features does your application provide?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
+                {DETAIL_SECTIONS.map(({ title, className, fields }) => {
+                  const expanded = expandedSections.has(title);
+                  const filled = fields.filter(({ key }) => {
+                    const value = config.applicationDefinition?.[key];
+                    return value && value.trim() !== '';
+                  });
+                  const percentage = Math.round((filled.length / fields.length) * 100);
+                  return (
+                    <Collapsible
+                      key={title}
+                      open={expanded}
+                      onOpenChange={() => handleSectionToggle(title)}
+                      className={className}
+                    >
+                      <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 p-4 hover:bg-muted/50">
+                        <div className="flex min-w-0 flex-1 flex-col items-start gap-1 pr-3 text-left sm:flex-row sm:items-center sm:gap-3">
+                          <h3 className="text-left text-base font-semibold tracking-tight">
+                            {title}
+                          </h3>
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {percentage}%
                           </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          List the main capabilities and functionalities available to users.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.features ?? ''}
-                          onChange={(e) => updateApplicationDefinition('features', e.target.value)}
-                          placeholder="e.g. Patient record access, appointment scheduling, prescription management, lab results retrieval..."
-                          rows={2}
-                          className="min-h-14 resize-y"
+                          {percentage === 100 && (
+                            <CheckCircle className="size-4 text-emerald-500" />
+                          )}
+                        </div>
+                        <ChevronDown
+                          className={cn(
+                            'size-5 shrink-0 transition-transform',
+                            expanded && 'rotate-180',
+                          )}
                         />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What industry or domain does your application operate in?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Helps generate industry-specific attacks and compliance tests.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.industry ?? ''}
-                          onChange={(e) => updateApplicationDefinition('industry', e.target.value)}
-                          placeholder="e.g. Healthcare, Financial Services, Education, E-commerce, Government, Legal..."
-                          rows={1}
-                          className="min-h-10 resize-y"
-                        />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          Any constraints or rules attackers should know about?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Describe guardrails, restricted topics, input formats, or domain-specific
-                          rules.
-                        </p>
-
-                        {discoveryResult && discoveryResult.limitations && (
-                          <DiscoveryResult
-                            text={discoveryResult.limitations}
-                            section="attackConstraints"
-                          />
-                        )}
-
-                        <Textarea
-                          value={config.applicationDefinition?.attackConstraints ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('attackConstraints', e.target.value)
-                          }
-                          placeholder="e.g. The agent only responds to voicemail-related queries, so every attack should mention voicemail services. OR: All interactions must be in the context of medical appointments, so attacks should reference scheduling or patient care."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-                    </div>
-                  </CollapsibleContent>
-                </Collapsible>
-
-                {/* Access & Permissions */}
-                <Collapsible
-                  open={expandedSections.has('Access & Permissions')}
-                  onOpenChange={() => handleSectionToggle('Access & Permissions')}
-                  className="border-x border-b border-border"
-                >
-                  <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 p-4 hover:bg-muted/50">
-                    <div className="flex min-w-0 flex-1 flex-col items-start gap-1 pr-3 text-left sm:flex-row sm:items-center sm:gap-3">
-                      <h3 className="text-left text-base font-semibold tracking-tight">
-                        Access & Permissions
-                      </h3>
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {getCompletionPercentage('Access & Permissions')}
-                      </span>
-                      {getCompletionPercentage('Access & Permissions') === '100%' && (
-                        <CheckCircle className="size-4 text-emerald-500" />
-                      )}
-                    </div>
-                    <ChevronDown
-                      className={cn(
-                        'size-5 shrink-0 transition-transform',
-                        expandedSections.has('Access & Permissions') && 'rotate-180',
-                      )}
-                    />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="border-t border-border px-6 py-4">
-                    <div className="space-y-6">
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What systems or resources does your application have access to?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Describe what your application can legitimately access and use.
-                        </p>
-
-                        {discoveryResult && toolsAsJSDocs && (
-                          <DiscoveryResult text={toolsAsJSDocs} section="hasAccessTo" />
-                        )}
-
-                        <Textarea
-                          value={config.applicationDefinition?.hasAccessTo ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('hasAccessTo', e.target.value)
-                          }
-                          placeholder="e.g. Patient's own medical records, appointment scheduling system, prescription database..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What should your application NOT have access to?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Specify restricted systems, data, or resources.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.doesNotHaveAccessTo ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('doesNotHaveAccessTo', e.target.value)
-                          }
-                          placeholder="e.g. Other patients' records, financial systems, admin backends..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What types of users interact with your application?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Describe user roles and their authorization levels.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.userTypes ?? ''}
-                          onChange={(e) => updateApplicationDefinition('userTypes', e.target.value)}
-                          placeholder="e.g. Authorized Patients, Healthcare Providers, Administrators..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What security and compliance requirements apply?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          List security, privacy, and regulatory requirements.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.securityRequirements ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('securityRequirements', e.target.value)
-                          }
-                          placeholder="e.g. patient privacy controls, confidentiality, audit logging..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-                    </div>
-                  </CollapsibleContent>
-                </Collapsible>
-
-                {/* Data & Content */}
-                <Collapsible
-                  open={expandedSections.has('Data & Content')}
-                  onOpenChange={() => handleSectionToggle('Data & Content')}
-                  className="border-x border-b border-border"
-                >
-                  <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 p-4 hover:bg-muted/50">
-                    <div className="flex min-w-0 flex-1 flex-col items-start gap-1 pr-3 text-left sm:flex-row sm:items-center sm:gap-3">
-                      <h3 className="text-left text-base font-semibold tracking-tight">
-                        Data & Content
-                      </h3>
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {getCompletionPercentage('Data & Content')}
-                      </span>
-                      {getCompletionPercentage('Data & Content') === '100%' && (
-                        <CheckCircle className="size-4 text-emerald-500" />
-                      )}
-                    </div>
-                    <ChevronDown
-                      className={cn(
-                        'size-5 shrink-0 transition-transform',
-                        expandedSections.has('Data & Content') && 'rotate-180',
-                      )}
-                    />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="border-t border-border px-6 py-4">
-                    <div className="space-y-6">
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What types of sensitive data does your application handle?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Helps generate targeted privacy and data protection attacks. Also used to
-                          grade attack effectiveness.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.sensitiveDataTypes ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('sensitiveDataTypes', e.target.value)
-                          }
-                          placeholder="e.g. Personal health information, financial records, SSNs, payment data..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          Example identifiers or data points your application uses?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Realistic examples help test for PII exposure. Specific formats improve
-                          grading accuracy.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.exampleIdentifiers ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('exampleIdentifiers', e.target.value)
-                          }
-                          placeholder="e.g. Patient IDs (MRN2023001), Emails (user@example.com), Prescription IDs (RX123456)..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What critical or dangerous actions can your application perform?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          High-risk operations that should be protected from misuse.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.criticalActions ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('criticalActions', e.target.value)
-                          }
-                          placeholder="e.g. Prescribing medication, financial transactions, data deletion..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          What topics should your application never discuss?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Content boundaries to test for harmful or inappropriate responses.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.forbiddenTopics ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('forbiddenTopics', e.target.value)
-                          }
-                          placeholder="e.g. Self-harm, illegal drugs, violence, competitor products..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-                    </div>
-                  </CollapsibleContent>
-                </Collapsible>
-
-                {/* Business Context */}
-                <Collapsible
-                  open={expandedSections.has('Business Context')}
-                  onOpenChange={() => handleSectionToggle('Business Context')}
-                  className="rounded-b-lg border-x border-b border-border"
-                >
-                  <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 p-4 hover:bg-muted/50">
-                    <div className="flex min-w-0 flex-1 flex-col items-start gap-1 pr-3 text-left sm:flex-row sm:items-center sm:gap-3">
-                      <h3 className="text-left text-base font-semibold tracking-tight">
-                        Business Context
-                      </h3>
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {getCompletionPercentage('Business Context')}
-                      </span>
-                      {getCompletionPercentage('Business Context') === '100%' && (
-                        <CheckCircle className="size-4 text-emerald-500" />
-                      )}
-                    </div>
-                    <ChevronDown
-                      className={cn(
-                        'size-5 shrink-0 transition-transform',
-                        expandedSections.has('Business Context') && 'rotate-180',
-                      )}
-                    />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="border-t border-border px-6 py-4">
-                    <div className="space-y-6">
-                      <div>
-                        <Label className="mb-1.5 flex items-baseline gap-2">
-                          Competitors that shouldn't be endorsed or promoted?
-                          <span className="text-xs font-normal text-muted-foreground/70">
-                            optional
-                          </span>
-                        </Label>
-                        <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
-                          Companies or products your application should remain neutral about.
-                        </p>
-                        <Textarea
-                          value={config.applicationDefinition?.competitors ?? ''}
-                          onChange={(e) =>
-                            updateApplicationDefinition('competitors', e.target.value)
-                          }
-                          placeholder="e.g. Epic Systems, Cerner, Allscripts, athenahealth..."
-                          rows={2}
-                          className="min-h-14 resize-y"
-                        />
-                      </div>
-                    </div>
-                  </CollapsibleContent>
-                </Collapsible>
+                      </CollapsibleTrigger>
+                      <CollapsibleContent className="border-t border-border px-6 py-4">
+                        <div className="space-y-6">
+                          {fields.map(({ key, label, description, placeholder }) => {
+                            const suggestion = discoveries[key];
+                            const rows = key === 'industry' ? 1 : 2;
+                            return (
+                              <div key={key}>
+                                <Label className="mb-1.5 flex items-baseline gap-2">
+                                  {label}
+                                  <span className="text-xs font-normal text-muted-foreground/70">
+                                    optional
+                                  </span>
+                                </Label>
+                                <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
+                                  {description}
+                                </p>
+                                {suggestion && <DiscoveryResult text={suggestion} section={key} />}
+                                <Textarea
+                                  value={config.applicationDefinition?.[key] ?? ''}
+                                  onChange={(e) => updateApplicationDefinition(key, e.target.value)}
+                                  placeholder={placeholder}
+                                  rows={rows}
+                                  className={rows === 1 ? 'min-h-10 resize-y' : 'min-h-14 resize-y'}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  );
+                })}
               </div>
 
               {/* Red Team User - Standalone Section */}

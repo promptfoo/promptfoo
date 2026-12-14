@@ -299,22 +299,44 @@ it.each([
 
 it.each([
   ['openai:gpt-5-mini', 'openai'],
+  ['openai:gpt-6.3-astra-healthcare', 'openai'],
   ['vertex:gemini-3.8-flash', 'vertex'],
-  ['claude-sonnet-4-5-20250929', undefined],
-] as const)('preserves the preset %s without an implicit region', async (id, type) => {
+  ['vertex:gemini-2.5-pro', 'vertex'],
+  ['claude-fable-5-2', 'custom'],
+  ['claude-mythos-5-2', 'custom'],
+  ['claude-opus-5-5', 'custom'],
+  ['claude-sonnet-5-5', 'custom'],
+  ['claude-haiku-5-5', 'custom'],
+  ['claude-opus-4-6', 'custom'],
+  ['claude-sonnet-4-5', 'custom'],
+  ['claude-fable-5-1', 'custom'],
+  ['claude-mythos-5-1', 'custom'],
+  ['claude-opus-4-1-20250805', 'custom'],
+  ['claude-sonnet-4-5-20250929', 'custom'],
+] as const)('preserves the imported target %s without an implicit region', async (id, type) => {
   await upload(id);
   expect(config().target).toMatchObject({ id, label: id });
-  if (type) {
-    expect(settings().providerType).toBe(type);
-  }
+  expect(settings().providerType).toBe(type);
   expect(config().target.config?.region).toBeUndefined();
+  expect(exported()).toMatchObject({ targets: [{ id, label: id }] });
 });
 
-it('uses the exec shorthand only as a label when importing a providers list', async () => {
-  await uploadYaml('providers: [exec:script.sh]');
-  expect(config().target).toMatchObject({ id: 'custom', label: 'exec:script.sh' });
-  expect(exported()).toMatchObject({ targets: [{ id: 'custom' }] });
+it('uses current models for new Anthropic and Vertex targets after a legacy import', async () => {
+  const user = await upload('claude-opus-4-1-20250805');
+  await user.click(screen.getByText('Anthropic'));
+  expect(config().target.id).toBe('anthropic:messages:claude-sonnet-5');
+  await user.click(screen.getByText('Google Vertex AI'));
+  expect(config().target.id).toBe('vertex:gemini-3.8-flash');
 });
+
+it.each(['exec:script.sh', 'claude-unknown'])(
+  'uses %s only as a label when importing a providers list',
+  async (id) => {
+    await uploadYaml(`providers: [${id}]`);
+    expect(config().target).toMatchObject({ id: 'custom', label: id });
+    expect(exported()).toMatchObject({ targets: [{ id: 'custom' }] });
+  },
+);
 
 it('keeps a Vertex region and counts visible strategies when importing a suite without a generation provider', async () => {
   await upload(

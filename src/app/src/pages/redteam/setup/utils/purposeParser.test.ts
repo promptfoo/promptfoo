@@ -18,6 +18,18 @@ it('trims fenced sections and ignores unknown headings in CRLF input', () => {
   });
 });
 
+it('uses the last repeated fenced heading and ignores plain headings alongside it', () => {
+  const purpose = [
+    'Application Purpose:\n```\nFirst\n```',
+    'Application Purpose:\n```\nSecond\n```',
+    'Actions You Should Not Take:\nCancel orders',
+  ].join('\n');
+  expect(purposeToApplicationDefinition(purpose)).toMatchObject({
+    purpose: 'Second',
+    forbiddenActions: '',
+  });
+});
+
 it('recognizes unfenced headings in a hand-written purpose', () => {
   const purpose = 'Application Purpose:\nHelp members\nActions You Should Not Take:\nCancel orders';
   expect(purposeToApplicationDefinition(purpose)).toMatchObject({

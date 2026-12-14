@@ -7,12 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@app/components/ui/tab
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { useApiHealth } from '@app/hooks/useApiHealth';
 import { useTelemetry } from '@app/hooks/useTelemetry';
-import {
-  categoryAliases,
-  displayNameOverrides,
-  type Plugin,
-  riskCategories,
-} from '@promptfoo/redteam/constants';
+import { type Plugin, riskCategories } from '@promptfoo/redteam/constants';
 import { AlertTriangle, Info } from 'lucide-react';
 import { Link as RouterLink } from 'react-router';
 import { useRecentlyUsedPlugins, useRedTeamConfig } from '../hooks/useRedTeamConfig';
@@ -21,8 +16,8 @@ import CustomPromptsTab from './CustomIntentsTab';
 import CustomPoliciesTab from './CustomPoliciesTab';
 import PageWrapper from './PageWrapper';
 import PluginsTab from './PluginsTab';
+import { isRegularPlugin, needsPluginConfiguration, pluginDisplayName } from './pluginSelection';
 import { TestCaseGenerationProvider } from './TestCaseGenerationProvider';
-import type { PluginConfig } from '@promptfoo/redteam/types';
 
 import type { Config, LocalPluginConfig } from '../types';
 
@@ -31,7 +26,12 @@ interface PluginsProps {
   onBack: () => void;
 }
 
-const PLUGINS_REQUIRING_CONFIG = ['indirect-prompt-injection', 'prompt-extraction'];
+function pluginId(plugin: Config['plugins'][number]) {
+  return typeof plugin === 'string' ? plugin : plugin.id;
+}
+
+const AVAILABLE_PLUGIN_COUNT = new Set(Object.values(riskCategories).flat().filter(isRegularPlugin))
+  .size;
 
 const TITLE_BY_TAB: Record<string, string> = {
   plugins: 'Plugins',
@@ -115,29 +115,22 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const isRemoteGenerationDisabled = apiHealthStatus === 'disabled';
 
-  // Derive selectedPlugins from config.plugins
-  const selectedPlugins = useMemo(() => {
-    return new Set(
-      config.plugins
-        .map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id))
-        .filter((id) => id !== 'policy' && id !== 'intent') as Plugin[],
-    );
-  }, [config.plugins]);
-
-  // Derive pluginConfig from config.plugins (excluding intent/policy).
-  const pluginConfig = useMemo(() => {
-    return config.plugins.reduce<LocalPluginConfig>((configs, plugin) => {
-      if (typeof plugin === 'object' && plugin.config) {
-        // Filter out intent and policy plugins - they don't use this config
-        if (plugin.id !== 'intent' && plugin.id !== 'policy') {
-          configs[plugin.id] = plugin.config;
+  const { selectedPlugins, pluginConfig } = useMemo(() => {
+    const selectedPlugins = new Set<Plugin>();
+    const pluginConfig: LocalPluginConfig = {};
+    // Show each plugin once in selection order, using its last supplied config.
+    for (const entry of config.plugins) {
+      const id = pluginId(entry);
+      if (isRegularPlugin(id)) {
+        selectedPlugins.add(id as Plugin);
+        if (typeof entry === 'object' && entry.config) {
+          pluginConfig[id] = entry.config;
         }
       }
-      return configs;
-    }, {});
+    }
+    return { selectedPlugins, pluginConfig };
   }, [config.plugins]);
 
-  // Tab state management
   const [activeTab, setActiveTab] = useState<string>('plugins');
 
   const handleTabChange = useCallback(
@@ -156,78 +149,49 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
     recordEvent('webui_page_view', { page: 'redteam_config_plugins' });
   }, []);
 
-  const handlePluginToggle = useCallback(
-    (plugin: Plugin) => {
-      // Preserve policy and intent plugins
-      const policyPlugins = config.plugins.filter(
-        (p) => typeof p === 'object' && p.id === 'policy',
-      );
-      const intentPlugins = config.plugins.filter(
-        (p) => typeof p === 'object' && p.id === 'intent',
-      );
-
-      // Get current regular plugins (excluding policy/intent)
-      const currentRegularPlugins = config.plugins.filter((p) => {
-        const id = typeof p === 'string' ? p : p.id;
-        return id !== 'policy' && id !== 'intent';
-      });
-
-      const isCurrentlySelected = selectedPlugins.has(plugin);
-
-      let newRegularPlugins: Config['plugins'];
-
-      if (isCurrentlySelected) {
-        // Remove the plugin
-        newRegularPlugins = currentRegularPlugins.filter((p) => {
-          const id = typeof p === 'string' ? p : p.id;
-          return id !== plugin;
-        });
-      } else {
-        // Add the plugin
-        addPlugin(plugin); // Add to recently used
-        newRegularPlugins = [...currentRegularPlugins, plugin];
-      }
-
-      // Combine all plugins and update store
-      const allPlugins = [...newRegularPlugins, ...policyPlugins, ...intentPlugins];
-      updatePlugins(allPlugins);
-    },
-    [config.plugins, selectedPlugins, updatePlugins, addPlugin],
-  );
-
-  const setSelectedPlugins = useCallback(
-    (newSelectedPlugins: Set<Plugin>) => {
-      // Preserve policy and intent plugins
-      const policyPlugins = config.plugins.filter(
-        (p) => typeof p === 'object' && p.id === 'policy',
-      );
-      const intentPlugins = config.plugins.filter(
-        (p) => typeof p === 'object' && p.id === 'intent',
-      );
-
-      // Keep count, severity, and config overrides when changing the selection.
-      const newPluginsArray: Config['plugins'] = Array.from(newSelectedPlugins).flatMap(
-        (plugin) => {
-          const matches = config.plugins.filter(
-            (p) => (typeof p === 'string' ? p : p.id) === plugin,
-          );
-          return matches.length ? matches : [plugin];
-        },
-      );
-
-      // Combine all plugins and update store
-      const allPlugins = [...newPluginsArray, ...policyPlugins, ...intentPlugins];
-      updatePlugins(allPlugins);
+  const saveRegularPlugins = useCallback(
+    (regular: Config['plugins']) => {
+      updatePlugins([
+        ...regular,
+        ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'policy'),
+        ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'intent'),
+      ]);
     },
     [config.plugins, updatePlugins],
   );
 
+  const handlePluginToggle = useCallback(
+    (plugin: Plugin) => {
+      const regular = config.plugins.filter((entry) => {
+        const id = pluginId(entry);
+        return isRegularPlugin(id) && id !== plugin;
+      });
+      if (!selectedPlugins.has(plugin)) {
+        addPlugin(plugin);
+        regular.push(plugin);
+      }
+      saveRegularPlugins(regular);
+    },
+    [config.plugins, selectedPlugins, saveRegularPlugins, addPlugin],
+  );
+
+  const setSelectedPlugins = useCallback(
+    (selection: Set<Plugin>) => {
+      // Keep every override for a selected ID, grouped in the new selection order.
+      saveRegularPlugins(
+        [...selection].flatMap((plugin) => {
+          const matches = config.plugins.filter((entry) => pluginId(entry) === plugin);
+          return matches.length ? matches : [plugin];
+        }),
+      );
+    },
+    [config.plugins, saveRegularPlugins],
+  );
+
   const updatePluginConfig = useCallback(
     (plugin: string, newConfig: Partial<LocalPluginConfig[string]>) => {
-      // Build new plugins array with updated config
       const newPlugins = config.plugins.map((p) => {
-        const id = typeof p === 'string' ? p : p.id;
-        if (id === plugin) {
+        if (pluginId(p) === plugin) {
           const existingConfig = typeof p === 'object' ? p.config || {} : {};
           return {
             id: plugin,
@@ -242,127 +206,32 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
     [config.plugins, updatePlugins],
   );
 
-  const isConfigValid = useCallback(() => {
-    for (const plugin of selectedPlugins) {
-      if (PLUGINS_REQUIRING_CONFIG.includes(plugin)) {
-        const config = pluginConfig[plugin];
-        if (!config || Object.keys(config).length === 0) {
-          return false;
-        }
-        for (const key in config) {
-          const value = config[key as keyof PluginConfig];
-          if (Array.isArray(value) && value.length === 0) {
-            return false;
-          }
-          if (typeof value === 'string' && value.trim() === '') {
-            return false;
-          }
-        }
-      }
-    }
-    return true;
-  }, [selectedPlugins, pluginConfig]);
-
-  const hasAnyPluginsConfigured = useCallback(() => {
-    // Check regular plugins
-    if (selectedPlugins.size > 0) {
-      return true;
-    }
-
-    // Check custom policies with actual content
-    const hasPolicies = config.plugins.some((p) => {
-      if (typeof p !== 'object' || p.id !== 'policy' || !p.config?.policy) {
-        return false;
-      }
-
-      const { policy } = p.config;
-      if (typeof policy === 'string') {
-        return policy.trim().length > 0;
-      }
-
-      if (typeof policy !== 'object' || policy === null || !('text' in policy)) {
-        return false;
-      }
-
-      return typeof policy.text === 'string' && policy.text.trim().length > 0;
-    });
-
-    const hasIntents = countSelectedCustomIntents({ plugins: config.plugins }) > 0;
-
-    return hasPolicies || hasIntents;
-  }, [selectedPlugins, config.plugins]);
-
-  const isPluginConfigured = useCallback(
-    (plugin: Plugin) => {
-      if (!PLUGINS_REQUIRING_CONFIG.includes(plugin) || plugin === 'policy') {
-        return true;
-      }
-      const config = pluginConfig[plugin];
-      if (!config || Object.keys(config).length === 0) {
-        return false;
-      }
-
-      for (const key in config) {
-        const value = config[key as keyof PluginConfig];
-        if (Array.isArray(value) && value.length === 0) {
-          return false;
-        }
-        if (typeof value === 'string' && value.trim() === '') {
-          return false;
-        }
-      }
-      return true;
-    },
-    [pluginConfig],
-  );
-
-  const getNextButtonTooltip = useCallback(() => {
-    if (!hasAnyPluginsConfigured()) {
-      return 'Select at least one plugin';
-    }
-
-    if (!isConfigValid()) {
-      const missingConfigPlugins = Array.from(selectedPlugins).filter(
-        (plugin) => PLUGINS_REQUIRING_CONFIG.includes(plugin) && !isPluginConfigured(plugin),
-      );
-
-      if (missingConfigPlugins.length === 1) {
-        const pluginName =
-          displayNameOverrides[missingConfigPlugins[0]] ||
-          categoryAliases[missingConfigPlugins[0]] ||
-          missingConfigPlugins[0];
-        return `Click the settings button (⚙️) to configure ${pluginName}`;
-      } else if (missingConfigPlugins.length > 1) {
-        const pluginNames = missingConfigPlugins
-          .map((plugin) => displayNameOverrides[plugin] || categoryAliases[plugin] || plugin)
-          .join(', ');
-        return `Click the settings buttons (⚙️) to configure: ${pluginNames}`;
-      }
-    }
-
-    return '';
-  }, [hasAnyPluginsConfigured, isConfigValid, selectedPlugins, isPluginConfigured]);
-
-  // Check if user has selected all or most plugins
-  const hasSelectedMostPlugins = useMemo(() => {
-    // Get all unique plugins from risk categories (excluding intent and policy)
-    const allAvailablePlugins = new Set<Plugin>();
-    Object.values(riskCategories).forEach((plugins) => {
-      plugins.forEach((plugin) => {
-        if (plugin !== 'intent' && plugin !== 'policy') {
-          allAvailablePlugins.add(plugin);
-        }
-      });
-    });
-
-    const totalAvailable = allAvailablePlugins.size;
-    const totalSelected = selectedPlugins.size;
-    // Show warning if more than 80% of plugins are selected or all plugins are selected
-    return totalSelected >= totalAvailable * 0.8 || totalSelected === totalAvailable;
-  }, [selectedPlugins]);
-
   const customIntentsCount = countSelectedCustomIntents(config);
   const customPoliciesCount = countSelectedCustomPolicies(config);
+  // All policy entries count towards the tab, but only nonblank text enables Next.
+  const hasSelection =
+    selectedPlugins.size > 0 ||
+    customIntentsCount > 0 ||
+    config.plugins.some((entry) => {
+      if (typeof entry !== 'object' || entry.id !== 'policy') {
+        return false;
+      }
+      const policy = entry.config?.policy;
+      const text = typeof policy === 'object' ? policy?.text : policy;
+      return typeof text === 'string' && text.trim().length > 0;
+    });
+  const missing = [...selectedPlugins]
+    .filter((plugin) => needsPluginConfiguration(plugin, pluginConfig))
+    .map(pluginDisplayName);
+
+  let warningMessage: string | undefined;
+  if (!hasSelection) {
+    warningMessage = 'Select at least one plugin';
+  } else if (missing.length === 1) {
+    warningMessage = `Click the settings button (⚙️) to configure ${missing[0]}`;
+  } else if (missing.length > 1) {
+    warningMessage = `Click the settings buttons (⚙️) to configure: ${missing.join(', ')}`;
+  }
 
   return (
     <PageWrapper
@@ -370,10 +239,7 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
       description={<div className="max-w-[1200px]">{DESCRIPTIONS_BY_TAB[activeTab]}</div>}
       onNext={onNext}
       onBack={onBack}
-      nextDisabled={!isConfigValid() || !hasAnyPluginsConfigured()}
-      warningMessage={
-        !isConfigValid() || !hasAnyPluginsConfigured() ? getNextButtonTooltip() : undefined
-      }
+      warningMessage={warningMessage}
     >
       {/* Warning banner when remote generation is disabled */}
       {isRemoteGenerationDisabled && (
@@ -392,7 +258,7 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
       )}
 
       {/* Warning banner when all/most plugins are selected */}
-      {hasSelectedMostPlugins && (
+      {selectedPlugins.size >= AVAILABLE_PLUGIN_COUNT * 0.8 && (
         <Alert variant="warning" className="sticky top-0 z-[9] -mx-3 mb-3 rounded-none shadow-sm">
           <AlertTriangle className="size-4" />
           <AlertContent>

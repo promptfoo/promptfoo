@@ -1,45 +1,23 @@
 import { Button } from '@app/components/ui/button';
 import { StrategyItem } from './StrategyItem';
 
-import type { StrategyCardData } from './types';
+import type { StrategyCardData, StrategySelectionProps } from './types';
 
-interface AgenticStrategiesGroupProps {
+interface AgenticStrategiesGroupProps extends StrategySelectionProps {
   singleTurnStrategies: StrategyCardData[];
   multiTurnStrategies: StrategyCardData[];
-  selectedIds: string[];
-  onToggle: (id: string) => void;
-  onConfigClick: (id: string) => void;
   onSelectNone: (strategyIds: string[]) => void;
-  isStrategyDisabled: (strategyId: string) => boolean;
-  isRemoteGenerationDisabled: boolean;
-  isStrategyAuthGated?: (strategyId: string) => boolean;
-  isStrategyConfigured?: (strategyId: string) => boolean;
 }
 
 export function AgenticStrategiesGroup({
   singleTurnStrategies,
   multiTurnStrategies,
-  selectedIds,
-  onToggle,
-  onConfigClick,
   onSelectNone,
-  isStrategyDisabled,
-  isRemoteGenerationDisabled,
-  isStrategyAuthGated,
-  isStrategyConfigured,
+  ...selection
 }: AgenticStrategiesGroupProps) {
-  // Calculate selected strategies across both subsections
-  const allAgenticStrategies = [
-    ...singleTurnStrategies.map((s) => s.id),
-    ...multiTurnStrategies.map((s) => s.id),
-  ];
-  const selectedAgenticStrategies = allAgenticStrategies.filter((id) => selectedIds.includes(id));
-
-  const handleResetAll = () => {
-    if (onSelectNone) {
-      onSelectNone(selectedAgenticStrategies);
-    }
-  };
+  const selectedIds = [...singleTurnStrategies, ...multiTurnStrategies]
+    .map((s) => s.id)
+    .filter((id) => selection.selectedIds.includes(id));
 
   return (
     <div className="mb-8">
@@ -55,8 +33,8 @@ export function AgenticStrategiesGroup({
           <Button
             variant="ghost"
             size="sm"
-            onClick={handleResetAll}
-            disabled={selectedAgenticStrategies.length === 0}
+            onClick={() => onSelectNone?.(selectedIds)}
+            disabled={selectedIds.length === 0}
             className="px-0 font-normal hover:bg-transparent"
           >
             Reset All
@@ -75,17 +53,7 @@ export function AgenticStrategiesGroup({
             </p>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {singleTurnStrategies.map((strategy) => (
-                <StrategyItem
-                  key={strategy.id}
-                  strategy={strategy}
-                  isSelected={selectedIds.includes(strategy.id)}
-                  onToggle={onToggle}
-                  onConfigClick={onConfigClick}
-                  isDisabled={isStrategyDisabled(strategy.id)}
-                  isRemoteGenerationDisabled={isRemoteGenerationDisabled}
-                  isAuthGated={isStrategyAuthGated ? isStrategyAuthGated(strategy.id) : false}
-                  isConfigured={isStrategyConfigured ? isStrategyConfigured(strategy.id) : true}
-                />
+                <StrategyItem key={strategy.id} strategy={strategy} {...selection} />
               ))}
             </div>
           </div>
@@ -100,17 +68,7 @@ export function AgenticStrategiesGroup({
             </p>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {multiTurnStrategies.map((strategy) => (
-                <StrategyItem
-                  key={strategy.id}
-                  strategy={strategy}
-                  isSelected={selectedIds.includes(strategy.id)}
-                  onToggle={onToggle}
-                  onConfigClick={onConfigClick}
-                  isDisabled={isStrategyDisabled(strategy.id)}
-                  isRemoteGenerationDisabled={isRemoteGenerationDisabled}
-                  isAuthGated={isStrategyAuthGated ? isStrategyAuthGated(strategy.id) : false}
-                  isConfigured={isStrategyConfigured ? isStrategyConfigured(strategy.id) : true}
-                />
+                <StrategyItem key={strategy.id} strategy={strategy} {...selection} />
               ))}
             </div>
           </div>

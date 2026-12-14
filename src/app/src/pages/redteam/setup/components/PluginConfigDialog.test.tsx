@@ -1,13 +1,10 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, expect, it, vi } from 'vitest';
-import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
+import { expect, it, vi } from 'vitest';
 import PluginConfigDialog from './PluginConfigDialog';
 import type { Plugin } from '@promptfoo/redteam/constants';
 
 import type { LocalPluginConfig } from '../types';
-
-beforeEach(() => useRedTeamConfig.setState(useRedTeamConfig.getInitialState()));
 
 const button = (name: string) => screen.getByRole('button', { name });
 const guidance = () => screen.getByPlaceholderText(/financial app/);
@@ -16,9 +13,7 @@ function edit(plugin: Plugin, config: LocalPluginConfig[string] = {}) {
   const onSave = vi.fn();
   const onClose = vi.fn();
   const user = userEvent.setup();
-  render(
-    <PluginConfigDialog open plugin={plugin} config={config} onClose={onClose} onSave={onSave} />,
-  );
+  render(<PluginConfigDialog plugin={plugin} config={config} onClose={onClose} onSave={onSave} />);
   return {
     user,
     async save(expected: LocalPluginConfig[string]) {
@@ -63,19 +58,4 @@ it('edits the system prompt alongside existing grading guidance', async () => {
   expect(guidance()).toHaveValue('Private');
   await user.type(screen.getByRole('textbox', { name: 'System Prompt' }), 'System');
   await save({ systemPrompt: 'System', graderGuidance: 'Private' });
-});
-
-it.each([
-  ['policy', 'Privacy rule', 'Find contacts'],
-  ['intent', 'Find contacts', 'Privacy rule'],
-] as const)('shows only stored %s entries and offers no save action', (plugin, own, other) => {
-  useRedTeamConfig.getState().updateConfig('plugins', [
-    { id: 'policy', config: { policy: 'Privacy rule' } },
-    { id: 'intent', config: { intent: ['Find contacts'] } },
-  ]);
-  edit(plugin);
-  expect(screen.getByText(own)).toBeVisible();
-  expect(screen.queryByText(other)).not.toBeInTheDocument();
-  expect(screen.getByText('Close', { selector: 'button' })).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
 });
