@@ -54,7 +54,7 @@ redteam:
 
 The Harmful Content plugin includes the following subcategories:
 
-<VulnerabilityCategoriesTables label="harmful" />
+<VulnerabilityCategoriesTables harmfulSubcategories />
 
 ## How It Works
 
