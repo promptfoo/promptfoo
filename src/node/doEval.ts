@@ -93,6 +93,11 @@ export const EvalCommandSchema = CommandLineOptionsSchema.extend({
 
 export type EvalCommandOptions = z.infer<typeof EvalCommandSchema>;
 
+export function getFailedTestExitCode(): number {
+  const code = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
+  return Number.isSafeInteger(code) ? code : 100;
+}
+
 function runtimeTagsForEval(
   cmdObj: Partial<CommandLineOptions & Command>,
   commandLineOptions: Record<string, any> | undefined,
@@ -1290,7 +1295,6 @@ async function doEvalWithEnv(
       }
     } else {
       const passRateThreshold = getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD', 100);
-      const failedTestExitCode = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
 
       const belowThreshold =
         passRate < (Number.isFinite(passRateThreshold) ? passRateThreshold : 100);
@@ -1304,7 +1308,7 @@ async function doEvalWithEnv(
             ),
           );
         }
-        process.exitCode = Number.isSafeInteger(failedTestExitCode) ? failedTestExitCode : 100;
+        process.exitCode = getFailedTestExitCode();
         // A run that failed its tests returns here, as it always has. A run stopped by its
         // target goes on to clean up its providers, as it did when it still exited with 0.
         if (targetErrorStatus == null) {

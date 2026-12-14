@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import {
   deleteErrorResults,
@@ -25,9 +25,11 @@ import { ResultFailureReason } from '../../src/types/index';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { createEvaluateResult } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 import type { Prompt, UnifiedConfig } from '../../src/types/index';
+
+vi.mock('../../src/telemetry');
 
 const { ERROR, ASSERT, NONE } = ResultFailureReason;
 const prompt = { raw: 'Hello {{name}}', label: 'Greeting' };
@@ -371,6 +373,36 @@ it.each([
     ]);
   },
 );
+
+it.each([
+  { first: { output: 'recovered' }, code: undefined, expected: 100, remaining: 1 },
+  { first: { error: 'offline' }, code: '42', expected: 42, remaining: 2 },
+])('exits with $expected for remaining errors', async ({ first, code, expected, remaining }) => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_FAILED_TEST_EXIT_CODE: code }));
+  const record = await create({ tests: [testCase, testCase] });
+  await seed(record, ERROR, 0);
+  await seed(record, ERROR, 1);
+  vi.spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValueOnce(first)
+    .mockResolvedValue({ error: 'offline' });
+  const error = vi.spyOn(logger, 'error');
+  const info = vi.spyOn(logger, 'info');
+  await cli(record.id, '--no-share');
+  expect(await getErrorResultIds(record.id)).toHaveLength(remaining);
+  expect(process.exitCode).toBe(expected);
+  expect(error).toHaveBeenCalledWith(expect.stringContaining(`${remaining} error`));
+  expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/Retry completed|No errors remain/));
+});
+
+it('returns unresolved retries to library callers without setting an exit code', async () => {
+  const record = await create();
+  await seed(record);
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+  const result = await retryCommand(record.id, flags);
+  expect(result.id).toBe(record.id);
+  expect(result.getStats().errors).toBe(1);
+  expect(process.exitCode).toBeUndefined();
+});
 
 it('reports an interrupted evaluation in verbose mode and releases retry state', async () => {
   const record = await create();
