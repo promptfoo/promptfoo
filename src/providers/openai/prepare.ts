@@ -112,18 +112,26 @@ export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults
   return input.flatMap((message) => expandChatToolHistory(message, customCalls));
 }
 
+function loadDefinition(
+  reference: string,
+  vars?: Record<string, VarValue>,
+  inserted?: WeakSet<object>,
+) {
+  const loaded: unknown = maybeLoadFromExternalFile(reference, undefined, {
+    skipPathRendering: true,
+  });
+  // A script reference can be returned verbatim. Only fresh definitions get a render pass.
+  return typeof loaded === 'object' ? renderStructuredConfig(loaded, vars, true, inserted) : loaded;
+}
+
 /** Render authored values once. Loaded files are new authored input, not rendered output. */
 function loadAndRender(
   value: unknown,
   vars?: Record<string, VarValue>,
   inserted?: WeakSet<object>,
 ): unknown {
-  if (isFileReference(value)) {
-    const reference = renderVarsInObject(value, vars);
-    const loaded: unknown = maybeLoadFromExternalFile(reference);
-    return renderStructuredConfig(loaded, vars, true, inserted);
-  }
-  return renderStructuredConfig(value, vars, true, inserted);
+  const rendered = renderStructuredConfig(value, vars, true, inserted);
+  return isFileReference(rendered) ? loadDefinition(rendered, vars, inserted) : rendered;
 }
 
 export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string, VarValue> = {}) {
@@ -138,8 +146,7 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
     // The format's single pass already rendered the path. Only render the newly
     // loaded document here; inline schema values must never be rendered twice.
     if (isFileReference(schema) && !inserted.has(loaded) && !(nested && inserted.has(nested))) {
-      const document: unknown = maybeLoadFromExternalFile(schema);
-      const resolved = renderStructuredConfig(document, vars);
+      const resolved = loadDefinition(schema, vars);
       return ResponseFormat.parse(
         loaded.schema === undefined
           ? { ...loaded, json_schema: { ...nested, schema: resolved } }
@@ -181,23 +188,27 @@ export async function loadOpenAiToolDefinitions(
   vars: Record<string, VarValue>,
   abortSignal?: AbortSignal,
 ): Promise<unknown> {
-  if (isFileReference(value)) {
-    const reference = renderVarsInObject(value, vars);
-    // The reference was rendered above. The loader must not render its output;
-    // this pass belongs only to the fresh definitions returned by the file.
-    const loaded: unknown = await waitForPromiseWithAbort(
-      maybeLoadToolsFromExternalFile(reference, undefined, abortSignal),
+  abortSignal?.throwIfAborted();
+  const inserted = new WeakSet<object>();
+  const rendered = renderStructuredConfig(value, vars, true, inserted);
+
+  async function load(entry: unknown): Promise<unknown> {
+    // Callback results can contain authored file paths. A list supplied by a
+    // variable is data, not another set of references to resolve.
+    if (Array.isArray(entry) && !inserted.has(entry)) {
+      return (await Promise.all(entry.map(load))).flat();
+    }
+    if (!isFileReference(entry)) {
+      return entry;
+    }
+    const definitions: unknown = await waitForPromiseWithAbort(
+      maybeLoadToolsFromExternalFile(entry, undefined, abortSignal, { skipPathRendering: true }),
       abortSignal,
     );
-    return renderStructuredConfig(loaded, vars);
+    return renderStructuredConfig(definitions, vars);
   }
-  if (Array.isArray(value)) {
-    const loaded = await Promise.all(
-      value.map((entry) => loadOpenAiToolDefinitions(entry, vars, abortSignal)),
-    );
-    return loaded.flat();
-  }
-  return renderStructuredConfig(value, vars);
+
+  return load(rendered);
 }
 
 export async function prepareOpenAiTools(
@@ -208,7 +219,6 @@ export async function prepareOpenAiTools(
   if (value == null) {
     return undefined;
   }
-  abortSignal?.throwIfAborted();
   const loaded = await loadOpenAiToolDefinitions(value, vars, abortSignal);
   return loaded == null ? undefined : Tools.parse(loaded);
 }
