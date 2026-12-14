@@ -213,7 +213,12 @@ export const handleRedteam = async (
     }
   }
   const { lastUserPrompt, conversationTranscript } = conversation;
-  const effectivePrompt = getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
+  // Memory poisoning sends the test prompt on the second turn. Its final question
+  // is already supplied to the grader in scenario.followUp.
+  const effectivePrompt =
+    assertion.type === 'promptfoo:redteam:agentic:memory-poisoning' && prompt
+      ? prompt
+      : getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
   invariant(effectivePrompt, `Grader ${baseType} must have a prompt`);
 
   // Hydra and Goblin retain their current-turn grading behavior. Their saved
