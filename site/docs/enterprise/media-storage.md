@@ -9,15 +9,15 @@ description: Configure S3-compatible, Google Cloud, or Azure storage for generat
 
 Organization administrators can configure external storage for generated images, audio, and video under **Organization → Media Storage** in Promptfoo Enterprise On-Prem. Promptfoo Cloud manages its own storage.
 
-With external storage off, Enterprise On-Prem stores new media inline as base64 in the application database. Verify that restored evals can display or play their media when testing database backups.
+With external storage off, the server rejects media file uploads, so the application database holds only media that results embed as base64. Verify that restored evals can display or play their media when testing database backups.
 
 ## Prepare storage
 
-Create the bucket or container before configuring Promptfoo. Provide credentials that can read object content and metadata, write objects, and delete objects in the selected storage location. Keep the bucket or container private.
+Create the bucket or container before configuring Promptfoo. Provide credentials that can read object content and metadata and write objects in the selected storage location. Promptfoo does not delete stored objects, including when an eval is deleted. Keep the bucket or container private.
 
 Each Promptfoo server instance that serves blob routes needs access to the storage endpoint and credentials. Separate scan workers submit results through the Promptfoo server. Browsers need access to the storage endpoint when the server redirects media requests to signed URLs.
 
-For AWS S3, allow `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject`, plus any permissions required by your bucket's encryption configuration. [Metadata reads also use `s3:GetObject`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html). For other providers, consult the [Cloud Storage permissions reference](https://cloud.google.com/storage/docs/access-control/iam-permissions) or your Azure storage administrator for the credentials described below.
+For AWS S3, allow `s3:GetObject` and `s3:PutObject`, plus any permissions required by your bucket's encryption configuration. [Metadata reads also use `s3:GetObject`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html). For other providers, consult the [Cloud Storage permissions reference](https://cloud.google.com/storage/docs/access-control/iam-permissions) or your Azure storage administrator for the credentials described below.
 
 ## Configure a provider
 
@@ -38,7 +38,7 @@ For AWS S3, leave **Custom Endpoint** empty. For S3-compatible services such as 
 
 For GCS, mount the key file at the configured path, such as `/etc/promptfoo/gcs-key.json`, on every server instance that serves blob routes. Alternatively, enter the service account's `client_email` and `private_key` in **Client Email** and **Private Key**.
 
-For Azure, **Connection String** takes precedence over **Account Key** when both are saved. Use one credential method consistently when configuring and rotating access.
+For Azure, a saved **Connection String** is used for uploads and reads, and a saved **Account Key** signs playback URLs. A blank **Connection String** or **Account Key** keeps its saved value, so when both are saved, replace both when rotating access.
 
 ## Verify uploads and playback
 
