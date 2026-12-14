@@ -1,3 +1,5 @@
+import { findTargetErrorStatus } from './fetch/errors';
+
 import type { ChatMessage, ProviderResponse } from '../types/providers';
 
 export type { ChatMessage };
@@ -64,4 +66,20 @@ export function getActualPromptWithFallback(
   options: { formatted?: boolean } = {},
 ): string {
   return getActualPrompt(response, options) || originalPrompt;
+}
+
+/** A target error stops the entire scan, even if the selected target finished. */
+export function getRedteamInterruption(
+  prompts: { plannedTests?: number }[],
+  results: { response?: ProviderResponse }[],
+) {
+  const status = findTargetErrorStatus(results);
+  if (status !== undefined) {
+    return `The target returned HTTP ${status}. Check the target settings and credentials, then rerun the full scan.`;
+  }
+  const planned = prompts.reduce((total, prompt) => total + (prompt.plannedTests ?? 0), 0);
+  if (results.length < planned) {
+    return 'Some planned tests have no results. Rerun the full scan to include them.';
+  }
+  return undefined;
 }

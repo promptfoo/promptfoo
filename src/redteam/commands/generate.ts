@@ -678,7 +678,8 @@ async function doGenerateRedteamInternal(
   let purpose: string;
   let entities: string[] = [];
   let finalInjectVar: string = '';
-  let failedPlugins: { pluginId: string; requested: number }[] = [];
+  const failedPlugins: FailedPluginInfo[] = [];
+  const emptyContexts: string[] = [];
   const generationTokenUsage: TokenUsage = {
     cached: 0,
     completion: 0,
@@ -691,8 +692,6 @@ async function doGenerateRedteamInternal(
     // Multi-context mode: generate tests for each context
     logger.info(`Generating tests for ${contexts.length} contexts...`);
 
-    // Collect failed plugins across all contexts
-    const allFailedPlugins: { pluginId: string; requested: number }[] = [];
     let firstContextPurpose: string | undefined;
 
     for (const context of contexts) {
@@ -727,9 +726,11 @@ async function doGenerateRedteamInternal(
           } as SynthesizeOptions),
       );
 
-      // Collect failed plugins from this context
-      if (contextResult.failedPlugins.length > 0) {
-        allFailedPlugins.push(...contextResult.failedPlugins);
+      for (const failure of contextResult.failedPlugins) {
+        failedPlugins.push({ ...failure, contextId: context.id });
+      }
+      if (!contextResult.testCases.length && !contextResult.failedPlugins.length) {
+        emptyContexts.push(context.id);
       }
       accumulateTokenUsage(generationTokenUsage, contextResult.generationTokenUsage);
       firstContextPurpose ??= contextResult.purpose;
@@ -760,9 +761,6 @@ async function doGenerateRedteamInternal(
         finalInjectVar = contextResult.injectVar;
       }
     }
-
-    // Store failed plugins for handling after the try block starts
-    failedPlugins = allFailedPlugins;
 
     // Use the first generated context purpose for backward compatibility in shared metadata.
     purpose = firstContextPurpose || '';
@@ -798,7 +796,7 @@ async function doGenerateRedteamInternal(
     purpose = result.purpose;
     entities = result.entities;
     finalInjectVar = result.injectVar;
-    failedPlugins = result.failedPlugins;
+    failedPlugins.push(...result.failedPlugins);
     accumulateTokenUsage(generationTokenUsage, result.generationTokenUsage);
   }
 
@@ -853,6 +851,8 @@ async function doGenerateRedteamInternal(
     const generation = {
       id: options.generationRunId ?? randomUUID(),
       generatedAt: new Date().toISOString(),
+      ...(failedPlugins.length > 0 && { failedPlugins }),
+      ...(emptyContexts.length > 0 && { emptyContexts }),
       ...(generationRequestCount > 0 ? { tokenUsage: generationTokenUsage } : {}),
     };
     if (generationRequestCount > 0) {

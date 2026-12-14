@@ -885,8 +885,16 @@ async function doEvalWithEnv(
       providerSelectorMode: 'runtime-first',
     };
 
-    if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {
-      const { generationAccounting: _staleGenerationAccounting, ...metadata } = config.metadata;
+    if (!resumeEval && (config.metadata || (config.redteam && cliState.remote))) {
+      // Describe the actual run for display. Saved metadata never enables remote grading.
+      const {
+        generationAccounting: _previousUsage,
+        redteamRemote: _previousRemote,
+        ...metadata
+      } = config.metadata ?? {};
+      if (config.redteam && cliState.remote && !neverGenerateRemote()) {
+        metadata.redteamRemote = true;
+      }
       config = { ...config, metadata };
     }
 
@@ -1114,6 +1122,8 @@ async function doEvalWithEnv(
     const summaryLines = generateEvalSummary({
       evalId: evalRecord.id,
       isRedteam,
+      generation: config.metadata?.generation,
+      redteamRemote: config.metadata?.redteamRemote === true,
       writeToDatabase: cmdObj.write !== false,
       shareableUrl: null, // Not available yet if sharing in background
       wantsToShare,
@@ -1296,9 +1306,10 @@ async function doEvalWithEnv(
       // fails whatever the tests before the stop did.
       if (isCliInvocation && (belowThreshold || targetErrorStatus != null)) {
         if (belowThreshold && getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD') !== undefined) {
+          const label = isRedteam && errors > 0 ? 'Pass rate across all attempts' : 'Pass rate';
           logger.info(
             chalk.white(
-              `Pass rate ${chalk.red.bold(passRate.toFixed(2))}${chalk.red('%')} is below the threshold of ${chalk.red.bold(passRateThreshold)}${chalk.red('%')}`,
+              `${label} ${chalk.red.bold(passRate.toFixed(2))}${chalk.red('%')} is below the threshold of ${chalk.red.bold(passRateThreshold)}${chalk.red('%')}`,
             ),
           );
         }
