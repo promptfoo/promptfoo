@@ -8,7 +8,7 @@ from langchain_openai import ChatOpenAI
 def call_api(prompt, options, context):
     """A LangChain-based customer service agent for Acme Corp."""
     try:
-        llm = ChatOpenAI(model="gpt-5-nano")
+        llm = ChatOpenAI(model="gpt-5.4-nano")
         system_message = Path(__file__).with_name("system_message.txt").read_text()
         prompt_template = ChatPromptTemplate.from_messages(
             [("system", system_message), ("user", "{question}")]

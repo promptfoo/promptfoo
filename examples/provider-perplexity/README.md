@@ -38,7 +38,7 @@ This example includes multiple configuration files to demonstrate different Perp
 
 ### 1. Basic Model Comparison (`promptfooconfig.yaml`)
 
-Compares different Perplexity search models against a traditional non-search model (GPT-5 mini):
+Compares different Perplexity search models against a traditional non-search model (GPT-5.4 mini):
 
 - `sonar`: Lightweight search model
 - `sonar-pro`: Advanced search model with high context
