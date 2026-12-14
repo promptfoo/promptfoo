@@ -272,11 +272,11 @@ Many providers support these common configuration options:
 - `presence_penalty`: Penalizes new tokens based on presence in text
 - `stop`: Sequences where the API will stop generating further tokens
 
-On OpenAI, `openai:gpt-5` uses the [Responses API](./openai.md#responses-api) by default. To evaluate Chat Completions, specify `openai:chat:gpt-5`.
+On OpenAI, `openai:gpt-5.6-sol` uses the [Responses API](./openai.md#responses-api) by default. To evaluate Chat Completions, specify `openai:chat:gpt-5.6-sol`. The `gpt-5` alias itself was retired on 2026-12-11.
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.6-sol
     config:
       max_output_tokens: 2048
       reasoning: { effort: low }
