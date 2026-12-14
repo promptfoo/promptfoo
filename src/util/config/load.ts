@@ -922,14 +922,12 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
   }
 }
 
-type ResolveConfigOptions = Partial<CommandLineOptions> & { remote?: boolean };
-
 /**
  * @param type - The type of configuration file. Incrementally implemented; currently supports `DatasetGeneration`.
  *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
  */
 export async function resolveConfigs(
-  cmdObj: ResolveConfigOptions,
+  cmdObj: Partial<CommandLineOptions>,
   _defaultConfig: Partial<UnifiedConfig>,
   type?: 'DatasetGeneration' | 'AssertionGeneration',
 ): Promise<{
@@ -996,7 +994,7 @@ function stringifyEnvValues(env: UnifiedConfig['env']): TestSuite['env'] {
 }
 
 async function resolveLoadedConfig(
-  cmdObj: ResolveConfigOptions,
+  cmdObj: Partial<CommandLineOptions>,
   fileConfig: Partial<UnifiedConfig>,
   defaultConfig: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
@@ -1094,10 +1092,6 @@ async function resolveLoadedConfig(
   };
 
   cliState.config = config;
-  // Iterative red team providers choose their inference backend at construction.
-  if (cmdObj.remote && config.redteam) {
-    cliState.remote = true;
-  }
 
   const hasPrompts = [config.prompts].flat().filter(Boolean).length > 0;
   const hasProviders =

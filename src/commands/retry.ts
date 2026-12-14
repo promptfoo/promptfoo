@@ -18,7 +18,6 @@ export function setupRetryCommand(program: Command) {
     .option('-v, --verbose', 'Verbose output')
     .option('--max-concurrency <number>', 'Maximum number of concurrent evaluations', parseInt)
     .option('--delay <number>', 'Delay between evaluations in milliseconds', parseInt)
-    .option('--remote', 'Prefer remote inference for red team retries')
     .option('--share', 'Share results to cloud (auto-shares when cloud is configured)')
     .option('--no-share', 'Do not share results to cloud')
     .action(async (evalId: string, cmdObj: RetryCommandOptions) => {

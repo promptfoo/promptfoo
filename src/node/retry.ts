@@ -31,7 +31,6 @@ export interface RetryCommandOptions {
   maxConcurrency?: number;
   delay?: number;
   share?: boolean;
-  remote?: boolean;
 }
 
 function assertRetryProviderFilterMatched(
@@ -53,11 +52,10 @@ async function resolveRetryConfigs(
   originalEval: Eval,
   cmdObj: RetryCommandOptions,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
-  const resolutionOptions = {
-    ...getPersistedProviderFilterOptions(originalEval.runtimeOptions?.providerFilter),
-    remote: cmdObj.remote && Boolean(originalEval.config.redteam),
-  };
-  const providerFilter = resolutionOptions.filterProviders;
+  const providerFilterOptions = getPersistedProviderFilterOptions(
+    originalEval.runtimeOptions?.providerFilter,
+  );
+  const providerFilter = providerFilterOptions.filterProviders;
 
   // Validate the stored pattern up front so a regex failure is attributed to the filter,
   // while unrelated resolution errors (missing prompt files, provider load failures)
@@ -74,8 +72,8 @@ async function resolveRetryConfigs(
 
   const filterFirstN = originalEval.runtimeOptions?.filterFirstN;
   const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...resolutionOptions, filterFirstN }, {})
-    : await resolveConfigs(resolutionOptions, originalEval.config);
+    ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions, filterFirstN }, {})
+    : await resolveConfigs(providerFilterOptions, originalEval.config);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider
@@ -361,9 +359,6 @@ async function retryWithConfig(
   };
 
   try {
-    if (cmdObj.remote && originalEval.config.redteam && testSuite.redteam) {
-      cliState.remote = true;
-    }
     // Run the retry evaluation - this will only run ERROR test cases due to retry mode
     const retriedEval = await evaluate(testSuite, originalEval, evaluateOptions);
     const jsonlOutputPaths = getJsonlOutputPaths(originalEval.config.outputPath);

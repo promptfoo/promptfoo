@@ -5,7 +5,6 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { enableCache, isCacheEnabled } from '../../../src/cache';
-import cliState from '../../../src/cliState';
 import { evalCommand } from '../../../src/commands/eval';
 import logger from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
@@ -364,20 +363,6 @@ it.each(['config', 'caller'])(
     expect(await (await run(config)).getResults()).toMatchObject([{ success: true }]);
   },
 );
-
-it('records an explicit remote red team run without trusting copied metadata', async () => {
-  const config = { redteam: { plugins: [] }, tests, metadata: { redteamRemote: true } };
-  await cliState.withConfig(undefined, async () => {
-    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
-    vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'false');
-    cliState.remote = false;
-    expect((await run(config)).config.metadata).not.toHaveProperty('redteamRemote');
-    cliState.remote = true;
-    expect((await run(config)).config.metadata?.redteamRemote).toBe(true);
-    vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');
-    expect((await run(config)).config.metadata).not.toHaveProperty('redteamRemote');
-  });
-});
 
 it('charges only current generation and retains those charges on replay', async () => {
   const metadata = {

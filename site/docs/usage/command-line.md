@@ -467,7 +467,6 @@ If errors remain, the CLI reports how many and exits with code `100`. Set `PROMP
 | `-v, --verbose`              | Verbose output                                                                         |
 | `--max-concurrency <number>` | Maximum number of concurrent evals                                                     |
 | `--delay <number>`           | Delay between evals in milliseconds                                                    |
-| `--remote`                   | Prefer remote inference for red team retries                                           |
 | `--share/--no-share`         | Share results to cloud (auto-shares when cloud is configured, disable with --no-share) |
 
 Examples:
@@ -475,9 +474,6 @@ Examples:
 ```sh
 # Retry errors from a specific eval
 promptfoo retry eval-abc123
-
-# Repeat a red team run's explicit --remote choice without sharing the report
-promptfoo retry eval-abc123 --remote --no-share
 
 # Retry with a different config file
 promptfoo retry eval-abc123 -c updated-config.yaml
@@ -488,8 +484,6 @@ promptfoo retry eval-abc123 -v --max-concurrency 2
 # Retry and share results to cloud
 promptfoo retry eval-abc123 --share
 ```
-
-For red team retries, pass `--remote` again if you used it for the original run. Remote grading can send prompts and responses to the configured inference service even with `--no-share`. Explicit graders and remote-generation disable settings still apply.
 
 :::tip Data Safety
 If the retry operation fails (network error, API timeout, etc.), your original ERROR results are preserved. You can simply run the retry command again to continue. Old ERROR results are only removed after the retry succeeds.
