@@ -1,9 +1,16 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import { commonTestConfig } from './scripts/commonTestConfig.mjs';
+import OpenCodeLauncherReporter from './scripts/opencodeLauncherReporter';
 
 export default defineConfig({
   test: {
     ...commonTestConfig(),
+    // Preserve standard output and annotations while locating incomplete Windows launcher suites.
+    reporters:
+      (process.platform === 'win32' && process.env.CI) ||
+      process.env.OPENCODE_LAUNCHER_CHILD === '1'
+        ? [...configDefaults.reporters, new OpenCodeLauncherReporter()]
+        : configDefaults.reporters,
     exclude: ['**/*.integration.test.ts', '**/node_modules/**', 'test/smoke/**'],
     globals: false,
     include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],

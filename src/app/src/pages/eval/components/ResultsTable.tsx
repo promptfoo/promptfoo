@@ -1608,6 +1608,7 @@ function ResultsTable({
     setTable,
     config,
     version,
+    filteredMetrics,
     filteredResultsCount,
     fetchEvalData,
     isFetching,
@@ -2360,6 +2361,11 @@ function ResultsTable({
     // of this component. This ensures that the pagination footer is always pinned to the bottom
     // of the viewport (because the parent container is a flexbox).
     <>
+      {isFilteringActive && !isFetching && filteredResultsCount > 0 && filteredMetrics === null && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Filtered metrics are unavailable. Column summaries show totals for the full evaluation.
+        </p>
+      )}
       {filteredResultsCount === 0 && !isFetching && isFilteringActive && (
         <div className="p-5 text-center bg-black/[0.03] dark:bg-white/[0.03] rounded my-5">
           <p>No results found for the current filters.</p>
