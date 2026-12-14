@@ -357,7 +357,7 @@ async function fetchWithTransientRetries(
           `Transient error (${response.status} ${response.statusText}), retry ${attempt + 1}/${maxTransientRetries} after ${backoffMs}ms`,
         );
       }
-      await sleep(backoffMs);
+      await sleepWithAbort(backoffMs, getEffectiveRequestSignal(url, options));
       continue;
     }
 
@@ -405,22 +405,19 @@ export function fetchWithTimeout(
       });
   });
 }
-
-/** A successful response can exhaust the window. Its headers pace the next request, not a retry. */
+/**
+ * Check if a response indicates rate limiting
+ */
 export function isRateLimited(response: Response): boolean {
   invariant(response.headers, 'Response headers are missing');
   invariant(response.status, 'Response status is missing');
 
-  if (response.status >= 200 && response.status < 300) {
-    return false;
-  }
-
-  // Some providers reject requests with a 403 and an exhausted quota header.
   return (
     response.status === 429 ||
-    response.headers.get('X-RateLimit-Remaining') === '0' ||
-    response.headers.get('x-ratelimit-remaining-requests') === '0' ||
-    response.headers.get('x-ratelimit-remaining-tokens') === '0'
+    (!response.ok &&
+      (response.headers.get('X-RateLimit-Remaining') === '0' ||
+        response.headers.get('x-ratelimit-remaining-requests') === '0' ||
+        response.headers.get('x-ratelimit-remaining-tokens') === '0'))
   );
 }
 
@@ -458,7 +455,7 @@ export function computeRateLimitWaitMs(response: Response): number {
  */
 const RATE_LIMIT_JITTER_MS = 1000;
 
-async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
+export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
   if (!signal) {
     await sleep(waitTime);
     return;
@@ -703,10 +700,7 @@ function urlForLog(url: RequestInfo): string {
   return sanitizeUrlForLogging(raw);
 }
 
-/**
- * Wait before retrying a rejected request. Only a 429 produces a structured
- * HttpRateLimitError; other exhausted responses throw a plain error on the last attempt.
- */
+/** Classify HTTP throttling and either fail or wait to retry. */
 async function handleRateLimitedResponse(
   response: Response,
   url: RequestInfo,
@@ -716,21 +710,16 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  const isHardRateLimit = response.status === 429;
   const safeUrl = urlForLog(url);
 
-  // Classify a 429 up front: `HttpRateLimitError` derives `kind` from the body
-  // code / type and the Retry-After downgrade, so the fail-fast decision below
-  // sees the same classification callers do.
+  // Classify the 429 body and Retry-After before deciding whether to retry.
   let rateLimitError: HttpRateLimitError | undefined;
-  if (isHardRateLimit) {
+  if (response.status === 429) {
     const body = await peekRateLimitBody(response, logEnabled, signal);
     rateLimitError = buildHttpRateLimitError(response, body);
   }
 
-  // Hard quota failures (e.g. insufficient_quota) won't resolve on retry. Fail
-  // fast with a structured error so the caller can stop instead of amplifying
-  // load against an exhausted account.
+  // Quota errors won't recover by retrying this request.
   if (rateLimitError?.kind === 'quota') {
     if (logEnabled) {
       logger.debug(
@@ -799,6 +788,9 @@ export async function fetchWithRetries(
     new Headers(getFetchWithProxyHeaders(url, options)).get('x-promptfoo-silent') !== 'true';
 
   for (let i = 0; i <= maxRetries; i++) {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
     let response;
     try {
       // Disable transient retries in fetchWithProxy to avoid double-retrying
