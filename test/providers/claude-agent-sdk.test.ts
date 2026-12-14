@@ -3187,6 +3187,76 @@ describe('ClaudeCodeSDKProvider', () => {
         ]);
       });
 
+      it('emits incomplete tool spans without duplicating completed tools when the stream aborts', async () => {
+        const spans = installTracerSpy();
+        const abortController = new AbortController();
+
+        mockQuery.mockImplementation(async function* () {
+          yield assistant([toolUse('done-1', 'Read', { file_path: '/done.ts' })]);
+          yield user([toolResult('done-1', 'ok', false)]);
+          yield assistant([toolUse('inflight-2', 'Bash', { command: 'sleep 60' })]);
+          abortController.abort();
+          throw new DOMException('cancelled', 'AbortError');
+        });
+
+        const result = await makeProvider().callApi('prompt', undefined, {
+          abortSignal: abortController.signal,
+        });
+
+        expect(result.error).toBe('Claude Agent SDK call aborted');
+        const providerSpan = spans.find((s) => s.name === 'invoke_agent Claude Code');
+        expect(providerSpan).toBeDefined();
+        expect(providerSpan!.status.code).toBe(SpanStatusCode.ERROR);
+
+        const completedSpans = spans.filter((s) => s.name === 'tool Read');
+        expect(completedSpans).toHaveLength(1);
+        expect(completedSpans[0].status.code).toBe(SpanStatusCode.OK);
+        expect(completedSpans[0].attributes['tool.incomplete']).toBeUndefined();
+
+        const incompleteSpans = spans.filter((s) => s.name === 'tool Bash');
+        expect(incompleteSpans).toHaveLength(1);
+        expect(incompleteSpans[0]).toMatchObject({
+          parentSpanContext: { spanId: providerSpan!.spanContext().spanId },
+          status: { code: SpanStatusCode.ERROR },
+          attributes: {
+            'gen_ai.operation.name': 'execute_tool',
+            'gen_ai.tool.call.id': 'inflight-2',
+            'gen_ai.turn.index': 2,
+            'tool.is_error': false,
+            'tool.incomplete': true,
+          },
+        });
+      });
+
+      it('emits incomplete tool spans when the stream throws an error mid-tool', async () => {
+        const spans = installTracerSpy();
+
+        mockQuery.mockImplementation(async function* () {
+          yield assistant([toolUse('err-1', 'Glob', { pattern: '**/*.ts' })]);
+          throw new Error('stream disconnected');
+        });
+
+        const result = await makeProvider().callApi('prompt');
+
+        expect(result.error).toContain('stream disconnected');
+        const providerSpan = spans.find((s) => s.name === 'invoke_agent Claude Code');
+        expect(providerSpan).toBeDefined();
+        expect(providerSpan!.status.code).toBe(SpanStatusCode.ERROR);
+
+        const incompleteSpans = spans.filter((s) => s.name === 'tool Glob');
+        expect(incompleteSpans).toHaveLength(1);
+        expect(incompleteSpans[0]).toMatchObject({
+          parentSpanContext: { spanId: providerSpan!.spanContext().spanId },
+          status: { code: SpanStatusCode.ERROR },
+          attributes: {
+            'gen_ai.tool.call.id': 'err-1',
+            'gen_ai.turn.index': 1,
+            'tool.is_error': false,
+            'tool.incomplete': true,
+          },
+        });
+      });
+
       it('does not flip span status to ERROR when only an interleaved sub-agent has an aborted terminal_reason', async () => {
         const { result, status } = await callAndObserveStatus([
           // Sub-agent reports an aborted terminal_reason.
