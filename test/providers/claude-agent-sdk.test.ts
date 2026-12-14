@@ -3257,6 +3257,105 @@ describe('ClaudeCodeSDKProvider', () => {
         });
       });
 
+      it('flushes deferred spans immediately when native-traced stream aborts', async () => {
+        const spans = installTracerSpy();
+        const lookup = vi.spyOn(getTraceStore(), 'getTrace');
+        const abortController = new AbortController();
+        cliState.setActiveOtlpReceiver(createOtlpOptions());
+
+        mockQuery.mockImplementation(async function* () {
+          yield assistant([toolUse('done-1', 'Read', { file_path: '/done.ts' })]);
+          yield user([toolResult('done-1', 'ok', false)]);
+          yield assistant([toolUse('inflight-2', 'Bash', { command: 'sleep 60' })]);
+          expect(spans).toHaveLength(0);
+          abortController.abort();
+          throw new DOMException('cancelled', 'AbortError');
+        });
+
+        const provider = makeProvider({
+          deep_tracing: true,
+          env: { OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json' },
+        });
+        const result = await cliState.withRequestTracingConfig(tracing, () =>
+          provider.callApi('prompt', undefined, { abortSignal: abortController.signal }),
+        );
+
+        expect(result.error).toBe('Claude Agent SDK call aborted');
+        expect(lookup).not.toHaveBeenCalled();
+        expect(spans.map((s) => s.name)).toEqual([
+          'gen_ai.turn 1',
+          'tool Read',
+          'gen_ai.turn 2',
+          'tool Bash',
+          'invoke_agent Claude Code',
+        ]);
+
+        const providerSpan = spans.find((s) => s.name === 'invoke_agent Claude Code');
+        expect(providerSpan).toBeDefined();
+        expect(providerSpan!.status.code).toBe(SpanStatusCode.ERROR);
+
+        const completedSpan = spans.find((s) => s.name === 'tool Read');
+        expect(completedSpan!.status.code).toBe(SpanStatusCode.OK);
+        expect(completedSpan!.attributes['tool.incomplete']).toBeUndefined();
+
+        const incompleteSpan = spans.find((s) => s.name === 'tool Bash');
+        expect(incompleteSpan).toMatchObject({
+          parentSpanContext: { spanId: providerSpan!.spanContext().spanId },
+          status: { code: SpanStatusCode.ERROR },
+          attributes: {
+            'gen_ai.operation.name': 'execute_tool',
+            'gen_ai.tool.call.id': 'inflight-2',
+            'gen_ai.turn.index': 2,
+            'tool.is_error': false,
+            'tool.incomplete': true,
+          },
+        });
+      });
+
+      it('flushes deferred spans immediately when native-traced stream errors', async () => {
+        const spans = installTracerSpy();
+        const lookup = vi.spyOn(getTraceStore(), 'getTrace');
+        cliState.setActiveOtlpReceiver(createOtlpOptions());
+
+        mockQuery.mockImplementation(async function* () {
+          yield assistant([toolUse('err-1', 'Glob', { pattern: '**/*.ts' })]);
+          expect(spans).toHaveLength(0);
+          throw new Error('stream disconnected');
+        });
+
+        const provider = makeProvider({
+          deep_tracing: true,
+          env: { OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json' },
+        });
+        const result = await cliState.withRequestTracingConfig(tracing, () =>
+          provider.callApi('prompt'),
+        );
+
+        expect(result.error).toContain('stream disconnected');
+        expect(lookup).not.toHaveBeenCalled();
+        expect(spans.map((s) => s.name)).toEqual([
+          'gen_ai.turn 1',
+          'tool Glob',
+          'invoke_agent Claude Code',
+        ]);
+
+        const providerSpan = spans.find((s) => s.name === 'invoke_agent Claude Code');
+        expect(providerSpan).toBeDefined();
+        expect(providerSpan!.status.code).toBe(SpanStatusCode.ERROR);
+
+        const incompleteSpan = spans.find((s) => s.name === 'tool Glob');
+        expect(incompleteSpan).toMatchObject({
+          parentSpanContext: { spanId: providerSpan!.spanContext().spanId },
+          status: { code: SpanStatusCode.ERROR },
+          attributes: {
+            'gen_ai.tool.call.id': 'err-1',
+            'gen_ai.turn.index': 1,
+            'tool.is_error': false,
+            'tool.incomplete': true,
+          },
+        });
+      });
+
       it('does not flip span status to ERROR when only an interleaved sub-agent has an aborted terminal_reason', async () => {
         const { result, status } = await callAndObserveStatus([
           // Sub-agent reports an aborted terminal_reason.

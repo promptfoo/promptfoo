@@ -2103,6 +2103,12 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               emit();
             }
           };
+          const flushDeferredSyntheticSpans = (): void => {
+            for (const emit of deferredSyntheticSpans) {
+              emit();
+            }
+            deferredSyntheticSpans.length = 0;
+          };
           const emitTurnSpan = (msg: SDKAssistantMessage): number => {
             const index = turnCount + 1;
             turnCount = index;
@@ -2199,6 +2205,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // the next result in the same session.
           let workflowBatchSessionId: string | undefined;
 
+          let streamFailed = false;
           try {
             for await (const msg of res) {
               if (msg.type === 'assistant') {
@@ -2300,10 +2307,18 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                 }
               }
             }
+          } catch (error) {
+            streamFailed = true;
+            throw error;
           } finally {
             // The stream is about to close; emit any orphan tool spans first so
             // abort/hook-stop/error runs don't silently drop them.
             drainOrphans();
+            if (streamFailed) {
+              // The error unwinds past the native-export wait below, so flush
+              // queued synthetic spans now without blocking on OTLP export.
+              flushDeferredSyntheticSpans();
+            }
           }
 
           // Prefer the origin-tagged main result; fall back to the last result
@@ -2331,9 +2346,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               logger.warn(
                 '[ClaudeAgentSDK] Native trace spans did not reach the receiver before grading; emitting synthetic turn and tool spans.',
               );
-              for (const emit of deferredSyntheticSpans) {
-                emit();
-              }
+              flushDeferredSyntheticSpans();
             }
           }
 
