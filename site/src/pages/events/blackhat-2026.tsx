@@ -216,10 +216,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.hero}>
           <div className={styles.container}>
             <div className={styles.heroContent}>
-              <p className={styles.eyebrow}>
-                <span className={styles.eyebrowDot} aria-hidden="true" />
-                Black Hat USA 2026 // Past event
-              </p>
               <p className={styles.identity}>Promptfoo at OpenAI booth #2967</p>
               <h1 className={styles.heroTitle}>
                 Break the agent.
@@ -269,7 +265,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.findSection} id="find-us">
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// Black Hat 2026</p>
               <h2 className={styles.sectionTitle}>Event recap</h2>
               <p className={styles.sectionSubtitle}>
                 Thanks to everyone who visited us in Las Vegas. The conference ended on August 6.
@@ -277,7 +272,6 @@ export default function BlackHat2026(): React.ReactElement {
             </div>
             <div className={styles.findGrid}>
               <div className={`${styles.findCard} ${styles.findCardBooth}`}>
-                <p className={styles.findLabel}>01 / At the booth</p>
                 <h3 className={styles.boothNumber}>{BOOTH}</h3>
                 <p className={styles.findBody}>
                   We demonstrated prompt injection, jailbreaks, and unsafe agent actions at OpenAI
@@ -285,7 +279,6 @@ export default function BlackHat2026(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.findCard}>
-                <p className={styles.findLabel}>02 / Conference dates</p>
                 <h3 className={styles.findTitle}>Business Hall, Aug 4-6</h3>
                 <p className={styles.findBody}>
                   Black Hat USA 2026 ran August 1-6. The Business Hall was open August 4-6,
@@ -293,7 +286,6 @@ export default function BlackHat2026(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.findCard}>
-                <p className={styles.findLabel}>03 / Follow up</p>
                 <h3 className={styles.findTitle}>Want to talk through your stack?</h3>
                 <p className={styles.findBody}>
                   Request a demo to discuss your application, threat model, and where to start
@@ -314,7 +306,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.demoSection}>
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// Demos</p>
               <h2 className={styles.sectionTitle}>What we demoed</h2>
               <p className={styles.sectionSubtitle}>
                 See what an attack does, then inspect the evidence it leaves behind.
@@ -347,7 +338,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.pipelineSection}>
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// Pipeline</p>
               <h2 className={styles.sectionTitle}>The red-team pipeline</h2>
               <p className={styles.sectionSubtitle}>
                 The same five steps, whether you run them once before launch or on every pull
@@ -374,7 +364,6 @@ export default function BlackHat2026(): React.ReactElement {
         <section className={styles.lineupSection}>
           <div className={styles.container}>
             <div className={styles.sectionHeader}>
-              <p className={styles.sectionEyebrow}>// OpenAI security</p>
               <h2 className={styles.sectionTitle}>The rest of the lineup</h2>
               <p className={styles.sectionSubtitle}>
                 Daybreak is OpenAI's broader cyber-defense initiative. Codex Security checks your
@@ -429,7 +418,6 @@ export default function BlackHat2026(): React.ReactElement {
           <div className={styles.container}>
             <div className={styles.runCard}>
               <div className={styles.runHeader}>
-                <p className={styles.sectionEyebrow}>// Black Hat + DEF CON</p>
                 <h2 className={styles.runTitle}>The Vegas run</h2>
                 <p className={styles.runIntro}>
                   We were at OpenAI booth #2967 at Black Hat, Aug 4-6, and OpenAI booth #1412 at DEF

@@ -48,10 +48,6 @@ export class AbliterationProvider extends OpenAiChatCompletionProvider {
     );
   }
 
-  override getOrganization(): undefined {
-    return undefined;
-  }
-
   override async getOpenAiBody(
     prompt: string,
     context?: CallApiContextParams,

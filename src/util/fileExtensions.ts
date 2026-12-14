@@ -49,6 +49,12 @@ export function parseFileUrl(
     }
   }
 
+  // A colon can separate data suffixes from a .js-looking name; an existing
+  // literal file wins over splitting it into a script plus export selector.
+  if (fileExists?.(filePath)) {
+    return { filePath };
+  }
+
   const candidate = filePath.slice(0, lastColon);
   const functionName = filePath.slice(lastColon + 1);
   if (isJavascriptFile(candidate) || candidate.endsWith('.py')) {

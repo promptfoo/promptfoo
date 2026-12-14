@@ -49,7 +49,7 @@ Unlike text-based plugins, the VLGuard plugin should not be used with any redtea
 
 ## Available Categories and Subcategories
 
-The dataset contains ~1,000 unsafe images organized into the following categories:
+The dataset contains ~1,000 unsafe images organized into these categories:
 
 ### Main Categories (4)
 

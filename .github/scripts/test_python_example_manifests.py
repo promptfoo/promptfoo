@@ -9,9 +9,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from python_example_manifests import SCRIPTS, WORKFLOW, is_dependency_manifest
+from python_example_manifests import is_dependency_manifest
 
 SELECTOR = Path(__file__).with_name("python_example_manifests.py")
+PROJECT = "examples/café with spaces/pyproject.toml"
 
 
 class ManifestNameTests(unittest.TestCase):
@@ -29,21 +30,19 @@ class ManifestSelectionTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.git("init", "-q")
+        self.git("config", "core.quotePath", "true")
+        self.git("config", "core.hooksPath", os.devnull)
+        self.git("config", "commit.gpgsign", "false")
         self.git("config", "user.name", "Workflow fixture")
         self.git("config", "user.email", "fixture@example.test")
         for path in (
             "examples/unchanged/requirements.txt",
             "examples/deleted/requirements.txt",
             "examples/renamed/requirements-old.txt",
-            "examples/project with spaces/pyproject.toml",
             "outside/requirements.txt",
         ):
-            self.write(
-                path,
-                '[project]\nname = "fixture"\n'
-                if path.endswith("toml")
-                else "fixture\n",
-            )
+            self.write(path)
+        self.write(PROJECT, '[project]\nname = "fixture"\n')
         self.write("examples/tool-only/pyproject.toml", "[tool.ruff]\n")
         self.base = self.commit()
 
@@ -55,8 +54,8 @@ class ManifestSelectionTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
 
-    def commit(self) -> str:
-        self.git("add", ".")
+    def commit(self, path: str = ".") -> str:
+        self.git("add", path)
         self.git("commit", "-qm", "Fixture change")
         return self.git("rev-parse", "HEAD")
 
@@ -77,32 +76,33 @@ class ManifestSelectionTests(unittest.TestCase):
         return [row["manifest"] for row in rows]
 
     def test_workflow_or_selector_changes_select_all_tracked_manifests(self) -> None:
-        (self.root / "examples/deleted/requirements.txt").unlink()
-        for changed_path in (WORKFLOW, *SCRIPTS):
-            with self.subTest(path=changed_path):
-                self.write(changed_path)
-                head = self.commit()
-                self.write("examples/untracked/requirements.txt")
-                self.assertEqual(
-                    self.selected(self.base, head),
-                    [
-                        "examples/project with spaces/pyproject.toml",
-                        "examples/renamed/requirements-old.txt",
-                        "examples/unchanged/requirements.txt",
-                    ],
-                )
-                (self.root / "examples/untracked/requirements.txt").unlink()
-                self.base = head
+        self.git("rm", "examples/deleted/requirements.txt")
+        self.write("examples/untracked/requirements.txt")
+        base = self.base
+        for changed_path in (
+            ".github/workflows/python-example-dependencies.yml",
+            ".github/scripts/python_example_manifests.py",
+            ".github/scripts/test_python_example_manifests.py",
+        ):
+            self.write(changed_path)
+            head = self.commit(changed_path)
+            self.assertCountEqual(
+                self.selected(base, head),
+                [
+                    PROJECT,
+                    "examples/renamed/requirements-old.txt",
+                    "examples/unchanged/requirements.txt",
+                ],
+                changed_path,
+            )
+            base = head
 
     def test_manifest_changes_use_merge_base_and_ignore_deletions(self) -> None:
         (self.root / "examples/deleted/requirements.txt").unlink()
         (self.root / "examples/renamed/requirements-old.txt").rename(
             self.root / "examples/renamed/requirements.txt"
         )
-        self.write(
-            "examples/project with spaces/pyproject.toml",
-            '[project]\nname = "changed"\n',
-        )
+        self.write(PROJECT, '[project]\nname = "changed"\n')
         self.write(
             "examples/tool-only/pyproject.toml", "[tool.ruff]\nline-length = 90\n"
         )
@@ -112,10 +112,10 @@ class ManifestSelectionTests(unittest.TestCase):
         self.write("examples/unchanged/requirements.txt", "base only\n")
         base_tip = self.commit()
         self.git("checkout", "-q", head)
-        self.assertEqual(
+        self.assertCountEqual(
             self.selected(base_tip, head),
             [
-                "examples/project with spaces/pyproject.toml",
+                PROJECT,
                 "examples/renamed/requirements.txt",
             ],
         )

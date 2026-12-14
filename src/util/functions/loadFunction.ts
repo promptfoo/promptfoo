@@ -89,6 +89,45 @@ export async function loadFunction<T extends Function>({
   }
 }
 
+// Matches the leading slash + Windows drive prefix from canonical `file:///C:/...`
+// URLs (e.g. `/C:/` or `/C:\`). Only stripped on Windows so POSIX paths that
+// legitimately start with `/X:` (a directory literally named `X:`) are preserved.
+const WIN32_DRIVE_PREFIX = /^\/[A-Za-z]:[\\/]/;
+
+function normalizeFilePath(filePath: string): string {
+  if (process.platform === 'win32' && WIN32_DRIVE_PREFIX.test(filePath)) {
+    return filePath.slice(1);
+  }
+  return filePath;
+}
+
+/** Gets the local path, preserving any export selector for the caller. */
+export function localFilePath(reference: string): string {
+  return reference.startsWith('file://')
+    ? normalizeFilePath(reference.slice('file://'.length))
+    : reference;
+}
+
+/** Prompts and script providers can also select functions in Go and Ruby files. */
+export function parsePromptScriptPath(filePath: string) {
+  return splitScriptReference(filePath, ['.py', '.go', '.rb']);
+}
+
+function splitScriptReference(reference: string, extensions: readonly string[]) {
+  const separator = reference.lastIndexOf(':');
+  if (separator > 1) {
+    // Colons can be part of a POSIX path. Split only after a supported script extension.
+    const filePath = reference.slice(0, separator);
+    if (
+      isJavascriptFile(filePath) ||
+      extensions.some((extension) => filePath.endsWith(extension))
+    ) {
+      return { filePath, functionName: reference.slice(separator + 1) };
+    }
+  }
+  return { filePath: reference };
+}
+
 /**
  * Build a wrapped Error that preserves the original error via the `cause`
  * property. We assign `cause` manually rather than using the ES2022

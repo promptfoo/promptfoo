@@ -2189,6 +2189,15 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           let lastResultMsg: SDKResultMessage | undefined;
           let lastMainResultMsg: SDKResultMessage | undefined;
           let resultMsgCount = 0;
+          // A `Workflow` runs in the background. When it finishes after the turn that
+          // launched it, its completion wakes the main agent for another turn, whose
+          // result is the answer. That result is a task notification like any other
+          // background follow-up, but its `origin.runId` names the workflow's run.
+          const mainWorkflowRunIds = new Set<string>();
+          // Completions queued together share one model call. Each gets a result, and all
+          // but the last are empty, so a workflow's empty result hands its answer on to
+          // the next result in the same session.
+          let workflowBatchSessionId: string | undefined;
 
           for await (const msg of res) {
             if (msg.type === 'assistant') {
@@ -2247,6 +2256,16 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                   }
                 }
               }
+            } else if (msg.type === 'system' && msg.subtype === 'task_started') {
+              const launcher = msg.tool_use_id ? toolCallsMap.get(msg.tool_use_id) : undefined;
+              if (
+                msg.task_type === 'local_workflow' &&
+                msg.run_id &&
+                launcher &&
+                !launcher.parentToolUseId
+              ) {
+                mainWorkflowRunIds.add(msg.run_id);
+              }
             } else if (msg.type === 'result') {
               lastResultMsg = msg;
               resultMsgCount++;
@@ -2260,8 +2279,22 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               const isBackgroundTaskResult =
                 msg.origin?.kind === 'task-notification' &&
                 !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
-              if (!isBackgroundTaskResult) {
+              const runId = msg.origin?.kind === 'task-notification' ? msg.origin.runId : undefined;
+              const answersWorkflow =
+                workflowBatchSessionId === msg.session_id ||
+                (runId !== undefined && mainWorkflowRunIds.has(runId));
+              if (
+                isBackgroundTaskResult &&
+                msg.subtype === 'success' &&
+                msg.num_turns === 0 &&
+                !msg.result
+              ) {
+                if (answersWorkflow) {
+                  workflowBatchSessionId = msg.session_id;
+                }
+              } else if (!isBackgroundTaskResult || answersWorkflow) {
                 lastMainResultMsg = msg;
+                workflowBatchSessionId = undefined;
               }
             }
           }

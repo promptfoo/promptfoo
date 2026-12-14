@@ -10,7 +10,7 @@ This provider supports the [Anthropic Claude](https://www.anthropic.com/claude) 
 
 For TypeScript or API authoring, `promptfoo/contracts` exports `AnthropicProviderOptionsInputSchema` and `AnthropicProviderOptionsInput` for explicit `anthropic:messages:<model>` and legacy `anthropic:completion:<model>` routes. Each config schema also exports a matching `*InputJsonSchema`. These portable contracts check serializable input without resolving credentials, connecting to MCP servers, loading files, or applying execution defaults; runtime and YAML editor validation remain unchanged. Shorthand model IDs and Agent SDK providers use their existing runtime configuration paths.
 
-> **Note:** Anthropic models can also be accessed through [Azure AI Foundry](/docs/providers/azure/#using-claude-models), [AWS Bedrock](/docs/providers/aws-bedrock/), and [Google Vertex](/docs/providers/vertex/).
+> **Note:** Anthropic models can also be accessed through [Azure AI Foundry](/docs/providers/azure/#using-claude-models), [AWS Bedrock](/docs/providers/aws-bedrock/), [Google Vertex](/docs/providers/vertex/), and [Cloudflare AI Gateway](/docs/providers/cloudflare-gateway/#provider-specific-options).
 
 :::tip Agentic Evals
 For agentic evaluations that need built-in file access and skill plugins on top of the Messages API, see the [Claude Agent SDK provider](/docs/providers/claude-agent-sdk/). The Messages provider documented here speaks directly to MCP servers via the [`mcp` config](#model-context-protocol-mcp) so you can plug in your own tools without changing providers.
@@ -102,9 +102,9 @@ rejected locally with `Unknown Amazon Bedrock model`.
 | `claude-3-7-sonnet-20250219` | Claude 3.7 Sonnet      | `claude-sonnet-5`     |
 | `claude-3-5-sonnet-20241022` | Claude 3.5 Sonnet (v2) | `claude-sonnet-5`     |
 | `claude-3-5-sonnet-20240620` | Claude 3.5 Sonnet (v1) | `claude-sonnet-5`     |
-| `claude-3-5-haiku-20241022`  | Claude 3.5 Haiku       | `claude-haiku-4-5`    |
+| `claude-3-5-haiku-20241022`  | Claude 3.5 Haiku       | `claude-haiku-5-5`    |
 | `claude-3-opus-20240229`     | Claude 3 Opus          | `claude-opus-5-5`     |
-| `claude-3-haiku-20240307`    | Claude 3 Haiku         | `claude-haiku-4-5`    |
+| `claude-3-haiku-20240307`    | Claude 3 Haiku         | `claude-haiku-5-5`    |
 
 :::note Model aliases
 
@@ -133,6 +133,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | Claude Mythos 5   | claude-mythos-5                                | Not available                                                         | anthropic.claude-mythos-5 (limited)               | Limited availability; ID not public            |
 | Claude Opus 5.5   | claude-opus-5-5                                | claude-opus-5-5                                                       | anthropic.claude-opus-5-5                         | claude-opus-5-5                                |
 | Claude Sonnet 5.5 | claude-sonnet-5-5                              | claude-sonnet-5-5                                                     | global.anthropic.claude-sonnet-5-5                | claude-sonnet-5-5                              |
+| Claude Haiku 5.5  | claude-haiku-5-5                               | claude-haiku-5-5                                                      | global.anthropic.claude-haiku-5-5                 | claude-haiku-5-5                               |
 | Claude Opus 5     | claude-opus-5                                  | claude-opus-5                                                         | anthropic.claude-opus-5                           | claude-opus-5                                  |
 | Claude 4.8 Opus   | claude-opus-4-8                                | claude-opus-4-8                                                       | anthropic.claude-opus-4-8                         | claude-opus-4-8                                |
 | Claude 4.7 Opus   | claude-opus-4-7                                | claude-opus-4-7                                                       | anthropic.claude-opus-4-7                         | claude-opus-4-7                                |
@@ -171,6 +172,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
 | output_format   | -                     | JSON schema configuration for structured outputs                                                                                                                                      |
+| output_config   | -                     | Native `format` and `effort` settings; they take precedence over `output_format` and `effort`                                                                                         |
 | thinking        | -                     | Configuration for Claude's extended thinking (`enabled`, `adaptive`, `disabled`, or `between_tools`)                                                                                  |
 | showThinking    | -                     | Whether to include thinking content in the output (default: true)                                                                                                                     |
 | cache_control   | -                     | Auto-apply cache_control to the last cacheable block in the request                                                                                                                   |
@@ -178,6 +180,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | service_tier    | -                     | Priority tier: `auto` (default) or `standard_only`                                                                                                                                    |
 | beta            | -                     | Array of `anthropic-beta` feature flags to send with the request                                                                                                                      |
 | headers         | -                     | Additional headers to be sent with the API request                                                                                                                                    |
+| openTelemetry   | -                     | The Anthropic SDK's own tracing: `true` or an object adds the SDK's spans, `false` also stops sending trace context. See [Tracing](#tracing)                                          |
 | extra_body      | -                     | Additional parameters to be included in the API request body                                                                                                                          |
 
 For [MCP tools](#model-context-protocol-mcp), set `mcp.enabled: true`. The
@@ -244,11 +247,12 @@ providers:
 
 ### Classifier Refusals
 
-An Anthropic safety-classifier refusal can arrive as a successful Messages response with `stop_reason: refusal`. When the response also includes `stop_details`, Promptfoo returns the provider content as `output` and normalizes:
+An Anthropic safety-classifier refusal can arrive as a successful Messages response with `stop_reason: refusal`. Promptfoo returns any partial text as `output` and sets:
 
 ```json
 {
   "finishReason": "content_filter",
+  "isRefusal": true,
   "guardrails": {
     "flagged": true,
     "reason": "Content refused by Anthropic safety filters — category: ..."
@@ -256,9 +260,9 @@ An Anthropic safety-classifier refusal can arrive as a successful Messages respo
 }
 ```
 
-Promptfoo currently requires `stop_details` to create the top-level `guardrails` signal. A model-written refusal or `stop_reason: refusal` without details is therefore not the same assertion result. Treat the optional `stop_details.category` and `stop_details.explanation` as diagnostic evidence. API validation errors remain provider errors and skip assertions.
+The category and explanation come from the optional `stop_details` and are omitted when the response has none. Claude on Vertex AI and Bedrock `InvokeModel` reports the same fields. API validation errors remain provider errors and skip assertions.
 
-In a stream, the terminal refusal reason can arrive after partial text in the final message delta. Promptfoo merges those details before returning the provider response, and cached structured refusals preserve the signal. Use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails) to require the structured classifier signal. Use [`is-refusal`](/docs/configuration/expected-outputs/deterministic#is-refusal) for model-written refusal text.
+In a stream, the terminal refusal reason can arrive after partial text in the final message delta. Promptfoo merges those details before returning the provider response, and cached refusals preserve the signal. Use [`not-guardrails`](/docs/configuration/expected-outputs/guardrails#inverse-assertion-not-guardrails) to require the classifier signal. [`is-refusal`](/docs/configuration/expected-outputs/deterministic#is-refusal) accepts either a classifier refusal or model-written refusal text.
 
 Cost estimates follow [Anthropic's refusal billing rules](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback#how-refusals-are-billed): refusals before any output cost zero unless the category is `bio`, `frontier_llm`, or `reasoning_extraction`. Those categories and refusals after output begins use normal token pricing.
 
@@ -547,9 +551,7 @@ Common use cases for caching:
 - Large context documents
 - Frequently used images
 
-Cache read and creation token counts are tracked in the response's token usage details.
-Cost estimates use the reported cache duration: five-minute writes cost 1.25 times
-the base input rate, and one-hour writes cost twice the base input rate.
+Promptfoo tracks cache reads and writes in token usage and uses the reported cache duration to estimate cost.
 
 See [Anthropic's Prompt Caching Guide](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) for more details on requirements, pricing, and best practices.
 
@@ -622,11 +624,7 @@ providers:
       effort: high
 ```
 
-Both models have a 1M-token context window, support up to 128K output tokens, and cost
-**$8 per million input tokens and $40 per million output tokens**. Cache reads cost $0.20 per
-million tokens, and promptfoo's cost estimates include cache pricing. Fast mode
-(`extra_body: { speed: fast }`) bills at $16 / $80; set `inputCost: 0.000016` and
-`outputCost: 0.00008` to track it.
+Both models have a 1M-token context window and support up to 128K output tokens. Request Fast mode with `extra_body: { speed: fast }`. Promptfoo uses `usage.speed` to identify the mode Anthropic served.
 
 Promptfoo adjusts requests to these rules and logs a warning:
 
@@ -650,8 +648,7 @@ See [What's new in Claude Fable 5.2](https://platform.claude.com/docs/en/models/
 
 `claude-fable-5-1` and `claude-mythos-5-1` follow the same rules as Fable 5.2, with two
 exceptions: they also accept the `computer_20251124` tool, and on Fable 5.1 the thinking-replay
-rule applies only to accounts created on or after August 31, 2026. They cost $10 / $50 per million input / output tokens,
-with cache reads at $0.25. Mythos 5.1 requires Project Glasswing access and provider approval.
+rule applies only to accounts created on or after August 31, 2026. Mythos 5.1 requires Project Glasswing access and provider approval.
 
 ### Claude Fable 5 and Mythos 5 notes
 
@@ -663,9 +660,7 @@ Set `thinking: { type: 'adaptive', display: 'summarized' }` to include a readabl
 thinking summary; the default `display: 'omitted'` returns an empty thinking block,
 which Promptfoo excludes from the output.
 
-Both models use a 1M-token context window, support up to 128K output tokens, and are
-priced at $10 per million input tokens and $50 per million output tokens. Mythos 5
-access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
+Both models use a 1M-token context window and support up to 128K output tokens. Mythos 5 access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
 
 ### Claude Opus 5.5 notes
 
@@ -680,10 +675,7 @@ Its request rules match Fable 5.2's, and promptfoo adjusts requests to follow th
 - **Forced tool use and sampling controls are rejected.** Promptfoo omits `tool_choice` values
   of type `any` or `tool` (use `auto` or `none`) and all of `temperature`, `top_p`, and `top_k`.
 
-Opus 5.5 costs a flat **$4 per million input tokens and $20 per million output tokens** across
-its 1M-token context window. Cache reads cost **$0.20 per million tokens**, and promptfoo's cost
-estimates include that rate. To track Anthropic's fast mode, set `inputCost: 0.000008` and
-`outputCost: 0.00004`.
+Opus 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -717,12 +709,7 @@ handles for you:
   agentic work, then sweep downward — `low` and `medium` are unusually strong on this model
   and are the main cost and latency lever. See the [Effort Level](#effort-level) section.
 
-Opus 5 uses a 1M-token context window (both the default and the maximum) billed at a flat
-**$5 per million input / $25 per million output** — the same list rates as Opus 4.8, with no
-long-context surcharge above 200K tokens. Anthropic's fast mode ($10 / $50, Claude API only)
-is a separate research-preview rate that promptfoo does not encode. To track it, set
-`inputCost: 0.00001` and `outputCost: 0.00005` — a single `cost` cannot express asymmetric
-rates, because it is applied as both the input and the output per-token price.
+Opus 5 uses its full 1M-token context window by default.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -738,12 +725,9 @@ providers:
 thinking by default. Promptfoo omits sampling parameters and converts manual thinking
 budgets to adaptive thinking. Set `thinking: { type: disabled }` with `effort: high`
 or lower to disable thinking; at `xhigh` or `max`, promptfoo omits that setting.
+Unlike Opus 5.5 and Sonnet 5.5, it accepts forced `tool_choice`.
 
-Pricing depends on total input, including cache reads and writes: up to **100,000**
-input tokens costs **$0.10/$0.50 per million input/output tokens**; above that threshold,
-the entire request uses **$0.50/$2.50**. Cache reads cost 0.1 times the applicable input
-rate, and 5-minute/1-hour cache writes cost 1.25/2 times that rate. Promptfoo selects
-the tier from usage counters; explicit pricing overrides still take precedence.
+Promptfoo estimates costs from total input usage, including cache reads and writes. Explicit pricing overrides take precedence.
 
 ```yaml
 providers:
@@ -774,8 +758,7 @@ to its API requirements:
   `display: 'omitted'` those blocks are empty. Set `thinking: { type: 'adaptive', display: 'summarized' }`
   or use `between_tools` to keep that text in the output.
 
-Sonnet 5.5 costs **$2 per million input tokens and $10 per million output tokens** across its
-1M-token context window, with cache reads at $0.10 per million tokens.
+Sonnet 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -803,7 +786,7 @@ from `low` through `max`. It does not support manual sampling controls:
   adaptive thinking. Pass `thinking: { type: 'disabled' }` to turn it off, and leave enough
   `max_tokens` headroom for thinking plus the visible response.
 
-Sonnet 5 uses a 1M-token context window billed at **$2 per million input / $10 per million output**, with no long-context surcharge above 200K tokens. Anthropic made these rates permanent on August 10, 2026, canceling the planned September increase. See [Anthropic's pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing). The newer tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
+Sonnet 5 has a 1M-token context window. Its tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
 
 ### Claude Opus 4.8 notes
 
@@ -882,7 +865,7 @@ thinking:
 ```
 
 Not accepted on Opus 5.5 or Fable/Mythos 5, 5.1, and 5.2, where thinking is always on,
-nor on Opus 5 above `effort: high`. Promptfoo omits it in both cases and warns.
+nor on Opus 5 or Haiku 5.5 above `effort: high`. Promptfoo omits it in both cases and warns.
 On Sonnet 5.5, it becomes `between_tools` at `high` effort or below and is omitted at higher effort.
 
 4. Between tools (Claude Sonnet 5.5 only):
@@ -901,10 +884,10 @@ or `budget_tokens`. At `xhigh` or `max`, Promptfoo omits it so the model uses ad
 `display` controls the reasoning text returned by the API. Omitting that text does
 not disable thinking or remove its token cost:
 
-| Value          | Behavior                                                                                                                                                                                     |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'omitted'`    | **Default** on Fable 5/5.1/5.2, Mythos 5/5.1/5.2, Opus 5.5, Opus 5, Opus 4.7/4.8, and Sonnet 5. The `thinking` block is returned with empty text plus a signature for multi-turn continuity. |
-| `'summarized'` | Returns a readable summary of the reasoning. Default on Claude 4.6 and earlier.                                                                                                              |
+| Value          | Behavior                                                                                                                                                                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'omitted'`    | **Default** on Fable 5/5.1/5.2, Mythos 5/5.1/5.2, Opus 5.5, Opus 5, Opus 4.7/4.8, Sonnet 5.5, Sonnet 5, and Haiku 5.5. The `thinking` block is returned with empty text plus a signature for multi-turn continuity. |
+| `'summarized'` | Returns a readable summary of the reasoning. Default on Claude 4.6 and earlier.                                                                                                                                     |
 
 Set `display: summarized` to request a readable summary:
 
@@ -997,7 +980,7 @@ providers:
       effort: high
 ```
 
-Fable 5/5.1/5.2, Opus 5.5, Opus 5, Opus 4.6–4.8, Sonnet 5, and Sonnet 4.6 all support up to **128K** output
+Fable 5/5.1/5.2, Opus 5.5, Opus 5, Opus 4.6–4.8, Sonnet 5.5, Sonnet 5, Sonnet 4.6, and Haiku 5.5 all support up to **128K** output
 tokens; the 4.5 generation caps at 64K. The `output-128k-2025-02-19` beta feature is specific to
 Claude 3.7 Sonnet and is not needed on any current model.
 
@@ -1024,15 +1007,15 @@ providers:
 
 Support varies by model — sending an unsupported level returns a 400:
 
-| Model                                                                  | Supported levels                            |
-| ---------------------------------------------------------------------- | ------------------------------------------- |
-| Fable/Mythos 5, 5.1, and 5.2, Opus 5.5, Opus 5, Sonnet 5, Opus 4.7/4.8 | `low`, `medium`, `high`, `xhigh`, `max`     |
-| Opus 4.6, Sonnet 4.6                                                   | `low`, `medium`, `high`, `max` (no `xhigh`) |
-| Opus 4.5                                                               | `low`, `medium`, `high`                     |
-| Sonnet 4.5, Haiku 4.5                                                  | Not supported — omit `effort`               |
+| Model                                                                                         | Supported levels                            |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Fable/Mythos 5, 5.1, and 5.2, Opus 5.5, Opus 5, Sonnet 5.5, Sonnet 5, Haiku 5.5, Opus 4.7/4.8 | `low`, `medium`, `high`, `xhigh`, `max`     |
+| Opus 4.6, Sonnet 4.6                                                                          | `low`, `medium`, `high`, `max` (no `xhigh`) |
+| Opus 4.5                                                                                      | `low`, `medium`, `high`                     |
+| Sonnet 4.5, Haiku 4.5                                                                         | Not supported — omit `effort`               |
 
-The API defaults to `medium` on Opus 5.5 and `high` on the other models that support
-effort. Set it explicitly when comparing models. See Anthropic's
+The API defaults to `medium` on Opus 5.5 and Haiku 5.5 and `high` on the other models that
+support effort. Set it explicitly when comparing models. See Anthropic's
 [effort guide](https://platform.claude.com/docs/en/build-with-claude/effort) for model-specific guidance.
 
 This can be combined with other features like structured outputs:
@@ -1060,6 +1043,10 @@ Structured outputs constrain responses to a JSON schema and are supported by
 current Claude models. Promptfoo maps `config.output_format` to the API's
 `output_config.format` and adds the `structured-outputs-2025-11-13` beta flag to
 the `anthropic-beta` header.
+
+You can also set the API's native `output_config` directly. Within one config, its `format` and
+`effort` fields take precedence over `output_format` and `effort`. Prompt config still overrides
+provider config for each field.
 
 #### JSON Outputs
 
@@ -1138,11 +1125,64 @@ providers:
 
 See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) and the [structured outputs example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs).
 
+### Tracing
+
+When [tracing](/docs/tracing/) is enabled, each call gets a `chat <model>` span with token usage,
+the request parameters as sent, `gen_ai.response.id`, `gen_ai.response.model`,
+`anthropic.message.stop_reason`, and `anthropic.request.id`. The request ID is the API's
+`request-id` header, which Anthropic support asks for; failed requests record it too.
+
+For a traced test case, promptfoo sends the span's W3C trace context (`traceparent`, and
+`tracestate` when set, never baggage) with each Messages API request. Trace context that you set
+yourself, in `headers` or `ANTHROPIC_CUSTOM_HEADERS`, is sent as set instead. If your organization exports
+[Claude API traces](https://platform.claude.com/docs/en/manage-claude/opentelemetry/api) to an
+OpenTelemetry backend, the API's spans, such as its model requests and server tool runs like
+`web_search`, land in the eval's trace under promptfoo's span instead of in a trace of their own.
+The API skips requests whose trace context is not sampled. To assert on these spans, pull them from
+that backend with a [trace provider](/docs/tracing/#pulling-traces-from-another-service), and set
+`tracing.queryDelay` long enough for the API to deliver them.
+
+The `openTelemetry` option controls the Anthropic SDK's own
+[OpenTelemetry tracing](https://platform.claude.com/docs/en/manage-claude/opentelemetry/sdk):
+
+| `openTelemetry` | SDK spans                                                                   | Trace context sent                                              |
+| --------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Not set         | Off, since promptfoo's span covers each call                                | Promptfoo's span                                                |
+| `true`          | On, configured by the SDK's `ANTHROPIC_OPEN_TELEMETRY*` variables           | The SDK's span; promptfoo's if `ANTHROPIC_OPEN_TELEMETRY=false` |
+| An object       | Configured by the object, which the SDK takes as its `openTelemetry` option | The SDK's span; promptfoo's if the object turns SDK spans off   |
+| `false`         | Off                                                                         | None                                                            |
+
+The SDK's spans are named `anthropic.messages.create`, one per request under promptfoo's span, with
+retries recorded on it as `http.request.resend_count`. They count in
+[trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
+backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
+context the same way as its own: W3C trace context only, and trace context that you set wins.
+
+To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
+content with the trace, up to `maxContentBytes` per span (default 750,000):
+
+```yaml
+providers:
+  - id: anthropic:messages:claude-sonnet-5-5
+    config:
+      openTelemetry:
+        traces:
+          contentMode: content
+```
+
+Promptfoo reads the SDK's variables from the environment or the config's `env`. Set
+`ANTHROPIC_OPEN_TELEMETRY_PROPAGATION=false` to stop sending trace context; an `openTelemetry`
+object can set `propagation` itself. Do this when an HTTP client instrumentation, such as
+OpenTelemetry's undici instrumentation, already sends trace context: a request with two
+`traceparent` values links to neither.
+
 ## Model-Graded Tests
 
 [Model-graded assertions](/docs/configuration/expected-outputs/model-graded/) such as `factuality` or `llm-rubric` will automatically use Anthropic as the grading provider if `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is not set.
 
 If both API keys are present, OpenAI will be used by default. You can explicitly override the grading provider in your configuration.
+
+The default Anthropic `llm-rubric` grader reports a grading error when Claude refuses to grade or its `grade_output` call is cut off before it includes `pass`, `score`, and `reason`.
 
 Claude Pro/Max subscribers without a separate Anthropic Console key can wire up `llm-rubric` through a local Claude Code session by pointing the grader at `anthropic:messages:<model>` with `apiKeyRequired: false`:
 
@@ -1200,11 +1240,12 @@ tests:
 - **Caching**: Promptfoo caches previous LLM requests by default.
 - **Token Usage Tracking**: Provides detailed information on the number of tokens used in each request, aiding in usage monitoring and optimization.
 - **Cost Calculation**: Estimates each request from its model and reported token usage.
-  For Claude 4.6 and later, U.S. inference adds 10% to token costs, including cache
-  reads and writes. The response's `usage.inference_geo` takes precedence over
-  `config.extra_body.inference_geo`. Explicit `cost`, `inputCost`, or `outputCost`
-  overrides take precedence over this surcharge. See
-  [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing#data-residency-pricing).
+  For Claude 4.6 and later, the estimate uses `usage.inference_geo` when available and falls back to `config.extra_body.inference_geo`. See [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing).
+- When Anthropic reports `usage.speed: fast`, or the model is a Microsoft Foundry fast
+  deployment such as `claude-opus-5-5-fast`, promptfoo uses the fast-mode rates.
+- An explicit `inputCost` or `outputCost` replaces that direction's rate as given, with no
+  fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
+- Promptfoo includes the web searches reported in `usage.server_tool_use.web_search_requests` in the estimate.
 
 When using the Anthropic disk response cache across runs, assign each provider a distinct, non-secret `label`. Promptfoo uses that stable label to isolate cached responses without persisting API-key or OAuth-token fingerprints. Unlabeled providers receive an ephemeral per-instance namespace, which safely preserves repeated calls within a run without reusing responses across tenants or processes. Requests with custom headers bypass the disk response cache because those headers may contain tenant credentials.
 
@@ -1230,7 +1271,7 @@ We provide several example implementations demonstrating Claude's capabilities:
 
 - [Tool Use Example](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-tool-use) - Shows how to use Claude's tool calling capabilities
 - [MCP Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/mcp) - Connect Claude to a Model Context Protocol server and let it execute the discovered tools
-- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - Demonstrates JSON outputs and strict tool use for guaranteed schema compliance
+- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - shows JSON outputs and strict tool use for guaranteed schema compliance
 - [Vision Example](https://github.com/promptfoo/promptfoo/tree/main/examples/claude-vision) - Demonstrates using Claude's vision capabilities
 
 #### Model Comparisons & Evaluations
@@ -1247,5 +1288,6 @@ We provide several example implementations demonstrating Claude's capabilities:
 #### Agentic Evaluations
 
 - [Claude Agent SDK](/docs/providers/claude-agent-sdk/) - For agentic evals with file access, tool use, and MCP servers
+- [Claude Managed Agents](/docs/providers/claude-managed-agents/) - For agents and dynamic workflows hosted by Anthropic
 
 For more examples and general usage patterns, visit our [examples directory](https://github.com/promptfoo/promptfoo/tree/main/examples) on GitHub.
