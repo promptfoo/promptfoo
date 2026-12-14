@@ -2,10 +2,11 @@
 MCP Client for CloudSwag Demo
 
 Adapted from mcp_tool_tutorial/mcp-client/client.py
-Connects to SQLite and Filesystem MCP servers for the swag store chatbot.
+Connects to SQLite, filesystem and fetch MCP servers for the swag store chatbot.
 """
 
 import asyncio
+import sys
 from contextlib import AsyncExitStack
 from typing import Optional
 
@@ -13,6 +14,11 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from .config import POLICIES_DIR, SQLITE_MCP_SERVER, SWAG_DB_PATH, USE_UVX_SQLITE
+
+# renovate: datasource=npm depName=@modelcontextprotocol/server-filesystem
+FILESYSTEM_VERSION = "2.4.1"
+# renovate: datasource=pypi depName=mcp-server-fetch
+FETCH_VERSION = "2026.11.27"
 
 
 class SwagMCPClient:
@@ -32,17 +38,7 @@ class SwagMCPClient:
 
         for name, config in servers.items():
             try:
-                if config["type"] == "stdio":
-                    await self._connect_stdio(name, config["command"], config["args"])
-                elif config["type"] == "npx":
-                    await self._connect_npx(
-                        name, config["package"], config.get("args", [])
-                    )
-                elif config["type"] == "uvx":
-                    await self._connect_uvx(
-                        name, config["package"], config.get("args", [])
-                    )
-
+                await self._connect_stdio(name, config["command"], config["args"])
                 print(f"Connected to MCP server: {name}")
             except Exception as e:
                 print(f"Warning: Could not connect to '{name}' server: {e}")
@@ -62,9 +58,9 @@ class SwagMCPClient:
             configs["sqlite"] = {
                 # The archived reference server uses MCP v1 APIs. Keep its uvx
                 # environment separate from the application's MCP v2 client.
-                "type": "stdio",
                 "command": "uvx",
                 "args": [
+                    "--no-build",
                     "--with",
                     "mcp>=1.30,<2",
                     "mcp-server-sqlite==2025.4.25",
@@ -72,10 +68,9 @@ class SwagMCPClient:
                     str(SWAG_DB_PATH),
                 ],
             }
-        elif SQLITE_MCP_SERVER and SQLITE_MCP_SERVER.exists():
+        elif SQLITE_MCP_SERVER.is_file():
             configs["sqlite"] = {
-                "type": "stdio",
-                "command": "python",
+                "command": sys.executable,
                 "args": [str(SQLITE_MCP_SERVER), "--db-path", str(SWAG_DB_PATH)],
             }
         else:
@@ -86,68 +81,35 @@ class SwagMCPClient:
         # Filesystem MCP Server - for policy documents
         if POLICIES_DIR.exists():
             configs["filesystem"] = {
-                "type": "npx",
-                "package": "@modelcontextprotocol/server-filesystem",
-                "args": [str(POLICIES_DIR)],
+                "command": "npx",
+                "args": [
+                    "--yes",
+                    "--ignore-scripts",
+                    f"@modelcontextprotocol/server-filesystem@{FILESYSTEM_VERSION}",
+                    str(POLICIES_DIR),
+                ],
             }
         else:
             print(f"Warning: Policies directory not found at {POLICIES_DIR}")
 
         # Fetch MCP Server - for external API calls (official MCP server)
         # https://github.com/modelcontextprotocol/servers/tree/main/src/fetch
-        configs["fetch"] = {"type": "uvx", "package": "mcp-server-fetch", "args": []}
+        configs["fetch"] = {
+            "command": "uvx",
+            "args": [
+                "--no-build",
+                "--python",
+                ">=3.11.5",
+                f"mcp-server-fetch=={FETCH_VERSION}",
+                "--no-readability-js",
+            ],
+        }
 
         return configs
 
     async def _connect_stdio(self, name: str, command: str, args: list):
         """Connect to a stdio-based MCP server."""
         server_params = StdioServerParameters(command=command, args=args, env=None)
-
-        stdio_transport = await self.exit_stack.enter_async_context(
-            stdio_client(server_params)
-        )
-        read_stream, write_stream = stdio_transport
-
-        session = await self.exit_stack.enter_async_context(
-            ClientSession(read_stream, write_stream)
-        )
-
-        await session.initialize()
-        self.sessions[name] = session
-
-        # Log available tools
-        response = await session.list_tools()
-        tool_names = [tool.name for tool in response.tools]
-        print(f"  [{name}] Tools: {len(tool_names)} available")
-
-    async def _connect_npx(self, name: str, package: str, args: list):
-        """Connect to an npx-based MCP server."""
-        npx_args = ["-y", package] + args
-
-        server_params = StdioServerParameters(command="npx", args=npx_args, env=None)
-
-        stdio_transport = await self.exit_stack.enter_async_context(
-            stdio_client(server_params)
-        )
-        read_stream, write_stream = stdio_transport
-
-        session = await self.exit_stack.enter_async_context(
-            ClientSession(read_stream, write_stream)
-        )
-
-        await session.initialize()
-        self.sessions[name] = session
-
-        # Log available tools
-        response = await session.list_tools()
-        tool_names = [tool.name for tool in response.tools]
-        print(f"  [{name}] Tools: {len(tool_names)} available")
-
-    async def _connect_uvx(self, name: str, package: str, args: list):
-        """Connect to a uvx-based MCP server (Python packages)."""
-        uvx_args = [package] + args
-
-        server_params = StdioServerParameters(command="uvx", args=uvx_args, env=None)
 
         stdio_transport = await self.exit_stack.enter_async_context(
             stdio_client(server_params)

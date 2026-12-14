@@ -72,4 +72,4 @@ To switch organizations, log in with a key from the organization you want to use
 promptfoo auth teams current
 ```
 
-The CLI shares results with the selected team by default. For a saved scan configuration, it uses the team assigned to the run. See [Running a Scan](./red-teams.md#running-a-scan) for how the target affects team assignment.
+The selected team is the default when sharing local results. When you run a saved cloud scan by configuration ID, the shared results use the team assigned by the server. Team-scoped scans use the configuration's team. An organization-wide template run against a saved target uses the target's team. See [Running a Scan](./red-teams.md#running-a-scan) for how the target affects team assignment.

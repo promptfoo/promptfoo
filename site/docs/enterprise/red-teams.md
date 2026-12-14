@@ -33,6 +33,8 @@ In **Plugin Collections**, create a collection to reuse a set of security tests,
 
 ## Configuring Scans
 
+For on-prem deployments, [configure spend tracking by team](./teams.md#track-openai-spend-by-team-on-prem) to attribute generation and grading requests to the intended OpenAI API project. Target credentials are configured separately.
+
 Navigation and button labels vary by release. In the scan template list, create a template or import an existing Promptfoo YAML configuration. Select plugins or a collection, choose [strategies](/docs/red-team/strategies/), and save the template.
 
 ## Running a Scan
