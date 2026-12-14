@@ -280,7 +280,7 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
-  ['tar', '<8.0.5'], // GHSA-p4w4-63wp-74wq, GHSA-844h-fxvq-x544, GHSA-8282-h5g3-523j and earlier node-tar advisories
+  ['tar', '<8.1.1'], // GHSA-hjrx-998g-jwmr and earlier node-tar advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
   ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
