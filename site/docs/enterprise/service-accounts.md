@@ -43,11 +43,11 @@ Use a service account for a pipeline owned by a team. Use a personal API token w
 |                            | Service account key                        | Personal API token                                   |
 | -------------------------- | ------------------------------------------ | ---------------------------------------------------- |
 | Identity                   | Dedicated service account                  | The user who created the token                       |
-| Lifetime                   | Does not expire                            | Optional expiration, including a non-expiring option |
+| Lifetime                   | Optional expiration for keys you add later | Optional expiration, including a non-expiring option |
 | Access                     | Assigned teams and roles                   | The user's access, optionally restricted to one team |
-| Replacement and retirement | Replace the account and delete the old one | Replace and delete tokens under **API Tokens**       |
+| Replacement and retirement | Add and revoke keys under **Manage keys**  | Replace and delete tokens under **API Tokens**       |
 
-Assign the service account only to the teams the pipeline needs. For the local eval upload below, choose a role with **Create Evaluations**. A pipeline that starts server-side scans also needs **Run Scans**. See [Managing Roles and Teams](./teams.md) for role configuration.
+Assign the service account only to the teams the pipeline needs. For the local eval upload below, choose a role with **Create Evaluations**. Add **Create Targets** if the config uses a provider that no earlier eval in the team has used; without it, the eval or its upload fails with a permission error. A pipeline that starts server-side scans also needs **Run Scans**. See [Managing Roles and Teams](./teams.md) for role configuration.
 
 ## Using a Service Account in CI
 
@@ -95,9 +95,9 @@ The temporary configuration directory holds the saved credential and the local e
 
 Use these steps when the key needs to change.
 
-1. Create a replacement service account and assign the required team roles, leaving global admin disabled for CI.
+1. On the **Users** tab in Organization Settings, click **Manage keys** for the service account and create a key.
 2. Update the CI secret. Log in with the replacement key, verify the organization and team with `promptfoo auth whoami`, and confirm a representative job can upload results to that team.
-3. After all consumers use the replacement, delete the old service account from Organization Settings. Removing one team assignment leaves access to other teams intact.
+3. After all consumers use the replacement, revoke the old key under **Manage keys**.
 
 For a personal token, create a replacement under **API Tokens**, verify it, then delete the old token there. Both credential types remain valid after you log out of the CLI.
 
