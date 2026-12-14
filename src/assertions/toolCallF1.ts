@@ -209,6 +209,7 @@ function* extractJsonBlocks(text: string): Generator<unknown> {
  * - OpenAI direct array: [{ function: { name: "..." } }]
  * - Simple format: [{ name: "..." }]
  * - Anthropic format: { type: 'tool_use', name: '...' } or arrays of content blocks
+ * - Amazon Nova tool use: { toolUseId: '...', name: '...', input: {...} }
  * - Google/Vertex format: { functionCall: { name: '...' } } or arrays
  * - Google Live format: { toolCall: { functionCalls: [...] } }
  * - String output: JSON-stringified versions of the above, including mixed text/JSON
@@ -263,14 +264,16 @@ function extractToolNames(output: unknown): Set<string> {
     return names;
   }
 
-  // Handle Anthropic single tool_use block: { type: 'tool_use', name: '...' }
-  if (obj.type === 'tool_use' && typeof obj.name === 'string') {
-    names.add(obj.name);
-    return names;
-  }
-
-  // OpenAI Responses API single item: { type: 'function_call', name: '...' }
-  if (obj.type === 'function_call' && typeof obj.name === 'string') {
+  // Nova serializes the toolUse payload without a type field.
+  const novaCall =
+    obj.type === undefined &&
+    typeof obj.toolUseId === 'string' &&
+    obj.toolUseId.trim() !== '' &&
+    'input' in obj;
+  if (
+    typeof obj.name === 'string' &&
+    (obj.type === 'tool_use' || obj.type === 'function_call' || novaCall)
+  ) {
     names.add(obj.name);
     return names;
   }
@@ -411,7 +414,8 @@ export const handleToolCallF1 = ({
   const intersection = [...expected].filter((t) => actual.has(t)).length;
   const precision = actual.size > 0 ? intersection / actual.size : 0;
   const recall = expected.size > 0 ? intersection / expected.size : 0;
-  const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
+  // Use counts directly to avoid intermediate rounding at the pass/fail threshold.
+  const f1 = (2 * intersection) / (actual.size + expected.size);
 
   const threshold = assertion.threshold ?? 1.0;
   const pass = f1 >= threshold !== inverse;

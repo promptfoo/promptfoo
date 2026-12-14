@@ -75,12 +75,6 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'E2E coverage requires an API key and optional Codex SDK dependency',
   },
   {
-    file: 'providers/opencode-sdk.spawn-env.test.ts',
-    kind: 'skip',
-    linePattern: /hasSdk && canSpawnStub \? describe : describe\.skip/,
-    reason: 'Real-SDK spawn contract needs the optional OpenCode SDK and a POSIX stub CLI on PATH',
-  },
-  {
     file: 'smoke/regression-0120.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!isGoAvailable\(\)\)\('loads and executes Go provider'/,
