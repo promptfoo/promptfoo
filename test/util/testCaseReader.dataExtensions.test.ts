@@ -147,6 +147,19 @@ describe('test data file extension matching', () => {
     expect(resolveTestsWatchPaths(filename, directory)).toEqual([path.join(directory, filename)]);
   });
 
+  it.each(['yaml', 'YAML', 'YmL'])(
+    'loads a literal .%s file when the apparent workbook does not exist',
+    async (extension) => {
+      const filename = 'Cases.xlsx#Rows.' + extension;
+      fs.writeFileSync(path.join(directory, filename), JSON.stringify(tests));
+      for (const read of [readTests, readTestConfigs]) {
+        for (const input of [filename, [filename]]) {
+          expect((await read(input, directory)).map((test) => test.vars)).toEqual(values);
+        }
+      }
+    },
+  );
+
   it.each(['.YAML', '.YML'])(
     'loads the %s dotfile through both scalar readers and watches its vars file',
     async (filename) => {
@@ -259,14 +272,7 @@ describe('test data file extension matching', () => {
         const expected = [{ value: 'first' }, { value: 'second' }];
 
         for (const read of [readTests, readTestConfigs]) {
-          if (sheet === 'Legacy.yaml') {
-            await expect(read(reference, directory)).rejects.toThrow(
-              'No test files found for path:',
-            );
-          } else {
-            expect((await read(reference, directory)).map((test) => test.vars)).toEqual(expected);
-          }
-          for (const input of [[reference], { path: reference }]) {
+          for (const input of [reference, [reference], { path: reference }]) {
             expect((await read(input, directory)).map((test) => test.vars)).toEqual(expected);
           }
         }
