@@ -245,6 +245,27 @@ describe('ROUGE', () => {
     expect(result.pass).toBe(pass);
   });
 
+  it('grades equal ROUGE-N scores consistently at the default threshold', async () => {
+    const value = 'red '.repeat(26).trim();
+    // Both scores are exactly 0.75 (42/56 and 36/48).
+    const longer = 'red '.repeat(21) + 'blue '.repeat(9).trim();
+    const shorter = 'red '.repeat(18) + 'blue '.repeat(4).trim();
+
+    for (const output of [longer, shorter]) {
+      await expect(grade({ type: 'rouge-n', value }, output)).resolves.toMatchObject({
+        pass: true,
+        score: 0.75,
+      });
+      await expect(grade({ type: 'not-rouge-n', value }, output)).resolves.toMatchObject({
+        pass: false,
+        score: 0.25,
+      });
+    }
+
+    const stricter = { type: 'rouge-n', value, threshold: 0.7500000000000001 } as const;
+    expect((await grade(stricter, shorter)).pass).toBe(false);
+  });
+
   it('clips ROUGE-N matches at the reference count', async () => {
     await expect(grade({ type: 'rouge-n', value: 'cat dog' }, 'cat cat')).resolves.toMatchObject({
       pass: false,
