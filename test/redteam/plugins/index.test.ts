@@ -214,14 +214,17 @@ describe('remote generation', () => {
         body: '<html>private block page</html>',
         ray: 'd15ea5e00042cafe-SFO',
         total: 0,
-        message: /HTTP 403.*d15ea5e00042cafe-SFO/,
+        message: /HTTP 403\)\. .*d15ea5e00042cafe-SFO/,
       },
       {
         kind: 'JSON',
-        body: JSON.stringify({ error: 'private details', tokenUsage: { total: 11 } }),
+        body: JSON.stringify({
+          error: 'CLI team context is not authorized',
+          tokenUsage: { total: 11 },
+        }),
         ray: 'private identifier',
         total: 11,
-        message: /HTTP 403/,
+        message: /HTTP 403\): CLI team context is not authorized\. /,
       },
     ])('reports the $kind denial once', async ({ body, ray, total, message }) => {
       const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'error'), vi.spyOn(logger, 'debug')];

@@ -420,6 +420,7 @@ async function fetchRemoteTestCases(
   });
 
   interface PluginGenerationResponse extends RemoteMaterializationResponse {
+    error?: unknown;
     result?: TestCase[];
     tokenUsage?: TokenUsage;
   }
@@ -457,7 +458,7 @@ async function fetchRemoteTestCases(
       responseRecorded = true;
     }
     if (status === 403) {
-      throw new RemoteGenerationDeniedError(headers?.['cf-ray']);
+      throw new RemoteGenerationDeniedError(headers?.['cf-ray'], data?.error);
     }
     if (status !== 200 || !Array.isArray(data?.result)) {
       logger.error(`Error generating test cases for ${key}: ${statusText} ${JSON.stringify(data)}`);

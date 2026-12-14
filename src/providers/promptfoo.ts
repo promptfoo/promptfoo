@@ -121,7 +121,8 @@ export class PromptfooHarmfulCompletionProvider implements ApiProvider {
         });
         const usage = BaseTokenUsageSchema.safeParse(data?.tokenUsage);
         return {
-          error: new RemoteGenerationDeniedError(response.headers.get('cf-ray')).message,
+          error: new RemoteGenerationDeniedError(response.headers.get('cf-ray'), data?.error)
+            .message,
           metadata: { http: { status: 403, statusText: 'Forbidden' } },
           ...(usage.success ? { tokenUsage: usage.data } : {}),
         };
