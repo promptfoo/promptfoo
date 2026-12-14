@@ -87,6 +87,7 @@ assert:
 - Each assertion type can have a custom weight (default: 1.0)
 - Weights must be finite numbers. Quoted YAML strings such as `"3"`, booleans, nulls, and non-finite numbers are rejected instead of being coerced during ranking.
 - A weight of `0` excludes that assertion type from the weighted score; fractional weights are supported.
+- An assertion with its own `weight: 0` (a metric-only measurement) is also excluded from the ranking.
 - For `method: average`, the final score is: `sum(score × weight) / sum(weights)`
 - For `method: sum`, the final score is: `sum(score × weight)`
 - Weights apply to all assertions of that type

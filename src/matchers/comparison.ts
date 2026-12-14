@@ -158,8 +158,13 @@ export async function selectMaxScore(
 
     relevantResults.forEach((componentResult: GradingResult) => {
       const assertionType = componentResult.assertion?.type || 'unknown';
+      // A zero-weight assertion only records a measurement, so it must not affect ranking.
       const weight =
-        options.weights[assertionType] === undefined ? 1.0 : options.weights[assertionType]; // Default weight is 1
+        componentResult.assertion?.weight === 0
+          ? 0
+          : options.weights[assertionType] === undefined
+            ? 1.0
+            : options.weights[assertionType]; // Default weight is 1
 
       const score = componentResult.score || 0;
       totalWeightedScore += score * weight;
