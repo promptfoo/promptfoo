@@ -1,4 +1,4 @@
-import { APIError } from '@anthropic-ai/sdk';
+import { APIError, type Middleware } from '@anthropic-ai/sdk';
 import {
   getCache,
   getCacheClearGeneration,
@@ -75,6 +75,8 @@ const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
 const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
+
+class AcceptedMessageError extends Error {}
 
 type AnthropicMessageStream = {
   finalMessage(): Promise<Anthropic.Messages.Message>;
@@ -428,6 +430,40 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
   }
 
+  private async createNonStreamingMessage(
+    params: Anthropic.Messages.MessageCreateParams,
+    options: Anthropic.RequestOptions,
+  ): Promise<Anthropic.Messages.Message> {
+    let accepted = false;
+    const preventResend: Middleware = async (request, next) => {
+      const response = await next(request);
+      if (!response.ok) {
+        return response;
+      }
+      accepted = true;
+      // The SDK can resend a paid request if reading the body fails. Fetch headers
+      // are immutable, so give the SDK the same unread body with retries disabled.
+      const result = new Response(response.body, response);
+      result.headers.set('x-should-retry', 'false');
+      return result;
+    };
+    try {
+      return await this.anthropic.messages.create(
+        { ...params, stream: false },
+        { ...options, middleware: [...(options.middleware ?? []), preventResend] },
+      );
+    } catch (err) {
+      if (!accepted) {
+        throw err;
+      }
+      const cause = err instanceof Error ? err.message : String(err);
+      throw new AcceptedMessageError(
+        `Could not read the response to an accepted request. It may already have been billed. ${cause}`,
+        { cause: err },
+      );
+    }
+  }
+
   /** Resume paused server-tool turns, retaining each request for usage and cost. */
   private async sendMessage(
     params: Anthropic.Messages.MessageCreateParams,
@@ -443,10 +479,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? await finalMessageWithStreamedStopDetails(
             await this.anthropic.messages.stream(requestParams, requestOptions),
           )
-        : ((await this.anthropic.messages.create(
-            requestParams,
-            requestOptions,
-          )) as Anthropic.Messages.Message);
+        : await this.createNonStreamingMessage(requestParams, requestOptions);
       logger.debug('Anthropic Messages API response', {
         response: getMessagesResponseMetadata(message),
       });
@@ -1310,6 +1343,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const lastResponse = responses[responses.length - 1];
       return {
         error,
+        ...(err instanceof AcceptedMessageError && { metadata: { rateLimitRetryable: false } }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),
