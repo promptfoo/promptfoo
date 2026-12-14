@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
+import { Combobox } from '@app/components/ui/combobox';
 import { Input } from '@app/components/ui/input';
 import { NumberInput } from '@app/components/ui/number-input';
 import { Popover, PopoverContent, PopoverTrigger } from '@app/components/ui/popover';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from '@app/components/ui/select';
@@ -15,9 +19,11 @@ import { Spinner } from '@app/components/ui/spinner';
 import { cn } from '@app/lib/utils';
 import { displayNameOverrides, severityDisplayNames } from '@promptfoo/redteam/constants/metadata';
 import { formatPolicyIdentifierAsMetric } from '@promptfoo/redteam/plugins/policy/utils';
+import { evaluationMetadataLabel, MODEL_FILTER_FIELDS } from '@promptfoo/util/evaluationIdentity';
 import { Plus, SlidersHorizontal, X } from 'lucide-react';
 import { useDebounce } from 'use-debounce';
 import { type ResultsFilter, useTableStore } from '../store';
+import ModelFilters from './ModelFilters';
 
 const TYPE_LABELS: Record<ResultsFilter['type'], string> = {
   metric: 'Metric',
@@ -92,7 +98,6 @@ function FilterRow({
   totalFilters: number;
   onRemove: () => void;
 }) {
-  const [metadataValueInput, setMetadataValueInput] = useState(filter.value);
   const {
     filters,
     updateFilter,
@@ -125,16 +130,6 @@ function FilterRow({
     );
     return otherFilters.map((f) => f.value);
   }, [filters.values, filter.id, filter.type]);
-
-  useEffect(() => {
-    setMetadataValueInput(filter.value);
-  }, [filter.value]);
-
-  useEffect(() => {
-    if (!metadataKey) {
-      setMetadataValueInput('');
-    }
-  }, [metadataKey]);
 
   useEffect(() => {
     if (
@@ -194,7 +189,7 @@ function FilterRow({
 
   const handleFieldChange = useCallback(
     (field: string) => {
-      updateFilter({ ...filter, field });
+      updateFilter({ ...filter, field, value: '' });
     },
     [filter, updateFilter],
   );
@@ -333,24 +328,30 @@ function FilterRow({
       case 'metric':
         return '0.0';
       case 'metadata':
-        return metadataKey ? `Enter ${metadataKey} value...` : 'Select a key first';
+        return metadataKey
+          ? `Enter ${evaluationMetadataLabel(metadataKey)} value...`
+          : 'Select a key first';
       default:
         return 'Enter value...';
     }
   }, [filter.type, metadataKey]);
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div
+      role="group"
+      aria-label={`Filter ${index + 1}`}
+      className="flex flex-wrap items-center gap-1.5"
+    >
       {/* AND/OR selector (spacer for first filter only when multiple filters exist) */}
       {index === 0 && totalFilters > 1 ? (
-        <span className="w-[70px] shrink-0" />
+        <span className="w-[80px] shrink-0" />
       ) : index > 0 ? (
         <Select
           value={displayLogicOperator}
           onValueChange={(v) => handleLogicOperatorChange(v as ResultsFilter['logicOperator'])}
           disabled={filter.sortIndex > 1}
         >
-          <SelectTrigger className="h-8 w-[70px] shrink-0">
+          <SelectTrigger className="h-8 w-[80px] shrink-0">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -365,7 +366,7 @@ function FilterRow({
         value={filter.type}
         onValueChange={(v) => handleTypeChange(v as ResultsFilter['type'])}
       >
-        <SelectTrigger className="h-8 w-[110px] shrink-0">
+        <SelectTrigger className="h-8 w-[120px] shrink-0">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -386,15 +387,26 @@ function FilterRow({
           </div>
         ) : metadataKeys && metadataKeys.length > 0 ? (
           <Select value={filter.field || ''} onValueChange={handleFieldChange}>
-            <SelectTrigger className="h-8 w-[140px] shrink-0">
+            <SelectTrigger className="h-8 w-[170px] shrink-0">
               <SelectValue placeholder="Choose key..." />
             </SelectTrigger>
             <SelectContent>
-              {metadataKeys.map((key) => (
-                <SelectItem key={key} value={key}>
-                  {key}
-                </SelectItem>
-              ))}
+              <SelectGroup>
+                <SelectLabel>Model</SelectLabel>
+                {MODEL_FILTER_FIELDS.map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {evaluationMetadataLabel(key)}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+              <SelectSeparator />
+              {metadataKeys
+                .filter((key) => !MODEL_FILTER_FIELDS.some((field) => field === key))
+                .map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {evaluationMetadataLabel(key)}
+                  </SelectItem>
+                ))}
             </SelectContent>
           </Select>
         ) : (
@@ -468,30 +480,27 @@ function FilterRow({
             placeholder={valuePlaceholder}
             className="h-8 flex-1 min-w-[100px]"
           />
-        ) : filter.type === 'metadata' && filter.operator === 'equals' ? (
+        ) : filter.type === 'metadata' ? (
           <div className="relative flex-1 min-w-[150px]">
-            <Input
-              list={`metadata-values-${filter.id}`}
-              value={metadataValueInput}
-              onChange={(e) => {
-                setMetadataValueInput(e.target.value);
-                handleValueChange(e.target.value);
-              }}
-              onFocus={() => {
-                if (metadataKey && evalId) {
-                  fetchMetadataValues(evalId, metadataKey);
-                }
-              }}
+            <Combobox
+              options={metadataValueOptions.map((value) => ({ value, label: value }))}
+              value={filter.value}
+              onChange={handleValueChange}
+              allowCustomValue
+              filterOptions={false}
+              aria-label={`${evaluationMetadataLabel(metadataKey) || 'Metadata'} value`}
+              emptyMessage={
+                metadataValuesAreLoading
+                  ? 'Loading values...'
+                  : metadataValuesHadError
+                    ? 'Could not load values. You can still type a value.'
+                    : 'No values in this eval'
+              }
               placeholder={valuePlaceholder}
               disabled={!metadataKey || !evalId}
               className={cn('h-8', metadataValuesHadError && 'border-destructive')}
             />
-            {metadataValuesAreLoading && <Spinner className="size-3 absolute right-2 top-2.5" />}
-            <datalist id={`metadata-values-${filter.id}`}>
-              {metadataValueOptions.map((option) => (
-                <option key={option} value={option} />
-              ))}
-            </datalist>
+            {metadataValuesAreLoading && <Spinner className="size-3 absolute right-10 top-2.5" />}
           </div>
         ) : (
           <DebouncedInput
@@ -507,6 +516,7 @@ function FilterRow({
         variant="ghost"
         size="sm"
         onClick={onRemove}
+        aria-label={`Remove filter ${index + 1}`}
         className="size-8 p-0 shrink-0 text-muted-foreground hover:text-destructive"
       >
         <X className="size-4" />
@@ -517,28 +527,22 @@ function FilterRow({
 
 export default function FiltersForm() {
   const [open, setOpen] = useState(false);
-  const { filters, addFilter, removeFilter, removeAllFilters } = useTableStore();
+  const { evalId, fetchMetadataKeys, filters, addFilter, removeFilter, removeAllFilters } =
+    useTableStore();
+
+  useEffect(() => {
+    if (open && evalId) {
+      fetchMetadataKeys(evalId);
+    }
+  }, [open, evalId, fetchMetadataKeys]);
 
   const handleAddFilter = useCallback(() => {
-    let defaultType: ResultsFilter['type'] = 'metadata';
-    if (filters.options.metric.length > 0) {
-      defaultType = 'metric';
-    } else if ((filters.options.plugin?.length ?? 0) > 1) {
-      defaultType = 'plugin';
-    } else if ((filters.options.strategy?.length ?? 0) > 1) {
-      defaultType = 'strategy';
-    } else if ((filters.options.severity?.length ?? 0) > 0) {
-      defaultType = 'severity';
-    } else if ((filters.options.policy?.length ?? 0) > 0) {
-      defaultType = 'policy';
-    }
-
     addFilter({
-      type: defaultType,
+      type: 'metadata',
       operator: 'equals',
       value: '',
     });
-  }, [addFilter, filters.options]);
+  }, [addFilter]);
 
   const handleRemoveFilter = useCallback(
     (id: string) => {
@@ -583,7 +587,7 @@ export default function FiltersForm() {
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-[min(500px,calc(100vw_-_1rem))] p-3"
+        className="w-[min(820px,calc(100vw_-_1rem))] p-3"
         align="start"
         side="bottom"
         sideOffset={4}
@@ -604,6 +608,8 @@ export default function FiltersForm() {
               </Button>
             )}
           </div>
+
+          <ModelFilters />
 
           {/* Filter rows */}
           {filterList.length === 0 ? (

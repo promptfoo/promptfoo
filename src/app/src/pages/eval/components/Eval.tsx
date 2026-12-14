@@ -13,7 +13,12 @@ import { useLocation, useNavigate } from 'react-router';
 import { io as SocketIOClient } from 'socket.io-client';
 import EmptyState from './EmptyState';
 import ResultsView from './ResultsView';
-import { ResultsFilter, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  isFilterApplied,
+  ResultsFilter,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import './Eval.css';
 
 import { useToast } from '@app/hooks/useToast';
@@ -41,7 +46,8 @@ function parseFiltersParam(filtersParam: string | null): ResultsFilter[] | null 
   }
 
   try {
-    return JSON.parse(filtersParam) as ResultsFilter[];
+    const parsed: unknown = JSON.parse(filtersParam);
+    return Array.isArray(parsed) ? (parsed as ResultsFilter[]) : null;
   } catch {
     return null;
   }
@@ -89,6 +95,7 @@ export default function Eval({ fetchId }: EvalOptions) {
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const [defaultEvalId, setDefaultEvalId] = useState<string | undefined>(undefined);
   const isHydratingFiltersRef = useRef(false);
+  const hydratedFiltersEvalRef = useRef<string | undefined>(undefined);
   const currentEvalIdRef = useRef(evalId);
   currentEvalIdRef.current = evalId;
 
@@ -124,7 +131,36 @@ export default function Eval({ fetchId }: EvalOptions) {
   const loadEvalById = useCallback(
     async (id: string, isBackgroundUpdate = false) => {
       try {
-        setEvalId(id);
+        if (hydratedFiltersEvalRef.current === id) {
+          setEvalId(id);
+        } else {
+          const params = new URLSearchParams(window.location.search);
+          const fromUrl = parseFiltersParam(params.get('filter'));
+          if (!fromUrl) {
+            showToast('Invalid filter parameter in URL: filters must be valid JSON', 'error');
+            return false;
+          }
+          const preferences = useResultsViewSettingsStore.getState();
+          const savedFilters = params.has('filter')
+            ? fromUrl
+            : (preferences.resultFiltersByEval[id] ?? []);
+          isHydratingFiltersRef.current = true;
+          try {
+            setEvalId(id);
+            const state = useTableStore.getState();
+            state.resetFilters();
+            [...savedFilters]
+              .sort((a, b) => (a.sortIndex ?? 0) - (b.sortIndex ?? 0))
+              .forEach((filter) => state.addFilter(filter));
+            hydratedFiltersEvalRef.current = id;
+            preferences.setResultFilters(
+              id,
+              Object.values(useTableStore.getState().filters.values),
+            );
+          } finally {
+            isHydratingFiltersRef.current = false;
+          }
+        }
 
         const { filters, activeEvalQuery } = useTableStore.getState();
         const queryOptions =
@@ -132,11 +168,7 @@ export default function Eval({ fetchId }: EvalOptions) {
             ? activeEvalQuery.options
             : {
                 filterMode,
-                filters: Object.values(filters.values).filter((filter) =>
-                  filter.type === 'metadata'
-                    ? Boolean(filter.value && filter.field)
-                    : Boolean(filter.value),
-                ),
+                filters: Object.values(filters.values).filter(isFilterApplied),
               };
 
         const data = await fetchEvalData(id, {
@@ -160,10 +192,11 @@ export default function Eval({ fetchId }: EvalOptions) {
         return false;
       }
     },
-    [fetchEvalData, setFailed, setEvalId, filterMode],
+    [fetchEvalData, setFailed, setEvalId, filterMode, showToast],
   );
 
   const clearEvalState = useCallback(() => {
+    hydratedFiltersEvalRef.current = undefined;
     setTable(null);
     setConfig(null);
     setEvalId('');
@@ -281,6 +314,7 @@ export default function Eval({ fetchId }: EvalOptions) {
           { pathname: EVAL_ROUTES.DETAIL(id), search: location.search, hash: '' },
           (params) => {
             params.delete('rowId');
+            params.delete('filter');
           },
         ),
       );
@@ -321,6 +355,15 @@ export default function Eval({ fetchId }: EvalOptions) {
         if (isHydratingFiltersRef.current) {
           return;
         }
+        if (_filters.values === previousFilters?.values) {
+          return;
+        }
+        const scope = hydratedFiltersEvalRef.current;
+        if (scope) {
+          useResultsViewSettingsStore
+            .getState()
+            .setResultFilters(scope, Object.values(_filters.values));
+        }
 
         // Read the search params from the URL. Does not use the hook to avoid re-running when the search params change.
         const _searchParams = new URLSearchParams(window.location.search);
@@ -360,21 +403,8 @@ export default function Eval({ fetchId }: EvalOptions) {
   useEffect(() => {
     const _searchParams = new URLSearchParams(window.location.search);
 
-    // Use getState() to avoid adding functions to dependencies
-    const { resetFilters: doResetFilters, addFilter: doAddFilter } = useTableStore.getState();
-
     // Read search params
     const filters = parseFiltersParam(_searchParams.get('filter'));
-
-    isHydratingFiltersRef.current = true;
-    try {
-      doResetFilters();
-      filters?.forEach((filter) => {
-        doAddFilter(filter);
-      });
-    } finally {
-      isHydratingFiltersRef.current = false;
-    }
 
     if (!filters) {
       showToast('Invalid filter parameter in URL: filters must be valid JSON', 'error');

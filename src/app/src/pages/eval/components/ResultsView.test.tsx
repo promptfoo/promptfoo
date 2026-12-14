@@ -564,6 +564,17 @@ describe('chart availability', () => {
     expect(document.querySelector('canvas')).toBeInTheDocument();
   });
 
+  it('preserves toolbar focus as filtering changes chart eligibility', async () => {
+    renderView();
+    const search = screen.getByRole('searchbox');
+    expect(screen.getByRole('button', { name: 'Hide Charts' })).toBeVisible();
+    await userEvent.click(search);
+    act(() => useTableStore.setState({ table: table([1, 1]) }));
+    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    expect(screen.getByRole('searchbox')).toBe(search);
+    expect(search).toHaveFocus();
+  });
+
   it('omits chart controls and charts for eligible red-team scores', () => {
     useTableStore.setState({ config: { redteam: { plugins: [], strategies: [] } } });
     renderView();

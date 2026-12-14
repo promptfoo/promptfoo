@@ -73,6 +73,22 @@ const copy = 'Copy output to clipboard';
 const highlight = 'Toggle test highlight';
 const edit = 'Edit comment';
 
+it('renders an attached HTML page with Markdown rendering disabled', () => {
+  settings.setState({ renderMarkdown: false });
+  const html = '<html><body><svg><circle r="10" /></svg></body></html>';
+  renderCell({
+    text: 'Archived page',
+    response: {
+      output: 'Archived page',
+      metadata: { htmlPreview: { html, title: 'Pelican HTML' } },
+    },
+  });
+  expect(screen.getByTitle('Pelican HTML')).toHaveAttribute(
+    'srcdoc',
+    expect.stringContaining(html),
+  );
+});
+
 describe('output details', () => {
   it('opens the complete structured result by keyboard, with its page position and stable identifiers', async () => {
     const user = userEvent.setup();

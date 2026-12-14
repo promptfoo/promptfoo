@@ -24,6 +24,8 @@ import type {
 } from '@promptfoo/types';
 import type { VisibilityState } from '@tanstack/react-table';
 
+import type { GallerySortSettings } from './gallerySorting';
+
 function computeHighlightCount(table: EvaluateTable | null): number {
   if (!table) {
     return 0;
@@ -384,6 +386,7 @@ interface TableState {
    * Metadata keys for dropdown population
    */
   metadataKeys: string[];
+  metadataScope: string | null;
   metadataKeysLoading: boolean;
   metadataKeysError: boolean;
   fetchMetadataKeys: (id: string) => Promise<string[]>;
@@ -400,7 +403,25 @@ interface TableState {
   resetFilterMode: () => void;
 }
 
+type GalleryColumns = 'auto' | '1' | '2' | '3' | '4' | '5' | '6';
+
 interface SettingsState {
+  resultsViewMode: 'table' | 'gallery';
+  setResultsViewMode: (resultsViewMode: 'table' | 'gallery') => void;
+  galleryColumns: GalleryColumns;
+  setGalleryColumns: (galleryColumns: GalleryColumns) => void;
+  galleryFields: string[];
+  setGalleryFields: (galleryFields: string[]) => void;
+  showGalleryFieldNames: boolean;
+  setShowGalleryFieldNames: (showGalleryFieldNames: boolean) => void;
+  gallerySortByEval: Record<string, GallerySortSettings>;
+  galleryValueOrders: Record<string, string[]>;
+  galleryDefaultSort: GallerySortSettings | null;
+  setGallerySort: (evalId: string, settings: GallerySortSettings) => void;
+  resultFiltersByEval: Record<string, ResultsFilter[]>;
+  setResultFilters: (evalId: string, filters: ResultsFilter[]) => void;
+  galleryHiddenByEval: Record<string, string[]>;
+  setGalleryHiddenResults: (evalId: string, keys: string[]) => void;
   maxTextLength: number;
   setMaxTextLength: (maxTextLength: number) => void;
   wordBreak: 'break-word' | 'break-all';
@@ -450,6 +471,34 @@ interface SettingsState {
 export const useResultsViewSettingsStore = create<SettingsState>()(
   persist(
     (set, _get) => ({
+      resultsViewMode: 'table',
+      setResultsViewMode: (resultsViewMode) => set({ resultsViewMode }),
+      galleryColumns: 'auto',
+      setGalleryColumns: (galleryColumns) => set({ galleryColumns }),
+      galleryFields: ['providerLabel', 'description', 'status'],
+      setGalleryFields: (galleryFields) => set({ galleryFields }),
+      showGalleryFieldNames: true,
+      setShowGalleryFieldNames: (showGalleryFieldNames) => set({ showGalleryFieldNames }),
+      gallerySortByEval: {},
+      galleryValueOrders: {},
+      galleryDefaultSort: null,
+      setGallerySort: (evalId, settings) =>
+        set((state) => ({
+          gallerySortByEval: { ...state.gallerySortByEval, [evalId]: settings },
+          galleryValueOrders: { ...state.galleryValueOrders, ...settings.valueOrders },
+          galleryDefaultSort:
+            settings.mode === 'original' || settings.mode === 'manual'
+              ? state.galleryDefaultSort
+              : { ...settings, cardOrder: [] },
+        })),
+      resultFiltersByEval: {},
+      setResultFilters: (evalId, filters) =>
+        set((state) => ({
+          resultFiltersByEval: { ...state.resultFiltersByEval, [evalId]: filters },
+        })),
+      galleryHiddenByEval: {},
+      setGalleryHiddenResults: (evalId, keys) =>
+        set((state) => ({ galleryHiddenByEval: { ...state.galleryHiddenByEval, [evalId]: keys } })),
       maxTextLength: 250,
       setMaxTextLength: (maxTextLength: number) => set(() => ({ maxTextLength })),
       wordBreak: 'break-word',
@@ -506,13 +555,30 @@ export const useResultsViewSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'eval-settings',
-      version: 2,
+      version: 3,
       migrate: (persistedState, version) => {
         const state = persistedState as Record<string, unknown>;
         if (version < 2) {
           // Remove old global hiddenVarNames, initialize new schema-based storage
           delete state.hiddenVarNames;
           state.hiddenVarNamesBySchema = {};
+        }
+        if (version < 3) {
+          const profiles = Object.values(
+            (state.gallerySortByEval ?? {}) as Record<string, GallerySortSettings>,
+          );
+          const orders: Record<string, string[]> = {};
+          for (const profile of profiles) {
+            for (const [field, values] of Object.entries(profile.valueOrders ?? {})) {
+              orders[field] = Array.from(new Set([...values, ...(orders[field] ?? [])]));
+            }
+          }
+          state.galleryValueOrders = orders;
+          const last = [...profiles]
+            .reverse()
+            .find((profile) => ['asc', 'desc', 'custom'].includes(profile.mode));
+          state.galleryDefaultSort = last ? { ...last, valueOrders: orders, cardOrder: [] } : null;
+          state.resultFiltersByEval = {};
         }
         return state as typeof persistedState;
       },
@@ -641,25 +707,31 @@ export const useTableStore = create<TableState>()(
 
       const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
 
-      // Cancel any existing metadata keys request and reset state for new eval
+      // Choices belong to the whole eval, and must survive paging and filter changes.
       const currentState = get();
-      if (currentState.currentMetadataKeysRequest) {
-        currentState.currentMetadataKeysRequest.abort();
+      const metadataScope = JSON.stringify([id, ...comparisonEvalIds]);
+      if (currentState.metadataScope !== metadataScope) {
+        currentState.currentMetadataKeysRequest?.abort();
+        Object.values(currentState.currentMetadataValuesRequests).forEach((request) =>
+          request?.abort(),
+        );
+        set({
+          metadataScope,
+          metadataKeys: [],
+          metadataKeysLoading: false,
+          metadataKeysError: false,
+          currentMetadataKeysRequest: null,
+          metadataValues: {},
+          metadataValuesLoading: {},
+          metadataValuesError: {},
+          currentMetadataValuesRequests: {},
+        });
       }
 
       set({
         activeEvalQuery: query,
         isFetching: skipLoadingState ? get().isFetching : true,
         shouldHighlightSearchText: false,
-        // Clear previous metadata keys to prevent memory accumulation
-        metadataKeys: [],
-        metadataKeysLoading: false,
-        metadataKeysError: false,
-        currentMetadataKeysRequest: null,
-        metadataValues: {},
-        metadataValuesLoading: {},
-        metadataValuesError: {},
-        currentMetadataValuesRequests: {},
       });
 
       try {
@@ -891,6 +963,7 @@ export const useTableStore = create<TableState>()(
     },
 
     // Metadata keys implementation
+    metadataScope: null,
     metadataKeys: [],
     metadataKeysLoading: false,
     metadataKeysError: false,
@@ -904,6 +977,13 @@ export const useTableStore = create<TableState>()(
     fetchMetadataKeys: async (id: string) => {
       // Cancel any existing request to prevent race conditions
       const currentState = get();
+      const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
+      if (
+        currentState.metadataScope &&
+        currentState.metadataScope !== JSON.stringify([id, ...comparisonEvalIds])
+      ) {
+        return [];
+      }
       if (currentState.currentMetadataKeysRequest) {
         currentState.currentMetadataKeysRequest.abort();
       }
@@ -993,6 +1073,13 @@ export const useTableStore = create<TableState>()(
       }
 
       const currentState = get();
+      const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
+      if (
+        currentState.metadataScope &&
+        currentState.metadataScope !== JSON.stringify([evalId, ...comparisonEvalIds])
+      ) {
+        return [];
+      }
       const hasCachedValues = Object.prototype.hasOwnProperty.call(
         currentState.metadataValues,
         trimmedKey,
@@ -1041,6 +1128,10 @@ export const useTableStore = create<TableState>()(
         const data = await resp.json();
         const values: string[] = Array.isArray(data.values) ? data.values : [];
 
+        if (get().currentMetadataValuesRequests[trimmedKey] !== abortController) {
+          return [];
+        }
+
         set((prevState) => ({
           metadataValues: {
             ...prevState.metadataValues,
@@ -1062,6 +1153,9 @@ export const useTableStore = create<TableState>()(
 
         return values;
       } catch (error) {
+        if (get().currentMetadataValuesRequests[trimmedKey] !== abortController) {
+          return [];
+        }
         if ((error as Error).name === 'AbortError') {
           return get().metadataValues[trimmedKey] ?? [];
         }

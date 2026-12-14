@@ -24,9 +24,19 @@ interface ColumnSelectorProps {
   columnData: ColumnData[];
   selectedColumns: string[];
   onChange: (selectedColumns: string[]) => void;
+  buttonLabel?: string;
+  dialogTitle?: string;
+  displayOptions?: React.ReactNode;
 }
 
-export const ColumnSelector = ({ columnData, selectedColumns, onChange }: ColumnSelectorProps) => {
+export const ColumnSelector = ({
+  columnData,
+  selectedColumns,
+  onChange,
+  buttonLabel = 'Columns',
+  dialogTitle = 'Select Columns',
+  displayOptions,
+}: ColumnSelectorProps) => {
   const [open, setOpen] = React.useState(false);
 
   const handleOpen = () => setOpen(true);
@@ -83,7 +93,7 @@ export const ColumnSelector = ({ columnData, selectedColumns, onChange }: Column
     <>
       <Button onClick={handleOpen} variant="outline" size="sm">
         <Columns3 className="size-4 mr-2" />
-        Columns ({selectedColumns.length}
+        {buttonLabel} ({selectedColumns.length}
         {selectedColumns.length < columnData.length && `/${columnData.length}`})
       </Button>
 
@@ -91,7 +101,7 @@ export const ColumnSelector = ({ columnData, selectedColumns, onChange }: Column
         <DialogContent className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col">
           <DialogHeader>
             <div className="flex flex-col items-start gap-3 pr-8 sm:flex-row sm:items-center sm:justify-between">
-              <DialogTitle>Select Columns</DialogTitle>
+              <DialogTitle>{dialogTitle}</DialogTitle>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" onClick={handleShowAll} variant="outline">
                   Show All
@@ -119,6 +129,7 @@ export const ColumnSelector = ({ columnData, selectedColumns, onChange }: Column
                 )}
               </div>
             </div>
+            {displayOptions}
           </DialogHeader>
           <div className="flex-1 overflow-y-auto border-y border-border py-2">
             {Object.entries(groupedColumns).map(([group, columns]) => (

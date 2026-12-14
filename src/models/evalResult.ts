@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, ne, type SQL, sql } from 'drizzle-orm';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -34,6 +34,7 @@ import {
   ResultFailureReason,
 } from '../types/index';
 import { updatePromptResultCounts } from '../util/eval/promptMetrics';
+import { withEvaluationIdentityMetadata } from '../util/evaluationIdentity';
 import { getCurrentTimestamp } from '../util/time';
 import {
   accumulateGradingTokenUsage,
@@ -60,7 +61,7 @@ export default class EvalResult {
       gradingResult,
       namedScores,
       cost,
-      metadata,
+      metadata: _metadata,
       failureReason,
       testCase,
       traceId,
@@ -72,7 +73,7 @@ export default class EvalResult {
     // Persist trace and repeat linkage inside a private metadata namespace so they
     // survive EvalResult round-trips without a Drizzle schema migration.
     const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
+      persistRepeatMetadata(withEvaluationIdentityMetadata(result), repeatIndex, repeatGroupId),
       traceId,
       evaluationId,
     );
@@ -168,7 +169,11 @@ export default class EvalResult {
             gradingResult: sanitizeForDb(result.gradingResult),
             metadata: sanitizeForDb(
               persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
+                persistRepeatMetadata(
+                  withEvaluationIdentityMetadata(result),
+                  result.repeatIndex,
+                  result.repeatGroupId,
+                ),
                 result.traceId,
                 result.evaluationId,
               ),
@@ -209,7 +214,11 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
-  static async findManyByEvalIdAndTestIndices(evalId: string, testIndices: number[]) {
+  static async findManyByEvalIdAndTestIndices(
+    evalId: string,
+    testIndices: number[],
+    resultFilter?: SQL,
+  ) {
     if (!testIndices.length) {
       return [];
     }
@@ -228,6 +237,7 @@ export default class EvalResult {
                 // Full exports can exceed SQLite's bound parameter limit.
                 sql`(SELECT value FROM json_each(${JSON.stringify(testIndices)}))`,
               ),
+          resultFilter,
         ),
       );
 

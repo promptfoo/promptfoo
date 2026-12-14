@@ -18,6 +18,10 @@ interface ComboboxProps extends Omit<React.ComponentProps<'input'>, 'onChange' |
   onChange: (value: string) => void;
   emptyMessage?: string;
   clearable?: boolean;
+  /** Accept free text as well as values in the list. */
+  allowCustomValue?: boolean;
+  /** Keep the complete list visible while typing. */
+  filterOptions?: boolean;
   label?: string;
   /** Where to render the label: "above" (default) renders externally, "inline" renders stacked inside the trigger like SelectTrigger */
   labelPosition?: 'above' | 'inline';
@@ -36,6 +40,8 @@ function Combobox({
   emptyMessage = 'No results found.',
   disabled = false,
   clearable = true,
+  allowCustomValue = false,
+  filterOptions = true,
   label,
   labelPosition = 'above',
   renderOption,
@@ -55,20 +61,20 @@ function Combobox({
   // Sync input value with selected option (only when not actively typing)
   useEffect(() => {
     if (!isTyping) {
-      setInputValue(selectedOption?.label || '');
+      setInputValue(selectedOption?.label || (allowCustomValue ? value || '' : ''));
     }
-  }, [selectedOption, isTyping]);
+  }, [selectedOption, isTyping, allowCustomValue, value]);
 
   // Show all options when dropdown opens, filter only when user is typing something different
   const filteredOptions = useMemo(() => {
     // If not typing or input matches selected, show all options
-    if (!isTyping || inputValue === selectedOption?.label) {
+    if (!filterOptions || !isTyping || inputValue === selectedOption?.label) {
       return options;
     }
     // Otherwise filter based on input
     const searchLower = inputValue.toLowerCase();
     return options.filter((option) => option.label.toLowerCase().includes(searchLower));
-  }, [options, inputValue, isTyping, selectedOption?.label]);
+  }, [options, inputValue, isTyping, selectedOption?.label, filterOptions]);
 
   const handleSelect = useCallback(
     (optionValue: string) => {
@@ -103,11 +109,11 @@ function Combobox({
       setHighlightedIndex(-1);
 
       // If input is cleared, clear the selection
-      if (!newValue) {
-        onChange('');
+      if (allowCustomValue || !newValue) {
+        onChange(newValue);
       }
     },
-    [onChange],
+    [onChange, allowCustomValue],
   );
 
   const handleInputFocus = useCallback(() => {
@@ -154,6 +160,8 @@ function Combobox({
       if (matchingOption) {
         onChange(matchingOption.value);
         setInputValue(matchingOption.label);
+      } else if (allowCustomValue) {
+        onChange(inputValue);
       } else if (selectedOption) {
         setInputValue(selectedOption.label);
       } else {
@@ -164,7 +172,7 @@ function Combobox({
       setOpen(false);
       setHighlightedIndex(-1);
     },
-    [options, inputValue, onChange, selectedOption],
+    [options, inputValue, onChange, selectedOption, allowCustomValue],
   );
 
   const handleKeyDown = useCallback(
@@ -194,6 +202,7 @@ function Combobox({
           break;
         case 'Escape':
           e.preventDefault();
+          e.stopPropagation();
           setOpen(false);
           setIsTyping(false);
           setHighlightedIndex(-1);
@@ -214,7 +223,7 @@ function Combobox({
     }
   }, [highlightedIndex]);
 
-  const showDropdown = open && options.length > 0;
+  const showDropdown = open && (options.length > 0 || allowCustomValue);
   const showClearButton = clearable && !!value && !disabled;
   const inputId = `${listboxId}-input`;
   const isInlineLabel = label && labelPosition === 'inline';
@@ -251,7 +260,7 @@ function Combobox({
               role="combobox"
               aria-expanded={showDropdown}
               aria-haspopup="listbox"
-              aria-autocomplete="list"
+              aria-autocomplete={filterOptions ? 'list' : 'none'}
               aria-controls={listboxId}
               aria-activedescendant={
                 highlightedIndex >= 0 ? `${listboxId}-option-${highlightedIndex}` : undefined
@@ -320,6 +329,7 @@ function Combobox({
           align="start"
           sideOffset={4}
           onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
           onInteractOutside={(e) => {
             // Don't close if clicking the input, clear button, or chevron
             const target = e.target as Node;

@@ -41,6 +41,7 @@ import { calculateFilteredMetrics } from '../util/calculateFilteredMetrics';
 import { convertResultsToTable } from '../util/convertEvalResultsToTable';
 import { randomSequence, sha256 } from '../util/createHash';
 import { calculateRepeatStability, RepeatStabilityCalculator } from '../util/eval/repeatStability';
+import { hasEvaluationIdentityFilter, MODEL_FAMILIES } from '../util/evaluationIdentity';
 import { convertTestResultsToTableRow } from '../util/exportToFile/index';
 import { isNonTransientHttpStatus, NON_TRANSIENT_HTTP_STATUSES } from '../util/fetch/errors';
 import invariant from '../util/invariant';
@@ -99,6 +100,25 @@ interface TestIndexRow {
 /** Result from queries selecting distinct metadata or variable keys */
 interface MetadataKeyResult {
   key: string;
+}
+
+/** Derive the new family field for older saved evals without rewriting their results. */
+function modelFamilyValue(): SQL {
+  const column = evalResultsTable.metadata;
+  const metadata = sql`CASE WHEN json_valid(${column}) THEN ${column} ELSE '{}' END`;
+  const models = ['modelId', 'modelName', 'modelGeneration'].map(
+    (key) => sql`lower(json_extract(${metadata}, ${buildSafeJsonPath(key)}))`,
+  );
+  const families = MODEL_FAMILIES.map(
+    (family) => sql`
+    WHEN (${sql.join(
+      models.map((model) => sql`${model} LIKE ${`${family.toLowerCase()}-%`}`),
+      sql` OR `,
+    )}) THEN ${family}
+  `,
+  );
+  return sql`COALESCE(NULLIF(json_extract(${metadata}, '$.modelFamily'), ''),
+    CASE ${sql.join(families, sql` `)} END)`;
 }
 
 export function createEvalId(createdAt: Date = new Date()) {
@@ -308,7 +328,16 @@ export class EvalQueries {
       const results = await db.all<MetadataKeyResult>(query);
       // `__promptfoo` is a reserved internal namespace (e.g. trace linkage). Don't expose
       // it through the metadata-keys API — pair this with the value-side filter below.
-      return results.map((r) => r.key).filter((key) => key !== PROMPTFOO_METADATA_KEY);
+      const keys = results.map((r) => r.key).filter((key) => key !== PROMPTFOO_METADATA_KEY);
+      if (!keys.includes('modelFamily')) {
+        for (const id of allEvalIds) {
+          if ((await EvalQueries.getMetadataValuesFromEval(id, 'modelFamily')).length > 0) {
+            keys.push('modelFamily');
+            break;
+          }
+        }
+      }
+      return keys.sort();
     } catch (error) {
       // Log error but return empty array to prevent breaking the UI
       logger.error(
@@ -341,18 +370,21 @@ export class EvalQueries {
 
     try {
       const jsonPath = buildSafeJsonPath(trimmedKey);
+      const metadataValue =
+        trimmedKey === 'modelFamily'
+          ? modelFamilyValue()
+          : sql`json_extract(${evalResultsTable.metadata}, ${jsonPath})`;
 
       const query = sql`
         SELECT DISTINCT
-          json_extract(${evalResultsTable.metadata}, ${jsonPath}) AS value
+          ${metadataValue} AS value
         FROM ${evalResultsTable}
         WHERE ${evalResultsTable.evalId} = ${evalId}
           AND ${evalResultsTable.metadata} IS NOT NULL
           AND ${evalResultsTable.metadata} != '{}'
           AND json_valid(${evalResultsTable.metadata})
-          AND json_extract(${evalResultsTable.metadata}, ${jsonPath}) IS NOT NULL
+          AND ${metadataValue} IS NOT NULL
         ORDER BY value
-        LIMIT 1000
       `;
 
       const rows = await db.all<{ value: string }>(query);
@@ -1110,7 +1142,17 @@ export default class Eval {
             return;
           }
         } else if (type === 'metadata' && field) {
-          if (operator === 'equals') {
+          if (field === 'modelFamily') {
+            const family = modelFamilyValue();
+            if (operator === 'equals') {
+              condition = sql`${family} = ${value}`;
+            } else if (operator === 'contains' || operator === 'not_contains') {
+              const contains = sql`instr(lower(COALESCE(${family}, '')), lower(${String(value)})) > 0`;
+              condition = operator === 'contains' ? contains : sql`NOT (${contains})`;
+            } else if (operator === 'exists') {
+              condition = sql`LENGTH(TRIM(COALESCE(${family}, ''))) > 0`;
+            }
+          } else if (operator === 'equals') {
             condition = sql`EXISTS (
               SELECT 1
               FROM json_each(metadata)
@@ -1388,8 +1430,16 @@ export default class Eval {
       };
     }
 
-    // Fetch all results for these test indices in a single query
-    const allResults = await EvalResult.findManyByEvalIdAndTestIndices(this.id, testIndices);
+    // Apply identity filters to individual outputs. Other filters retain the
+    // full test row for prompt comparison.
+    const resultFilter = hasEvaluationIdentityFilter(opts.filters)
+      ? this.buildFilterWhereSql(opts)
+      : undefined;
+    const allResults = await EvalResult.findManyByEvalIdAndTestIndices(
+      this.id,
+      testIndices,
+      resultFilter,
+    );
 
     // Check if any result has metadata.sessionId or metadata.sessionIds and add to vars header if not present
     // Multi-turn strategies (IterativeMeta, Crescendo, etc.) store multiple sessionIds in metadata.sessionIds array

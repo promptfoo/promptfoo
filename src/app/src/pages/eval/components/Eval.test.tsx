@@ -357,6 +357,22 @@ it('hydrates filters without rewriting the details link during the initial reque
   expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
 });
 
+it('loads saved filters for a bare URL and honors an explicit filter for the same evaluation', async () => {
+  const saved = { ...filter, id: 'saved', logicOperator: 'and' as const, sortIndex: 0 };
+  useResultsViewSettingsStore.getState().setResultFilters('first', [saved]);
+  await visit();
+  const lastFilter = () => JSON.parse(table.mock.lastCall![1].searchParams.get('filter')!);
+  expect(lastFilter()).toMatchObject(filter);
+  expect(url()).toBe('/eval/first');
+
+  await go('/eval/next');
+  expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
+
+  const linked = { ...saved, operator: 'exists', value: '' };
+  await go('/eval/first?filter=' + encodeURIComponent(JSON.stringify([linked])));
+  expect(lastFilter()).toMatchObject({ ...filter, operator: 'exists', value: '' });
+});
+
 it('keeps the initial details link for unapplied filters and drops its hints once a filter is applied', async () => {
   const source = '/eval/first?rowId=51' + hash;
   await visit(source);

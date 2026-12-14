@@ -1,0 +1,14 @@
+description: Local deployment check - echo provider, no LLM calls
+prompts:
+  - '{{question}}'
+providers:
+  - echo
+tests:
+  - vars:
+      question: 'Local automatic scoring works.'
+    assert:
+      - type: equals
+        value: 'Local automatic scoring works.'
+  - description: Manual review sample (fixed text, not model generated)
+    vars:
+      question: 'This is a fixed sample for trying manual ratings and comments.'
