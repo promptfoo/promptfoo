@@ -357,6 +357,19 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
+  it('rejects a retired Responses delegation model only on the resolved native endpoint', async () => {
+    const delegation = { type: 'responses', responses: { model: 'gpt-5' } } as const;
+    const p = provider({ apiBaseUrl: 'https://gateway.example/v1', delegation });
+    const result = p.callApi('Hi', promptContext({ apiHost: 'api.openai.com' }));
+    await expectRejectedBeforeConnect(result, 'gpt-5 has been retired');
+
+    const { socket, finish } = await open(p);
+    expect(socket.sent[0]).toMatchObject({ session: { delegation } });
+    start(socket);
+    text(socket);
+    expect((await finish()).error).toBeUndefined();
+  });
+
   it('accepts a configured backend model at the UTF-8 byte limit', async () => {
     const model = '🙂'.repeat(64);
     const { socket, finish } = await capture({

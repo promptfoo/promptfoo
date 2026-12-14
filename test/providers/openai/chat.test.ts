@@ -141,6 +141,7 @@ describe('Chat requests', () => {
   );
 
   it.each([
+    ['openai/gpt-5', /has been retired/],
     ['gpt-live-transcribe', /Realtime.*session/],
     ['gpt-live-transcribe-2026-09-01', /Realtime.*session/],
     ['gpt-live-1', /openai:live:/],
@@ -173,7 +174,7 @@ describe('Chat requests', () => {
     const effort = model === 'o3' ? 'medium' : 'high';
     await chat(
       {
-        apiBaseUrl: model === 'o3' ? undefined : proxy,
+        apiBaseUrl: model === 'gpt-5.4-nano' ? undefined : proxy,
         service_tier: 'priority',
         reasoning_effort: effort,
         temperature: 0.6,
@@ -194,7 +195,7 @@ describe('Chat requests', () => {
   });
 
   it('leaves max_tokens out of GPT-5 without substituting a completion cap', async () => {
-    const { body } = await chat({ max_tokens: 300 }, 'openai/gpt-5').getOpenAiBody('Ready?');
+    const { body } = await chat({ max_tokens: 300 }, 'openai/gpt-5.5').getOpenAiBody('Ready?');
     expect(body).not.toHaveProperty('max_tokens');
     expect(body).not.toHaveProperty('max_completion_tokens');
   });
@@ -206,12 +207,12 @@ describe('Chat requests', () => {
       max_tokens: 2048,
       temperature: 0.6,
     } as const;
-    const reasoning = chat({ ...config, passthrough: { model: 'o3' } }, 'gpt-4.1');
+    const reasoning = chat({ ...config, passthrough: { model: 'gpt-5.5' } }, 'gpt-4.1');
     reply(answer());
     await reasoning.callApi('Ready?');
     const body = await request().json();
     expect(body).toMatchObject({
-      model: 'o3',
+      model: 'gpt-5.5',
       reasoning_effort: 'high',
       max_completion_tokens: 4096,
     });
@@ -219,14 +220,14 @@ describe('Chat requests', () => {
     expect(body).not.toHaveProperty('max_tokens');
     expect(reasoning.modelName).toBe('gpt-4.1');
 
-    const regular = chat({ ...config, passthrough: { model: 'gpt-4.1' } }, 'o3');
+    const regular = chat({ ...config, passthrough: { model: 'gpt-4.1' } }, 'gpt-5.5');
     reply(answer());
     await regular.callApi('Ready?');
     const ordinary = await request().json();
     expect(ordinary).toMatchObject({ model: 'gpt-4.1', temperature: 0.6, max_tokens: 2048 });
     expect(ordinary).not.toHaveProperty('reasoning_effort');
     expect(ordinary).not.toHaveProperty('max_completion_tokens');
-    expect(regular.modelName).toBe('o3');
+    expect(regular.modelName).toBe('gpt-5.5');
   });
 
   it('keeps separately configured providers independent when they share a YAML config', async () => {
@@ -269,7 +270,7 @@ describe('Chat requests', () => {
   it('forwards nested reasoning options for o-series models', async () => {
     const reasoning = { effort: 'high', summary: 'detailed' } as const;
     reply(answer());
-    await chat({ reasoning }, 'o3').callApi('Ready?');
+    await chat({ apiBaseUrl: proxy, reasoning }, 'o3').callApi('Ready?');
     expect((await request().json()).reasoning).toEqual(reasoning);
   });
 });
@@ -746,19 +747,19 @@ describe('Chat billing', () => {
   });
 
   it.each([
-    [{ service_tier: 'fast' }, {}, 'priority', 0.00081],
-    [{ service_tier: 'flex', passthrough: { service_tier: 'priority' } }, {}, 'priority', 0.00081],
+    [{ service_tier: 'fast' }, {}, 'priority', 0.0024],
+    [{ service_tier: 'flex', passthrough: { service_tier: 'priority' } }, {}, 'priority', 0.0024],
     [
       { service_tier: 'default', passthrough: { service_tier: 'priority' } },
       { service_tier: 'flex' },
       'flex',
-      0.000225,
+      0.0006,
     ],
   ] as const)(
     'bills the effective tier for %j with prompt %j',
     async (config, override, tier, cost) => {
       reply(answer());
-      const result = await chat(config, 'gpt-5-mini').callApi('Ready?', context(override));
+      const result = await chat(config, 'gpt-5.4-mini').callApi('Ready?', context(override));
       expect((await request().json()).service_tier).toBe(tier);
       expect(result.cost).toBeCloseTo(cost, 10);
     },

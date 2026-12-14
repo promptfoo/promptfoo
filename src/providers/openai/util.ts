@@ -324,6 +324,15 @@ const RETIRED_OPENAI_FINE_TUNE_BASES = new Set([
   'o4-mini-2025-04-16',
 ]);
 
+// These Pro IDs defaulted to Responses only on an exact catalog match. A gateway
+// prefix such as vendor/gpt-5-pro used the normal text fallback instead.
+const RETIRED_UNPREFIXED_RESPONSES_MODELS = new Set([
+  'gpt-5-pro',
+  'gpt-5-pro-2025-10-06',
+  'o3-pro',
+  'o3-pro-2025-06-10',
+]);
+
 /**
  * Model IDs whose published OpenAI shutdown dates have passed.
  *
@@ -333,6 +342,22 @@ const RETIRED_OPENAI_FINE_TUNE_BASES = new Set([
 export const RETIRED_OPENAI_MODEL_IDS: ReadonlySet<string> = new Set([
   // https://developers.openai.com/api/docs/deprecations#past-deprecations
   ...RETIRED_OPENAI_FINE_TUNE_BASES,
+  // December 11, 2026 shutdowns.
+  'gpt-5',
+  'gpt-5-2025-08-07',
+  'gpt-5-mini',
+  'gpt-5-mini-2025-08-07',
+  'gpt-5-nano',
+  'gpt-5-nano-2025-08-07',
+  'o3',
+  'o3-2025-04-16',
+  ...RETIRED_UNPREFIXED_RESPONSES_MODELS,
+  // December 1, 2026 shutdowns.
+  'gpt-image-1-mini',
+  'gpt-image-1.5',
+  'gpt-image-1.5-2025-12-16',
+  'chatgpt-image-latest',
+  // Earlier shutdowns.
   'gpt-5.4-cyber',
   'gpt-3.5-turbo-1106',
   'gpt-3.5-turbo-instruct',
@@ -350,6 +375,7 @@ export const RETIRED_OPENAI_MODEL_IDS: ReadonlySet<string> = new Set([
   'dall-e-2',
   'dall-e-3',
   'gpt-4.5-preview',
+  'gpt-4.5-preview-2025-02-27',
   'gpt-4-turbo-preview-completions',
   'gpt-5.2-chat-latest',
   'gpt-5.3-chat-latest',
@@ -763,6 +789,16 @@ const OPENAI_FIRST_PARTY_API_HOSTNAMES = new Set([
   'kr.api.openai.com',
   'gb.api.openai.com',
   'ae.api.openai.com',
+  // https://developers.openai.com/api/docs/guides/mutual-tls
+  'mtls.api.openai.com',
+  'mtls-us.api.openai.com',
+  'mtls-eu.api.openai.com',
+  // https://developers.openai.com/api/docs/guides/private-link
+  'privatelink.enterprise.unified-1.api.openai.com',
+  'southcentralus.privatelink.api.openai.com',
+  'westus.privatelink.api.openai.com',
+  'eastus2.privatelink.api.openai.com',
+  'spaincentral.privatelink.api.openai.com',
 ]);
 
 export function isOpenAiFirstPartyApiUrl(apiUrl?: string): boolean {
@@ -770,7 +806,8 @@ export function isOpenAiFirstPartyApiUrl(apiUrl?: string): boolean {
     return true;
   }
   try {
-    return OPENAI_FIRST_PARTY_API_HOSTNAMES.has(new URL(apiUrl).hostname.toLowerCase());
+    const hostname = new URL(apiUrl).hostname.toLowerCase().replace(/\.$/, '');
+    return OPENAI_FIRST_PARTY_API_HOSTNAMES.has(hostname);
   } catch {
     return false;
   }
@@ -1110,8 +1147,8 @@ export type RetiredOpenAiModelRoute =
 /**
  * Returns the endpoint family historically used by a retired model ID, including gateway prefixes.
  *
- * First-party calls are rejected by {@link assertOpenAiApiModel}; this route is used only after
- * that guard allows a custom OpenAI-compatible endpoint.
+ * {@link assertOpenAiApiModel} checks the effective model first. The original ID can still
+ * select a route for a compatible gateway or a request with a current model override.
  */
 export function getRetiredOpenAiModelRoute(modelName: string): RetiredOpenAiModelRoute | undefined {
   const modelId = modelName.split('/').pop() ?? modelName;
@@ -1122,6 +1159,9 @@ export function getRetiredOpenAiModelRoute(modelName: string): RetiredOpenAiMode
   }
   if (!RETIRED_OPENAI_MODEL_IDS.has(modelId)) {
     return undefined;
+  }
+  if (modelId !== modelName && RETIRED_UNPREFIXED_RESPONSES_MODELS.has(modelId)) {
+    return 'chat';
   }
   if (
     OPENAI_CHAT_AND_RETIRED_MODELS.some(({ id }) => id === modelId) ||

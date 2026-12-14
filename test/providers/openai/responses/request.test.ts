@@ -397,7 +397,7 @@ describe('Responses requests through migrated OpenAI shorthand', () => {
 describe('Responses requests', () => {
   it.each([
     ['o4-mini-deep-research', { apiBaseUrl: gateway, tools: [{ type: 'web_search_preview' }] }],
-    ['gpt-5-pro', {}],
+    ['gpt-5-pro', { apiBaseUrl: gateway }],
     ['gpt-5.5-pro', {}],
   ] satisfies [string, OpenAiResponsesConfig][])(
     'aborts %s after ten minutes',
@@ -620,6 +620,7 @@ describe('Responses requests', () => {
   });
 
   it.each([
+    ['gpt-5-2025-08-07', /has been retired/],
     ['openai/gpt-5.3-codex-spark', /openai:codex-sdk/],
     ['gpt-live-transcribe', /Realtime.*session/],
     ['gpt-live-transcribe-2026-09-01', /Realtime.*session/],

@@ -86,7 +86,7 @@ describe('Responses tool billing', () => {
 
   it('renders search and navigation in order and charges web and file search fees', async () => {
     reply({
-      model: 'gpt-5-mini',
+      model: 'gpt-5.4-mini',
       output: [
         search,
         { ...search, action: { type: 'search', query: 'tax' } },
@@ -96,12 +96,12 @@ describe('Responses tool billing', () => {
       ],
       usage,
     });
-    const provider = responses({ tools: [{ type: 'web_search_preview' }] }, 'gpt-5-mini');
+    const provider = responses({ tools: [{ type: 'web_search_preview' }] }, 'gpt-5.4-mini');
     const result = await provider.callApi('Search');
     expect(result.output).toBe(
       'Web Search: "pricing"\nWeb Search: "tax"\nFinding in page: "rates"\nOpening page: https://example.org',
     );
-    expect(result.cost).toBeCloseTo(0.02295, 10);
+    expect(result.cost).toBeCloseTo(0.0237, 10);
   });
 
   it.each([
@@ -137,18 +137,18 @@ describe('Responses tool billing', () => {
 
   it('bills the served priority tier after requesting flex', async () => {
     reply({
-      model: 'gpt-5-mini',
+      model: 'gpt-5.4-mini',
       service_tier: 'priority',
       output: [createResponseMessage('Done')],
       usage,
     });
-    const provider = responses({ service_tier: 'flex' }, 'gpt-5-mini');
-    expect((await provider.callApi('Question')).cost).toBeCloseTo(0.00081, 10);
+    const provider = responses({ service_tier: 'flex' }, 'gpt-5.4-mini');
+    expect((await provider.callApi('Question')).cost).toBeCloseTo(0.0024, 10);
   });
 
   it('charges tokens alone when only the code interpreter container ID is known', async () => {
     reply({
-      model: 'gpt-5-mini',
+      model: 'gpt-5.4-mini',
       output: [
         {
           type: 'code_interpreter_call',
@@ -163,9 +163,9 @@ describe('Responses tool billing', () => {
       type: 'code_interpreter' as const,
       container: { type: 'auto', memory_limit: '4g' },
     };
-    const provider = responses({ tools: [tool] }, 'gpt-5-mini');
+    const provider = responses({ tools: [tool] }, 'gpt-5.4-mini');
     const result = await provider.callApi('Use Python');
     expect(result.output).toBe('Code Interpreter: print(1)');
-    expect(result.cost).toBeCloseTo(0.00045, 10);
+    expect(result.cost).toBeCloseTo(0.0012, 10);
   });
 });
