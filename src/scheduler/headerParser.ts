@@ -7,46 +7,12 @@ export interface ParsedRateLimitHeaders {
   retryAfterMs?: number; // Relative duration in milliseconds
 }
 
-// ============================================================================
-// Header names by provider
-// ============================================================================
-
-// OpenAI-style headers (also used by Azure, many OpenAI-compatible APIs)
-const OPENAI_HEADERS = {
-  remainingRequests: 'x-ratelimit-remaining-requests',
-  remainingTokens: 'x-ratelimit-remaining-tokens',
-  limitRequests: 'x-ratelimit-limit-requests',
-  limitTokens: 'x-ratelimit-limit-tokens',
-  resetRequests: 'x-ratelimit-reset-requests',
-  resetTokens: 'x-ratelimit-reset-tokens',
-} as const;
-
-// Anthropic-style headers
-const ANTHROPIC_HEADERS = {
-  remainingRequests: 'anthropic-ratelimit-requests-remaining',
-  remainingTokens: 'anthropic-ratelimit-tokens-remaining',
-  limitRequests: 'anthropic-ratelimit-requests-limit',
-  limitTokens: 'anthropic-ratelimit-tokens-limit',
-  resetRequests: 'anthropic-ratelimit-requests-reset',
-  resetTokens: 'anthropic-ratelimit-tokens-reset',
-} as const;
-
-// Standard/generic headers (RFC 6585 style)
-const STANDARD_HEADERS = {
-  remaining: 'ratelimit-remaining',
-  limit: 'ratelimit-limit',
-  reset: 'ratelimit-reset',
-  // Fallback variants
-  remainingAlt: 'x-ratelimit-remaining',
-  limitAlt: 'x-ratelimit-limit',
-  resetAlt: 'x-ratelimit-reset',
-} as const;
-
 /**
  * Parse rate limit headers from response.
  */
 export function parseRateLimitHeaders(
   headers: Record<string, string>,
+  now = Date.now(),
   {
     purpose = 'window',
     unixSecondGraceMs = 0,
@@ -60,64 +26,58 @@ export function parseRateLimitHeaders(
 
   // --- Remaining counts (ordered: OpenAI, Anthropic, Standard) ---
   result.remainingRequests = parseFirstMatch(h, [
-    OPENAI_HEADERS.remainingRequests,
-    ANTHROPIC_HEADERS.remainingRequests,
-    STANDARD_HEADERS.remainingAlt,
-    STANDARD_HEADERS.remaining,
+    'x-ratelimit-remaining-requests',
+    'anthropic-ratelimit-requests-remaining',
+    'x-ratelimit-remaining',
+    'ratelimit-remaining',
   ]);
 
   result.remainingTokens = parseFirstMatch(h, [
-    OPENAI_HEADERS.remainingTokens,
-    ANTHROPIC_HEADERS.remainingTokens,
+    'x-ratelimit-remaining-tokens',
+    'anthropic-ratelimit-tokens-remaining',
   ]);
 
   // --- Limits (ordered: OpenAI, Anthropic, Standard) ---
   result.limitRequests = parseFirstMatch(h, [
-    OPENAI_HEADERS.limitRequests,
-    ANTHROPIC_HEADERS.limitRequests,
-    STANDARD_HEADERS.limitAlt,
-    STANDARD_HEADERS.limit,
+    'x-ratelimit-limit-requests',
+    'anthropic-ratelimit-requests-limit',
+    'x-ratelimit-limit',
+    'ratelimit-limit',
   ]);
 
   result.limitTokens = parseFirstMatch(h, [
-    OPENAI_HEADERS.limitTokens,
-    ANTHROPIC_HEADERS.limitTokens,
+    'x-ratelimit-limit-tokens',
+    'anthropic-ratelimit-tokens-limit',
   ]);
 
-  // --- Retry-After ---
-  if (h['retry-after-ms'] !== undefined) {
-    const ms = Number.parseInt(h['retry-after-ms'], 10);
-    // Accept 0 as valid (means "retry immediately")
-    if (Number.isFinite(ms) && ms >= 0) {
-      result.retryAfterMs = ms;
-    }
-  }
-
-  if (result.retryAfterMs === undefined && h['retry-after'] !== undefined) {
-    const parsed = parseRetryAfter(h['retry-after']);
-    if (parsed !== null) {
-      result.retryAfterMs = parsed;
-    }
+  const retryAfterMs = parseRetryHeaders(h, (value) => value !== undefined, now);
+  if (retryAfterMs !== null) {
+    result.retryAfterMs = retryAfterMs;
   }
 
   // Retry-After applies to a throttle. A proxy can also add it to successful
   // responses, in which case the quota's own reset is authoritative.
   if (purpose === 'retry' && result.retryAfterMs !== undefined) {
-    result.resetAt = Date.now() + result.retryAfterMs;
+    result.resetAt = now + result.retryAfterMs;
     return result;
   }
 
   const requests = parseFirstReset(
     h,
     [
-      OPENAI_HEADERS.resetRequests,
-      ANTHROPIC_HEADERS.resetRequests,
-      STANDARD_HEADERS.resetAlt,
-      STANDARD_HEADERS.reset,
+      'x-ratelimit-reset-requests',
+      'anthropic-ratelimit-requests-reset',
+      'x-ratelimit-reset',
+      'ratelimit-reset',
     ],
+    now,
     unixSecondGraceMs,
   );
-  const tokens = parseFirstReset(h, [OPENAI_HEADERS.resetTokens, ANTHROPIC_HEADERS.resetTokens]);
+  const tokens = parseFirstReset(
+    h,
+    ['x-ratelimit-reset-tokens', 'anthropic-ratelimit-tokens-reset'],
+    now,
+  );
   const resets = [
     { remaining: result.remainingRequests, at: requests },
     { remaining: result.remainingTokens, at: tokens },
@@ -134,10 +94,10 @@ export function parseRateLimitHeaders(
     // will recover. Classify errors before applying any cap to a retry.
     result.resetAt = purpose === 'classification' ? Math.max(...times) : Math.min(...times);
     if (purpose === 'retry') {
-      result.resetAt = Math.min(result.resetAt, Date.now() + DEFAULT_RATE_LIMIT_WAIT_MS);
+      result.resetAt = Math.min(result.resetAt, now + DEFAULT_RATE_LIMIT_WAIT_MS);
     }
   } else if (result.retryAfterMs !== undefined) {
-    result.resetAt = Date.now() + result.retryAfterMs;
+    result.resetAt = now + result.retryAfterMs;
   }
 
   return result;
@@ -149,13 +109,15 @@ export const DEFAULT_RATE_LIMIT_WAIT_MS = 60_000;
 function parseFirstReset(
   headers: Record<string, string>,
   names: string[],
+  now: number,
   unixSecondGraceMs = 0,
 ): number | undefined {
   for (const name of names) {
     if (headers[name] !== undefined) {
       const parsed = parseResetTime(
         headers[name],
-        name === STANDARD_HEADERS.resetAlt ? unixSecondGraceMs : 0,
+        now,
+        name === 'x-ratelimit-reset' ? unixSecondGraceMs : 0,
       );
       if (parsed !== null) {
         return parsed;
@@ -165,12 +127,32 @@ function parseFirstReset(
   return undefined;
 }
 
+// Legacy provider metadata can contain falsy non-string values. Ignore them,
+// while still accepting the string '0' for an immediate retry.
+export function parseProviderRetryAfter(headers: Record<string, string>): number | null {
+  return parseRetryHeaders(lowercaseKeys(headers), Boolean);
+}
+
+function parseRetryHeaders(
+  headers: Record<string, string>,
+  isPresent: (value: string | undefined) => boolean,
+  now = Date.now(),
+): number | null {
+  if (isPresent(headers['retry-after-ms'])) {
+    const ms = Number.parseInt(headers['retry-after-ms'], 10);
+    if (Number.isFinite(ms) && ms >= 0) {
+      return ms;
+    }
+  }
+  return isPresent(headers['retry-after']) ? parseRetryAfter(headers['retry-after'], now) : null;
+}
+
 /**
  * Parse Retry-After header value.
  * Returns duration in milliseconds.
  * Exported for integration use.
  */
-export function parseRetryAfter(value: string): number | null {
+export function parseRetryAfter(value: string, now = Date.now()): number | null {
   // Try as integer seconds (must be non-negative)
   const seconds = Number.parseInt(value, 10);
   const durationMs = seconds * 1000;
@@ -186,7 +168,7 @@ export function parseRetryAfter(value: string): number | null {
   // Try HTTP-date format
   const httpDate = parseHttpDate(value);
   if (httpDate !== null) {
-    return Math.max(0, httpDate - Date.now());
+    return Math.max(0, httpDate - now);
   }
 
   return null;
@@ -220,11 +202,11 @@ const BARE_NUMBER_RE = /^\d+(?:\.\d+)?$/;
  * Parse reset time from various formats.
  * Returns absolute Unix timestamp in milliseconds.
  */
-function parseResetTime(value: string, unixSecondGraceMs: number): number | null {
+function parseResetTime(value: string, now: number, unixSecondGraceMs: number): number | null {
   // Try duration format first (e.g., "1s", "100ms", "1m30s")
   const durationMs = parseDuration(value);
   if (durationMs !== null) {
-    return Date.now() + durationMs;
+    return now + durationMs;
   }
 
   // Try as numeric, but only when the whole value is a bare number
@@ -236,7 +218,7 @@ function parseResetTime(value: string, unixSecondGraceMs: number): number | null
       // - 1-10 billion: Unix seconds (10 digits)
       // - > 10 billion: Unix milliseconds (13 digits)
       if (num < 1_000_000_000) {
-        return Date.now() + num * 1000;
+        return now + num * 1000;
       } else if (num < 10_000_000_000) {
         return num * 1000 + unixSecondGraceMs;
       } else {

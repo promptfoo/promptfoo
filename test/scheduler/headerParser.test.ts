@@ -20,6 +20,19 @@ beforeEach(() => {
   vi.stubEnv('PROMPTFOO_SCHEDULER_QUEUE_TIMEOUT_MS', '8000000');
 });
 
+it('anchors relative quota windows and retry delays to header receipt', () => {
+  const received = now - 10_000;
+  const headers = {
+    'x-ratelimit-remaining-tokens': '0',
+    'x-ratelimit-reset-tokens': '5s',
+    'retry-after': '3',
+  };
+  expect(parseRateLimitHeaders(headers, received).resetAt).toBe(received + 5_000);
+  expect(parseRateLimitHeaders(headers, received, { purpose: 'retry' }).resetAt).toBe(
+    received + 3_000,
+  );
+});
+
 const dayWindow = {
   'x-ratelimit-limit-requests': '1000',
   'x-ratelimit-remaining-requests': '970',
