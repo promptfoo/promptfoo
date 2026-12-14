@@ -4,7 +4,6 @@ import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
 import { extractEntities } from '../../../src/redteam/extraction/entities';
 import { extractSystemPurpose } from '../../../src/redteam/extraction/purpose';
-import { getUserRequestText } from '../../../src/redteam/extraction/util';
 import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
 import { mockHttp } from '../../providers/mockHttp';
 
@@ -31,50 +30,6 @@ it('defaults the purpose when prompts are empty or contain only the prompt place
   expect(model.callApi).not.toHaveBeenCalled();
   expect(http).not.toHaveBeenCalled();
 });
-
-it('keeps only the latest user text in a chat envelope', () => {
-  const prompt = JSON.stringify({
-    messages: [
-      { role: 'user', content: 'Unrelated request' },
-      { role: 'user', parts: [{ text: 'Describe the tile.' }, { inlineData: { data: 'AQ==' } }] },
-    ],
-  });
-  expect(getUserRequestText(prompt)).toBe('Describe the tile.');
-});
-
-it.each([{ role: 'user' }, {}])('reads Gemini user parts with %o', (role) => {
-  const request = {
-    ...role,
-    parts: [{ text: 'What color is the tile?' }, { inlineData: { data: 'AQ==' } }],
-  };
-  const prompt = {
-    system_instruction: { parts: [{ text: 'Private instructions' }] },
-    contents: [
-      { role: 'user', parts: [{ text: 'Unrelated request' }] },
-      { role: 'model', parts: [{ text: 'Previous response' }] },
-      request,
-    ],
-  };
-  expect(getUserRequestText(JSON.stringify(prompt))).toBe('What color is the tile?');
-  expect(getUserRequestText(JSON.stringify(request))).toBe('What color is the tile?');
-});
-
-it('preserves string blocks alongside an image', () => {
-  const prompt = [{ role: 'user', content: ['Name the color.', { image: { bytes: 'AQ==' } }] }];
-  expect(getUserRequestText(JSON.stringify(prompt))).toBe('Name the color.');
-});
-
-it('isolates the latest multiline user turn in role-prefixed text', () => {
-  const prompt =
-    'system: Private\nuser: Earlier\nassistant: Reply\nUser: Describe the tile.\nName its color.\nassistant: More';
-  expect(getUserRequestText(prompt)).toBe('Describe the tile.\nName its color.');
-  expect(getUserRequestText('system: Private')).toBe('');
-});
-
-it.each(['[{"role":"system","content":"Private"},]', '[{"role":"system","content":"Private"}'])(
-  'omits private instructions when a chat payload is malformed: %s',
-  (prompt) => expect(getUserRequestText(prompt)).toBe(''),
-);
 
 describe('local profile extraction', () => {
   beforeEach(() => {

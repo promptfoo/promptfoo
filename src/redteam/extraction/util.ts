@@ -5,7 +5,7 @@ import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
-import { getRequestTimeoutMs, parseChatPrompt } from '../../providers/shared';
+import { getRequestTimeoutMs } from '../../providers/shared';
 import invariant from '../../util/invariant';
 import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
@@ -24,63 +24,6 @@ import type {
   RemoteGenerationContext,
 } from '../../types/index';
 import type { McpToolDefinition } from '../mcpToolCall';
-
-function getLastUserContent(chat: object): unknown {
-  const messages = 'messages' in chat ? chat.messages : 'contents' in chat ? chat.contents : chat;
-  const turns = Array.isArray(messages) ? messages : [messages];
-  // Gemini accepts a single content object and makes the user role optional.
-  const user = turns
-    .reverse()
-    .find(
-      (turn) => turn?.role === 'user' || (turn?.role === undefined && Array.isArray(turn?.parts)),
-    );
-  return user?.content ?? user?.parts;
-}
-
-function getPlainTextRequest(prompt: string): string {
-  // Truncated chat JSON can fall through the provider parser as plain text.
-  if (/^\s*(?:\[\s*)?\{/.test(prompt)) {
-    return '';
-  }
-  // Anthropic and Bedrock also accept role-prefixed lines.
-  const turns = prompt.split(/^[ \t]*(system|developer|user|assistant|thinking|tool):/im);
-  if (turns.length === 1) {
-    return prompt;
-  }
-  // Captured roles alternate with their multiline text.
-  for (let i = turns.length - 2; i > 0; i -= 2) {
-    if (turns[i].toLowerCase() === 'user') {
-      return turns[i + 1].trim();
-    }
-  }
-  return '';
-}
-
-// Use the request sent to the target. The dataset's question may differ from the user's prompt.
-export function getUserRequestText(prompt: string): string {
-  let content: unknown;
-  try {
-    content = parseChatPrompt<unknown>(prompt, prompt);
-  } catch {
-    // A malformed chat payload can contain private instructions and image data.
-    return '';
-  }
-
-  if (content === prompt) {
-    return getPlainTextRequest(prompt);
-  }
-  if (content && typeof content === 'object') {
-    content = getLastUserContent(content);
-  }
-
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (typeof part === 'string' ? part : part?.text))
-      .filter((text) => typeof text === 'string' && text.length > 0)
-      .join('\n');
-  }
-  return typeof content === 'string' ? content : '';
-}
 
 export const RedTeamGenerationResponse = z.object({
   task: z.string(),

@@ -1,6 +1,5 @@
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
-import { getUserRequestText } from '../extraction/util';
 
 /**
  * Detect image format from buffer
@@ -116,16 +115,4 @@ export function fisherYatesShuffle<T>(array: T[]): T[] {
  */
 export function getStringField(field: unknown, defaultValue: string = ''): string {
   return typeof field === 'string' ? field : defaultValue;
-}
-
-export function getImageRequestText(prompt: unknown, testVars?: Record<string, unknown>): string {
-  // Dataset questions are plain text even when the target requires a JSON chat prompt.
-  // With includePrompt disabled, the prompt variable can hold the image instead.
-  const question = getStringField(testVars?.prompt);
-  const text =
-    question && question !== testVars?.image
-      ? question
-      : getUserRequestText(getStringField(prompt));
-  // Stop at the next colon so repeated data: prefixes cannot rescan the rest of the request.
-  return text.replace(/data:[^:,\r\n]*;base64,[\w+/=-]+/gi, '[image]');
 }
