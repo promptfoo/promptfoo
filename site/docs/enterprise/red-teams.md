@@ -15,7 +15,7 @@ keywords:
 
 When using Promptfoo-hosted services, your browser and CLI need access to the relevant `*.promptfoo.app` endpoints. If you use a proxy or VPN, see [remote generation troubleshooting](/docs/red-team/troubleshooting/remote-generation/) for connectivity checks.
 
-On-prem deployments use your organization's app, API, and authentication URLs. The scan runner must reach the target and the configured inference providers. Access to Promptfoo-hosted generation is needed only when your deployment is configured to use it.
+On-prem deployments use your organization's app, API, and authentication URLs. The scan runner must reach the target and the configured inference providers. Without a configured **Red Team Provider**, an on-prem deployment sends generation requests to Promptfoo-hosted inference by default and needs outbound access to `api.promptfoo.app`.
 
 ## Creating Targets
 
