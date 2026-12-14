@@ -1,3 +1,4 @@
+import { hasMagic } from 'glob/raw';
 import {
   isAudioFile,
   isImageFile,
@@ -66,7 +67,14 @@ export function parseFileUrl(
   const rubyEnd = filePath.lastIndexOf('.rb:');
   if (rubyEnd >= 0 && !fileExists?.(filePath)) {
     const method = filePath.slice(rubyEnd + 4);
-    if (!/[:\\/]/.test(method.replace(/::/g, ''))) {
+    // A wildcard after .rb: is data, not a Ruby method, so the caller can
+    // still expand it as a glob. A trailing ? or ! is a valid predicate/bang
+    // method name; strip it before asking whether the suffix is a glob.
+    const methodBody = method.replace(/[?!]$/, '');
+    if (
+      !/[:\\/]/.test(method.replace(/::/g, '')) &&
+      !hasMagic(methodBody, { windowsPathsNoEscape: true })
+    ) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };
     }
   }

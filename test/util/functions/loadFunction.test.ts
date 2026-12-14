@@ -134,6 +134,16 @@ describe('parseFileUrl', () => {
     });
   });
 
+  it('keeps a data glob after a .rb: prefix and Ruby predicate names', () => {
+    expect(parseFileUrl('file:///path/to/report.rb:*.json')).toEqual({
+      filePath: '/path/to/report.rb:*.json',
+    });
+    expect(parseFileUrl('file:///path/to/assert.rb:valid?')).toEqual({
+      filePath: '/path/to/assert.rb',
+      functionName: 'valid?',
+    });
+  });
+
   it('keeps colons in data filenames and directory names', () => {
     expect(parseFileUrl('file:///path/to/data:part.json')).toEqual({
       filePath: '/path/to/data:part.json',

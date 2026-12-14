@@ -84,6 +84,7 @@ let restoreEnv: (() => void) | undefined;
 const originalBasePath = cliState.basePath;
 const files = setupTempFiles();
 const { write } = files;
+const posixIt = it.runIf(process.platform !== 'win32');
 
 beforeEach(() => {
   base = files.directory;
@@ -167,6 +168,13 @@ describe('maybeLoadFromExternalFile', () => {
     write('cases[ab].json', '"literal"');
     write('casesa.json', '"other"');
     expect(maybeLoadFromExternalFile('file://cases[ab].json')).toBe('literal');
+  });
+
+  posixIt('expands a data glob after a .rb: prefix instead of treating it as a Ruby method', () => {
+    write('report.rb:2026-05-27.json', '{"id":1}');
+    write('report.rb:2026-05-28.json', '{"id":2}');
+    const result = maybeLoadFromExternalFile('file://report.rb:*.json');
+    expect(result).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
   });
 
   it('distinguishes an unreadable path, a missing file and an unmatched glob', () => {
