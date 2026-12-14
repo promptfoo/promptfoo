@@ -26,4 +26,7 @@ it('refreshes distinct-case and row counts after single and bulk result writes (
   expect(await counts(other.id)).toEqual({ cases: 1, rows: 1 });
   await record.addResult(row(9, 0));
   expect(await counts(record.id)).toEqual({ cases: 3, rows: 5 });
+  await record.delete();
+  expect(await counts(record.id)).toEqual({ cases: 0, rows: 0 });
+  expect(await counts(other.id)).toEqual({ cases: 1, rows: 1 });
 });
