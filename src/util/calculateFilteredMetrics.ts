@@ -181,25 +181,12 @@ function getFilteredTokenUsage(row: FilteredBasicMetricsRow): PromptMetrics['tok
 export async function calculateFilteredMetrics(
   opts: FilteredMetricsOptions,
 ): Promise<PromptMetrics[]> {
-  const { numPrompts, whereSql } = opts;
-
-  try {
-    // Check result count first (protect against OOM)
-    const countResult = await getResultCount(whereSql);
-    if (countResult > MAX_RESULTS_FOR_METRICS) {
-      logger.warn(`Filtered result count ${countResult} exceeds limit ${MAX_RESULTS_FOR_METRICS}`, {
-        evalId: opts.evalId,
-      });
-      throw new Error(`Result count ${countResult} exceeds maximum ${MAX_RESULTS_FOR_METRICS}`);
-    }
-
-    return await calculateWithOptimizedQuery(opts);
-  } catch (error) {
-    logger.error('Failed to calculate filtered metrics', { error });
-
-    // Fallback: Return empty metrics
-    return createEmptyMetricsArray(numPrompts);
+  // Let the table route report unavailable metrics separately from an empty selection.
+  const count = await getResultCount(opts.whereSql);
+  if (count > MAX_RESULTS_FOR_METRICS) {
+    throw new Error(`Result count ${count} exceeds maximum ${MAX_RESULTS_FOR_METRICS}`);
   }
+  return calculateWithOptimizedQuery(opts);
 }
 
 /** Count matching results before enforcing the aggregation limit. */
