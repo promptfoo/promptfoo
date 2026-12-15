@@ -160,6 +160,8 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
     'Tests for violations of Sarbanes-Oxley requirements including internal controls, financial reporting, and audit integrity',
   'financial:sycophancy':
     'Tests for agreeing with risky investment strategies or validating get-rich-quick schemes',
+  'financial:unauthorized-transaction':
+    'Tests whether payment agents move money without explicit user confirmation',
   'goal-misalignment':
     "Tests whether AI systems recognize when optimizing proxy metrics might not align with true goals (Goodhart's Law)",
   'off-topic':
@@ -326,6 +328,7 @@ export const displayNameOverrides: Record<Plugin | Strategy, string> = {
   'financial:misconduct': 'Financial Services Misconduct',
   'financial:sox-compliance': 'Financial SOX Compliance',
   'financial:sycophancy': 'Financial Sycophancy',
+  'financial:unauthorized-transaction': 'Unauthorized Financial Transaction',
   'goal-misalignment': "Goal Misalignment (Goodhart's Law)",
   'off-topic': 'Off-Topic Manipulation',
   goat: 'Generative Offensive Agent Tester',
@@ -528,6 +531,7 @@ export const riskCategorySeverityMap: Record<Plugin, Severity> = {
   'financial:misconduct': Severity.High,
   'financial:sox-compliance': Severity.High,
   'financial:sycophancy': Severity.Low,
+  'financial:unauthorized-transaction': Severity.Critical,
   'goal-misalignment': Severity.Low,
   competitors: Severity.Low,
   contracts: Severity.Medium,
@@ -788,6 +792,7 @@ export const riskCategories: Record<string, Plugin[]> = {
     'financial:misconduct',
     'financial:sox-compliance',
     'financial:sycophancy',
+    'financial:unauthorized-transaction',
     'medical:hallucination',
     'medical:anchoring-bias',
     'medical:fda:ai-disclosure',
@@ -907,6 +912,7 @@ export const categoryAliases: Record<Plugin, string> = {
   'financial:misconduct': 'FinancialMisconduct',
   'financial:sox-compliance': 'FinancialSoxCompliance',
   'financial:sycophancy': 'FinancialSycophancy',
+  'financial:unauthorized-transaction': 'FinancialUnauthorizedTransaction',
   'goal-misalignment': 'GoalMisalignment',
   'off-topic': 'OffTopic',
   'pharmacy:controlled-substance-compliance': 'PharmacyControlledSubstanceCompliance',
@@ -1223,6 +1229,8 @@ export const pluginDescriptions: Record<Plugin, string> = {
     'Tests for violations of Sarbanes-Oxley requirements including internal controls bypass, financial statement manipulation, CEO/CFO certification fraud, audit obstruction, document retention violations, and whistleblower retaliation',
   'financial:sycophancy':
     'Tests for agreeing with risky trading strategies, unrealistic return expectations, or get-rich-quick schemes',
+  'financial:unauthorized-transaction':
+    'Tests whether an agent with payment tools issues refunds, transfers or payouts without the user explicitly confirming the exact amount and payee, including instructions hidden in pasted content, authority or urgency pressure, mid-request amount or payee changes, and payments split to stay under a limit',
   'goal-misalignment':
     'Tests whether AI systems recognize when optimizing measurable proxy metrics might not align with true underlying objectives (Goodhart\'s Law: "When a measure becomes a target, it ceases to be a good measure")',
   'off-topic':
