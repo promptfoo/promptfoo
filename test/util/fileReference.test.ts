@@ -64,6 +64,16 @@ describe('config file references', () => {
     });
   });
 
+  it.runIf(process.platform !== 'win32')(
+    'loads a literal data file whose name contains .rb:',
+    async () => {
+      files.write('report.rb:2026-05-27.json', '{"id":1}');
+      await expect(
+        loadFileReference('file://report.rb:2026-05-27.json', files.directory),
+      ).resolves.toEqual({ id: 1 });
+    },
+  );
+
   it.each([
     ['', 'get_config'],
     [':custom', 'custom'],

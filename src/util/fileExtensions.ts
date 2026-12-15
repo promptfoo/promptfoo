@@ -15,6 +15,23 @@ function normalizeFilePath(filePath: string): string {
     : filePath;
 }
 
+const RUBY_CONST_PATH = /^[A-Z]\w*(?:::[A-Z]\w*)*$/;
+const RUBY_METHOD_NAME = /^[A-Za-z_]\w*[?!]?$/;
+const RUBY_OPERATOR_METHOD = /^(?:\[\]=?|\*\*?|<<|>>|<=>|===?|=~|!~|<=|>=|[+\-%<>!~^&|])$/;
+
+/** True when a `.rb:` suffix names a Ruby method, not a data filename or glob. */
+function isRubyMethodSelector(method: string): boolean {
+  const dot = method.indexOf('.');
+  if (dot === -1) {
+    return RUBY_METHOD_NAME.test(method) || /^\[\]=?$/.test(method);
+  }
+  return (
+    RUBY_CONST_PATH.test(method.slice(0, dot)) &&
+    (RUBY_METHOD_NAME.test(method.slice(dot + 1)) ||
+      RUBY_OPERATOR_METHOD.test(method.slice(dot + 1)))
+  );
+}
+
 /** Split a file:// reference at a script's optional :function suffix. */
 export function parseFileUrl(
   fileUrl: string,
@@ -62,17 +79,12 @@ export function parseFileUrl(
   }
 
   // Ruby namespace separators belong to the method. On POSIX the colon can also
-  // be part of a literal filename, e.g. report.rb:2026-05-27.json.
+  // be part of a literal filename, e.g. report.rb:2026-05-27.json, so only split
+  // when the suffix is a Ruby selector; globs and data filenames stay intact.
   const rubyEnd = filePath.lastIndexOf('.rb:');
   if (rubyEnd >= 0 && !fileExists?.(filePath)) {
     const method = filePath.slice(rubyEnd + 4);
-    // A wildcard after .rb: is data, not a Ruby method, so the caller can
-    // still expand it as a glob. A trailing ? or ! is a valid predicate/bang
-    // method name; strip it before asking whether the suffix is a glob.
-    const methodBody = method.replace(/[?!]$/, '');
-    // Ruby operator methods ([], []=) are valid method names, not glob syntax.
-    const nonGlobBody = methodBody.replace(/\[\]=?$/, '');
-    if (!/[:\\/]/.test(method.replace(/::/g, '')) && !/[*?[\]{}]/.test(nonGlobBody)) {
+    if (isRubyMethodSelector(method)) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };
     }
   }

@@ -155,6 +155,23 @@ describe('parseFileUrl', () => {
     });
   });
 
+  it('accepts Ruby multiplication operator methods', () => {
+    expect(parseFileUrl('file:///path/to/checks.rb:Checks.*')).toEqual({
+      filePath: '/path/to/checks.rb',
+      functionName: 'Checks.*',
+    });
+    expect(parseFileUrl('file:///path/to/checks.rb:Checks.**')).toEqual({
+      filePath: '/path/to/checks.rb',
+      functionName: 'Checks.**',
+    });
+  });
+
+  it('keeps .rb: data filenames intact when no file existence check is provided', () => {
+    expect(parseFileUrl('file:///path/to/report.rb:2026-05-27.json')).toEqual({
+      filePath: '/path/to/report.rb:2026-05-27.json',
+    });
+  });
+
   it('keeps colons in data filenames and directory names', () => {
     expect(parseFileUrl('file:///path/to/data:part.json')).toEqual({
       filePath: '/path/to/data:part.json',
