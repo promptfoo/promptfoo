@@ -259,6 +259,8 @@ Control Claude Agent SDK's permissions for modifying files and running system co
 
 Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is omitted, including with SDK 0.3.286 and later. Set `permission_mode: auto` to opt into automatic permission classification.
 
+With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check is unavailable. If the SDK marks the turn as an error, Promptfoo returns a provider error and skips the response cache. Check `metadata.permissionDenials` for `auto_mode_unchecked` to see which calls could not be checked.
+
 | Mode                | Description                                                           |
 | ------------------- | --------------------------------------------------------------------- |
 | `default`           | Standard permissions                                                  |

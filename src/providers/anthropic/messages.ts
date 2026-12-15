@@ -1089,10 +1089,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(config.metadata ? { metadata: config.metadata } : {}),
       ...(allTools.length > 0 ? { tools: allTools as any } : {}),
       ...(resolvedToolChoice ? { tool_choice: resolvedToolChoice } : {}),
-      // The pinned SDK forwards between_tools unchanged but does not yet type it.
-      ...(resolvedThinking
-        ? { thinking: resolvedThinking as Anthropic.Messages.ThinkingConfigParam }
-        : {}),
+      ...(resolvedThinking ? { thinking: resolvedThinking } : {}),
       ...(processedOutputFormat || effort
         ? {
             output_config: {
