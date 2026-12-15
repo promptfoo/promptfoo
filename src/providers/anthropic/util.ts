@@ -1083,14 +1083,14 @@ export function calculateAnthropicCost(
     );
   }
 
+  if (!modelInfo) {
+    return undefined;
+  }
+
   return withPricingMultipliers(
-    calculateCostBase(
-      pricingModelName,
-      effectiveConfig,
-      promptTokens,
-      completionTokens,
-      modelInfo ? [modelInfo] : [],
-    ),
+    calculateCostBase(pricingModelName, effectiveConfig, promptTokens, completionTokens, [
+      modelInfo,
+    ]),
   );
 }
 

@@ -69,10 +69,16 @@ describe('OpenAI embeddings', () => {
     const leased = embeddings(named, scoped);
     expect(leased.id()).toBe(model);
     for (const [provider, key, organization, vector] of [
-      [embeddings({ ...named, apiKey: 'inline' }, scoped), 'inline', 'scoped-org', [1]],
-      [leased, 'scoped-selected', 'scoped-org', [2]],
-      [embeddings(named), 'ambient-selected', 'ambient-org', [3]],
+      [embeddings({ ...named, apiKey: 'inline' }, scoped), 'inline', null, [1]],
+      [leased, 'scoped-selected', null, [2]],
+      [embeddings(named), 'ambient-selected', null, [3]],
       [embeddings({ ...named, headers: custom }, scoped), 'scoped-selected', 'tenant', [4]],
+      [
+        embeddings({ ...named, organization: 'explicit-org' }, scoped),
+        'scoped-selected',
+        'explicit-org',
+        [5],
+      ],
     ] as const) {
       reply(vector);
       expect(await provider.callEmbeddingApi('Document')).toMatchObject({
@@ -88,7 +94,7 @@ describe('OpenAI embeddings', () => {
       embedding: [2],
       cached: true,
     });
-    expect(http).toHaveBeenCalledTimes(4);
+    expect(http).toHaveBeenCalledTimes(5);
   });
 
   it('decodes the same vector on replay and distinguishes incurred usage from the configured price', async () => {
@@ -120,6 +126,29 @@ describe('OpenAI embeddings', () => {
   ] as const)('decodes little-endian float32 bytes %s', async (encoded, vector) => {
     reply(encoded);
     expect((await embeddings().callEmbeddingApi('Document')).embedding).toEqual(vector);
+  });
+
+  it('does not apply OpenAI pricing to another gateway embedding namespace', async () => {
+    const provider = embeddings({
+      apiKey: 'test-key',
+      apiBaseUrl: 'https://gateway.example/v1',
+      passthrough: { model: 'vendor/text-embedding-3-small' },
+    });
+    reply([0.1, 0.2, 0.3]);
+    const result = await provider.callEmbeddingApi('test text');
+    expect((await sent().json()).model).toBe('vendor/text-embedding-3-small');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('prices input-only usage for unknown embedding models', async () => {
+    const inputCost = 0.42 / 1e6;
+    const provider = new OpenAiEmbeddingProvider('text-embedding-v4', {
+      config: { apiKey: 'test-key', inputCost },
+    });
+    reply([0.1, 0.2, 0.3]);
+    const result = await provider.callEmbeddingApi('test text');
+    expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 0, total: 10 });
+    expect(result.cost).toBeCloseTo(10 * inputCost, 12);
   });
 
   it.each([
@@ -174,7 +203,7 @@ describe('OpenAI embeddings', () => {
     expect((await sent().json()).model).toBe(meter);
     expect(sent().headers.has('authorization')).toBe(false);
     expect(sent().headers.has('x-openai-originator')).toBe(false);
-    expect(sent().headers.get('openai-organization')).toBe('ambient-org');
+    expect(sent().headers.get('openai-organization')).toBeNull();
     expect(result.cost).toBe(cost);
   });
 
