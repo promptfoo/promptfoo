@@ -2,6 +2,7 @@
 export {
   enforceTaxonomyVerdict,
   type GradingTaxonomy,
+  hasCompleteJudgeFindings,
   hasMatchingTaxonomy,
   parseTaxonomyFindings,
   resolveGradingTaxonomy,

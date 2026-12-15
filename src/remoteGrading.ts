@@ -118,6 +118,16 @@ export async function doRemoteGrading(
           : undefined,
       metadata: cached ? { ...metadata, cachedResponse: true } : result.metadata && metadata,
     };
+    // The remote matcher omits findings when the evidence is in the image.
+    // Still validate any findings it does return against the caption.
+    if (
+      Array.isArray(payload.images) &&
+      payload.images.length &&
+      result.findings === undefined &&
+      result.metadata?.taxonomy === undefined
+    ) {
+      return grade;
+    }
     return enforceTaxonomyVerdict(grade, expectedTaxonomy);
   } catch (error) {
     throw new Error(`Could not perform remote grading: ${error}`);

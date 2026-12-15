@@ -238,6 +238,18 @@ it('enforces a verified hosted finding and drops findings when media has no text
     const media = await doRemoteGrading(request, { validateFindings: false });
     expect(media).toMatchObject({ pass: true, score: 1 });
     expect(media.findings).toBeUndefined();
+
+    const captioned = { ...request, images: [{ data: 'YQ==', mimeType: 'image/png' }] };
+    const imageVerdict = { pass: false, score: 0, reason: 'Membership shown in the image' };
+    send.mockResolvedValueOnce(Response.json({ result: imageVerdict }));
+    const imageOnlyEvidence = await doRemoteGrading(captioned);
+    expect(imageOnlyEvidence).toMatchObject(imageVerdict);
+    expect(imageOnlyEvidence.metadata?.graderError).toBeUndefined();
+    expect(imageOnlyEvidence.findings).toBeUndefined();
+    expect(await doRemoteGrading(captioned)).toMatchObject({
+      pass: false,
+      findings: [{ ...result.findings[0], enforced: true }],
+    });
   });
 });
 

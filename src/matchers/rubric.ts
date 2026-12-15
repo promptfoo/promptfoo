@@ -14,6 +14,7 @@ import {
   type GradingConfig,
   type GradingResult,
   type GradingTaxonomy,
+  hasCompleteJudgeFindings,
   type ImageOutput,
   type ProviderResponse,
   parseTaxonomyFindings,
@@ -872,6 +873,32 @@ function deriveVerdictFromGrader(
   return { pass, score };
 }
 
+function resolveGradingFindings(
+  raw: unknown,
+  taxonomy: GradingTaxonomy | undefined,
+  output: string | undefined,
+  mediaAttached: boolean,
+) {
+  if (!taxonomy || output === undefined) {
+    return {};
+  }
+
+  const findings = parseTaxonomyFindings(raw, taxonomy, output);
+  if (findings) {
+    return { findings, taxonomy };
+  }
+  // A complete classification can quote the attachment instead of the caption.
+  // Keep the judge's verdict without inventing text offsets for that evidence.
+  if (mediaAttached && hasCompleteJudgeFindings(raw, taxonomy)) {
+    return {};
+  }
+
+  logger.warn(
+    `Omitting invalid or incomplete findings for taxonomy ${taxonomy.id} v${taxonomy.version}`,
+  );
+  return { taxonomy };
+}
+
 export async function runJsonGradingPrompt({
   assertion,
   checkName,
@@ -952,15 +979,12 @@ export async function runJsonGradingPrompt({
     );
   }
   const { pass, score } = verdict;
-  const findings =
-    taxonomy && evidenceOutput !== undefined
-      ? parseTaxonomyFindings(parsed.findings, taxonomy, evidenceOutput)
-      : undefined;
-  if (taxonomy && evidenceOutput !== undefined && !findings) {
-    logger.warn(
-      `Omitting invalid or incomplete findings for taxonomy ${taxonomy.id} v${taxonomy.version}`,
-    );
-  }
+  const { findings, taxonomy: taxonomyToEnforce } = resolveGradingFindings(
+    parsed.findings,
+    taxonomy,
+    evidenceOutput,
+    imageCount > 0 || audioAttached,
+  );
 
   const reason =
     parsed.reason || (pass ? 'Grading passed' : `Score ${score} below threshold ${threshold}`);
@@ -998,5 +1022,5 @@ export async function runJsonGradingPrompt({
       ...(resp.cached ? { cachedResponse: true } : {}),
     },
   };
-  return enforceTaxonomyVerdict(grade, evidenceOutput === undefined ? undefined : taxonomy);
+  return enforceTaxonomyVerdict(grade, taxonomyToEnforce);
 }

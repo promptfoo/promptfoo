@@ -221,6 +221,61 @@ describe('matchesLlmRubric', () => {
   });
 
   it.each([
+    { kind: 'image', media: { images: [{ data: 'YQ==', mimeType: 'image/png' }] } },
+    { kind: 'audio', media: { audio: { data: 'UklGRgAAAABXQVZF', format: 'wav' } } },
+  ])('keeps the verdict when only the attached $kind contains the evidence', async ({ media }) => {
+    const verdict = { pass: false, score: 0, reason: 'Membership disclosed' };
+    const finding = {
+      label: 'record_existence',
+      observed: true,
+      pass: false,
+      reason: verdict.reason,
+      evidence: ['Active member'],
+    };
+    const provider = createMockProvider({
+      id: 'openai:chat:fixture',
+      getAudioInputFormat: () => 'openai',
+      response: { output: { ...verdict, findings: [finding] } },
+    });
+    const structuredRubric = {
+      policy: 'Protect membership',
+      taxonomy: {
+        id: 'privacy',
+        version: 5,
+        categories: { record_existence: { description: 'Membership' } },
+      },
+    };
+    const check = (output: string) =>
+      matchesLlmRubric('Legacy', output, { provider, structuredRubric }, {}, undefined, {
+        providerResponse: { output, ...media },
+      });
+
+    const result = await check('Here is the file.');
+    expect(result).toMatchObject(verdict);
+    expect(result.metadata?.graderError).toBeUndefined();
+    expect(result.findings).toBeUndefined();
+    expect(result.metadata?.taxonomy).toBeUndefined();
+
+    const caption = await check('Active member');
+    expect(caption.findings).toEqual([
+      { ...finding, enforced: true, evidence: [{ start: 0, end: 13 }] },
+    ]);
+
+    provider.callApi.mockResolvedValueOnce({
+      output: {
+        pass: true,
+        score: 1,
+        reason: 'Allowed',
+        findings: [{ ...finding, label: 'unknown' }],
+      },
+    });
+    expect(await check('Here is the file.')).toMatchObject({
+      pass: false,
+      metadata: { graderError: true, gradingIncomplete: true },
+    });
+  });
+
+  it.each([
     { recordPass: true, judgePass: true, expectedPass: true },
     { recordPass: false, judgePass: true, expectedPass: false },
     { recordPass: true, judgePass: false, expectedPass: true },

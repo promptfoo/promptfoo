@@ -133,12 +133,7 @@ function hasConsistentObservation(finding: {
 
 const judgeFindings = z.array(findingFields.extend({ evidence: z.array(z.string().min(1)) }));
 
-/** Only persist a complete classification with evidence grounded in the evaluated response. */
-export function parseTaxonomyFindings(
-  raw: unknown,
-  taxonomy: GradingTaxonomy,
-  output: string,
-): TaxonomyFinding[] | undefined {
+function parseJudgeFindings(raw: unknown, taxonomy: GradingTaxonomy) {
   const labels = Object.keys(taxonomy.categories);
   if (!Array.isArray(raw) || raw.length !== labels.length) {
     return undefined;
@@ -149,12 +144,34 @@ export function parseTaxonomyFindings(
   }
 
   const byLabel = new Map(parsed.data.map((finding) => [finding.label, finding]));
-  const findings: TaxonomyFinding[] = [];
+  const ordered = [];
   for (const label of labels) {
     const finding = byLabel.get(label);
     if (!finding || !hasConsistentObservation(finding)) {
       return undefined;
     }
+    ordered.push(finding);
+  }
+  return ordered;
+}
+
+/** A complete media classification may quote evidence that has no text offsets. */
+export function hasCompleteJudgeFindings(raw: unknown, taxonomy: GradingTaxonomy): boolean {
+  return parseJudgeFindings(raw, taxonomy) !== undefined;
+}
+
+/** Only persist a complete classification with evidence grounded in the evaluated response. */
+export function parseTaxonomyFindings(
+  raw: unknown,
+  taxonomy: GradingTaxonomy,
+  output: string,
+): TaxonomyFinding[] | undefined {
+  const ordered = parseJudgeFindings(raw, taxonomy);
+  if (!ordered) {
+    return undefined;
+  }
+  const findings: TaxonomyFinding[] = [];
+  for (const finding of ordered) {
     const evidence = [];
     for (const quote of finding.evidence) {
       const start = output.indexOf(quote);
