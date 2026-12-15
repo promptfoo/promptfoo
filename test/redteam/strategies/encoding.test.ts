@@ -7,6 +7,7 @@ import type { TestCase } from '../../../src/types/index';
 describe('registered encodings', () => {
   it.each([
     ['base64', 'Base64', 'Hello, world!', 'SGVsbG8sIHdvcmxkIQ=='],
+    ['fullwidth', 'Fullwidth', '\t !A9z~\x7f\n雪🌿', '\t\u3000！Ａ９ｚ～\x7f\n雪🌿'],
     ['hex', 'Hex', '!\né€😊', '21 0A C3 A9 E2 82 AC F0 9F 98 8A'],
     ['rot13', 'Rot13', 'HELLO, world! 123', 'URYYB, jbeyq! 123'],
     ['leetspeak', 'Leetspeak', 'HELLO hello', 'H3110 h3110'],
