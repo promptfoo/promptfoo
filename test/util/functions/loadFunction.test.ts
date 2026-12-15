@@ -91,7 +91,7 @@ describe('loadFunction', () => {
     await expect(loadFunction({ filePath: 'score.js' })).rejects.toBe(failure);
   });
 
-  it.skipIf(process.platform === 'win32')(
+  it.runIf(process.platform !== 'win32')(
     'imports a literal callback module whose filename looks like a Ruby selector',
     async () => {
       files.write('checks.rb:Helpers.mjs', 'export default (value) => value === "ok";');
