@@ -165,6 +165,11 @@ export async function storeBedrockVideo(
     if (!match) {
       return { error: `Invalid S3 URI: ${s3Uri}` };
     }
+    // In-memory evals have no database row to own a blob. Keep the provider's S3 link.
+    if (context?.evaluationPersisted === false) {
+      return {};
+    }
+
     const [, bucket, prefix] = match;
     const key = `${prefix.replace(/\/$/, '')}/output.mp4`;
     const { S3Client, GetObjectCommand } = await awaitVideoOperation(
