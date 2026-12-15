@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { calculateOpenAIUsageCost } from '../../../src/providers/openai/billing';
 import {
   assertOpenAiApiModel,
+  calculateOpenAICost,
   failApiCall,
   OPENAI_CHAT_MODELS,
   OPENAI_DEEP_RESEARCH_MODELS,
@@ -224,7 +225,7 @@ describe('catalog prices available to custom providers', () => {
     [2, 12, 4, 18, ['gpt-5.6-terra']],
     [0.2, 1.2, 0.4, 1.8, ['gpt-5.6-luna']],
     [2, 10, 4, 15, ['gpt-6.1-sol', 'gpt-6.2-sol']],
-    [8, 40, 16, 60, ['gpt-6.2-astra', 'gpt-6.3-astra']],
+    [8, 40, 16, 60, ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare']],
   ] as const)(
     'returns %s/%s and %s/%s above 272K for %j',
     (input, output, longInput, longOutput, models) => {
@@ -264,4 +265,17 @@ it.each([
     new Headers(),
   );
   expect(isProviderResponseRateLimited(failApiCall(error), undefined)).toBe(retryable);
+});
+
+it('keeps chat-latest at its catalog rates for normal and long prompts', () => {
+  expect(OPENAI_CHAT_MODELS.some((model) => model.id === 'chat-latest')).toBe(true);
+  for (const [input, output] of [
+    [1000, 500],
+    [300_000, 1000],
+  ] as const) {
+    expect(calculateOpenAICost('chat-latest', {}, input, output)).toBeCloseTo(
+      (input * 5 + output * 30) / 1e6,
+      10,
+    );
+  }
 });

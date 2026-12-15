@@ -253,6 +253,9 @@ describe('OpenAI model lifecycle', () => {
     ['gpt-6.3-astra', native, responses],
     ['responses:gpt-6.3-astra', native, responses],
     ['chat:gpt-6.3-astra', native, chat],
+    ['gpt-6.3-astra-healthcare', native, responses],
+    ['responses:gpt-6.3-astra-healthcare', native, responses],
+    ['chat:gpt-6.3-astra-healthcare', native, chat],
     ['gpt-6.2-astra', native, responses],
     ['chat:gpt-6.2-astra', native, chat],
     ['gpt-6.2-sol', native, responses],
@@ -739,6 +742,13 @@ describe('Provider Registry', () => {
     });
 
     it.each([
+      ['cohere:transcription', 'CohereTranscriptionProvider', 'cohere-transcribe-2.0'],
+      ['cohere:transcription:future:model', 'CohereTranscriptionProvider', 'future:model'],
+      [
+        'cohere:transcription:cohere-transcribe-2.0-nano',
+        'CohereTranscriptionProvider',
+        'cohere-transcribe-2.0-nano',
+      ],
       ['ai21:jamba:custom:v2', 'AI21ChatCompletionProvider', 'jamba:custom:v2'],
       ['voyage:custom:model:v2', 'VoyageEmbeddingProvider', 'custom:model:v2'],
       ['typesafe:jev-1.13.0', 'TypeSafeProvider', 'jev-1.13.0'],
@@ -754,6 +764,7 @@ describe('Provider Registry', () => {
         'claude-sonnet-4-6:custom',
       ],
       ['fal:image:fal-ai/flux:v2', 'FalImageGenerationProvider', 'fal-ai/flux:v2'],
+      ['fish-audio:tts:s3-pro', 'FishAudioTtsProvider', 's3-pro'],
       ['anthropic:claude-2.1:custom', 'AnthropicCompletionProvider', 'claude-2.1:custom'],
     ])('preserves the model suffix and provider type for %s', async (path, type, modelName) => {
       const provider = await loadApiProvider(path, { options: { config: { apiKey: 'test-key' } } });
@@ -761,6 +772,13 @@ describe('Provider Registry', () => {
       expect(provider).toHaveProperty('modelName', modelName);
       expect(provider.id()).toContain(modelName);
     });
+
+    it.each(['fish-audio:tts', 'fish-audio:stt:s3-pro', 'fish-audio:tts:s3-pro:typo'])(
+      'rejects unsupported Fish Audio routes instead of falling back to paid speech for %s',
+      async (path) => {
+        await expect(loadApiProvider(path)).rejects.toThrow('Use fish-audio:tts:s3-pro');
+      },
+    );
 
     it('preserves the full Promptfoo-hosted model ID', async () => {
       const path = 'promptfoo:model:custom:model:v2';

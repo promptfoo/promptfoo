@@ -1158,6 +1158,10 @@ retries recorded on it as `http.request.resend_count`. They count in
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
 
+If the connection drops while the SDK reads a non-streaming Messages response, it can resend
+the request even after receiving HTTP 200. The first request may already have run. If you operate
+a gateway, return `x-should-retry: false` in the response headers to prevent this SDK retry.
+
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
 
