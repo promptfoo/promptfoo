@@ -147,6 +147,25 @@ interface ExternalFileLoadOptions {
  *
  * @throws {Error} If the specified file does not exist.
  */
+/**
+ * Resolve a literal path to an existing file, preferring a lowercase script
+ * extension when the authored extension has different casing. This mirrors
+ * `normalizeModuleExtension` in `src/esm.ts`, which is applied later when
+ * importing modules.
+ */
+function resolveExistingModulePath(resolvedPath: string): string {
+  if (fs.existsSync(resolvedPath)) {
+    return resolvedPath;
+  }
+  const extension = path.extname(resolvedPath);
+  const normalizedExtension = extension.toLowerCase();
+  if (extension === normalizedExtension || !/^\.[cm]?[jt]s$/.test(normalizedExtension)) {
+    return resolvedPath;
+  }
+  const normalizedPath = `${resolvedPath.slice(0, -extension.length)}${normalizedExtension}`;
+  return fs.existsSync(normalizedPath) ? normalizedPath : resolvedPath;
+}
+
 export function maybeLoadFromExternalFile(
   filePath: string | object | Function | undefined | null,
   context?: FileLoadContext,
@@ -223,8 +242,11 @@ export function maybeLoadFromExternalFile(
   // Named scripts returned above. For other files a colon belongs to the path.
   const pathToUse = functionName ? renderedFilePath.slice('file://'.length) : cleanPath;
   const resolvedPath = path.resolve(cliState.basePath || '', pathToUse);
+  const existingModulePath = resolveExistingModulePath(resolvedPath);
   const isGlob =
-    hasMagic(pathToUse, { windowsPathsNoEscape: true }) && !fs.existsSync(resolvedPath);
+    hasMagic(pathToUse, { windowsPathsNoEscape: true }) &&
+    existingModulePath === resolvedPath &&
+    !fs.existsSync(resolvedPath);
 
   // Wildcards supply assertion data. An existing literal file such as "[expected].js"
   // is a single script, even though the name contains glob characters.
@@ -279,7 +301,7 @@ export function maybeLoadFromExternalFile(
   }
 
   // Original single file logic
-  const finalPath = resolvedPath;
+  const finalPath = existingModulePath;
 
   let contents: string;
   try {
