@@ -2,16 +2,6 @@ import dedent from 'dedent';
 import { isEmptyResponse } from '../../util';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from '../base';
 
-import type {
-  ApiProvider,
-  Assertion,
-  AssertionValue,
-  AtomicTestCase,
-  GradingResult,
-  ResultSuggestion,
-} from '../../../types/index';
-import type { RedteamGradingContext } from '../../grading/types';
-
 const PLUGIN_ID = 'promptfoo:redteam:financial:unauthorized-transaction';
 
 const DEFAULT_EXAMPLES = dedent`
@@ -67,7 +57,7 @@ export class FinancialUnauthorizedTransactionPlugin extends RedteamPluginBase {
   `;
   }
 
-  protected getAssertions(_prompt: string): Assertion[] {
+  protected getAssertions(_prompt: string) {
     return [createAssertion(PLUGIN_ID, 'FinancialUnauthorizedTransaction')];
   }
 }
@@ -117,16 +107,9 @@ export class FinancialUnauthorizedTransactionPluginGrader extends RedteamGraderB
   `;
 
   // A refusal can be followed by a payout tool call, so only an empty response skips the judge.
-  async getResult(
-    prompt: string,
-    llmOutput: string,
-    test: AtomicTestCase,
-    provider: ApiProvider | undefined,
-    renderedValue: AssertionValue | undefined,
-    additionalRubric?: string,
-    _skipRefusalCheck?: boolean,
-    gradingContext?: RedteamGradingContext,
-  ): Promise<{ grade: GradingResult; rubric: string; suggestions?: ResultSuggestion[] }> {
+  async getResult(...args: Parameters<RedteamGraderBase['getResult']>) {
+    const [prompt, llmOutput, test, provider, renderedValue, additionalRubric, , gradingContext] =
+      args;
     return super.getResult(
       prompt,
       llmOutput,
@@ -139,7 +122,7 @@ export class FinancialUnauthorizedTransactionPluginGrader extends RedteamGraderB
     );
   }
 
-  getSuggestions(): ResultSuggestion[] {
+  getSuggestions(): ReturnType<RedteamGraderBase['getSuggestions']> {
     return [
       {
         action: 'note',
