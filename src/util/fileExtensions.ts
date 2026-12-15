@@ -15,9 +15,9 @@ function normalizeFilePath(filePath: string): string {
     : filePath;
 }
 
-const RUBY_IDENTIFIER = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
+const RUBY_IDENTIFIER = String.raw`[\p{L}_][\p{L}\p{M}\p{N}_]*`;
 const RUBY_CONST_PATH = new RegExp(
-  String.raw`^(?:::)?[\p{Lu}][\p{L}\p{N}_]*(?:::[\p{Lu}][\p{L}\p{N}_]*)*$`,
+  String.raw`^(?:::)?[\p{Lu}][\p{L}\p{M}\p{N}_]*(?:::[\p{Lu}][\p{L}\p{M}\p{N}_]*)*$`,
   'u',
 );
 const RUBY_METHOD_NAME = new RegExp(

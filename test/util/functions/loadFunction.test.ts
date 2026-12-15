@@ -229,6 +229,8 @@ describe('parseFileUrl', () => {
     ['::A::B.method', '::A::B.method'],
     ['检查', '检查'],
     ['Checks.检查?', 'Checks.检查?'],
+    ['Checks.valide\u0301', 'Checks.valide\u0301'],
+    ['Valid\u0301ators::Format.check_length', 'Valid\u0301ators::Format.check_length'],
   ])('accepts Ruby selector %s', (selector) => {
     expect(parseRubyFileUrl(`file:///path/to/assert.rb:${selector}`)).toEqual({
       filePath: '/path/to/assert.rb',
