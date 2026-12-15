@@ -165,11 +165,15 @@ async function processPrompt(
     return processString(prompt);
   }
 
-  try {
-    await stat(filePath);
-  } catch {
-    logger.debug(`Attempted to load file at "${prompt.raw}", but no file found. Using raw string.`);
-    return processString(prompt);
+  if (!prompt.raw.startsWith('file://')) {
+    try {
+      await stat(filePath);
+    } catch {
+      logger.debug(
+        `Attempted to load file at "${prompt.raw}", but no file found. Using raw string.`,
+      );
+      return processString(prompt);
+    }
   }
 
   return processPromptFile(filePath, prompt, extension, functionName, labelPath);
