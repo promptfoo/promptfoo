@@ -341,6 +341,15 @@ describe('maybeLoadConfigFromExternalFile', () => {
     expect(result.assert[0].value).toBe(value);
   });
 
+  it('preserves Ruby script references with non-letter Unicode in method names', () => {
+    const value = 'file://assert.rb:Checks.grade\u2705';
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'ruby', value }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe(value);
+  });
+
   it('loads scalar script globs as assertion data', () => {
     write('expected/a.js', 'alpha');
     write('expected/b.js', 'beta');

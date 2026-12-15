@@ -15,9 +15,10 @@ function normalizeFilePath(filePath: string): string {
     : filePath;
 }
 
-const RUBY_IDENTIFIER = String.raw`[\p{L}_][\p{L}\p{M}\p{N}_]*`;
+// Ruby treats any non-ASCII character as an identifier character.
+const RUBY_IDENTIFIER = String.raw`(?:[A-Za-z_]|\P{ASCII})(?:[A-Za-z0-9_]|\P{ASCII})*`;
 const RUBY_CONST_PATH = new RegExp(
-  String.raw`^(?:::)?[\p{Lu}][\p{L}\p{M}\p{N}_]*(?:::[\p{Lu}][\p{L}\p{M}\p{N}_]*)*$`,
+  String.raw`^(?:::)?\p{Lu}(?:[A-Za-z0-9_]|\P{ASCII})*(?:::\p{Lu}(?:[A-Za-z0-9_]|\P{ASCII})*)*$`,
   'u',
 );
 const RUBY_METHOD_NAME = new RegExp(
