@@ -367,9 +367,11 @@ secrets in test variables when traces are retained.
 before they are saved. Spans emitted by Promptfoo's **built-in provider instrumentation**
 are exported in-process and are **not** filtered by `redactAttributes`; values like
 `promptfoo.request.body` and request headers can therefore be stored in the local trace DB.
-A built-in sanitizer masks common credential-shaped keys (`authorization`, `api_key`,
-`token`, `password`, `cookie`, …) when traces are read, but does not prevent those values
-from being stored. Don't rely on `redactAttributes` alone to cover built-in provider spans.
+The trace store masks URL credentials and sensitive query parameters in span attributes such as
+`url.full`, `url.query`, `http.url`, and `http.target` before storage and when displaying or
+exporting older traces. For credentials in other attributes, including `authorization`,
+`api_key`, and `cookie`, the default sanitizer masks values on read. Those values can still
+be present in the local trace DB.
 
 :::
 
