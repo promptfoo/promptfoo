@@ -56,9 +56,11 @@ describe('contains lists supplied as text', () => {
     });
   });
 
-  it('distinguishes a quoted empty field from an empty list', async () => {
-    expect((await grade('contains-any', '"",', '')).pass).toBe(true);
+  it('filters empty strings from list values (#12804)', async () => {
+    expect((await grade('contains-any', '"",', '')).pass).toBe(false);
     expect((await grade('contains-any', '  , ,  ', '')).pass).toBe(false);
+    expect((await grade('contains-any', ['', 'hello'], 'hello world')).pass).toBe(true);
+    expect((await grade('contains-any', ['', ''], 'anything')).pass).toBe(false);
   });
 
   it('keeps doubled quotes inside the field', async () => {
