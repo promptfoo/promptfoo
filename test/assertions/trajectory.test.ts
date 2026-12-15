@@ -528,3 +528,26 @@ it('counts multiline commands that match a wildcard', async () => {
     pass: true,
   });
 });
+
+
+it('ignores OTEL GenAI and OpenInference metadata attributes during trajectory extraction', async () => {
+  const metadataTrace = createTrace([
+    {
+      name: 'chat gpt-5',
+      attributes: {
+        'gen_ai.tool.type': 'function',
+        'gen_ai.tool.description': 'Searches customer orders',
+        'gen_ai.tool.call.id': 'call_abc123',
+        'gen_ai.usage.input_tokens': 250,
+        'input.mime_type': 'application/json',
+      },
+    },
+    toolSpan('search_orders', '{"order_id":"123"}'),
+  ]);
+
+  const result = await runTraceAssertion(
+    { type: 'trajectory:step-count', value: { type: 'tool', min: 1, max: 1 } },
+    metadataTrace,
+  );
+  expect(result.pass).toBe(true);
+});
