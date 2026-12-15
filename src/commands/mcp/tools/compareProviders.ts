@@ -1,7 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import { loadApiProviders } from '../../../providers/index';
-import { createToolResponse, withTimeout } from '../lib/utils';
+import { createToolResponse, providerOutputText, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 /**
@@ -183,14 +183,13 @@ function analyzeResults(results: any[], criteria?: string[]): any {
     }
 
     // Response length as a proxy for detail
-    const byResponseLength = [...successfulResults].sort(
-      (a, b) => (b.response?.length || 0) - (a.response?.length || 0),
-    );
-    analysis.rankings.responseDetail = byResponseLength.map((r, i) => ({
-      rank: i + 1,
-      providerId: r.providerId,
-      responseLength: r.response?.length || 0,
-    }));
+    analysis.rankings.responseDetail = successfulResults
+      .map((r) => ({
+        providerId: r.providerId,
+        responseLength: providerOutputText(r.response).length,
+      }))
+      .sort((a, b) => b.responseLength - a.responseLength)
+      .map((entry, i) => ({ rank: i + 1, ...entry }));
 
     // Generate insights
     const fastestProvider = byResponseTime[0];
