@@ -180,12 +180,13 @@ export function maybeLoadFromExternalFile(
       : undefined,
   );
   // A `.rb:` data glob like report.rb:Summary.* or data/*.rb:Summary.json
-  // matches the Ruby selector grammar. Prefer glob expansion when the whole
-  // pattern matches files on disk.
+  // matches the Ruby selector grammar. Prefer glob expansion when the script
+  // portion itself is a pattern, or when the suffix pattern matches files.
+  const parsedPathHasMagic = hasMagic(parsed.filePath, { windowsPathsNoEscape: true });
   if (
     renderedFilePath.includes('.rb:') &&
     parsed.functionName &&
-    hasMagic(renderedFilePath.slice('file://'.length), { windowsPathsNoEscape: true })
+    (parsedPathHasMagic || hasMagic(parsed.functionName, { windowsPathsNoEscape: true }))
   ) {
     const rawPath = renderedFilePath.slice('file://'.length);
     const rawResolved = path.resolve(basePathAbs, rawPath);
@@ -195,7 +196,9 @@ export function maybeLoadFromExternalFile(
     );
     if (
       !fs.existsSync(rawResolved) &&
-      globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0
+      (parsedPathHasMagic
+        ? !fs.existsSync(path.resolve(basePathAbs, parsed.filePath))
+        : globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0)
     ) {
       parsed = { filePath: rawPath };
     }

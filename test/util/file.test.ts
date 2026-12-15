@@ -184,6 +184,12 @@ describe('maybeLoadFromExternalFile', () => {
     expect(result).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
   });
 
+  posixIt('rejects an unmatched data glob whose wildcard precedes the .rb: suffix', () => {
+    expect(() => maybeLoadFromExternalFile('file://data/*.rb:Summary.json')).toThrow(
+      'No files found matching pattern',
+    );
+  });
+
   posixIt('expands .rb: globs whose suffix looks like a Ruby operator selector', () => {
     write('report.rb:Summary.one.json', '{"id":1}');
     write('report.rb:Summary.two.json', '{"id":2}');
