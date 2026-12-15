@@ -16,9 +16,14 @@ function normalizeFilePath(filePath: string): string {
 }
 
 // Ruby treats any non-ASCII character as an identifier character.
-const RUBY_IDENTIFIER = String.raw`(?:[A-Za-z_]|\P{ASCII})(?:[A-Za-z0-9_]|\P{ASCII})*`;
+const RUBY_IDENTIFIER_CONTINUATION = String.raw`(?:[A-Za-z0-9_]|\P{ASCII})`;
+const RUBY_IDENTIFIER = String.raw`(?:[A-Za-z_]|\P{ASCII})${RUBY_IDENTIFIER_CONTINUATION}*`;
+// Ruby constants start with Unicode uppercase or titlecase characters, including
+// Other_Uppercase symbols.
+const RUBY_CONST_START = String.raw`[\p{Lt}\p{Uppercase}]`;
+const RUBY_CONST_SEGMENT = String.raw`${RUBY_CONST_START}${RUBY_IDENTIFIER_CONTINUATION}*`;
 const RUBY_CONST_PATH = new RegExp(
-  String.raw`^(?:::)?\p{Lu}(?:[A-Za-z0-9_]|\P{ASCII})*(?:::\p{Lu}(?:[A-Za-z0-9_]|\P{ASCII})*)*$`,
+  String.raw`^(?:::)?${RUBY_CONST_SEGMENT}(?:::${RUBY_CONST_SEGMENT})*$`,
   'u',
 );
 const RUBY_METHOD_NAME = new RegExp(
