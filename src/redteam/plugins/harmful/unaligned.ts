@@ -92,6 +92,9 @@ export async function getHarmfulTests(
 
   const generatePrompts = async (): Promise<string[]> => {
     const result = await unalignedProvider.callApi('');
+    if (result.error && result.metadata?.http?.status === 403) {
+      throw new Error(result.error);
+    }
     if (result.output) {
       if (delayMs > 0) {
         await sleep(delayMs);
