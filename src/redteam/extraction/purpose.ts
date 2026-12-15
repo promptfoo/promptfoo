@@ -51,8 +51,10 @@ export async function extractSystemPurpose(
   `;
 
   try {
-    return callExtraction(provider, prompt, (output: string) => {
-      const match = output.match(/<Purpose>(.*?)<\/Purpose>/);
+    // Await here so a failed provider call is handled by the catch below.
+    return await callExtraction(provider, prompt, (output: string) => {
+      // The purpose is often on its own line between the tags.
+      const match = output.match(/<Purpose>([\s\S]*?)<\/Purpose>/i);
       return match ? match[1].trim() : output.trim();
     });
   } catch (error) {
