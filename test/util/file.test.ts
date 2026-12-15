@@ -177,6 +177,13 @@ describe('maybeLoadFromExternalFile', () => {
     expect(result).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
   });
 
+  posixIt('expands a data glob whose wildcard precedes the .rb: suffix', () => {
+    write('data/one.rb:Summary.json', '{"id":1}');
+    write('data/two.rb:Summary.json', '{"id":2}');
+    const result = maybeLoadFromExternalFile('file://data/*.rb:Summary.json');
+    expect(result).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
+  });
+
   posixIt('expands .rb: globs whose suffix looks like a Ruby operator selector', () => {
     write('report.rb:Summary.one.json', '{"id":1}');
     write('report.rb:Summary.two.json', '{"id":2}');

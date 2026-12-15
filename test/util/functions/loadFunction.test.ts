@@ -6,6 +6,7 @@ import * as esm from '../../../src/esm';
 import { runPython } from '../../../src/python/pythonUtils';
 import {
   functionCache,
+  loadCallbackFromFileUrl,
   loadFunction,
   parseFileUrl,
 } from '../../../src/util/functions/loadFunction';
@@ -89,6 +90,18 @@ describe('loadFunction', () => {
     vi.spyOn(esm, 'importModule').mockRejectedValueOnce(failure);
     await expect(loadFunction({ filePath: 'score.js' })).rejects.toBe(failure);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'imports a literal callback module whose filename looks like a Ruby selector',
+    async () => {
+      files.write('checks.rb:Helpers.mjs', 'export default (value) => value === "ok";');
+      const check = await loadCallbackFromFileUrl('file://checks.rb:Helpers.mjs', {
+        basePath: files.directory,
+      });
+      expect(check('ok')).toBe(true);
+      expect(check('no')).toBe(false);
+    },
+  );
 });
 
 describe('parseFileUrl', () => {
@@ -252,6 +265,13 @@ describe('parseFileUrl', () => {
 
   it('prefers an existing literal file over splitting a single colon', () => {
     const filename = 'data.js:2026-05-27.json';
+    expect(parseFileUrl(`file://${filename}`, (candidate) => candidate === filename)).toEqual({
+      filePath: filename,
+    });
+  });
+
+  it('prefers an existing literal callback module over Ruby selector splitting', () => {
+    const filename = 'checks.rb:Helpers.mjs';
     expect(parseFileUrl(`file://${filename}`, (candidate) => candidate === filename)).toEqual({
       filePath: filename,
     });
