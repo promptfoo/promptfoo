@@ -30,13 +30,29 @@ function calculateBrevityPenalty(candidateLength: number, referenceLength: numbe
   return Math.exp(1 - referenceLength / candidateLength);
 }
 
+// Kana and CJK ideographs. Chinese and Japanese are written without spaces between
+// words, so each of these characters is a token of its own, as in sacreBLEU's `zh`
+// tokenizer. Otherwise a whole clause is one "word" and a one-character difference
+// leaves no n-gram in common with the reference.
+const CJK_CHARACTERS =
+  '\\u3040-\\u309f\\u30a0-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff';
+const CJK_CHARACTER = new RegExp(`[${CJK_CHARACTERS}]`);
+const CJK_CHARACTER_OR_RUN = new RegExp(`[${CJK_CHARACTERS}]|[^${CJK_CHARACTERS}]+`, 'g');
+
 /**
- * Tokenizes text into lowercased, whitespace-delimited words.
+ * Tokenizes text into lowercased, whitespace-delimited words, with each Chinese or
+ * Japanese character (kana or CJK ideograph) as a separate token.
  *
  * @internal
  */
 function tokenize(text: string): string[] {
-  return text.toLowerCase().trim().split(/\s+/);
+  return text
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .flatMap((word) =>
+      CJK_CHARACTER.test(word) ? (word.match(CJK_CHARACTER_OR_RUN) ?? [word]) : [word],
+    );
 }
 
 /**

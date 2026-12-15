@@ -159,6 +159,36 @@ describe('BLEU', () => {
   it.each([null, undefined])('rejects a missing candidate (%s)', (candidate) => {
     expect(() => calculateBleuScore(candidate as never, ['reference'])).toThrow('Invalid inputs');
   });
+
+  it.each([
+    ['Chinese', '我想预订明天的航班', '我想预定明天的航班'],
+    ['Japanese', '明日の便を予約したいです', '明日の便を予約したいのです'],
+  ])('scores %s text by character instead of as one word', (_language, candidate, reference) => {
+    // Without spaces each text used to be a single token: identical text scored 1 and a
+    // one-character difference scored ~1e-7, with nothing in between.
+    expect(calculateBleuScore(candidate, [candidate])).toBe(1);
+    const score = calculateBleuScore(candidate, [reference]);
+    expect(score).toBeGreaterThan(0.3);
+    expect(score).toBeLessThan(1);
+  });
+
+  it('matches an equivalent spaced-out character tokenization', () => {
+    const weights = [0.25, 0.25, 0.25, 0.25];
+    expect(
+      calculateBleuScore('我想预订明天的航班。', ['我想预定明天的航班。'], weights),
+    ).toBeCloseTo(
+      calculateBleuScore(
+        '我 想 预 订 明 天 的 航 班 。',
+        ['我 想 预 定 明 天 的 航 班 。'],
+        weights,
+      ),
+    );
+  });
+
+  it('keeps Latin words in mixed text whole', () => {
+    expect(calculateBleuScore('请使用 promptfoo 测试', ['请使用 promptfoo 测试'])).toBe(1);
+    expect(calculateBleuScore('请使用 promptfoo 测试', ['请使用 promptfu 测试'])).toBeLessThan(1);
+  });
 });
 
 describe('GLEU', () => {
