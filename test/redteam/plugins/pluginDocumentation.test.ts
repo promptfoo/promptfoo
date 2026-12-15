@@ -11,7 +11,8 @@ import {
 
 const site = path.join(__dirname, '../../../site');
 const table = path.join(site, 'docs/_shared/data/plugins.ts');
-const { PLUGINS }: { PLUGINS: { pluginId: string; link: string }[] } = await import(table);
+const { PLUGINS }: { PLUGINS: { pluginId: string; link: string; applicationTypes?: unknown }[] } =
+  await import(table);
 
 describe('plugin documentation table', () => {
   it('lists the supported plugins, allowing optional entries for collections', () => {
@@ -22,6 +23,11 @@ describe('plugin documentation table', () => {
     expect(new Set(documented.filter((id) => !collections.has(id)))).toEqual(
       new Set(supported.filter((id) => !collections.has(id))),
     );
+  });
+
+  it('marks data-structure-injection as agent-only', () => {
+    const dsi = PLUGINS.find((plugin) => plugin.pluginId === 'data-structure-injection');
+    expect(dsi?.applicationTypes).toEqual({ rag: false, agent: true, chat: false });
   });
 
   it('links to existing documentation pages', () => {
