@@ -305,6 +305,10 @@ function renderTemplateString(
  *                         evaluated by Promptfoo before reaching the target.
  * @returns The rendered prompt string
  */
+// Cached templates keep the environment, and its filter wrappers, from the render that compiled them.
+// The wrappers therefore report into whichever render is active. Rendering is synchronous, so one slot is enough.
+let activeFilterState = { inCustomFilter: false };
+
 export async function renderPrompt(
   prompt: Prompt,
   vars: Record<string, VarValue>,
@@ -312,7 +316,7 @@ export async function renderPrompt(
   provider?: ApiProvider,
   skipRenderVars?: string[],
 ): Promise<string> {
-  let inCustomFilter = false;
+  const filterState = { inCustomFilter: false };
   let nunjucksInstance: nunjucks.Environment | undefined;
   const getNunjucks = () => {
     if (!nunjucksInstance) {
@@ -321,10 +325,11 @@ export async function renderPrompt(
         nunjucksInstance.addFilter(name, function (this: unknown, ...args: unknown[]) {
           // Nunjucks drops the error cause. Restore the caller's state only on success,
           // so an outer filter can still handle a nested filter's error.
-          const wasInFilter = inCustomFilter;
-          inCustomFilter = true;
+          const state = activeFilterState;
+          const wasInFilter = state.inCustomFilter;
+          state.inCustomFilter = true;
           const result = Reflect.apply(filter, this, args);
-          inCustomFilter = wasInFilter;
+          state.inCustomFilter = wasInFilter;
           return result;
         });
       }
@@ -589,6 +594,7 @@ export async function renderPrompt(
     return heliconeResult;
   }
   // Render prompt
+  activeFilterState = filterState;
   try {
     if (getEnvBool('PROMPTFOO_DISABLE_JSON_AUTOESCAPE')) {
       // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
@@ -602,7 +608,7 @@ export async function renderPrompt(
     return JSON.stringify(renderVarsInObject(parsed, vars, getNunjucks()), null, 2);
   } catch (error) {
     // Retrying with the whole prompt would run the failed custom filter again.
-    if (inCustomFilter) {
+    if (filterState.inCustomFilter) {
       throw error;
     }
     // Vars values can be template strings, so we need to render them first:

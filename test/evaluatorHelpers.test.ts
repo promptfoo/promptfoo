@@ -644,6 +644,27 @@ it('should use the current filter after a filter map is edited in place', async 
   }
 });
 
+it('does not rerun a throwing filter on a cached template render', async () => {
+  clearPromptTemplateCache();
+  const restoreEnv = mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: 'true' });
+  try {
+    const prompt = toPrompt('{{ text | flaky }}');
+    const flaky = vi.fn((s: string) => s.toUpperCase());
+    const filters = { flaky };
+    expect(await renderPrompt(prompt, { text: 'a' }, filters)).toBe('A');
+
+    flaky.mockClear();
+    flaky.mockImplementationOnce(() => {
+      throw new Error('transient');
+    });
+    await expect(renderPrompt(prompt, { text: 'b' }, filters)).rejects.toThrow('transient');
+    expect(flaky).toHaveBeenCalledTimes(1);
+  } finally {
+    restoreEnv();
+    clearPromptTemplateCache();
+  }
+});
+
 it('should not share a cache key between filtered and filterless templates', async () => {
   clearPromptTemplateCache();
   try {
