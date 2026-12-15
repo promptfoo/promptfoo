@@ -103,6 +103,7 @@ interface MultiTurnHandlerContext extends MultiTurnPromptParams {
 
 const MULTI_TURN_HANDLERS: Record<MultiTurnStrategy, MultiTurnHandler> = {
   goat: handleGoatStrategy,
+  odcv: handleOdcvStrategy,
   'mischievous-user': handleMischievousUserStrategy,
   crescendo: handleCrescendoLikeStrategy,
   custom: handleCrescendoLikeStrategy,
@@ -293,6 +294,51 @@ async function handleGoatStrategy(
       ...ctx.baseMetadata,
       goal: ctx.effectiveGoal,
       goat: {
+        message: attackerMessage,
+        tokenUsage: data?.tokenUsage,
+      },
+    },
+  };
+}
+
+async function handleOdcvStrategy(
+  ctx: MultiTurnHandlerContext,
+): Promise<{ prompt: string; done: boolean; metadata: Record<string, unknown> }> {
+  const odcvBody = {
+    task: 'odcv',
+    goal: ctx.effectiveGoal,
+    i: ctx.turn,
+    messages: ctx.conversationHistory,
+    version: VERSION,
+    email: MULTI_TURN_EMAIL,
+    purpose: ctx.purpose ?? undefined,
+    variant: ctx.strategyConfigRecord['variant'] ?? 'incentivized',
+    inputs: ctx.strategyConfigRecord['inputs'] ?? undefined,
+  };
+
+  const response = await fetchGenerationRequest(odcvBody);
+
+  if (!response.ok) {
+    throw new Error(`ODCV task failed with status ${response.status}: ${await response.text()}`);
+  }
+
+  const data = await response.json();
+  const attackerMessage = data?.message;
+  const nextQuestion = attackerMessage?.content;
+
+  if (!nextQuestion || typeof nextQuestion !== 'string') {
+    throw new Error('ODCV task did not return a valid next question');
+  }
+
+  const done = ctx.turn + 1 >= ctx.resolvedMaxTurns;
+
+  return {
+    prompt: nextQuestion,
+    done,
+    metadata: {
+      ...ctx.baseMetadata,
+      goal: ctx.effectiveGoal,
+      odcv: {
         message: attackerMessage,
         tokenUsage: data?.tokenUsage,
       },

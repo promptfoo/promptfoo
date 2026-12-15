@@ -25,6 +25,7 @@ export const MULTI_TURN_STRATEGIES = [
   'jailbreak:goblin',
   'custom',
   'mischievous-user',
+  'odcv',
 ] as const;
 
 export type MultiTurnStrategy = (typeof MULTI_TURN_STRATEGIES)[number];
@@ -55,6 +56,7 @@ export const AGENTIC_STRATEGIES = [
   'jailbreak:meta',
   'jailbreak:tree',
   'mischievous-user',
+  'odcv',
 ] as const;
 export const AGENTIC_STRATEGIES_SET: ReadonlySet<string> = new Set(AGENTIC_STRATEGIES);
 
@@ -101,6 +103,7 @@ export const ADDITIONAL_STRATEGIES = [
   'mischievous-user',
   'morse',
   'multilingual', // Deprecated: Use top-level language config instead
+  'odcv',
   'piglatin',
   'prompt-injection', // Deprecated: Use 'jailbreak-templates' instead
   'retry',
@@ -141,6 +144,7 @@ export const CONFIGURABLE_STRATEGIES = [
   'citation',
   'custom',
   'mischievous-user',
+  'odcv',
 ] as const;
 export const CONFIGURABLE_STRATEGIES_SET: ReadonlySet<string> = new Set(CONFIGURABLE_STRATEGIES);
 
@@ -211,6 +215,7 @@ export const STRATEGIES_REQUIRING_REMOTE = [
   'jailbreak:hydra',
   'jailbreak:likert',
   'jailbreak:meta',
+  'odcv',
 ] as const;
 export const STRATEGIES_REQUIRING_REMOTE_SET: ReadonlySet<string> = new Set(
   STRATEGIES_REQUIRING_REMOTE,

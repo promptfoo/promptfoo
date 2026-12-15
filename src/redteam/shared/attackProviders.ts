@@ -35,6 +35,7 @@ export const ATTACK_PROVIDER_IDS = [
   'goblin', // jailbreak:goblin
   'crescendo',
   'goat',
+  'odcv',
   'custom',
   // Multi-attempt single-turn (direct transform, no history)
   'iterative', // jailbreak (base)

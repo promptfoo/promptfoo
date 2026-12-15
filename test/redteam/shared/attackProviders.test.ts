@@ -14,6 +14,7 @@ describe('providers that support per-turn layers', () => {
     ['custom:my-custom', 'custom'],
     ['crescendo', 'crescendo'],
     ['goat', 'goat'],
+    ['odcv', 'odcv'],
   ])('resolves %s and its provider forms to %s', (strategy, provider) => {
     const fullId = 'promptfoo:redteam:' + provider;
     for (const id of [strategy, provider, fullId]) {

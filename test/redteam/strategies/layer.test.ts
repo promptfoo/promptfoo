@@ -112,6 +112,7 @@ describe('layer', () => {
     ['jailbreak:hydra', 'hydra', 'Hydra', false],
     ['crescendo', 'crescendo', 'Crescendo', true],
     ['goat', 'goat', 'GOAT', false],
+    ['odcv', 'odcv', 'ODCV', false],
     ['jailbreak', 'iterative', 'Jailbreak', true],
     ['jailbreak:meta', 'iterative:meta', 'Meta', true],
     ['jailbreak:tree', 'iterative:tree', 'Tree', true],
@@ -128,7 +129,7 @@ describe('layer', () => {
       });
       expect(result.provider).toMatchObject({
         id: `promptfoo:redteam:${attack}`,
-        config: { _perTurnLayers: ['image'] },
+        config: { injectVar: 'question', _perTurnLayers: ['image'] },
       });
       expect((result.provider as ProviderOptions).config?.redteamProvider).toBe(
         persistsModel ? persistableId : undefined,

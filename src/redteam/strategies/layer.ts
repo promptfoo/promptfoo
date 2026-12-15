@@ -193,6 +193,7 @@ function getMetricSuffix(stepId: string): string {
     goblin: 'Goblin',
     crescendo: 'Crescendo',
     goat: 'GOAT',
+    odcv: 'ODCV',
     custom: 'Custom',
     // Multi-attempt single-turn strategies
     iterative: 'Iterative',
