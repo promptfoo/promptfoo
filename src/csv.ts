@@ -1,7 +1,7 @@
 // Helpers for parsing CSV eval files, shared by frontend and backend. Cannot import native modules.
 import logger from './logger';
 import { BaseAssertionTypesSchema } from './types/index';
-import { isJavascriptFile } from './util/fileExtensions';
+import { isAssertionDataFile, isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
@@ -40,13 +40,29 @@ function parseFiniteNumber(value: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+function isJavascriptFileReference(value: string): boolean {
+  if (!value.startsWith('file://')) {
+    return false;
+  }
+  const fileRef = value.slice('file://'.length);
+  const separatorIndex = fileRef.lastIndexOf(':');
+  return (
+    isJavascriptFile(fileRef) ||
+    (separatorIndex > 0 && isJavascriptFile(fileRef.slice(0, separatorIndex)))
+  );
+}
+
 export function assertionFromString(expected: string): Assertion {
+  if (expected.startsWith('file://') && isAssertionDataFile(expected)) {
+    return { type: 'equals', value: expected };
+  }
+
   // Legacy options
   if (
     expected.startsWith('javascript:') ||
     expected.startsWith('fn:') ||
     expected.startsWith('eval:') ||
-    (expected.startsWith('file://') && isJavascriptFile(expected.slice('file://'.length)))
+    isJavascriptFileReference(expected)
   ) {
     // TODO(1.0): delete eval: legacy option
     let sliceLength = 0;
