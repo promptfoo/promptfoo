@@ -235,8 +235,8 @@ export function resolveCallbackPath(filePath: string, basePath?: string): string
   return resolvedPath;
 }
 
-/** Lexical containment check shared between the direct and realpath passes. */
-function assertWithinBase(filePath: string, resolvedPath: string, normalizedBase: string): void {
+/** Lexical containment check shared by the guard and parse-time existence predicate. */
+function isWithinCallbackBase(resolvedPath: string, normalizedBase: string): boolean {
   const relativePath = path.relative(normalizedBase, resolvedPath);
 
   // Reject paths that escape the base directory:
@@ -251,7 +251,12 @@ function assertWithinBase(filePath: string, resolvedPath: string, normalizedBase
     relativePath.startsWith(`..${path.sep}`) ||
     // path.relative may emit forward slashes on Windows; check posix sep too.
     relativePath.startsWith('../');
-  if (escapesViaDotDot || path.isAbsolute(relativePath)) {
+  return !(escapesViaDotDot || path.isAbsolute(relativePath));
+}
+
+/** Throws when a resolved path lexically escapes the configured base. */
+function assertWithinBase(filePath: string, resolvedPath: string, normalizedBase: string): void {
+  if (!isWithinCallbackBase(resolvedPath, normalizedBase)) {
     throw new CallbackPathTraversalError(filePath, normalizedBase);
   }
 }
@@ -287,9 +292,15 @@ export async function loadCallbackFromFileUrl(
   options: { logPrefix?: string; basePath?: string; lenient?: boolean } = {},
 ): Promise<Function> {
   const effectiveBase = options.basePath ?? cliState.basePath ?? process.cwd();
-  const { filePath, functionName } = parseFileUrl(fileRef, (candidate) =>
-    fs.existsSync(path.resolve(effectiveBase, candidate)),
-  );
+  const normalizedBase = path.resolve(effectiveBase);
+  const guardEnabled = !isCallbackPathGuardDisabled();
+  const { filePath, functionName } = parseFileUrl(fileRef, (candidate) => {
+    const resolvedCandidate = path.resolve(normalizedBase, candidate);
+    return (
+      (!guardEnabled || isWithinCallbackBase(resolvedCandidate, normalizedBase)) &&
+      fs.existsSync(resolvedCandidate)
+    );
+  });
   const resolvedPath = resolveCallbackPath(filePath, options.basePath);
 
   const prefix = options.logPrefix ? `${options.logPrefix} ` : '';

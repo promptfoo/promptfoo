@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -102,6 +103,16 @@ describe('loadFunction', () => {
       expect(check('no')).toBe(false);
     },
   );
+
+  it('rejects escaping callback references before probing the filesystem', async () => {
+    const existsSync = vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+    await expect(
+      loadCallbackFromFileUrl('file:////attacker/share/check.js:run:v2', {
+        basePath: files.directory,
+      }),
+    ).rejects.toThrow(/Path traversal rejected/);
+    expect(existsSync).not.toHaveBeenCalled();
+  });
 });
 
 describe('parseFileUrl', () => {
