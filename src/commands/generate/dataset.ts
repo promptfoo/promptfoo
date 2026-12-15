@@ -11,7 +11,7 @@ import { type TestSuite, type UnifiedConfig } from '../../types/index';
 import { resolveConfigs } from '../../util/config/load';
 import { printBorder, setupEnv } from '../../util/index';
 import { promptfooCommand } from '../../util/promptfooCommand';
-import { loadYaml } from '../../util/yamlLoad';
+import { updateConfig } from './updateConfig';
 import type { Command } from 'commander';
 
 interface DatasetGenerateOptions {
@@ -70,7 +70,6 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
   const configAddition = { tests: results.map((result) => ({ vars: result })) };
   const yamlString = yaml.dump(configAddition);
   if (options.output) {
-    // Should the output be written as a YAML or CSV?
     if (options.output.endsWith('.csv')) {
       await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
     } else if (options.output.endsWith('.yaml')) {
@@ -90,19 +89,10 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
 
   printBorder();
   if (options.write && configPath) {
-    const existingConfig = loadYaml(
-      await fs.readFile(configPath, 'utf8'),
-    ) as Partial<UnifiedConfig>;
-    // Handle the union type for tests (string | TestGeneratorConfig | Array<...>)
-    const existingTests = existingConfig.tests;
-    let testsArray: any[] = [];
-    if (Array.isArray(existingTests)) {
-      testsArray = existingTests;
-    } else if (existingTests) {
-      testsArray = [existingTests];
-    }
-    existingConfig.tests = [...testsArray, ...configAddition.tests];
-    await fs.writeFile(configPath, yaml.dump(existingConfig));
+    await updateConfig(configPath, (config) => {
+      const tests = config.tests ?? [];
+      config.tests = [...(Array.isArray(tests) ? tests : [tests]), ...configAddition.tests];
+    });
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated tests`));
