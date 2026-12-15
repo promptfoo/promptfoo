@@ -50,6 +50,15 @@ afterEach(() => {
 });
 
 describe('Assistants API', () => {
+  it('returns only assistant text for grades', async () => {
+    begin();
+    reply(completed);
+    reply({ data: [messageStep] });
+    reply({ role: 'assistant', content: [{ type: 'text', text: { value: 'Lima' } }] });
+    const grading = { isGrading: true, prompt: { raw: 'Hi', label: 'grade' }, vars: {} };
+    expect((await assistant({}).callApi('Hi', grading)).output).toBe('Lima');
+  });
+
   it('creates a thread with zero temperature and follows the run and message IDs', async () => {
     const spans = installTracerSpy();
     begin();

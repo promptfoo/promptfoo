@@ -2055,6 +2055,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
 
     // Use shared processor for consistent behavior with Azure
     const result = await this.processor.processResponseOutput(data, config, cached, {
+      isGrading: context?.isGrading,
       suppressReasoningOutput: Boolean(
         body.stream || (this.preserveChatDefaults && !body.reasoning?.summary),
       ),

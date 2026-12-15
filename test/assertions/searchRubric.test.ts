@@ -144,7 +144,16 @@ describe('search-rubric assertions', () => {
   const google = { googleSearch: {} };
   const anthropic = (type: string) => ({ type, name: 'web_search' });
   const responses = (text: string) => ({
-    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+    output: [
+      { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Example: ' + rejected }] },
+      { type: 'web_search_call', action: { type: 'search', query: 'weather' } },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+    ],
+  });
+
+  it('grades the default web search answer without its activity log', async () => {
+    send.mockResolvedValueOnce(Response.json(responses(approved)));
+    expect(await grade(criterion)).toMatchObject({ pass: true, score: 1, reason: 'Confirmed' });
   });
 
   it.each([
@@ -282,7 +291,11 @@ describe('search-rubric assertions', () => {
           })
         : undefined;
       send.mockResolvedValueOnce(
-        Response.json({ candidates: [{ content: { parts: [{ text: approved }] } }] }),
+        Response.json({
+          candidates: [
+            { content: { parts: [{ thought: true, text: rejected }, { text: approved }] } },
+          ],
+        }),
       );
       expect(await grade(criterion, provider)).toMatchObject({
         pass: true,
@@ -337,14 +350,17 @@ describe('search-rubric assertions', () => {
     });
   });
 
-  it('inverts the score and explanation of a positive verdict', async () => {
-    const output = '{"pass":true,"score":0.75,"reason":"Sunny"}';
-    await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
-      pass: false,
-      score: 0.25,
-      reason: expect.stringContaining('requires web search verification: Sunny'),
-    });
-  });
+  it.each(['', ' {"score":1}'])(
+    'inverts the search verdict with diagnostics "%s"',
+    async (extra) => {
+      const output = '{"pass":true,"score":0.75,"reason":"Sunny"}' + extra;
+      await expect(grade(inverse, searchProvider({ output }))).resolves.toMatchObject({
+        pass: false,
+        score: 0.25,
+        reason: expect.stringContaining('requires web search verification: Sunny'),
+      });
+    },
+  );
 
   it.each([
     { output: '{"pass":true,"score":5}', pass: false, score: 0 },
@@ -378,6 +394,9 @@ describe('search-rubric assertions', () => {
     '{"score": 0}',
     '{"pass": "false"}',
     '{"pass": null}',
+    '{"pass":true} {"pass":false}',
+    '{"pass":false} {"pass":true}',
+    '{"searchResults":[]} "pass": true',
   ])('keeps an unusable verdict from passing under negation (%s)', async (output) => {
     await expect(
       grade(inverse, searchProvider({ output, tokenUsage: usage })),

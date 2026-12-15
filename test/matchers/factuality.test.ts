@@ -12,7 +12,22 @@ const tokenUsage = { total: 11, prompt: 4, completion: 7 };
 
 it.each([
   { output: '(A) partial agreement', pass: true, score: 0.8, reason: 'partial agreement' },
+  {
+    output: '{"category":"D","reason":"final"} {"reason":"diagnostics"}',
+    pass: false,
+    score: 0,
+    reason: 'final',
+  },
+  { output: '(A) Both include {"n":1}.', pass: true, score: 0.8, reason: 'Both include {"n":1}.' },
+  {
+    output: 'Compared {"n":1} with {"n":1}.\n(C) Both answers agree.',
+    pass: false,
+    score: 0,
+    reason: 'Both answers agree.',
+  },
+  { output: '{"example":"(A)"}\n(B) More detail.', pass: true, score: 0.9, reason: 'More detail.' },
   { output: '(D) contradiction', pass: false, score: 0, reason: 'contradiction' },
+  { output: '  b) More detail.', pass: true, score: 0.9, reason: 'More detail.' },
   {
     output: 'analysis: {"category":" b ","reason":"more details"}',
     pass: true,
@@ -64,14 +79,27 @@ it('uses the default grader and fills a missing explanation from the category', 
     expect(request).toContain(text);
   }
 });
-it('reports an invalid JSON category without accepting a legacy marker in the explanation', async () => {
-  const provider = createMockProvider({
-    response: { output: '{"category":"Z","reason":"(A)"}', tokenUsage },
-  });
+it.each([
+  '{"category":"Z","reason":"(A)"}',
+  '{"category":null,"reason":"(A)"}',
+  '{"reason":"(A)"}',
+  'Evidence: {"example":"(D)"}\nThe answer is incorrect. The candidate wrote "(A)".',
+  'The candidate wrote:\n(A) Partial agreement.',
+  '(A) Partial agreement.\n(D) Contradiction.',
+  '(D) Contradiction.\n(A) Partial agreement.',
+  '(D) Contradiction.\nVerdict: {"category":"A"}',
+  '{"category":,"reason":"(A)"}',
+  '{"category":"D"} {"category":null,"reason":"(A)"}',
+  '{"category":"A"} {"category":"D"}',
+  '{"category":"D"} {"category":"A"}',
+])('rejects ambiguous or invalid factuality judgments (%s)', async (output) => {
+  const provider = createMockProvider({ response: { output, tokenUsage } });
   expect(await matchesFactuality('question', 'reference', 'answer', { provider })).toMatchObject({
     pass: false,
     score: 0,
-    reason: expect.stringContaining('category value: Z'),
+    reason: expect.stringMatching(
+      /Invalid category value|single, complete grading verdict|did not match expected format/,
+    ),
     metadata: { graderError: true },
     tokensUsed: tokenUsage,
   });

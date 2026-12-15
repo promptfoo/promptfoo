@@ -1,5 +1,4 @@
 import cliState from '../cliState';
-import logger from '../logger';
 import {
   DEFAULT_GRADING_PROMPT,
   GEVAL_PROMPT_EVALUATE,
@@ -12,7 +11,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
 import invariant from '../util/invariant';
-import { extractFirstJsonObject } from '../util/json';
+import { extractJsonObjectSpans } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
@@ -21,6 +20,7 @@ import {
   shouldUseRemoteGrading,
 } from './providers';
 import {
+  extractGradingVerdict,
   LlmRubricProviderError,
   loadRubricPrompt,
   materializeImageOutputsForGrading,
@@ -83,48 +83,36 @@ function buildFactualityResult(
   };
 }
 
-function parseFactualityJsonResponse(
-  responseText: string,
-): { option: string; reason: string } | undefined {
-  try {
-    const jsonData = extractFirstJsonObject<{ category?: string; reason?: string }>(responseText);
-    if (!jsonData?.category || typeof jsonData.category !== 'string') {
-      return undefined;
+function parseFactualityResponse(responseText: string): { option: string; reason: string } {
+  const objects = extractJsonObjectSpans(responseText);
+  const verdict = extractGradingVerdict(responseText, ['category'], objects);
+  // A legacy grade must start the response or its own line immediately after JSON evidence.
+  const [grade, extra] = responseText.matchAll(
+    /^[ \t]*(?:(?:final )?(?:verdict|answer|category):[ \t]*)?\(?([a-e])\)(?=\s|$)/gim,
+  );
+  const hasCategory = verdict && Object.prototype.hasOwnProperty.call(verdict, 'category');
+  if (grade && !extra && !hasCategory) {
+    const prefix = responseText.slice(0, grade.index).trimEnd();
+    const evidenceEnd = prefix.replace(/[.!?]$/, '').length;
+    if (!prefix || objects.some(({ end, incomplete }) => !incomplete && end === evidenceEnd)) {
+      const reason = responseText.slice(grade.index + grade[0].length).trim();
+      return { option: grade[1].toUpperCase(), reason: reason || responseText };
     }
-
-    const option = jsonData.category.trim().toUpperCase();
-    if (!/^[A-E]$/.test(option)) {
-      throw new Error(`Invalid category value: ${option}`);
-    }
-
-    return {
-      option,
-      reason:
-        jsonData.reason?.trim() ||
-        `Category ${option}: ${FACTUALITY_CATEGORY_DESCRIPTIONS[option]}`,
-    };
-  } catch (err) {
-    const error = err as Error;
-    if (error.message.startsWith('Invalid category value:')) {
-      throw error;
-    }
-    logger.debug(`JSON parsing failed: ${error.message}`);
-    return undefined;
   }
-}
-
-function parseLegacyFactualityResponse(responseText: string): { option: string; reason: string } {
-  const answerMatch = responseText.match(/\s*\(?([a-eA-E])\)/);
-  if (!answerMatch) {
+  if (!hasCategory || grade) {
     throw new Error(`Factuality checker output did not match expected format: ${responseText}`);
   }
 
-  const option = answerMatch[1].toUpperCase();
-  const reasonMatch = responseText.match(/\)\s*(.*)/s);
-
+  const { category, reason } = verdict as { category?: unknown; reason?: unknown };
+  const option = typeof category === 'string' ? category.trim().toUpperCase() : '';
+  if (!/^[A-E]$/.test(option)) {
+    throw new Error(`Invalid category value: ${option}`);
+  }
   return {
     option,
-    reason: reasonMatch?.[1] ? reasonMatch[1].trim() : responseText,
+    reason:
+      (typeof reason === 'string' && reason.trim()) ||
+      `Category ${option}: ${FACTUALITY_CATEGORY_DESCRIPTIONS[option]}`,
   };
 }
 
@@ -361,19 +349,8 @@ export async function matchesFactuality(
   invariant(typeof resp.output === 'string', 'factuality produced malformed response');
 
   try {
-    const parsedJson = parseFactualityJsonResponse(resp.output);
-    if (parsedJson) {
-      return buildFactualityResult(parsedJson.option, parsedJson.reason, grading, resp);
-    }
-  } catch (err) {
-    return graderFail((err as Error).message, resp.tokenUsage);
-  }
-
-  // Fallback to old pattern matching format
-  logger.info('Falling back to legacy pattern matching for factuality check');
-  try {
-    const parsedLegacy = parseLegacyFactualityResponse(resp.output);
-    return buildFactualityResult(parsedLegacy.option, parsedLegacy.reason, grading, resp);
+    const { option, reason } = parseFactualityResponse(resp.output);
+    return buildFactualityResult(option, reason, grading, resp);
   } catch (err) {
     return graderFail((err as Error).message, resp.tokenUsage);
   }

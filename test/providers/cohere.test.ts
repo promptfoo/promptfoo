@@ -552,6 +552,15 @@ describe('Cohere chat', () => {
     },
   ];
   const cited = { ...message, citations };
+  it('omits cited documents from grader output and preserves the citations', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ message: cited }));
+    const result = await chat({ showDocuments: true }).callApi('Hi', {
+      ...context({}),
+      isGrading: true,
+    });
+    expect(result).toMatchObject({ output: 'Hello world', metadata: { cohere: { citations } } });
+  });
+
   const withDocuments =
     'Hello world\n\nDocuments:\n{"url":"https://example.com/source"}\n{"title":"Second"}';
   const tool_calls = [

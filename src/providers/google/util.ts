@@ -1499,7 +1499,7 @@ export function collectGroundingMetadata(data: GeminiResponseData[]): CollectedG
   };
 }
 
-export function formatCandidateContents(candidate: Candidate) {
+export function formatCandidateContents(candidate: Candidate, isGrading = false) {
   // Check if the candidate was blocked or stopped for safety reasons
   if (
     candidate.finishReason &&
@@ -1532,24 +1532,14 @@ export function formatCandidateContents(candidate: Candidate) {
     throw new Error(errorMessage);
   }
 
-  if (candidate.content?.parts) {
-    let output = '';
-    let is_text = true;
-    for (const part of candidate.content.parts) {
-      if ('text' in part) {
-        output += part.text;
-      } else {
-        is_text = false;
-      }
-    }
-    if (is_text) {
-      return output;
-    } else {
-      return candidate.content.parts;
-    }
-  } else {
+  if (!candidate.content?.parts) {
     throw new Error(`No output found in response: ${JSON.stringify(candidate)}`);
   }
+  const { parts } = candidate.content;
+  const visible = isGrading ? parts.filter((part) => !part.thought) : parts;
+  return visible.every((part) => 'text' in part)
+    ? visible.map((part) => part.text).join('')
+    : visible;
 }
 
 export function mergeParts(parts1: Part[] | string | undefined, parts2: Part[] | string) {

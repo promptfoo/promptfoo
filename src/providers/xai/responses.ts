@@ -513,6 +513,7 @@ export class XAIResponsesProvider implements ApiProvider {
 
     // Use shared processor for consistent response handling
     const result = await this.processor.processResponseOutput(data, config, cached, {
+      isGrading: context?.isGrading,
       suppressReasoningOutput: Boolean(body.stream),
     });
     if (cached) {
