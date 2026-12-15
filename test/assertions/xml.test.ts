@@ -76,9 +76,9 @@ describe('XML document validation', () => {
   );
 
   it.each([123, true])('rejects a non-string requirements value %j', async (value) => {
-    await expect(
-      grade('contains-xml', '<root/>', value as Assertion['value']),
-    ).rejects.toThrow('xml assertion must contain a string, array value, or no value');
+    await expect(grade('contains-xml', '<root/>', value as Assertion['value'])).rejects.toThrow(
+      'xml assertion must contain a string, array value, or no value',
+    );
   });
 });
 

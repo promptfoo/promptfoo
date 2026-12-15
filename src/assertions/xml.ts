@@ -590,7 +590,6 @@ export function containsXml(
   return { isValid: false, reason: 'No valid XML content found matching the requirements' };
 }
 
-
 function normalizeRequiredElements(elements: unknown[]): string[] {
   return elements.map((element) => {
     if (
