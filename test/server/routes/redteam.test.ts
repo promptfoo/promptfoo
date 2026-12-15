@@ -342,7 +342,15 @@ describe('background runs', () => {
       const first = await start();
       const initial = args();
       initial.logCallback?.('first');
+      const conflict = await post('run', { config: { purpose: 'assistant' } }).expect(409);
+      expect(conflict.body.jobId).toBe(first);
+      expect(initial.abortSignal?.aborted).toBe(false);
+      await post('cancel', { jobId: '00000000-0000-4000-8000-000000000000' }).expect(409);
+      await post('cancel', { jobId: 3 }).expect(400);
+      await status(first);
+      await post('cancel', { jobId: first }).expect(200);
       const second = await start();
+      await post('cancel', { jobId: first }).expect(409);
       expect(initial.abortSignal?.aborted).toBe(true);
       expect(args().abortSignal?.aborted).toBe(false);
       initial.logCallback?.('stale');
@@ -355,7 +363,7 @@ describe('background runs', () => {
       await status(second);
       expect(await job(first)).toMatchObject({
         status: 'error',
-        logs: ['first', 'Job cancelled - new job started'],
+        logs: ['first', 'Job cancelled by user'],
       });
       expect(await job(second)).toMatchObject({ status: 'in-progress', logs: ['second'] });
       current.resolve(result);
