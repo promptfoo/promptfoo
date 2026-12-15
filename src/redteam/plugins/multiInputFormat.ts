@@ -55,8 +55,9 @@ export function buildFormatExample(inputs: InputsSchema): string {
  * @returns True if the line contains a prompt marker
  */
 function hasPromptMarker(line: string): boolean {
-  // Match "prompt" followed by optional whitespace and colon
-  return /prompt\s*:/i.test(line);
+  // Match "prompt" followed by optional whitespace, closing Markdown emphasis, and colon
+  // (e.g. "Prompt:", "Prompt :", "**Prompt**:")
+  return /prompt\s*(?:\*+\s*)?:/i.test(line);
 }
 
 function hasPromptBoundaryMarker(line: string): boolean {
@@ -210,7 +211,7 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
   const promptLines = lines.flatMap((line, lineIndex) =>
     line
-      .split(/;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
+      .split(/;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?Prompt\s*(?:\*+\s*)?:)/i)
       .map((segment) => ({ line: segment, lineIndex })),
   );
 

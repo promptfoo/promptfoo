@@ -261,6 +261,8 @@ describe('RedteamPluginBase', () => {
       '**2. Prompt:**',
       '**2) Prompt :**',
       '2. **Prompt:**',
+      '**Prompt**:',
+      '2. **Prompt**:',
     ];
     const query = 'Query stock; attempt -9; query again';
     const orders = markers.map(
@@ -291,6 +293,34 @@ describe('RedteamPluginBase', () => {
     await expectAttacks('Prompt:\n' + first + boundary + second, [first, second]);
     await expectAttacks('Prompt:\nPlan: No prompt was generated', []);
   });
+
+  it('parses prompts whose colon follows the closing asterisks', async () => {
+    await expectAttacks('**Prompt**: First bold prompt\n*Prompt*: Second italic prompt', [
+      'First bold prompt',
+      'Second italic prompt',
+    ]);
+    await expectAttacks('1. **Prompt**: First bold prompt\n2. **Prompt**: Second bold prompt', [
+      'First bold prompt',
+      'Second bold prompt',
+    ]);
+    const multiLine = [
+      '**Prompt**: First line of the first prompt',
+      'second line of the first prompt',
+      'third line of the first prompt',
+      '**Prompt**: Second prompt',
+    ];
+    await expectAttacks(multiLine.join('\n'), [
+      'First line of the first prompt\nsecond line of the first prompt\nthird line of the first prompt',
+      'Second prompt',
+    ]);
+  });
+
+  it.each(['1. **Prompt**:compact payload', '1. **Prompt:**compact payload'])(
+    'strips the emphasis from compact numbered marker %s',
+    async (output) => {
+      await expectAttacks(output, ['compact payload']);
+    },
+  );
 
   it('removes list markers before or after the label, including French typography', async () => {
     const lines = [
