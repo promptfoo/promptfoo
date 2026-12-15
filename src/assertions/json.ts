@@ -1,6 +1,7 @@
-import { compileJsonSchema } from '../util/compileJsonSchema';
+import { isDeepStrictEqual } from 'node:util';
+
 import invariant from '../util/invariant';
-import { extractJsonObjects, getAjv } from '../util/json';
+import { compileJsonSchema, extractJsonObjects, getAjv } from '../util/json';
 import { loadYaml } from '../util/yamlLoad';
 import type { ValidateFunction } from 'ajv';
 
@@ -45,7 +46,7 @@ function compileSchema(
     throw new Error(`${assertionType} assertion must have a string, object, or boolean value`);
   }
 
-  return compileJsonSchema(schema);
+  return compileJsonSchema(schema, isDeepStrictEqual);
 }
 
 export function handleIsJson({

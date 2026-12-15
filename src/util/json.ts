@@ -4,6 +4,7 @@ import { getEnvBool, getEnvString } from '../envars';
 import invariant from '../util/invariant';
 import { createCircularReplacer } from './circularReplacer';
 import { loadYaml } from './yamlLoad';
+import type { ValidateFunction } from 'ajv';
 
 import type { EvaluateResult, ResultFailureReason } from '../types/index';
 
@@ -27,6 +28,33 @@ export function getAjv(): Ajv {
     ajvInstances.set(strictSchema, ajvInstance);
   }
   return ajvInstance;
+}
+
+// The callers supply Node's strict comparison so this module stays browser-compatible.
+export function compileJsonSchema(
+  schema: object | boolean,
+  equals: (left: unknown, right: unknown) => boolean,
+): ValidateFunction {
+  const ajv = getAjv();
+  // Rendering the same schema for another row or tool call produces a new object.
+  // Ajv caches by object identity and rejects a second registration of its $id.
+  if (
+    schema &&
+    typeof schema === 'object' &&
+    '$id' in schema &&
+    typeof schema.$id === 'string' &&
+    schema.$id
+  ) {
+    const existing = ajv.getSchema(schema.$id);
+    if (existing) {
+      invariant(
+        equals(existing.schema, schema),
+        `Conflicting JSON schema already exists for ${schema.$id}`,
+      );
+      return existing;
+    }
+  }
+  return ajv.compile(schema);
 }
 
 export function isValidJson(str: string): boolean {
