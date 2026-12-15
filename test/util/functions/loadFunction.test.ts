@@ -166,6 +166,13 @@ describe('parseFileUrl', () => {
     });
   });
 
+  it('accepts Ruby division operator methods', () => {
+    expect(parseFileUrl('file:///path/to/checks.rb:Checks./')).toEqual({
+      filePath: '/path/to/checks.rb',
+      functionName: 'Checks./',
+    });
+  });
+
   it('keeps .rb: data filenames intact when no file existence check is provided', () => {
     expect(parseFileUrl('file:///path/to/report.rb:2026-05-27.json')).toEqual({
       filePath: '/path/to/report.rb:2026-05-27.json',
@@ -191,6 +198,7 @@ describe('parseFileUrl', () => {
     ['==', '=='],
     ['<=>', '<=>'],
     ['%', '%'],
+    ['/', '/'],
     ['!=', '!='],
     ['::A::B.method', '::A::B.method'],
     ['检查', '检查'],

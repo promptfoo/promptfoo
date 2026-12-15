@@ -463,4 +463,14 @@ describe('assertion scripts whose filenames contain colons', () => {
       functionName: 'Checks.*',
     });
   });
+
+  it('resolves Ruby division-operator selectors', () => {
+    const basePath = path.join(directory, 'ruby');
+    expect(
+      cliState.withBasePath(basePath, () => resolveAssertionFileUrl('file://checks.rb:Checks./')),
+    ).toEqual({
+      filePath: path.resolve(basePath, 'checks.rb'),
+      functionName: 'Checks./',
+    });
+  });
 });
