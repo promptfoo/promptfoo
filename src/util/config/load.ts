@@ -566,8 +566,10 @@ function resolveSourceAssertions(assertions: AssertionOrSet[], basePath: string)
     if (typeof value !== 'string' || !value.startsWith('file://')) {
       return assertion;
     }
-    const { filePath, functionName } = parseFileUrl(value, (candidate) =>
-      existsSync(path.resolve(basePath, candidate)),
+    const { filePath, functionName } = parseFileUrl(
+      value,
+      (candidate) => existsSync(path.resolve(basePath, candidate)),
+      { allowRubySelector: true },
     );
     if (path.isAbsolute(filePath) || !isScriptFilePath(filePath)) {
       return assertion;

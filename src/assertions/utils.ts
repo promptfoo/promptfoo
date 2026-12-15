@@ -125,8 +125,10 @@ export function resolveAssertionFileUrl(fileUrl: string) {
   const basePath = cliState.basePath || '';
   // A colon can belong to the script filename itself (file://checks:prod.js), so
   // prefer a literal file before splitting off an export suffix.
-  const { filePath, functionName } = parseFileUrl(fileUrl, (candidate) =>
-    fs.existsSync(path.resolve(basePath, candidate)),
+  const { filePath, functionName } = parseFileUrl(
+    fileUrl,
+    (candidate) => fs.existsSync(path.resolve(basePath, candidate)),
+    { allowRubySelector: true },
   );
   return { filePath: path.resolve(basePath, filePath), functionName };
 }

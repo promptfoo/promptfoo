@@ -47,6 +47,7 @@ function isRubyMethodSelector(method: string): boolean {
 export function parseFileUrl(
   fileUrl: string,
   fileExists?: (filePath: string) => boolean,
+  options: { allowRubySelector?: boolean } = {},
 ): { filePath: string; functionName?: string } {
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
@@ -90,10 +91,10 @@ export function parseFileUrl(
   }
 
   // Ruby namespace separators belong to the method. On POSIX the colon can also
-  // be part of a literal filename, e.g. report.rb:2026-05-27.json, so only split
-  // when the suffix is a Ruby selector; globs and data filenames stay intact.
+  // be part of a literal filename, e.g. report.rb:2026-05-27.json, so only
+  // assertion-aware callers opt in, and only after the literal file check.
   const rubyEnd = filePath.lastIndexOf('.rb:');
-  if (rubyEnd >= 0 && !fileExists?.(filePath)) {
+  if (options.allowRubySelector && rubyEnd >= 0 && !fileExists?.(filePath)) {
     const method = filePath.slice(rubyEnd + 4);
     if (isRubyMethodSelector(method)) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };

@@ -173,11 +173,13 @@ export function maybeLoadFromExternalFile(
       : getNunjucksEngineForFilePath().renderString(filePath, {});
 
   const basePathAbs = path.resolve(cliState.basePath || '');
+  const allowRubySelector = context === 'assertion' || renderedFilePath.includes('.rb:');
   let parsed = parseFileUrl(
     renderedFilePath,
-    context === 'assertion' || renderedFilePath.includes('.rb:')
+    allowRubySelector
       ? (candidate) => fs.existsSync(path.resolve(basePathAbs, candidate))
       : undefined,
+    { allowRubySelector },
   );
   // A `.rb:` data glob like report.rb:Summary.* or data/*.rb:Summary.json
   // matches the Ruby selector grammar. Prefer glob expansion when the script

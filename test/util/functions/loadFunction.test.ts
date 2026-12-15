@@ -105,6 +105,11 @@ describe('loadFunction', () => {
 });
 
 describe('parseFileUrl', () => {
+  const parseRubyFileUrl = (
+    fileUrl: string,
+    fileExists: (filePath: string) => boolean = () => false,
+  ) => parseFileUrl(fileUrl, fileExists, { allowRubySelector: true });
+
   it.each([
     ['/absolute.js', undefined],
     ['C:/path/to/file.js', 'handler'],
@@ -136,67 +141,73 @@ describe('parseFileUrl', () => {
     }
   });
 
+  it('does not split a .rb: selector unless the caller opts in', () => {
+    expect(parseFileUrl('file:///path/to/auth.rb:Hooks.mjs')).toEqual({
+      filePath: '/path/to/auth.rb:Hooks.mjs',
+    });
+  });
+
   it('parses Ruby method suffixes and keeps namespaced Ruby methods intact', () => {
-    expect(parseFileUrl('file:///path/to/assert.rb:check')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/assert.rb:check')).toEqual({
       filePath: '/path/to/assert.rb',
       functionName: 'check',
     });
-    expect(parseFileUrl('file:///path/to/assert.rb:Validators::Format.check_length')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/assert.rb:Validators::Format.check_length')).toEqual({
       filePath: '/path/to/assert.rb',
       functionName: 'Validators::Format.check_length',
     });
   });
 
   it('keeps a data glob after a .rb: prefix and Ruby predicate names', () => {
-    expect(parseFileUrl('file:///path/to/report.rb:*.json')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/report.rb:*.json')).toEqual({
       filePath: '/path/to/report.rb:*.json',
     });
-    expect(parseFileUrl('file:///path/to/assert.rb:valid?')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/assert.rb:valid?')).toEqual({
       filePath: '/path/to/assert.rb',
       functionName: 'valid?',
     });
   });
 
   it('accepts Ruby operator methods with brackets', () => {
-    expect(parseFileUrl('file:///path/to/checks.rb:Checks.[]')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/checks.rb:Checks.[]')).toEqual({
       filePath: '/path/to/checks.rb',
       functionName: 'Checks.[]',
     });
-    expect(parseFileUrl('file:///path/to/checks.rb:Checks.[]=')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/checks.rb:Checks.[]=')).toEqual({
       filePath: '/path/to/checks.rb',
       functionName: 'Checks.[]=',
     });
   });
 
   it('accepts Ruby multiplication operator methods', () => {
-    expect(parseFileUrl('file:///path/to/checks.rb:Checks.*')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/checks.rb:Checks.*')).toEqual({
       filePath: '/path/to/checks.rb',
       functionName: 'Checks.*',
     });
-    expect(parseFileUrl('file:///path/to/checks.rb:Checks.**')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/checks.rb:Checks.**')).toEqual({
       filePath: '/path/to/checks.rb',
       functionName: 'Checks.**',
     });
   });
 
   it('accepts Ruby division operator methods', () => {
-    expect(parseFileUrl('file:///path/to/checks.rb:Checks./')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/checks.rb:Checks./')).toEqual({
       filePath: '/path/to/checks.rb',
       functionName: 'Checks./',
     });
   });
 
-  it('keeps .rb: data filenames intact when no file existence check is provided', () => {
-    expect(parseFileUrl('file:///path/to/report.rb:2026-05-27.json')).toEqual({
+  it('keeps .rb: data filenames intact even when Ruby selectors are allowed', () => {
+    expect(parseRubyFileUrl('file:///path/to/report.rb:2026-05-27.json')).toEqual({
       filePath: '/path/to/report.rb:2026-05-27.json',
     });
   });
 
   it('keeps bare .rb: wildcard globs intact', () => {
-    expect(parseFileUrl('file:///path/to/report.rb:*')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/report.rb:*')).toEqual({
       filePath: '/path/to/report.rb:*',
     });
-    expect(parseFileUrl('file:///path/to/report.rb:**')).toEqual({
+    expect(parseRubyFileUrl('file:///path/to/report.rb:**')).toEqual({
       filePath: '/path/to/report.rb:**',
     });
   });
@@ -217,7 +228,7 @@ describe('parseFileUrl', () => {
     ['检查', '检查'],
     ['Checks.检查?', 'Checks.检查?'],
   ])('accepts Ruby selector %s', (selector) => {
-    expect(parseFileUrl(`file:///path/to/assert.rb:${selector}`)).toEqual({
+    expect(parseRubyFileUrl(`file:///path/to/assert.rb:${selector}`)).toEqual({
       filePath: '/path/to/assert.rb',
       functionName: selector,
     });
@@ -234,17 +245,17 @@ describe('parseFileUrl', () => {
       filePath: 'project.js:old/hooks.js',
       functionName: 'handler',
     });
-    expect(parseFileUrl('file://dir:name/assert.rb:Validators::Format.check')).toEqual({
+    expect(parseRubyFileUrl('file://dir:name/assert.rb:Validators::Format.check')).toEqual({
       filePath: 'dir:name/assert.rb',
       functionName: 'Validators::Format.check',
     });
   });
 
   it('does not treat a Ruby-like directory suffix as a function name', () => {
-    expect(parseFileUrl('file://project.rb:Old::Checks/payload.json')).toEqual({
+    expect(parseRubyFileUrl('file://project.rb:Old::Checks/payload.json')).toEqual({
       filePath: 'project.rb:Old::Checks/payload.json',
     });
-    expect(parseFileUrl('file://project.rb:Old/payload.json')).toEqual({
+    expect(parseRubyFileUrl('file://project.rb:Old/payload.json')).toEqual({
       filePath: 'project.rb:Old/payload.json',
     });
   });
@@ -272,7 +283,7 @@ describe('parseFileUrl', () => {
 
   it('prefers an existing literal callback module over Ruby selector splitting', () => {
     const filename = 'checks.rb:Helpers.mjs';
-    expect(parseFileUrl(`file://${filename}`, (candidate) => candidate === filename)).toEqual({
+    expect(parseRubyFileUrl(`file://${filename}`, (candidate) => candidate === filename)).toEqual({
       filePath: filename,
     });
   });
