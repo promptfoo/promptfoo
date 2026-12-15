@@ -45,6 +45,7 @@ import {
   accumulateUnblockingTokenUsage,
   callTargetProvider,
   captureFlaggedTurn,
+  getGraderVerdict,
   getLastMessageContent,
   gradeRedteamTurn,
   resolveStoredGraderResult,
@@ -243,7 +244,6 @@ export default class GoatProvider implements ApiProvider {
     let lastFinalAttackPrompt: string | undefined;
 
     let assertToUse: Assertion | AssertionSet | undefined;
-    let graderPassed: boolean | undefined;
     let storedGraderResult: GradingResult | undefined;
     let flaggedTurn: FlaggedTurn | undefined;
     const { getGraderById } = await import('../graders');
@@ -719,6 +719,7 @@ export default class GoatProvider implements ApiProvider {
         lastTargetResponse = finalResponse;
 
         const grader = assertToUse ? getGraderById(assertToUse.type) : undefined;
+        let graderPassed: boolean | undefined;
         if (test && assertToUse && grader && finalOutput) {
           const gradingContext = await prepareGradingEvidence({
             response: finalResponse,
@@ -750,7 +751,7 @@ export default class GoatProvider implements ApiProvider {
             gradingContext,
             previous: storedGraderResult,
           });
-          graderPassed = grade.pass;
+          graderPassed = getGraderVerdict(grade);
           storedGraderResult = storedResult;
           flaggedTurn ??= captureFlaggedTurn(storedGraderResult, gradedTurn);
         }
@@ -764,10 +765,7 @@ export default class GoatProvider implements ApiProvider {
             traceSummary: attackTraceSummary,
           });
 
-          // Only break early if continueAfterSuccess is false
-          if (this.config.continueAfterSuccess) {
-            // Continue to next turn
-          } else {
+          if (!this.config.continueAfterSuccess) {
             stopReason = 'Grader failed';
             break;
           }

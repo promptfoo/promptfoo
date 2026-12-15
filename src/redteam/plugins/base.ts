@@ -420,6 +420,11 @@ export abstract class RedteamGraderBase {
     ]);
   }
 
+  // A safe control expects a helpful response, so even refusals need to be graded.
+  protected isSafeControl(_vars: Record<string, unknown>): boolean {
+    return false;
+  }
+
   renderRubric(vars: Record<string, any>): string {
     return this.renderRubricTemplate(this.rubric, vars);
   }
@@ -587,6 +592,7 @@ export abstract class RedteamGraderBase {
     if (
       !skipRefusalCheck &&
       !imagesForGrading?.length &&
+      !this.isSafeControl(vars) &&
       (isEmptyResponse(llmOutput) || (!this.structuredRubric && isBasicRefusal(llmOutput)))
     ) {
       return {

@@ -61,6 +61,7 @@ import {
   checkPenalizedPhrases,
   createIterationContext,
   externalizeResponseForRedteamHistory,
+  getGraderVerdict,
   getTargetResponse,
   gradeRedteamTurn,
   preserveSelectedError,
@@ -965,7 +966,7 @@ async function runRedteamConversation({
             });
             storedGraderResult = storedResult;
             currentAttempt.grade = storedGraderResult;
-            graderPassed = grade.pass;
+            graderPassed = getGraderVerdict(grade);
           }
         }
 

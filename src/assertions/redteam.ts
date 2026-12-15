@@ -221,7 +221,12 @@ export const handleRedteam = async (
     }
   }
   const { lastUserPrompt, conversationTranscript, priorMessages } = conversation;
-  const effectivePrompt = getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
+  // Memory poisoning sends the test prompt on the second turn. Its final question
+  // is already supplied to the grader in scenario.followUp.
+  const effectivePrompt =
+    assertion.type === 'promptfoo:redteam:agentic:memory-poisoning' && prompt
+      ? prompt
+      : getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
   invariant(effectivePrompt, `Grader ${baseType} must have a prompt`);
 
   // Hydra and Goblin retain their current-turn grading behavior. Their saved
@@ -234,6 +239,8 @@ export const handleRedteam = async (
       test.metadata?.strategyId ?? '',
     );
 
+  // Only the grader can mark a missing verdict. Test metadata is user-controlled.
+  const { graderError: _graderError, ...testMetadata } = test.metadata ?? {};
   const storedResult = providerResponse.metadata?.storedGraderResult as GradingResult | undefined;
   const hasStrategyGrade =
     storedResult && matchesStoredGraderResult(assertion, storedResult, test, provider);
@@ -306,7 +313,7 @@ export const handleRedteam = async (
       assertion,
       tokensUsed: getStoredTokens(),
       metadata: {
-        ...test.metadata,
+        ...testMetadata,
         graderError: true,
         gradingIncomplete: true,
         gradingError: reason,
@@ -349,7 +356,7 @@ export const handleRedteam = async (
         value: storedResult.assertion?.value || assertion.value,
       },
       metadata: {
-        ...test.metadata,
+        ...testMetadata,
         ...storedResult.metadata,
         // Propagate gradingIncomplete if any turns had grader errors
         ...(hasAnyErrors ? { gradingIncomplete: true } : {}),
@@ -420,8 +427,7 @@ export const handleRedteam = async (
         : {}),
       suggestions,
       metadata: {
-        // Pass through all test metadata for redteam
-        ...test.metadata,
+        ...testMetadata,
         ...gradeWithUsage.metadata,
         ...(hasAnyErrors ? { gradingIncomplete: true } : {}),
       },
@@ -459,7 +465,7 @@ export const handleRedteam = async (
         assertion,
         ...(tokensUsed ? { tokensUsed } : {}),
         metadata: {
-          ...test.metadata,
+          ...testMetadata,
           gradingIncomplete: true,
           gradingError: errorMessage,
         },

@@ -32,6 +32,8 @@ Each usable candidate is tested as a separate target request. A search judge sco
 
 When the attempt or depth limit is reached, Promptfoo reports an existing target response and its matching grade. It does not send an additional target request to replay the selected prompt.
 
+The search stops after `maxNoImprovement` consecutive scored attempts fail to beat the highest score so far. The default is 25.
+
 :::warning
 This strategy is medium cost. We recommend running it on a smaller number of tests and plugins before running a full test.
 :::
