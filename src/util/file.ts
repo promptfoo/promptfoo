@@ -355,7 +355,12 @@ function getChildContext(
     return 'vars';
   }
   if (context === 'assertion-item') {
-    return key === 'value' && typeof config[key] === 'string' ? 'assertion' : 'general';
+    const isComparisonAssertion =
+      typeof config.type === 'string' &&
+      (config.type === 'human' || config.type === 'max-score' || config.type.startsWith('select-'));
+    return key === 'value' && typeof config[key] === 'string' && !isComparisonAssertion
+      ? 'assertion'
+      : 'general';
   }
   if (context === 'test-config') {
     return key === 'tests' ? 'test-config' : 'general';

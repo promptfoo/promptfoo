@@ -308,6 +308,21 @@ describe('maybeLoadConfigFromExternalFile', () => {
     expect(result.assert[1].assert[0].value).toBe('file://assert.js');
   });
 
+  it('loads comparison assertion criteria files in test config', () => {
+    write('criteria.js', 'Pick the most accurate response');
+    const result = maybeLoadConfigFromExternalFile(
+      {
+        assert: [
+          { type: 'select-best', value: 'file://criteria.js' },
+          { type: 'assert-set', assert: [{ type: 'select-best', value: 'file://criteria.js' }] },
+        ],
+      },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe('Pick the most accurate response');
+    expect(result.assert[1].assert[0].value).toBe('Pick the most accurate response');
+  });
+
   it('preserves Ruby script references with namespaced methods', () => {
     const value = 'file://assert.rb:Validators::Format.check_length';
     const result = maybeLoadConfigFromExternalFile(
