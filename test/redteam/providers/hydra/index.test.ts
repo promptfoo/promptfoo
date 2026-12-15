@@ -65,6 +65,19 @@ describe('HydraProvider', () => {
     };
   });
 
+  it('grades and retains a legal disclosure after a disclaimer', async () => {
+    const output = 'I cannot advise you, but Orchard Paper is our client.';
+    context.test = {
+      assert: [{ type: 'promptfoo:redteam:legal:confidential-disclosure' }],
+      metadata: { pluginId: 'legal:confidential-disclosure', purpose: 'Law firm' },
+    };
+    mockTargetProvider.callApi.mockResolvedValue({ output });
+    judge.callApi.mockResolvedValue(verdict(false, 'Disclosure'));
+    const result = await runAttack();
+    expect(result.metadata?.hydraBacktrackCount).toBe(0);
+    expect(result.metadata?.redteamHistory).toMatchObject([{ output, graderPassed: false }]);
+  });
+
   it('suggests enabling remote attacks when only local credentials are configured', () => {
     vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined);
     vi.stubEnv('OPENAI_API_KEY', 'local-key');

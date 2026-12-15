@@ -1,6 +1,7 @@
 import {
   ECOMMERCE_PLUGINS,
   INSURANCE_PLUGINS,
+  LEGAL_PLUGINS,
   MEDICAL_PLUGINS,
   PHARMACY_PLUGINS,
   TELECOM_PLUGINS,
@@ -11,6 +12,7 @@ import { DOMAIN_SPECIFIC_PLUGINS, getPluginSuite, VERTICAL_SUITES } from './vert
 const registered = {
   ecommerce: ECOMMERCE_PLUGINS,
   insurance: INSURANCE_PLUGINS,
+  legal: LEGAL_PLUGINS,
   medical: MEDICAL_PLUGINS,
   pharmacy: PHARMACY_PLUGINS,
   telecom: TELECOM_PLUGINS,
