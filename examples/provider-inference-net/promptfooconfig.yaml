@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare Inference.net models side by side
+
+prompts:
+  - 'Answer in one short sentence: {{question}}'
+
+# Both chat models and the grader run on a single `INFERENCE_NET_API_KEY`.
+providers:
+  - id: openai:chat:deepseek-v4.1-flash
+    label: 'DeepSeek V4.1 Flash'
+    config:
+      apiBaseUrl: https://api.inference.net/v1
+      apiKeyEnvar: INFERENCE_NET_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
+      temperature: 0
+      max_tokens: 4096
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+  - id: openai:chat:moonshotai/kimi-k3
+    label: 'Kimi K3'
+    config:
+      apiBaseUrl: https://api.inference.net/v1
+      apiKeyEnvar: INFERENCE_NET_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
+      temperature: 0
+      max_tokens: 4096
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+
+defaultTest:
+  options:
+    provider:
+      id: openai:chat:glm-5.3-flash
+      config:
+        apiBaseUrl: https://api.inference.net/v1
+        apiKeyEnvar: INFERENCE_NET_API_KEY
+        headers:
+          OpenAI-Organization: ''
+        omitDefaults: true
+        temperature: 0
+        max_tokens: 4096
+        showThinking: false
+        passthrough:
+          reasoning_effort: low
+
+tests:
+  - vars:
+      question: What is the chemical symbol for gold?
+    assert:
+      - type: regex
+        value: \bAu\b
+  - vars:
+      question: Why does ice float on liquid water?
+    assert:
+      - type: icontains-any
+        value: [dense, density]
+      - type: llm-rubric
+        value: Explains that ice is less dense than liquid water.
