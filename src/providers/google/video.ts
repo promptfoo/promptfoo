@@ -3,7 +3,6 @@ import path from 'path';
 
 import { storeBlob } from '../../blobs';
 import logger from '../../logger';
-import { toDataUri } from '../../util/dataUrl';
 import { fetchWithTimeout } from '../../util/fetch/index';
 import { ellipsize } from '../../util/text';
 import { sleep } from '../../util/time';
@@ -968,7 +967,7 @@ export class GoogleVideoProvider implements ApiProvider {
 
     if (context?.evaluationPersisted === false) {
       const base64 = typeof videoData === 'string' ? videoData : videoData.toString('base64');
-      return { videoUrl: toDataUri('video/mp4', base64), sourceVideoUri };
+      return { videoUrl: `data:video/mp4;base64,${base64}`, sourceVideoUri };
     }
 
     try {
