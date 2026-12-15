@@ -45,6 +45,7 @@
     "plugins/promptfoo",
     "vendor/rimraf-compat",
     "dist",
+    "THIRD_PARTY_NOTICES",
     "!dist/test",
     "!dist/src/__mocks__",
     "!dist/**/*.map",
