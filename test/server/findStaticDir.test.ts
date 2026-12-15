@@ -24,6 +24,15 @@ it('serves the bundled UI until the development layout has an index', async () =
   expect(warning).toHaveBeenCalledWith(`Static directory not found at ${dev} or ${bundled}`);
   fs.writeFileSync(path.join(bundled, 'index.html'), 'bundled viewer');
   await request(createApp()).get('/').expect(200, 'bundled viewer');
+  await request(createApp())
+    .get('/eval/imported.js')
+    .expect('Content-Type', /text\/html/)
+    .expect(200, 'bundled viewer');
+  fs.writeFileSync(path.join(bundled, 'bundle.js'), 'export {}');
+  await request(createApp())
+    .get('/bundle.js')
+    .expect('Content-Type', /application\/javascript/)
+    .expect(200, 'export {}');
   fs.writeFileSync(path.join(dev, 'index.html'), 'development viewer');
   await request(createApp()).get('/').expect(200, 'development viewer');
 });
