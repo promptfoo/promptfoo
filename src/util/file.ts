@@ -133,21 +133,6 @@ interface ExternalFileLoadOptions {
 }
 
 /**
- * Loads content from an external file if the input is a file path, otherwise
- * returns the input as-is. Supports Nunjucks templating for file paths.
- *
- * @param filePath - The input to process. Can be a file path string starting with "file://",
- * an array of file paths, or any other type of data.
- * @param context - Optional context to control file loading behavior. 'assertion' context
- * preserves script file references (JS/TS, Python, Ruby) instead of loading their content.
- * @param options - Controls whether already-rendered file paths are preserved literally.
- * @returns The loaded content if the input was a file path, otherwise the original input.
- * For JSON and YAML files, the content is parsed into an object.
- * For other file types, the raw file content is returned as a string.
- *
- * @throws {Error} If the specified file does not exist.
- */
-/**
  * Resolve a literal path to an existing file, preferring a lowercase script
  * extension when the authored extension has different casing. This mirrors
  * `normalizeModuleExtension` in `src/esm.ts`, which is applied later when
@@ -166,6 +151,21 @@ function resolveExistingModulePath(resolvedPath: string): string {
   return fs.existsSync(normalizedPath) ? normalizedPath : resolvedPath;
 }
 
+/**
+ * Loads content from an external file if the input is a file path, otherwise
+ * returns the input as-is. Supports Nunjucks templating for file paths.
+ *
+ * @param filePath - The input to process. Can be a file path string starting with "file://",
+ * an array of file paths, or any other type of data.
+ * @param context - Optional context to control file loading behavior. 'assertion' context
+ * preserves script file references (JS/TS, Python, Ruby) instead of loading their content.
+ * @param options - Controls whether already-rendered file paths are preserved literally.
+ * @returns The loaded content if the input was a file path, otherwise the original input.
+ * For JSON and YAML files, the content is parsed into an object.
+ * For other file types, the raw file content is returned as a string.
+ *
+ * @throws {Error} If the specified file does not exist.
+ */
 export function maybeLoadFromExternalFile(
   filePath: string | object | Function | undefined | null,
   context?: FileLoadContext,

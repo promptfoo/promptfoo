@@ -13,6 +13,16 @@ vi.mock('fs', async (importOriginal) => {
     ...actual,
     existsSync: (candidate: Parameters<typeof actual.existsSync>[0]) =>
       !hiddenFsPaths.has(String(candidate)) && actual.existsSync(candidate),
+    readFileSync: ((candidate: unknown, ...args: unknown[]) => {
+      if (hiddenFsPaths.has(String(candidate))) {
+        const error = new Error(
+          `ENOENT: no such file or directory, open '${String(candidate)}'`,
+        ) as NodeJS.ErrnoException;
+        error.code = 'ENOENT';
+        throw error;
+      }
+      return (actual.readFileSync as (...readArgs: unknown[]) => unknown)(candidate, ...args);
+    }) as typeof actual.readFileSync,
   };
 });
 
@@ -36,8 +46,6 @@ describe('maybeLoadFromExternalFile module extensions', () => {
     expect(maybeLoadFromExternalFile('file://checks[prod].MJS', 'assertion')).toBe(
       'file://checks[prod].MJS',
     );
-    expect(maybeLoadFromExternalFile('file://checks[prod].MJS')).toBe(
-      'export default () => true;',
-    );
+    expect(maybeLoadFromExternalFile('file://checks[prod].MJS')).toBe('export default () => true;');
   });
 });
