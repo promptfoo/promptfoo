@@ -332,3 +332,58 @@ describe('test case upload', () => {
     expect(input).toHaveValue('');
   });
 });
+
+it('selects inline cases and deletes only the confirmed selection', async () => {
+  const cases = [original, { description: 'other' }];
+  const { user } = renderCases(cases);
+  await user.click(button('Select'));
+  const all = screen.getByRole('checkbox', { name: 'Select all test cases' });
+  expect(all).toHaveFocus();
+  await user.click(all);
+  await user.click(screen.getByRole('checkbox', { name: 'Select test case 1' }));
+  expect(button('Duplicate test case 1')).toBeDisabled();
+  await user.click(button('Delete Selected (1)'));
+  expect(savedCases()).toEqual(cases);
+  await user.keyboard('{Escape}');
+  expect(savedCases()).toEqual(cases);
+  await user.click(button('Delete Selected (1)'));
+  await user.click(button('Delete'));
+  expect(savedCases()).toEqual([original]);
+});
+
+it('cancels stale delete-all confirmations when the list changes', async () => {
+  const { user } = renderCases([original]);
+  await user.click(button('Delete All'));
+  act(() => useStore.getState().setConfig({ tests: [{ description: 'replacement' }] }));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(savedCases()).toEqual([{ description: 'replacement' }]);
+  await user.click(button('Delete All'));
+  await user.click(button('Delete All'));
+  expect(savedCases()).toEqual([]);
+});
+
+it('does not restore deleted rows when an earlier YAML import finishes', async () => {
+  const { user } = renderCases([original]);
+  const read = FileReader.prototype.readAsText;
+  let finish!: () => void;
+  const delay = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (
+    this: FileReader,
+    file,
+  ) {
+    finish = () => read.call(this, file);
+  });
+  try {
+    const input = screen.getByLabelText<HTMLLabelElement>('Upload test cases from CSV or YAML')
+      .control as HTMLInputElement;
+    await user.upload(input, new File(['- description: Imported'], 'delayed.yaml'));
+    await user.click(button('Delete All'));
+    await user.click(button('Delete All'));
+    expect(savedCases()).toEqual([]);
+    finish();
+    await waitFor(() =>
+      expect(savedCases()).toEqual([expect.objectContaining({ description: 'Imported' })]),
+    );
+  } finally {
+    delay.mockRestore();
+  }
+});
