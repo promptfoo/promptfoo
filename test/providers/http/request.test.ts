@@ -368,9 +368,18 @@ describe('usage accounting', () => {
     },
   );
 
-  it('keeps a total-only override when both reported and estimated usage are available', async () => {
+  it.each([
+    { total: 100 },
+    {
+      prompt: 100,
+      completion: 200,
+      total: 300,
+      cached: 40,
+      completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 15 },
+    },
+  ])('keeps transformed usage %j over reported and estimated usage', async (tokenUsage) => {
     reply(JSON.stringify({ tokenUsage: reported }));
-    const tokenUsage = { total: 100 };
+
     const client = provider({
       ...get,
       tokenEstimation,
