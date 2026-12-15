@@ -21,6 +21,11 @@ it('preserves literal text, remote references and multiline file-shaped content'
   expect(await readPrompts(literals)).toEqual(literals.map((raw) => ({ raw, label: raw })));
 });
 
+it('treats a prompt ending in a decimal number as literal text, not a file path (#12422)', async () => {
+  const decimals = ['What is 0.20', 'The value is 3.14', 'Score: 99.9'];
+  expect(await readPrompts(decimals)).toEqual(decimals.map((raw) => ({ raw, label: raw })));
+});
+
 it('preserves a literal descriptor and its persisted label-based identity', async () => {
   const descriptor = { id: 'internal', label: 'abc', raw: 'Hello', config };
   const prompts = await readPrompts([descriptor]);
