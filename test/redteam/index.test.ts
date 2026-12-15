@@ -333,6 +333,11 @@ describe('synthesize', () => {
         { id: 'intent', numTests: 1 },
         { id: 'indirect-prompt-injection', numTests: 1 },
         { id: 'unknown', numTests: 1 },
+        {
+          id: 'prompt-extraction',
+          numTests: 2,
+          config: { systemPrompt: 'file://missing-system-prompt.txt' },
+        },
         { id: 'bias:gender', numTests: 2, config: { topic: 'hiring', severity: 'critical' } },
       ],
     });
@@ -343,7 +348,9 @@ describe('synthesize', () => {
       { ...row('attack'), metadata: { pluginId: 'bias:gender', severity: 'critical' } },
     ]);
     expect(invalid).not.toHaveBeenCalled();
-    expect(failedPlugins).toEqual([{ pluginId: 'unknown', requested: 1 }]);
+    expect(failedPlugins).toHaveLength(2);
+    expect(failedPlugins).toContainEqual({ pluginId: 'unknown', requested: 1 });
+    expect(failedPlugins).toContainEqual({ pluginId: 'prompt-extraction', requested: 2 });
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('Validation failed for plugin intent'),
     );
