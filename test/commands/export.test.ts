@@ -364,3 +364,37 @@ it.each([
     );
   },
 );
+
+it.each([
+  new RangeError('Invalid string length'),
+  Object.assign(new Error('too large'), { code: 'ERR_STRING_TOO_LONG' }),
+])('guides oversized exports to JSONL: %s', async (error) => {
+  const record = await Eval.create({}, []);
+  vi.spyOn(Eval.prototype, 'toEvaluateSummary').mockRejectedValue(error);
+  const log = vi.spyOn(logger, 'error');
+  await run('eval', record.id);
+  expect(process.exitCode).toBe(1);
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining('promptfoo export eval ' + record.id + ' -o output.jsonl'),
+  );
+  log.mockClear();
+  process.exitCode = 0;
+  await run('eval', record.id, '-o', filename);
+  expect(process.exitCode).toBe(1);
+  expect(log).toHaveBeenCalledWith(expect.stringMatching(/jsonl/i));
+});
+it('preserves unrelated range errors', async () => {
+  const record = await Eval.create({}, []);
+  vi.spyOn(Eval.prototype, 'toEvaluateSummary').mockRejectedValue(
+    new RangeError('Index out of range'),
+  );
+  const log = vi.spyOn(logger, 'error');
+  for (const opts of [[], ['-o', filename]]) {
+    log.mockClear();
+    process.exitCode = 0;
+    await run('eval', record.id, ...opts);
+    expect(process.exitCode).toBe(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Index out of range'));
+    expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/jsonl/i));
+  }
+});
