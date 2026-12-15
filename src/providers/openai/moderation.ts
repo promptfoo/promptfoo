@@ -11,6 +11,7 @@ import type {
   ModerationFlag,
   ProviderModerationResponse,
 } from '../../types/index';
+import type { OpenAiSharedOptions } from './types';
 
 const OPENAI_MODERATION_AND_RETIRED_MODELS = [
   { id: 'omni-moderation-latest', maxTokens: 32768, capabilities: ['text', 'image'] },
@@ -112,7 +113,7 @@ export function isImageInput(input: TextInput | ImageInput): input is ImageInput
   return input.type === 'image_url';
 }
 
-interface OpenAIModerationConfig {
+interface OpenAIModerationConfig extends OpenAiSharedOptions {
   apiKey?: string;
   apiKeyEnvar?: string;
   headers?: Record<string, string>;
@@ -252,7 +253,7 @@ export class OpenAiModerationProvider
     const cacheKey = getModerationCacheKey(this.modelName, this.config, input, {
       apiKey,
       apiUrl: this.getApiUrl(),
-      organization: this.getOrganization(),
+      organization: this.getRequestOrganization(),
     });
 
     if (useCache) {
