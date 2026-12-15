@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import crypto from 'crypto';
 import path from 'path';
 
@@ -2163,7 +2164,9 @@ export function resolveGoogleConfigFileReference(reference: string, basePath?: s
     return reference;
   }
 
-  const { filePath } = parseFileUrl(reference);
+  const { filePath } = parseFileUrl(reference, (candidate) =>
+    existsSync(path.resolve(basePath, candidate)),
+  );
   const isAbsolute = path.isAbsolute(filePath) || path.win32.isAbsolute(filePath);
   return `file://${isAbsolute ? filePath : path.resolve(basePath, filePath)}`;
 }

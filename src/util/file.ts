@@ -172,12 +172,35 @@ export function maybeLoadFromExternalFile(
       ? filePath
       : getNunjucksEngineForFilePath().renderString(filePath, {});
 
-  const { filePath: cleanPath, functionName } = parseFileUrl(
+  const basePathAbs = path.resolve(cliState.basePath || '');
+  let parsed = parseFileUrl(
     renderedFilePath,
     context === 'assertion' || renderedFilePath.includes('.rb:')
-      ? (candidate) => fs.existsSync(path.resolve(cliState.basePath || '', candidate))
+      ? (candidate) => fs.existsSync(path.resolve(basePathAbs, candidate))
       : undefined,
   );
+  // A `.rb:` data glob like report.rb:Summary.* matches the Ruby selector
+  // grammar. Prefer glob expansion when the pattern matches files on disk.
+  if (
+    renderedFilePath.includes('.rb:') &&
+    parsed.functionName &&
+    [...parsed.functionName].some((char) => '*?[]{}'.includes(char))
+  ) {
+    const rawPath = renderedFilePath.slice('file://'.length);
+    const rawResolved = path.resolve(basePathAbs, rawPath);
+    const rawPattern = path.resolve(
+      escapeGlob(basePathAbs, { windowsPathsNoEscape: true }),
+      path.relative(basePathAbs, rawResolved),
+    );
+    if (
+      hasMagic(rawPath, { windowsPathsNoEscape: true }) &&
+      !fs.existsSync(rawResolved) &&
+      globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0
+    ) {
+      parsed = { filePath: rawPath };
+    }
+  }
+  const { filePath: cleanPath, functionName } = parsed;
 
   // In vars contexts, preserve all file:// references for test case expansion
   // This prevents premature file loading - JS/Python files should be executed at runtime

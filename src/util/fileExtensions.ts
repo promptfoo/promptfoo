@@ -26,12 +26,15 @@ const RUBY_METHOD_NAME = new RegExp(
 );
 const RUBY_OPERATOR_METHOD =
   /^(?:\[\]=?|\*\*?|<<|>>|<=>|===?|=~|!~|!=|<=|>=|[+\-%<>!~^&|]|[+\-~!]@)$/;
+// Bare * and ** are more likely data globs after `.rb:`; keep them class-qualified.
+const RUBY_TOP_LEVEL_OPERATOR_METHOD =
+  /^(?:\[\]=?|<<|>>|<=>|===?|=~|!~|!=|<=|>=|[+\-%<>!~^&|]|[+\-~!]@)$/;
 
 /** True when a `.rb:` suffix names a Ruby method, not a data filename or glob. */
 function isRubyMethodSelector(method: string): boolean {
   const dot = method.indexOf('.');
   if (dot === -1) {
-    return RUBY_METHOD_NAME.test(method) || RUBY_OPERATOR_METHOD.test(method);
+    return RUBY_METHOD_NAME.test(method) || RUBY_TOP_LEVEL_OPERATOR_METHOD.test(method);
   }
   return (
     RUBY_CONST_PATH.test(method.slice(0, dot)) &&

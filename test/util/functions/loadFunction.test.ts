@@ -172,6 +172,15 @@ describe('parseFileUrl', () => {
     });
   });
 
+  it('keeps bare .rb: wildcard globs intact', () => {
+    expect(parseFileUrl('file:///path/to/report.rb:*')).toEqual({
+      filePath: '/path/to/report.rb:*',
+    });
+    expect(parseFileUrl('file:///path/to/report.rb:**')).toEqual({
+      filePath: '/path/to/report.rb:**',
+    });
+  });
+
   it.each([
     ['Checks.+@', 'Checks.+@'],
     ['Checks.-@', 'Checks.-@'],

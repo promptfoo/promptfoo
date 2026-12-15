@@ -177,6 +177,18 @@ describe('maybeLoadFromExternalFile', () => {
     expect(result).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
   });
 
+  posixIt('expands .rb: globs whose suffix looks like a Ruby operator selector', () => {
+    write('report.rb:Summary.one.json', '{"id":1}');
+    write('report.rb:Summary.two.json', '{"id":2}');
+    expect(maybeLoadFromExternalFile('file://report.rb:Summary.*')).toEqual(
+      expect.arrayContaining([{ id: 1 }, { id: 2 }]),
+    );
+    write('report.rb:a.json', '{"id":3}');
+    const bareGlob = maybeLoadFromExternalFile('file://report.rb:*');
+    expect(bareGlob).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }, { id: 3 }]));
+    expect(bareGlob).toHaveLength(3);
+  });
+
   it('distinguishes an unreadable path, a missing file and an unmatched glob', () => {
     expect(() => maybeLoadFromExternalFile(`file://${base}`)).toThrow(
       `Failed to read file ${base}:`,
