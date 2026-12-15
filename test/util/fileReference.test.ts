@@ -74,6 +74,16 @@ describe('config file references', () => {
     },
   );
 
+  it.runIf(process.platform !== 'win32')(
+    'loads a literal .rb: data file whose suffix looks like a Ruby selector',
+    async () => {
+      files.write('report.rb:Summary.json', '{"id":2}');
+      await expect(
+        loadFileReference('file://report.rb:Summary.json', files.directory),
+      ).resolves.toEqual({ id: 2 });
+    },
+  );
+
   it.each([
     ['', 'get_config'],
     [':custom', 'custom'],

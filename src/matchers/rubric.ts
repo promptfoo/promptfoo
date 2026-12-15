@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -70,7 +71,9 @@ export async function loadRubricPrompt(
 
     // Parse the file URL to extract file path and function name
     // This handles colon splitting correctly, including Windows drive letters and :functionName suffix
-    const { filePath, functionName } = parseFileUrl(renderedFilePath);
+    const { filePath, functionName } = parseFileUrl(renderedFilePath, (candidate) =>
+      existsSync(path.resolve(basePath, candidate)),
+    );
     const resolvedPath = path.resolve(basePath, filePath);
 
     if (isJavascriptFile(filePath)) {

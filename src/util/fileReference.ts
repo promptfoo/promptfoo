@@ -22,7 +22,9 @@ export async function loadFileReference(
 ): Promise<any> {
   abortSignal?.throwIfAborted();
   // Parse file:// URL with Windows-aware path handling
-  const { filePath, functionName } = parseFileUrl(fileRef);
+  const { filePath, functionName } = parseFileUrl(fileRef, (candidate) =>
+    fs.existsSync(path.resolve(basePath, candidate)),
+  );
 
   // Resolve the absolute path
   const resolvedPath = path.resolve(basePath, filePath);

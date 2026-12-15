@@ -15,15 +15,23 @@ function normalizeFilePath(filePath: string): string {
     : filePath;
 }
 
-const RUBY_CONST_PATH = /^[A-Z]\w*(?:::[A-Z]\w*)*$/;
-const RUBY_METHOD_NAME = /^[A-Za-z_]\w*[?!]?$/;
-const RUBY_OPERATOR_METHOD = /^(?:\[\]=?|\*\*?|<<|>>|<=>|===?|=~|!~|<=|>=|[+\-%<>!~^&|])$/;
+const RUBY_IDENTIFIER = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
+const RUBY_CONST_PATH = new RegExp(
+  String.raw`^(?:::)?[\p{Lu}][\p{L}\p{N}_]*(?:::[\p{Lu}][\p{L}\p{N}_]*)*$`,
+  'u',
+);
+const RUBY_METHOD_NAME = new RegExp(
+  String.raw`^(?:${RUBY_IDENTIFIER}[?!]?|${RUBY_IDENTIFIER}=)$`,
+  'u',
+);
+const RUBY_OPERATOR_METHOD =
+  /^(?:\[\]=?|\*\*?|<<|>>|<=>|===?|=~|!~|!=|<=|>=|[+\-%<>!~^&|]|[+\-~!]@)$/;
 
 /** True when a `.rb:` suffix names a Ruby method, not a data filename or glob. */
 function isRubyMethodSelector(method: string): boolean {
   const dot = method.indexOf('.');
   if (dot === -1) {
-    return RUBY_METHOD_NAME.test(method) || /^\[\]=?$/.test(method);
+    return RUBY_METHOD_NAME.test(method) || RUBY_OPERATOR_METHOD.test(method);
   }
   return (
     RUBY_CONST_PATH.test(method.slice(0, dot)) &&

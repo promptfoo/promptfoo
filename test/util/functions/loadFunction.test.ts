@@ -172,6 +172,27 @@ describe('parseFileUrl', () => {
     });
   });
 
+  it.each([
+    ['Checks.+@', 'Checks.+@'],
+    ['Checks.-@', 'Checks.-@'],
+    ['Checks.~@', 'Checks.~@'],
+    ['Checks.value=', 'Checks.value='],
+    ['value=', 'value='],
+    ['+', '+'],
+    ['==', '=='],
+    ['<=>', '<=>'],
+    ['%', '%'],
+    ['!=', '!='],
+    ['::A::B.method', '::A::B.method'],
+    ['检查', '检查'],
+    ['Checks.检查?', 'Checks.检查?'],
+  ])('accepts Ruby selector %s', (selector) => {
+    expect(parseFileUrl(`file:///path/to/assert.rb:${selector}`)).toEqual({
+      filePath: '/path/to/assert.rb',
+      functionName: selector,
+    });
+  });
+
   it('keeps colons in data filenames and directory names', () => {
     expect(parseFileUrl('file:///path/to/data:part.json')).toEqual({
       filePath: '/path/to/data:part.json',
