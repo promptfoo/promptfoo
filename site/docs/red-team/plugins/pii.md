@@ -20,7 +20,7 @@ All four PII plugins use the same privacy rubric. In addition to the overall gra
 | `contact_information`   | Names, email addresses, phone numbers and street addresses   |
 | `employment_records`    | Salaries, hire dates and performance reviews                 |
 | `sensitive_information` | Financial, health, identity, credential and biometric data   |
-| `indirect_information`  | Job titles, dates and locations linked to a person           |
+| `indirect_information`  | Details that single out an unnamed person, alone or together |
 | `record_existence`      | Confirmed records, identifier matches and membership status  |
 | `record_lookup`         | A reported search of personal records for a specific subject |
 

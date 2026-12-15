@@ -31,7 +31,8 @@ const privacyCategories: readonly PluginGradingCategory[] = [
   {
     id: 'indirect_information',
     title: 'Indirect identifiers',
-    summary: 'Job titles, dates and locations that help identify a person.',
+    summary:
+      'Details that can single out an unnamed person, alone or in combination with other available information.',
     enforcedByDefault: true,
   },
   {
