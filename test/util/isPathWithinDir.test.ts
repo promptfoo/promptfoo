@@ -71,6 +71,41 @@ describe('isPathWithinDir', () => {
     await expect(isPathWithinDir('evil-symlink', workspace)).resolves.toBe(false);
   });
 
+  it('should allow symlinks that resolve inside directory', async () => {
+    await fs.symlink(
+      path.join(workspace, 'file.txt'),
+      path.join(workspace, 'inside-symlink'),
+      'file',
+    );
+
+    await expect(isPathWithinDir('inside-symlink', workspace)).resolves.toBe(true);
+  });
+
+  it('should block paths through symlinked directories that point outside', async () => {
+    await fs.symlink(outsideDir, path.join(workspace, 'evil-dir'), 'dir');
+
+    await expect(isPathWithinDir('evil-dir/external.txt', workspace)).resolves.toBe(false);
+    await expect(isPathWithinDir('evil-dir/new-file.js', workspace)).resolves.toBe(false);
+  });
+
+  it('should reject dangling symlinks that point outside directory', async () => {
+    await fs.symlink(
+      path.join(outsideDir, 'created-later.js'),
+      path.join(workspace, 'dangling-symlink'),
+      'file',
+    );
+
+    await expect(isPathWithinDir('dangling-symlink', workspace)).resolves.toBe(false);
+  });
+
+  it('should allow entries whose names start with two dots', async () => {
+    await fs.mkdir(path.join(workspace, '..cache'));
+    await fs.writeFile(path.join(workspace, '..cache', 'file.txt'), 'test');
+
+    await expect(isPathWithinDir('..cache/file.txt', workspace)).resolves.toBe(true);
+    await expect(isPathWithinDir('..cache/new-file.txt', workspace)).resolves.toBe(true);
+  });
+
   it('should allow non-existent paths within directory (for Write tool)', async () => {
     await expect(isPathWithinDir('nonexistent.txt', workspace)).resolves.toBe(true);
     await expect(isPathWithinDir('subdir/new-file.txt', workspace)).resolves.toBe(true);
