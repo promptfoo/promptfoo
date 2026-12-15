@@ -65,6 +65,21 @@ describe('XML document validation', () => {
       grade('not-is-xml', '<root><item/></root>', { invalidKey: ['root.item'] }),
     ).rejects.toThrow('xml assertion must contain a string, array value, or no value');
   });
+
+  it.each(['', 'root.item,', 'root..item', ['root.item', ' '], { requiredElements: [''] }])(
+    'rejects blank required element paths in %j',
+    async (value) => {
+      await expect(grade('is-xml', '<root><item/></root>', value)).rejects.toThrow(
+        'xml assertion required elements must be non-blank dot-separated paths',
+      );
+    },
+  );
+
+  it.each([123, true])('rejects a non-string requirements value %j', async (value) => {
+    await expect(
+      grade('contains-xml', '<root/>', value as Assertion['value']),
+    ).rejects.toThrow('xml assertion must contain a string, array value, or no value');
+  });
 });
 
 describe('XML document types', () => {
