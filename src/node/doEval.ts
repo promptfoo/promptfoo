@@ -1195,7 +1195,8 @@ async function doEvalWithEnv(
     // Write outputs after share completes (so we can include shareableUrl)
     warnOnDegradedJsonlRecovery(evalRecord, paths);
     if (paths.length) {
-      await writeMultipleOutputs(paths, evalRecord, shareableUrl);
+      const [configPath] = (cmdObj.config || [defaultConfigPath]).filter(Boolean) as string[];
+      await writeMultipleOutputs(paths, evalRecord, shareableUrl, { configPath });
       logger.info(chalk.yellow(`Writing output to ${paths.join(', ')}`));
     }
 

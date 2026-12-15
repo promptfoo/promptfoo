@@ -14,7 +14,7 @@ const JUNIT_ASSERTION_FAILURE_MESSAGE = 'Assertion failed';
 const JUNIT_EVALUATION_ERROR_MESSAGE = 'Evaluation error';
 const INVALID_XML_CHARACTERS = /[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu;
 
-type JunitProjectedResult = ReturnType<typeof projectEvalResult>;
+export type ProjectedEvalResult = ReturnType<typeof projectEvalResult>;
 
 type JunitSuite = {
   displayName: string;
@@ -61,7 +61,7 @@ function getEvaluationTimestamp(evalRecord: Eval): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-function getTestCaseName(result: JunitProjectedResult): string {
+function getTestCaseName(result: ProjectedEvalResult): string {
   const prefix = `test ${result.testIdx + 1}`;
   const description = normalizeInlineText(result.description || result.testCase.description, '');
   return description ? `${prefix}: ${description}` : prefix;
@@ -85,7 +85,7 @@ function getFailedAssertionLabels(gradingResult: GradingResult | null | undefine
   return gradingResult ? [getAssertionLabel(gradingResult)] : [];
 }
 
-function getFailureDetails(result: JunitProjectedResult): string {
+function getFailureDetails(result: ProjectedEvalResult): string {
   const lines = [`Score: ${result.score}`, `Reason: ${JUNIT_ASSERTION_FAILURE_MESSAGE}`];
   const failedAssertionLabels = getFailedAssertionLabels(result.gradingResult);
 
@@ -121,9 +121,9 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
   };
 }
 
-async function* iterateJunitProjectedResults(
+export async function* iterateProjectedEvalResults(
   evalRecord: Eval,
-): AsyncGenerator<JunitProjectedResult> {
+): AsyncGenerator<ProjectedEvalResult> {
   const usesOldResults = evalRecord.useOldResults();
   if (usesOldResults || !evalRecord.persisted) {
     const results = usesOldResults ? await evalRecord.getResults() : evalRecord.results;
@@ -147,7 +147,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
   >();
   const providersByDisplayName = new Map<string, Set<string>>();
 
-  for await (const result of iterateJunitProjectedResults(evalRecord)) {
+  for await (const result of iterateProjectedEvalResults(evalRecord)) {
     const { provider } = result;
     const providerKey = JSON.stringify([provider.id ?? '', provider.label ?? '']);
     const key = JSON.stringify([providerKey, result.promptIdx]);
@@ -208,7 +208,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
   return orderedSuites;
 }
 
-function buildJunitTestCase(result: JunitProjectedResult) {
+function buildJunitTestCase(result: ProjectedEvalResult) {
   const testcase: Record<string, unknown> = {
     '@_name': getTestCaseName(result),
     '@_time': formatDurationSeconds(result.latencyMs),

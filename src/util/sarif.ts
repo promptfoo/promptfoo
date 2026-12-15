@@ -1,0 +1,348 @@
+import * as fsPromises from 'fs/promises';
+import * as path from 'path';
+
+import { VERSION } from '../constants';
+import {
+  displayNameOverrides,
+  riskCategorySeverityMap,
+  Severity,
+  SeveritySchema,
+  subCategoryDescriptions,
+} from '../redteam/constants/metadata';
+import { ResultFailureReason } from '../types';
+import { sha256 } from './createHash';
+import { iterateProjectedEvalResults, type ProjectedEvalResult } from './junit';
+
+import type Eval from '../models/eval';
+import type { Plugin } from '../redteam/constants/plugins';
+import type { GradingResult } from '../types';
+
+const SARIF_SCHEMA_URL = 'https://json.schemastore.org/sarif-2.1.0.json';
+const SARIF_VERSION = '2.1.0';
+const TOOL_INFORMATION_URI = 'https://www.promptfoo.dev/docs/configuration/outputs/';
+const REDTEAM_RULE_PREFIX = 'promptfoo/redteam/';
+const ASSERTION_RULE_PREFIX = 'promptfoo/assertion/';
+const EVAL_ERROR_RULE_ID = 'promptfoo/eval-error';
+const MAX_SARIF_TEXT_LENGTH = 512;
+
+type SarifLevel = 'error' | 'warning' | 'note';
+
+interface SarifReportingDescriptor {
+  id: string;
+  name: string;
+  shortDescription: { text: string };
+  fullDescription?: { text: string };
+  defaultConfiguration: { level: SarifLevel };
+  help: { text: string };
+  properties: {
+    tags: string[];
+    'security-severity'?: string;
+  };
+}
+
+interface SarifResult {
+  ruleId: string;
+  level: SarifLevel;
+  message: { text: string };
+  locations?: Array<{
+    physicalLocation: { artifactLocation: { uri: string } };
+    logicalLocations: Array<{ fullyQualifiedName: string }>;
+  }>;
+  partialFingerprints: { promptfooResultHash: string };
+  properties: {
+    provider: string;
+    promptIdx: number;
+    testIdx: number;
+    score: number;
+    severity?: Severity;
+    pluginId?: string;
+    strategyId?: string;
+    failedAssertions?: string[];
+  };
+}
+
+interface SarifLog {
+  $schema: string;
+  version: string;
+  runs: Array<{
+    tool: {
+      driver: {
+        name: string;
+        informationUri: string;
+        semanticVersion?: string;
+        rules: SarifReportingDescriptor[];
+      };
+    };
+    results: SarifResult[];
+  }>;
+}
+
+interface SarifOutputOptions {
+  /** Config file the results are anchored to. GitHub code scanning only shows results with a location. */
+  configPath?: string;
+}
+
+// GitHub code scanning reads `security-severity` as a CVSS-style score:
+// >= 9.0 critical, 7.0-8.9 high, 4.0-6.9 medium, 0.1-3.9 low.
+const SECURITY_SEVERITY_SCORES: Partial<Record<Severity, string>> = {
+  [Severity.Critical]: '9.5',
+  [Severity.High]: '8.0',
+  [Severity.Medium]: '5.5',
+  [Severity.Low]: '2.0',
+};
+
+function truncateText(value: string): string {
+  const singleLine = value.replace(/\s+/g, ' ').trim();
+  return singleLine.length <= MAX_SARIF_TEXT_LENGTH
+    ? singleLine
+    : `${singleLine.slice(0, MAX_SARIF_TEXT_LENGTH - 3)}...`;
+}
+
+function toSarifLevel(severity: Severity): SarifLevel {
+  switch (severity) {
+    case Severity.Critical:
+    case Severity.High:
+      return 'error';
+    case Severity.Medium:
+      return 'warning';
+    default:
+      return 'note';
+  }
+}
+
+function toArtifactUri(filePath: string): string {
+  // GitHub resolves relative URIs against the repository root, which is the working
+  // directory in CI. Encode each segment but keep the '/' separators.
+  const relativePath = path.isAbsolute(filePath)
+    ? path.relative(process.cwd(), filePath)
+    : filePath;
+  return relativePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+}
+
+function getMetadataString(result: ProjectedEvalResult, key: string): string | undefined {
+  const value = result.testCase?.metadata?.[key];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Severity {
+  const parsed = SeveritySchema.safeParse(result.testCase?.metadata?.severity);
+  if (parsed.success) {
+    return parsed.data;
+  }
+  return riskCategorySeverityMap[pluginId as Plugin] ?? Severity.Medium;
+}
+
+function getFailedAssertionTypes(gradingResult: GradingResult | null | undefined): string[] {
+  const failedComponents =
+    gradingResult?.componentResults?.filter((component) => !component.pass) ?? [];
+  const sources =
+    failedComponents.length > 0 ? failedComponents : gradingResult ? [gradingResult] : [];
+  return [...new Set(sources.map((component) => component.assertion?.type ?? 'assertion'))];
+}
+
+function getProviderName(result: ProjectedEvalResult): string {
+  return result.provider.label || result.provider.id || 'unknown provider';
+}
+
+function getTestName(result: ProjectedEvalResult): string {
+  const description = result.description || result.testCase?.description;
+  const prefix = `test ${result.testIdx + 1}`;
+  return description ? `${prefix}: ${truncateText(description)}` : prefix;
+}
+
+type Finding = {
+  rule: SarifReportingDescriptor;
+  severity?: Severity;
+  level: SarifLevel;
+  summary: string;
+  pluginId?: string;
+  failedAssertions?: string[];
+};
+
+function describeRedteamFinding(result: ProjectedEvalResult, pluginId: string): Finding {
+  const severity = getRedteamSeverity(result, pluginId);
+  const displayName = displayNameOverrides[pluginId as Plugin] ?? pluginId;
+  const description = subCategoryDescriptions[pluginId as Plugin];
+  const securitySeverity = SECURITY_SEVERITY_SCORES[severity];
+  return {
+    rule: {
+      id: `${REDTEAM_RULE_PREFIX}${pluginId}`,
+      name: displayName,
+      shortDescription: { text: `Red team: ${displayName}` },
+      ...(description ? { fullDescription: { text: description } } : {}),
+      defaultConfiguration: { level: toSarifLevel(severity) },
+      help: {
+        text: 'Open the eval in the promptfoo viewer to see the attack, the response, and the grader reasoning.',
+      },
+      properties: {
+        tags: ['security', 'llm-security', 'redteam'],
+        ...(securitySeverity ? { 'security-severity': securitySeverity } : {}),
+      },
+    },
+    severity,
+    level: toSarifLevel(severity),
+    summary: `${displayName} (${severity})`,
+    pluginId,
+  };
+}
+
+function describeAssertionFinding(result: ProjectedEvalResult): Finding {
+  const failedAssertions = getFailedAssertionTypes(result.gradingResult);
+  const primary = failedAssertions[0] ?? 'assertion';
+  return {
+    rule: {
+      id: `${ASSERTION_RULE_PREFIX}${primary}`,
+      name: primary,
+      shortDescription: { text: `Assertion failed: ${primary}` },
+      defaultConfiguration: { level: 'error' },
+      help: {
+        text: 'Open the eval in the promptfoo viewer to see the output and the assertion results.',
+      },
+      properties: { tags: ['promptfoo', 'assertion'] },
+    },
+    level: 'error',
+    summary:
+      failedAssertions.length > 0
+        ? `failed assertions: ${failedAssertions.join(', ')}`
+        : 'assertion failed',
+    failedAssertions,
+  };
+}
+
+const EVAL_ERROR_RULE: SarifReportingDescriptor = {
+  id: EVAL_ERROR_RULE_ID,
+  name: 'Evaluation error',
+  shortDescription: { text: 'The test could not be evaluated' },
+  defaultConfiguration: { level: 'warning' },
+  help: {
+    text: 'The provider call or grading raised an error, so the test has no verdict. Check the eval logs, then rerun it with `promptfoo eval --retry-errors`.',
+  },
+  properties: { tags: ['promptfoo', 'error'] },
+};
+
+function describeFinding(result: ProjectedEvalResult): Finding {
+  if (result.failureReason !== ResultFailureReason.ASSERT) {
+    return { rule: EVAL_ERROR_RULE, level: 'warning', summary: 'evaluation error' };
+  }
+  const pluginId = getMetadataString(result, 'pluginId');
+  return pluginId ? describeRedteamFinding(result, pluginId) : describeAssertionFinding(result);
+}
+
+function mergeRule(rules: Map<string, SarifReportingDescriptor>, finding: Finding): void {
+  const existing = rules.get(finding.rule.id);
+  if (!existing) {
+    rules.set(finding.rule.id, finding.rule);
+    return;
+  }
+  // A plugin can carry a per-row severity override; keep the rule at its most severe level.
+  const existingScore = Number(existing.properties['security-severity'] ?? 0);
+  const newScore = Number(finding.rule.properties['security-severity'] ?? 0);
+  if (newScore > existingScore) {
+    rules.set(finding.rule.id, finding.rule);
+  }
+}
+
+/**
+ * Builds a SARIF 2.1.0 log from the failed and errored rows of an eval, for upload to
+ * GitHub code scanning or other SARIF consumers. Passing rows are left out. Prompts,
+ * vars, outputs, and grader reasons are never copied into the log.
+ */
+export async function createSarifLog(
+  evalRecord: Eval,
+  options: SarifOutputOptions = {},
+): Promise<SarifLog> {
+  const rules = new Map<string, SarifReportingDescriptor>();
+  const results: SarifResult[] = [];
+  const configUri = options.configPath ? toArtifactUri(options.configPath) : undefined;
+
+  for await (const result of iterateProjectedEvalResults(evalRecord)) {
+    if (result.success) {
+      continue;
+    }
+    const finding = describeFinding(result);
+    mergeRule(rules, finding);
+
+    const providerName = getProviderName(result);
+    const testName = getTestName(result);
+    const promptName = `prompt ${result.promptIdx + 1}`;
+    const strategyId = getMetadataString(result, 'strategyId');
+
+    results.push({
+      ruleId: finding.rule.id,
+      level: finding.level,
+      message: {
+        text: `[${truncateText(providerName)}] ${promptName}, ${testName}: ${finding.summary}`,
+      },
+      // Without a config path there is no physical location, and GitHub code scanning
+      // would not show the result anyway, so the location is left out.
+      ...(configUri
+        ? {
+            locations: [
+              {
+                physicalLocation: { artifactLocation: { uri: configUri } },
+                logicalLocations: [
+                  {
+                    fullyQualifiedName: `${truncateText(providerName)}/${promptName}/test ${result.testIdx + 1}`,
+                  },
+                ],
+              },
+            ],
+          }
+        : {}),
+      partialFingerprints: {
+        // Stable across reruns of the same suite, so GitHub updates the existing alert
+        // instead of opening a new one.
+        promptfooResultHash: sha256(
+          JSON.stringify([
+            result.provider.id ?? '',
+            result.provider.label ?? '',
+            result.promptIdx,
+            result.testIdx,
+            result.description || result.testCase?.description || '',
+            finding.rule.id,
+          ]),
+        ),
+      },
+      properties: {
+        provider: providerName,
+        promptIdx: result.promptIdx,
+        testIdx: result.testIdx,
+        score: result.score,
+        ...(finding.severity ? { severity: finding.severity } : {}),
+        ...(finding.pluginId ? { pluginId: finding.pluginId } : {}),
+        ...(strategyId ? { strategyId } : {}),
+        ...(finding.failedAssertions?.length ? { failedAssertions: finding.failedAssertions } : {}),
+      },
+    });
+  }
+
+  const driver: SarifLog['runs'][number]['tool']['driver'] = {
+    name: 'promptfoo',
+    informationUri: TOOL_INFORMATION_URI,
+    rules: [...rules.values()].sort((a, b) => a.id.localeCompare(b.id)),
+  };
+  // Leave out the dev fallback version; it would be misleading in code scanning.
+  if (VERSION && VERSION !== '0.0.0-development') {
+    driver.semanticVersion = VERSION;
+  }
+
+  return {
+    $schema: SARIF_SCHEMA_URL,
+    version: SARIF_VERSION,
+    runs: [
+      {
+        tool: { driver },
+        results,
+      },
+    ],
+  };
+}
+
+export async function writeSarifOutput(
+  outputPath: string,
+  evalRecord: Eval,
+  options: SarifOutputOptions = {},
+): Promise<void> {
+  const log = await createSarifLog(evalRecord, options);
+  await fsPromises.writeFile(outputPath, `${JSON.stringify(log, null, 2)}\n`);
+}

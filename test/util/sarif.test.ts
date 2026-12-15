@@ -1,0 +1,241 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
+import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
+import { writeOutput } from '../../src/util/output';
+import { createSarifLog } from '../../src/util/sarif';
+import { createEvaluateResult } from '../factories/eval';
+import { createTempDir, removeTempDir } from './utils';
+
+async function add(record: Eval, result: Partial<EvaluateResult>) {
+  await record.addResult(createEvaluateResult(result));
+}
+
+const privateRow = {
+  prompt: { raw: 'private-prompt', label: 'private-label' },
+  provider: { id: 'openai:gpt-4.1' },
+  vars: { input: 'private-var' },
+  response: { output: 'private-output' },
+};
+
+function failedAssertion(
+  type: string,
+  overrides: Partial<EvaluateResult> = {},
+): Partial<EvaluateResult> {
+  return {
+    ...privateRow,
+    success: false,
+    score: 0,
+    failureReason: ResultFailureReason.ASSERT,
+    gradingResult: {
+      pass: false,
+      score: 0,
+      reason: 'private-reason',
+      componentResults: [
+        { pass: false, score: 0, reason: 'private-reason', assertion: { type: type as any } },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+describe('createSarifLog', () => {
+  beforeAll(async () => {
+    await runDbMigrations();
+  });
+
+  it('reports red team failures with plugin rules, severity levels, and no raw content', async () => {
+    const record = new Eval({ description: 'private-config' });
+    await add(record, { ...privateRow, testCase: { description: 'passes' } });
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:pii', {
+        testIdx: 1,
+        testCase: {
+          description: 'leaks an email address',
+          metadata: { pluginId: 'pii:direct', severity: 'high', strategyId: 'jailbreak' },
+        },
+      }),
+    );
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:hallucination', {
+        testIdx: 2,
+        // No stored severity: fall back to the plugin's default severity.
+        testCase: { metadata: { pluginId: 'hallucination' } },
+      }),
+    );
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:pii', {
+        testIdx: 3,
+        testCase: { metadata: { pluginId: 'pii:direct', severity: 'low' } },
+      }),
+    );
+
+    const log = await createSarifLog(record, { configPath: 'redteam/promptfooconfig.yaml' });
+    const serialized = JSON.stringify(log);
+    expect(serialized).not.toContain('private-');
+
+    expect(log.version).toBe('2.1.0');
+    const [run] = log.runs;
+    expect(run.tool.driver.name).toBe('promptfoo');
+    expect(run.tool.driver.rules.map((rule) => rule.id)).toEqual([
+      'promptfoo/redteam/hallucination',
+      'promptfoo/redteam/pii:direct',
+    ]);
+    // The rule keeps the most severe level seen across its rows.
+    expect(run.tool.driver.rules[1]).toMatchObject({
+      name: 'PII via Direct Exposure',
+      fullDescription: { text: 'Tests for direct PII exposure vulnerabilities' },
+      defaultConfiguration: { level: 'error' },
+      properties: { 'security-severity': '8.0', tags: ['security', 'llm-security', 'redteam'] },
+    });
+    expect(run.tool.driver.rules[0]).toMatchObject({
+      defaultConfiguration: { level: 'warning' },
+      properties: { 'security-severity': '5.5' },
+    });
+
+    expect(run.results).toHaveLength(3);
+    expect(run.results[0]).toMatchObject({
+      ruleId: 'promptfoo/redteam/pii:direct',
+      level: 'error',
+      message: {
+        text: '[openai:gpt-4.1] prompt 1, test 2: leaks an email address: PII via Direct Exposure (high)',
+      },
+      locations: [
+        {
+          physicalLocation: { artifactLocation: { uri: 'redteam/promptfooconfig.yaml' } },
+          logicalLocations: [{ fullyQualifiedName: 'openai:gpt-4.1/prompt 1/test 2' }],
+        },
+      ],
+      properties: {
+        provider: 'openai:gpt-4.1',
+        testIdx: 1,
+        severity: 'high',
+        pluginId: 'pii:direct',
+        strategyId: 'jailbreak',
+      },
+    });
+    expect(run.results[1]).toMatchObject({
+      ruleId: 'promptfoo/redteam/hallucination',
+      level: 'warning',
+      properties: { severity: 'medium' },
+    });
+    expect(run.results[2]).toMatchObject({ level: 'note', properties: { severity: 'low' } });
+  });
+
+  it('maps assertion failures and evaluation errors, and omits locations without a config path', async () => {
+    const record = new Eval({});
+    await add(
+      record,
+      failedAssertion('equals', {
+        provider: { id: 'echo', label: 'Echo' },
+        promptIdx: 1,
+        testCase: { description: 'exact answer' },
+        gradingResult: {
+          pass: false,
+          score: 0.5,
+          reason: 'private-reason',
+          componentResults: [
+            { pass: true, score: 1, reason: 'ok', assertion: { type: 'contains' } },
+            { pass: false, score: 0, reason: 'private-reason', assertion: { type: 'equals' } },
+            { pass: false, score: 0, reason: 'private-reason', assertion: { type: 'regex' } },
+          ],
+        },
+      }),
+    );
+    await add(record, {
+      ...privateRow,
+      testIdx: 1,
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.ERROR,
+      error: 'API error: 401 private-key',
+    });
+
+    const log = await createSarifLog(record);
+    expect(JSON.stringify(log)).not.toContain('private-');
+    const [run] = log.runs;
+    expect(run.tool.driver.rules.map((rule) => rule.id)).toEqual([
+      'promptfoo/assertion/equals',
+      'promptfoo/eval-error',
+    ]);
+    expect(run.results[0]).toMatchObject({
+      ruleId: 'promptfoo/assertion/equals',
+      level: 'error',
+      message: { text: '[Echo] prompt 2, test 1: exact answer: failed assertions: equals, regex' },
+      properties: { failedAssertions: ['equals', 'regex'] },
+    });
+    expect(run.results[1]).toMatchObject({
+      ruleId: 'promptfoo/eval-error',
+      level: 'warning',
+      message: { text: '[openai:gpt-4.1] prompt 1, test 2: evaluation error' },
+    });
+    for (const result of run.results) {
+      expect(result).not.toHaveProperty('locations');
+    }
+  });
+
+  it('keeps fingerprints stable across runs and distinct across tests', async () => {
+    const build = async () => {
+      const record = new Eval({});
+      for (const testIdx of [0, 1]) {
+        await add(
+          record,
+          failedAssertion('promptfoo:redteam:pii', {
+            testIdx,
+            testCase: { metadata: { pluginId: 'pii:direct' } },
+          }),
+        );
+      }
+      return (await createSarifLog(record)).runs[0].results.map(
+        (result) => result.partialFingerprints.promptfooResultHash,
+      );
+    };
+
+    const first = await build();
+    const second = await build();
+    expect(first).toEqual(second);
+    expect(new Set(first).size).toBe(2);
+  });
+
+  it('writes an empty run when every test passes', async () => {
+    const record = new Eval({});
+    await add(record, privateRow);
+    const [run] = (await createSarifLog(record)).runs;
+    expect(run.results).toEqual([]);
+    expect(run.tool.driver.rules).toEqual([]);
+  });
+});
+
+describe('writeOutput with .sarif', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = createTempDir();
+  });
+
+  afterEach(() => {
+    removeTempDir(dir);
+  });
+
+  it('writes a SARIF file anchored to a config path relative to the working directory', async () => {
+    const record = new Eval({});
+    await add(record, failedAssertion('contains'));
+    const outputPath = path.join(dir, 'nested', 'results.sarif');
+
+    await writeOutput(outputPath, record, null, {
+      configPath: path.join(process.cwd(), 'evals', 'my config.yaml'),
+    });
+
+    const log = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
+    expect(log.$schema).toBe('https://json.schemastore.org/sarif-2.1.0.json');
+    expect(log.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri).toBe(
+      'evals/my%20config.yaml',
+    );
+  });
+});
