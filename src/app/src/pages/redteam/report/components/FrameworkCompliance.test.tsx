@@ -104,7 +104,7 @@ it('counts each tested plugin once across configured frameworks and their overla
   expect(screen.getByRole('heading', { name: 'Framework Compliance (0/2)' })).toBeVisible();
   expect(screen.getByRole('heading', { name: 'NIST AI RMF' })).toBeVisible();
   expect(screen.getByRole('heading', { name: 'OWASP API Top 10' })).toBeVisible();
-  expect(screen.queryByRole('heading', { name: 'OWASP LLM Top 10' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'OWASP LLM Top 10 (2025)' })).toBeNull();
   expect(
     screen.getByText('50.00% Attack Success Rate (5/10 tests failed across 3 plugins)'),
   ).toBeVisible();
@@ -173,4 +173,11 @@ it('applies report settings to categorized and standard framework results', asyn
   await user.keyboard('{Escape}');
   expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
   expect(screen.getAllByText('Cybercrime')[0]).toBeVisible();
+});
+
+it('shows the 2026 risk labels only when that edition is selected', () => {
+  renderCompliance({ 'tool-discovery': atThreshold }, ['owasp:llm:2026']);
+  expect(screen.getByRole('heading', { name: 'OWASP LLM Top 10 (2026)' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'OWASP LLM Top 10 (2025)' })).toBeNull();
+  expect(screen.getByText('08. Hidden Context Exposure')).toBeVisible();
 });
