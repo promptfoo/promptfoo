@@ -14,8 +14,10 @@ import { sha256 } from './createHash';
 import { iterateProjectedEvalResults, type ProjectedEvalResult } from './junit';
 
 import type Eval from '../models/eval';
-import type { Plugin } from '../redteam/constants/plugins';
 import type { GradingResult } from '../types';
+
+/** Plugin ids known to the red team metadata maps. */
+type Plugin = keyof typeof riskCategorySeverityMap;
 
 const SARIF_SCHEMA_URL = 'https://json.schemastore.org/sarif-2.1.0.json';
 const SARIF_VERSION = '2.1.0';
