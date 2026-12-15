@@ -623,6 +623,8 @@ Legacy - please use is-valid-function-call instead. This ensures that any JSON L
 
 This assertion checks each Chat-style `tool_calls` entry or call in an output array against the provider's `tools` schemas. It accepts nested Chat Completions and flat Responses function definitions. For native Responses `function_call` items, inspect `context.providerResponse.raw.output` in a JavaScript assertion. [OpenAI tool calling](/docs/providers/openai/#tool-calling)
 
+Repeated calls to the same tool can reuse a parameter schema with a `$id`, including across test cases. If a template changes the schema between cases, give each distinct schema a different `$id` or omit it. Reusing one `$id` for different schemas is a configuration error.
+
 **MCP Support**: This assertion also validates MCP (Model Context Protocol) tool calls when using OpenAI's Responses API. It will:
 
 - Pass if MCP tool calls succeed (output contains "MCP Tool Result")

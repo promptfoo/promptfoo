@@ -1,8 +1,9 @@
 import OpenAI from 'openai';
 import { InvalidToolCallError } from '../../contracts/providers';
 import logger from '../../logger';
+import { compileJsonSchema } from '../../util/compileJsonSchema';
 import { buildHttpRateLimitError } from '../../util/fetch';
-import { getAjv, safeJsonStringify } from '../../util/json';
+import { safeJsonStringify } from '../../util/json';
 import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
 import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
@@ -1787,7 +1788,7 @@ export function validateFunctionCall(
   }
   let validate;
   try {
-    validate = getAjv().compile(
+    validate = compileJsonSchema(
       definition.parameters ?? {
         type: 'object',
         properties: {},

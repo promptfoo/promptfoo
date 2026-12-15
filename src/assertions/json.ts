@@ -1,5 +1,4 @@
-import { isDeepStrictEqual } from 'node:util';
-
+import { compileJsonSchema } from '../util/compileJsonSchema';
 import invariant from '../util/invariant';
 import { extractJsonObjects, getAjv } from '../util/json';
 import { loadYaml } from '../util/yamlLoad';
@@ -46,26 +45,7 @@ function compileSchema(
     throw new Error(`${assertionType} assertion must have a string, object, or boolean value`);
   }
 
-  const ajv = getAjv();
-  // Reading the same YAML or file schema in another row produces a new object.
-  // Ajv caches by object identity and rejects a second registration of its $id.
-  if (
-    schema &&
-    typeof schema === 'object' &&
-    '$id' in schema &&
-    typeof schema.$id === 'string' &&
-    schema.$id
-  ) {
-    const existing = ajv.getSchema(schema.$id);
-    if (existing) {
-      invariant(
-        isDeepStrictEqual(existing.schema, schema),
-        `Conflicting JSON schema already exists for ${schema.$id}`,
-      );
-      return existing;
-    }
-  }
-  return ajv.compile(schema);
+  return compileJsonSchema(schema);
 }
 
 export function handleIsJson({
