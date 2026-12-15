@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   addOtherEncodings,
   type EncodingType,
+  toMorseCode,
   toPigLatin,
 } from '../../../src/redteam/strategies/otherEncodings';
 
 describe('other encodings', () => {
+  it('keeps astral characters intact when encoding Morse', () => {
+    const encoded = toMorseCode('hi 😀');
+    expect(encoded.isWellFormed()).toBe(true);
+    expect(encoded).toBe('.... .. / 😀');
+  });
+
   it('falls back to Morse while retaining an explicitly requested encoding label', () => {
     const seed = {
       vars: { query: 'SOS' },
