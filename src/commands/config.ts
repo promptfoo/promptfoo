@@ -2,8 +2,7 @@ import confirm from '@inquirer/confirm';
 import { z } from 'zod';
 import { getUserEmail, setUserEmail } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
-import logger from '../logger';
-import telemetry from '../telemetry';
+import { logger, recordCommandUsage } from './commandLogging';
 import type { Command } from 'commander';
 
 const EmailSchema = z.email();
@@ -29,7 +28,7 @@ export function configCommand(program: Command) {
       } else {
         logger.info('No email set. Use "promptfoo config set email <email>" to set one.');
       }
-      telemetry.record('command_used', {
+      recordCommandUsage({
         name: 'config get',
         configKey: 'email',
       });
@@ -55,7 +54,7 @@ export function configCommand(program: Command) {
       }
       setUserEmail(parsedEmail.data);
       logger.info(`Email set to ${parsedEmail.data}`);
-      telemetry.record('command_used', {
+      recordCommandUsage({
         name: 'config set',
         configKey: 'email',
       });
@@ -94,7 +93,7 @@ export function configCommand(program: Command) {
 
       setUserEmail('');
       logger.info('Email has been unset.');
-      telemetry.record('command_used', {
+      recordCommandUsage({
         name: 'config unset',
         configKey: 'email',
       });
