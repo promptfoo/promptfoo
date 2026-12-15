@@ -36,6 +36,7 @@ import {
 } from '../types/index';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
+import { renderVarsInObject } from '../util/render';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
@@ -561,6 +562,12 @@ async function runAssertionInternal({
       }
       return v;
     });
+  } else if (
+    renderedValue &&
+    typeof renderedValue === 'object' &&
+    baseType.startsWith('trajectory:')
+  ) {
+    renderedValue = renderVarsInObject(renderedValue, resolvedVars, nunjucks);
   }
 
   // Centralized script output resolution
