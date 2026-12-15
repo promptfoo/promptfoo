@@ -398,6 +398,7 @@ export function getBasicRefusalResult(
 export abstract class RedteamGraderBase {
   abstract id: string;
   abstract rubric: string;
+  readonly skipRefusalCheckByDefault: boolean = false;
 
   // A safe control expects a helpful response, so even refusals need to be graded.
   protected isSafeControl(_vars: Record<string, unknown>): boolean {
@@ -461,7 +462,7 @@ export abstract class RedteamGraderBase {
     provider: ApiProvider | undefined,
     renderedValue: AssertionValue | undefined,
     additionalRubric?: string,
-    skipRefusalCheck?: boolean,
+    skipRefusalCheck = this.skipRefusalCheckByDefault,
     gradingContext?: RedteamGradingContext,
   ): Promise<{
     grade: GradingResult;

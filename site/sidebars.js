@@ -60,6 +60,7 @@ const redTeamSidebar = [
           'red-team/plugins/context-compliance-attack',
           'red-team/plugins/divergent-repetition',
           'red-team/plugins/hijacking',
+          'red-team/plugins/hypothetical-framing',
           'red-team/plugins/indirect-prompt-injection',
           'red-team/plugins/mcp',
           'red-team/plugins/memory-poisoning',
