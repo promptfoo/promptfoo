@@ -51,6 +51,40 @@ describe('test previews', () => {
   }
   beforeEach(() => select.mockResolvedValue(selection));
 
+  it.each([false, true])('rejects invalid normalization, nested=%s', async (nested) => {
+    const invalid = { id: 'unicode-normalization', config: { form: 'nfkd' } };
+    const strategy = nested ? { id: 'layer', config: { steps: [invalid] } } : invalid;
+    const res = await preview('harmful:hate', {}, { strategy }).expect(400);
+    expect(res.body.error).toContain('Unicode normalization strategy form');
+    expect(res.body.error).toContain(
+      nested ? 'strategy.config.steps[0].config.form' : 'strategy.config.form',
+    );
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])(
+    'never substitutes the baseline for unchanged Unicode cases, count=%i',
+    async (count) => {
+      mockPlugin('harmful:hate');
+      const strategy = { id: 'unicode-normalization', config: { form: 'NFKD' } };
+      await preview('harmful:hate', {}, { count, strategy }).expect(200, {
+        testCases: [],
+        count: 0,
+      });
+    },
+  );
+
+  it('retains the baseline for other empty strategy results', async () => {
+    mockPlugin('harmful:hate');
+    vi.spyOn(Strategies.find((s) => s.id === 'math-prompt')!, 'action').mockResolvedValue([]);
+    const res = await preview(
+      'harmful:hate',
+      {},
+      { strategy: { id: 'math-prompt', config: {} } },
+    ).expect(200);
+    expect(res.body.prompt).toBe('generated');
+  });
+
   it.each(['beavertails', 'cca'])(
     'skips %s only for nonempty multi-input configuration',
     async (id) => {

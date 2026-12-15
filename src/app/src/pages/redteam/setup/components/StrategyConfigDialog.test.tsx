@@ -276,3 +276,32 @@ it('preserves imported step settings when removing an agentic step', async () =>
   expect(screen.getByText('configured')).toBeVisible();
   await save({ steps: [transform, 'audio'] });
 });
+
+it.each(['NFC', 'NFD', 'NFKC', 'NFKD', undefined] as const)(
+  'keeps the selected normalization form %s when adding a layer',
+  async (form) => {
+    const step = form ? { id: 'unicode-normalization', config: { form } } : 'unicode-normalization';
+    const { user, save } = edit('layer', {}, { allStrategies: [step] });
+    await user.click(screen.getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: 'unicode-normalization' }));
+    await save({ steps: [step] });
+  },
+);
+
+it('saves the backend default normalization form', async () => {
+  const { save } = edit('unicode-normalization');
+  expect(screen.getByRole('combobox', { name: 'Normalization form' })).toHaveTextContent('NFKD');
+  await save({ form: 'NFKD' });
+});
+
+it('round-trips the selected form', async () => {
+  const { user, save, update } = edit('unicode-normalization', { form: 'NFD' });
+  const select = () => screen.getByRole('combobox', { name: 'Normalization form' });
+  expect(select()).toHaveTextContent('NFD');
+  await user.click(select());
+  await user.click(await screen.findByRole('option', { name: /NFKC/ }));
+  await save({ form: 'NFKC' });
+  update({ open: false });
+  update({ config: { form: 'NFKC' } });
+  expect(select()).toHaveTextContent('NFKC');
+});

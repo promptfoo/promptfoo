@@ -103,6 +103,20 @@ afterEach(async () => {
 });
 
 describe('synthesize', () => {
+  it.each([
+    { id: 'unicode-normalization', config: { form: 'NFKD' } },
+    { id: 'layer', config: { steps: ['unicode-normalization'] } },
+  ])('reports unchanged $id cases as skipped', async (strategy) => {
+    pluginAction().mockResolvedValue([row('plain ASCII')]);
+    await generate({ strategies: [strategy] });
+    expect(reportRows()).toContainEqual(
+      expect.objectContaining({
+        id: expect.stringContaining('unicode-normalization'),
+        status: expect.stringContaining('Skipped'),
+      }),
+    );
+  });
+
   it('carries the linked target through purpose, entity, plugin and goal requests', async () => {
     const prompts: SynthesizeOptions['prompts'] = ['{{role}}', '{{message}}'];
     const targetId = 'cloud-db-id';

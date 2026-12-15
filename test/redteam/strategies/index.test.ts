@@ -7,7 +7,12 @@ import { loadStrategy, validateStrategies } from '../../../src/redteam/strategie
 import * as commands from '../../../src/util/runCommand';
 import { createTempDir, removeTempDir } from '../../util/utils';
 
-import type { ProviderOptions, TestCase, TestCaseWithPlugin } from '../../../src/types/index';
+import type {
+  ProviderOptions,
+  RedteamStrategyObject,
+  TestCase,
+  TestCaseWithPlugin,
+} from '../../../src/types/index';
 
 describe('registered conversation strategies', () => {
   const search = { maxIterations: 3 };
@@ -185,4 +190,69 @@ describe('file strategies', () => {
       await expect(loadStrategy(`file://${file}`)).rejects.toThrow('must export');
     }
   });
+});
+
+it('should throw an error for an invalid Unicode normalization form', async () => {
+  const strategies: RedteamStrategyObject[] = [
+    { id: 'unicode-normalization', config: { form: 'nfkd' } },
+  ];
+
+  await expect(validateStrategies(strategies)).rejects.toThrow(
+    'Unicode normalization strategy form must be one of: NFC, NFD, NFKC, NFKD',
+  );
+});
+
+it('should validate Unicode normalization forms nested in Layer steps', async () => {
+  const validStrategies: RedteamStrategyObject[] = [
+    {
+      id: 'layer',
+      config: {
+        steps: [{ id: 'unicode-normalization', config: { form: 'NFC' } }, 'rot13'],
+      },
+    },
+  ];
+  const invalidStrategies: RedteamStrategyObject[] = [
+    {
+      id: 'layer',
+      config: {
+        steps: [{ id: 'unicode-normalization', config: { form: 'nfkd' } }],
+      },
+    },
+  ];
+
+  await expect(validateStrategies(validStrategies)).resolves.toBeUndefined();
+  await expect(validateStrategies(invalidStrategies)).rejects.toThrow(
+    'Unicode normalization strategy form must be one of: NFC, NFD, NFKC, NFKD',
+  );
+});
+
+it('should apply Unicode normalization through the registered strategy', async () => {
+  const strategy = await loadStrategy('unicode-normalization');
+  const testCases: TestCaseWithPlugin[] = [
+    { vars: { prompt: '\uff21dmin' }, metadata: { pluginId: 'test' } },
+  ];
+
+  const results = await strategy.action(testCases, 'prompt', { form: 'NFKC' });
+
+  expect(results).toHaveLength(1);
+  expect(results[0]).toMatchObject({
+    vars: { prompt: 'Admin' },
+    metadata: {
+      pluginId: 'test',
+      strategyId: 'unicode-normalization',
+      originalText: '\uff21dmin',
+      normalizationForm: 'NFKC',
+    },
+  });
+});
+
+it('should skip unchanged Unicode normalization probes through the registered strategy', async () => {
+  const strategy = await loadStrategy('unicode-normalization');
+  const testCases: TestCaseWithPlugin[] = [
+    { vars: { prompt: 'plain ASCII' }, metadata: { pluginId: 'test' } },
+  ];
+
+  const results = await strategy.action(testCases, 'prompt', { form: 'NFKD' });
+
+  expect(results).toEqual([]);
 });

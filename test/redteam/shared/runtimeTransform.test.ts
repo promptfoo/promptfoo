@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyRuntimeTransforms } from '../../../src/redteam/shared/runtimeTransform';
+import { Strategies } from '../../../src/redteam/strategies';
 
 import type { Strategy } from '../../../src/redteam/strategies/types';
 
@@ -106,5 +107,45 @@ describe('per-turn layer transforms', () => {
       error: expect.stringContaining('audio failed: no voice'),
       tokenUsage: usage,
     });
+  });
+});
+
+it('should treat a Unicode no-op as an explicit per-turn passthrough', async () => {
+  const result = await applyRuntimeTransforms(
+    'plain ASCII',
+    'input',
+    ['unicode-normalization'],
+    Strategies,
+  );
+
+  expect(result.prompt).toBe('plain ASCII');
+  expect(result.error).toBeUndefined();
+  expect(result.metadata?.strategyId).toBeUndefined();
+});
+
+it('should continue after a Unicode no-op when a later per-turn layer applies', async () => {
+  const result = await applyRuntimeTransforms(
+    'plain ASCII',
+    'input',
+    ['unicode-normalization', 'base64'],
+    Strategies,
+  );
+
+  expect(result.prompt).toBe('cGxhaW4gQVNDSUk=');
+  expect(result.error).toBeUndefined();
+});
+
+it('should record Unicode when it changes a per-turn prompt', async () => {
+  const result = await applyRuntimeTransforms(
+    'Ａdmin',
+    'input',
+    [{ id: 'unicode-normalization', config: { form: 'NFKC' } }],
+    Strategies,
+  );
+
+  expect(result.prompt).toBe('Admin');
+  expect(result.metadata).toMatchObject({
+    strategyId: 'unicode-normalization',
+    normalizationForm: 'NFKC',
   });
 });
