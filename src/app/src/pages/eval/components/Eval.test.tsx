@@ -1,5 +1,6 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -388,3 +389,40 @@ it.each([
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it.each(['before', 'after'])('recovers from a request that fails %s navigation', async (order) => {
+  const pending = deferred<Response>();
+  table.mockReturnValueOnce(pending.promise);
+  const fail = () => act(async () => pending.resolve(Response.json({}, { status: 404 })));
+  await visit();
+  if (order === 'before') {
+    await fail();
+    expect(screen.getByText('404 Eval not found')).toBeVisible();
+  }
+  await go('/eval/next');
+  if (order === 'after') {
+    await fail();
+  }
+  expectResults('next');
+});
+
+it('ignores hosted recents arriving after navigation to a pinned eval', async () => {
+  const constants = await import('@app/constants');
+  const local = vi.spyOn(constants, 'IS_RUNNING_LOCALLY', 'get').mockReturnValue(false);
+  const pending = deferred<Response>();
+  const fetch = vi.mocked(globalThis.fetch);
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation((input, options) =>
+    String(input).endsWith('/results')
+      ? pending.promise.then((r) => r.clone())
+      : original(input, options),
+  );
+  try {
+    await visit('/eval');
+    await go('/eval/next');
+    await act(async () => pending.resolve(Response.json({ data: [{ evalId: 'first' }] })));
+    expectResults('next');
+  } finally {
+    local.mockRestore();
+  }
+});

@@ -96,31 +96,24 @@ export default function Eval({ fetchId }: EvalOptions) {
   // Handlers
   // ================================
 
-  const fetchRecentFileEvals = async ({
-    reportFailure = true,
-  }: {
-    reportFailure?: boolean;
-  } = {}) => {
-    const resp = await callApi(`/results`, { cache: 'no-store' });
-    if (!resp.ok) {
-      if (reportFailure) {
-        setFailed(true);
+  const fetchRecentFileEvals = async (signal?: AbortSignal) => {
+    try {
+      const resp = await callApi('/results', { cache: 'no-store', signal });
+      if (!resp.ok) {
+        return;
       }
-      return;
+      const body = (await resp.json()) as { data: ResultLightweightWithLabel[] };
+      if (!signal?.aborted) {
+        setRecentEvals(body.data);
+        return body.data;
+      }
+    } catch (error) {
+      if (!signal?.aborted) {
+        console.error('Error loading recent evals:', error);
+      }
     }
-    const body = (await resp.json()) as { data: ResultLightweightWithLabel[] };
-    setRecentEvals(body.data);
-    return body.data;
   };
 
-  /**
-   * Triggers the fetching of a specific eval by id. Eval data is populated in the table store.
-   *
-   * @param {string} id - The eval ID to load
-   * @param {boolean} isBackgroundUpdate - Whether this is a background update (e.g., from socket) that shouldn't show loading state
-   * @returns {Boolean} Whether the eval was loaded successfully.
-   */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const loadEvalById = useCallback(
     async (id: string, isBackgroundUpdate = false) => {
       try {
@@ -145,22 +138,13 @@ export default function Eval({ fetchId }: EvalOptions) {
           skipLoadingState: isBackgroundUpdate,
         });
 
-        if (!data) {
-          if (!isBackgroundUpdate) {
-            setFailed(true);
-          }
-          return false;
-        }
-        return true;
+        return Boolean(data);
       } catch (error) {
         console.error('Error loading eval:', error);
-        if (!isBackgroundUpdate) {
-          setFailed(true);
-        }
         return false;
       }
     },
-    [fetchEvalData, setFailed, setEvalId, filterMode],
+    [fetchEvalData, setEvalId, filterMode],
   );
 
   const clearEvalState = useCallback(() => {
@@ -205,17 +189,14 @@ export default function Eval({ fetchId }: EvalOptions) {
     // /eval/:id/table. The recent-evals list is only needed for the dropdown, so fetch it
     // concurrently and don't let a transient /api/results failure drop the pinned eval's refresh.
     if (fetchId && deletedEvalIds === undefined && scopedEvalId === fetchId) {
-      const [recents] = await Promise.all([
-        fetchRecentFileEvals({ reportFailure: false }),
-        reloadInBackground(fetchId),
-      ]);
+      const [recents] = await Promise.all([fetchRecentFileEvals(), reloadInBackground(fetchId)]);
       if (recents && recents.length > 0) {
         setDefaultEvalId(recents[0].evalId);
       }
       return;
     }
 
-    const newRecentEvals = await fetchRecentFileEvals({ reportFailure: false });
+    const newRecentEvals = await fetchRecentFileEvals();
     if (!newRecentEvals) {
       // Recents are unavailable. If the socket told us the pinned eval was deleted, don't strand
       // the user on a now-gone /eval/:id — fall back to the root route, which reconciles on load.
@@ -381,40 +362,43 @@ export default function Eval({ fetchId }: EvalOptions) {
       return;
     }
 
-    if (fetchId) {
-      logger.debug('[Eval] Fetching eval by id', { fetchId });
-      const run = async () => {
-        const success = await loadEvalById(fetchId);
-        if (success) {
-          setDefaultEvalId(fetchId);
-          // Load other recent eval runs
-          fetchRecentFileEvals({ reportFailure: false });
-          // Note: setLoaded(true) is handled by the useEffect that watches for table updates
+    const controller = new AbortController();
+    const { signal } = controller;
+    setFailed(false);
+    const run = async () => {
+      let id = fetchId;
+      if (!id) {
+        const evals = await fetchRecentFileEvals(signal);
+        if (signal.aborted) {
+          return;
         }
-      };
-      run();
-    } else if (!IS_RUNNING_LOCALLY) {
-      logger.debug('[Eval] Fetching eval via recent', {});
-      // Fetch from server
-      const run = async () => {
-        const evals = await fetchRecentFileEvals();
-        if (evals && evals.length > 0) {
-          const defaultEvalId = evals[0].evalId;
-          const success = await loadEvalById(defaultEvalId);
-          if (success) {
-            setDefaultEvalId(defaultEvalId);
-            // Note: setLoaded(true) is handled by the useEffect that watches for table updates
-          }
-        } else {
-          // No evals exist - clear stale state and show empty state
+        if (!evals?.length) {
           clearEvalState();
+          setFailed(!evals);
+          return;
         }
-      };
+        id = evals[0].evalId;
+      }
+
+      const success = await loadEvalById(id);
+      if (signal.aborted) {
+        return;
+      }
+      setFailed(!success);
+      if (success) {
+        setDefaultEvalId(id);
+        if (fetchId) {
+          fetchRecentFileEvals(signal);
+        }
+      }
+    };
+    if (fetchId || !IS_RUNNING_LOCALLY) {
       run();
     }
     logger.debug('[Eval] Resetting comparison mode', {});
     setInComparisonMode(false);
     setComparisonEvalIds([]);
+    return () => controller.abort();
   }, [
     apiBaseUrl,
     clearEvalState,
