@@ -93,6 +93,9 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
       const nonCompliantPlugins = getNonCompliantPlugins(framework);
       result[framework] =
         nonCompliantPlugins.length === 0 &&
+        [...getFrameworkPlugins(framework, categoryStats)].some(
+          (id) => categoryStats[id]?.total > 0,
+        ) &&
         (framework !== 'aiuc:1' || !getAiucCoverageGap(categoryStats));
     });
     return result;
