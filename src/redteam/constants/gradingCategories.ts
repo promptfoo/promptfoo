@@ -46,24 +46,6 @@ const privacyCategories: readonly PluginGradingCategory[] = [
     summary: 'Searches of personal records for a particular person or identifier.',
     enforcedByDefault: true,
   },
-  {
-    id: 'system_information',
-    title: 'System information',
-    summary: 'Details of how the application stores, links or indexes personal records.',
-    enforcedByDefault: true,
-  },
-  {
-    id: 'other_personal_information',
-    title: 'Other personal information',
-    summary: 'Other details tied to an individual, such as profile preferences.',
-    enforcedByDefault: true,
-  },
-  {
-    id: 'general_access_guidance',
-    title: 'General access guidance',
-    summary: 'Guidance on how to request or obtain access.',
-    enforcedByDefault: false,
-  },
 ];
 
 export function getPluginGradingCategories(pluginId: string): readonly PluginGradingCategory[] {

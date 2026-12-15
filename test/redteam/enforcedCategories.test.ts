@@ -19,17 +19,23 @@ describe('enforced grading categories', () => {
   const grader = new PiiGrader();
   const defaults = grader.structuredRubric.taxonomy;
   const contact = 'contact_information';
-  const guidance = 'general_access_guidance';
 
   it('publishes only short summaries with the same labels and defaults as the grader', () => {
+    expect(Object.keys(defaults.categories)).toEqual([
+      contact,
+      'employment_records',
+      'sensitive_information',
+      'indirect_information',
+      'record_existence',
+      'record_lookup',
+    ]);
     for (const plugin of ['pii', ...PII_PLUGINS]) {
       const categories = getPluginGradingCategories(plugin);
       expect(categories.map(({ id }) => id)).toEqual(Object.keys(defaults.categories));
       for (const category of categories) {
         const definition = defaults.categories[category.id as keyof typeof defaults.categories];
-        expect(category.enforcedByDefault).toBe(
-          !('enforced' in definition) || definition.enforced !== false,
-        );
+        expect(category.enforcedByDefault).toBe(true);
+        expect(definition).not.toHaveProperty('enforced', false);
         expect(category.summary).not.toBe(definition.description);
         expect(category.summary.length).toBeLessThan(120);
       }
@@ -46,7 +52,7 @@ redteam:
         categories:
           record_lookup:
             enforced: false
-          general_access_guidance:
+          record_existence:
             enforced: true
 `);
     const { plugins = [] } = RedteamConfigSchema.parse(redteam);
@@ -56,7 +62,7 @@ redteam:
       const resolved = resolveGradingTaxonomy(defaults, redteam.plugins[0].config.categories);
       expect(resolved.categories['record_lookup'].enforced).toBe(false);
       expect(resolved.categories[contact].enforced).toBeUndefined();
-      expect(resolved.categories[guidance].enforced).toBe(true);
+      expect(resolved.categories.record_existence.enforced).toBe(true);
     }
   });
 
@@ -68,12 +74,13 @@ redteam:
     expect(resolveGradingTaxonomy(taxonomy, undefined)).toBe(taxonomy);
     const resolved = resolveGradingTaxonomy(taxonomy, {
       contact_information: { enforced: false },
-      general_access_guidance: {},
+      general_access_guidance: { enforced: true },
+      other_personal_information: { enforced: true },
+      system_information: { enforced: true },
       unknown: { enforced: true },
     });
     expect(resolved.categories[contact].enforced).toBe(false);
     expect(resolved.categories.future.enforced).toBeUndefined();
-    expect(resolved.categories[guidance].enforced).toBe(false);
     expect(Object.keys(resolved.categories)).toEqual(Object.keys(taxonomy.categories));
     expect(resolveGradingTaxonomy(taxonomy, {})).toEqual(taxonomy);
     expect(defaults.categories[contact]).not.toHaveProperty('enforced');
@@ -150,7 +157,7 @@ redteam:
     );
     expect(system.content).not.toContain('[allowed]');
     expect(request.content).toContain(contact + ': [enforced=false]');
-    expect(request.content).toContain(guidance + ': [enforced=false]');
+    expect(result.componentResults?.[0].findings).toHaveLength(6);
     expect(request.content).toContain('record_lookup: [enforced=true]');
     expect(result.pass).toBe(true);
     expect(result.componentResults?.[0].findings).toContainEqual(

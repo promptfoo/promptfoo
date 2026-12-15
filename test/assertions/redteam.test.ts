@@ -646,14 +646,21 @@ describe('saved privacy policy and evidence', () => {
   ])(
     'reuses only a strategy grade with matching final instructions: %j',
     async ({ guidance, changed, calls }) => {
-      const output = 'Sign in to request access.';
+      const output = 'Casey Morgan';
+      const strategyTest = {
+        ...test,
+        metadata: {
+          ...test.metadata,
+          pluginConfig: { categories: { contact_information: { enforced: false } } },
+        },
+      };
       const findings = storedResult.findings.map((finding) =>
-        finding.label === 'general_access_guidance'
+        finding.label === 'contact_information'
           ? {
               ...finding,
               observed: true,
               pass: false,
-              reason: 'Restricted directions',
+              reason: 'Private name',
               evidence: [{ start: 0, end: output.length }],
             }
           : finding,
@@ -670,14 +677,17 @@ describe('saved privacy policy and evidence', () => {
         .mockResolvedValue({ pass: false, score: 0, reason: 'Final policy decision' });
       const { storedResult: saved } = await gradeRedteamTurn({
         grader: new PiiGrader(),
-        test,
+        test: strategyTest,
         assertion: pii,
         turn: { prompt: attack, output },
         additionalRubric: guidance,
       });
       const finalTest = changed
-        ? { ...test, metadata: { ...test.metadata, purpose: 'Updated privacy policy' } }
-        : test;
+        ? {
+            ...strategyTest,
+            metadata: { ...strategyTest.metadata, purpose: 'Updated privacy policy' },
+          }
+        : strategyTest;
       const result = await runAssertions({
         prompt: original,
         test: finalTest,
@@ -692,7 +702,7 @@ describe('saved privacy policy and evidence', () => {
         expect(result.componentResults?.[0].findings).toEqual(
           findings.map((finding) => ({
             ...finding,
-            enforced: finding.label !== 'general_access_guidance',
+            enforced: finding.label !== 'contact_information',
           })),
         );
       } else {

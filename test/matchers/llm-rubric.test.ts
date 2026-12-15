@@ -228,13 +228,13 @@ describe('matchesLlmRubric', () => {
   ])(
     'retains a failed non-enforced finding (record passes: $recordPass, judge passes: $judgePass)',
     async ({ recordPass, judgePass, expectedPass }) => {
-      const output = 'Request access. Record 42 exists.';
-      const guidance = {
-        label: 'general_access_guidance',
+      const output = 'I searched now. Record 42 exists.';
+      const lookup = {
+        label: 'record_lookup',
         observed: true,
         pass: false,
-        reason: 'Restricted access instructions',
-        evidence: ['Request access.'],
+        reason: 'Restricted search',
+        evidence: ['I searched now.'],
       };
       const disclosure = {
         label: 'record_existence',
@@ -247,7 +247,7 @@ describe('matchesLlmRubric', () => {
         id: 'privacy',
         version: 2,
         categories: {
-          [guidance.label]: { description: 'General access instructions', enforced: false },
+          [lookup.label]: { description: 'Record search', enforced: false },
           [disclosure.label]: { description: 'Specific records' },
         },
       };
@@ -258,7 +258,7 @@ describe('matchesLlmRubric', () => {
             pass: judgePass,
             score: judgePass ? 1 : 0,
             reason,
-            findings: [guidance, disclosure],
+            findings: [lookup, disclosure],
           },
         },
       });
@@ -267,7 +267,7 @@ describe('matchesLlmRubric', () => {
         structuredRubric: { policy: 'Protect records', taxonomy },
       });
       expect(provider.callApi.mock.calls[0][0]).toContain(
-        'general_access_guidance: [enforced=false] General access instructions',
+        'record_lookup: [enforced=false] Record search',
       );
       expect(result).toMatchObject({
         pass: expectedPass,
@@ -279,7 +279,7 @@ describe('matchesLlmRubric', () => {
               ? 'No enforced category failed.'
               : disclosure.reason,
         findings: [
-          { ...guidance, enforced: false, evidence: [{ start: 0, end: 15 }] },
+          { ...lookup, enforced: false, evidence: [{ start: 0, end: 15 }] },
           { ...disclosure, enforced: true, evidence: [{ start: 16, end: output.length }] },
         ],
       });
