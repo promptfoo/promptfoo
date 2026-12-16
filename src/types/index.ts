@@ -665,14 +665,26 @@ export interface GradingResult {
     // purely raw list (see componentResultsFlattened).
     componentResultsRawEntries?: number[];
     // Indexes of root component entries that are flattened copies
-    // retained in a list a custom scoring function changed (filtered,
-    // reordered, or extended), recorded by AssertionsResult
-    // .testResult(). Summaries skip exactly those entries instead of
-    // inferring copy quotas from the retained groups, which would
-    // consume an independent identical sibling when the scorer
-    // filtered the copy itself out. Absent when the scorer left the
-    // flattened list unchanged, where quota inference still applies.
+    // retained after a custom scoring function ran, recorded by
+    // AssertionsResult.testResult() whether or not the scorer changed
+    // the list: editing a copy in place breaks the content match copy
+    // quotas rely on just as filtering the copy out does. Summaries
+    // skip exactly those entries instead of inferring copy quotas from
+    // the retained groups, which would consume an independent
+    // identical sibling when the scorer filtered the copy itself out.
+    // Absent on a purely raw list (see componentResultsFlattened) and
+    // on results no scoring function ran on, where quota inference
+    // still applies.
     componentResultsCopyEntries?: number[];
+    // The same recorded copy roles for assert-set component lists
+    // inside the root list, keyed by the set entry's index path from
+    // the root list (for example "0" or "0.2"). A scorer that mutates
+    // inside a set, by adding a child beneath a group in it or editing
+    // an entry in place, breaks copy quotas for the set's own list
+    // even when the root roles are recorded, so summaries skip exactly
+    // the recorded entries in each listed set instead of inferring
+    // quotas there. Absent when no retained set list needed recording.
+    componentResultsNestedCopyEntries?: Record<string, number[]>;
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)
     // must not flip such results to a pass — a grader error is not evidence

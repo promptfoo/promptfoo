@@ -75,6 +75,10 @@ interface GraderCalibrationGradingResult {
     // changed (see GradingResult); exactly those entries are skipped,
     // with no copy quotas inferred from the retained groups.
     componentResultsCopyEntries?: unknown;
+    // The same recorded copy roles for assert-set lists inside the
+    // root list, keyed by the set entry's index path from the root
+    // list (see GradingResult).
+    componentResultsNestedCopyEntries?: unknown;
   } | null;
   componentResults?: GraderCalibrationGradingResult[] | null;
   pass?: boolean;
@@ -315,6 +319,31 @@ function scoreComponent(
   return { expected, predicted, confidence, correct: predicted === expected, brier };
 }
 
+// A recorded index list from stored metadata, kept only when it is an
+// array of non-negative integer indexes.
+function recordedIndexSet(value: unknown): Set<number> | undefined {
+  return Array.isArray(value)
+    ? new Set(value.filter((index) => Number.isInteger(index) && index >= 0))
+    : undefined;
+}
+
+// Recorded copy roles for nested assert-set lists, keyed by index
+// path. Entries whose value is not an index list are dropped, so a
+// malformed stored record falls back to copy quotas for that list.
+function recordedNestedCopyEntries(value: unknown): Map<string, Set<number>> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const nested = new Map<string, Set<number>>();
+  for (const [path, indexes] of Object.entries(value)) {
+    const indexSet = recordedIndexSet(indexes);
+    if (indexSet) {
+      nested.set(path, indexSet);
+    }
+  }
+  return nested.size > 0 ? nested : undefined;
+}
+
 export class GraderCalibrationCalculator {
   private scored: ScoredAssertion[] = [];
   private excluded = 0;
@@ -352,19 +381,15 @@ export class GraderCalibrationCalculator {
     // the flattened reading. A raw root list holds no flattened
     // copies, so copy quotas there would discard a genuine sibling
     // that merely matches a classifier inside a nested group.
-    const rawEntries = result.gradingResult.metadata?.componentResultsRawEntries;
-    const copyEntries = result.gradingResult.metadata?.componentResultsCopyEntries;
     this.visitComponent(
       result.gradingResult,
       visited,
       undefined,
       result.gradingResult.metadata?.componentResultsFlattened !== false,
-      Array.isArray(rawEntries)
-        ? new Set(rawEntries.filter((index) => Number.isInteger(index) && index >= 0))
-        : undefined,
-      Array.isArray(copyEntries)
-        ? new Set(copyEntries.filter((index) => Number.isInteger(index) && index >= 0))
-        : undefined,
+      recordedIndexSet(result.gradingResult.metadata?.componentResultsRawEntries),
+      recordedIndexSet(result.gradingResult.metadata?.componentResultsCopyEntries),
+      '',
+      recordedNestedCopyEntries(result.gradingResult.metadata?.componentResultsNestedCopyEntries),
     );
   }
 
@@ -489,6 +514,8 @@ export class GraderCalibrationCalculator {
     childrenFlattened = false,
     rawEntryIndexes?: Set<number>,
     copyEntryIndexes?: Set<number>,
+    path = '',
+    nestedCopyEntries?: Map<string, Set<number>>,
   ): void {
     const stack: {
       node: GraderCalibrationGradingResult;
@@ -496,8 +523,16 @@ export class GraderCalibrationCalculator {
       childrenFlattened: boolean;
       rawEntryIndexes?: Set<number>;
       copyEntryIndexes?: Set<number>;
+      path: string;
     }[] = [
-      { node: root, inheritedAssertion, childrenFlattened, rawEntryIndexes, copyEntryIndexes },
+      {
+        node: root,
+        inheritedAssertion,
+        childrenFlattened,
+        rawEntryIndexes,
+        copyEntryIndexes,
+        path,
+      },
     ];
     while (stack.length > 0) {
       const {
@@ -506,6 +541,7 @@ export class GraderCalibrationCalculator {
         childrenFlattened: flattened,
         rawEntryIndexes: rawIndexes,
         copyEntryIndexes: copyIndexes,
+        path: nodePath,
       } = stack.pop()!;
       if (!node || typeof node !== 'object' || visited.has(node)) {
         continue;
@@ -532,16 +568,31 @@ export class GraderCalibrationCalculator {
             rawIndexes,
             copyIndexes,
           )
-        : components;
+        : components.map((component, index) => ({ component, index }));
       for (let i = canonical.length - 1; i >= 0; i--) {
-        const component = canonical[i];
+        const { component, index } = canonical[i];
         if (!component || typeof component !== 'object') {
           continue;
         }
+        const childPath = nodePath ? `${nodePath}.${index}` : `${index}`;
+        // Recorded copy roles for this entry's own list come from the
+        // root record's nested map, which a scorer run at the root
+        // refreshed, or from the entry's own metadata, which a scorer
+        // run on the entry itself recorded. Either replaces quota
+        // inference for that list; a raw marker on the entry means its
+        // list was never flattened at all.
+        const childCopyIndexes =
+          nestedCopyEntries?.get(childPath) ??
+          recordedIndexSet(component.metadata?.componentResultsCopyEntries);
         stack.push({
           node: component,
           inheritedAssertion: childInherited,
-          childrenFlattened: component.metadata?.assertionSet != null,
+          childrenFlattened:
+            component.metadata?.componentResultsFlattened !== false &&
+            (component.metadata?.assertionSet != null || childCopyIndexes !== undefined),
+          rawEntryIndexes: recordedIndexSet(component.metadata?.componentResultsRawEntries),
+          copyEntryIndexes: childCopyIndexes,
+          path: childPath,
         });
       }
     }
@@ -556,9 +607,9 @@ export class GraderCalibrationCalculator {
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
     rawEntryIndexes?: Set<number>,
     copyEntryIndexes?: Set<number>,
-  ): GraderCalibrationGradingResult[] {
-    // When testResult() recorded the retained copy roles for a list a
-    // scorer changed, those roles decide: skip exactly the recorded
+  ): { component: GraderCalibrationGradingResult; index: number }[] {
+    // When testResult() recorded the retained copy roles for a list,
+    // those roles decide: skip exactly the recorded
     // copies and score every other entry. Inferring quotas from the
     // retained groups would consume an independent identical sibling
     // when the scorer filtered the copy itself out of the list.
@@ -621,13 +672,13 @@ export class GraderCalibrationCalculator {
         flattenedCopies.set(copyKey, (flattenedCopies.get(copyKey) ?? 0) + 1);
       }
     }
-    const canonical: GraderCalibrationGradingResult[] = [];
+    const canonical: { component: GraderCalibrationGradingResult; index: number }[] = [];
     for (const [index, component] of components.entries()) {
       if (!component || typeof component !== 'object' || visited.has(component)) {
         continue;
       }
       if (rawEntryIndexes?.has(index)) {
-        canonical.push(component);
+        canonical.push({ component, index });
         continue;
       }
       if (flattenedCopyComponents.has(component)) {
@@ -645,7 +696,7 @@ export class GraderCalibrationCalculator {
         visited.add(component);
         continue;
       }
-      canonical.push(component);
+      canonical.push({ component, index });
     }
     return canonical;
   }
@@ -654,8 +705,8 @@ export class GraderCalibrationCalculator {
     components: GraderCalibrationGradingResult[],
     visited: Set<GraderCalibrationGradingResult>,
     copyEntryIndexes: Set<number>,
-  ): GraderCalibrationGradingResult[] {
-    const canonical: GraderCalibrationGradingResult[] = [];
+  ): { component: GraderCalibrationGradingResult; index: number }[] {
+    const canonical: { component: GraderCalibrationGradingResult; index: number }[] = [];
     for (const [index, component] of components.entries()) {
       if (!component || typeof component !== 'object' || visited.has(component)) {
         continue;
@@ -664,7 +715,7 @@ export class GraderCalibrationCalculator {
         visited.add(component);
         continue;
       }
-      canonical.push(component);
+      canonical.push({ component, index });
     }
     return canonical;
   }

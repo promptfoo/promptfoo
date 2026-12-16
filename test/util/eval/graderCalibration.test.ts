@@ -958,10 +958,11 @@ describe('calculateGraderCalibration', () => {
   it('keeps copy quotas for a scorer list built only from flattened entries', async () => {
     // The scorer receives the flattened list. Returning those same
     // entries (reordered or filtered) still holds the flattened copies,
-    // so no raw marker is recorded and quotas still discard the copy:
-    // group child plus the incorrect classifier, 2 scored at 0.5. A
-    // scorer supplied marker is provenance it cannot set: false with no
-    // new list is stripped, and true with a raw list is overwritten.
+    // so no raw marker is recorded and the recorded copy roles discard
+    // the copy: group child plus the incorrect classifier, 2 scored at
+    // 0.5. A scorer supplied marker is provenance it cannot set: false
+    // with no new list is stripped and the copy roles are recorded
+    // anyway, and true with a raw list is overwritten.
     function classifierResult(
       expected: string,
       classification: Record<string, number>,
@@ -1013,7 +1014,7 @@ describe('calculateGraderCalibration', () => {
       metadata: { componentResultsFlattened: false, componentResultsCopyEntries: [] },
     }));
     expect(spoofedFalse.result.metadata?.componentResultsFlattened).toBeUndefined();
-    expect(spoofedFalse.result.metadata?.componentResultsCopyEntries).toBeUndefined();
+    expect(spoofedFalse.result.metadata?.componentResultsCopyEntries).toEqual([1]);
     expect(spoofedFalse.summary!.scoredAssertions).toBe(2);
     const spoofedTrue = await scoredWith(() => ({
       ...base,
@@ -1269,6 +1270,183 @@ describe('calculateGraderCalibration', () => {
       expect(summary!.excludedAssertions).toBe(0);
       expect(summary!.accuracy).toBeCloseTo(2 / 3);
     }
+  });
+
+  it('preserves copy roles when a scorer edits a flattened copy in place', async () => {
+    // The flattened list is an assert-set holding one correct classifier,
+    // a copy of that classifier, and an incorrect standalone classifier.
+    // A scorer that only rewrites the copy's reason changes no component
+    // list, but the edited copy no longer matches the original by
+    // content, so quota inference would score it as a third evaluation:
+    // 3 scored at accuracy 2 / 3 instead of 2 at 1 / 2.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await set.testResult() });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      context!.componentResults![1].reason = 'edited explanation';
+      return { pass: true, score: 1, reason: 'custom scoring' };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+    expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([1]);
+  });
+
+  it('tracks copy provenance inside a mutated assert-set list', async () => {
+    // The assert-set holds an empty group, an independent correct
+    // classifier, and an incorrect one. A scorer that adds a correct
+    // classifier beneath the group, inside the set, adds a genuine
+    // evaluation: 3 scored at accuracy 2 / 3. Recording copy roles for
+    // the root list alone still leaves the set's own list to quota
+    // inference, which assumes a flattened copy was emitted for the
+    // added child and discards the independent classifier, reporting
+    // 2 scored at 0.5.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = () => classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [
+            { type: 'classifier', value: 'cat' },
+            { type: 'classifier', value: 'dog' },
+          ],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: [] },
+    });
+    set.addResult({ index: 1, result: correct() });
+    set.addResult({
+      index: 2,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await set.testResult() });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      context!.componentResults![0].componentResults![0].componentResults!.push(correct());
+      return { pass: true, score: 1, reason: 'custom scoring' };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+    expect(parentResult.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [] });
+  });
+
+  it('preserves nested copy roles when a scorer edits an original inside an assert-set', async () => {
+    // The assert-set holds a group with one correct classifier, an
+    // independent identical correct classifier, and an incorrect one,
+    // so the set list also holds the flattened copy of the group
+    // child. A scorer that rewrites the original child's reason in
+    // place breaks the content match between original and copy: quota
+    // inference inside the set would score the copy beside both
+    // genuine classifiers, reporting 4 scored at accuracy 3 / 4
+    // instead of 3 at 2 / 3.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = () => classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [
+            { type: 'classifier', value: 'cat' },
+            { type: 'classifier', value: 'dog' },
+          ],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: [correct()] },
+    });
+    set.addResult({ index: 1, result: correct() });
+    set.addResult({
+      index: 2,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await set.testResult() });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      context!.componentResults![0].componentResults![0].componentResults![0].reason =
+        'edited explanation';
+      return { pass: true, score: 1, reason: 'custom scoring' };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+    expect(parentResult.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [1] });
   });
 
   it('does not serialize every subtree for deeply nested grader results', () => {

@@ -165,14 +165,15 @@ function snapshotNestedComponentLists(
   return snapshot;
 }
 
-function nestedComponentListsChanged(
+function changedNestedComponentListOwners(
   snapshot: Map<GradingResult, GradingResult[] | undefined>,
-): boolean {
+): Set<GradingResult> {
+  const changed = new Set<GradingResult>();
   for (const [node, before] of snapshot) {
     const after = Array.isArray(node.componentResults) ? node.componentResults : undefined;
     if (!before || !after) {
       if (before !== after) {
-        return true;
+        changed.add(node);
       }
       continue;
     }
@@ -180,16 +181,16 @@ function nestedComponentListsChanged(
       after.length !== before.length ||
       after.some((component, index) => component !== before[index])
     ) {
-      return true;
+      changed.add(node);
     }
   }
-  return false;
+  return changed;
 }
 
 function recordRetainedOccurrences(
   root: GradingResult,
   rootIndex: number,
-  flattenedCopyOrigins: Map<GradingResult, { parent: GradingResult; original: GradingResult }>,
+  isCopyEntry: (entry: GradingResult) => boolean,
   occurrenceRoots: Map<GradingResult, Set<number>>,
   expandedUnder: Map<GradingResult, Set<number>>,
 ): void {
@@ -197,7 +198,7 @@ function recordRetainedOccurrences(
     return;
   }
   const stack: { node: GradingResult; recordSelf: boolean }[] = [
-    { node: root, recordSelf: !flattenedCopyOrigins.has(root) },
+    { node: root, recordSelf: !isCopyEntry(root) },
   ];
   while (stack.length > 0) {
     const { node, recordSelf } = stack.pop()!;
@@ -232,30 +233,24 @@ function recordRetainedOccurrences(
   }
 }
 
-// Which retained root entries each evaluation occurs inside, by
-// canonical identity. A root entry that is itself a flattened copy
-// does not count as an occurrence of the evaluation it stands for;
-// only its nested entries do. Two root indexes per evaluation are
-// enough to tell whether one occurs outside a given entry, and a
-// shared subtree needs expanding under at most two root entries, so
-// the walk stays linear in the distinct entries.
+// Which retained entries of one flattened list each evaluation occurs
+// inside, by canonical identity. An entry that is itself a flattened
+// copy does not count as an occurrence of the evaluation it stands
+// for; only its nested entries do. Two entry indexes per evaluation
+// are enough to tell whether one occurs outside a given entry, and a
+// shared subtree needs expanding under at most two entries, so the
+// walk stays linear in the distinct entries.
 function retainedCopyEntryIndexes(
-  scoringComponents: GradingResult[],
-  flattenedCopyOrigins: Map<GradingResult, { parent: GradingResult; original: GradingResult }>,
+  components: GradingResult[],
+  isCopyEntry: (entry: GradingResult) => boolean,
 ): number[] {
   const occurrenceRoots = new Map<GradingResult, Set<number>>();
   const expandedUnder = new Map<GradingResult, Set<number>>();
-  scoringComponents.forEach((root, rootIndex) => {
-    recordRetainedOccurrences(
-      root,
-      rootIndex,
-      flattenedCopyOrigins,
-      occurrenceRoots,
-      expandedUnder,
-    );
+  components.forEach((root, rootIndex) => {
+    recordRetainedOccurrences(root, rootIndex, isCopyEntry, occurrenceRoots, expandedUnder);
   });
-  const copyEntryIndexes = scoringComponents.flatMap((component, index) => {
-    if (!component || typeof component !== 'object' || !flattenedCopyOrigins.has(component)) {
+  const copyEntryIndexes = components.flatMap((component, index) => {
+    if (!component || typeof component !== 'object' || !isCopyEntry(component)) {
       return [];
     }
     const roots = occurrenceRoots.get(canonicalFlattenedEntry(component));
@@ -264,38 +259,159 @@ function retainedCopyEntryIndexes(
   return copyEntryIndexes;
 }
 
-// Provenance of the component list a scoring function leaves behind.
-// A returned list of its own entries is raw and holds no flattened
-// copies. A list built from the flattened entries may still differ
-// from the flattened one, by filtering, reordering, or extension, in
-// a returned copy or by in-place mutation with no list returned, and
-// a nested component list may differ even when the root list does
-// not; then the roles of its entries are recorded by index,
-// scorer-added entries as genuine evaluations and retained flattened
-// copies as the only entries summaries may skip. Inferring copies
-// from the retained groups instead would consume an independent
-// identical sibling when the scorer filtered the copy itself out. A
-// retained copy counts as a copy only while the evaluation it stands
-// for still occurs inside another retained entry, resolved through
-// surviving aliases: removing an assert-set wrapper leaves the grader
-// group copy holding the classifier, so the classifier copy beside it
-// is still a copy, while a copy whose group and original the scorer
-// removed is the only occurrence left and counts as genuine.
+// Copy roles for the flattened lists inside assert-set entries, keyed
+// by the entry's index path from the root list (for example "0" for
+// the first root entry and "0.2" for its third component). Recording
+// only the root roles leaves each assert-set list to copy quotas
+// inferred from its retained groups: a scorer that adds a classifier
+// beneath a group inside the set, or edits an original or a copy in
+// place, breaks the content match those quotas rely on and an
+// independent identical sibling is discarded or a copy is scored
+// again. Roles are recorded for a set list when this module emitted
+// copies into it, which the copy registry recognizes, or when a
+// component list in its subtree changed while the scorer ran. A set
+// list with neither keeps the quota reading, which covers a set
+// result assembled outside this module, whose copies the registry
+// cannot recognize. The walk follows the entries summaries visit:
+// retained copies are not descended into, and a shared entry is
+// recorded at the first path that reaches it.
+// Every entry whose subtree holds a changed component list, found by
+// propagating the changed owners up the reachable parent edges.
+function changedSubtreeOwners(
+  scoringComponents: GradingResult[],
+  changedListOwners: Set<GradingResult>,
+): Set<GradingResult> {
+  const parents = new Map<GradingResult, Set<GradingResult>>();
+  const reachable = new Set<GradingResult>();
+  const graphStack = [...scoringComponents];
+  while (graphStack.length > 0) {
+    const node = graphStack.pop()!;
+    if (!node || typeof node !== 'object' || reachable.has(node)) {
+      continue;
+    }
+    reachable.add(node);
+    if (Array.isArray(node.componentResults)) {
+      for (const child of node.componentResults) {
+        if (!child || typeof child !== 'object') {
+          continue;
+        }
+        let childParents = parents.get(child);
+        if (!childParents) {
+          childParents = new Set();
+          parents.set(child, childParents);
+        }
+        childParents.add(node);
+        graphStack.push(child);
+      }
+    }
+  }
+  const subtreeChanged = new Set<GradingResult>();
+  const changedStack = [...changedListOwners].filter((node) => reachable.has(node));
+  while (changedStack.length > 0) {
+    const node = changedStack.pop()!;
+    if (subtreeChanged.has(node)) {
+      continue;
+    }
+    subtreeChanged.add(node);
+    const nodeParents = parents.get(node);
+    if (nodeParents) {
+      changedStack.push(...nodeParents);
+    }
+  }
+
+  return subtreeChanged;
+}
+
+function nestedCopyEntryIndexes(
+  scoringComponents: GradingResult[],
+  rootCopyEntryIndexes: number[] | undefined,
+  changedListOwners: Set<GradingResult>,
+): Record<string, number[]> {
+  const subtreeChanged = changedSubtreeOwners(scoringComponents, changedListOwners);
+
+  const nested: Record<string, number[]> = {};
+  const visited = new Set<GradingResult>();
+  const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
+  const stack: { node: GradingResult; path: string }[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    if (!rootCopies?.has(index)) {
+      stack.push({ node: scoringComponents[index], path: `${index}` });
+    }
+  }
+  while (stack.length > 0) {
+    const { node, path } = stack.pop()!;
+    if (!node || typeof node !== 'object' || visited.has(node)) {
+      continue;
+    }
+    visited.add(node);
+    const components = node.componentResults;
+    if (!Array.isArray(components)) {
+      continue;
+    }
+    let canonicalIndexes: number[] | undefined;
+    if (node.metadata?.assertionSet != null) {
+      const recognizedCopy = components.some(
+        (component) =>
+          component && typeof component === 'object' && flattenedCopyOriginals.has(component),
+      );
+      // With no recognized copy in the list and no changed list in its
+      // subtree, the recorded roles would be empty and every entry is
+      // canonical, so the subtree walk is skipped entirely.
+      if (recognizedCopy || subtreeChanged.has(node)) {
+        const copyEntryIndexes = retainedCopyEntryIndexes(components, (entry) =>
+          flattenedCopyOriginals.has(entry),
+        );
+        nested[path] = copyEntryIndexes;
+        const copies = new Set(copyEntryIndexes);
+        canonicalIndexes = components.flatMap((_component, index) =>
+          copies.has(index) ? [] : [index],
+        );
+      }
+    }
+    const indexes = canonicalIndexes ?? components.map((_component, index) => index);
+    for (let i = indexes.length - 1; i >= 0; i--) {
+      const index = indexes[i];
+      stack.push({ node: components[index], path: `${path}.${index}` });
+    }
+  }
+  return nested;
+}
+
+// Provenance of the component lists a scoring function leaves behind.
+// A returned root list of its own entries is raw and holds no
+// flattened copies. Any other root list has the roles of its entries
+// recorded by index, scorer-added entries as genuine evaluations and
+// retained flattened copies as the only entries summaries may skip,
+// whether or not the list itself changed: a scorer can leave every
+// entry in place and still break the content match copy quotas rely
+// on by editing a copy's reason, score, or pass in place, and the
+// edited copy would then be scored as a separate evaluation.
+// Inferring copies from the retained groups instead would also
+// consume an independent identical sibling when the scorer filtered
+// the copy itself out. A retained copy counts as a copy only while
+// the evaluation it stands for still occurs inside another retained
+// entry, resolved through surviving aliases: removing an assert-set
+// wrapper leaves the grader group copy holding the classifier, so
+// the classifier copy beside it is still a copy, while a copy whose
+// group and original the scorer removed is the only occurrence left
+// and counts as genuine. Assert-set lists inside the retained
+// entries get the same treatment by index path (see
+// nestedCopyEntryIndexes), including under a raw root list, whose
+// entries can still hold a set the scorer mutated.
 // Identity is the only provenance signal available here: a list of
 // clones of the flattened entries reads as raw and its copies count
 // again.
 function scoringComponentProvenance(
   scoringResult: GradingResult,
   flattenedComponentResults: GradingResult[],
-  flattenedSnapshot: GradingResult[],
   flattenedEntries: Set<GradingResult>,
   flattenedCopyOrigins: Map<GradingResult, { parent: GradingResult; original: GradingResult }>,
   nestedSnapshot: Map<GradingResult, GradingResult[] | undefined>,
 ): {
   rawComponentList: boolean;
-  changedComponentList: boolean;
   rawEntryIndexes: number[];
-  copyEntryIndexes: number[];
+  copyEntryIndexes: number[] | undefined;
+  nestedCopyEntries: Record<string, number[]>;
 } {
   const scoringComponents =
     'componentResults' in scoringResult
@@ -304,9 +420,9 @@ function scoringComponentProvenance(
   if (!Array.isArray(scoringComponents)) {
     return {
       rawComponentList: false,
-      changedComponentList: false,
       rawEntryIndexes: [],
-      copyEntryIndexes: [],
+      copyEntryIndexes: undefined,
+      nestedCopyEntries: {},
     };
   }
   const rawEntryIndexes = scoringComponents.flatMap((component, index) =>
@@ -314,16 +430,15 @@ function scoringComponentProvenance(
   );
   const rawComponentList =
     scoringComponents.length > 0 && rawEntryIndexes.length === scoringComponents.length;
-  const changedComponentList =
-    !rawComponentList &&
-    (scoringComponents.length !== flattenedSnapshot.length ||
-      scoringComponents.some((component, index) => component !== flattenedSnapshot[index]) ||
-      nestedComponentListsChanged(nestedSnapshot));
-  if (!changedComponentList) {
-    return { rawComponentList, changedComponentList, rawEntryIndexes, copyEntryIndexes: [] };
-  }
-  const copyEntryIndexes = retainedCopyEntryIndexes(scoringComponents, flattenedCopyOrigins);
-  return { rawComponentList, changedComponentList, rawEntryIndexes, copyEntryIndexes };
+  const copyEntryIndexes = rawComponentList
+    ? undefined
+    : retainedCopyEntryIndexes(scoringComponents, (entry) => flattenedCopyOrigins.has(entry));
+  const nestedCopyEntries = nestedCopyEntryIndexes(
+    scoringComponents,
+    copyEntryIndexes,
+    changedNestedComponentListOwners(nestedSnapshot),
+  );
+  return { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries };
 }
 
 function mergeScoringMetadata(
@@ -607,7 +722,6 @@ export class AssertionsResult {
       // receives that list, and entries it adds in place are new ones,
       // not flattened copies.
       const flattenedEntries = new Set<GradingResult>(flattenedComponentResults);
-      const flattenedSnapshot = [...flattenedComponentResults];
       const nestedSnapshot = snapshotNestedComponentLists(flattenedComponentResults);
       try {
         const scoringResult = asGradingResult(
@@ -624,11 +738,10 @@ export class AssertionsResult {
         // Record the provenance of the list the scorer leaves behind,
         // so summaries that deduplicate flattened copies neither apply
         // copy quotas to a raw list nor consume a genuine sibling.
-        const { rawComponentList, changedComponentList, rawEntryIndexes, copyEntryIndexes } =
+        const { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries } =
           scoringComponentProvenance(
             scoringResult,
             flattenedComponentResults,
-            flattenedSnapshot,
             flattenedEntries,
             flattenedCopyOrigins,
             nestedSnapshot,
@@ -639,9 +752,10 @@ export class AssertionsResult {
           componentResultsFlattened: _suppliedMarker,
           componentResultsRawEntries: _suppliedRawEntries,
           componentResultsCopyEntries: _suppliedCopyEntries,
+          componentResultsNestedCopyEntries: _suppliedNestedCopyEntries,
           ...mergedMetadata
         } = mergeScoringMetadata(this.result.metadata, scoringResult, this.result.tokensUsed) ?? {};
-        const hasProvenance = rawComponentList || changedComponentList;
+        const hasProvenance = rawComponentList || copyEntryIndexes !== undefined;
         this.result = {
           ...this.result,
           ...scoringResult,
@@ -652,11 +766,14 @@ export class AssertionsResult {
                 ? {
                     ...mergedMetadata,
                     ...(rawComponentList && { componentResultsFlattened: false }),
-                    ...(changedComponentList && {
+                    ...(copyEntryIndexes !== undefined && {
                       componentResultsCopyEntries: copyEntryIndexes,
                       ...(rawEntryIndexes.length > 0 && {
                         componentResultsRawEntries: rawEntryIndexes,
                       }),
+                    }),
+                    ...(Object.keys(nestedCopyEntries).length > 0 && {
+                      componentResultsNestedCopyEntries: nestedCopyEntries,
                     }),
                   }
                 : undefined,
