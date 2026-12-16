@@ -201,17 +201,23 @@ export function maybeLoadFromExternalFile(
     { allowRubySelector },
   );
   // A `.rb:` selector like report.rb:Summary.* can look like a data glob, and
-  // a suffix after a script prefix like expected.mjs:results:*.json can
-  // contain glob magic. Prefer glob expansion when the Ruby script portion is
-  // a pattern, the suffix contains glob magic, or a Ruby suffix pattern
-  // matches files.
+  // a suffix like expected.mjs:results:*.json can contain glob magic. Treat
+  // those as globs, but keep named exports whose final-colon candidate is a
+  // script (e.g. checks.mjs:valid?).
+  const rawPath = renderedFilePath.slice('file://'.length);
   const isRubyReference = renderedFilePath.includes('.rb:');
   const parsedPathHasMagic = hasMagic(parsed.filePath, { windowsPathsNoEscape: true });
   const parsedFunctionHasMagic =
     parsed.functionName !== undefined &&
     hasMagic(parsed.functionName, { windowsPathsNoEscape: true });
-  if (parsed.functionName && (parsedFunctionHasMagic || (isRubyReference && parsedPathHasMagic))) {
-    const rawPath = renderedFilePath.slice('file://'.length);
+  const rawLastColon = rawPath.lastIndexOf(':');
+  const rawLastCandidateIsScript =
+    rawLastColon > 1 && isScriptFilePath(rawPath.slice(0, rawLastColon));
+  if (
+    parsed.functionName &&
+    ((isRubyReference && (parsedPathHasMagic || parsedFunctionHasMagic)) ||
+      (!isRubyReference && parsedFunctionHasMagic && !rawLastCandidateIsScript))
+  ) {
     const rawResolved = path.resolve(basePathAbs, rawPath);
     const rawPattern = path.resolve(
       escapeGlob(basePathAbs, { windowsPathsNoEscape: true }),
@@ -221,7 +227,9 @@ export function maybeLoadFromExternalFile(
       !fs.existsSync(rawResolved) &&
       (parsedPathHasMagic
         ? !fs.existsSync(path.resolve(basePathAbs, parsed.filePath))
-        : !isRubyReference || globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0)
+        : isRubyReference
+          ? globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0
+          : true)
     ) {
       parsed = { filePath: rawPath };
     }
