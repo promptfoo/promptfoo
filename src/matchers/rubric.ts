@@ -776,6 +776,7 @@ export function parseJsonGradingResponse(
     if (
       resp.isRefusal ||
       resp.finishReason === 'content_filter' ||
+      resp.guardrails?.flagged ||
       resp.guardrails?.flaggedOutput
     ) {
       return { failure: failWithTokens('The binary grader response was refused or filtered') };
