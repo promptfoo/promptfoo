@@ -21,6 +21,7 @@ export interface ProcessorContext extends ResponseProcessingOptions {
 }
 
 export interface ResponseProcessingOptions {
+  preserveGradingText?: boolean;
   multiAgent?: boolean;
   suppressReasoningOutput?: boolean;
   suppressWebSearchOutput?: boolean;

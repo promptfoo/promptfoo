@@ -561,6 +561,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           }
         } else if (
           !isRefusal &&
+          !context?.preserveGradingText &&
           (config.response_format?.type === 'json_schema' ||
             config.response_format?.type === 'json_object')
         ) {

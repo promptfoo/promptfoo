@@ -54,6 +54,20 @@ const format = {
 };
 
 describe('Azure chat requests', () => {
+  it.each([format, { type: 'json_object' } as const])(
+    'preserves raw binary verdicts for $type',
+    async (response_format) => {
+      const content = '{"pass":true,"pass":false,"reason":"conflicting"}';
+      reply({ content });
+      const result = await chat('writer', { response_format }).callApi('Grade', {
+        prompt,
+        vars: {},
+        preserveGradingText: true,
+      });
+      expect(result.output).toBe(content);
+    },
+  );
+
   it('renders a strict schema for the prompt and restores provider settings on subsequent requests', async () => {
     const provider = chat('writer', {
       headers: { 'X-Project': 'blue', 'X-Region': 'eu' },

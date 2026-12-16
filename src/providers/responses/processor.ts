@@ -171,6 +171,7 @@ export class ResponsesProcessor {
 
       // Handle JSON schema parsing
       if (
+        !options.preserveGradingText &&
         requestConfig.response_format?.type === 'json_schema' &&
         typeof finalOutput === 'string'
       ) {
