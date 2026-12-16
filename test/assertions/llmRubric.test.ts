@@ -50,6 +50,16 @@ describe('llm-rubric assertions', () => {
       ['explicit score', { output: { pass: true, reason: 'partial', score: 0.95 } }],
       ['array', { output: '[{"pass":false,"reason":"no"}]' }],
       ['provider error', { error: 'grader unavailable' }],
+      ['Vercel failure', { finishReason: 'error', output: { pass: false, reason: 'partial' } }],
+      [
+        'Bedrock filter',
+        { finishReason: 'content_filtered', output: { pass: false, reason: 'blocked' } },
+      ],
+      [
+        'Vercel filter',
+        { finishReason: 'content-filter', output: { pass: false, reason: 'blocked' } },
+      ],
+      ['token limit', { finishReason: 'max_tokens', output: { pass: true, reason: 'partial' } }],
       [
         'tool callback',
         { finishReason: 'tool_calls', output: '{"pass":false,"reason":"callback"}' },
@@ -121,6 +131,18 @@ describe('llm-rubric assertions', () => {
         });
       });
     });
+
+    it.each(['stop', 'end_turn', 'stop_sequence'])(
+      'accepts a completed %s verdict',
+      async (finishReason) => {
+        const provider = createMockProvider({
+          response: { finishReason, output: { pass: true, reason: 'bird' } },
+        });
+        await expect(
+          grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider),
+        ).resolves.toMatchObject({ pass: true, score: 1 });
+      },
+    );
 
     it('allows quoted keys and punctuation inside the reason', async () => {
       const reason = 'The output contains "pass": false, "reason": "unknown" and a backslash \\';

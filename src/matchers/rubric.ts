@@ -9,6 +9,7 @@ import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
+import { normalizeFinishReason } from '../util/finishReason';
 import { parseFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
 import { extractJsonObjects, safeJsonStringify } from '../util/json';
@@ -773,13 +774,20 @@ export function parseJsonGradingResponse(
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   if (binary) {
-    if (resp.finishReason && ['tool_calls', 'pause_turn', 'length'].includes(resp.finishReason)) {
+    const finishReason = normalizeFinishReason(resp.finishReason);
+    if (
+      finishReason &&
+      ['tool_calls', 'pause_turn', 'length', 'error', 'failed', 'incomplete', 'cancelled'].includes(
+        finishReason,
+      )
+    ) {
       return { failure: failWithTokens('The binary grader did not complete its answer') };
     }
     if (
       resp.isRefusal ||
-      resp.finishReason === 'content_filter' ||
-      resp.finishReason === 'guardrail_intervened'
+      finishReason === 'content_filter' ||
+      finishReason === 'content_filtered' ||
+      finishReason === 'guardrail_intervened'
     ) {
       return { failure: failWithTokens('The binary grader response was refused or filtered') };
     }
