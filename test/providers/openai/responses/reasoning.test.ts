@@ -21,52 +21,6 @@ async function send(provider: ReturnType<typeof responses>) {
 }
 
 describe('Responses reasoning options', () => {
-  it('keeps hosted search activity in raw data and out of verdict text', async () => {
-    const text = '{"pass":false,"reason":"no"}';
-    const search = { type: 'web_search_call', action: { type: 'search', query: 'birds' } };
-    reply({ output: [search, createResponseMessage(text)] });
-    const result = await responses().callApi('Grade', {
-      vars: {},
-      prompt: { raw: 'Grade', label: 'grade' },
-      preserveGradingText: true,
-    });
-    expect(result.output).toBe(text);
-    expect(result.raw.output[0]).toEqual(search);
-  });
-
-  it('omits reasoning summaries from a binary verdict', async () => {
-    const text = '{"pass":true,"reason":"yes"}';
-    reply({
-      output: [
-        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Checking' }] },
-        createResponseMessage(text),
-      ],
-    });
-    const result = await responses().callApi('Grade', {
-      vars: {},
-      prompt: { raw: 'Grade', label: 'grade' },
-      preserveGradingText: true,
-    });
-    expect(result.output).toBe(text);
-  });
-
-  it('preserves duplicate verdict fields in structured grading text', async () => {
-    const content = '{"pass":true,"pass":false,"reason":"conflicting"}';
-    reply({ output: [createResponseMessage(content)] });
-    const provider = responses({
-      response_format: {
-        type: 'json_schema',
-        json_schema: { name: 'verdict', schema: { type: 'object' } },
-      },
-    });
-    const result = await provider.callApi('Grade', {
-      vars: {},
-      prompt: { raw: 'Grade', label: 'grade' },
-      preserveGradingText: true,
-    });
-    expect(result.output).toBe(content);
-  });
-
   it('omits the default token budget and prefers the completion limit to the legacy limit', async () => {
     const provider = responses({}, 'o3');
     expect(await send(provider)).not.toHaveProperty('max_output_tokens');

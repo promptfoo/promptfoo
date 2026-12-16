@@ -47,26 +47,6 @@ const answer = {
     total_tokens: 3000,
   },
 };
-it('preserves the unparsed verdict when formatting default Azure text responses', async () => {
-  const text = '{"pass":true,"pass":false,"reason":"ambiguous"}';
-  const grader = new AzureResponsesProvider('writer', {
-    isDefaultTextProvider: true,
-    config: { apiHost: 'models.example', apiKey: 'key', response_format: { type: 'json_object' } },
-  });
-  http.mockResolvedValueOnce(
-    Response.json({
-      ...answer,
-      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
-    }),
-  );
-  const result = await grader.callApi('Grade', {
-    vars: {},
-    prompt: { raw: 'Grade', label: 'grade' },
-    preserveGradingText: true,
-  });
-  expect(result.output).toBe(text);
-});
-
 function sentBody() {
   return http.mock.lastCall![0].json();
 }

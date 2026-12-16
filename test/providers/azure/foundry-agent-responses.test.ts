@@ -811,27 +811,6 @@ describe('Foundry Responses conversation and accounting', () => {
     expect(result.cost).toBeUndefined();
     expect(result.metadata?.costIncomplete).toBe(true);
   });
-  it('isolates raw grading verdicts from the normalized response cache', async () => {
-    const raw = '{"pass":true,"pass":false,"reason":"conflicting"}';
-    respond.mockResolvedValue(reply('last', [text(raw)]));
-    const grader = provider({
-      functionToolCallbacks: undefined,
-      response_format: {
-        type: 'json_schema',
-        json_schema: { name: 'verdict', schema: { type: 'object' } },
-      },
-    });
-    const ctx = { vars: {}, prompt: { raw: 'Grade', label: 'grade' }, preserveGradingText: true };
-    expect((await grader.callApi('Grade')).output).toEqual({ pass: false, reason: 'conflicting' });
-    expect((await grader.callApi('Grade', ctx)).output).toBe(raw);
-    expect(await grader.callApi('Grade', ctx)).toMatchObject({ output: raw, cached: true });
-    expect(await grader.callApi('Grade')).toMatchObject({
-      output: { pass: false, reason: 'conflicting' },
-      cached: true,
-    });
-    expect(respond).toHaveBeenCalledTimes(2);
-  });
-
   it('keeps cached cost estimates scoped to configured token prices', async () => {
     respond.mockResolvedValue(reply('last', [text('done')], { model: 'gpt-6.2-astra' }));
     const price = (cost: number) =>

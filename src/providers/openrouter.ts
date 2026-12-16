@@ -482,7 +482,6 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     }
 
     // Prioritize tool calls over content and reasoning
-    const showThinking = !context?.preserveGradingText && (this.config.showThinking ?? true);
     let output: string | object = '';
     if (message.functionCall || (message.toolCalls && message.toolCalls.length > 0)) {
       // Tool calls always take priority and never include thinking
@@ -494,15 +493,15 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     } else if (message.content && message.content.trim()) {
       output = message.content;
       // Add reasoning as thinking content if present and showThinking is enabled
-      if (message.reasoning && showThinking) {
+      if (message.reasoning && (this.config.showThinking ?? true)) {
         output = `Thinking: ${message.reasoning}\n\n${output}`;
       }
-    } else if (message.reasoning && showThinking) {
+    } else if (message.reasoning && (this.config.showThinking ?? true)) {
       // Fallback to reasoning if no content and showThinking is enabled
       output = message.reasoning;
     }
     // Handle structured output
-    if (!context?.preserveGradingText && isOpenAiJsonSchemaFormat(body.response_format)) {
+    if (isOpenAiJsonSchemaFormat(body.response_format)) {
       // Prefer parsing the raw content to avoid the "Thinking:" prefix breaking JSON
       const jsonCandidate =
         typeof message?.content === 'string'

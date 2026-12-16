@@ -2,7 +2,6 @@ import dedent from 'dedent';
 import { z } from 'zod';
 import { runAssertions } from '../../../assertions/index';
 import logger from '../../../logger';
-import { AssertionSchema } from '../../../types/index';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -39,9 +38,6 @@ export function registerRunAssertionTool(server: McpServer) {
           type: z.string().describe('Assertion type (e.g., "contains", "llm-rubric", "equals")'),
           value: z.any().optional().describe('Expected value or criteria for the assertion'),
           threshold: z.number().optional().describe('Score threshold for pass/fail (0-1)'),
-          gradingMode: AssertionSchema.shape.gradingMode.describe(
-            'Strict binary verdicts for llm-rubric and not-llm-rubric',
-          ),
           weight: z.number().optional().describe('Weight of this assertion (default: 1)'),
           metric: z.string().optional().describe('Name this assertion as a metric'),
           provider: z.any().optional().describe('LLM provider config for model-graded assertions'),
@@ -128,7 +124,6 @@ export function registerRunAssertionTool(server: McpServer) {
             type: assertion.type,
             value: assertion.value,
             threshold: assertion.threshold,
-            gradingMode: assertion.gradingMode,
             weight: assertion.weight ?? 1,
             metric: assertion.metric,
           },

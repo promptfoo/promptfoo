@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runAssertion } from '../../../src/assertions';
 import cliState from '../../../src/cliState';
 import { BedrockRuntimeChatProvider } from '../../../src/providers/bedrock/runtimeOpenai';
 import { CloudflareGatewayOpenAiProvider } from '../../../src/providers/cloudflare-gateway';
@@ -55,24 +54,6 @@ aroundEach(withoutCache);
 beforeEach(() => mockProcessEnv({ OPENAI_API_KEY: 'chat-key' }));
 
 describe('Chat requests', () => {
-  it('preserves duplicate fields for binary grading without changing ordinary structured output', async () => {
-    const provider = chat({ response_format: jsonSchema });
-    const content = '{"pass":true,"pass":false,"reason":"ambiguous"}';
-    reply(answer({ content }));
-    const result = await runAssertion({
-      assertion: { type: 'not-llm-rubric', value: 'Names a bird', gradingMode: 'binary', provider },
-      test: {},
-      providerResponse: { output: 'A robin' },
-    });
-    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
-    expect(result.reason).toContain('Duplicate fields');
-
-    reply(answer({ content: '{"answer":"ready"}' }));
-    await expect(provider.callApi('Ready?')).resolves.toMatchObject({
-      output: { answer: 'ready' },
-    });
-  });
-
   it.each(['stop', undefined])(
     'preserves prepared HTTP metadata for stream ending %s',
     (finish_reason) =>

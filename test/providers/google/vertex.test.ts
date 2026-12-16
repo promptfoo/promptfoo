@@ -283,18 +283,6 @@ describe('Vertex Robotics', () => {
     },
   );
 
-  it('isolates binary grading from cached text that may lack a truncation status', async () => {
-    const provider = new VertexChatProvider(model, { config: { apiKey: 'test-key' } });
-    const usage = { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 };
-    reply(geminiText('old', usage));
-    await provider.callApi('same');
-    reply(geminiText('verdict', usage));
-    const ctx = { vars: {}, prompt: { raw: 'same', label: 'grade' }, preserveGradingText: true };
-    expect(await provider.callApi('same', ctx)).toMatchObject({ output: 'verdict', cached: false });
-    expect(await provider.callApi('same', ctx)).toMatchObject({ output: 'verdict', cached: true });
-    expect(await provider.callApi('same')).toMatchObject({ output: 'old', cached: true });
-  });
-
   it('isolates cached answers and prices across Express key rotations and pricing changes', async () => {
     const provider = new VertexChatProvider(model, { config: { apiKey: 'first-key', cost: 1 } });
     const usage = { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 };
@@ -1440,7 +1428,6 @@ describe('Vertex Gemini', () => {
       ]);
       const response = await provider.callApi('prompt');
       expect(response.error).toBeUndefined();
-      expect(response.finishReason).toBe('length');
       expect(response.output).toBe(text);
       expect(response.tokenUsage).toEqual({ total: 1100, prompt: 100, completion: 1000 });
     });
@@ -2154,17 +2141,6 @@ describe('Vertex Claude', () => {
       usage: { input_tokens: 5, output_tokens: 1 },
     });
   }
-
-  it('keeps thinking out of binary verdicts even when enabled for display', async () => {
-    mockClaudeThinking('considered the options');
-    provider = new VertexChatProvider('claude-opus-5', { config: { showThinking: true } });
-    const result = await provider.callApi('Grade', {
-      vars: {},
-      prompt: { raw: 'Grade', label: 'grade' },
-      preserveGradingText: true,
-    });
-    expect(result.output).toBe('the answer');
-  });
 
   it('drops the empty thinking block Opus 5 returns by default', async () => {
     provider = new VertexChatProvider('claude-opus-5');

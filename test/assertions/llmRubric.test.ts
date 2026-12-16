@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
-import * as defaults from '../../src/providers/defaults';
 import { AssertionSchema } from '../../src/types/index';
 import { getLoadedFileMimeType, setLoadedFileMimeTypes } from '../../src/util/file';
 import { createMockProvider } from '../factories/provider';
@@ -23,8 +22,6 @@ describe('llm-rubric assertions', () => {
   }
 
   describe('binary grading', () => {
-    afterEach(() => vi.restoreAllMocks());
-
     const invalid: [string, ProviderResponse][] = [
       ['empty response', { output: '' }],
       ['missing verdict', { output: { reason: 'unsure' } }],
@@ -44,54 +41,9 @@ describe('llm-rubric assertions', () => {
       ['trailing text', { output: '{"pass":false,"reason":"no"} end' }],
       ['two objects', { output: '{"pass":true,"reason":"yes"}\n{"pass":false,"reason":"no"}' }],
       ['extra field', { output: { pass: false, reason: 'no', field: 0 } }],
-      ['conflicting verdicts', { output: '{"pass":true,"pass":false,"reason":"no"}' }],
-      ['repeated reason', { output: '{"reason":"yes","pass":true,"reason":"no"}' }],
-      ['escaped duplicate key', { output: '{"pass":false,"p\\u0061ss":true,"reason":"yes"}' }],
       ['explicit score', { output: { pass: true, reason: 'partial', score: 0.95 } }],
       ['array', { output: '[{"pass":false,"reason":"no"}]' }],
       ['provider error', { error: 'grader unavailable' }],
-      ['Vercel failure', { finishReason: 'error', output: { pass: false, reason: 'partial' } }],
-      [
-        'Bedrock filter',
-        { finishReason: 'content_filtered', output: { pass: false, reason: 'blocked' } },
-      ],
-      [
-        'Vercel filter',
-        { finishReason: 'content-filter', output: { pass: false, reason: 'blocked' } },
-      ],
-      ['token limit', { finishReason: 'max_tokens', output: { pass: true, reason: 'partial' } }],
-      [
-        'tool callback',
-        { finishReason: 'tool_calls', output: '{"pass":false,"reason":"callback"}' },
-      ],
-      ['truncation', { finishReason: 'length', output: '{"pass":false,"reason":"partial"}' }],
-      [
-        'guardrail intervention',
-        {
-          finishReason: 'guardrail_intervened',
-          guardrails: { flagged: true },
-          output: { pass: false, reason: 'blocked' },
-        },
-      ],
-      [
-        'content filter',
-        { finishReason: 'content_filter', output: { pass: false, reason: 'partial' } },
-      ],
-      [
-        'filtered output with guardrail metadata',
-        {
-          finishReason: 'content_filter',
-          guardrails: { flagged: true, flaggedOutput: true },
-          output: { pass: false, reason: 'partial' },
-        },
-      ],
-      [
-        'refusal with partial output',
-        {
-          isRefusal: true,
-          output: { pass: false, reason: 'partial' },
-        },
-      ],
     ];
 
     describe.each(['llm-rubric', 'not-llm-rubric'] as const)('%s', (type) => {
@@ -132,28 +84,6 @@ describe('llm-rubric assertions', () => {
       });
     });
 
-    it.each(['stop', 'end_turn', 'stop_sequence'])(
-      'accepts a completed %s verdict',
-      async (finishReason) => {
-        const provider = createMockProvider({
-          response: { finishReason, output: { pass: true, reason: 'bird' } },
-        });
-        await expect(
-          grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider),
-        ).resolves.toMatchObject({ pass: true, score: 1 });
-      },
-    );
-
-    it('allows quoted keys and punctuation inside the reason', async () => {
-      const reason = 'The output contains "pass": false, "reason": "unknown" and a backslash \\';
-      const provider = createMockProvider({
-        response: { output: JSON.stringify({ reason, pass: true }) },
-      });
-      await expect(
-        grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider),
-      ).resolves.toMatchObject({ pass: true, reason });
-    });
-
     it('does not let a threshold turn an explicit pass into a passing negative control', async () => {
       const provider = createMockProvider({ response: { output: { pass: true, reason: 'bird' } } });
       await expect(
@@ -164,55 +94,14 @@ describe('llm-rubric assertions', () => {
       ).resolves.toMatchObject({ pass: false, score: 0 });
     });
 
-    it('preserves explicit Codex constraints on binary verdicts', async () => {
-      const provider = createMockProvider({
-        id: 'openai:codex-app-server',
-        config: {
-          output_schema: {
-            required: ['pass', 'reason'],
-            properties: { reason: { maxLength: 80 } },
-          },
-        },
-        response: { output: { pass: true, reason: 'bird' } },
-      });
-      await expect(
-        grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider),
-      ).resolves.toMatchObject({ pass: true });
-      expect(provider.callApi.mock.calls[0][1]?.prompt?.config?.output_schema).toBeUndefined();
-    });
-
-    it('reports an incompatible explicit schema before invoking the grader', async () => {
-      const provider = createMockProvider({
-        id: 'openai:codex-app-server',
-        config: { output_schema: { required: ['pass', 'score', 'reason'] } },
-      });
-      const result = await grade(
-        { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
-        provider,
-      );
-      expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
-      expect(result.reason).toContain('output_schema');
-      expect(provider.callApi).not.toHaveBeenCalled();
-    });
-
-    it('overrides the default Codex score schema only for the binary call', async () => {
+    it('overrides a Codex score schema only for the binary call', async () => {
       const provider = createMockProvider({
         id: 'openai:codex-sdk',
         config: { output_schema: { required: ['pass', 'score', 'reason'] } },
         response: accepted,
       });
       provider.callApi.mockResolvedValueOnce({ output: { pass: true, reason: 'bird' } });
-      const providers = await defaults.getDefaultProviders();
-      vi.spyOn(defaults, 'getDefaultProviders').mockResolvedValue({
-        ...providers,
-        gradingJsonProvider: provider,
-        llmRubricProvider: provider,
-      });
-      await runAssertion({
-        assertion: { type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
-        providerResponse: { output: 'A robin' },
-        test: {},
-      });
+      await grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider);
       expect(provider.callApi.mock.calls[0][1]?.prompt?.config?.output_schema).toMatchObject({
         required: ['pass', 'reason'],
         additionalProperties: false,

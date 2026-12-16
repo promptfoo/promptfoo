@@ -884,14 +884,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     config: AnthropicMessageOptions,
     processedOutputFormat: { type?: string } | undefined,
     cached: boolean,
-    preserveGradingText = false,
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
-    let output = outputFromMessage(message, !preserveGradingText && (config.showThinking ?? true));
+    let output = outputFromMessage(message, config.showThinking ?? true);
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
-    if (isStructuredOutput || preserveGradingText) {
+    if (isStructuredOutput) {
       // Parse completed JSON text, keeping file references in metadata and unfinished
       // tool turns in output so callers can still inspect them.
       const hasPendingTools =
@@ -905,7 +904,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
             .map((block) => block.text)
             .join(''));
       try {
-        output = preserveGradingText ? text : JSON.parse(text || output);
+        output = JSON.parse(text || output);
       } catch (error) {
         logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
       }
@@ -1196,7 +1195,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
               config,
               processedOutputFormat,
               true,
-              context?.preserveGradingText,
             );
             setResponseSpanAttributes(span, cachedMessage);
             return response;
@@ -1296,7 +1294,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         config,
         processedOutputFormat,
         false,
-        context?.preserveGradingText,
       );
       return mcpMetadata
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }

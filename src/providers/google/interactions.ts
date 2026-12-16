@@ -1559,7 +1559,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
       );
       return {
         output: text,
-        ...(data.status === 'incomplete' && { finishReason: 'length' }),
         cached,
         tokenUsage,
         cost,

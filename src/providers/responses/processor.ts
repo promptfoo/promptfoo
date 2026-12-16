@@ -13,10 +13,6 @@ import type {
   ResponseProcessingOptions,
 } from './types';
 
-function isGradingTurn(item: ResponseOutputItem, context: ProcessorContext) {
-  return context.preserveGradingText && (!context.multiAgent || item.agent?.agent_name === '/root');
-}
-
 // Evaluations written for Chat inspect the nested payload and replay the
 // call ID as tool_call_id on the next turn.
 function asChatToolCall(item: ResponseOutputItem): ChatCompletionMessageToolCall | undefined {
@@ -159,10 +155,6 @@ export class ResponsesProcessor {
         ...(finishReason && { finishReason }),
       };
 
-      if (context.unfinishedGradingCall) {
-        return { ...result, error: 'Grader returned an unfinished tool call' };
-      }
-
       if (flagged) {
         const output = filtered
           ? processedOutput.refusal || processedOutput.result || 'Content filtered by provider'
@@ -179,7 +171,6 @@ export class ResponsesProcessor {
 
       // Handle JSON schema parsing
       if (
-        !options.preserveGradingText &&
         requestConfig.response_format?.type === 'json_schema' &&
         typeof finalOutput === 'string'
       ) {
@@ -250,7 +241,7 @@ export class ResponsesProcessor {
 
       // Chat consumers grade assistant output. Hosted activity stays in raw.
       if (
-        (context.preserveGradingText || context.preserveChatDefaults) &&
+        context.preserveChatDefaults &&
         !context.multiAgent &&
         item.type !== 'message' &&
         item.type !== 'reasoning'
@@ -265,7 +256,7 @@ export class ResponsesProcessor {
       const processed = await this.processOutputItem(item, context);
       // A turn can pause for tools before the root produces a final answer.
       if (context.multiAgent && !isRootFinalAnswer(item)) {
-        if (!context.preserveGradingText && item.type === 'function_call' && processed.content) {
+        if (item.type === 'function_call' && processed.content) {
           pendingToolOutputs.push(processed.content);
         }
         continue;
@@ -314,7 +305,7 @@ export class ResponsesProcessor {
         });
 
       case 'reasoning': {
-        if (context.preserveGradingText || context.suppressReasoningOutput) {
+        if (context.suppressReasoningOutput) {
           return Promise.resolve({});
         }
 
@@ -400,9 +391,6 @@ export class ResponsesProcessor {
   }> {
     const status = item.status ?? context.data.status;
     if (status === 'incomplete' || status === 'in_progress') {
-      if (isGradingTurn(item, context)) {
-        context.unfinishedGradingCall = true;
-      }
       return { content: JSON.stringify(item) };
     }
 
@@ -466,17 +454,13 @@ export class ResponsesProcessor {
       } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
         const status = contentItem.status ?? item.status ?? context.data.status;
         const incomplete = ['incomplete', 'in_progress'].includes(status);
-        if (incomplete && isGradingTurn(item, context)) {
-          context.unfinishedGradingCall = true;
-          continue;
-        }
         const toolOutput = incomplete
           ? content + JSON.stringify(contentItem)
           : await this.config.functionCallbackHandler.processCalls(
               contentItem,
               context.config.functionToolCallbacks,
             );
-        if (!context.multiAgent && !context.preserveGradingText) {
+        if (!context.multiAgent) {
           content = toolOutput;
         }
       } else if (contentItem.type === 'refusal') {

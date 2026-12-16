@@ -951,21 +951,6 @@ describe('Claude thinking in Converse', () => {
     },
   );
 
-  it('omits reasoning when preserving raw grading text', async () => {
-    send.mockResolvedValueOnce(
-      response([
-        { reasoningContent: { reasoningText: { text: 'Checking', signature: 'sig' } } },
-        { text: 'Answer' },
-      ]),
-    );
-    const result = await provider({ showThinking: true }, fable).callApi('Grade', {
-      vars: {},
-      prompt: { raw: 'Grade', label: 'grade' },
-      preserveGradingText: true,
-    });
-    expect(result.output).toBe('Answer');
-  });
-
   it.each([
     [true, 'Check', '<thinking>\nCheck\n</thinking>\n\nSignature: sig\n\nAnswer'],
     [true, '', 'Answer'],

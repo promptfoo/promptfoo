@@ -316,16 +316,11 @@ export class VercelAiProvider implements ApiProvider {
     return `[Vercel AI Gateway Provider ${this.modelName}]`;
   }
 
-  private getCacheKey(
-    prompt: string,
-    config: VercelAiConfig,
-    preserveGradingText?: boolean,
-  ): string {
+  private getCacheKey(prompt: string, config: VercelAiConfig): string {
     // Version generation responses because AI SDK 6 caps and usage changed.
     return `vercel:v2:${this.modelName}:${sha256(
       JSON.stringify({
         prompt,
-        ...(preserveGradingText && config.responseSchema && { preserveGradingText }),
         gateway: getGatewayCacheConfig(config, this.env),
         config: {
           temperature: config.temperature,
@@ -429,7 +424,7 @@ export class VercelAiProvider implements ApiProvider {
     // The SDK can resolve a request-scoped OIDC token when no API key is configured.
     const cacheEnabled = isCacheEnabled() && Boolean(config.apiKey);
     const cache = await getCache();
-    const cacheKey = this.getCacheKey(prompt, config, context?.preserveGradingText);
+    const cacheKey = this.getCacheKey(prompt, config);
 
     // Check cache first
     if (cacheEnabled && !(context?.bustCache ?? context?.debug)) {
@@ -535,11 +530,7 @@ export class VercelAiProvider implements ApiProvider {
         tokenUsage: mapTokenUsage(result.usage),
         finishReason: result.finishReason,
       };
-      return {
-        ...response,
-        output:
-          config.responseSchema && !context?.preserveGradingText ? result.output : result.text,
-      };
+      return { ...response, output: config.responseSchema ? result.output : result.text };
     } catch (error) {
       if (signal.aborted) {
         return handleApiError(signal.reason, timeout, 'API call', abortSignal);

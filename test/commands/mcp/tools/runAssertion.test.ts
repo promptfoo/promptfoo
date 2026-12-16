@@ -5,21 +5,6 @@ describe('run_assertion', () => {
   const session = mcpSession();
   const output = 'answer';
 
-  it('passes binary grading through to the rubric matcher', async () => {
-    const assertion = {
-      type: 'not-llm-rubric',
-      value: 'Names a bird',
-      provider: 'echo',
-      gradingMode: 'binary',
-    };
-    const data = await session.call('run_assertion', { output, assertion });
-    expect(data.assertion.gradingMode).toBe('binary');
-    expect(data.result.componentResults[0]).toMatchObject({
-      pass: false,
-      metadata: { graderError: true },
-    });
-  });
-
   it.each([
     ['cost', 0, true],
     ['cost', 0.01, true],

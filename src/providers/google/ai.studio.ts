@@ -474,10 +474,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           continue;
         }
 
-        output = mergeParts(
-          output,
-          formatCandidateContents(candidateForChunk, context?.preserveGradingText),
-        );
+        output = mergeParts(output, formatCandidateContents(candidateForChunk));
       }
 
       if (output === undefined || output === '' || candidate === undefined) {
@@ -551,7 +548,6 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           tokenUsage,
           cost,
           raw: data,
-          ...(finalCandidate.finishReason === 'MAX_TOKENS' && { finishReason: 'length' }),
           ...(guardrails && { guardrails }),
           metadata: {
             ...grounding,
@@ -572,7 +568,6 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
                 : promptBasePath,
           },
           toolsDisabled,
-          context?.preserveGradingText ? response : undefined,
         );
       } catch (error) {
         return { ...response, output: undefined, error: String(error) };

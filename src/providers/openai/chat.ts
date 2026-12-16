@@ -1259,11 +1259,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       );
 
       // Handle structured output
-      if (
-        !context?.preserveGradingText &&
-        isOpenAiJsonSchemaFormat(body.response_format) &&
-        typeof output === 'string'
-      ) {
+      if (isOpenAiJsonSchemaFormat(body.response_format) && typeof output === 'string') {
         try {
           output = JSON.parse(output);
         } catch (error) {
@@ -1271,8 +1267,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         }
       }
       // Handle reasoning as thinking content if present and showThinking is enabled
-      const showThinking = !context?.preserveGradingText && (this.config.showThinking ?? true);
-      if (reasoning && typeof output === 'string' && showThinking) {
+      if (reasoning && typeof output === 'string' && (this.config.showThinking ?? true)) {
         output = `Thinking: ${reasoning}\n\n${output}`;
       }
 
@@ -1435,7 +1430,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         message.reasoning_content &&
         typeof message.reasoning_content === 'string' &&
         typeof output === 'string' &&
-        showThinking
+        (this.config.showThinking ?? true)
       ) {
         output = `Thinking: ${message.reasoning_content}\n\n${output}`;
       }

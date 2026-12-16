@@ -7,7 +7,6 @@ import cliState from '../cliState';
 import { getEnvBool, getEnvInt } from '../envars';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
-import { getFinishFields } from '../providers/finishReason';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parseFileUrl } from '../util/functions/loadFunction';
@@ -774,23 +773,6 @@ export function parseJsonGradingResponse(
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   if (binary) {
-    const { finishReason } = getFinishFields(resp.finishReason);
-    if (
-      finishReason &&
-      ['tool_calls', 'pause_turn', 'length', 'error', 'failed', 'incomplete', 'cancelled'].includes(
-        finishReason,
-      )
-    ) {
-      return { failure: failWithTokens('The binary grader did not complete its answer') };
-    }
-    if (
-      resp.isRefusal ||
-      finishReason === 'content_filter' ||
-      finishReason === 'content_filtered' ||
-      finishReason === 'guardrail_intervened'
-    ) {
-      return { failure: failWithTokens('The binary grader response was refused or filtered') };
-    }
     const result = binaryVerdict.safeParse(
       typeof resp.output === 'string' ? tryParse(resp.output) : resp.output,
     );
@@ -800,14 +782,6 @@ export function parseJsonGradingResponse(
           'Expected one JSON object with only a boolean "pass" and a nonblank string "reason"',
         ),
       };
-    }
-    if (typeof resp.output === 'string') {
-      // JSON.parse keeps the last duplicate. In this flat object each colon outside
-      // a JSON string must correspond to one distinct validated field.
-      const fieldCount = resp.output.replace(/"(?:[^"\\]|\\.)*"/g, '').match(/:/g)?.length;
-      if (fieldCount !== Object.keys(result.data).length) {
-        return { failure: failWithTokens('Duplicate fields in binary grader response') };
-      }
     }
     return { parsed: result.data };
   }
@@ -949,23 +923,14 @@ export async function runJsonGradingPrompt({
   const renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
 
   const defaultProviders = await getDefaultProviders();
-  // Specialized rubric providers can require a numeric score in their tool schema.
-  const defaultProvider = binary
-    ? defaultProviders.gradingJsonProvider
-    : defaultProviders.llmRubricProvider || defaultProviders.gradingJsonProvider;
+  const defaultProvider =
+    defaultProviders.llmRubricProvider || defaultProviders.gradingJsonProvider;
   const finalProvider = await getAndCheckProvider(
     'text',
     grading.provider,
     defaultProvider,
     checkName,
   );
-  const required = binary && finalProvider.config?.output_schema?.required;
-  const requiresScore = Array.isArray(required) && required.includes('score');
-  if (requiresScore && finalProvider !== defaultProvider) {
-    return graderFail(
-      'Remove the required score field from the grader output_schema for binary grading',
-    );
-  }
   const {
     prompt: providerPrompt,
     imageCount,
@@ -978,10 +943,9 @@ export async function runJsonGradingPrompt({
     vars,
     {
       ...providerCallContext,
-      ...(binary && { preserveGradingText: true }),
       hasGradingMedia: Boolean(imageCount || audio?.data || audio?.blobRef),
     },
-    requiresScore
+    binary && finalProvider.config?.output_schema
       ? {
           ...providerPromptConfig,
           output_schema: z.toJSONSchema(binaryVerdict, { target: 'openapi-3.0' }),

@@ -642,9 +642,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
     // Between-tool progress is visible even though it needs no up-front thinking budget.
     const showThinking =
-      !context?.preserveGradingText &&
-      (effectiveConfig.showThinking ??
-        (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools'));
+      effectiveConfig.showThinking ??
+      (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
 
     const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;
@@ -1021,9 +1020,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const cacheKey =
       cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
-            context?.preserveGradingText
-              ? `vertex:${this.modelName}:binary-grading`
-              : `vertex:${this.modelName}`,
+            `vertex:${this.modelName}`,
             connection
               ? {
                   cacheBody,
@@ -1155,7 +1152,6 @@ export class VertexChatProvider extends GoogleGenericProvider {
         }
         const dataWithResponse = normalizedData as GeminiResponseData[];
         let output;
-        let truncated = false;
         for (const datum of dataWithResponse) {
           // Check for blockReason first (before getCandidate) since blocked responses have no candidates
           if (datum.promptFeedback?.blockReason) {
@@ -1233,13 +1229,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
             }
             return { error: finishReason, guardrails };
           } else if (candidate.finishReason && candidate.finishReason === 'MAX_TOKENS') {
-            truncated = true;
             // MAX_TOKENS is treated as a successful completion with the generated output
             if (candidate.content?.parts) {
-              output = mergeParts(
-                output,
-                formatCandidateContents(candidate, context?.preserveGradingText),
-              );
+              output = mergeParts(output, formatCandidateContents(candidate));
             }
             const outputTokens = datum.usageMetadata?.candidatesTokenCount || 0;
             logger.debug(`Gemini API: MAX_TOKENS reached`, {
@@ -1255,10 +1247,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
               error: `Finish reason ${candidate.finishReason}: ${JSON.stringify(data)}`,
             };
           } else if (candidate.content?.parts) {
-            output = mergeParts(
-              output,
-              formatCandidateContents(candidate, context?.preserveGradingText),
-            );
+            output = mergeParts(output, formatCandidateContents(candidate));
           } else if (candidate.finishReason !== 'STOP') {
             return {
               error: `No output found in response: ${JSON.stringify(data)}`,
@@ -1333,7 +1322,6 @@ export class VertexChatProvider extends GoogleGenericProvider {
         response = {
           cached: false,
           output,
-          ...(truncated && { finishReason: 'length' }),
           ...(audio && { audio }),
           tokenUsage,
           cost,
@@ -1373,7 +1361,6 @@ export class VertexChatProvider extends GoogleGenericProvider {
               : promptBasePath,
         },
         toolsDisabled,
-        context?.preserveGradingText ? response : undefined,
       );
     } catch (error) {
       return { ...response, output: undefined, error: String(error) };

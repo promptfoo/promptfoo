@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runAssertion } from '../../../src/assertions';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import {
   AIStudioChatProvider,
@@ -453,97 +452,6 @@ describe('AI Studio responses', () => {
       groundingChunks: [first, second],
       groundingSupports: [support],
     });
-  });
-
-  it('rejects a verdict cut off at MAX_TOKENS even if the text is valid JSON', async () => {
-    reply(textChunk('{"pass":false,"reason":"partial"}', { finishReason: 'MAX_TOKENS' }));
-    const result = await runAssertion({
-      assertion: {
-        type: 'not-llm-rubric',
-        gradingMode: 'binary',
-        value: 'Names a bird',
-        provider: chat(),
-      },
-      test: {},
-      providerResponse: { output: 'A robin' },
-    });
-    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
-  });
-
-  it('keeps Gemini thought parts out of binary verdict text', async () => {
-    const text = '{"pass":true,"reason":"bird"}';
-    reply({
-      candidates: [
-        {
-          content: {
-            parts: [
-              { text: 'Checking', thought: true },
-              { inlineData: { mimeType: 'image/png', data: 'YWJj' }, thought: true },
-              { text },
-            ],
-          },
-        },
-      ],
-    });
-    const result = await chat().callApi('Grade', { ...context(), preserveGradingText: true });
-    expect(result.output).toBe(text);
-  });
-
-  it('retains a thought-marked function call alongside a potential verdict', async () => {
-    const lookup = vi.fn(async () => ({ pass: false, reason: 'callback' }));
-    reply({
-      candidates: [
-        {
-          content: {
-            parts: [
-              { thought: true, functionCall: { name: 'lookup', args: {} } },
-              { text: '{"pass":false,"reason":"not final"}' },
-            ],
-          },
-        },
-      ],
-    });
-    const result = await chat({ functionToolCallbacks: { lookup } }).callApi('Grade', {
-      ...context(),
-      preserveGradingText: true,
-    });
-    expect(lookup).toHaveBeenCalledOnce();
-    expect(result.finishReason).toBe('tool_calls');
-  });
-
-  it('distinguishes a function result from an explicit negative verdict', async () => {
-    const lookup = vi.fn(async () => ({ pass: false, reason: 'callback' }));
-    reply({
-      candidates: [{ content: { parts: [{ functionCall: { name: 'lookup', args: {} } }] } }],
-    });
-    const provider = chat({ functionToolCallbacks: { lookup } });
-    const result = await runAssertion({
-      assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird', provider },
-      test: {},
-      providerResponse: { output: 'A robin' },
-    });
-    expect(lookup).toHaveBeenCalledOnce();
-    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
-  });
-
-  it('accepts a completed binary verdict with advisory safety ratings', async () => {
-    reply(
-      textChunk('{"pass":true,"reason":"bird"}', {
-        finishReason: 'STOP',
-        safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'LOW' }],
-      }),
-    );
-    const result = await runAssertion({
-      assertion: {
-        type: 'llm-rubric',
-        gradingMode: 'binary',
-        value: 'Names a bird',
-        provider: chat(),
-      },
-      test: {},
-      providerResponse: { output: 'A robin' },
-    });
-    expect(result).toMatchObject({ pass: true, reason: 'bird' });
   });
 
   it('flags unsafe output independently from the input', async () => {

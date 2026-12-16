@@ -1279,12 +1279,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         if (converseInput.guardrailConfig && !parsed.stopReason) {
           return { ...missingGuardrailResult('stopReason'), cached: true };
         }
-        const result = await this.parseResponse(
-          parsed,
-          toolsDisabled,
-          betweenToolsThinking,
-          context?.preserveGradingText,
-        );
+        const result = await this.parseResponse(parsed, toolsDisabled, betweenToolsThinking);
         return { ...result, cached: true };
       }
     }
@@ -1328,12 +1323,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       hasMetrics: !!response.metrics,
     });
 
-    return await this.parseResponse(
-      response,
-      toolsDisabled,
-      betweenToolsThinking,
-      context?.preserveGradingText,
-    );
+    return await this.parseResponse(response, toolsDisabled, betweenToolsThinking);
   }
 
   /**
@@ -1526,7 +1516,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     response: ConverseCommandOutput,
     toolsDisabled = false,
     betweenToolsThinking = false,
-    preserveGradingText = false,
   ): Promise<ProviderResponse> {
     // Extract output text
     const blocks = response.output?.message?.content || [];
@@ -1540,7 +1529,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
           content.some((block) => block.text?.trim() || block.toolUse),
         )
       : getFinishFields(response.stopReason);
-    const showThinking = !preserveGradingText && this.config.showThinking !== false;
+    const showThinking = this.config.showThinking !== false;
 
     const { tokenUsage, cost } = this.getBilling(
       response.usage,
@@ -1781,7 +1770,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       // Track tool use blocks being streamed
       const toolUseBlocks = new Map<number, StreamingToolUseBlock>();
 
-      const showThinking = !context?.preserveGradingText && this.config.showThinking !== false;
+      const showThinking = this.config.showThinking !== false;
 
       // Process the stream
       if (response.stream) {

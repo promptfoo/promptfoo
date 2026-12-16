@@ -15,14 +15,12 @@ export interface ProcessorConfig {
 }
 
 export interface ProcessorContext extends ResponseProcessingOptions {
-  unfinishedGradingCall?: boolean;
   config: any;
   cached: boolean;
   data: any;
 }
 
 export interface ResponseProcessingOptions {
-  preserveGradingText?: boolean;
   multiAgent?: boolean;
   suppressReasoningOutput?: boolean;
   suppressWebSearchOutput?: boolean;

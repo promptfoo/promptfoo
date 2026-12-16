@@ -338,7 +338,7 @@ assert:
 
 The grader must return a single JSON object with exactly two fields, a boolean `pass` and a nonblank string `reason`. For example, `{"pass":false,"reason":"The answer covers a different topic."}` passes the negative control. A string verdict, an extra `score` field, or text outside the object produces a grader error. Both assertion types fail on grader errors.
 
-Binary grading ignores the assertion's `threshold` and scores a pass as 1 and a failure as 0. If you supply a custom `rubricPrompt` or `output_schema`, request only `pass` and `reason`. Promptfoo adapts the built-in Codex schema for binary calls. For remote red team grading, specify a grading provider so Promptfoo can validate the original response.
+Binary grading ignores the assertion's `threshold` and scores a pass as 1 and a failure as 0. The default binary prompt requests this format. If you supply a custom `rubricPrompt`, request the same two fields. For remote red team grading, specify a grading provider so Promptfoo can validate the original response.
 
 ## Threshold Support
 
