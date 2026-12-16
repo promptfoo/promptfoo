@@ -6,8 +6,18 @@ import logger from '../../logger';
 import Eval, { EvalQueries } from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
-import { EvalSchemas } from '../../types/api/eval';
-import { ResultFailureReason } from '../../types/results';
+import { EvalSchemas, getSkipRatingTransition } from '../../types/api/eval';
+import {
+  type EvalTableDTO,
+  type EvaluateSummaryV2,
+  type EvaluateTable,
+  type EvaluateTestSuite,
+  type GradingResult,
+  type PromptMetrics,
+  ResultFailureReason,
+  type ResultsFile,
+  type Vars,
+} from '../../types/index';
 import { deleteEval, deleteEvals, updateResult, writeResultsToDatabase } from '../../util/database';
 import {
   ComparisonEvalNotFoundError,
@@ -17,7 +27,6 @@ import {
   getEvalTablePromptStrippedPayload,
   mergeComparisonTables,
 } from '../../util/eval/evalTableUtils';
-import { getSkipRatingTransition } from '../../util/eval/skipRating';
 import invariant from '../../util/invariant';
 import { loadProviderConfigsFromFile, normalizeProviderRef } from '../../util/providerRef';
 import {
@@ -30,17 +39,6 @@ import { evalJobService } from '../services/evalJobService';
 import { setDownloadHeaders } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
-
-import type {
-  EvalTableDTO,
-  EvaluateSummaryV2,
-  EvaluateTable,
-  EvaluateTestSuite,
-  GradingResult,
-  PromptMetrics,
-  ResultsFile,
-  Vars,
-} from '../../types/index';
 
 export const evalRouter = Router();
 
@@ -765,6 +763,7 @@ evalRouter.post(
       const transition = getSkipRatingTransition(
         { pass: result.success, score: result.score, failureReason: result.failureReason },
         gradingResult,
+        HUMAN_ASSERTION_TYPE,
       );
       const successChanged = result.success !== gradingResult.pass;
       const scoreChange = gradingResult.score - result.score;

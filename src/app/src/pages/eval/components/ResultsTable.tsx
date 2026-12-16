@@ -40,7 +40,7 @@ import {
   type Vars,
 } from '@promptfoo/types';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
-import { getSkipRatingTransition } from '@promptfoo/util/eval/skipRating';
+import { getSkipRatingTransition } from '@promptfoo/types/results';
 import invariant from '@promptfoo/util/invariant';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import {
@@ -976,7 +976,7 @@ function buildRatingTableUpdate({
   const updatedOutputs = [...updatedRow.outputs];
 
   const previous = updatedOutputs[promptIndex];
-  const transition = getSkipRatingTransition(previous, gradingResult);
+  const transition = getSkipRatingTransition(previous, gradingResult, HUMAN_ASSERTION_TYPE);
   let updatedHead = head;
   const prompt = head.prompts[promptIndex];
   if (transition && prompt.metrics) {

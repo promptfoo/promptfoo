@@ -3,9 +3,7 @@ import { HUMAN_ASSERTION_TYPE } from '../constants';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import logger from '../logger';
-import { ResultFailureReason } from '../types/results';
-
-import type { EvalResultsFilterMode } from '../types/index';
+import { type EvalResultsFilterMode, ResultFailureReason } from '../types/index';
 
 /** Result from COUNT queries using db.all() - count is always a number in result array */
 interface CountResult {
