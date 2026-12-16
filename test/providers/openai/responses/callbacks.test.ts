@@ -196,6 +196,19 @@ describe('Responses tool execution status', () => {
     expect(calls).toEqual(['{}']);
   });
 
+  it('does not substitute a nested callback result for an assistant verdict', async () => {
+    const lookup = vi.fn(async () => '{"pass":false,"reason":"callback"}');
+    reply({ output: [{ type: 'message', role: 'assistant', content: [call] }] });
+    const provider = responses({ functionToolCallbacks: { lookup } });
+    const result = await provider.callApi('Grade', {
+      vars: {},
+      prompt: { raw: 'Grade', label: 'grade' },
+      preserveGradingText: true,
+    });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(result.output).toBe('');
+  });
+
   it('uses only the root verdict for multi-agent binary grading', async () => {
     const text = '{"pass":false,"reason":"no"}';
     reply({

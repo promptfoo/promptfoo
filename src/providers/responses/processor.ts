@@ -464,7 +464,7 @@ export class ResponsesProcessor {
               contentItem,
               context.config.functionToolCallbacks,
             );
-        if (!context.multiAgent) {
+        if (!context.multiAgent && !context.preserveGradingText) {
           content = toolOutput;
         }
       } else if (contentItem.type === 'refusal') {
