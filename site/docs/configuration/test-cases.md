@@ -366,6 +366,7 @@ At the assertion-string level, escape a literal double quote inside a quoted val
 | `__description`                                             | Test description                                         | `Basic math test`                                                 |
 | `__prefix`                                                  | Prepend to prompt                                        | `You must answer: `                                               |
 | `__suffix`                                                  | Append to prompt                                         | ` (be concise)`                                                   |
+| `__providerOutput`                                          | Grade a saved response for this row                      | `HELLO`                                                           |
 | `__metric`                                                  | Display name in reports (does not change assertion type) | `accuracy`                                                        |
 | `__threshold`                                               | Pass threshold (applies to all asserts)                  | `0.8`                                                             |
 | `__metadata:*`                                              | Filterable metadata                                      | See below                                                         |
@@ -373,6 +374,16 @@ At the assertion-string level, escape a literal double quote inside a quoted val
 
 Using `__metadata` without a key is not supported. Specify the metadata field like `__metadata:category`.
 If a CSV file includes a `__metadata` column without a key, Promptfoo logs a warning and ignores the column.
+
+Use `__providerOutput` to skip the target provider for a row. An empty cell runs the provider as usual. Model-graded assertions can still call a grading model.
+
+```csv title="test_cases.csv"
+input,__providerOutput,__expected
+hello,HELLO,equals:HELLO
+world,,equals:world
+```
+
+With `providers: [echo]` and `prompts: ['{{input}}']`, both rows pass. The first checks the saved text `HELLO`. Only the second calls `echo`, which returns `world`.
 
 ### Metadata in CSV
 
