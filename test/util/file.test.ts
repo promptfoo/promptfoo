@@ -392,12 +392,21 @@ describe('maybeLoadConfigFromExternalFile', () => {
   });
 
   it('preserves glob-like named JavaScript exports when no data files match', () => {
-    write('checks.mjs', "function valid() { return true; }\nexport { valid as 'valid?' };");
-    const result = maybeLoadConfigFromExternalFile(
-      { assert: [{ type: 'javascript', value: 'file://checks.mjs:valid?' }] },
-      'test-config',
+    write(
+      'checks.mjs',
+      "function valid() {}\nfunction graded() {}\nfunction nested() {}\nexport { valid as 'valid?', graded as 'grade:valid?', nested as 'grade:v2/prod?' };",
     );
-    expect(result.assert[0].value).toBe('file://checks.mjs:valid?');
+    for (const value of [
+      'file://checks.mjs:valid?',
+      'file://checks.mjs:grade:valid?',
+      'file://checks.mjs:grade:v2/prod?',
+    ]) {
+      const result = maybeLoadConfigFromExternalFile(
+        { assert: [{ type: 'javascript', value }] },
+        'test-config',
+      );
+      expect(result.assert[0].value).toBe(value);
+    }
   });
 
   it('preserves a literal script filename containing glob characters', () => {
