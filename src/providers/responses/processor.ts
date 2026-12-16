@@ -13,6 +13,10 @@ import type {
   ResponseProcessingOptions,
 } from './types';
 
+function isGradingTurn(item: ResponseOutputItem, context: ProcessorContext) {
+  return context.preserveGradingText && (!context.multiAgent || item.agent?.agent_name === '/root');
+}
+
 // Evaluations written for Chat inspect the nested payload and replay the
 // call ID as tool_call_id on the next turn.
 function asChatToolCall(item: ResponseOutputItem): ChatCompletionMessageToolCall | undefined {
@@ -396,6 +400,9 @@ export class ResponsesProcessor {
   }> {
     const status = item.status ?? context.data.status;
     if (status === 'incomplete' || status === 'in_progress') {
+      if (isGradingTurn(item, context)) {
+        context.unfinishedGradingCall = true;
+      }
       return { content: JSON.stringify(item) };
     }
 
@@ -459,11 +466,7 @@ export class ResponsesProcessor {
       } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
         const status = contentItem.status ?? item.status ?? context.data.status;
         const incomplete = ['incomplete', 'in_progress'].includes(status);
-        if (
-          context.preserveGradingText &&
-          incomplete &&
-          (!context.multiAgent || item.agent?.agent_name === '/root')
-        ) {
+        if (incomplete && isGradingTurn(item, context)) {
           context.unfinishedGradingCall = true;
           continue;
         }
