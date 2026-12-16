@@ -301,7 +301,7 @@ describe('parseFileUrl', () => {
     });
   });
 
-  it('prefers an existing colon-named Python script over a shorter JS prefix', () => {
+  it('prefers an existing colon-named Python or Ruby script over a shorter JS prefix', () => {
     const files = new Set(['settings.mjs', 'settings.mjs:prod.py']);
     const exists = (candidate: string) => files.has(candidate);
     expect(parseFileUrl('file://settings.mjs:prod.py:get_config', exists)).toEqual({
@@ -312,6 +312,11 @@ describe('parseFileUrl', () => {
     expect(parseFileUrl('file://settings.mjs:prod.py:get_config', exists)).toEqual({
       filePath: 'settings.mjs',
       functionName: 'prod.py:get_config',
+    });
+    files.add('settings.mjs:prod.rb');
+    expect(parseRubyFileUrl('file://settings.mjs:prod.rb:check', exists)).toEqual({
+      filePath: 'settings.mjs:prod.rb',
+      functionName: 'check',
     });
   });
 

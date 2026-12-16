@@ -381,6 +381,16 @@ describe('maybeLoadConfigFromExternalFile', () => {
     expect(result.assert[0].value).toHaveLength(2);
   });
 
+  posixIt('rejects an unmatched multi-colon data glob after an existing script prefix', () => {
+    write('expected.mjs', 'export default 1');
+    expect(() =>
+      maybeLoadConfigFromExternalFile(
+        { assert: [{ type: 'contains-all', value: 'file://expected.mjs:results:*.json' }] },
+        'test-config',
+      ),
+    ).toThrow('No files found matching pattern');
+  });
+
   it('preserves a literal script filename containing glob characters', () => {
     write('[literal].js', 'source');
     const result = maybeLoadConfigFromExternalFile(

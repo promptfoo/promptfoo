@@ -200,10 +200,11 @@ export function maybeLoadFromExternalFile(
       : undefined,
     { allowRubySelector },
   );
-  // A `.rb:` selector like report.rb:Summary.* or a named script prefix like
-  // expected.mjs:results:*.json can look like a data glob. Prefer glob
-  // expansion when the script portion is a pattern, the suffix contains glob
-  // magic, or the suffix pattern matches files.
+  // A `.rb:` selector like report.rb:Summary.* can look like a data glob, and
+  // a suffix after a script prefix like expected.mjs:results:*.json can
+  // contain glob magic. Prefer glob expansion when the Ruby script portion is
+  // a pattern, the suffix contains glob magic, or a Ruby suffix pattern
+  // matches files.
   const isRubyReference = renderedFilePath.includes('.rb:');
   const parsedPathHasMagic = hasMagic(parsed.filePath, { windowsPathsNoEscape: true });
   const parsedFunctionHasMagic =
