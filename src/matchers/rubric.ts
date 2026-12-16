@@ -773,6 +773,9 @@ export function parseJsonGradingResponse(
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   if (binary) {
+    if (resp.finishReason && ['tool_calls', 'pause_turn', 'length'].includes(resp.finishReason)) {
+      return { failure: failWithTokens('The binary grader did not complete its answer') };
+    }
     if (
       resp.isRefusal ||
       resp.finishReason === 'content_filter' ||

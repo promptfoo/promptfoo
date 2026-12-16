@@ -51,6 +51,11 @@ describe('llm-rubric assertions', () => {
       ['array', { output: '[{"pass":false,"reason":"no"}]' }],
       ['provider error', { error: 'grader unavailable' }],
       [
+        'tool callback',
+        { finishReason: 'tool_calls', output: '{"pass":false,"reason":"callback"}' },
+      ],
+      ['truncation', { finishReason: 'length', output: '{"pass":false,"reason":"partial"}' }],
+      [
         'guardrail intervention',
         {
           finishReason: 'guardrail_intervened',
