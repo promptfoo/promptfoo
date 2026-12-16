@@ -479,6 +479,28 @@ describe('AI Studio responses', () => {
     expect(result.output).toBe(text);
   });
 
+  it('retains a thought-marked function call alongside a potential verdict', async () => {
+    const lookup = vi.fn(async () => ({ pass: false, reason: 'callback' }));
+    reply({
+      candidates: [
+        {
+          content: {
+            parts: [
+              { thought: true, functionCall: { name: 'lookup', args: {} } },
+              { text: '{"pass":false,"reason":"not final"}' },
+            ],
+          },
+        },
+      ],
+    });
+    const result = await chat({ functionToolCallbacks: { lookup } }).callApi('Grade', {
+      ...context(),
+      preserveGradingText: true,
+    });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(result.finishReason).toBe('tool_calls');
+  });
+
   it('distinguishes a function result from an explicit negative verdict', async () => {
     const lookup = vi.fn(async () => ({ pass: false, reason: 'callback' }));
     reply({
