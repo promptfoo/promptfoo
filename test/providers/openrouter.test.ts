@@ -179,6 +179,17 @@ describe('OpenRouter completions', () => {
     expect((await provider(config).callApi('Hello')).output).toEqual(output);
   });
 
+  it('keeps the original JSON verdict without reasoning or coercion for grading', async () => {
+    const raw = '{"pass":true,"pass":false,"reason":"ambiguous"}';
+    reply({ choices: [{ message: { content: raw, reasoning: 'Checking' } }] });
+    const result = await provider(schema).callApi('Grade', {
+      vars: {},
+      prompt: { raw: 'Grade', label: 'grade' },
+      preserveGradingText: true,
+    });
+    expect(result.output).toBe(raw);
+  });
+
   it('shows thinking for non-Gemini models too', async () => {
     reply({ choices: [{ message: thinking }] });
     const response = await provider({}, 'anthropic/claude-opus-4.7').callApi('Hello');
