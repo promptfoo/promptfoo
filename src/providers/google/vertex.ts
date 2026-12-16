@@ -1021,7 +1021,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const cacheKey =
       cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
-            `vertex:${this.modelName}`,
+            context?.preserveGradingText
+              ? `vertex:${this.modelName}:binary-grading`
+              : `vertex:${this.modelName}`,
             connection
               ? {
                   cacheBody,

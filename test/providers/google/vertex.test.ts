@@ -283,6 +283,18 @@ describe('Vertex Robotics', () => {
     },
   );
 
+  it('isolates binary grading from cached text that may lack a truncation status', async () => {
+    const provider = new VertexChatProvider(model, { config: { apiKey: 'test-key' } });
+    const usage = { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 };
+    reply(geminiText('old', usage));
+    await provider.callApi('same');
+    reply(geminiText('verdict', usage));
+    const ctx = { vars: {}, prompt: { raw: 'same', label: 'grade' }, preserveGradingText: true };
+    expect(await provider.callApi('same', ctx)).toMatchObject({ output: 'verdict', cached: false });
+    expect(await provider.callApi('same', ctx)).toMatchObject({ output: 'verdict', cached: true });
+    expect(await provider.callApi('same')).toMatchObject({ output: 'old', cached: true });
+  });
+
   it('isolates cached answers and prices across Express key rotations and pricing changes', async () => {
     const provider = new VertexChatProvider(model, { config: { apiKey: 'first-key', cost: 1 } });
     const usage = { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 };
