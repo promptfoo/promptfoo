@@ -379,7 +379,12 @@ type AssertionValueFunctionContext = {
   providerResponse: ProviderResponse | undefined;
   metadata?: ProviderResponse['metadata']; // Shortcut to providerResponse?.metadata
 };
-type AssertionResponse = string | boolean | number | GradingResult;
+type AssertionResponse =
+  | string
+  | boolean
+  | number
+  | GradingResult
+  | { skipped: true; reason: string };
 type AssertFunction = (output: string, context: AssertionValueFunctionContext) => AssertionResponse;
 ```
 
@@ -400,6 +405,28 @@ module.exports = (output, { vars }) => {
 
 You can also use Javascript files in non-`javascript`-type asserts. For example, using a Javascript file in a `contains` assertion will check that the output contains the string returned by Javascript.
 
+#### Skipping a script assertion
+
+When a JavaScript, Python, or Ruby grader lacks a reference answer, it can skip the assertion.
+Return `skipped: true` and a non-empty reason without a pass flag or score. For example:
+
+```yaml
+assert:
+  - type: javascript
+    value: >-
+      context.vars.expected === undefined
+      ? { skipped: true, reason: 'No reference answer' }
+      : output === context.vars.expected
+```
+
+Other assertions still run. Skipped assertions contribute no weight or named score. If every
+assertion skips, the row is reported separately and excluded from the pass rate. A run with
+only skipped rows cannot meet a positive pass-rate threshold. Returning a number such as
+`0.5` still grades the assertion.
+
+In JSON results, check `gradingResult.skipped` before reading the verdict or score. A skipped
+row uses `false` and `0` as placeholders for those fields.
+
 #### Python
 
 If the file ends in `.py`, the Python is executed:
@@ -410,7 +437,7 @@ If the file ends in `.py`, the Python is executed:
       value: file://path/to/assert.py
 ```
 
-The assertion expects an output that is `bool`, `float`, or a JSON [GradingResult](/docs/configuration/reference#gradingresult).
+The assertion expects an output that is `bool`, `float`, a JSON [GradingResult](/docs/configuration/reference#gradingresult), or a skip such as `{"skipped": True, "reason": "No reference answer"}`.
 
 For example:
 
