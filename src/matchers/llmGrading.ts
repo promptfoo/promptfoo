@@ -1,6 +1,7 @@
 import cliState from '../cliState';
 import logger from '../logger';
 import {
+  DEFAULT_BINARY_GRADING_PROMPT,
   DEFAULT_GRADING_PROMPT,
   GEVAL_PROMPT_EVALUATE,
   GEVAL_PROMPT_STEPS,
@@ -197,6 +198,8 @@ export async function matchesLlmRubric(
     );
   }
 
+  const binary = assertion?.gradingMode === 'binary';
+
   // Use remote grading when no provider is explicitly configured, or when a
   // caller injected an implicit default provider but still prefers remote.
   const shouldPreferRemote =
@@ -210,6 +213,7 @@ export async function matchesLlmRubric(
     imageOutputs,
   );
   if (
+    !binary &&
     !grading.rubricPrompt &&
     shouldPreferRemote &&
     !cliState.config?.redteam?.provider &&
@@ -239,8 +243,9 @@ export async function matchesLlmRubric(
   try {
     return await runJsonGradingPrompt({
       assertion,
+      binary,
       checkName: 'llm-rubric check',
-      defaultPrompt: DEFAULT_GRADING_PROMPT,
+      defaultPrompt: binary ? DEFAULT_BINARY_GRADING_PROMPT : DEFAULT_GRADING_PROMPT,
       grading,
       label: 'llm-rubric',
       providerCallContext,
@@ -256,6 +261,9 @@ export async function matchesLlmRubric(
   } catch (error) {
     if (options?.throwOnError) {
       throw new LlmRubricProviderError((error as Error).message || 'No output');
+    }
+    if (binary) {
+      return { ...graderFail('Could not grade the binary LLM rubric'), assertion };
     }
     // Rethrow so the evaluator's "Assertion grading failed" path logs and
     // marks the row as errored. SyntaxError/TypeError/etc. from a misbehaving
