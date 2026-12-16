@@ -8,6 +8,6 @@
   },
   "dependencies": {
     "express": "^5.3.0",
-    "openai": "^7.69.0"
+    "openai": "^7.71.0"
   }
 }
