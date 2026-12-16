@@ -15,6 +15,7 @@ export interface ProcessorConfig {
 }
 
 export interface ProcessorContext extends ResponseProcessingOptions {
+  unfinishedGradingCall?: boolean;
   config: any;
   cached: boolean;
   data: any;

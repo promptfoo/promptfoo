@@ -155,6 +155,10 @@ export class ResponsesProcessor {
         ...(finishReason && { finishReason }),
       };
 
+      if (context.unfinishedGradingCall) {
+        return { ...result, error: 'Grader returned an unfinished tool call' };
+      }
+
       if (flagged) {
         const output = filtered
           ? processedOutput.refusal || processedOutput.result || 'Content filtered by provider'
@@ -455,6 +459,14 @@ export class ResponsesProcessor {
       } else if (contentItem.type === 'tool_use' || contentItem.type === 'function_call') {
         const status = contentItem.status ?? item.status ?? context.data.status;
         const incomplete = ['incomplete', 'in_progress'].includes(status);
+        if (
+          context.preserveGradingText &&
+          incomplete &&
+          (!context.multiAgent || isRootFinalAnswer(item))
+        ) {
+          context.unfinishedGradingCall = true;
+          continue;
+        }
         const toolOutput = incomplete
           ? content + JSON.stringify(contentItem)
           : await this.config.functionCallbackHandler.processCalls(

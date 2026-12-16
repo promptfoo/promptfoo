@@ -196,6 +196,26 @@ describe('Responses tool execution status', () => {
     expect(calls).toEqual(['{}']);
   });
 
+  it.each(['in_progress', 'incomplete'])(
+    'rejects a verdict beside an %s nested call',
+    async (status) => {
+      const lookup = vi.fn(async () => 'tool output');
+      const content = [
+        { type: 'output_text', text: '{"pass":false,"reason":"partial"}' },
+        { ...call, status },
+      ];
+      reply({ status: 'completed', output: [{ type: 'message', role: 'assistant', content }] });
+      const result = await responses({ functionToolCallbacks: { lookup } }).callApi('Grade', {
+        vars: {},
+        prompt: { raw: 'Grade', label: 'grade' },
+        preserveGradingText: true,
+      });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(result.error).toContain('unfinished tool call');
+      expect(result.output).toBeUndefined();
+    },
+  );
+
   it('does not substitute a nested callback result for an assistant verdict', async () => {
     const lookup = vi.fn(async () => '{"pass":false,"reason":"callback"}');
     reply({ output: [{ type: 'message', role: 'assistant', content: [call] }] });
