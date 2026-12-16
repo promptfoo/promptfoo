@@ -21,6 +21,22 @@ async function send(provider: ReturnType<typeof responses>) {
 }
 
 describe('Responses reasoning options', () => {
+  it('omits reasoning summaries from a binary verdict', async () => {
+    const text = '{"pass":true,"reason":"yes"}';
+    reply({
+      output: [
+        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Checking' }] },
+        createResponseMessage(text),
+      ],
+    });
+    const result = await responses().callApi('Grade', {
+      vars: {},
+      prompt: { raw: 'Grade', label: 'grade' },
+      preserveGradingText: true,
+    });
+    expect(result.output).toBe(text);
+  });
+
   it('preserves duplicate verdict fields in structured grading text', async () => {
     const content = '{"pass":true,"pass":false,"reason":"conflicting"}';
     reply({ output: [createResponseMessage(content)] });

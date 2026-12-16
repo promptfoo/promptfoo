@@ -2142,6 +2142,17 @@ describe('Vertex Claude', () => {
     });
   }
 
+  it('keeps thinking out of binary verdicts even when enabled for display', async () => {
+    mockClaudeThinking('considered the options');
+    provider = new VertexChatProvider('claude-opus-5', { config: { showThinking: true } });
+    const result = await provider.callApi('Grade', {
+      vars: {},
+      prompt: { raw: 'Grade', label: 'grade' },
+      preserveGradingText: true,
+    });
+    expect(result.output).toBe('the answer');
+  });
+
   it('drops the empty thinking block Opus 5 returns by default', async () => {
     provider = new VertexChatProvider('claude-opus-5');
     mockClaudeThinking('');

@@ -306,7 +306,7 @@ export class ResponsesProcessor {
         });
 
       case 'reasoning': {
-        if (context.suppressReasoningOutput) {
+        if (context.preserveGradingText || context.suppressReasoningOutput) {
           return Promise.resolve({});
         }
 
