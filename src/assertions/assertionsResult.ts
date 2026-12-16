@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { addCompletionDetails } from '../contracts/completionDetails';
 import { getEnvBool } from '../envars';
-import { asGradingResult } from './scriptResultNormalization';
+import { asGradingResultWithSources } from './scriptResultNormalization';
 
 import type { AssertionSet, GradingResult, ScoringFunction } from '../types/index';
 
@@ -126,8 +126,20 @@ function cloneAssertionTokenUsage(
 // retaining results.
 const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
 
-function canonicalFlattenedEntry(entry: GradingResult): GradingResult {
-  let current = entry;
+// Maps an entry in the list a scoring function leaves behind to the
+// entry it stands for. Identity for most entries; the legacy result
+// conversion clones a component that omits a field and its ancestors,
+// and those clones resolve to the received entries they came from, so
+// copy provenance survives the conversion.
+type ResolveIdentity = (entry: GradingResult) => GradingResult;
+
+const identityResolve: ResolveIdentity = (entry) => entry;
+
+function canonicalFlattenedEntry(
+  entry: GradingResult,
+  resolveIdentity: ResolveIdentity = identityResolve,
+): GradingResult {
+  let current = resolveIdentity(entry);
   const seen = new Set<GradingResult>();
   let original = flattenedCopyOriginals.get(current);
   while (original && !seen.has(current)) {
@@ -159,7 +171,11 @@ function snapshotNestedComponentLists(
     const children = Array.isArray(node.componentResults) ? node.componentResults : undefined;
     snapshot.set(node, children ? [...children] : undefined);
     if (children) {
-      stack.push(...children);
+      // Push individually: spreading a wide component list into a call
+      // exceeds the argument limit and rejects the aggregation.
+      for (const child of children) {
+        stack.push(child);
+      }
     }
   }
   return snapshot;
@@ -193,12 +209,13 @@ function recordRetainedOccurrences(
   isCopyEntry: (entry: GradingResult) => boolean,
   occurrenceRoots: Map<GradingResult, Set<number>>,
   expandedUnder: Map<GradingResult, Set<number>>,
+  resolveIdentity: ResolveIdentity,
 ): void {
   if (!root || typeof root !== 'object') {
     return;
   }
   const stack: { node: GradingResult; recordSelf: boolean }[] = [
-    { node: root, recordSelf: !isCopyEntry(root) },
+    { node: root, recordSelf: !isCopyEntry(resolveIdentity(root)) },
   ];
   while (stack.length > 0) {
     const { node, recordSelf } = stack.pop()!;
@@ -206,7 +223,7 @@ function recordRetainedOccurrences(
       continue;
     }
     if (recordSelf) {
-      const canonical = canonicalFlattenedEntry(node);
+      const canonical = canonicalFlattenedEntry(node, resolveIdentity);
       let roots = occurrenceRoots.get(canonical);
       if (!roots) {
         roots = new Set();
@@ -216,10 +233,11 @@ function recordRetainedOccurrences(
         roots.add(rootIndex);
       }
     }
-    let expanded = expandedUnder.get(node);
+    const resolvedNode = resolveIdentity(node);
+    let expanded = expandedUnder.get(resolvedNode);
     if (!expanded) {
       expanded = new Set();
-      expandedUnder.set(node, expanded);
+      expandedUnder.set(resolvedNode, expanded);
     }
     if (expanded.has(rootIndex) || expanded.size >= 2) {
       continue;
@@ -243,17 +261,25 @@ function recordRetainedOccurrences(
 function retainedCopyEntryIndexes(
   components: GradingResult[],
   isCopyEntry: (entry: GradingResult) => boolean,
+  resolveIdentity: ResolveIdentity = identityResolve,
 ): number[] {
   const occurrenceRoots = new Map<GradingResult, Set<number>>();
   const expandedUnder = new Map<GradingResult, Set<number>>();
   components.forEach((root, rootIndex) => {
-    recordRetainedOccurrences(root, rootIndex, isCopyEntry, occurrenceRoots, expandedUnder);
+    recordRetainedOccurrences(
+      root,
+      rootIndex,
+      isCopyEntry,
+      occurrenceRoots,
+      expandedUnder,
+      resolveIdentity,
+    );
   });
   const copyEntryIndexes = components.flatMap((component, index) => {
-    if (!component || typeof component !== 'object' || !isCopyEntry(component)) {
+    if (!component || typeof component !== 'object' || !isCopyEntry(resolveIdentity(component))) {
       return [];
     }
-    const roots = occurrenceRoots.get(canonicalFlattenedEntry(component));
+    const roots = occurrenceRoots.get(canonicalFlattenedEntry(component, resolveIdentity));
     return roots && [...roots].some((rootIndex) => rootIndex !== index) ? [index] : [];
   });
   return copyEntryIndexes;
@@ -280,27 +306,33 @@ function retainedCopyEntryIndexes(
 function changedSubtreeOwners(
   scoringComponents: GradingResult[],
   changedListOwners: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
 ): Set<GradingResult> {
   const parents = new Map<GradingResult, Set<GradingResult>>();
   const reachable = new Set<GradingResult>();
   const graphStack = [...scoringComponents];
   while (graphStack.length > 0) {
     const node = graphStack.pop()!;
-    if (!node || typeof node !== 'object' || reachable.has(node)) {
+    if (!node || typeof node !== 'object') {
       continue;
     }
-    reachable.add(node);
+    const resolvedNode = resolveIdentity(node);
+    if (reachable.has(resolvedNode)) {
+      continue;
+    }
+    reachable.add(resolvedNode);
     if (Array.isArray(node.componentResults)) {
       for (const child of node.componentResults) {
         if (!child || typeof child !== 'object') {
           continue;
         }
-        let childParents = parents.get(child);
+        const resolvedChild = resolveIdentity(child);
+        let childParents = parents.get(resolvedChild);
         if (!childParents) {
           childParents = new Set();
-          parents.set(child, childParents);
+          parents.set(resolvedChild, childParents);
         }
-        childParents.add(node);
+        childParents.add(resolvedNode);
         graphStack.push(child);
       }
     }
@@ -315,21 +347,116 @@ function changedSubtreeOwners(
     subtreeChanged.add(node);
     const nodeParents = parents.get(node);
     if (nodeParents) {
-      changedStack.push(...nodeParents);
+      for (const parent of nodeParents) {
+        changedStack.push(parent);
+      }
     }
   }
 
   return subtreeChanged;
 }
 
+// Nested copies the list-local lookup left canonical, resolved
+// against surviving aliases outside their own list: a scorer can
+// remove a group from an assert-set while retaining the root list,
+// leaving the root group copy canonical, and the classifier copy
+// remaining inside the set is still a copy of the classifier that
+// group holds. A flattened copy entry itself is not an occurrence of
+// the evaluation it stands for, and occurrences under a recorded
+// root copy do not count, since summaries skip that entry. A shared
+// subtree is expanded under at most two paths, so the walk stays
+// linear in the distinct entries.
+interface NestedCopyCandidate {
+  canonical: GradingResult;
+  entryPath: string;
+  setPath: string;
+  index: number;
+  resolved: boolean;
+}
+
+function markCandidatesResolved(
+  byCanonical: Map<GradingResult, NestedCopyCandidate[]>,
+  node: GradingResult,
+  path: string,
+  resolveIdentity: ResolveIdentity,
+): void {
+  const group = byCanonical.get(canonicalFlattenedEntry(node, resolveIdentity));
+  if (!group) {
+    return;
+  }
+  for (const candidate of group) {
+    if (
+      !candidate.resolved &&
+      path !== candidate.entryPath &&
+      !path.startsWith(`${candidate.entryPath}.`)
+    ) {
+      candidate.resolved = true;
+    }
+  }
+}
+
+function resolveNestedCopyCandidates(
+  scoringComponents: GradingResult[],
+  rootCopyEntryIndexes: number[] | undefined,
+  candidates: NestedCopyCandidate[],
+  resolveIdentity: ResolveIdentity,
+): void {
+  if (candidates.length === 0) {
+    return;
+  }
+  const byCanonical = new Map<GradingResult, NestedCopyCandidate[]>();
+  for (const candidate of candidates) {
+    let group = byCanonical.get(candidate.canonical);
+    if (!group) {
+      group = [];
+      byCanonical.set(candidate.canonical, group);
+    }
+    group.push(candidate);
+  }
+  const expandedUnder = new Map<GradingResult, number>();
+  const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
+  const stack: { node: GradingResult; path: string }[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    if (!rootCopies?.has(index)) {
+      stack.push({ node: scoringComponents[index], path: `${index}` });
+    }
+  }
+  while (stack.length > 0) {
+    const { node, path } = stack.pop()!;
+    if (!node || typeof node !== 'object') {
+      continue;
+    }
+    const resolvedNode = resolveIdentity(node);
+    if (!flattenedCopyOriginals.has(resolvedNode)) {
+      markCandidatesResolved(byCanonical, node, path, resolveIdentity);
+    }
+    const expansions = expandedUnder.get(resolvedNode) ?? 0;
+    if (expansions >= 2) {
+      continue;
+    }
+    expandedUnder.set(resolvedNode, expansions + 1);
+    if (Array.isArray(node.componentResults)) {
+      for (let index = node.componentResults.length - 1; index >= 0; index--) {
+        stack.push({ node: node.componentResults[index], path: `${path}.${index}` });
+      }
+    }
+  }
+}
+
 function nestedCopyEntryIndexes(
   scoringComponents: GradingResult[],
   rootCopyEntryIndexes: number[] | undefined,
   changedListOwners: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
 ): Record<string, number[]> {
-  const subtreeChanged = changedSubtreeOwners(scoringComponents, changedListOwners);
+  const subtreeChanged = changedSubtreeOwners(
+    scoringComponents,
+    changedListOwners,
+    resolveIdentity,
+  );
 
   const nested: Record<string, number[]> = {};
+  const candidates: NestedCopyCandidate[] = [];
   const visited = new Set<GradingResult>();
   const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
   const stack: { node: GradingResult; path: string }[] = [];
@@ -352,15 +479,40 @@ function nestedCopyEntryIndexes(
     if (node.metadata?.assertionSet != null) {
       const recognizedCopy = components.some(
         (component) =>
-          component && typeof component === 'object' && flattenedCopyOriginals.has(component),
+          component &&
+          typeof component === 'object' &&
+          flattenedCopyOriginals.has(resolveIdentity(component)),
       );
       // With no recognized copy in the list and no changed list in its
       // subtree, the recorded roles would be empty and every entry is
       // canonical, so the subtree walk is skipped entirely.
-      if (recognizedCopy || subtreeChanged.has(node)) {
-        const copyEntryIndexes = retainedCopyEntryIndexes(components, (entry) =>
-          flattenedCopyOriginals.has(entry),
+      if (recognizedCopy || subtreeChanged.has(resolveIdentity(node))) {
+        const copyEntryIndexes = retainedCopyEntryIndexes(
+          components,
+          (entry) => flattenedCopyOriginals.has(entry),
+          resolveIdentity,
         );
+        // A copy the list-local lookup left canonical may still be a
+        // copy of an evaluation surviving outside this list; those
+        // candidates are resolved against the whole retained tree
+        // after the walk.
+        const recorded = new Set(copyEntryIndexes);
+        components.forEach((component, index) => {
+          if (
+            !recorded.has(index) &&
+            component &&
+            typeof component === 'object' &&
+            flattenedCopyOriginals.has(resolveIdentity(component))
+          ) {
+            candidates.push({
+              canonical: canonicalFlattenedEntry(component, resolveIdentity),
+              entryPath: `${path}.${index}`,
+              setPath: path,
+              index,
+              resolved: false,
+            });
+          }
+        });
         nested[path] = copyEntryIndexes;
         const copies = new Set(copyEntryIndexes);
         canonicalIndexes = components.flatMap((_component, index) =>
@@ -373,6 +525,15 @@ function nestedCopyEntryIndexes(
       const index = indexes[i];
       stack.push({ node: components[index], path: `${path}.${index}` });
     }
+  }
+  resolveNestedCopyCandidates(scoringComponents, rootCopyEntryIndexes, candidates, resolveIdentity);
+  for (const candidate of candidates) {
+    if (candidate.resolved) {
+      nested[candidate.setPath].push(candidate.index);
+    }
+  }
+  for (const indexes of Object.values(nested)) {
+    indexes.sort((a, b) => a - b);
   }
   return nested;
 }
@@ -407,6 +568,7 @@ function scoringComponentProvenance(
   flattenedEntries: Set<GradingResult>,
   flattenedCopyOrigins: Map<GradingResult, { parent: GradingResult; original: GradingResult }>,
   nestedSnapshot: Map<GradingResult, GradingResult[] | undefined>,
+  resolveIdentity: ResolveIdentity,
 ): {
   rawComponentList: boolean;
   rawEntryIndexes: number[];
@@ -426,17 +588,24 @@ function scoringComponentProvenance(
     };
   }
   const rawEntryIndexes = scoringComponents.flatMap((component, index) =>
-    flattenedEntries.has(component) ? [] : [index],
+    component && typeof component === 'object' && flattenedEntries.has(resolveIdentity(component))
+      ? []
+      : [index],
   );
   const rawComponentList =
     scoringComponents.length > 0 && rawEntryIndexes.length === scoringComponents.length;
   const copyEntryIndexes = rawComponentList
     ? undefined
-    : retainedCopyEntryIndexes(scoringComponents, (entry) => flattenedCopyOrigins.has(entry));
+    : retainedCopyEntryIndexes(
+        scoringComponents,
+        (entry) => flattenedCopyOrigins.has(entry),
+        resolveIdentity,
+      );
   const nestedCopyEntries = nestedCopyEntryIndexes(
     scoringComponents,
     copyEntryIndexes,
     changedNestedComponentListOwners(nestedSnapshot),
+    resolveIdentity,
   );
   return { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries };
 }
@@ -727,7 +896,7 @@ export class AssertionsResult {
       const flattenedEntries = new Set<GradingResult>(flattenedComponentResults);
       const nestedSnapshot = snapshotNestedComponentLists(flattenedComponentResults);
       try {
-        const scoringResult = asGradingResult(
+        const normalized = asGradingResultWithSources(
           await scoringFunction(normalizedNamedScores, {
             threshold: this.threshold,
             parentAssertionSet: this._parentAssertionSet,
@@ -735,9 +904,15 @@ export class AssertionsResult {
             tokensUsed: this.tokensUsed,
           }),
         );
-        if (!scoringResult) {
+        if (!normalized) {
           throw new Error('assertion scoring function must return a GradingResult');
         }
+        const scoringResult = normalized.gradingResult;
+        // The legacy conversion clones a component that omits a field
+        // and its ancestors; resolving each clone to the received
+        // entry it came from keeps copy provenance intact through it.
+        const resolveIdentity: ResolveIdentity = (entry) =>
+          (normalized.sources.get(entry) as GradingResult | undefined) ?? entry;
         // Record the provenance of the list the scorer leaves behind,
         // so summaries that deduplicate flattened copies neither apply
         // copy quotas to a raw list nor consume a genuine sibling.
@@ -748,6 +923,7 @@ export class AssertionsResult {
             flattenedEntries,
             flattenedCopyOrigins,
             nestedSnapshot,
+            resolveIdentity,
           );
         // The markers are provenance this method records, never values
         // the scoring function supplies.

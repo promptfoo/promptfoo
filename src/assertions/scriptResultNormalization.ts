@@ -58,6 +58,7 @@ function withLegacyShapes(
   result: unknown,
   isComponent: boolean,
   converted: WeakMap<object, unknown>,
+  sources?: WeakMap<object, object>,
 ): unknown {
   if (!isPlainObject(result)) {
     return result;
@@ -89,7 +90,7 @@ function withLegacyShapes(
     Object.keys(components).length === components.length
   ) {
     const convertedComponents = components.map((component) =>
-      withLegacyShapes(component, true, converted),
+      withLegacyShapes(component, true, converted, sources),
     );
     if (convertedComponents.some((component, index) => component !== components[index])) {
       changes.componentResults = convertedComponents;
@@ -98,6 +99,9 @@ function withLegacyShapes(
 
   const normalized = Object.keys(changes).length > 0 ? { ...result, ...changes } : result;
   converted.set(result, normalized);
+  if (sources && normalized !== result) {
+    sources.set(normalized, result);
+  }
   return normalized;
 }
 
@@ -124,6 +128,32 @@ export function asGradingResult(result: unknown): GradingResult | undefined {
     return converted !== result && isGradingResult(converted) ? converted : undefined;
   } catch {
     // An unreadable or too deeply nested result is not a grading result.
+    return undefined;
+  }
+}
+
+/**
+ * asGradingResult, plus the source object each converted clone stands
+ * for. The legacy conversion clones a component that omits a field and
+ * every ancestor of it, so a caller tracking the received entries by
+ * identity, as AssertionsResult does for flattened copies, needs the
+ * map to recognize a clone as the entry it was converted from.
+ * Entries the conversion leaves alone are absent from the map: they
+ * are their own source.
+ */
+export function asGradingResultWithSources(
+  result: unknown,
+): { gradingResult: GradingResult; sources: WeakMap<object, object> } | undefined {
+  const sources = new WeakMap<object, object>();
+  if (isGradingResult(result)) {
+    return { gradingResult: result, sources };
+  }
+  try {
+    const converted = withLegacyShapes(result, false, new WeakMap(), sources);
+    return converted !== result && isGradingResult(converted)
+      ? { gradingResult: converted, sources }
+      : undefined;
+  } catch {
     return undefined;
   }
 }

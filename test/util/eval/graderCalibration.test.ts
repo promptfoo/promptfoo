@@ -1449,6 +1449,159 @@ describe('calculateGraderCalibration', () => {
     expect(parentResult.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [1] });
   });
 
+  it('resolves a nested copy against a surviving alias outside the set', async () => {
+    // The assert-set holds a grader group with one correct classifier,
+    // so the root list also holds copies of the group and of the
+    // classifier, beside an incorrect standalone classifier. A scorer
+    // that removes the group from the set's own list while retaining
+    // the root list leaves the root group copy as the canonical group.
+    // The classifier copy remaining inside the set is still a copy of
+    // the classifier that group holds: 2 scored at accuracy 1 / 2,
+    // not 3 at 2 / 3.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await set.testResult() });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const setEntry = context!.componentResults![0];
+      setEntry.componentResults = setEntry.componentResults!.filter(
+        (entry) => entry.reason !== 'group ok',
+      );
+      return { pass: true, score: 1, reason: 'custom scoring' };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+    expect(parentResult.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [0] });
+  });
+
+  it('preserves copy identities through legacy result normalization', async () => {
+    // A scorer that returns the received components after omitting a
+    // nested reason gets the legacy conversion, which clones that
+    // component and its ancestors. The clones are still the retained
+    // group and its classifier, so the flattened classifier copy
+    // beside them stays a copy: 2 scored at accuracy 1 / 2, not 3
+    // at 2 / 3.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await set.testResult() });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const components = context!.componentResults!;
+      delete (components[0].componentResults![0].componentResults![0] as Partial<GradingResult>)
+        .reason;
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: components,
+      };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
+  it('snapshots a wide component list without spreading it into a call', async () => {
+    // A custom grader can return a wide but valid component list.
+    // Snapshotting it before the scoring function runs must not spread
+    // the children into a call, which exceeds the argument limit and
+    // rejects the aggregation before the scorer ever runs.
+    const children: GradingResult[] = Array.from({ length: 150_000 }, () => ({
+      pass: true,
+      score: 1,
+      reason: 'child ok',
+    }));
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: children },
+    });
+    const parentResult = await parent.testResult(async () => ({
+      pass: true,
+      score: 1,
+      reason: 'custom scoring',
+    }));
+    expect(parentResult.pass).toBe(true);
+    expect(parentResult.reason).toBe('custom scoring');
+  });
+
   it('does not serialize every subtree for deeply nested grader results', () => {
     // 2,000 nested wrappers with no classifier anywhere: keying each
     // occurrence by its whole serialized subtree made this quadratic
@@ -1466,14 +1619,16 @@ describe('calculateGraderCalibration', () => {
       };
     }
     // Mimic the one-level flattening testResult() emits at the top:
-    // [outermost wrapper, shallow copy of the next wrapper].
+    // [outermost wrapper, shallow copy of the next wrapper]. The tree
+    // is passed as built rather than through a JSON round-trip:
+    // JSON.stringify itself recurses and overflows the smaller stack
+    // on some platforms at this depth, which is not the calculator
+    // behavior under test.
     const nextWrapper = (node.componentResults as GradingResult[])[0];
     const flattenedTop = {
       componentResults: [node, { ...nextWrapper }],
     };
-    const summary = calculateGraderCalibration([
-      { gradingResult: JSON.parse(JSON.stringify(flattenedTop)) },
-    ]);
+    const summary = calculateGraderCalibration([{ gradingResult: flattenedTop }]);
     expect(summary).toBeUndefined();
   });
 });
