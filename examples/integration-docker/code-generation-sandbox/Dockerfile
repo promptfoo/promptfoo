@@ -1,1 +1,1 @@
-FROM python:3.14-alpine@sha256:967de268fc98cf3c97f0d03fb250063a5edb539ccf259b7d651464dba0288a3c
+FROM python:3.14-alpine@sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3
