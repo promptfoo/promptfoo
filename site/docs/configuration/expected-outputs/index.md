@@ -380,7 +380,16 @@ type AssertionValueFunctionContext = {
   metadata?: ProviderResponse['metadata']; // Shortcut to providerResponse?.metadata
 };
 type AssertionResponse =
-  string | boolean | number | GradingResult | { skipped: true; reason: string };
+  | string
+  | boolean
+  | number
+  | GradingResult
+  | {
+      skipped: true;
+      reason: string;
+      tokensUsed?: GradingResult['tokensUsed'];
+      metadata?: { cachedResponse?: boolean };
+    };
 type AssertFunction = (output: string, context: AssertionValueFunctionContext) => AssertionResponse;
 ```
 
@@ -414,6 +423,10 @@ assert:
       ? { skipped: true, reason: 'No reference answer' }
       : output === context.vars.expected
 ```
+
+If your grader made a request before skipping, include its `tokensUsed` (or `tokens_used`
+in Python or Ruby). Promptfoo still counts that usage. A skip without usage records zero
+grading requests.
 
 Other assertions still run. Skipped assertions contribute no weight or named score. If every
 assertion skips, the row is reported separately and excluded from the pass rate. A run with
