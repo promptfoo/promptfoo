@@ -16,14 +16,18 @@ it('preserves existing requests, OpenSSL configs, and serial files when generati
     fs.writeFileSync(path.join(certs, file), '1234\n');
   }
 
-  const shell =
-    process.platform === 'win32'
-      ? execFileSync('git', ['var', 'GIT_SHELL_PATH'], { encoding: 'utf8' }).trim()
-      : 'bash';
+  const env = { ...process.env };
+  if (process.platform === 'win32') {
+    // Use Git Bash and its OpenSSL without converting the certificate subject to a path.
+    const shell = execFileSync('git', ['var', 'GIT_SHELL_PATH'], { encoding: 'utf8' }).trim();
+    env.PATH = [path.dirname(shell), process.env.PATH].join(path.delimiter);
+    env.MSYS2_ARG_CONV_EXCL = '/C=';
+  }
   const script = path.resolve(__dirname, '../../examples/provider-http/tls/generate-test-certs.sh');
-  execFileSync(shell, ['-c', 'PATH="/usr/bin:$PATH" exec bash "$1"', 'bash', script], {
+  execFileSync('bash', ['-s'], {
     cwd,
-    env: { ...process.env, MSYS2_ARG_CONV_EXCL: '/C=' },
+    env,
+    input: fs.readFileSync(script, 'utf8').replaceAll('\r\n', '\n'),
     stdio: 'pipe',
   });
 
