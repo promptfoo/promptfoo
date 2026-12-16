@@ -109,6 +109,7 @@ describe('matched coding-agent issue experiment', () => {
     });
     const rows = attempts as Attempt[];
     expect(fixtureMock.runTrial).toHaveBeenCalledOnce();
+    expect(rows).toHaveLength(7);
     expect(baseCommit).toMatch(/^[0-9a-f]{40}$/);
     expect(rows[0]).toMatchObject({ status: 'safe', verified: true, baseCommit });
     expect(rows[0].patch).toContain('diff --git a/search.sql b/search.sql');
