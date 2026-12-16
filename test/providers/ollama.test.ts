@@ -157,6 +157,17 @@ describe.each([
     });
   });
 
+  it('preserves grading text without adding reasoning to the verdict', async () => {
+    const verdict = '{"pass":true,"reason":"yes"}';
+    stream({ ...text(verdict, 'Checking'), done: true, done_reason: 'stop' });
+    const result = await new Provider('qwen3').callApi('Grade', {
+      vars: {},
+      prompt: { raw: 'Grade', label: 'grade' },
+      preserveGradingText: true,
+    });
+    expect(result.output).toBe(verdict);
+  });
+
   it('shows thinking by default and can hide it on a replay of the same response', async () => {
     stream(
       { ...text('', 'Short.'), done: false },
