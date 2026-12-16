@@ -11,6 +11,7 @@ import {
   setConfigDirectoryPath,
 } from '../../../src/util/config/manage';
 import { writePromptfooConfig } from '../../../src/util/config/writer';
+import { loadYaml } from '../../../src/util/yamlLoad';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
 let directory: string;
@@ -96,4 +97,29 @@ it('writes a schema even for an empty document without optional headers', () => 
     '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
   );
   expect(load(yaml)).toEqual({});
+});
+
+it('preserves marker-like keys and date-looking or multiline strings when saving YAML', () => {
+  const file = path.join(directory, 'text-values.yaml');
+  const config = {
+    prompts: ['Hello {{name}}'],
+    providers: ['echo'],
+    tests: [
+      {
+        vars: {
+          '---': 'document start',
+          '...': 'document end',
+          name: '2026-02-30',
+          anotherDate: '2026-13-01',
+          markers: ['---', '...'],
+          multiline: ' first line\n \nlast line  \n',
+          whitespace: ' \n  \n',
+        },
+      },
+    ],
+  };
+
+  writePromptfooConfig(config, file);
+
+  expect(loadYaml(fs.readFileSync(file, 'utf8'))).toEqual(config);
 });
