@@ -325,6 +325,21 @@ rubricPrompt: >
 
 For more details, see the [object template handling guide](/docs/usage/troubleshooting#object-template-handling).
 
+## Strict binary grading
+
+Set `gradingMode: binary` when you need an explicit verdict. For example, a negative control should pass only when the grader explicitly rejects the answer.
+
+```yaml
+assert:
+  - type: not-llm-rubric
+    gradingMode: binary
+    value: The answer addresses the original request.
+```
+
+The grader must return a single JSON object with exactly two fields, a boolean `pass` and a nonblank string `reason`. For example, `{"pass":false,"reason":"The answer covers a different topic."}` passes the negative control. A string verdict, an extra `score` field, or text outside the object produces a grader error. Both assertion types fail on grader errors.
+
+Binary grading ignores the assertion's `threshold` and scores a pass as 1 and a failure as 0. The default binary prompt requests this format. If you supply a custom `rubricPrompt`, request the same two fields. For remote red team grading, specify a grading provider so Promptfoo can validate the original response.
+
 ## Threshold Support
 
 The `llm-rubric` assertion type supports an optional `threshold` property that sets a minimum score requirement. When specified, the output must achieve a score greater than or equal to the threshold to pass. For example:
