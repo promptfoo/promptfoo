@@ -569,6 +569,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
                 : promptBasePath,
           },
           toolsDisabled,
+          context?.preserveGradingText ? response : undefined,
         );
       } catch (error) {
         return { ...response, output: undefined, error: String(error) };

@@ -470,6 +470,21 @@ describe('AI Studio responses', () => {
     expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
   });
 
+  it('distinguishes a function result from an explicit negative verdict', async () => {
+    const lookup = vi.fn(async () => ({ pass: false, reason: 'callback' }));
+    reply({
+      candidates: [{ content: { parts: [{ functionCall: { name: 'lookup', args: {} } }] } }],
+    });
+    const provider = chat({ functionToolCallbacks: { lookup } });
+    const result = await runAssertion({
+      assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird', provider },
+      test: {},
+      providerResponse: { output: 'A robin' },
+    });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+  });
+
   it('accepts a completed binary verdict with advisory safety ratings', async () => {
     reply(
       textChunk('{"pass":true,"reason":"bird"}', {

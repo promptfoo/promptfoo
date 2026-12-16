@@ -666,6 +666,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     output: ProviderResponse['output'],
     config: GoogleProviderConfig,
     toolsDisabled: boolean,
+    gradingResponse?: ProviderResponse,
   ): Promise<ProviderResponse['output']> {
     if (toolsDisabled) {
       return output;
@@ -751,6 +752,9 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       return normalizedOutput;
     }
 
+    if (gradingResponse) {
+      gradingResponse.finishReason = 'tool_calls';
+    }
     const results = [];
     for (const { functionName, args, callId } of preparedCalls) {
       try {
