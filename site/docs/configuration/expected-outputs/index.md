@@ -380,11 +380,7 @@ type AssertionValueFunctionContext = {
   metadata?: ProviderResponse['metadata']; // Shortcut to providerResponse?.metadata
 };
 type AssertionResponse =
-  | string
-  | boolean
-  | number
-  | GradingResult
-  | { skipped: true; reason: string };
+  string | boolean | number | GradingResult | { skipped: true; reason: string };
 type AssertFunction = (output: string, context: AssertionValueFunctionContext) => AssertionResponse;
 ```
 
