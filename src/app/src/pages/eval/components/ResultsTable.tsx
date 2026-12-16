@@ -1146,6 +1146,9 @@ function PromptColumnHeader({
             )}
           </div>
         </div>
+        {metrics?.testSkipCount ? (
+          <div className="summary">{metrics.testSkipCount} skipped</div>
+        ) : null}
         {metrics?.testErrorCount && metrics.testErrorCount > 0 ? (
           <button
             type="button"

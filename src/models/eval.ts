@@ -984,7 +984,9 @@ export default class Eval {
     if (mode === 'errors') {
       conditions.push(sql`failure_reason = ${ResultFailureReason.ERROR}`);
     } else if (mode === 'failures') {
-      conditions.push(sql`success = 0 AND failure_reason != ${ResultFailureReason.ERROR}`);
+      conditions.push(
+        sql`success = 0 AND failure_reason NOT IN (${ResultFailureReason.ERROR}, ${ResultFailureReason.SKIPPED})`,
+      );
     } else if (mode === 'passes') {
       conditions.push(sql`success = 1`);
     } else if (mode === 'highlights') {
@@ -1503,6 +1505,9 @@ export default class Eval {
     };
 
     for (const prompt of this.prompts) {
+      if (prompt.metrics?.testSkipCount) {
+        stats.skipped = (stats.skipped ?? 0) + prompt.metrics.testSkipCount;
+      }
       stats.successes += prompt.metrics?.testPassCount ?? 0;
       stats.failures += prompt.metrics?.testFailCount ?? 0;
       stats.errors += prompt.metrics?.testErrorCount ?? 0;
@@ -1846,7 +1851,8 @@ export async function getEvalSummaries(
       const passes = normalizeSummaryCount(prompt.metrics?.testPassCount);
       const failures = normalizeSummaryCount(prompt.metrics?.testFailCount);
       const errors = normalizeSummaryCount(prompt.metrics?.testErrorCount);
-      const runs = passes + failures + errors;
+      const runs =
+        passes + failures + errors + normalizeSummaryCount(prompt.metrics?.testSkipCount);
       passCount += passes;
       failCount += failures;
       testRunCount += runs;

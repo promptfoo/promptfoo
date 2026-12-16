@@ -26,6 +26,22 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
+export function skippedScriptResult(value: unknown): GradingResult | undefined {
+  if (!isPlainObject(value) || !Object.hasOwn(value, 'skipped') || value.skipped === false) {
+    return undefined;
+  }
+  if (value.skipped !== true) {
+    throw new Error('The skipped flag must be a boolean');
+  }
+  if ('pass' in value || 'pass_' in value || 'score' in value) {
+    throw new Error('A skipped assertion cannot also return a verdict or score');
+  }
+  if (typeof value.reason !== 'string' || !value.reason.trim()) {
+    throw new Error('A skipped assertion requires a non-empty reason');
+  }
+  return { skipped: true, pass: false, score: 0, reason: value.reason };
+}
+
 /** The number earlier releases recorded for a named score, when their arithmetic produced one. */
 function toRecordedScore(value: unknown): unknown {
   if (
@@ -171,6 +187,9 @@ export function normalizeScriptAssertionResult(
     };
   }
 
+  if (result.skipped) {
+    return { ...result, assertion };
+  }
   const pass = result.pass !== inverse;
   return {
     ...result,
@@ -197,6 +216,10 @@ export function normalizeScriptObjectResult(
   labels: ScriptLabels,
   reasonSuffix?: AssertionParams['assertion']['value'],
 ): GradingResult {
+  const skipped = skippedScriptResult(result);
+  if (skipped) {
+    return { ...skipped, assertion };
+  }
   const gradingResult: Omit<GradingResult, 'assertion'> | undefined = asGradingResult(
     mapSnakeCaseToCamelCase(result),
   );

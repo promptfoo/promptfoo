@@ -29,6 +29,9 @@ export function generateTable(
       ...row.vars.map((v) => ellipsize(v, tableCellMaxLength)),
       ...row.outputs.map(({ pass, text, failureReason: failureType }) => {
         text = ellipsize(text, tableCellMaxLength);
+        if (failureType === ResultFailureReason.SKIPPED) {
+          return chalk.gray('[SKIPPED] ') + text;
+        }
         if (pass) {
           return chalk.green('[PASS] ') + text;
         }

@@ -718,3 +718,56 @@ describe('named metrics', () => {
     expect(result.namedScoreWeights).toStrictEqual({ quality: 4 });
   });
 });
+
+describe('skipped script assertions', () => {
+  const skip: Assertion = {
+    type: 'javascript',
+    value: "({ skipped: true, reason: 'missing reference' })",
+    weight: 9,
+    metric: 'missing',
+  };
+
+  it.each([true, false])('preserves the graded verdict %s and its weight', async (pass) => {
+    const result = await runAssertions({
+      test: { assert: [skip, { type: 'javascript', value: String(pass) }], threshold: 0.8 },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({ pass, score: Number(pass), namedScores: {} });
+    expect(result.componentResults?.[0]).toMatchObject({
+      skipped: true,
+      reason: 'missing reference',
+    });
+  });
+
+  it.each([
+    "{ skipped: true, reason: ' ' }",
+    "{ skipped: true, reason: 'missing', score: 1 }",
+    "{ skipped: true, reason: 'missing', pass: true }",
+  ])('rejects ambiguous skips: %s', async (value) => {
+    const result = await runAssertions({
+      test: { assert: [{ type: 'javascript', value: `(${value})` }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result.pass).toBe(false);
+    expect(result.skipped).toBeFalsy();
+    expect(result.reason).toContain('skipped assertion');
+  });
+
+  it('leaves pending comparisons available for grading', async () => {
+    const result = await runAssertions({
+      test: { assert: [skip, { type: 'select-best', value: 'best answer' }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result.skipped).toBeFalsy();
+    expect(result.pass).toBe(true);
+  });
+
+  it('keeps an all-skipped test ungraded even with inversion and a zero threshold', async () => {
+    const result = await runAssertions({
+      test: { assert: [skip, { ...skip, type: 'not-javascript' }], threshold: 0 },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({ skipped: true, pass: false, reason: 'missing reference' });
+    expect(result.componentResults).toHaveLength(2);
+  });
+});

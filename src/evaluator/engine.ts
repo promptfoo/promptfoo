@@ -2007,7 +2007,12 @@ function trackComparisonRowsForEvalStep(
 function createPromptEvalCounts(prompts: CompletedPrompt[]) {
   return prompts.map((prompt) => {
     const metrics = prompt.metrics;
-    return metrics ? metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount : 0;
+    return metrics
+      ? metrics.testPassCount +
+          metrics.testFailCount +
+          metrics.testErrorCount +
+          (metrics.testSkipCount ?? 0)
+      : 0;
   });
 }
 
@@ -2310,7 +2315,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }
 
   private trackRowStats(row: EvaluateResult): void {
-    if (row.success) {
+    if (row.failureReason === ResultFailureReason.SKIPPED) {
+      this.stats.skipped = (this.stats.skipped ?? 0) + 1;
+    } else if (row.success) {
       this.stats.successes++;
     } else if (row.failureReason === ResultFailureReason.ERROR) {
       this.stats.errors++;
@@ -2408,7 +2415,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     metrics.assertPassCount +=
       row.gradingResult?.componentResults?.filter((r) => r.pass).length || 0;
     metrics.assertFailCount +=
-      row.gradingResult?.componentResults?.filter((r) => !r.pass).length || 0;
+      row.gradingResult?.componentResults?.filter((r) => !r.skipped && !r.pass).length || 0;
     metrics.totalLatencyMs += row.latencyMs || 0;
     accumulateResponseTokenUsage(metrics.tokenUsage, row.response, {
       countCachedAsRequest: (row.tokenUsage?.numRequests ?? 0) > 0,

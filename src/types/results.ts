@@ -5,6 +5,7 @@ export const ResultFailureReason = {
   ASSERT: 1,
   // Test case failed due to some other error.
   ERROR: 2,
+  SKIPPED: 3,
 } as const;
 export type ResultFailureReason = (typeof ResultFailureReason)[keyof typeof ResultFailureReason];
 

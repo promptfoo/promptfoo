@@ -27,7 +27,9 @@ export function updatePromptResultCounts(
 ) {
   metrics.testPassCount += row.success ? 1 : 0;
   if (!row.success) {
-    if (row.failureReason === ResultFailureReason.ERROR) {
+    if (row.failureReason === ResultFailureReason.SKIPPED) {
+      metrics.testSkipCount = (metrics.testSkipCount ?? 0) + 1;
+    } else if (row.failureReason === ResultFailureReason.ERROR) {
       metrics.testErrorCount += 1;
     } else {
       metrics.testFailCount += 1;

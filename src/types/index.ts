@@ -341,6 +341,7 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
 const PromptMetricsSchema = z.object({
   score: z.number(),
   testPassCount: z.number(),
+  testSkipCount: z.number().optional(),
   testFailCount: z.number(),
   testErrorCount: z.number(),
   testCacheHitCount: z.number().optional(),
@@ -469,6 +470,7 @@ export interface EvaluateTable {
 }
 
 export interface EvaluateStats {
+  skipped?: number;
   successes: number;
   failures: number;
   errors: number;
@@ -550,6 +552,8 @@ export interface ResultSuggestion {
 }
 
 export interface GradingResult {
+  /** No verdict. Ignore the compatibility pass and score fields when skipped. */
+  skipped?: boolean;
   // Whether the test passed or failed
   pass: boolean;
 
@@ -859,7 +863,11 @@ export type AssertionValueFunction = (
 
 export type AssertionValue = string | string[] | number | boolean | object | AssertionValueFunction;
 
-export type AssertionValueFunctionResult = boolean | number | GradingResult;
+export type AssertionValueFunctionResult =
+  | boolean
+  | number
+  | GradingResult
+  | { skipped: true; reason: string };
 
 export interface AssertionParams {
   assertion: Assertion;

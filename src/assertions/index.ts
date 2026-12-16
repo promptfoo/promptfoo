@@ -904,7 +904,11 @@ export async function runAssertions({
     });
   });
 
-  return mainAssertResult.testResult(assertScoringFunction);
+  // Comparison assertions are graded later, so skipped scripts cannot decide the row yet.
+  const hasComparison = test.assert.some(
+    ({ type }) => type.startsWith('select-') || type === 'max-score',
+  );
+  return mainAssertResult.testResult(assertScoringFunction, undefined, hasComparison);
 }
 
 export async function runCompareAssertion(

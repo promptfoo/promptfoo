@@ -291,6 +291,7 @@ export default class EvalResult {
         metrics.testPassCount = 0;
         metrics.testFailCount = 0;
         metrics.testErrorCount = 0;
+        delete metrics.testSkipCount;
       }
       updatePromptResultCounts(metrics, {
         success: row.success,

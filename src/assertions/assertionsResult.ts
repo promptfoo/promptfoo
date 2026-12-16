@@ -260,9 +260,12 @@ export class AssertionsResult {
     metric?: string;
     weight?: number;
   }) {
+    this.componentResults[index] = result;
+    if (result.skipped) {
+      return;
+    }
     this.totalScore += result.score * weight;
     this.totalWeight += weight;
-    this.componentResults[index] = result;
 
     const isRedteamGuardrail =
       result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
@@ -314,12 +317,27 @@ export class AssertionsResult {
   async testResult(
     scoringFunction?: ScoringFunction,
     initialScore?: number,
+    hasPendingComparison = false,
   ): Promise<GradingResult> {
     if (this.result) {
       return this.result;
     }
 
-    const score = initialScore ?? normalizeWeightedScore(this.totalScore, this.totalWeight);
+    // Decide after parallel graders finish. An empty assertion list still means no assertions.
+    const skipped = this.componentResults.find((component) => component?.skipped);
+    const allSkipped = skipped && this.componentResults.every((component) => component.skipped);
+    if (allSkipped && !hasPendingComparison) {
+      return {
+        skipped: true,
+        pass: false,
+        score: 0,
+        reason: skipped.reason,
+        componentResults: this.componentResults,
+      };
+    }
+
+    const score =
+      initialScore ?? (allSkipped ? 1 : normalizeWeightedScore(this.totalScore, this.totalWeight));
 
     // An empty explanation still records a failed assertion.
     let pass = this.failedReason === undefined;
@@ -390,7 +408,7 @@ export class AssertionsResult {
           await scoringFunction(normalizedNamedScores, {
             threshold: this.threshold,
             parentAssertionSet: this._parentAssertionSet,
-            componentResults: flattenedComponentResults,
+            componentResults: flattenedComponentResults.filter((component) => !component.skipped),
             tokensUsed: this.tokensUsed,
           }),
         );
