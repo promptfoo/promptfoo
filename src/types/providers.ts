@@ -90,6 +90,8 @@ export interface CallApiContextParams {
   debug?: boolean;
   /** True for assertion-grader calls, independent of the prompt label. */
   isGrading?: boolean;
+  /** Keep the original verdict text for strict grading, without reasoning or JSON coercion. */
+  preserveGradingText?: boolean;
   /** Whether media evidence was selected for this grading call, before provider formatting. */
   hasGradingMedia?: boolean;
   // This was added so we have access to the grader inside the provider.

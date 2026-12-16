@@ -192,7 +192,15 @@ it.each([
 
 it('uses the default Anthropic text grader for binary verdicts without a score', async () => {
   const verdict = { pass: true, reason: 'Mentions the refund window' };
-  reply(textResponse(JSON.stringify(verdict)));
+  reply(
+    message(
+      [
+        { type: 'thinking', thinking: 'Checking the criteria.', signature: 'signature' },
+        { type: 'text', text: JSON.stringify(verdict) },
+      ],
+      'end_turn',
+    ),
+  );
   const result = await cliState.withEnv({ ANTHROPIC_API_KEY: 'test-key' }, () =>
     matchesLlmRubric('Mentions the refund window', 'Refunds last 30 days.', {}, undefined, {
       type: 'llm-rubric',
