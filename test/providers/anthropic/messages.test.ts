@@ -1210,9 +1210,13 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.cost).toBeCloseTo(0.000105, 10);
     });
 
-    it.each([true, false])(
-      'retains paused files across an MCP handoff (structured: %s)',
-      async (structured) => {
+    it.each([
+      { structured: true, preserveGradingText: true },
+      { structured: true, preserveGradingText: false },
+      { structured: false, preserveGradingText: false },
+    ])(
+      'retains paused files across an MCP handoff %j',
+      async ({ structured, preserveGradingText }) => {
         const provider = mcpProvider(
           { stream: structured, output_format: structured ? statusFormat : undefined },
           'claude-sonnet-5-5',
@@ -1227,13 +1231,18 @@ describe('AnthropicMessagesProvider', () => {
           message([bashResult, createSearchToolUse('solar')], 'tool_use', 20),
           message([pythonResult, { type: 'text', text }], 'end_turn', 30),
         ]);
-        const result = await provider.callApi('Create a report');
+        const result = await provider.callApi('Create a report', {
+          vars: {},
+          prompt: { raw: 'Create a report', label: 'report' },
+          preserveGradingText,
+        });
         const plain = [
           'Thinking: Preparing\nSignature: sig',
           ...pythonFiles.map((f) => JSON.stringify(f)),
           text,
         ];
-        expect(result.output).toEqual(structured ? { status: 'ready' } : plain.join('\n\n'));
+        const expected = structured ? { status: 'ready' } : plain.join('\n\n');
+        expect(result.output).toEqual(preserveGradingText ? text : expected);
         expect(result.metadata?.fileReferences).toEqual([upload, ...bashFiles, ...pythonFiles]);
         expect(result.metadata?.toolCalls).toHaveLength(1);
         expect(result.tokenUsage).toMatchObject({ prompt: 60, completion: 15, total: 75 });

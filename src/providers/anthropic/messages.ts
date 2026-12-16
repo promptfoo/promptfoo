@@ -891,7 +891,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
-    if (isStructuredOutput && !preserveGradingText) {
+    if (isStructuredOutput || preserveGradingText) {
       // Parse completed JSON text, keeping file references in metadata and unfinished
       // tool turns in output so callers can still inspect them.
       const hasPendingTools =
@@ -905,7 +905,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
             .map((block) => block.text)
             .join(''));
       try {
-        output = JSON.parse(text || output);
+        output = preserveGradingText ? text : JSON.parse(text || output);
       } catch (error) {
         logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
       }
