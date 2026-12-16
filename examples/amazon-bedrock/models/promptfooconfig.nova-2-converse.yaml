@@ -7,12 +7,11 @@ prompts:
 providers:
   # Nova 2 Lite with reasoning enabled (high effort) via Converse API
   # Note: Must use cross-region model ID (us.) for on-demand access
-  # Temperature must not be set when reasoning is enabled
+  # Nova 2 Lite manages its own token budget and sampling at high effort.
   - id: bedrock:converse:us.amazon.nova-2-lite-v1:0
     label: Nova 2 Lite Converse (High Reasoning)
     config:
       region: 'us-east-1'
-      maxTokens: 4096
       reasoningConfig:
         type: enabled
         maxReasoningEffort: high
