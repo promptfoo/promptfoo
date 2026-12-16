@@ -1579,6 +1579,10 @@ function hasCompletedComparison(
   result: EvaluationStoreResult,
   type: 'select-best' | 'max-score',
 ): boolean {
+  // A skipped candidate has no scores to compare and will never get a max-score verdict.
+  if (type === 'max-score' && result.failureReason === ResultFailureReason.SKIPPED) {
+    return true;
+  }
   // Target failures have no comparison component and cannot be regraded by resume.
   if (result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result)) {
     return true;
@@ -3200,7 +3204,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     for (const testIdx of testIndexes) {
       const results = await this.getResultsToCompare(testIdx);
       for (const result of results) {
-        if (result.failureReason === ResultFailureReason.ERROR) {
+        // Completed skips have no pending verdict to cancel or restore on resume.
+        if (
+          result.failureReason === ResultFailureReason.ERROR ||
+          result.failureReason === ResultFailureReason.SKIPPED
+        ) {
           continue;
         }
         const metrics = prompts[result.promptIdx]?.metrics;
@@ -3855,7 +3863,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     telemetry.record('eval_ran', {
       numPrompts: prompts.length,
-      numTests: this.stats.successes + this.stats.failures + this.stats.errors,
+      numTests:
+        this.stats.successes + this.stats.failures + this.stats.errors + (this.stats.skipped ?? 0),
       numRequests: this.stats.tokenUsage.numRequests || 0,
       numResults: this.store.results.length,
       numVars: varNames.size,

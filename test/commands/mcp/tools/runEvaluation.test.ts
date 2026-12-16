@@ -164,6 +164,50 @@ describe('running evaluations over MCP', () => {
     expect(results.results).toHaveLength(100);
   });
 
+  it.each([{}, { promptFilter: '0' }])(
+    'distinguishes skipped rows and components in MCP results (%j)',
+    async (options) => {
+      const skip = { type: 'javascript', value: "({ skipped: true, reason: 'No reference' })" };
+      save({
+        tests: [
+          { vars: { topic: 'ungraded' }, assert: [skip] },
+          { vars: { topic: 'graded' }, assert: [skip, { type: 'equals', value: 'graded' }] },
+        ],
+      });
+      const { results } = await run({ ...options, maxConcurrency: 1 });
+      expect(results.results).toMatchObject([
+        {
+          eval: { skipped: true, failureReason: 'skipped' },
+          assertions: {
+            passedAssertions: 0,
+            failedAssertions: 0,
+            skippedAssertions: 1,
+            componentResults: [{ skipped: true, reason: 'No reference' }],
+          },
+        },
+        {
+          eval: { success: true },
+          assertions: { passedAssertions: 1, failedAssertions: 0, skippedAssertions: 1 },
+        },
+      ]);
+      expect(results.successRate).toBe('100.0%');
+      expect(results.totalEvals).toBe(2);
+    },
+  );
+
+  it('uses the full graded denominator even when the requested page contains only skips', async () => {
+    const skip = {
+      vars: { topic: 'ungraded' },
+      assert: [{ type: 'javascript', value: "({ skipped: true, reason: 'missing' })" }],
+    };
+    save({ tests: [skip, ...config.tests] });
+    const { results } = await run({ resultLimit: 1, maxConcurrency: 1 });
+    expect(results.results).toMatchObject([{ eval: { skipped: true } }]);
+    expect(results.successRate).toBe('100.0%');
+    save({ tests: [skip] });
+    expect((await run()).results.successRate).toBe('0%');
+  });
+
   it('preserves assertion types and metrics in flattened assertion sets', async () => {
     save({
       tests: [

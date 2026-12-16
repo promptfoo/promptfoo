@@ -140,6 +140,42 @@ const header = (...columns: Partial<PromptMetrics>[]): EvaluateTable => ({
 });
 
 describe('prompt summaries', () => {
+  it('averages performance over completed calls but grades only scored rows', async () => {
+    renderTable(
+      header({
+        testPassCount: 1,
+        testFailCount: 0,
+        testSkipCount: 1,
+        totalLatencyMs: 800,
+        cost: 2,
+      }),
+    );
+    const summary = screen.getByText('100.00% passing').closest('th')!;
+    expect(summary).toHaveTextContent('1/1 cases');
+    expect(summary).toHaveTextContent('Avg Tokens: 500');
+    expect(summary).toHaveTextContent('Avg Latency: 400ms');
+    await userEvent.hover(within(summary).getByText('$2.00'));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Average: $1.0 per test');
+    act(() =>
+      store.setState({
+        filteredMetrics: [
+          {
+            ...metrics,
+            testPassCount: 0,
+            testFailCount: 0,
+            testSkipCount: 1,
+            totalLatencyMs: 350,
+            tokenUsage: { total: 300 },
+            cost: 0.75,
+          },
+        ],
+      }),
+    );
+    expect(summary).toHaveTextContent('Avg Tokens: 500(300 filtered)');
+    expect(summary).toHaveTextContent('Avg Latency: 400ms(350ms filtered)');
+    expect(summary).toHaveTextContent('$0.75 filtered');
+  });
+
   it('renders a stored provider object by id and calculates statistics from the entire run', () => {
     const data = header({});
     // Older summaries can include the provider config in place of its id.
@@ -619,11 +655,13 @@ describe('local and persisted grades', () => {
         },
       ],
     });
+    act(() => store.setState({ filteredMetrics: [skippedMetrics] }));
     const counts = () => store.getState().table!.head.prompts[0].metrics;
     await userEvent.click(button(good));
     const current = () => store.getState().table!.body[0].outputs[0];
     expect(current()).toMatchObject({ pass: true, score: 1, failureReason: 0 });
     expect(counts()).toMatchObject({ testPassCount: 1, testFailCount: 0, testSkipCount: 0 });
+    expect(store.getState().filteredMetrics?.[0]).toEqual(counts());
     expect(writes().pop()?.body).not.toHaveProperty('skipped');
     await userEvent.click(button(bad));
     expect(current()).toMatchObject({ pass: false, score: 0, failureReason: 1 });
@@ -636,6 +674,7 @@ describe('local and persisted grades', () => {
       gradingResult: skip,
     });
     expect(counts()).toEqual(skippedMetrics);
+    expect(store.getState().filteredMetrics?.[0]).toEqual(skippedMetrics);
     expect(writes().pop()?.body).toMatchObject(skip);
   });
 

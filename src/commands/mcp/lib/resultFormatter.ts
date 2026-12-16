@@ -53,6 +53,7 @@ export interface FormattedEvalResult {
   };
   eval: {
     success: boolean;
+    skipped?: boolean;
     score: number;
     namedScores?: Record<string, number>;
     error?: string;
@@ -62,10 +63,12 @@ export interface FormattedEvalResult {
     totalAssertions: number;
     passedAssertions: number;
     failedAssertions: number;
+    skippedAssertions?: number;
     componentResults: Array<{
       index: number;
       type: string;
       pass: boolean;
+      skipped?: boolean;
       score: number;
       reason: string;
       metric?: string;
@@ -86,7 +89,7 @@ export interface PaginationInfo {
 
 /**
  * Convert numeric ResultFailureReason to string representation
- * Returns undefined for NONE (test passed) or string for ASSERT/ERROR
+ * Returns undefined for NONE or a string for an assertion failure, error or skip.
  */
 function formatFailureReason(reason: ResultFailureReason): string | undefined {
   if (reason === ResultFailureReasonEnum.ASSERT) {
@@ -95,8 +98,26 @@ function formatFailureReason(reason: ResultFailureReason): string | undefined {
   if (reason === ResultFailureReasonEnum.ERROR) {
     return 'error';
   }
+  if (reason === ResultFailureReasonEnum.SKIPPED) {
+    return 'skipped';
+  }
   // NONE or unknown - return undefined
   return undefined;
+}
+
+export function isSkippedResult(
+  result: Pick<EvaluateResult, 'failureReason' | 'gradingResult'>,
+): boolean {
+  return (
+    result.failureReason === ResultFailureReasonEnum.SKIPPED ||
+    result.gradingResult?.skipped === true
+  );
+}
+
+/** Use the full evaluation, independent of the requested page. */
+export function formatSuccessRate(summary: EvaluateSummary): string {
+  const graded = summary.results.length - (summary.stats.skipped ?? 0);
+  return graded > 0 ? ((summary.stats.successes / graded) * 100).toFixed(1) + '%' : '0%';
 }
 
 /**
@@ -126,11 +147,13 @@ function formatSingleResult(
   // Format assertions if present
   let assertions: FormattedEvalResult['assertions'] = null;
   if (result.gradingResult) {
-    const componentResults = result.gradingResult.componentResults || [];
+    const componentResults = result.gradingResult.componentResults?.filter(Boolean) ?? [];
+    const skippedAssertions = componentResults.filter((component) => component.skipped).length;
     assertions = {
       totalAssertions: result.testCase.assert?.length || 0,
-      passedAssertions: componentResults.filter((r) => r.pass).length,
-      failedAssertions: componentResults.filter((r) => !r.pass).length,
+      passedAssertions: componentResults.filter((r) => !r.skipped && r.pass).length,
+      failedAssertions: componentResults.filter((r) => !r.skipped && !r.pass).length,
+      ...(skippedAssertions > 0 && { skippedAssertions }),
       componentResults: componentResults.slice(0, assertionLimit).map((cr, idx) => {
         // Grading flattens assertion sets, so component indexes can differ from config indexes.
         const assertionSet = cr.metadata?.assertionSet;
@@ -141,6 +164,7 @@ function formatSingleResult(
           index: idx,
           type: assertion?.type || 'unknown',
           pass: cr.pass,
+          ...(cr.skipped && { skipped: true }),
           score: cr.score,
           reason: truncateText(cr.reason || '', 100),
           metric: typeof assertion?.metric === 'string' ? assertion.metric : undefined,
@@ -171,6 +195,7 @@ function formatSingleResult(
     },
     eval: {
       success: result.success,
+      ...(isSkippedResult(result) && { skipped: true }),
       score: result.score,
       namedScores: result.namedScores,
       error: result.error ?? undefined,

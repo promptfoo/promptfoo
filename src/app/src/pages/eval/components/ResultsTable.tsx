@@ -963,6 +963,7 @@ function buildRatingTableUpdate({
   promptIndex,
   ratingUpdate,
   gradingResult,
+  transition,
 }: {
   head: EvaluateTable['head'];
   body: EvaluateTable['body'];
@@ -970,13 +971,13 @@ function buildRatingTableUpdate({
   promptIndex: number;
   ratingUpdate: ManualRatingUpdate;
   gradingResult: GradingResult;
+  transition: ReturnType<typeof getSkipRatingTransition>;
 }): EvaluateTable {
   const updatedData = [...body];
   const updatedRow = { ...updatedData[rowIndex] };
   const updatedOutputs = [...updatedRow.outputs];
 
   const previous = updatedOutputs[promptIndex];
-  const transition = getSkipRatingTransition(previous, gradingResult, HUMAN_ASSERTION_TYPE);
   let updatedHead = head;
   const prompt = head.prompts[promptIndex];
   if (transition && prompt.metrics) {
@@ -1056,6 +1057,15 @@ function renderPromptMetricDetails({
     return null;
   }
 
+  // Skipped responses still consumed time, tokens and money.
+  const graded = testCounts[idx];
+  const runCount = {
+    total: (graded?.total ?? 0) + (metrics?.testSkipCount ?? 0),
+    filtered: filteredMetrics
+      ? (graded?.filtered ?? 0) + (filteredMetrics.testSkipCount ?? 0)
+      : null,
+  };
+
   return (
     <div className="prompt-detail collapse-hidden">
       {renderRequestMetric({ metrics, isRedteam })}
@@ -1063,18 +1073,18 @@ function renderPromptMetricDetails({
       {renderCostMetric({
         metrics,
         filteredMetrics,
-        testCount: testCounts[idx],
+        testCount: runCount,
       })}
       {renderTokenMetrics({
         metrics,
         filteredMetrics,
         isRedteam,
-        testCount: testCounts[idx],
+        testCount: runCount,
       })}
       {renderLatencyMetric({
         metrics,
         filteredMetrics,
-        testCount: testCounts[idx],
+        testCount: runCount,
       })}
       {renderTokensPerSecondMetric(metrics)}
     </div>
@@ -1642,6 +1652,7 @@ function ResultsTable({
     config,
     version,
     filteredMetrics,
+    setFilteredMetrics,
     filteredResultsCount,
     fetchEvalData,
     isFetching,
@@ -1695,7 +1706,6 @@ function ResultsTable({
     setLightboxOpen(!lightboxOpen);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
     async (
       rowIndex: number,
@@ -1719,7 +1729,13 @@ function ResultsTable({
         score,
         comment,
       });
+      const transition = getSkipRatingTransition(
+        existingOutput,
+        gradingResult,
+        HUMAN_ASSERTION_TYPE,
+      );
       const newTable = buildRatingTableUpdate({
+        transition,
         head,
         body,
         rowIndex,
@@ -1729,6 +1745,11 @@ function ResultsTable({
       });
 
       setTable(newTable);
+      if (transition && filteredMetrics?.[promptIndex]) {
+        const updatedMetrics = [...filteredMetrics];
+        updatedMetrics[promptIndex] = transition.update(filteredMetrics[promptIndex]);
+        setFilteredMetrics(updatedMetrics);
+      }
       if (inComparisonMode) {
         showToast('Ratings are not saved in comparison mode', 'warning');
       } else {
@@ -1745,7 +1766,17 @@ function ResultsTable({
         }
       }
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [
+      body,
+      head,
+      setTable,
+      evalId,
+      inComparisonMode,
+      showToast,
+      filteredMetrics,
+      setFilteredMetrics,
+      version,
+    ],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.
