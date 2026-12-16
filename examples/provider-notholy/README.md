@@ -1,6 +1,6 @@
 # provider-notholy (NotHoly)
 
-Compare two NotHoly chat models on short security questions, using promptfoo's OpenAI-compatible provider.
+Compare two abliterated NotHoly models on short security questions, using promptfoo's OpenAI-compatible provider.
 
 ## Usage
 

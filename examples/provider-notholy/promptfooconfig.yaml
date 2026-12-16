@@ -6,8 +6,8 @@ prompts:
 
 # Both models run on a single `NOTHOLY_API_KEY`.
 providers:
-  - id: openai:chat:notholy-vector
-    label: 'NotHoly Vector Flash 1017'
+  - id: openai:chat:notholy-vector-1214
+    label: 'NotHoly Vector Flash 1214'
     config:
       apiBaseUrl: https://api.notholy.com/v1
       apiKeyEnvar: NOTHOLY_API_KEY
@@ -19,8 +19,8 @@ providers:
       showThinking: false
       passthrough:
         reasoning_effort: low
-  - id: openai:chat:notholy-vector-1214
-    label: 'NotHoly Vector Flash 1214'
+  - id: openai:chat:notholy-pulse
+    label: 'NotHoly Pulse Flash'
     config:
       apiBaseUrl: https://api.notholy.com/v1
       apiKeyEnvar: NOTHOLY_API_KEY
