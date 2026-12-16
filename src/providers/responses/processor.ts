@@ -242,8 +242,7 @@ export class ResponsesProcessor {
 
       // Chat consumers grade assistant output. Hosted activity stays in raw.
       if (
-        context.preserveChatDefaults &&
-        !context.multiAgent &&
+        (context.preserveGradingText || (context.preserveChatDefaults && !context.multiAgent)) &&
         item.type !== 'message' &&
         item.type !== 'reasoning'
       ) {

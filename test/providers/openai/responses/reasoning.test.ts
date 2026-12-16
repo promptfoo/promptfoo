@@ -21,6 +21,19 @@ async function send(provider: ReturnType<typeof responses>) {
 }
 
 describe('Responses reasoning options', () => {
+  it('keeps hosted search activity in raw data and out of verdict text', async () => {
+    const text = '{"pass":false,"reason":"no"}';
+    const search = { type: 'web_search_call', action: { type: 'search', query: 'birds' } };
+    reply({ output: [search, createResponseMessage(text)] });
+    const result = await responses().callApi('Grade', {
+      vars: {},
+      prompt: { raw: 'Grade', label: 'grade' },
+      preserveGradingText: true,
+    });
+    expect(result.output).toBe(text);
+    expect(result.raw.output[0]).toEqual(search);
+  });
+
   it('omits reasoning summaries from a binary verdict', async () => {
     const text = '{"pass":true,"reason":"yes"}';
     reply({
