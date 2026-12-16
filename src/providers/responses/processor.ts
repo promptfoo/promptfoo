@@ -240,6 +240,10 @@ export class ResponsesProcessor {
         continue;
       }
 
+      if (context.preserveGradingText && context.multiAgent && !isRootFinalAnswer(item)) {
+        continue;
+      }
+
       // Chat consumers grade assistant output. Hosted activity stays in raw.
       if (
         (context.preserveGradingText || (context.preserveChatDefaults && !context.multiAgent)) &&

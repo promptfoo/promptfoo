@@ -196,6 +196,23 @@ describe('Responses tool execution status', () => {
     expect(calls).toEqual(['{}']);
   });
 
+  it('uses only the root verdict for multi-agent binary grading', async () => {
+    const text = '{"pass":false,"reason":"no"}';
+    reply({
+      output: [
+        { ...call, arguments: '{}', agent: child },
+        { ...createResponseMessage(text), agent: root, phase: 'final_answer' },
+      ],
+    });
+    const provider = responses({ passthrough: { multi_agent: { enabled: true } } }, 'gpt-6.2-sol');
+    const result = await provider.callApi('Grade', {
+      vars: {},
+      prompt: { raw: 'Grade', label: 'grade' },
+      preserveGradingText: true,
+    });
+    expect(result.output).toBe(text);
+  });
+
   it('grades the root final answer while running callbacks for subagents', async () => {
     const refusal = { type: 'refusal', refusal: 'Subagent refused' };
     const output = [
