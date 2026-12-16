@@ -28,8 +28,12 @@ function runHook(command: string) {
 }
 
 describe('contributor command hook', () => {
-  it('blocks a hook bypass inside an executable commit-message substitution', () => {
-    const result = runHook('git commit -m "note `HUSKY=0 git commit -m inner`"');
+  it.each([
+    ['a command substitution', 'git commit -m "note `HUSKY=0 git commit -m inner`"'],
+    // Bash removes the trailing X, leaving the prohibited flag as a separate argument.
+    ['a pattern-removal expansion', 'r=--no-verifyX; git commit ${r%[ X]} -m x'],
+  ])('blocks a hook bypass inside %s', (_description, command) => {
+    const result = runHook(command);
 
     expect(result.status).toBe(2);
     expect(result.output).toEqual({
@@ -41,6 +45,7 @@ describe('contributor command hook', () => {
 
   it.each([
     ['single-quoted command text', "git commit -m 'note `HUSKY=0 git commit -m inner`'"],
+    ['single-quoted pattern removal', "git commit -m 'literal ${r%[ X]}'"],
     ['a flag mentioned in a commit message', 'git commit -am "--no-verify"'],
   ])('allows %s in a literal commit message', (_description, command) => {
     const result = runHook(command);
