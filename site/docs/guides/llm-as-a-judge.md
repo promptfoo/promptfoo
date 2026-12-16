@@ -807,9 +807,14 @@ from pathlib import Path
 
 rows = json.loads(Path("results.json").read_text())["results"]["results"]
 reviews = json.loads(Path("reviews.json").read_text())
+case_ids = set()
 passes = set()
 unjudged = 0
 for row in rows:
+    case_id = (row.get("metadata") or {}).get("case_id")
+    if not isinstance(case_id, str) or not case_id.strip() or case_id in case_ids:
+        raise ValueError("Each test needs a unique, nonempty string case_id")
+    case_ids.add(case_id)
     grade = row.get("gradingResult") or {}
     parts = [grade, *(grade.get("componentResults") or [])]
     if (
@@ -819,9 +824,6 @@ for row in rows:
     ):
         unjudged += 1
     elif grade["pass"]:
-        case_id = row["metadata"]["case_id"]
-        if not isinstance(case_id, str) or not case_id.strip() or case_id in passes:
-            raise ValueError("Each pass needs a unique, nonempty string case_id")
         passes.add(case_id)
 
 if reviews.keys() - passes or set(reviews.values()) - {"pass", "fail"}:
