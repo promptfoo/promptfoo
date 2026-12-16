@@ -15,13 +15,15 @@ import {
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
-import { isJavascriptFile } from './fileExtensions';
-import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
+import { isJavascriptFile, isScriptFilePath, parseFileUrl } from './fileExtensions';
+import { localFilePath, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+
+type FileLoadContext = 'assertion' | 'assertion-item' | 'general' | 'test-config' | 'vars';
 
 export { localFilePath };
 
@@ -131,13 +133,32 @@ interface ExternalFileLoadOptions {
 }
 
 /**
+ * Resolve a literal path to an existing file, preferring a lowercase script
+ * extension when the authored extension has different casing. This mirrors
+ * `normalizeModuleExtension` in `src/esm.ts`, which is applied later when
+ * importing modules.
+ */
+function resolveExistingModulePath(resolvedPath: string): string {
+  if (fs.existsSync(resolvedPath)) {
+    return resolvedPath;
+  }
+  const extension = path.extname(resolvedPath);
+  const normalizedExtension = extension.toLowerCase();
+  if (extension === normalizedExtension || !/^\.[cm]?[jt]s$/.test(normalizedExtension)) {
+    return resolvedPath;
+  }
+  const normalizedPath = `${resolvedPath.slice(0, -extension.length)}${normalizedExtension}`;
+  return fs.existsSync(normalizedPath) ? normalizedPath : resolvedPath;
+}
+
+/**
  * Loads content from an external file if the input is a file path, otherwise
  * returns the input as-is. Supports Nunjucks templating for file paths.
  *
  * @param filePath - The input to process. Can be a file path string starting with "file://",
  * an array of file paths, or any other type of data.
  * @param context - Optional context to control file loading behavior. 'assertion' context
- * preserves Python/JS file references instead of loading their content.
+ * preserves script file references (JS/TS, Python, Ruby) instead of loading their content.
  * @param options - Controls whether already-rendered file paths are preserved literally.
  * @returns The loaded content if the input was a file path, otherwise the original input.
  * For JSON and YAML files, the content is parsed into an object.
@@ -147,7 +168,7 @@ interface ExternalFileLoadOptions {
  */
 export function maybeLoadFromExternalFile(
   filePath: string | object | Function | undefined | null,
-  context?: 'assertion' | 'general' | 'vars',
+  context?: FileLoadContext,
   options?: ExternalFileLoadOptions,
 ) {
   if (Array.isArray(filePath)) {
@@ -170,17 +191,56 @@ export function maybeLoadFromExternalFile(
       ? filePath
       : getNunjucksEngineForFilePath().renderString(filePath, {});
 
-  // Parse the file URL to extract file path and function name using existing utility
-  // This handles colon splitting correctly, including Windows drive letters (C:\path)
-  const { filePath: cleanPath, functionName } = parseFileUrl(renderedFilePath);
-
-  // In assertion contexts, always preserve Python/JS file references
-  // This prevents premature dereferencing of assertion files that should be
-  // handled by the assertion system, not the generic config loader
-  if (context === 'assertion' && (cleanPath.endsWith('.py') || isJavascriptFile(cleanPath))) {
-    logger.debug(`Preserving Python/JS file reference in assertion context: ${renderedFilePath}`);
-    return renderedFilePath;
+  const basePathAbs = path.resolve(cliState.basePath || '');
+  const allowRubySelector = context === 'assertion' || renderedFilePath.includes('.rb:');
+  let parsed = parseFileUrl(
+    renderedFilePath,
+    allowRubySelector
+      ? (candidate) => fs.existsSync(path.resolve(basePathAbs, candidate))
+      : undefined,
+    { allowRubySelector },
+  );
+  // A `.rb:` selector like report.rb:Summary.* can look like a data glob, and
+  // a suffix like expected.mjs:results:*.json can contain glob magic. Treat
+  // those as globs, but keep named exports whose final-colon candidate is a
+  // script or whose glob-like suffix is not a data pattern (e.g.
+  // checks.mjs:grade:valid?).
+  const rawPath = renderedFilePath.slice('file://'.length);
+  const isRubyReference = renderedFilePath.includes('.rb:');
+  const parsedPathHasMagic = hasMagic(parsed.filePath, { windowsPathsNoEscape: true });
+  const parsedFunctionHasMagic =
+    parsed.functionName !== undefined &&
+    hasMagic(parsed.functionName, { windowsPathsNoEscape: true });
+  const rawLastColon = rawPath.lastIndexOf(':');
+  const rawLastCandidateIsScript =
+    rawLastColon > 1 && isScriptFilePath(rawPath.slice(0, rawLastColon));
+  const rawSuffix = rawLastColon > 1 ? rawPath.slice(rawLastColon + 1) : rawPath;
+  const rawSuffixDot = rawSuffix.lastIndexOf('.');
+  const rawSuffixLooksLikeDataGlob =
+    rawSuffixDot > 0 &&
+    rawSuffixDot < rawSuffix.length - 1 &&
+    hasMagic(rawSuffix.slice(0, rawSuffixDot), { windowsPathsNoEscape: true });
+  if (
+    parsed.functionName &&
+    ((isRubyReference && (parsedPathHasMagic || parsedFunctionHasMagic)) ||
+      (!isRubyReference && parsedFunctionHasMagic && !rawLastCandidateIsScript))
+  ) {
+    const rawResolved = path.resolve(basePathAbs, rawPath);
+    const rawPattern = path.resolve(
+      escapeGlob(basePathAbs, { windowsPathsNoEscape: true }),
+      path.relative(basePathAbs, rawResolved),
+    );
+    if (
+      !fs.existsSync(rawResolved) &&
+      (parsedPathHasMagic
+        ? !fs.existsSync(path.resolve(basePathAbs, parsed.filePath))
+        : globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0 ||
+          (!isRubyReference && rawSuffixLooksLikeDataGlob))
+    ) {
+      parsed = { filePath: rawPath };
+    }
   }
+  const { filePath: cleanPath, functionName } = parsed;
 
   // In vars contexts, preserve all file:// references for test case expansion
   // This prevents premature file loading - JS/Python files should be executed at runtime
@@ -191,20 +251,26 @@ export function maybeLoadFromExternalFile(
     return renderedFilePath;
   }
 
-  // For Python/JS files with function names, return the original string unchanged
-  // to allow the assertion system to handle function loading at execution time.
-  // This prevents premature file existence checks that would fail for function references.
-  if (functionName && (cleanPath.endsWith('.py') || isJavascriptFile(cleanPath))) {
+  if (functionName && isScriptFilePath(cleanPath)) {
     return renderedFilePath;
   }
 
   // Named scripts returned above. For other files a colon belongs to the path.
   const pathToUse = functionName ? renderedFilePath.slice('file://'.length) : cleanPath;
-
   const resolvedPath = path.resolve(cliState.basePath || '', pathToUse);
+  const existingModulePath = resolveExistingModulePath(resolvedPath);
+  const isGlob =
+    hasMagic(pathToUse, { windowsPathsNoEscape: true }) &&
+    existingModulePath === resolvedPath &&
+    !fs.existsSync(resolvedPath);
 
-  // Check if the path contains glob patterns
-  if (!fs.existsSync(resolvedPath) && hasMagic(pathToUse, { windowsPathsNoEscape: true })) {
+  // Wildcards supply assertion data. An existing literal file such as "[expected].js"
+  // is a single script, even though the name contains glob characters.
+  if (context === 'assertion' && !isGlob && isScriptFilePath(cleanPath)) {
+    return renderedFilePath;
+  }
+
+  if (isGlob) {
     // Use globSync to expand the pattern
     const basePath = path.resolve(cliState.basePath || '');
     const pattern = path.resolve(
@@ -251,7 +317,7 @@ export function maybeLoadFromExternalFile(
   }
 
   // Original single file logic
-  const finalPath = resolvedPath;
+  const finalPath = existingModulePath;
 
   let contents: string;
   try {
@@ -293,6 +359,35 @@ export function getResolvedRelativePath(filePath: string, isCloudConfig?: boolea
   return path.join(process.cwd(), filePath);
 }
 
+function getChildContext(
+  key: string,
+  config: Record<string, any>,
+  context: FileLoadContext | undefined,
+): FileLoadContext | undefined {
+  if (key === 'assert') {
+    return context === 'test-config' || context === 'assertion-item' ? 'assertion-item' : context;
+  }
+  if (key === 'vars') {
+    return 'vars';
+  }
+  if (context === 'assertion-item') {
+    const isComparisonAssertion =
+      typeof config.type === 'string' &&
+      (config.type === 'human' || config.type === 'max-score' || config.type.startsWith('select-'));
+    return key === 'value' && typeof config[key] === 'string' && !isComparisonAssertion
+      ? 'assertion'
+      : 'general';
+  }
+  if (context === 'test-config') {
+    return key === 'tests' ? 'test-config' : 'general';
+  }
+  const isAssertionValue =
+    context === undefined &&
+    key === 'value' &&
+    (config.type === 'python' || config.type === 'javascript');
+  return isAssertionValue ? 'assertion' : context;
+}
+
 /**
  * Recursively loads external file references from a configuration object.
  *
@@ -303,7 +398,7 @@ export function getResolvedRelativePath(filePath: string, isCloudConfig?: boolea
  */
 export function maybeLoadConfigFromExternalFile(
   config: any,
-  context?: 'assertion' | 'general' | 'vars',
+  context?: FileLoadContext,
   basePath?: string,
 ): any {
   if (basePath !== undefined) {
@@ -315,19 +410,7 @@ export function maybeLoadConfigFromExternalFile(
   if (typeof config === 'object' && config !== null) {
     const result: Record<string, any> = {};
     for (const key of Object.keys(config)) {
-      // Detect assertion contexts: if we have a sibling 'type' key with 'python' or 'javascript'
-      // and current key is 'value', switch to assertion context
-      const isAssertionValue =
-        key === 'value' &&
-        'type' in config &&
-        typeof config.type === 'string' &&
-        (config.type === 'python' || config.type === 'javascript');
-
-      // Detect vars contexts: if we're processing a 'vars' key, switch to vars context
-      // This preserves file:// glob patterns for test case expansion
-      const isVarsField = key === 'vars';
-
-      const childContext = isAssertionValue ? 'assertion' : isVarsField ? 'vars' : context;
+      const childContext = getChildContext(key, config, context);
       const value = maybeLoadConfigFromExternalFile(config[key], childContext);
 
       if (key === '__proto__') {

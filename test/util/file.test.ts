@@ -84,6 +84,7 @@ let restoreEnv: (() => void) | undefined;
 const originalBasePath = cliState.basePath;
 const files = setupTempFiles();
 const { write } = files;
+const posixIt = it.runIf(process.platform !== 'win32');
 
 beforeEach(() => {
   base = files.directory;
@@ -167,6 +168,38 @@ describe('maybeLoadFromExternalFile', () => {
     write('cases[ab].json', '"literal"');
     write('casesa.json', '"other"');
     expect(maybeLoadFromExternalFile('file://cases[ab].json')).toBe('literal');
+  });
+
+  posixIt('expands a data glob after a .rb: prefix instead of treating it as a Ruby method', () => {
+    write('report.rb:2026-05-27.json', '{"id":1}');
+    write('report.rb:2026-05-28.json', '{"id":2}');
+    const result = maybeLoadFromExternalFile('file://report.rb:*.json');
+    expect(result).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
+  });
+
+  posixIt('expands a data glob whose wildcard precedes the .rb: suffix', () => {
+    write('data/one.rb:Summary.json', '{"id":1}');
+    write('data/two.rb:Summary.json', '{"id":2}');
+    const result = maybeLoadFromExternalFile('file://data/*.rb:Summary.json');
+    expect(result).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
+  });
+
+  posixIt('rejects an unmatched data glob whose wildcard precedes the .rb: suffix', () => {
+    expect(() => maybeLoadFromExternalFile('file://data/*.rb:Summary.json')).toThrow(
+      'No files found matching pattern',
+    );
+  });
+
+  posixIt('expands .rb: globs whose suffix looks like a Ruby operator selector', () => {
+    write('report.rb:Summary.one.json', '{"id":1}');
+    write('report.rb:Summary.two.json', '{"id":2}');
+    expect(maybeLoadFromExternalFile('file://report.rb:Summary.*')).toEqual(
+      expect.arrayContaining([{ id: 1 }, { id: 2 }]),
+    );
+    write('report.rb:a.json', '{"id":3}');
+    const bareGlob = maybeLoadFromExternalFile('file://report.rb:*');
+    expect(bareGlob).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }, { id: 3 }]));
+    expect(bareGlob).toHaveLength(3);
   });
 
   it('distinguishes an unreadable path, a missing file and an unmatched glob', () => {
@@ -254,6 +287,152 @@ describe('maybeLoadFromExternalFile', () => {
 });
 
 describe('maybeLoadConfigFromExternalFile', () => {
+  it('does not treat an assert key as assertion context without test-config opt-in', () => {
+    write('snippet.js', 'console.log("hi")');
+    const result = maybeLoadConfigFromExternalFile({ assert: [{ value: 'file://snippet.js' }] });
+    expect(result.assert[0].value).toBe('console.log("hi")');
+  });
+
+  it('preserves script references in assertion values and assert-sets', () => {
+    write('assert.js', 'source');
+    const result = maybeLoadConfigFromExternalFile(
+      {
+        assert: [
+          { type: 'contains', value: 'file://assert.js' },
+          { type: 'assert-set', assert: [{ type: 'equals', value: 'file://assert.js' }] },
+        ],
+      },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe('file://assert.js');
+    expect(result.assert[1].assert[0].value).toBe('file://assert.js');
+  });
+
+  it('loads comparison assertion criteria files in test config', () => {
+    write('criteria.js', 'Pick the most accurate response');
+    const result = maybeLoadConfigFromExternalFile(
+      {
+        assert: [
+          { type: 'select-best', value: 'file://criteria.js' },
+          { type: 'assert-set', assert: [{ type: 'select-best', value: 'file://criteria.js' }] },
+        ],
+      },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe('Pick the most accurate response');
+    expect(result.assert[1].assert[0].value).toBe('Pick the most accurate response');
+  });
+
+  it('preserves Ruby script references with namespaced methods', () => {
+    const value = 'file://assert.rb:Validators::Format.check_length';
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'ruby', value }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe(value);
+  });
+
+  it('preserves Ruby script references with combining marks in method names', () => {
+    const value = 'file://assert.rb:Checks.valide\u0301';
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'ruby', value }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe(value);
+  });
+
+  it('preserves Ruby script references with non-letter Unicode in method names', () => {
+    const value = 'file://assert.rb:Checks.grade\u2705';
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'ruby', value }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe(value);
+  });
+
+  it('preserves Ruby script references with titlecase and uppercase-symbol constants', () => {
+    const value = 'file://assert.rb:\u01c5.check';
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'ruby', value }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe(value);
+  });
+
+  it('loads scalar script globs as assertion data', () => {
+    write('expected/a.js', 'alpha');
+    write('expected/b.js', 'beta');
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'contains-all', value: 'file://expected/*.js' }] },
+      'test-config',
+    );
+    expect(result.assert[0].value.sort()).toEqual(['alpha', 'beta']);
+  });
+
+  posixIt('expands multi-colon data globs after an existing script prefix', () => {
+    write('expected.mjs', 'export default 1');
+    write('expected.mjs:results:one.json', '{"id":1}');
+    write('expected.mjs:results:two.json', '{"id":2}');
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'contains-all', value: 'file://expected.mjs:results:*.json' }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
+    expect(result.assert[0].value).toHaveLength(2);
+  });
+
+  posixIt('rejects an unmatched multi-colon data glob after an existing script prefix', () => {
+    write('expected.mjs', 'export default 1');
+    expect(() =>
+      maybeLoadConfigFromExternalFile(
+        { assert: [{ type: 'contains-all', value: 'file://expected.mjs:results:*.json' }] },
+        'test-config',
+      ),
+    ).toThrow('No files found matching pattern');
+  });
+
+  it('preserves glob-like named JavaScript exports when no data files match', () => {
+    write(
+      'checks.mjs',
+      "function valid() {}\nfunction graded() {}\nfunction nested() {}\nexport { valid as 'valid?', graded as 'grade:valid?', nested as 'grade:v2/prod?' };",
+    );
+    for (const value of [
+      'file://checks.mjs:valid?',
+      'file://checks.mjs:grade:valid?',
+      'file://checks.mjs:grade:v2/prod?',
+    ]) {
+      const result = maybeLoadConfigFromExternalFile(
+        { assert: [{ type: 'javascript', value }] },
+        'test-config',
+      );
+      expect(result.assert[0].value).toBe(value);
+    }
+  });
+
+  it('preserves a literal script filename containing glob characters', () => {
+    write('[literal].js', 'source');
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'equals', value: 'file://[literal].js' }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toBe('file://[literal].js');
+  });
+
+  it('loads script files in assertion value arrays and assertion config', () => {
+    write('assert.js', 'source');
+    const result = maybeLoadConfigFromExternalFile(
+      {
+        assert: [
+          { type: 'contains-any', value: ['file://assert.js', 'FROM_TXT'] },
+          { type: 'contains', value: 'x', config: { helper: 'file://assert.js' } },
+        ],
+      },
+      'test-config',
+    );
+    expect(result.assert[0].value).toEqual(['source', 'FROM_TXT']);
+    expect(result.assert[1].config.helper).toBe('source');
+  });
+
   it('treats __proto__ as an own data key when resolving nested config', () => {
     write('value.json', '{"injected":true}');
     const result = maybeLoadConfigFromExternalFile({

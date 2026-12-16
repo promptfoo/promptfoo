@@ -733,6 +733,22 @@ Evaluate the response
     ).rejects.toThrow(`File does not exist: ${filename}`);
     expect(provider.callApi).not.toHaveBeenCalled();
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'loads a literal .rb: rubric whose suffix looks like a Ruby selector',
+    async () => {
+      const filename = path.join(directory, 'report.rb:Summary.json');
+      await writeFile(filename, '{"rubric":"Use {{ output }}"}');
+      const provider = localProvider();
+      const result = await matchesLlmRubric('Test rubric', 'Test output', {
+        provider,
+        rubricPrompt: `file://${filename}`,
+      });
+      const [prompt] = provider.callApi.mock.calls[0];
+      expect(prompt).toContain('Use Test output');
+      expect(result).toMatchObject(verdict);
+    },
+  );
 });
 
 describe('remote llm-rubric grading', () => {

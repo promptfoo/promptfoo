@@ -99,6 +99,31 @@ describe('combining configs', () => {
     expect(testSuite.env?.OPENAI_API_BASE_URL).toBe('https://parent.invalid');
   });
 
+  it('binds a later config scenario provider to its own directory', async () => {
+    const provider = (name: string) =>
+      `module.exports = class { id() { return '${name}'; } async callApi() { return { output: '${name}' }; } };`;
+    file('provider.cjs', provider('root'));
+    fs.mkdirSync(path.join(directory, 'later'));
+    fs.writeFileSync(path.join(directory, 'later', 'provider.cjs'), provider('later'));
+    const first = file('first.json', { ...basic, tests: [] });
+    const later = path.join(directory, 'later', 'later.json');
+    fs.writeFileSync(
+      later,
+      JSON.stringify({
+        ...basic,
+        scenarios: [{ tests: [{ provider: './provider.cjs', vars: { value: 'x' } }] }],
+      }),
+    );
+
+    const { testSuite } = await resolve({ config: [first, later] }, {});
+    const tests = testSuite.scenarios?.[0]?.tests as Array<{
+      metadata?: { __promptfoo?: { providerBasePath?: string } };
+      provider?: { id?: () => string };
+    }>;
+    expect(tests[0]?.metadata?.__promptfoo?.providerBasePath).toBe(path.join(directory, 'later'));
+    expect(tests[0]?.provider?.id?.()).toBe('later');
+  });
+
   it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
     const alpha = file('alpha.yaml', {
       ...basic,

@@ -5,7 +5,9 @@ import cliState from '../../cliState';
 import { importModule } from '../../esm';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
-import { isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../fileExtensions';
+import { isJavascriptFile, JAVASCRIPT_EXTENSIONS, parseFileUrl } from '../fileExtensions';
+
+export { parseFileUrl };
 
 export const functionCache: Record<string, Function> = {};
 
@@ -104,34 +106,6 @@ export function localFilePath(reference: string): string {
   return reference.startsWith('file://')
     ? normalizeFilePath(reference.slice('file://'.length))
     : reference;
-}
-
-/**
- * Extracts the file path and optional function name from a `file://` URL.
- *
- * Splits at the **last** `:` rather than the first so Windows drive-letter
- * prefixes (`C:`, `D:`, ...) are preserved in `filePath`. The `lastColonIndex
- * > 1` guard prevents splitting at a leading drive-letter colon (`file://C:`
- * with no function name) or at the empty-path edge case (`file://:fn`). Only
- * JavaScript and Python callback files support the named-export suffix, so
- * colons in other valid POSIX paths remain part of the path.
- *
- * Examples:
- *   `file://callbacks.js`             → `{ filePath: 'callbacks.js' }`
- *   `file://callbacks.js:fn`          → `{ filePath: 'callbacks.js', functionName: 'fn' }`
- *   `file://C:/cb.js:fn`              → `{ filePath: 'C:/cb.js', functionName: 'fn' }`
- *   `file://C:`                       → `{ filePath: 'C:' }` (drive-letter colon preserved)
- *   `file://2026-05-27T12:00:00.js`   → `{ filePath: '2026-05-27T12:00:00.js' }` (colon is part of path)
- *
- * @param fileUrl The `file://` URL.
- * @returns The file path and optional function name.
- * @throws If `fileUrl` does not start with `file://`.
- */
-export function parseFileUrl(fileUrl: string): { filePath: string; functionName?: string } {
-  if (!fileUrl.startsWith('file://')) {
-    throw new Error('URL must start with file://');
-  }
-  return splitScriptReference(localFilePath(fileUrl), ['.py']);
 }
 
 /** Prompts and script providers can also select functions in Go and Ruby files. */
@@ -261,8 +235,8 @@ export function resolveCallbackPath(filePath: string, basePath?: string): string
   return resolvedPath;
 }
 
-/** Lexical containment check shared between the direct and realpath passes. */
-function assertWithinBase(filePath: string, resolvedPath: string, normalizedBase: string): void {
+/** Lexical containment check shared by the guard and parse-time existence predicate. */
+function isWithinCallbackBase(resolvedPath: string, normalizedBase: string): boolean {
   const relativePath = path.relative(normalizedBase, resolvedPath);
 
   // Reject paths that escape the base directory:
@@ -277,7 +251,12 @@ function assertWithinBase(filePath: string, resolvedPath: string, normalizedBase
     relativePath.startsWith(`..${path.sep}`) ||
     // path.relative may emit forward slashes on Windows; check posix sep too.
     relativePath.startsWith('../');
-  if (escapesViaDotDot || path.isAbsolute(relativePath)) {
+  return !(escapesViaDotDot || path.isAbsolute(relativePath));
+}
+
+/** Throws when a resolved path lexically escapes the configured base. */
+function assertWithinBase(filePath: string, resolvedPath: string, normalizedBase: string): void {
+  if (!isWithinCallbackBase(resolvedPath, normalizedBase)) {
     throw new CallbackPathTraversalError(filePath, normalizedBase);
   }
 }
@@ -312,7 +291,16 @@ export async function loadCallbackFromFileUrl(
   fileRef: string,
   options: { logPrefix?: string; basePath?: string; lenient?: boolean } = {},
 ): Promise<Function> {
-  const { filePath, functionName } = parseFileUrl(fileRef);
+  const effectiveBase = options.basePath ?? cliState.basePath ?? process.cwd();
+  const normalizedBase = path.resolve(effectiveBase);
+  const guardEnabled = !isCallbackPathGuardDisabled();
+  const { filePath, functionName } = parseFileUrl(fileRef, (candidate) => {
+    const resolvedCandidate = path.resolve(normalizedBase, candidate);
+    return (
+      (!guardEnabled || isWithinCallbackBase(resolvedCandidate, normalizedBase)) &&
+      fs.existsSync(resolvedCandidate)
+    );
+  });
   const resolvedPath = resolveCallbackPath(filePath, options.basePath);
 
   const prefix = options.logPrefix ? `${options.logPrefix} ` : '';
