@@ -944,6 +944,13 @@ export async function runJsonGradingPrompt({
     defaultProvider,
     checkName,
   );
+  const required = binary && finalProvider.config?.output_schema?.required;
+  const requiresScore = Array.isArray(required) && required.includes('score');
+  if (requiresScore && finalProvider !== defaultProvider) {
+    return graderFail(
+      'Remove the required score field from the grader output_schema for binary grading',
+    );
+  }
   const {
     prompt: providerPrompt,
     imageCount,
@@ -959,7 +966,7 @@ export async function runJsonGradingPrompt({
       ...(binary && { preserveGradingText: true }),
       hasGradingMedia: Boolean(imageCount || audio?.data || audio?.blobRef),
     },
-    binary && finalProvider.config?.output_schema
+    requiresScore
       ? {
           ...providerPromptConfig,
           output_schema: z.toJSONSchema(binaryVerdict, { target: 'openapi-3.0' }),

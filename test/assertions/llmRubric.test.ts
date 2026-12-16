@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
+import * as defaults from '../../src/providers/defaults';
 import { AssertionSchema } from '../../src/types/index';
 import { getLoadedFileMimeType, setLoadedFileMimeTypes } from '../../src/util/file';
 import { createMockProvider } from '../factories/provider';
@@ -22,6 +23,8 @@ describe('llm-rubric assertions', () => {
   }
 
   describe('binary grading', () => {
+    afterEach(() => vi.restoreAllMocks());
+
     const invalid: [string, ProviderResponse][] = [
       ['empty response', { output: '' }],
       ['missing verdict', { output: { reason: 'unsure' } }],
@@ -114,14 +117,55 @@ describe('llm-rubric assertions', () => {
       ).resolves.toMatchObject({ pass: false, score: 0 });
     });
 
-    it('overrides a Codex score schema only for the binary call', async () => {
+    it('preserves explicit Codex constraints on binary verdicts', async () => {
+      const provider = createMockProvider({
+        id: 'openai:codex-app-server',
+        config: {
+          output_schema: {
+            required: ['pass', 'reason'],
+            properties: { reason: { maxLength: 80 } },
+          },
+        },
+        response: { output: { pass: true, reason: 'bird' } },
+      });
+      await expect(
+        grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider),
+      ).resolves.toMatchObject({ pass: true });
+      expect(provider.callApi.mock.calls[0][1]?.prompt?.config?.output_schema).toBeUndefined();
+    });
+
+    it('reports an incompatible explicit schema before invoking the grader', async () => {
+      const provider = createMockProvider({
+        id: 'openai:codex-app-server',
+        config: { output_schema: { required: ['pass', 'score', 'reason'] } },
+      });
+      const result = await grade(
+        { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+        provider,
+      );
+      expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+      expect(result.reason).toContain('output_schema');
+      expect(provider.callApi).not.toHaveBeenCalled();
+    });
+
+    it('overrides the default Codex score schema only for the binary call', async () => {
       const provider = createMockProvider({
         id: 'openai:codex-sdk',
         config: { output_schema: { required: ['pass', 'score', 'reason'] } },
         response: accepted,
       });
       provider.callApi.mockResolvedValueOnce({ output: { pass: true, reason: 'bird' } });
-      await grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider);
+      const providers = await defaults.getDefaultProviders();
+      vi.spyOn(defaults, 'getDefaultProviders').mockResolvedValue({
+        ...providers,
+        gradingJsonProvider: provider,
+        llmRubricProvider: provider,
+      });
+      await runAssertion({
+        assertion: { type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+        providerResponse: { output: 'A robin' },
+        test: {},
+      });
       expect(provider.callApi.mock.calls[0][1]?.prompt?.config?.output_schema).toMatchObject({
         required: ['pass', 'reason'],
         additionalProperties: false,
