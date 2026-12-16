@@ -161,7 +161,7 @@ function messageEvents(text: string) {
         id: 'msg_stream',
         type: 'message',
         role: 'assistant',
-        model: 'claude-sonnet-4-6',
+        model: 'claude-sonnet-4-6-20260101',
         content: [],
         stop_reason: null,
         stop_sequence: null,
@@ -329,6 +329,65 @@ describe('Anthropic Messages SDK transport', () => {
     return spans.find((span) => span.name === 'anthropic.messages.create');
   }
 
+  it.each([
+    ['Chat Completions', { type: 'function', function: { name: 'weather' } }, 'weather'],
+    ['Responses', { type: 'function', name: 'search' }, 'search'],
+  ] as const)(
+    'sends a named %s choice with strict and native tools',
+    async (api, toolChoice, name) => {
+      const schema = (field: string) => ({
+        type: 'object' as const,
+        properties: { [field]: { type: 'string' } },
+        required: [field],
+        additionalProperties: false,
+      });
+      const location = schema('city');
+      const query = schema('term');
+      const native = { name: 'lookup', input_schema: location };
+      const server = { type: 'web_search_20250305', name: 'web_search' } as const;
+      const firstPair = <const T>(weather: T) =>
+        api === 'Chat Completions' ? [weather, native] : [native, weather];
+      const tools: AnthropicMessageOptions['tools'] = [
+        ...firstPair({
+          type: 'function',
+          function: {
+            name: 'weather',
+            description: 'Forecast',
+            parameters: location,
+            strict: true,
+          },
+        }),
+        { type: 'function', name: 'search', description: 'Find', parameters: query, strict: true },
+        server,
+        { type: 'function', function: { name: 'clock', strict: true } },
+        { type: 'function', name: 'suggest', parameters: query },
+      ];
+      const { requests, result } = await callProvider({
+        tools: structuredClone(tools),
+        tool_choice: toolChoice,
+      });
+      expect(result.output).toBe('pong');
+      expect(requests).toHaveLength(1);
+      expect(requests[0].body.tool_choice).toEqual({ type: 'tool', name });
+      expect(requests[0].body.tools).toEqual([
+        ...firstPair({
+          name: 'weather',
+          description: 'Forecast',
+          input_schema: location,
+          strict: true,
+        }),
+        { name: 'search', description: 'Find', input_schema: query, strict: true },
+        server,
+        {
+          name: 'clock',
+          input_schema: { type: 'object', properties: {}, additionalProperties: false },
+          strict: true,
+        },
+        { name: 'suggest', input_schema: query },
+      ]);
+    },
+  );
+
   it('sends a request and parses a response through the installed SDK', async () => {
     const { chatSpan, provider, requests, result, spans } = await callProvider();
 
@@ -350,6 +409,7 @@ describe('Anthropic Messages SDK transport', () => {
         instrumentationScope: { name: 'promptfoo.providers' },
         attributes: {
           'promptfoo.provider.id': provider.id(),
+          'gen_ai.provider.name': 'anthropic',
           'gen_ai.request.max_tokens': 1024,
           'gen_ai.request.temperature': 0,
           'gen_ai.response.id': 'msg_local',
@@ -370,8 +430,7 @@ describe('Anthropic Messages SDK transport', () => {
     const { chatSpan, provider, requests, result, spans } = await callProvider({}, { status: 401 });
 
     expect(requests).toHaveLength(1);
-    expect(result.error).toContain('bad key');
-    expect(result.error).not.toContain('local-qa-key');
+    expect(result.error).toBe('API call error: bad key, status 401, type authentication_error');
     expect(result.output).toBeUndefined();
     expect(spans).toMatchObject([
       {
@@ -607,44 +666,59 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
-  it("sends a third-party host none of the custom headers it suppresses when the SDK's spans are on", async () => {
+  async function createGateway(openTelemetry: AnthropicMessageOptions['openTelemetry']) {
     const { baseUrl, requests } = await createMessagesServer({});
     // The gateway's URL is fixed, so its requests go to the loopback server instead.
     const loopbackFetch = globalThis.fetch;
     const gatewayUrls: string[] = [];
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       gatewayUrls.push(String(input));
       return loopbackFetch(`${baseUrl}/v1/messages`, init);
     });
+    // Anthropic-scoped custom headers never reach a third-party host.
+    const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {
+      config: {
+        accountId: 'account',
+        gatewayId: 'gateway',
+        apiKey: 'local-qa-key',
+        openTelemetry,
+      },
+      env: {
+        ANTHROPIC_CUSTOM_HEADERS:
+          'baggage: tenant=private\ntraceparent: 00-11111111111111111111111111111111-2222222222222222-01',
+      },
+    });
+    return { gateway, gatewayUrls, requests };
+  }
+
+  it('disables SDK spans and trace propagation through Cloudflare when openTelemetry is false', async () => {
+    const { gateway, requests } = await createGateway(false);
+    expect((await gateway.callApi('ping', tracedCall)).output).toBe('pong');
+    await tracerProvider.forceFlush();
+
+    expect(exporter.getFinishedSpans().map((span) => span.name)).toEqual([
+      'chat claude-sonnet-4-6',
+    ]);
+    expect(requests[0].traceparent).toBeUndefined();
+  });
+
+  it('records message content in SDK spans and suppresses scoped headers through Cloudflare', async () => {
+    const { gateway, gatewayUrls, requests } = await createGateway({
+      traces: { contentMode: 'content' },
+      propagation: true,
+    });
+    await insideApplicationSpan((callContext) => gateway.callApi('ping', callContext));
+    const restore = mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy-Secret: private' });
     try {
-      // Anthropic-scoped custom headers never reach a third-party host.
-      const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {
-        config: {
-          accountId: 'account',
-          gatewayId: 'gateway',
-          apiKey: 'local-qa-key',
-          openTelemetry: true,
-        },
-        env: {
-          ANTHROPIC_CUSTOM_HEADERS:
-            'baggage: tenant=private\ntraceparent: 00-11111111111111111111111111111111-2222222222222222-01',
+      await gateway.callApi('ping', {
+        ...tracedCall,
+        prompt: {
+          ...tracedCall.prompt,
+          config: { headers: { traceparent: tracedCall.traceparent } },
         },
       });
-      await insideApplicationSpan((callContext) => gateway.callApi('ping', callContext));
-      const restore = mockProcessEnv({ ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy-Secret: private' });
-      try {
-        await gateway.callApi('ping', {
-          ...tracedCall,
-          prompt: {
-            ...tracedCall.prompt,
-            config: { headers: { traceparent: tracedCall.traceparent } },
-          },
-        });
-      } finally {
-        restore();
-      }
     } finally {
-      fetchSpy.mockRestore();
+      restore();
     }
     await tracerProvider.forceFlush();
 
@@ -654,10 +728,9 @@ describe('Anthropic Messages SDK transport', () => {
       traceparent: tracedCall.traceparent,
       proxySecret: undefined,
     });
-    // The suppressed trace context leaves the SDK to send its own.
-    expect(requests[0].traceparent).toBe(
-      traceparentOf(sdkSpanOf(exporter.getFinishedSpans())!.spanContext()),
-    );
+    const span = sdkSpanOf(exporter.getFinishedSpans())!;
+    expect(span.attributes['gen_ai.input.messages']).toContain('ping');
+    expect(requests[0].traceparent).toBe(traceparentOf(span.spanContext()));
     expect(requests[0].baggage).toBeUndefined();
   });
 
@@ -883,6 +956,7 @@ describe('Anthropic Messages SDK transport', () => {
       .join('');
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(fragmentedResponse(sse));
     const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      id: 'customer:reviewer',
       config: {
         apiKey: 'local-qa-key',
         apiBaseUrl: 'http://127.0.0.1:12345',
@@ -904,6 +978,7 @@ describe('Anthropic Messages SDK transport', () => {
       messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
     });
     expect(result.output).toBe(output);
+    expect(result.metadata).toEqual({ model: 'claude-sonnet-4-6-20260101' });
     expect(result.error).toBeUndefined();
     expect(result.cached).not.toBe(true);
     expect(result.tokenUsage).toMatchObject({ prompt: 3, completion: 5, total: 8 });
@@ -911,7 +986,12 @@ describe('Anthropic Messages SDK transport', () => {
     expect(exporter.getFinishedSpans()).toMatchObject([
       {
         instrumentationScope: { name: 'promptfoo.providers' },
-        attributes: { 'gen_ai.usage.input_tokens': 3, 'gen_ai.usage.output_tokens': 5 },
+        attributes: {
+          'promptfoo.provider.id': 'customer:reviewer',
+          'gen_ai.provider.name': 'anthropic',
+          'gen_ai.usage.input_tokens': 3,
+          'gen_ai.usage.output_tokens': 5,
+        },
         status: { code: SpanStatusCode.OK },
       },
     ]);

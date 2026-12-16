@@ -67,7 +67,6 @@ function BenefitsSection() {
   return (
     <section className={styles.benefitsSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>Built for developers</div>
         <h2 className={styles.sectionTitle}>Real security that fits your workflow</h2>
         <p className={styles.sectionSubtitle}>Flag dangerous code without adding friction.</p>
         <div className={styles.benefitsList}>
@@ -145,10 +144,7 @@ export default function GitHubAction(): React.ReactElement {
       <div className={styles.pageContainer}>
         <GitHubActionHeader />
         <main className={styles.mainContent}>
-          <VulnerabilityTypesSection
-            eyebrow="LLM-specific vulnerabilities"
-            title="Catch issues that other review tools miss"
-          >
+          <VulnerabilityTypesSection title="Catch issues that other review tools miss">
             Our scanner is laser-focused on the kinds of vulnerabilities that apps built on LLMs and
             agents are uniquely susceptible to.
           </VulnerabilityTypesSection>
