@@ -753,6 +753,14 @@ describe('skipped script assertions', () => {
     expect(result.reason).toContain('skipped assertion');
   });
 
+  it('keeps a candidate skipped when max-score has no graded component', async () => {
+    const result = await runAssertions({
+      test: { assert: [skip, { type: 'max-score' }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({ skipped: true, reason: 'missing reference' });
+  });
+
   it('leaves pending comparisons available for grading', async () => {
     const result = await runAssertions({
       test: { assert: [skip, { type: 'select-best', value: 'best answer' }] },

@@ -112,6 +112,7 @@ type FilteredBasicMetricsRow = {
   prompt_idx: number;
   pass_count: number;
   fail_count: number;
+  skip_count: number;
   error_count: number;
   cache_hit_count: number;
   total_score: number;
@@ -268,7 +269,8 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
     SELECT
       prompt_idx,
       SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) as pass_count,
-      SUM(CASE WHEN success = 0 AND failure_reason != ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) as fail_count,
+      SUM(CASE WHEN success = 0 AND failure_reason NOT IN (${ResultFailureReason.ERROR}, ${ResultFailureReason.SKIPPED}) THEN 1 ELSE 0 END) as fail_count,
+      SUM(CASE WHEN failure_reason = ${ResultFailureReason.SKIPPED} THEN 1 ELSE 0 END) as skip_count,
       SUM(CASE WHEN failure_reason = ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) as error_count,
       SUM(CASE WHEN json_extract(${response}, ${responseCachePath}) = 1 THEN 1 ELSE 0 END) as cache_hit_count,
       SUM(score) as total_score,
@@ -364,6 +366,7 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
       score: row.total_score || 0,
       testPassCount: row.pass_count || 0,
       testFailCount: row.fail_count || 0,
+      ...(row.skip_count && { testSkipCount: row.skip_count }),
       testErrorCount: row.error_count || 0,
       testCacheHitCount: row.cache_hit_count || 0,
       totalLatencyMs: row.total_latency || 0,
@@ -511,6 +514,7 @@ async function aggregateAssertions(
               SELECT COUNT(*)
               FROM json_each(json_extract(grading_result, '$.componentResults'))
               WHERE CAST(json_extract(json_each.value, '$.pass') AS INTEGER) = 0
+                AND json_extract(json_each.value, '$.skipped') IS NOT 1
             )
           ELSE 0
         END

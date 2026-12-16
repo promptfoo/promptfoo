@@ -3,6 +3,7 @@ import { HUMAN_ASSERTION_TYPE } from '../constants';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import logger from '../logger';
+import { ResultFailureReason } from '../types/results';
 
 import type { EvalResultsFilterMode } from '../types/index';
 
@@ -154,9 +155,9 @@ export async function queryTestIndicesOptimized(
 
   // Add mode filter (these can use indexes)
   if (mode === 'errors') {
-    baseQuery = sql`${baseQuery} AND failure_reason = ${2}`; // ResultFailureReason.ERROR
+    baseQuery = sql`${baseQuery} AND failure_reason = ${ResultFailureReason.ERROR}`;
   } else if (mode === 'failures') {
-    baseQuery = sql`${baseQuery} AND success = 0 AND failure_reason != ${2}`;
+    baseQuery = sql`${baseQuery} AND success = 0 AND failure_reason NOT IN (${ResultFailureReason.ERROR}, ${ResultFailureReason.SKIPPED})`;
   } else if (mode === 'passes') {
     baseQuery = sql`${baseQuery} AND success = 1`;
   } else if (mode === 'highlights') {

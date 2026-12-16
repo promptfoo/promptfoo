@@ -904,10 +904,8 @@ export async function runAssertions({
     });
   });
 
-  // Comparison assertions are graded later, so skipped scripts cannot decide the row yet.
-  const hasComparison = test.assert.some(
-    ({ type }) => type.startsWith('select-') || type === 'max-score',
-  );
+  // A selector can still grade the row. Max-score alone needs at least one graded component.
+  const hasComparison = test.assert.some(({ type }) => type.startsWith('select-'));
   return mainAssertResult.testResult(assertScoringFunction, undefined, hasComparison);
 }
 

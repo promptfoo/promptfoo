@@ -40,6 +40,29 @@ describe('calculateFilteredMetrics', () => {
     await expect(metrics()).rejects.toThrow('exceeds maximum 50000');
   });
 
+  it('counts skipped rows separately and ignores skipped components in mixed rows', async () => {
+    const skip = createGradingResult({ skipped: true, pass: false, score: 0 });
+    await add({
+      gradingResult: createGradingResult({ componentResults: [createGradingResult(), skip] }),
+    });
+    await add({
+      testIdx: 1,
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.SKIPPED,
+      gradingResult: { ...skip, componentResults: [skip] },
+    });
+    expect(await metrics(sql`test_idx IN (0, 1)`)).toMatchObject([
+      {
+        testPassCount: 1,
+        testSkipCount: 1,
+        testFailCount: 0,
+        assertPassCount: 1,
+        assertFailCount: 0,
+      },
+    ]);
+  });
+
   it('sums matching rows and their individual verdicts by prompt index', async () => {
     const pass = createGradingResult();
     const fail = createGradingResult({ pass: false, score: 0 });

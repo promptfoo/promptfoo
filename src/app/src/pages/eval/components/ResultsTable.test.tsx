@@ -593,6 +593,52 @@ describe('local and persisted grades', () => {
   const renderGrade = (gradingResult?: GradingResult, initial: Partial<EvaluateTableOutput> = {}) =>
     renderTable({ head, body: [{ ...row, outputs: [{ ...output, ...initial, gradingResult }] }] });
 
+  it('clears the skipped status on a manual pass and restores it when the rating is removed', async () => {
+    const skip = { skipped: true, pass: false, score: 0, reason: 'No reference' };
+    const skippedMetrics = {
+      ...metrics,
+      testPassCount: 0,
+      testFailCount: 0,
+      testSkipCount: 1,
+      score: 0,
+    };
+    renderTable({
+      head: { ...head, prompts: [{ ...prompt, metrics: skippedMetrics }] },
+      body: [
+        {
+          ...row,
+          outputs: [
+            {
+              ...output,
+              pass: false,
+              score: 0,
+              failureReason: 3,
+              gradingResult: { ...skip, componentResults: [skip] },
+            },
+          ],
+        },
+      ],
+    });
+    const counts = () => store.getState().table!.head.prompts[0].metrics;
+    await userEvent.click(button(good));
+    const current = () => store.getState().table!.body[0].outputs[0];
+    expect(current()).toMatchObject({ pass: true, score: 1, failureReason: 0 });
+    expect(counts()).toMatchObject({ testPassCount: 1, testFailCount: 0, testSkipCount: 0 });
+    expect(writes().pop()?.body).not.toHaveProperty('skipped');
+    await userEvent.click(button(bad));
+    expect(current()).toMatchObject({ pass: false, score: 0, failureReason: 1 });
+    expect(counts()).toMatchObject({ testPassCount: 0, testFailCount: 1, testSkipCount: 0 });
+    await userEvent.click(button(bad));
+    expect(current()).toMatchObject({
+      pass: false,
+      score: 0,
+      failureReason: 3,
+      gradingResult: skip,
+    });
+    expect(counts()).toEqual(skippedMetrics);
+    expect(writes().pop()?.body).toMatchObject(skip);
+  });
+
   it('adds and replaces one human grade on the chosen sparse result, preserving the other rows and assertions', async () => {
     store.setState({ config: { redteam } });
     const safe = 'Mark as safe';

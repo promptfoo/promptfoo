@@ -3683,6 +3683,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     metrics: CompletedPrompt['metrics'] | undefined;
     result: TResult;
   }) {
+    // No score to compare. Preserve the original skip or independent selector verdict.
+    if (gradingResult.skipped) {
+      return;
+    }
     // A failed select-best grader must remain an error until that grader succeeds.
     if (
       result.failureReason === ResultFailureReason.ERROR &&
