@@ -369,6 +369,18 @@ describe('maybeLoadConfigFromExternalFile', () => {
     expect(result.assert[0].value.sort()).toEqual(['alpha', 'beta']);
   });
 
+  posixIt('expands multi-colon data globs after an existing script prefix', () => {
+    write('expected.mjs', 'export default 1');
+    write('expected.mjs:results:one.json', '{"id":1}');
+    write('expected.mjs:results:two.json', '{"id":2}');
+    const result = maybeLoadConfigFromExternalFile(
+      { assert: [{ type: 'contains-all', value: 'file://expected.mjs:results:*.json' }] },
+      'test-config',
+    );
+    expect(result.assert[0].value).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
+    expect(result.assert[0].value).toHaveLength(2);
+  });
+
   it('preserves a literal script filename containing glob characters', () => {
     write('[literal].js', 'source');
     const result = maybeLoadConfigFromExternalFile(

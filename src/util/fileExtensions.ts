@@ -68,13 +68,17 @@ export function parseFileUrl(
   // JS export names may contain both slashes and colons. Prefer a literal
   // file, then the longest existing script path, ignoring a drive-letter colon.
   if (fileExists && filePath.indexOf(':', 2) < lastColon) {
+    if (fileExists(filePath)) {
+      return { filePath };
+    }
+    const lastCandidate = filePath.slice(0, lastColon);
+    if (lastCandidate.endsWith('.py') && fileExists(lastCandidate)) {
+      return { filePath: lastCandidate, functionName: filePath.slice(lastColon + 1) };
+    }
     for (let i = lastColon; i > 1; i = filePath.lastIndexOf(':', i - 1)) {
       const candidate = filePath.slice(0, i);
       if (!isJavascriptFile(candidate)) {
         continue;
-      }
-      if (fileExists(filePath)) {
-        return { filePath };
       }
       // importModule also accepts a lowercase extension on case-sensitive filesystems.
       const normalized = candidate.replace(/\.\w+$/, (extension) => extension.toLowerCase());

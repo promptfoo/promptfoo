@@ -301,6 +301,20 @@ describe('parseFileUrl', () => {
     });
   });
 
+  it('prefers an existing colon-named Python script over a shorter JS prefix', () => {
+    const files = new Set(['settings.mjs', 'settings.mjs:prod.py']);
+    const exists = (candidate: string) => files.has(candidate);
+    expect(parseFileUrl('file://settings.mjs:prod.py:get_config', exists)).toEqual({
+      filePath: 'settings.mjs:prod.py',
+      functionName: 'get_config',
+    });
+    files.delete('settings.mjs:prod.py');
+    expect(parseFileUrl('file://settings.mjs:prod.py:get_config', exists)).toEqual({
+      filePath: 'settings.mjs',
+      functionName: 'prod.py:get_config',
+    });
+  });
+
   it('prefers an existing literal callback module over Ruby selector splitting', () => {
     const filename = 'checks.rb:Helpers.mjs';
     expect(parseRubyFileUrl(`file://${filename}`, (candidate) => candidate === filename)).toEqual({

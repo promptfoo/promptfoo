@@ -200,15 +200,16 @@ export function maybeLoadFromExternalFile(
       : undefined,
     { allowRubySelector },
   );
-  // A `.rb:` data glob like report.rb:Summary.* or data/*.rb:Summary.json
-  // matches the Ruby selector grammar. Prefer glob expansion when the script
-  // portion itself is a pattern, or when the suffix pattern matches files.
+  // A `.rb:` selector like report.rb:Summary.* or a named script prefix like
+  // expected.mjs:results:*.json can look like a data glob. Prefer glob
+  // expansion when the script portion is a pattern, the suffix contains glob
+  // magic, or the suffix pattern matches files.
+  const isRubyReference = renderedFilePath.includes('.rb:');
   const parsedPathHasMagic = hasMagic(parsed.filePath, { windowsPathsNoEscape: true });
-  if (
-    renderedFilePath.includes('.rb:') &&
-    parsed.functionName &&
-    (parsedPathHasMagic || hasMagic(parsed.functionName, { windowsPathsNoEscape: true }))
-  ) {
+  const parsedFunctionHasMagic =
+    parsed.functionName !== undefined &&
+    hasMagic(parsed.functionName, { windowsPathsNoEscape: true });
+  if (parsed.functionName && (parsedFunctionHasMagic || (isRubyReference && parsedPathHasMagic))) {
     const rawPath = renderedFilePath.slice('file://'.length);
     const rawResolved = path.resolve(basePathAbs, rawPath);
     const rawPattern = path.resolve(
@@ -219,7 +220,7 @@ export function maybeLoadFromExternalFile(
       !fs.existsSync(rawResolved) &&
       (parsedPathHasMagic
         ? !fs.existsSync(path.resolve(basePathAbs, parsed.filePath))
-        : globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0)
+        : !isRubyReference || globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0)
     ) {
       parsed = { filePath: rawPath };
     }
