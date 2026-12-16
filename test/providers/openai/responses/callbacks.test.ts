@@ -229,6 +229,42 @@ describe('Responses tool execution status', () => {
     expect(result.output).toBe('');
   });
 
+  it.each(['in_progress', 'incomplete'])(
+    'rejects a root verdict following an %s call in commentary',
+    async (status) => {
+      const text = '{"pass":false,"reason":"partial"}';
+      reply({
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            phase: 'commentary',
+            agent: root,
+            content: [{ ...call, status }],
+          },
+          {
+            ...createResponseMessage(text),
+            agent: root,
+            phase: 'final_answer',
+            status: 'completed',
+          },
+        ],
+      });
+      const provider = responses(
+        { passthrough: { multi_agent: { enabled: true } } },
+        'gpt-6.2-sol',
+      );
+      const result = await provider.callApi('Grade', {
+        vars: {},
+        prompt: { raw: 'Grade', label: 'grade' },
+        preserveGradingText: true,
+      });
+      expect(result.error).toContain('unfinished tool call');
+      expect(result.output).toBeUndefined();
+    },
+  );
+
   it('uses only the root verdict for multi-agent binary grading', async () => {
     const text = '{"pass":false,"reason":"no"}';
     reply({

@@ -462,7 +462,7 @@ export class ResponsesProcessor {
         if (
           context.preserveGradingText &&
           incomplete &&
-          (!context.multiAgent || isRootFinalAnswer(item))
+          (!context.multiAgent || item.agent?.agent_name === '/root')
         ) {
           context.unfinishedGradingCall = true;
           continue;
