@@ -1027,6 +1027,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     response: FoundryResponse,
     effectiveConfig: EffectiveFoundryConfig,
     multiAgent: boolean,
+    preserveGradingText = false,
   ): Promise<ProviderResponse> {
     const failure = this.responseFailureMessage(response);
     // Normalize any partial output without allowing response errors or callbacks
@@ -1035,7 +1036,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
       response.error ? { ...response, error: null } : response,
       { ...effectiveConfig, functionToolCallbacks: undefined },
       false,
-      { multiAgent },
+      { multiAgent, preserveGradingText },
     );
     const outputText = multiAgent ? getResponsesOutputText(response, true) : response.output_text;
     const metadata = {
@@ -1059,7 +1060,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
         },
       };
     }
-    if (result.error && outputText) {
+    if (result.error && outputText && !(preserveGradingText && response.output?.length)) {
       return { ...result, error: undefined, output: outputText, raw: response, metadata };
     }
     return { ...result, metadata };
@@ -1109,7 +1110,10 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     }
     const maxToolIterations = resolveMaxToolIterations(effectiveConfig.maxToolIterations);
     const projectScope = hashFoundryAgentCacheValue(this.projectUrl);
-    const cacheKey = `azure_foundry_agent:${this.deploymentName}:${projectScope}:${hashFoundryRequest(body, effectiveConfig)}`;
+    const cacheNamespace = context?.preserveGradingText
+      ? 'azure_foundry_agent:grading'
+      : 'azure_foundry_agent';
+    const cacheKey = `${cacheNamespace}:${this.deploymentName}:${projectScope}:${hashFoundryRequest(body, effectiveConfig)}`;
 
     // Client-side tool behavior is absent from the serialized request body.
     // Callback closures cannot be safely represented in a persistent cache key.
@@ -1315,7 +1319,13 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
 
       const result = aggregateResult(
         await waitWithAbort(
-          () => this.processResponse(response, effectiveConfig, body.multi_agent?.enabled === true),
+          () =>
+            this.processResponse(
+              response,
+              effectiveConfig,
+              body.multi_agent?.enabled === true,
+              context?.preserveGradingText,
+            ),
           abortSignal,
         ),
       );
