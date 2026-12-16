@@ -43,7 +43,9 @@ describe('calculateFilteredMetrics', () => {
   it('counts skipped rows separately and ignores skipped components in mixed rows', async () => {
     const skip = createGradingResult({ skipped: true, pass: false, score: 0 });
     await add({
-      gradingResult: createGradingResult({ componentResults: [createGradingResult(), skip] }),
+      gradingResult: createGradingResult({
+        componentResults: [createGradingResult(), skip, { ...skip, pass: true }],
+      }),
     });
     await add({
       testIdx: 1,

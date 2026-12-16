@@ -332,7 +332,9 @@ export class AssertionsResult {
         pass: false,
         score: 0,
         reason: skipped.reason,
-        componentResults: this.componentResults,
+        tokensUsed: this.tokensUsed,
+        // Deferred comparisons leave holes that would serialize to null.
+        componentResults: this.componentResults.filter(Boolean),
       };
     }
 

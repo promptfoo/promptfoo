@@ -287,11 +287,11 @@ describe('evaluator metrics and scoring', () => {
         tests: [
           {
             assert: [
+              { type: 'max-score' },
               {
                 type: 'javascript',
                 value: "output === 'A' ? { skipped: true, reason: 'No reference' } : true",
               },
-              { type: 'max-score' },
             ],
           },
         ],
@@ -301,7 +301,11 @@ describe('evaluator metrics and scoring', () => {
     const { results, stats } = await record.toEvaluateSummary();
     expect(results.find((row) => row.promptIdx === 0)).toMatchObject({
       failureReason: ResultFailureReason.SKIPPED,
-      gradingResult: { skipped: true },
+      gradingResult: {
+        skipped: true,
+        tokensUsed: { numRequests: 0 },
+        componentResults: [{ skipped: true }],
+      },
     });
     expect(await savedMetrics(record)).toMatchObject([
       { testSkipCount: 1, testPassCount: 0, testFailCount: 0, assertFailCount: 0 },

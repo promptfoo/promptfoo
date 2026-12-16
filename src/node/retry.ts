@@ -219,16 +219,6 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
           });
         }
 
-        // Update assertion counts
-        if (result.gradingResult?.componentResults) {
-          metrics.assertPassCount += result.gradingResult.componentResults.filter(
-            (r) => r.pass,
-          ).length;
-          metrics.assertFailCount += result.gradingResult.componentResults.filter(
-            (r) => !r.pass,
-          ).length;
-        }
-
         // Update token usage
         if (result.response?.tokenUsage) {
           accumulateResponseTokenUsage(metrics.tokenUsage, result.response);

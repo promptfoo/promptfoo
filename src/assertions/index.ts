@@ -375,7 +375,7 @@ export function getAssertionBaseType(assertion: Assertion): AssertionType {
 
 // Zero-weight assertions record their scores without failing the test.
 function applyAssertionWeight(result: GradingResult, weight: number | undefined): GradingResult {
-  return weight === 0 ? { ...result, pass: true } : result;
+  return weight === 0 && !result.skipped ? { ...result, pass: true } : result;
 }
 
 /**

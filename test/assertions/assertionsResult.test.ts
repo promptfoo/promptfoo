@@ -753,6 +753,18 @@ describe('skipped script assertions', () => {
     expect(result.reason).toContain('skipped assertion');
   });
 
+  it('preserves the no-verdict placeholder and zero grading requests at weight zero', async () => {
+    const result = await runAssertions({
+      test: { assert: [{ ...skip, weight: 0 }] },
+      providerResponse: { output: 'answer' },
+    });
+    expect(result).toMatchObject({
+      skipped: true,
+      tokensUsed: { numRequests: 0 },
+      componentResults: [{ skipped: true, pass: false }],
+    });
+  });
+
   it('keeps a candidate skipped when max-score has no graded component', async () => {
     const result = await runAssertions({
       test: { assert: [skip, { type: 'max-score' }] },

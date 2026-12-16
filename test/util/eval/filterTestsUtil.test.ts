@@ -50,6 +50,18 @@ it.each([
   expect(await filterTests(suite, { [flag]: file })).toEqual(expected);
 });
 
+it.each(['failing', 'failingOnly'] as const)(
+  'excludes skips from %s reruns for files and saved evaluations',
+  async (flag) => {
+    const skip = { ...failed, success: false, failureReason: ResultFailureReason.SKIPPED };
+    expect(await filterTests(suite, { [flag]: resultsFile([skip]) })).toEqual([]);
+    await runDbMigrations();
+    const record = await Eval.create({}, []);
+    await record.addResult(createEvaluateResult({ ...skip, testCase: failed }));
+    expect(await filterTests(suite, { [flag]: record.id })).toEqual([]);
+  },
+);
+
 it('combines failures and errors from separate sources, keeping the first session for each strategy', async () => {
   const first = { ...failed.vars, sessionId: 'first' };
   const later = { ...failed.vars, sessionId: 'later', _conversation: [] };

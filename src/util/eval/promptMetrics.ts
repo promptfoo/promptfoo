@@ -23,7 +23,7 @@ export function createDefaultPromptMetrics(): PromptMetrics {
 
 export function updatePromptResultCounts(
   metrics: PromptMetrics,
-  row: Pick<EvaluateResult, 'success' | 'failureReason' | 'response'>,
+  row: Pick<EvaluateResult, 'success' | 'failureReason' | 'response' | 'gradingResult'>,
 ) {
   metrics.testPassCount += row.success ? 1 : 0;
   if (!row.success) {
@@ -33,6 +33,11 @@ export function updatePromptResultCounts(
       metrics.testErrorCount += 1;
     } else {
       metrics.testFailCount += 1;
+    }
+  }
+  for (const component of row.gradingResult?.componentResults ?? []) {
+    if (component && !component.skipped) {
+      metrics[component.pass ? 'assertPassCount' : 'assertFailCount']++;
     }
   }
   if (row.response?.cached) {
