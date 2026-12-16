@@ -231,6 +231,25 @@ describe('Vercel requests', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('isolates raw grading text from parsed structured results in the cache', async () => {
+    const raw = '{"pass":true,"pass":false,"reason":"ambiguous"}';
+    const grader = provider({
+      responseSchema: {
+        type: 'object',
+        properties: { pass: { type: 'boolean' }, reason: { type: 'string' } },
+        required: ['pass', 'reason'],
+      },
+    });
+    send.mockResolvedValueOnce(reply(raw)).mockResolvedValueOnce(reply(raw));
+    const grading = { ...context, preserveGradingText: true };
+    const parsed = { pass: false, reason: 'ambiguous' };
+    expect((await grader.callApi(prompt, context)).output).toEqual(parsed);
+    expect((await grader.callApi(prompt, grading)).output).toBe(raw);
+    expect(await grader.callApi(prompt, grading)).toMatchObject({ output: raw, cached: true });
+    expect(await grader.callApi(prompt, context)).toMatchObject({ output: parsed, cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('sends an explicit open schema', async () => {
     const responseSchema = { ...schema, additionalProperties: true };
     send.mockResolvedValueOnce(reply('{"answer":"hello","extra":1}'));
