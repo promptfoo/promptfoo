@@ -1536,9 +1536,7 @@ export function formatCandidateContents(candidate: Candidate, preserveGradingTex
     let output = '';
     let is_text = true;
     const parts = preserveGradingText
-      ? candidate.content.parts.filter(
-          (part) => !part.thought || typeof part.text !== 'string' || part.functionCall,
-        )
+      ? candidate.content.parts.filter((part) => !part.thought || part.functionCall)
       : candidate.content.parts;
     for (const part of parts) {
       if ('text' in part) {
