@@ -186,7 +186,12 @@ it.each([
 it('allows Python to decline grading when the reference is missing', async () => {
   const result = await grade({
     type: 'python',
-    value: '{"skipped": True, "reason": "missing reference"}',
+    value: '{"skipped": True, "reason": "missing reference", "tokens_used": {"total": 7}}',
   });
-  expect(result).toMatchObject({ skipped: true, pass: false, reason: 'missing reference' });
+  expect(result).toMatchObject({
+    skipped: true,
+    pass: false,
+    reason: 'missing reference',
+    tokensUsed: { total: 7 },
+  });
 }, 15000);

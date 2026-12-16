@@ -108,6 +108,7 @@ function isMatchingResultTree(
   const actualChildren = getChildResults(actual);
 
   return (
+    Boolean(expected.skipped) === Boolean(actual.skipped) &&
     expected.pass === actual.pass &&
     expected.score === actual.score &&
     expected.reason === actual.reason &&
@@ -326,13 +327,17 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
               >
                 {hasMetrics && <td className="px-4 py-3">{metric}</td>}
                 <td className="px-4 py-3">
-                  {result.pass ? (
+                  {result.skipped ? (
+                    <span className="text-muted-foreground">Skipped</span>
+                  ) : result.pass ? (
                     <CircleCheck className="size-5 text-emerald-600 dark:text-emerald-400" />
                   ) : (
                     <CircleX className="size-5 text-red-600 dark:text-red-400" />
                   )}
                 </td>
-                <td className="px-4 py-3 tabular-nums">{result.score?.toFixed(2)}</td>
+                <td className="px-4 py-3 tabular-nums">
+                  {result.skipped ? '—' : result.score?.toFixed(2)}
+                </td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2" style={indentationStyle}>
                     {depth > 0 && (

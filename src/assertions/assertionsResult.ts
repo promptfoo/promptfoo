@@ -261,6 +261,11 @@ export class AssertionsResult {
     weight?: number;
   }) {
     this.componentResults[index] = result;
+    const tokensUsed = normalizeAssertionTokenUsage(result);
+    if (tokensUsed) {
+      accumulateNormalizedAssertionTokenUsage(this.tokensUsed, tokensUsed);
+    }
+
     if (result.skipped) {
       return;
     }
@@ -298,11 +303,6 @@ export class AssertionsResult {
       });
     }
 
-    const tokensUsed = normalizeAssertionTokenUsage(result);
-    if (tokensUsed) {
-      accumulateNormalizedAssertionTokenUsage(this.tokensUsed, tokensUsed);
-    }
-
     if (result.pass) {
       return;
     }
@@ -326,12 +326,16 @@ export class AssertionsResult {
     // Decide after parallel graders finish. An empty assertion list still means no assertions.
     const skipped = this.componentResults.find((component) => component?.skipped);
     const allSkipped = skipped && this.componentResults.every((component) => component.skipped);
+    const cachedResponse =
+      this.componentResults.length > 0 &&
+      this.componentResults.every((result) => result.metadata?.cachedResponse === true);
     if (allSkipped && !hasPendingComparison) {
       return {
         skipped: true,
         pass: false,
         score: 0,
         reason: skipped.reason,
+        ...(cachedResponse && { metadata: { cachedResponse: true } }),
         tokensUsed: this.tokensUsed,
         // Deferred comparisons leave holes that would serialize to null.
         componentResults: this.componentResults.filter(Boolean),
@@ -382,10 +386,6 @@ export class AssertionsResult {
     );
 
     const hasNamedScoreWeights = Object.keys(this.namedScoreWeights).length > 0;
-    const cachedResponse =
-      this.componentResults.length > 0 &&
-      this.componentResults.every((result) => result.metadata?.cachedResponse === true);
-
     this.result = {
       pass,
       score,

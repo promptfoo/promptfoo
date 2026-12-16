@@ -310,6 +310,21 @@ describe('grading usage', () => {
     });
   });
 
+  it('keeps cached skip usage separate from incurred requests', async () => {
+    const usage = await account([
+      {
+        type: 'javascript',
+        value:
+          "({ skipped: true, reason: 'No verdict', tokensUsed: { total: 500, numRequests: 1 }, metadata: { cachedResponse: true } })",
+      },
+    ]);
+    expect(usage).toMatchObject({
+      cached: true,
+      logical: { total: 500, cached: 500, numRequests: 1 },
+      incurred: { total: 0, numRequests: 0 },
+    });
+  });
+
   it('records a cached judge call even when it reports no tokens', async () => {
     expect(await account([rubric(true, noUsage)])).toMatchObject({
       cached: true,
@@ -752,6 +767,36 @@ describe('skipped script assertions', () => {
     expect(result.skipped).toBeFalsy();
     expect(result.reason).toContain('skipped assertion');
   });
+
+  it.each([false, true])(
+    'keeps reported grading usage when a script skips (mixed: %s)',
+    async (mixed) => {
+      const result = await runAssertions({
+        test: {
+          assert: [
+            {
+              ...skip,
+              value:
+                "({ skipped: true, reason: 'No reference', tokensUsed: { total: 500, prompt: 400, completion: 100, numRequests: 1 } })",
+            },
+            ...(mixed ? [{ type: 'equals' as const, value: 'answer' }] : []),
+          ],
+        },
+        providerResponse: { output: 'answer' },
+      });
+      expect(result.pass).toBe(mixed);
+      expect(result.tokensUsed).toMatchObject({
+        total: 500,
+        prompt: 400,
+        completion: 100,
+        numRequests: 1,
+      });
+      expect(result.componentResults?.[0]).toMatchObject({
+        skipped: true,
+        tokensUsed: { total: 500 },
+      });
+    },
+  );
 
   it('preserves the no-verdict placeholder and zero grading requests at weight zero', async () => {
     const result = await runAssertions({

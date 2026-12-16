@@ -1,4 +1,4 @@
-import { type GradingResult, isGradingResult } from '../types/index';
+import { type GradingResult, isGradingResult, SkippedAssertionSchema } from '../types/index';
 import { mapSnakeCaseToCamelCase } from '../util/caseMapping';
 
 import type { AssertionParams } from '../types/index';
@@ -36,10 +36,13 @@ export function skippedScriptResult(value: unknown): GradingResult | undefined {
   if ('pass' in value || 'pass_' in value || 'score' in value) {
     throw new Error('A skipped assertion cannot also return a verdict or score');
   }
-  if (typeof value.reason !== 'string' || !value.reason.trim()) {
-    throw new Error('A skipped assertion requires a non-empty reason');
-  }
-  return { skipped: true, pass: false, score: 0, reason: value.reason };
+  const skip = SkippedAssertionSchema.parse({
+    skipped: true,
+    reason: value.reason,
+    tokensUsed: value.tokensUsed ?? value.tokens_used,
+    metadata: value.metadata,
+  });
+  return { ...skip, pass: false, score: 0 };
 }
 
 /** The number earlier releases recorded for a named score, when their arithmetic produced one. */
