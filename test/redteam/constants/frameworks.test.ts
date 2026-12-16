@@ -9,12 +9,17 @@ import {
   MITRE_ATLAS_MAPPING,
   OWASP_AGENTIC_NAMES,
   OWASP_AGENTIC_TOP_10_MAPPING,
+  OWASP_LLM_TOP_10_MAPPING,
 } from '../../../src/redteam/constants/frameworks';
 import { ALL_PLUGINS, COLLECTIONS } from '../../../src/redteam/constants/plugins';
 import { ALL_STRATEGIES } from '../../../src/redteam/constants/strategies';
 import { RedteamConfigSchema } from '../../../src/validators/redteam';
 
 describe('framework aliases used in configuration and reports', () => {
+  it('OWASP LLM05 should include output-side XSS coverage', () => {
+    expect(OWASP_LLM_TOP_10_MAPPING['owasp:llm:05'].plugins).toContain('xss-output');
+  });
+
   it.each([
     ['dod:ai:ethics', DOD_AI_ETHICS_MAPPING],
     ['owasp:agentic', OWASP_AGENTIC_TOP_10_MAPPING],
