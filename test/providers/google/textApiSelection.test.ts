@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import * as cache from '../../../src/cache';
 import { loadApiProvider } from '../../../src/providers';
 import {
@@ -226,6 +227,28 @@ describe('Gemini text API selection', () => {
     expect(fetchUtil.fetchWithProxy).not.toHaveBeenCalled();
   });
 
+  it('rejects a partial negative verdict from the Interactions route', async () => {
+    const provider = await load('google:gemini-4-argon');
+    vi.mocked(cache.fetchWithCache).mockResolvedValue(
+      createMockFetchResponse({
+        ...interaction,
+        status: 'incomplete',
+        steps: [
+          {
+            type: 'model_output',
+            content: [{ type: 'text', text: '{"pass":false,"reason":"partial"}' }],
+          },
+        ],
+      }),
+    );
+    const result = await runAssertion({
+      assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird', provider },
+      test: {},
+      providerResponse: { output: 'A robin' },
+    });
+    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+  });
+
   it.each([undefined, { total_input_tokens: 10 }, { total_output_tokens: 2 }])(
     'keeps truncated output and reports only known usage for %j',
     async (usage) => {
@@ -234,7 +257,11 @@ describe('Gemini text API selection', () => {
         createMockFetchResponse({ ...interaction, status: 'incomplete', usage }),
       );
       const result = await provider.callApi('hello');
-      expect(result).toMatchObject({ output: 'answer', metadata: { status: 'incomplete' } });
+      expect(result).toMatchObject({
+        output: 'answer',
+        finishReason: 'length',
+        metadata: { status: 'incomplete' },
+      });
       expect(result.tokenUsage?.prompt).toBe(usage?.total_input_tokens);
       expect(result.tokenUsage?.completion).toBe(usage?.total_output_tokens);
       expect(result.tokenUsage?.total).toBeUndefined();
