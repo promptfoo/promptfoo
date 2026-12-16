@@ -786,6 +786,14 @@ export function parseJsonGradingResponse(
         ),
       };
     }
+    if (typeof resp.output === 'string') {
+      // JSON.parse keeps the last duplicate. In this flat object each colon outside
+      // a JSON string must correspond to one distinct validated field.
+      const fieldCount = resp.output.replace(/"(?:[^"\\]|\\.)*"/g, '').match(/:/g)?.length;
+      if (fieldCount !== Object.keys(result.data).length) {
+        return { failure: failWithTokens('Duplicate fields in binary grader response') };
+      }
+    }
     return { parsed: result.data };
   }
 

@@ -41,6 +41,9 @@ describe('llm-rubric assertions', () => {
       ['trailing text', { output: '{"pass":false,"reason":"no"} end' }],
       ['two objects', { output: '{"pass":true,"reason":"yes"}\n{"pass":false,"reason":"no"}' }],
       ['extra field', { output: { pass: false, reason: 'no', field: 0 } }],
+      ['conflicting verdicts', { output: '{"pass":true,"pass":false,"reason":"no"}' }],
+      ['repeated reason', { output: '{"reason":"yes","pass":true,"reason":"no"}' }],
+      ['escaped duplicate key', { output: '{"pass":false,"p\\u0061ss":true,"reason":"yes"}' }],
       ['explicit score', { output: { pass: true, reason: 'partial', score: 0.95 } }],
       ['array', { output: '[{"pass":false,"reason":"no"}]' }],
       ['provider error', { error: 'grader unavailable' }],
@@ -89,6 +92,16 @@ describe('llm-rubric assertions', () => {
           tokensUsed: { total: 14 },
         });
       });
+    });
+
+    it('allows quoted keys and punctuation inside the reason', async () => {
+      const reason = 'The output contains "pass": false, "reason": "unknown" and a backslash \\';
+      const provider = createMockProvider({
+        response: { output: JSON.stringify({ reason, pass: true }) },
+      });
+      await expect(
+        grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider),
+      ).resolves.toMatchObject({ pass: true, reason });
     });
 
     it('does not let a threshold turn an explicit pass into a passing negative control', async () => {
