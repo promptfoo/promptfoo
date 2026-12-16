@@ -2053,6 +2053,31 @@ it.each(['end_turn', undefined])(
   },
 );
 
+it('keeps reasoning display separate from binary grading on cached InvokeModel replies', async () => {
+  const provider = new AwsBedrockCompletionProvider('anthropic.claude-haiku-4-5', {
+    config: { region: 'us-east-1', showThinking: true },
+  });
+  const text = '{"pass":true,"reason":"bird"}';
+  send.mockResolvedValueOnce(
+    reply({
+      content: [
+        { type: 'thinking', thinking: 'Checking', signature: 'sig' },
+        { type: 'text', text },
+      ],
+      stop_reason: 'end_turn',
+    }),
+  );
+  useCache();
+  const ctx = { vars: {}, prompt: { raw: 'Grade', label: 'grade' }, preserveGradingText: true };
+  expect((await provider.callApi('Grade', ctx)).output).toBe(text);
+  expect(await provider.callApi('Grade')).toMatchObject({
+    cached: true,
+    output: expect.stringContaining('Checking'),
+  });
+  expect(await provider.callApi('Grade', ctx)).toMatchObject({ cached: true, output: text });
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it('rejects a token-limited Claude InvokeModel verdict on fresh and cached calls', async () => {
   const provider = new AwsBedrockCompletionProvider('anthropic.claude-haiku-4-5', {
     config: { region: 'us-east-1' },
