@@ -863,23 +863,16 @@ export type AssertionValueFunction = (
 
 export type AssertionValue = string | string[] | number | boolean | object | AssertionValueFunction;
 
-export const SkippedAssertionSchema = z.object({
-  skipped: z.literal(true),
-  reason: z
-    .string()
-    .refine(
-      (reason) => reason.trim().length > 0,
-      'A skipped assertion requires a non-empty reason',
-    ),
-  tokensUsed: BaseTokenUsageSchema.optional(),
-  metadata: z.object({ cachedResponse: z.boolean().optional() }).optional(),
-});
-
 export type AssertionValueFunctionResult =
   | boolean
   | number
   | GradingResult
-  | z.infer<typeof SkippedAssertionSchema>;
+  | {
+      skipped: true;
+      reason: string;
+      tokensUsed?: TokenUsage;
+      metadata?: { cachedResponse?: boolean };
+    };
 
 export interface AssertionParams {
   assertion: Assertion;
