@@ -89,6 +89,7 @@ def generate(prompt, options, context):
     getCache: vi.fn(),
     filters: { uppercase: () => '' },
   };
+  Object.assign(context.vars, { context });
   const original = { ...context };
   await expect(provider.callApi('hello', context)).rejects.toMatchObject({
     code: 'ENOENT',
@@ -101,6 +102,7 @@ def generate(prompt, options, context):
   const expected = [resolved, [{ temperature: 0 }], serializable];
   expect((await provider.callApi('hello', context)).output).toEqual(['hello', ...expected]);
   expect(context.originalProvider).toBe(provider);
+  expect(Reflect.get(context.vars, 'context')).toBe(context);
   expect(context).toEqual(original);
   unlinkSync(settings);
   unlinkSync(path.join(directory, 'preset.json'));
@@ -442,4 +444,31 @@ it('returns before the write settles and handles failures without logging cache 
       ['PythonProvider failed to cache result'],
     ]);
   });
+});
+
+it('does not share vars-only cache entries when a context hook changes the payload shape', async () => {
+  writeFileSync(
+    script,
+    'def call_api(prompt, options, context): return {"output": context["name"]}',
+  );
+  const provider = new PythonProvider(script);
+  const read = vi.spyOn(getCache(), 'get');
+  const save = vi.spyOn(getCache(), 'set');
+  await withCacheEnabled(true, async () => {
+    for (const name of ['Ada', 'Grace']) {
+      const context = {
+        prompt: { raw: '', label: '' },
+        vars: { name },
+        toJSON() {
+          return { name: this.vars.name };
+        },
+      };
+      expect(await provider.callApi('same prompt', context)).toMatchObject({
+        output: name,
+        cached: false,
+      });
+    }
+  });
+  expect(read).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
 });

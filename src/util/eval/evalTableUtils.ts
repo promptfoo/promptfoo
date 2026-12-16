@@ -724,6 +724,8 @@ export async function generateEvalCsv(
  * Options for streaming CSV export.
  */
 export interface StreamCsvOptions {
+  /** Omit variable columns from the header and each row. */
+  stripTestVars?: boolean;
   /** Whether this is a redteam eval */
   isRedteam?: boolean;
   /** Callback to write a chunk of CSV data */
@@ -745,7 +747,7 @@ export interface StreamCsvOptions {
 export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Promise<void> {
   const { isRedteam = false, write } = options;
   const env = eval_.config?.env;
-  const varNames = eval_.vars;
+  const varNames = options.stripTestVars ? [] : eval_.vars;
   const prompts = eval_.prompts;
   const numPrompts = prompts.length;
   // Derive metric column names from `namedScoresCount` so derived/aggregate-only
