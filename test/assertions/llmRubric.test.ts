@@ -51,6 +51,17 @@ describe('llm-rubric assertions', () => {
       ['array', { output: '[{"pass":false,"reason":"no"}]' }],
       ['provider error', { error: 'grader unavailable' }],
       [
+        'content filter',
+        { finishReason: 'content_filter', output: { pass: false, reason: 'partial' } },
+      ],
+      [
+        'output flagged',
+        {
+          guardrails: { flagged: true, flaggedOutput: true },
+          output: { pass: false, reason: 'partial' },
+        },
+      ],
+      [
         'refusal with partial output',
         {
           isRefusal: true,

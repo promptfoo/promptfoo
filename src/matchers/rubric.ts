@@ -773,8 +773,12 @@ export function parseJsonGradingResponse(
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   if (binary) {
-    if (resp.isRefusal) {
-      return { failure: failWithTokens('The binary grader refused the request') };
+    if (
+      resp.isRefusal ||
+      resp.finishReason === 'content_filter' ||
+      resp.guardrails?.flaggedOutput
+    ) {
+      return { failure: failWithTokens('The binary grader response was refused or filtered') };
     }
     const result = binaryVerdict.safeParse(
       typeof resp.output === 'string' ? tryParse(resp.output) : resp.output,
