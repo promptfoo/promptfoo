@@ -20,12 +20,12 @@ describe('browser symbols and source compatibility', () => {
   it('preserves failure reason identity and serialized values', () => {
     expect(legacyReasons).toBe(ResultFailureReason);
     expect(legacyGuard).toBe(isResultFailureReason);
-    expect(ResultFailureReason).toEqual({ NONE: 0, ASSERT: 1, ERROR: 2 });
-    expect(JSON.stringify(ResultFailureReason)).toBe('{"NONE":0,"ASSERT":1,"ERROR":2}');
+    expect(ResultFailureReason).toEqual({ NONE: 0, ASSERT: 1, ERROR: 2, SKIPPED: 3 });
+    expect(JSON.stringify(ResultFailureReason)).toBe('{"NONE":0,"ASSERT":1,"ERROR":2,"SKIPPED":3}');
     for (const reason of Object.values(ResultFailureReason)) {
       expect(isResultFailureReason(reason)).toBe(true);
     }
-    for (const value of [-1, 3, 0.5, NaN, Infinity]) {
+    for (const value of [-1, 4, 0.5, NaN, Infinity]) {
       expect(isResultFailureReason(value)).toBe(false);
     }
   });
