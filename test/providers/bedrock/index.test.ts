@@ -2031,6 +2031,28 @@ it.each([
   },
 );
 
+it.each(['end_turn', undefined])(
+  'rejects a guardrail replacement with stop reason %s',
+  async (stop_reason) => {
+    const provider = new AwsBedrockCompletionProvider('anthropic.claude-haiku-4-5', {
+      config: { region: 'us-east-1' },
+    });
+    send.mockResolvedValueOnce(
+      reply({
+        content: [{ type: 'text', text: '{"pass":false,"reason":"blocked"}' }],
+        'amazon-bedrock-guardrailAction': 'INTERVENED',
+        stop_reason,
+      }),
+    );
+    const result = await runAssertion({
+      assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird', provider },
+      test: {},
+      providerResponse: { output: 'A robin' },
+    });
+    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+  },
+);
+
 it('rejects a token-limited Claude InvokeModel verdict on fresh and cached calls', async () => {
   const provider = new AwsBedrockCompletionProvider('anthropic.claude-haiku-4-5', {
     config: { region: 'us-east-1' },

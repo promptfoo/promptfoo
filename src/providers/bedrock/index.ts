@@ -2757,6 +2757,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         output: model.output(mergedConfig, output),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
+        ...(context?.preserveGradingText && action === 'INTERVENED' && { isRefusal: true }),
       };
     };
 
