@@ -314,6 +314,13 @@ interface TableState {
   accumulatedGradingProviders: string[];
 
   /**
+   * Judges last returned for each table query in the current scope. Refetching
+   * a page replaces that page's entry, so a retry that changes the grader
+   * drops the old judge without forgetting judges loaded from other pages.
+   */
+  gradingProviderPageContributions: Record<string, string[]>;
+
+  /**
    * The eval plus comparison evals whose rows produced
    * `accumulatedGradingProviders`. The table endpoint merges comparison eval
    * outputs into each page, so judges are only accumulated while this scope is
@@ -563,6 +570,40 @@ function getGradingProvidersScope(evalId: string, comparisonEvalIds: string[]): 
   return JSON.stringify([evalId, ...[...comparisonEvalIds].sort()]);
 }
 
+/** One table query. A later fetch with the same key replaces that page's judges. */
+function getGradingProviderPageKey(options: EvalTableQuery['options']): string {
+  return JSON.stringify([
+    options.pageIndex,
+    options.pageSize,
+    options.filterMode,
+    options.searchText,
+    options.filters,
+  ]);
+}
+
+function uniqueGradingProviders(pages: Record<string, string[]>): string[] {
+  return Array.from(new Set(Object.values(pages).flat())).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * A full first page is the whole result set, so it supersedes every previously
+ * loaded page. A partial page replaces only its own contribution: an in-place
+ * retry can change that page's grader without deleting judges already loaded
+ * from other pages.
+ */
+function nextGradingProviderPages(
+  previous: Record<string, string[]> | undefined,
+  pageKey: string,
+  pageJudges: string[],
+  sameScope: boolean,
+  complete: boolean,
+): Record<string, string[]> {
+  if (sameScope && !complete) {
+    return { ...previous, [pageKey]: pageJudges };
+  }
+  return { [pageKey]: pageJudges };
+}
+
 type ForegroundEvalRequest = {
   query: EvalTableQuery;
   settled: Promise<void>;
@@ -580,7 +621,11 @@ export const useTableStore = create<TableState>()(
         filteredMetrics: null,
         ...(state.evalId === evalId
           ? {}
-          : { accumulatedGradingProviders: [], accumulatedGradingProvidersScope: null }),
+          : {
+              accumulatedGradingProviders: [],
+              accumulatedGradingProvidersScope: null,
+              gradingProviderPageContributions: {},
+            }),
       })),
 
     author: null,
@@ -626,6 +671,7 @@ export const useTableStore = create<TableState>()(
     stats: null,
 
     accumulatedGradingProviders: [],
+    gradingProviderPageContributions: {},
     accumulatedGradingProvidersScope: null,
 
     highlightedResultsCount: 0,
@@ -707,7 +753,9 @@ export const useTableStore = create<TableState>()(
         // Reset judge aggregate when loading a different eval or comparison set;
         // keep it when paging/filtering within the same scope so Judges stay
         // evaluation-wide.
-        ...(switchingEval || scopeChanged ? { accumulatedGradingProviders: [] } : {}),
+        ...(switchingEval || scopeChanged
+          ? { accumulatedGradingProviders: [], gradingProviderPageContributions: {} }
+          : {}),
       });
 
       try {
@@ -771,13 +819,17 @@ export const useTableStore = create<TableState>()(
             const sameScope =
               prevState.evalId === nextEvalId &&
               prevState.accumulatedGradingProvidersScope === gradingProvidersScope;
-            // A full response supersedes previously seen judges after in-place retries.
             const complete = pageIndex === 0 && data.table.body.length === data.totalCount;
-            const accumulatedGradingProviders = (
-              sameScope && !complete
-                ? Array.from(new Set([...prevState.accumulatedGradingProviders, ...pageJudges]))
-                : pageJudges
-            ).sort((a, b) => a.localeCompare(b));
+            const gradingProviderPageContributions = nextGradingProviderPages(
+              prevState.gradingProviderPageContributions,
+              getGradingProviderPageKey(query.options),
+              pageJudges,
+              sameScope,
+              complete,
+            );
+            const accumulatedGradingProviders = uniqueGradingProviders(
+              gradingProviderPageContributions,
+            );
 
             return {
               table: data.table,
@@ -795,6 +847,7 @@ export const useTableStore = create<TableState>()(
               // Store evaluation-level stats including durationMs
               stats: data.stats || null,
               accumulatedGradingProviders,
+              gradingProviderPageContributions,
               accumulatedGradingProvidersScope: gradingProvidersScope,
               filters: {
                 ...prevState.filters,

@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { runCompareAssertion } from '../../src/assertions';
 import { matchesSelectBest } from '../../src/matchers/comparison';
 import { createMockProvider } from '../factories/provider';
 
@@ -69,6 +70,83 @@ it.each([{ output: '0' }, { output: 'invalid' }, { error: 'offline' }])(
     expect(results).toMatchObject([{ tokensUsed: usage }, { tokensUsed: usage }]);
   },
 );
+const credentialJudgeId = 'https://user:pass@judge.example/grade?api_key=secret-token';
+const sanitizedJudge = 'https://judge.example/grade (Judge)';
+
+it('persists the sanitized select-best judge on success, invalid verdict, and transport error', async () => {
+  const provider = (response: ProviderResponse) =>
+    createMockProvider({ id: credentialJudgeId, label: 'Judge', response });
+
+  const selected = await matchesSelectBest('clearest', ['one', 'two'], {
+    provider: provider({ output: '0' }),
+  });
+  expect(selected.map((result) => result.metadata?.gradingProvider)).toEqual([
+    sanitizedJudge,
+    sanitizedJudge,
+  ]);
+
+  const invalid = await matchesSelectBest('clearest', ['one', 'two'], {
+    provider: provider({ output: 'nope' }),
+  });
+  expect(invalid.every((result) => result.pass === false)).toBe(true);
+  expect(invalid.map((result) => result.metadata?.gradingProvider)).toEqual([
+    sanitizedJudge,
+    sanitizedJudge,
+  ]);
+
+  const offline = await matchesSelectBest('clearest', ['one', 'two'], {
+    provider: provider({ error: 'offline' }),
+  });
+  expect(offline.map((result) => result.metadata?.gradingProvider)).toEqual([
+    sanitizedJudge,
+    sanitizedJudge,
+  ]);
+  expect(JSON.stringify([selected, invalid, offline])).not.toContain('secret-token');
+  expect(JSON.stringify([selected, invalid, offline])).not.toContain('user:pass');
+});
+
+it('keeps the sanitized judge after runCompareAssertion drops the assertion provider', async () => {
+  const passed = await runCompareAssertion(
+    {},
+    {
+      type: 'select-best',
+      value: 'clearer',
+      provider: createMockProvider({
+        id: credentialJudgeId,
+        label: 'Judge',
+        response: { output: '1' },
+      }),
+    },
+    ['first', 'second'],
+  );
+  expect(passed.map((result) => result.metadata?.gradingProvider)).toEqual([
+    sanitizedJudge,
+    sanitizedJudge,
+  ]);
+  expect(passed.every((result) => result.assertion?.provider === undefined)).toBe(true);
+
+  const failed = await runCompareAssertion(
+    {},
+    {
+      type: 'select-best',
+      value: 'clearer',
+      provider: createMockProvider({
+        id: credentialJudgeId,
+        label: 'Judge',
+        response: { error: 'offline' },
+      }),
+    },
+    ['first', 'second'],
+  );
+  expect(failed.every((result) => result.pass === false)).toBe(true);
+  expect(failed.map((result) => result.metadata?.gradingProvider)).toEqual([
+    sanitizedJudge,
+    sanitizedJudge,
+  ]);
+  expect(JSON.stringify([passed, failed])).not.toContain('secret-token');
+  expect(JSON.stringify([passed, failed])).not.toContain('user:pass');
+});
+
 it('grades the actual criteria and parsed outputs even when user vars collide', async () => {
   const provider = createMockProvider({ response: { output: '1' } });
   await matchesSelectBest(

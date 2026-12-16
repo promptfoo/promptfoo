@@ -446,6 +446,60 @@ it('accumulates unique judges across paginated fetches for the same eval', async
   expect(state().accumulatedGradingProviders).toEqual(['openai:judge-b']);
 });
 
+it('replaces a retried page judge without dropping judges loaded from other pages', async () => {
+  const mockEvalId = 'judge-retry-eval';
+  const page = (id: string, gradingProvider: string) => ({
+    head: { prompts: [], vars: [] },
+    body: [
+      {
+        outputs: [
+          {
+            id,
+            pass: true,
+            score: 1,
+            text: 'out',
+            prompt: 'p',
+            cost: 0,
+            latencyMs: 1,
+            namedScores: {},
+            failureReason: 0,
+            testCase: {},
+            gradingResult: {
+              pass: true,
+              score: 1,
+              reason: 'ok',
+              metadata: { gradingProvider },
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  reply({ table: page('1', 'openai:judge-a'), totalCount: 2, filteredCount: 2 });
+  await act(async () => {
+    await state().fetchEvalData(mockEvalId, { pageIndex: 0, pageSize: 1 });
+  });
+  reply({ table: page('2', 'openai:judge-c'), totalCount: 2, filteredCount: 2 });
+  await act(async () => {
+    await state().fetchEvalData(mockEvalId, { pageIndex: 1, pageSize: 1 });
+  });
+  expect(state().accumulatedGradingProviders).toEqual(['openai:judge-a', 'openai:judge-c']);
+
+  // The replacement is still one page of a larger eval, so it must not be
+  // treated as a complete result set. The retried row's old judge leaves;
+  // the other page's judge stays.
+  reply({ table: page('1', 'openai:judge-b'), totalCount: 2, filteredCount: 2 });
+  await act(async () => {
+    await state().fetchEvalData(mockEvalId, { pageIndex: 0, pageSize: 1 });
+  });
+
+  expect(state().table?.body[0]?.outputs[0]?.gradingResult?.metadata).toMatchObject({
+    gradingProvider: 'openai:judge-b',
+  });
+  expect(state().accumulatedGradingProviders).toEqual(['openai:judge-b', 'openai:judge-c']);
+});
+
 it('does not let a pending page update the next evaluation', async () => {
   const store = useTableStore.getState();
   let completePage!: (response: Response) => void;
