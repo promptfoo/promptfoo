@@ -1153,6 +1153,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         }
         const dataWithResponse = normalizedData as GeminiResponseData[];
         let output;
+        let truncated = false;
         for (const datum of dataWithResponse) {
           // Check for blockReason first (before getCandidate) since blocked responses have no candidates
           if (datum.promptFeedback?.blockReason) {
@@ -1230,6 +1231,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
             }
             return { error: finishReason, guardrails };
           } else if (candidate.finishReason && candidate.finishReason === 'MAX_TOKENS') {
+            truncated = true;
             // MAX_TOKENS is treated as a successful completion with the generated output
             if (candidate.content?.parts) {
               output = mergeParts(output, formatCandidateContents(candidate));
@@ -1323,6 +1325,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         response = {
           cached: false,
           output,
+          ...(truncated && { finishReason: 'length' }),
           ...(audio && { audio }),
           tokenUsage,
           cost,

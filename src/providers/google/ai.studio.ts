@@ -548,6 +548,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           tokenUsage,
           cost,
           raw: data,
+          ...(finalCandidate.finishReason === 'MAX_TOKENS' && { finishReason: 'length' }),
           ...(guardrails && { guardrails }),
           metadata: {
             ...grounding,

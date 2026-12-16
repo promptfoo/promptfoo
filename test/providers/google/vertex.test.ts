@@ -1428,6 +1428,7 @@ describe('Vertex Gemini', () => {
       ]);
       const response = await provider.callApi('prompt');
       expect(response.error).toBeUndefined();
+      expect(response.finishReason).toBe('length');
       expect(response.output).toBe(text);
       expect(response.tokenUsage).toEqual({ total: 1100, prompt: 100, completion: 1000 });
     });

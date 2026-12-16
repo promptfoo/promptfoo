@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import {
   AIStudioChatProvider,
@@ -452,6 +453,21 @@ describe('AI Studio responses', () => {
       groundingChunks: [first, second],
       groundingSupports: [support],
     });
+  });
+
+  it('rejects a verdict cut off at MAX_TOKENS even if the text is valid JSON', async () => {
+    reply(textChunk('{"pass":false,"reason":"partial"}', { finishReason: 'MAX_TOKENS' }));
+    const result = await runAssertion({
+      assertion: {
+        type: 'not-llm-rubric',
+        gradingMode: 'binary',
+        value: 'Names a bird',
+        provider: chat(),
+      },
+      test: {},
+      providerResponse: { output: 'A robin' },
+    });
+    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
   });
 
   it('flags unsafe output independently from the input', async () => {
