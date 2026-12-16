@@ -240,13 +240,10 @@ export class ResponsesProcessor {
         continue;
       }
 
-      if (context.preserveGradingText && context.multiAgent && !isRootFinalAnswer(item)) {
-        continue;
-      }
-
       // Chat consumers grade assistant output. Hosted activity stays in raw.
       if (
-        (context.preserveGradingText || (context.preserveChatDefaults && !context.multiAgent)) &&
+        (context.preserveGradingText || context.preserveChatDefaults) &&
+        !context.multiAgent &&
         item.type !== 'message' &&
         item.type !== 'reasoning'
       ) {
@@ -260,7 +257,7 @@ export class ResponsesProcessor {
       const processed = await this.processOutputItem(item, context);
       // A turn can pause for tools before the root produces a final answer.
       if (context.multiAgent && !isRootFinalAnswer(item)) {
-        if (item.type === 'function_call' && processed.content) {
+        if (!context.preserveGradingText && item.type === 'function_call' && processed.content) {
           pendingToolOutputs.push(processed.content);
         }
         continue;

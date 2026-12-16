@@ -217,12 +217,17 @@ describe('Responses tool execution status', () => {
         { ...createResponseMessage(text), agent: root, phase: 'final_answer' },
       ],
     });
-    const provider = responses({ passthrough: { multi_agent: { enabled: true } } }, 'gpt-6.2-sol');
+    const lookup = vi.fn(async () => 'child result');
+    const provider = responses(
+      { functionToolCallbacks: { lookup }, passthrough: { multi_agent: { enabled: true } } },
+      'gpt-6.2-sol',
+    );
     const result = await provider.callApi('Grade', {
       vars: {},
       prompt: { raw: 'Grade', label: 'grade' },
       preserveGradingText: true,
     });
+    expect(lookup).toHaveBeenCalledOnce();
     expect(result.output).toBe(text);
   });
 
