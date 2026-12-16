@@ -444,6 +444,10 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     if (!cached && result.tokenUsage && cachedInputTokens !== undefined) {
       result.tokenUsage.cached = cachedInputTokens;
     }
-    return formatAzureResult(result, this.isDefaultTextProvider, body.text?.format?.type);
+    return formatAzureResult(
+      result,
+      this.isDefaultTextProvider,
+      context?.preserveGradingText ? undefined : body.text?.format?.type,
+    );
   }
 }
