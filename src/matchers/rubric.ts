@@ -923,8 +923,10 @@ export async function runJsonGradingPrompt({
   const renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
 
   const defaultProviders = await getDefaultProviders();
-  const defaultProvider =
-    defaultProviders.llmRubricProvider || defaultProviders.gradingJsonProvider;
+  // Specialized rubric providers can require a numeric score in their tool schema.
+  const defaultProvider = binary
+    ? defaultProviders.gradingJsonProvider
+    : defaultProviders.llmRubricProvider || defaultProviders.gradingJsonProvider;
   const finalProvider = await getAndCheckProvider(
     'text',
     grading.provider,

@@ -190,6 +190,22 @@ it.each([
   },
 );
 
+it('uses the default Anthropic text grader for binary verdicts without a score', async () => {
+  const verdict = { pass: true, reason: 'Mentions the refund window' };
+  reply(textResponse(JSON.stringify(verdict)));
+  const result = await cliState.withEnv({ ANTHROPIC_API_KEY: 'test-key' }, () =>
+    matchesLlmRubric('Mentions the refund window', 'Refunds last 30 days.', {}, undefined, {
+      type: 'llm-rubric',
+      gradingMode: 'binary',
+    }),
+  );
+  expect(send).toHaveBeenCalledOnce();
+  const body = await request().json();
+  expect(body.model).toBe(DEFAULT_ANTHROPIC_MODEL);
+  expect(body.tool_choice).toBeUndefined();
+  expect(result).toMatchObject({ ...verdict, score: 1 });
+});
+
 it('keeps the served model when the default rubric matcher returns a Claude verdict', async () => {
   const verdict = { pass: true, score: 1, reason: 'Mentions the refund window' };
   reply({ ...message([{ ...tool, input: verdict }], 'tool_use'), model: servedModel });
