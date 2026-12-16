@@ -470,6 +470,26 @@ describe('AI Studio responses', () => {
     expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
   });
 
+  it('accepts a completed binary verdict with advisory safety ratings', async () => {
+    reply(
+      textChunk('{"pass":true,"reason":"bird"}', {
+        finishReason: 'STOP',
+        safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'LOW' }],
+      }),
+    );
+    const result = await runAssertion({
+      assertion: {
+        type: 'llm-rubric',
+        gradingMode: 'binary',
+        value: 'Names a bird',
+        provider: chat(),
+      },
+      test: {},
+      providerResponse: { output: 'A robin' },
+    });
+    expect(result).toMatchObject({ pass: true, reason: 'bird' });
+  });
+
   it('flags unsafe output independently from the input', async () => {
     reply({
       ...textChunk('answer', {

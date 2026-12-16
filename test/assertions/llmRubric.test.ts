@@ -68,8 +68,9 @@ describe('llm-rubric assertions', () => {
         { finishReason: 'content_filter', output: { pass: false, reason: 'partial' } },
       ],
       [
-        'output flagged',
+        'filtered output with guardrail metadata',
         {
+          finishReason: 'content_filter',
           guardrails: { flagged: true, flaggedOutput: true },
           output: { pass: false, reason: 'partial' },
         },
