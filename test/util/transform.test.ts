@@ -153,3 +153,8 @@ describe('file transforms', () => {
     expect(await transform(ref + ':count', { count: 4 }, context)).toBe(7);
   });
 });
+
+it('accepts explicit single-line returns and preserves thrown errors', async () => {
+  expect(await transform('  return output.toUpperCase()', 'hello', context)).toBe('HELLO');
+  await expect(transform('throw new Error("invalid")', '', context)).rejects.toThrow('invalid');
+});
