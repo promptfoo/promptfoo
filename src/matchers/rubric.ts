@@ -7,9 +7,9 @@ import cliState from '../cliState';
 import { getEnvBool, getEnvInt } from '../envars';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
+import { getFinishFields } from '../providers/finishReason';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
-import { normalizeFinishReason } from '../util/finishReason';
 import { parseFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
 import { extractJsonObjects, safeJsonStringify } from '../util/json';
@@ -774,7 +774,7 @@ export function parseJsonGradingResponse(
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
 
   if (binary) {
-    const finishReason = normalizeFinishReason(resp.finishReason);
+    const { finishReason } = getFinishFields(resp.finishReason);
     if (
       finishReason &&
       ['tool_calls', 'pause_turn', 'length', 'error', 'failed', 'incomplete', 'cancelled'].includes(
