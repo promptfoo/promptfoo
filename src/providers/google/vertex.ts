@@ -1236,7 +1236,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
             truncated = true;
             // MAX_TOKENS is treated as a successful completion with the generated output
             if (candidate.content?.parts) {
-              output = mergeParts(output, formatCandidateContents(candidate));
+              output = mergeParts(
+                output,
+                formatCandidateContents(candidate, context?.preserveGradingText),
+              );
             }
             const outputTokens = datum.usageMetadata?.candidatesTokenCount || 0;
             logger.debug(`Gemini API: MAX_TOKENS reached`, {
@@ -1252,7 +1255,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
               error: `Finish reason ${candidate.finishReason}: ${JSON.stringify(data)}`,
             };
           } else if (candidate.content?.parts) {
-            output = mergeParts(output, formatCandidateContents(candidate));
+            output = mergeParts(
+              output,
+              formatCandidateContents(candidate, context?.preserveGradingText),
+            );
           } else if (candidate.finishReason !== 'STOP') {
             return {
               error: `No output found in response: ${JSON.stringify(data)}`,

@@ -470,6 +470,15 @@ describe('AI Studio responses', () => {
     expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
   });
 
+  it('keeps Gemini thought parts out of binary verdict text', async () => {
+    const text = '{"pass":true,"reason":"bird"}';
+    reply({
+      candidates: [{ content: { parts: [{ text: 'Checking', thought: true }, { text }] } }],
+    });
+    const result = await chat().callApi('Grade', { ...context(), preserveGradingText: true });
+    expect(result.output).toBe(text);
+  });
+
   it('distinguishes a function result from an explicit negative verdict', async () => {
     const lookup = vi.fn(async () => ({ pass: false, reason: 'callback' }));
     reply({
