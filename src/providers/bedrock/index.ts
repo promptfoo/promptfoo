@@ -19,7 +19,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { getChatFinishFields } from '../finishReason';
+import { getChatFinishFields, getFinishFields } from '../finishReason';
 import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import {
   AwsBedrockGenericProvider,
@@ -2745,7 +2745,15 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         return missingGuardrailResult('amazon-bedrock-guardrailAction');
       }
       return {
-        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+        ...(ergo
+          ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
+          : context?.preserveGradingText &&
+            getFinishFields(
+              output?.stop_reason ??
+                output?.stopReason ??
+                output?.finish_reason ??
+                output?.choices?.[0]?.finish_reason,
+            )),
         output: model.output(mergedConfig, output),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),

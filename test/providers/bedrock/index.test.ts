@@ -2031,6 +2031,31 @@ it.each([
   },
 );
 
+it('rejects a token-limited Claude InvokeModel verdict on fresh and cached calls', async () => {
+  const provider = new AwsBedrockCompletionProvider('anthropic.claude-haiku-4-5', {
+    config: { region: 'us-east-1' },
+  });
+  const text = '{"pass":false,"reason":"partial"}';
+  send.mockResolvedValueOnce(
+    reply({
+      content: [{ type: 'text', text }],
+      stop_reason: 'max_tokens',
+      usage: { input_tokens: 10, output_tokens: 8 },
+    }),
+  );
+  useCache();
+  for (const cached of [false, true]) {
+    const result = await runAssertion({
+      assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird', provider },
+      test: {},
+      providerResponse: { output: 'A robin' },
+    });
+    expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+    expect(Boolean(result.metadata?.cachedResponse)).toBe(cached);
+  }
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it.each(['', 'Partial'])(
   'handles token-limited Ergo InvokeModel output %j on live and cached calls',
   async (content) => {
