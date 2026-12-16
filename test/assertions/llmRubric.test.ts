@@ -44,6 +44,13 @@ describe('llm-rubric assertions', () => {
       ['explicit score', { output: { pass: true, reason: 'partial', score: 0.95 } }],
       ['array', { output: '[{"pass":false,"reason":"no"}]' }],
       ['provider error', { error: 'grader unavailable' }],
+      [
+        'refusal with partial output',
+        {
+          isRefusal: true,
+          output: { pass: false, reason: 'partial' },
+        },
+      ],
     ];
 
     describe.each(['llm-rubric', 'not-llm-rubric'] as const)('%s', (type) => {
