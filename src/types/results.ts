@@ -1,5 +1,3 @@
-import type { GradingResult, PromptMetrics } from './index';
-
 export const ResultFailureReason = {
   // The test passed, or we don't know exactly why the test case failed.
   NONE: 0,
@@ -17,10 +15,24 @@ export function isResultFailureReason(value: number): value is ResultFailureReas
   return validResultFailureReasons.has(value);
 }
 
+interface RatingCounts {
+  testPassCount: number;
+  testFailCount: number;
+  testSkipCount?: number;
+  assertPassCount: number;
+  assertFailCount: number;
+  score: number;
+}
+
 /** Apply the same manual override or restoration to saved and optimistic viewer metrics. */
 export function getSkipRatingTransition(
   previous: { failureReason?: number; pass: boolean; score: number },
-  next: GradingResult,
+  next: {
+    pass: boolean;
+    score: number;
+    skipped?: boolean;
+    componentResults?: Array<{ skipped?: boolean; assertion?: { type: string } | null }> | null;
+  },
   humanAssertionType: string,
 ) {
   const wasSkipped = previous.failureReason === ResultFailureReason.SKIPPED;
@@ -44,7 +56,7 @@ export function getSkipRatingTransition(
       : next.pass
         ? ResultFailureReason.NONE
         : ResultFailureReason.ASSERT,
-    update(metrics: PromptMetrics): PromptMetrics {
+    update<T extends RatingCounts>(metrics: T): T {
       return {
         ...metrics,
         testSkipCount: (metrics.testSkipCount ?? 0) + skipDelta,
