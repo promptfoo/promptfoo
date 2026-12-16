@@ -37,10 +37,7 @@ export interface OutputFormat {
   };
 }
 
-// Sonnet 5.5 adds this wire value before the pinned SDK's thinking union includes it.
-export type ClaudeThinkingConfig =
-  | Anthropic.Messages.ThinkingConfigParam
-  | { type: 'between_tools' };
+export type ClaudeThinkingConfig = Anthropic.Messages.ThinkingConfigParam;
 
 /** The reasoning-depth ladder Claude accepts on `output_config.effort`. */
 export type ClaudeEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';

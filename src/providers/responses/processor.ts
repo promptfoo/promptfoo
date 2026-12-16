@@ -72,24 +72,20 @@ function extractMetadata(data: any, processedOutput?: ProcessedOutput): Record<s
  */
 export function getResponsesTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
   if (data.usage) {
+    const promptTokens = data.usage.prompt_tokens || data.usage.input_tokens || 0;
+    const completionTokens = data.usage.completion_tokens || data.usage.output_tokens || 0;
+    const totalTokens = data.usage.total_tokens || promptTokens + completionTokens;
     if (cached) {
-      const totalTokens =
-        data.usage.total_tokens || (data.usage.input_tokens || 0) + (data.usage.output_tokens || 0);
       return { cached: totalTokens, total: totalTokens, numRequests: 1 };
-    } else {
-      const promptTokens = data.usage.prompt_tokens || data.usage.input_tokens || 0;
-      const completionTokens = data.usage.completion_tokens || data.usage.output_tokens || 0;
-      const totalTokens = data.usage.total_tokens || promptTokens + completionTokens;
-      const completionDetails = getOpenAICompletionTokenDetails(data.usage);
-
-      return {
-        total: totalTokens,
-        prompt: promptTokens,
-        completion: completionTokens,
-        numRequests: 1,
-        ...(completionDetails ? { completionDetails } : {}),
-      };
     }
+    const completionDetails = getOpenAICompletionTokenDetails(data.usage);
+    return {
+      total: totalTokens,
+      prompt: promptTokens,
+      completion: completionTokens,
+      numRequests: 1,
+      ...(completionDetails ? { completionDetails } : {}),
+    };
   }
 
   return {};
