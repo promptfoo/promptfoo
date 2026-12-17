@@ -16,7 +16,7 @@ export interface NavMenuCardItem {
 type NavMenuCardProps = { label: string; items: NavMenuCardItem[]; position?: 'left' | 'right' };
 
 export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement {
-  const { label, items, position = 'left' } = props;
+  const { label, items } = props;
 
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
