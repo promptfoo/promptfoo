@@ -177,6 +177,7 @@ it('checks browser origins on Socket.IO handshakes, polling sessions and upgrade
   expect(denied.headers.has('access-control-allow-origin')).toBe(false);
   const allowed = await fetch(endpoint, { headers: { Origin: trusted } });
   expect(allowed.headers.get('access-control-allow-origin')).toBe(trusted);
+  expect(allowed.headers.has('access-control-allow-credentials')).toBe(false);
   const sid = JSON.parse((await allowed.text()).slice(1)).sid;
   const post = await fetch(endpoint + '&sid=' + sid, {
     method: 'POST',

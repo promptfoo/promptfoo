@@ -135,7 +135,7 @@ export function createApp() {
         sendError(res, 403, 'Origin not allowed');
         return;
       }
-      cors({ origin: origins })(req, res, next);
+      cors({ origin: origins, credentials: false })(req, res, next);
     });
   } else {
     app.use(cors());
@@ -415,7 +415,7 @@ export async function startServer(
             callback(new Error('Origin not allowed'));
             return;
           }
-          callback(null, { origin: origins });
+          callback(null, { origin: origins, credentials: false });
         }
       : { origin: '*' },
   });

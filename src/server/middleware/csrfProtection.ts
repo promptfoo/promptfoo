@@ -41,7 +41,7 @@ export function createViewerOriginPolicy() {
     const url = URL.parse(value);
     return url?.origin === value && (url.protocol === 'http:' || url.protocol === 'https:');
   });
-  return ({ origin, host }: IncomingHttpHeaders, port: number | undefined): string[] | null => {
+  return ({ origin, host }: IncomingHttpHeaders, port: number | undefined): string[] | false => {
     if (origin === undefined) {
       // Scripts and SDKs still pass through the existing CSRF middleware.
       return [];
@@ -50,18 +50,18 @@ export function createViewerOriginPolicy() {
       return trusted;
     }
     if (!host || !port) {
-      return null;
+      return false;
     }
     const authority = host.toLowerCase();
     const local = KNOWN_LOCAL_HOSTS.some(
       (alias) => authority === `${alias}:${port}` || (port === 80 && authority === alias),
     );
     if (!local) {
-      return null;
+      return false;
     }
     const suffix = port === 80 ? '' : `:${port}`;
     const aliases = KNOWN_LOCAL_HOSTS.map((alias) => `http://${alias}${suffix}`);
-    return aliases.includes(origin) ? aliases : null;
+    return aliases.includes(origin) ? aliases : false;
   };
 }
 

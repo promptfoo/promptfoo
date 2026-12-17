@@ -20,8 +20,15 @@ it.each([
 ])('allows %s to serve the trusted origin %s', async (host, origin) => {
   const r = await api.get('/health').set('Host', host).set('Origin', origin).expect(200);
   expect(r.headers['access-control-allow-origin']).toBe(origin);
+  expect(r.headers['access-control-allow-credentials']).toBeUndefined();
   expect(r.headers.vary).toContain('Origin');
-  await api.options('/health').set('Host', host).set('Origin', origin).expect(204);
+  const preflight = await api
+    .options('/health')
+    .set('Host', host)
+    .set('Origin', origin)
+    .expect(204);
+  expect(preflight.headers['access-control-allow-origin']).toBe(origin);
+  expect(preflight.headers['access-control-allow-credentials']).toBeUndefined();
 });
 
 it.each([
@@ -41,9 +48,9 @@ it('only accepts local aliases on the listening port, including the default HTTP
   expect(policy).toBeDefined();
   const local = { host: '127.0.0.1:15500', origin: 'http://localhost:15500' };
   expect(policy?.(local, 15500)).toContain(local.origin);
-  expect(policy?.(local, 15501)).toBeNull();
-  expect(policy?.(local, undefined)).toBeNull();
-  expect(policy?.({ ...local, host: 'other.example:15500' }, 15500)).toBeNull();
+  expect(policy?.(local, 15501)).toBe(false);
+  expect(policy?.(local, undefined)).toBe(false);
+  expect(policy?.({ ...local, host: 'other.example:15500' }, 15500)).toBe(false);
   for (const host of ['localhost', 'LOCALHOST:80']) {
     expect(policy?.({ host, origin: 'http://[::1]' }, 80)).toContain('http://[::1]');
   }
