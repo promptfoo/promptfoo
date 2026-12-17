@@ -3,6 +3,7 @@ import readline from 'readline';
 
 import { afterEach, expect, it, vi } from 'vitest';
 import { promptUser, promptYesNo } from '../../src/util/readline';
+import { throwsValue } from './throwing';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -40,9 +41,7 @@ it('rejects and closes the interface on an input error', async () => {
 
 it('propagates interface creation failures', async () => {
   const error = new Error('Creation failed');
-  vi.spyOn(readline, 'createInterface').mockImplementation(() => {
-    throw error;
-  });
+  vi.spyOn(readline, 'createInterface').mockImplementation(throwsValue(error));
   await expect(promptUser('City?')).rejects.toBe(error);
 });
 

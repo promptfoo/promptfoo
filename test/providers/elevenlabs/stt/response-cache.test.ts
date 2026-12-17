@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { statSync, utimesSync, writeFileSync } from 'node:fs';
 
-import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled } from '../../../../src/cache';
 import { ElevenLabsSTTProvider } from '../../../../src/providers/elevenlabs/stt';
+import { cachedOutput, uncachedOutput } from '../../../factories/literalFixtures';
 import { mockHttp } from '../../mockHttp';
 import { withCompletedCache } from '../../openai/shared';
 import { audioFile } from '../fixtures';
@@ -14,19 +15,17 @@ const text = 'hello world';
 const referenceText = 'goodbye world';
 
 describe('ElevenLabs transcript cache', () => {
-  const send = mockHttp('ELEVENLABS_');
-  aroundEach(withCompletedCache);
+  const send = mockHttp('ELEVENLABS_', withCompletedCache);
   let file: string;
   beforeEach(() => {
     file = audioFile();
     send.mockImplementation(async () => Response.json({ text }));
   });
 
-  function transcribe(config: Partial<ElevenLabsSTTConfig> = {}) {
-    return new ElevenLabsSTTProvider('elevenlabs:stt', {
+  const transcribe = (config: Partial<ElevenLabsSTTConfig> = {}) =>
+    new ElevenLabsSTTProvider('elevenlabs:stt', {
       config: { apiKey: 'secret', ...config },
     }).callApi(file);
-  }
 
   it('replays the full response only for the requested WER settings and reference', async () => {
     const ungraded = await transcribe({ referenceText: text });
@@ -36,24 +35,18 @@ describe('ElevenLabs transcript cache', () => {
     expect(graded.metadata?.wer).toMatchObject({ wer: 0, correct: 2, totalWords: 2 });
     const config = { referenceText, calculateWER: true };
     const mismatch = await transcribe(config);
-    expect(mismatch.metadata?.wer).toMatchObject({
-      wer: 0.5,
-      substitutions: 1,
-      details: { reference: referenceText, hypothesis: text },
-    });
+    const details = { reference: referenceText, hypothesis: text };
+    expect(mismatch.metadata?.wer).toMatchObject({ wer: 0.5, substitutions: 1, details });
     expect(await transcribe(config)).toEqual({ ...mismatch, cached: true });
     expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('bypasses reads and writes when provider caching is disabled', async () => {
     expect(await transcribe({ cache: false })).toMatchObject({ cached: false });
-    expect(await transcribe()).toMatchObject({ output: text, cached: false });
+    expect(await transcribe()).toMatchObject(uncachedOutput(text));
     send.mockResolvedValueOnce(Response.json({ text: 'fresh transcript' }));
-    expect(await transcribe({ cache: false })).toMatchObject({
-      output: 'fresh transcript',
-      cached: false,
-    });
-    expect(await transcribe()).toMatchObject({ output: text, cached: true });
+    expect(await transcribe({ cache: false })).toMatchObject(uncachedOutput('fresh transcript'));
+    expect(await transcribe()).toMatchObject(cachedOutput(text));
     expect(send).toHaveBeenCalledTimes(3);
   });
 
@@ -85,7 +78,7 @@ describe('ElevenLabs transcript cache', () => {
     writeFileSync(file, 'new speech');
     utimesSync(file, 123, 123);
     send.mockResolvedValueOnce(Response.json({ text: 'replacement' }));
-    expect(await transcribe()).toMatchObject({ output: 'replacement', cached: false });
+    expect(await transcribe()).toMatchObject(uncachedOutput('replacement'));
   });
 
   it.each([
@@ -109,7 +102,7 @@ describe('ElevenLabs transcript cache', () => {
     const cache = await getCache();
     await cache.set(key, { output: 'old transcript', cost: 0, metadata: { wer: { wer: 0 } } });
     const result = await transcribe(config);
-    expect(result).toMatchObject({ output: text, cached: false });
+    expect(result).toMatchObject(uncachedOutput(text));
     expect(result).not.toHaveProperty('cost');
     if (config.calculateWER) {
       expect(result.metadata?.wer).toMatchObject({ wer: 0.5 });

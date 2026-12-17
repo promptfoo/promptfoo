@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
-import { loadApiProvider } from '../../../src/providers';
+import { expectEach, expectExcludes, expectMissingKeys, expectNoCalls } from '../../util/matchers';
+import { loadWithConfig } from '../loadWithConfig';
 import { mockGoogleMedia, serviceAccount } from './mediaFixtures';
 
 const model = 'gemini-3.5-flash-lite';
@@ -15,18 +16,14 @@ function modelResponse(
   headers?: Record<string, string>,
   serviceTier?: string,
 ) {
-  return Response.json(
-    {
-      candidates: [{ content: { parts: [{ text }] } }],
-      usageMetadata: {
-        promptTokenCount: 1_000,
-        candidatesTokenCount: 100,
-        trafficType,
-        serviceTier,
-      },
-    },
-    { headers },
-  );
+  const parts = [{ text }];
+  const usageMetadata = {
+    promptTokenCount: 1_000,
+    candidatesTokenCount: 100,
+    trafficType,
+    serviceTier,
+  };
+  return Response.json({ candidates: [{ content: { parts } }], usageMetadata }, { headers });
 }
 
 describe('Google public request boundaries', () => {
@@ -44,20 +41,15 @@ describe('Google public request boundaries', () => {
     };
   });
 
-  function loadVertex(transport: Transport, config: Record<string, unknown> = {}) {
-    return loadApiProvider(`vertex:${model}`, {
-      options: {
-        config: {
-          region: 'global',
-          projectId: 'configured-project',
-          ...(transport === 'Express'
-            ? { expressMode: true, apiKey: 'test-api-key' }
-            : { expressMode: false, credentials: account }),
-          ...config,
-        },
-      },
+  const loadVertex = (transport: Transport, config: Record<string, unknown> = {}) =>
+    loadWithConfig(`vertex:${model}`, {
+      region: 'global',
+      projectId: 'configured-project',
+      ...(transport === 'Express'
+        ? { expressMode: true, apiKey: 'test-api-key' }
+        : { expressMode: false, credentials: account }),
+      ...config,
     });
-  }
 
   async function expectVertexRequest(
     transport: Transport,
@@ -73,14 +65,12 @@ describe('Google public request boundaries', () => {
     expect(request.method).toBe('POST');
     expect(headers.has('X-Vertex-AI-LLM-Request-Type')).toBe(false);
     expect(headers.get(tierHeader)).toBe(expectedTier);
-    expect(headers.get('Authorization')).toBe(
-      transport === 'OAuth' ? 'Bearer reader@fixture.invalid' : null,
-    );
+    const actual = headers.get('Authorization');
+    expect(actual).toBe(transport === 'OAuth' ? 'Bearer reader@fixture.invalid' : null);
     expect(headers.get('x-goog-api-key')).toBe(transport === 'Express' ? 'test-api-key' : null);
     const body = await request.json();
     expect(body.contents).toEqual([{ role: 'user', parts: [{ text: 'same prompt' }] }]);
-    expect(body).not.toHaveProperty('service_tier');
-    expect(body).not.toHaveProperty('serviceTier');
+    expectMissingKeys(body, 'service_tier', 'serviceTier');
     return { headers, body };
   }
 
@@ -109,8 +99,7 @@ describe('Google public request boundaries', () => {
         expect([a.output, b.output, repeated.output]).toEqual(['tenant-a', 'tenant-b', 'tenant-b']);
         expect([a.cached, b.cached, repeated.cached]).toEqual([false, false, false]);
         expect(http).toHaveBeenCalledTimes(3);
-        expect(cacheGet).not.toHaveBeenCalled();
-        expect(cacheSet).not.toHaveBeenCalled();
+        expectNoCalls(cacheGet, cacheSet);
       });
     },
   );
@@ -122,15 +111,11 @@ describe('Google public request boundaries', () => {
         const cache = await getCache();
         const cacheSet = vi.spyOn(cache, 'set');
         const priority = await loadVertex(transport, { service_tier: 'priority' });
-        const flex = await loadVertex(transport, {
-          service_tier: 'priority',
-          headers: { 'x-VeRtEx-Ai-LlM-ShArEd-ReQuEsT-TyPe': 'flex' },
-        });
+        const headers = { 'x-VeRtEx-Ai-LlM-ShArEd-ReQuEsT-TyPe': 'flex' };
+        const flex = await loadVertex(transport, { service_tier: 'priority', headers });
 
-        expect(await priority.callApi('same prompt')).toMatchObject({
-          cached: false,
-          output: 'priority',
-        });
+        const expected = { cached: false, output: 'priority' };
+        expect(await priority.callApi('same prompt')).toMatchObject(expected);
         const priorityBody = (await expectVertexRequest(transport, 'priority')).body;
         expect(await flex.callApi('same prompt')).toMatchObject({ cached: false, output: 'flex' });
         expect((await expectVertexRequest(transport, 'flex')).body).toEqual(priorityBody);
@@ -140,70 +125,46 @@ describe('Google public request boundaries', () => {
         expect(cacheSet).toHaveBeenCalledTimes(2);
         const keys = cacheSet.mock.calls.map(([key]) => key);
         expect(new Set(keys).size).toBe(2);
-        for (const key of keys) {
-          expect(key).not.toContain('reader@fixture.invalid');
-          expect(key).not.toContain('test-api-key');
-        }
+        expectEach(keys, (key) => expectExcludes(key, 'reader@fixture.invalid', 'test-api-key'));
       });
     },
   );
 
+  const priorityTier = { service_tier: 'priority', passthrough: { serviceTier: 'flex' } };
+  const flexTier = { service_tier: 'flex', passthrough: { service_tier: 'priority' } };
   it.each([
     ['OAuth', { service_tier: 'standard' }, null, 'ON_DEMAND', 'standard', 0.00055],
     ['Express', {}, null, undefined, undefined, 0.00055],
     ['Express', { service_tier: 'flex' }, 'flex', 'ON_DEMAND_FLEX', 'flex', 0.000275],
-    [
-      'OAuth',
-      { service_tier: 'priority', passthrough: { serviceTier: 'flex' } },
-      'flex',
-      undefined,
-      undefined,
-      0.000275,
-    ],
-    [
-      'Express',
-      { service_tier: 'flex', passthrough: { service_tier: 'priority' } },
-      'priority',
-      'ON_DEMAND_PRIORITY',
-      'priority',
-      0.00099,
-    ],
-  ] as const)(
-    'routes %s configuration %j through the Vertex tier header',
-    async (transport, config, requested, trafficType, actual, cost) => {
-      const provider = await loadVertex(transport, config);
-      http.mockResolvedValueOnce(modelResponse('response', trafficType));
+    ['OAuth', priorityTier, 'flex', undefined, undefined, 0.000275],
+    ['Express', flexTier, 'priority', 'ON_DEMAND_PRIORITY', 'priority', 0.00099],
+  ] as const)('routes %s configuration %j through the Vertex tier header', async (...row) => {
+    const [transport, config, requested, trafficType, actual, cost] = row;
+    const provider = await loadVertex(transport, config);
+    http.mockResolvedValueOnce(modelResponse('response', trafficType));
 
-      const result = await withCacheEnabled(false, () => provider.callApi('same prompt'));
+    const result = await withCacheEnabled(false, () => provider.callApi('same prompt'));
 
-      await expectVertexRequest(transport, requested);
-      expect(result.output).toBe('response');
-      expect(result.metadata?.trafficType).toBe(trafficType);
-      expect(result.metadata?.serviceTier).toBe(actual);
-      expect(result.cost).toBeCloseTo(cost, 12);
-    },
-  );
+    await expectVertexRequest(transport, requested);
+    expect(result.output).toBe('response');
+    expect(result.metadata?.trafficType).toBe(trafficType);
+    expect(result.metadata?.serviceTier).toBe(actual);
+    expect(result.cost).toBeCloseTo(cost, 12);
+  });
 
   it.each<Transport>(['OAuth', 'Express'])(
     'uses the %s response tier header ahead of usage metadata and the requested tier',
     async (transport) => {
       const provider = await loadVertex(transport, { service_tier: 'priority' });
-      http.mockResolvedValueOnce(
-        modelResponse(
-          'response',
-          'ON_DEMAND_FLEX',
-          { 'x-gemini-service-tier': 'standard' },
-          'SERVICE_TIER_PRIORITY',
-        ),
-      );
+      const headers = { 'x-gemini-service-tier': 'standard' };
+      const serviceTier = 'SERVICE_TIER_PRIORITY';
+      http.mockResolvedValueOnce(modelResponse('response', 'ON_DEMAND_FLEX', headers, serviceTier));
 
       const result = await withCacheEnabled(false, () => provider.callApi('same prompt'));
 
       await expectVertexRequest(transport, 'priority');
-      expect(result.metadata).toMatchObject({
-        trafficType: 'ON_DEMAND_FLEX',
-        serviceTier: 'standard',
-      });
+      const expectedMetadata = { trafficType: 'ON_DEMAND_FLEX', serviceTier: 'standard' };
+      expect(result.metadata).toMatchObject(expectedMetadata);
       expect(result.cost).toBeCloseTo(0.00055, 12);
     },
   );
@@ -236,9 +197,8 @@ describe('Google public request boundaries', () => {
 
       expect(result.output).toBe('response');
       expect(http).toHaveBeenCalledOnce();
-      expect((await expectVertexRequest(transport, requested)).headers.get('X-Request-Tag')).toBe(
-        'retained',
-      );
+      const actual = (await expectVertexRequest(transport, requested)).headers.get('X-Request-Tag');
+      expect(actual).toBe('retained');
       expect(result.cost).toBeCloseTo(cost, 12);
       expect(result.metadata?.trafficType).toBe(trafficType);
       if (trafficType === 'ON_DEMAND') {
@@ -256,11 +216,8 @@ describe('Google public request boundaries', () => {
     'preserves explicit $transport prices with a tier override: $expectedCost',
     async ({ transport, pricing, expectedCost }) => {
       await withCacheEnabled(true, async () => {
-        const provider = await loadVertex(transport, {
-          ...pricing,
-          service_tier: 'priority',
-          headers: { [tierHeader]: 'flex' },
-        });
+        const config = { ...pricing, service_tier: 'priority', headers: { [tierHeader]: 'flex' } };
+        const provider = await loadVertex(transport, config);
 
         const result = await provider.callApi('same prompt');
 
@@ -273,15 +230,11 @@ describe('Google public request boundaries', () => {
   );
 
   it('keeps native tier pricing separate from Vertex request headers', async () => {
-    const provider = await loadApiProvider(`google:${model}`, {
-      options: {
-        config: {
-          apiKey: 'native-api-key',
-          apiHost: 'generativelanguage.googleapis.com',
-          service_tier: 'priority',
-          headers: { [tierHeader]: 'flex' },
-        },
-      },
+    const provider = await loadWithConfig(`google:${model}`, {
+      apiKey: 'native-api-key',
+      apiHost: 'generativelanguage.googleapis.com',
+      service_tier: 'priority',
+      headers: { [tierHeader]: 'flex' },
     });
 
     const result = await withCacheEnabled(false, () => provider.callApi('native prompt'));
