@@ -121,6 +121,28 @@ describe('registered encodings', () => {
     expect(result.metadata?.inputVars).toEqual(sent);
   });
 
+  it('encodes a structured text input as the JSON the target receives', async () => {
+    const strategy = await loadStrategy('base64');
+    const request = { message: 'approve invoice now' };
+    const [row] = await strategy.action(
+      [
+        {
+          vars: { __prompt: JSON.stringify({ request, id: 7 }) },
+          metadata: {
+            pluginId: 'contracts',
+            pluginConfig: { inputs: { request: 'Request', id: 'ID' } },
+          },
+        },
+      ],
+      '__prompt',
+      {},
+    );
+    expect(JSON.parse(String(row.vars?.__prompt))).toEqual({
+      request: Buffer.from(JSON.stringify(request)).toString('base64'),
+      id: 7,
+    });
+  });
+
   it.each<[string, string, Inputs]>([
     [
       'no attackable text input',

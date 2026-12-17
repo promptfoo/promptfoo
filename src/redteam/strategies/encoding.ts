@@ -32,8 +32,15 @@ function encodeMultiInputPrompt(
     const value = fields[key];
     const attackableText =
       typeof input === 'string' || ((input.type ?? 'text') === 'text' && !input.config?.benign);
-    if (attackableText && typeof value === 'string') {
-      encodedFields[key] = transform(value);
+    // The target receives structured values as JSON, so encode that text.
+    const text =
+      typeof value === 'string'
+        ? value
+        : value !== null && typeof value === 'object'
+          ? JSON.stringify(value)
+          : undefined;
+    if (attackableText && text !== undefined) {
+      encodedFields[key] = transform(text);
     }
   }
   if (Object.keys(encodedFields).length === 0) {
