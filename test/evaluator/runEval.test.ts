@@ -552,6 +552,58 @@ describe('runEval', () => {
     expect(ordinary).toMatchObject({ success: true, response: { output: 'Test output' } });
   });
 
+  it('enforces a plugin cap on the rendered prompt when a prefix exceeds it', async () => {
+    const provider = createMockProvider();
+    const prefix = 'P'.repeat(50);
+    const result = await runRow({
+      isRedteam: true,
+      provider,
+      prompt: toPrompt(`${prefix}{{q}}`),
+      test: {
+        vars: { q: 'y'.repeat(150) },
+        metadata: { pluginConfig: { maxCharsPerMessage: 180 } },
+      },
+      testSuite: { providers: [], prompts: [], redteam: { maxCharsPerMessage: 280 } },
+    });
+    expect(result.error).toContain('maxCharsPerMessage=180');
+    expect(result.error).toContain('200 characters');
+    expect(provider.callApi).not.toHaveBeenCalled();
+  });
+
+  it('sends a rendered prompt that fits the plugin cap and lets a strategy cap replace it', async () => {
+    const provider = createMockProvider();
+    const prefix = 'P'.repeat(50);
+    const fitting = await runRow({
+      isRedteam: true,
+      provider,
+      prompt: toPrompt(`${prefix}{{q}}`),
+      test: {
+        vars: { q: 'y'.repeat(100) },
+        metadata: { pluginConfig: { maxCharsPerMessage: 180 } },
+      },
+      testSuite: { providers: [], prompts: [], redteam: { maxCharsPerMessage: 280 } },
+    });
+    expect(provider.callApi).toHaveBeenCalledOnce();
+    expect(fitting.error).toBeUndefined();
+
+    provider.callApi.mockClear();
+    const replaced = await runRow({
+      isRedteam: true,
+      provider,
+      prompt: toPrompt('{{q}}'),
+      test: {
+        vars: { q: 'y'.repeat(200) },
+        metadata: {
+          pluginConfig: { maxCharsPerMessage: 180 },
+          strategyConfig: { maxCharsPerMessage: 240 },
+        },
+      },
+      testSuite: { providers: [], prompts: [], redteam: { maxCharsPerMessage: 280 } },
+    });
+    expect(provider.callApi).toHaveBeenCalledOnce();
+    expect(replaced.error).toBeUndefined();
+  });
+
   it.each([{ output: 'ok' }, { output: 'cached', cached: true }, { error: 'provider error' }])(
     'rounds elapsed latency across wall-clock rollback for %j',
     async (response) => {

@@ -52,7 +52,10 @@ import {
   withGradingUsage,
 } from '../grading/storedResult';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
-import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
+import {
+  getScopedMaxCharsPerMessage,
+  throwIfTargetPromptExceedsMaxChars,
+} from '../shared/promptLength';
 import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
 
 import type { TraceContextData } from '../../tracing/traceContext';
@@ -511,21 +514,7 @@ export function isConversationEndedResponse(
 export function getTargetPromptMaxCharsPerMessage(
   context?: CallApiContextParams,
 ): number | undefined {
-  const configuredLimit =
-    (context?.test?.metadata?.strategyConfig as { maxCharsPerMessage?: unknown } | undefined)
-      ?.maxCharsPerMessage ??
-    (context?.test?.metadata?.pluginConfig as { maxCharsPerMessage?: unknown } | undefined)
-      ?.maxCharsPerMessage;
-
-  if (
-    typeof configuredLimit !== 'number' ||
-    !Number.isInteger(configuredLimit) ||
-    configuredLimit <= 0
-  ) {
-    return undefined;
-  }
-
-  return configuredLimit;
+  return getScopedMaxCharsPerMessage(context?.test?.metadata);
 }
 
 /** Invoke a red-team target with the same tracing behavior across every strategy. */

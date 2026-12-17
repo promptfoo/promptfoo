@@ -16,6 +16,21 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0;
 }
 
+/**
+ * Strategy metadata replaces plugin metadata. An invalid value is absent, so the
+ * caller still applies the global ceiling.
+ */
+export function getScopedMaxCharsPerMessage(
+  metadata?: Record<string, any> | null,
+): number | undefined {
+  const configuredLimit =
+    (metadata?.strategyConfig as { maxCharsPerMessage?: unknown } | undefined)
+      ?.maxCharsPerMessage ??
+    (metadata?.pluginConfig as { maxCharsPerMessage?: unknown } | undefined)?.maxCharsPerMessage;
+
+  return isPositiveInteger(configuredLimit) ? configuredLimit : undefined;
+}
+
 /** Smallest configured cap. Missing and invalid values are ignored. */
 export function tightestMaxCharsPerMessage(
   ...limits: Array<number | undefined>

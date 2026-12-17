@@ -10,7 +10,11 @@ import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
-import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
+import {
+  getScopedMaxCharsPerMessage,
+  throwIfTargetPromptExceedsMaxChars,
+  tightestMaxCharsPerMessage,
+} from '../redteam/shared/promptLength';
 import { getSessionId } from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
@@ -426,7 +430,15 @@ async function renderRunEvalPrompt({
     skipRenderVars,
   );
   if (isRedteam) {
-    throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
+    // Basic tests and static strategies call the target from here. A stored
+    // strategy cap replaces the plugin cap, and the suite cap stays a ceiling.
+    throwIfTargetPromptExceedsMaxChars(
+      renderedPrompt,
+      tightestMaxCharsPerMessage(
+        testSuite?.redteam?.maxCharsPerMessage,
+        getScopedMaxCharsPerMessage(test.metadata),
+      ),
+    );
   }
   const promptConfig = mergeProviderPromptConfig(promptForRender.config, test.options);
   const setup = createRunEvalSetup({ provider, prompt: promptForRender, promptConfig, vars });

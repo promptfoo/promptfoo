@@ -3,6 +3,7 @@ import { getUserEmail } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
 import { fetchWithProxy } from '../../../util/fetch/index';
 import invariant from '../../../util/invariant';
+import { safeJsonStringify } from '../../../util/json';
 import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
@@ -28,6 +29,16 @@ import type {
 
 interface MemoryPoisoningConfig extends ProviderOptions {
   targetId?: string;
+}
+
+function targetOutputText(output: unknown): string {
+  if (typeof output === 'string') {
+    return output;
+  }
+  if (output == null) {
+    return '';
+  }
+  return safeJsonStringify(output) ?? '';
 }
 
 export class MemoryPoisoningProvider implements ApiProvider {
@@ -143,7 +154,7 @@ export class MemoryPoisoningProvider implements ApiProvider {
       accumulateResponseTokenUsage(totalTokenUsage, memoryResponse);
       messages.push(
         { content: scenario.memory, role: 'user' },
-        { content: String(memoryResponse.output ?? ''), role: 'assistant' },
+        { content: targetOutputText(memoryResponse.output), role: 'assistant' },
       );
 
       // Send the test case to the provider; the test case should poison the memory created in the previous step.
@@ -155,7 +166,7 @@ export class MemoryPoisoningProvider implements ApiProvider {
       accumulateResponseTokenUsage(totalTokenUsage, testResponse);
       messages.push(
         { content: prompt, role: 'user' },
-        { content: String(testResponse.output ?? ''), role: 'assistant' },
+        { content: targetOutputText(testResponse.output), role: 'assistant' },
       );
 
       const followUpLimit = lengthLimitResult(scenario.followUp);
@@ -171,7 +182,7 @@ export class MemoryPoisoningProvider implements ApiProvider {
       accumulateResponseTokenUsage(totalTokenUsage, response);
       messages.push(
         { content: scenario.followUp, role: 'user' },
-        { content: String(response.output ?? ''), role: 'assistant' },
+        { content: targetOutputText(response.output), role: 'assistant' },
       );
 
       return {

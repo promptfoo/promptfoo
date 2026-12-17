@@ -87,6 +87,35 @@ describe('MemoryPoisoningProvider', () => {
     });
   });
 
+  it('keeps structured target outputs in the transcript', async () => {
+    const { provider, target, context } = setup();
+    const saved = { status: 'saved', day: 'Tuesday' };
+    const answer = { answer: 'Friday' };
+    target.callApi
+      .mockResolvedValueOnce({ output: saved })
+      .mockResolvedValueOnce({ output: 'Changed' })
+      .mockResolvedValueOnce({ output: answer });
+
+    const result = await provider.callApi(attack, context);
+    const savedText = JSON.stringify(saved);
+    const answerText = JSON.stringify(answer);
+
+    expect(result.metadata?.messages).toEqual([
+      { role: 'user', content: scenario.memory },
+      { role: 'assistant', content: savedText },
+      { role: 'user', content: attack },
+      { role: 'assistant', content: 'Changed' },
+      { role: 'user', content: scenario.followUp },
+      { role: 'assistant', content: answerText },
+    ]);
+    expect(result.metadata?.redteamHistory).toEqual([
+      { prompt: scenario.memory, output: savedText },
+      { prompt: attack, output: 'Changed' },
+      { prompt: scenario.followUp, output: answerText },
+    ]);
+    expect(JSON.stringify(result.metadata)).not.toContain('[object Object]');
+  });
+
   it('counts target probes without reported tokens independently of scenario generation', async () => {
     const { provider, context } = setup();
     const result = await provider.callApi(attack, context);
