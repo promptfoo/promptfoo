@@ -123,3 +123,18 @@ it.each(['average', 'sum'])('retains fractional and zero weights with %s', async
     totalWeight: 0.5,
   });
 });
+
+it('ignores zero-weight assertions when ranking outputs', async () => {
+  const measurement = (score: number): GradingResult => ({
+    pass: true,
+    score,
+    reason: 'ok',
+    assertion: { type: 'icontains', value: 'sorry', metric: 'apology', weight: 0 },
+  });
+  const result = await rank([
+    target(grade('contains', 1), measurement(0)),
+    target(grade('contains', 1), measurement(1)),
+  ]);
+  expect(result.map((r) => r.pass)).toEqual([true, false]);
+  expect(result[0].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1 });
+});
