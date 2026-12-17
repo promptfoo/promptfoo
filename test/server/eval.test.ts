@@ -51,6 +51,43 @@ afterEach(async () => {
   await clearEvalTables(clearStandaloneEvalCache);
 });
 
+it.each([
+  [{}, 'table'],
+  [{ table: {} }, 'head'],
+  [{ table: { head: {} } }, 'prompts'],
+  [{ table: { head: { prompts: 'invalid' } } }, 'prompts'],
+] as const)('rejects incomplete legacy save %j before persistence', async (results, field) => {
+  isolateSignalFile();
+  const db = await getDb();
+  const before = await db.all('SELECT id FROM evals');
+  const { body } = await api
+    .post('/api/eval')
+    .send({ data: { config: {}, results } })
+    .expect(400);
+  expect(body.error).toContain(field);
+  expect(await db.all('SELECT id FROM evals')).toEqual(before);
+  expect(existsSync(getDbSignalPath())).toBe(false);
+});
+
+it.each([{ testIdx: -1 }, { promptIdx: 0.5 }, { testIdx: '0' }, { promptIdx: null }])(
+  'rejects invalid v4 result indices %j without saving partial rows',
+  async (indices) => {
+    isolateSignalFile();
+    const db = await getDb();
+    const before = await db.all('SELECT id FROM evals');
+    const { body } = await api
+      .post('/api/eval')
+      .send({
+        config: {},
+        results: [createEvaluateResult(), { ...createEvaluateResult(), ...indices }],
+      })
+      .expect(400);
+    expect(body.error).toContain(Object.keys(indices)[0]);
+    expect(await db.all('SELECT id FROM evals')).toEqual(before);
+    expect(existsSync(getDbSignalPath())).toBe(false);
+  },
+);
+
 it('accepts a v3 share and preserves its stored responses and table', async () => {
   const { results, config } = oldStyleEval();
   const response = await api.post('/api/eval').send({ data: { results, config } }).expect(200);
@@ -131,6 +168,7 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
 });
 
 it('keeps v4 trace links and answers across the initial save and two appended chunks', async () => {
+  isolateSignalFile();
   const initial = {
     testIdx: 0,
     traceId: 'trace-0',
@@ -157,6 +195,7 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
     })
     .expect(200);
   const { id } = response.body;
+  expect(readSignalEvalId()).toBe(id);
   for (const row of [appended, final]) {
     await api
       .post('/api/eval/' + id + '/results')

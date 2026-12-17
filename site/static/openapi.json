@@ -2230,6 +2230,7 @@
         "operationId": "saveEval",
         "tags": ["Eval"],
         "summary": "Save an evaluation result",
+        "description": "Legacy v3 saves require data.results.table.head.prompts. For v4 saves, provide config and results. Each row requires nonnegative integer promptIdx and testIdx values. An empty array is allowed for chunked uploads.",
         "requestBody": {
           "description": "JSON request body",
           "required": true,
@@ -2241,7 +2242,31 @@
                   "data": {
                     "type": "object",
                     "properties": {
-                      "results": { "type": "object", "additionalProperties": {} },
+                      "results": {
+                        "type": "object",
+                        "properties": {
+                          "table": {
+                            "type": "object",
+                            "properties": {
+                              "head": {
+                                "type": "object",
+                                "properties": {
+                                  "prompts": {
+                                    "type": "array",
+                                    "items": { "type": "object", "additionalProperties": {} }
+                                  }
+                                },
+                                "required": ["prompts"],
+                                "additionalProperties": {}
+                              }
+                            },
+                            "required": ["head"],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": ["table"],
+                        "additionalProperties": {}
+                      },
                       "config": { "type": "object", "additionalProperties": {} }
                     },
                     "required": ["results", "config"],
@@ -2254,7 +2279,15 @@
                   },
                   "results": {
                     "type": "array",
-                    "items": { "type": "object", "additionalProperties": {} }
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "promptIdx": { "type": "integer", "minimum": 0 },
+                        "testIdx": { "type": "integer", "minimum": 0 }
+                      },
+                      "required": ["promptIdx", "testIdx"],
+                      "additionalProperties": {}
+                    }
                   },
                   "author": { "type": ["string", "null"] },
                   "createdAt": { "oneOf": [{ "type": "string" }, { "type": "number" }] },

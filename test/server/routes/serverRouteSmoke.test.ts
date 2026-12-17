@@ -90,7 +90,7 @@ const smokeCases: SmokeCase[] = [
     400,
     { path: '/api/eval/eval-1/results/result-1/rating', body: {} },
   ],
-  ['post', '/api/eval', 400, { body: {} }],
+  ['post', '/api/eval', 400, { body: { data: { config: {}, results: {} } } }],
   ['delete', '/api/eval', 400, { body: { ids: [] } }],
   [
     'post',
