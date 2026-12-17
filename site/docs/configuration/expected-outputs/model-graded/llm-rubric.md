@@ -177,6 +177,8 @@ assert:
 
 The same shape works under `defaultTest.options.provider` and `test.options.provider`.
 
+To check grader repeatability, use `echo` to return a fixed answer and run `promptfoo eval --repeat 5 --no-cache`. Exclude execution and grader errors before comparing verdicts for each answer. See the [grader repeatability example](https://github.com/promptfoo/promptfoo/tree/main/examples/grader-repeatability).
+
 Provider precedence is exact: `assertion.provider` overrides `test.options.provider`, which
 overrides `defaultTest.options.provider`. If your default grader is a full object with `config`, do
 not add a shorthand `provider: openai:gpt-6-sol` on the assertion unless you also repeat the full
