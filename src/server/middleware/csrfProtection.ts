@@ -8,16 +8,10 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 // Hostnames that all resolve to the local machine.
 // Requests between these are treated as same-origin equivalent.
-const KNOWN_LOCAL_HOSTS = new Set([
-  'localhost',
-  '127.0.0.1',
-  '[::1]',
-  '::1',
-  'local.promptfoo.app',
-]);
+const KNOWN_LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', 'local.promptfoo.app']);
 
 function isLocalHost(hostname: string): boolean {
-  return KNOWN_LOCAL_HOSTS.has(hostname);
+  return hostname === '::1' || KNOWN_LOCAL_HOSTS.has(hostname);
 }
 
 function getAllowedOrigins(): Set<string> {
@@ -37,43 +31,36 @@ function stripPort(host: string): string {
   return host.replace(/:\d+$/, '');
 }
 
-// A separate opt-in check for both reads and writes. Keep the existing CSRF rules
-// below in force, including for clients that omit Origin.
-export function createViewerOriginCheck() {
+// Build the CORS list from the server authority and operator settings. Never
+// reflect an arbitrary Origin or infer a proxy's public URL from forwarded headers.
+export function createViewerOriginPolicy() {
   if (!getEnvBool('PROMPTFOO_VIEWER_STRICT_ORIGINS')) {
     return undefined;
   }
-  const allowed = getAllowedOrigins();
-  return ({ origin, host }: IncomingHttpHeaders): boolean => {
+  const trusted = [...getAllowedOrigins()].filter((value) => {
+    const url = URL.parse(value);
+    return url?.origin === value && (url.protocol === 'http:' || url.protocol === 'https:');
+  });
+  return ({ origin, host }: IncomingHttpHeaders): string[] | null => {
     if (origin === undefined) {
-      return true;
+      // Scripts and SDKs still pass through the existing CSRF middleware.
+      return [];
     }
-    try {
-      const source = new URL(origin);
-      // The browser sends a serialized origin, never a URL with credentials or a path.
-      if (source.origin !== origin || !['http:', 'https:'].includes(source.protocol)) {
-        return false;
+    const origins = [...trusted];
+    // The viewer serves HTTP. TLS terminators must opt in with their exact origin.
+    const authority = host?.toLowerCase();
+    const target = authority && URL.parse(`http://${authority}`);
+    if (target && (target.host === authority || target.hostname + ':80' === authority)) {
+      if (isLocalHost(target.hostname)) {
+        const port = target.port ? ':' + target.port : '';
+        for (const alias of KNOWN_LOCAL_HOSTS) {
+          origins.push(`http://${alias}${port}`);
+        }
+      } else {
+        origins.push(target.origin);
       }
-      if (allowed.has(origin)) {
-        return true;
-      }
-      // The viewer itself serves HTTP. TLS terminators can allowlist their exact
-      // public origin without trusting client-supplied forwarding headers.
-      if (!host || source.protocol !== 'http:') {
-        return false;
-      }
-      const target = new URL(`http://${host}`);
-      if (target.host !== host.toLowerCase() && target.hostname + ':80' !== host.toLowerCase()) {
-        return false;
-      }
-      return (
-        source.port === target.port &&
-        (source.hostname === target.hostname ||
-          (isLocalHost(source.hostname) && isLocalHost(target.hostname)))
-      );
-    } catch {
-      return false;
     }
+    return origins.includes(origin) ? origins : null;
   };
 }
 

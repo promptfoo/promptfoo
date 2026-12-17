@@ -6,13 +6,15 @@ import { mockProcessEnv } from '../../util/utils';
 beforeAll(() =>
   mockProcessEnv({
     PROMPTFOO_VIEWER_STRICT_ORIGINS: 'true',
-    PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://proxy.example, https://viewer.example:9443',
+    PROMPTFOO_CSRF_ALLOWED_ORIGINS:
+      'https://proxy.example, https://viewer.example:9443, *, null, data:text/plain,x',
   }),
 );
 const api = setupTestServer(createApp);
 
 it.each([
   ['viewer.example:15500', 'http://viewer.example:15500'],
+  ['viewer.example:80', 'http://viewer.example'],
   ['127.0.0.1:15500', 'http://localhost:15500'],
   ['localhost:15500', 'http://[::1]:15500'],
   ['internal:15500', 'https://proxy.example'],
@@ -33,6 +35,8 @@ it.each([
   'http://user@localhost:15500',
   'http://localhost:15500, https://proxy.example',
   'null',
+  '*',
+  'data:text/plain,x',
 ])('blocks untrusted origin %s before CORS or body parsing', async (origin) => {
   const headers = {
     Host: '127.0.0.1:15500',

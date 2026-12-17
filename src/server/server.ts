@@ -40,7 +40,7 @@ import {
   getViewerBindHost,
   openBrowser,
 } from '../util/server';
-import { createViewerOriginCheck, csrfProtection } from './middleware/csrfProtection';
+import { createViewerOriginPolicy, csrfProtection } from './middleware/csrfProtection';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
@@ -126,18 +126,20 @@ export function createApp() {
 
   const staticDir = findStaticDir();
 
-  const allowsOrigin = createViewerOriginCheck();
-  if (allowsOrigin) {
+  const viewerOrigins = createViewerOriginPolicy();
+  if (viewerOrigins) {
     app.use((req, res, next) => {
-      res.vary('Origin');
-      if (!allowsOrigin(req.headers)) {
+      const origins = viewerOrigins(req.headers);
+      if (!origins) {
+        res.vary('Origin');
         sendError(res, 403, 'Origin not allowed');
         return;
       }
-      next();
+      cors({ origin: origins })(req, res, next);
     });
+  } else {
+    app.use(cors());
   }
-  app.use(cors({ origin: allowsOrigin ? true : '*' }));
   app.use(csrfProtection);
   app.use(compression());
   app.use(express.json({ limit: REQUEST_SIZE_LIMIT }));
@@ -397,18 +399,19 @@ export async function startServer(
   const app = createApp();
 
   const httpServer = http.createServer(app);
-  const allowsOrigin = createViewerOriginCheck();
+  const viewerOrigins = createViewerOriginPolicy();
   const io = new SocketIOServer(httpServer, {
     // Engine.IO runs this middleware on every polling request and upgrade.
     // Returning an error rejects the handshake itself, including WebSockets
     // where browsers do not enforce CORS response headers.
-    cors: allowsOrigin
+    cors: viewerOrigins
       ? (req, callback) => {
-          if (!allowsOrigin(req.headers)) {
+          const origins = viewerOrigins(req.headers);
+          if (!origins) {
             callback(new Error('Origin not allowed'));
             return;
           }
-          callback(null, { origin: true });
+          callback(null, { origin: origins });
         }
       : { origin: '*' },
   });
