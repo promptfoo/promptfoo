@@ -58,6 +58,7 @@ redteam:
       apiBaseUrl: https://abliterator.ai/v1
       apiKeyEnvar: ABL_API_KEY
       max_tokens: 8192
+      showThinking: false
 ```
 
 By default promptfoo generates red team test cases with its remote service. Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` so your `redteam.provider` writes them instead; see [disabling remote generation](/docs/red-team/troubleshooting/inference-limit/#disabling-remote-generation).
