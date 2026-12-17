@@ -17,7 +17,7 @@ import {
   writeEvalLock,
 } from '../../src/node/evalLock';
 
-import type { Assertion, AssertionParams, TestSuite } from '../../src/types';
+import type { Assertion, AssertionParams, TestCase, TestSuite } from '../../src/types';
 import type { TraceData } from '../../src/types/tracing';
 
 function createSuite(expected = 'Paris', input = 'Paris'): TestSuite {
@@ -537,6 +537,58 @@ describe('evalLock', () => {
       expect(() => hashEvalBar(createEvalBar(suite, { repeat: 1 }))).not.toThrow();
     },
   );
+
+  it('binds default templates only on rows that use the default assertions', () => {
+    const suite = createSuite();
+    suite.defaultTest = {
+      vars: { local: 'London' },
+      assert: [{ type: 'equals', value: '{{expected}}' }],
+    };
+    suite.tests = [
+      { vars: { expected: 'Paris' } },
+      {
+        options: { disableDefaultAsserts: true },
+        assert: [{ type: 'equals', value: '{{local}}' }],
+      },
+    ];
+    expect(() => hashEvalBar(createEvalBar(suite, { repeat: 1 }))).not.toThrow();
+
+    suite.tests[1].options = { disableDefaultAsserts: false };
+    expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('{{expected}}');
+  });
+
+  it('still checks local assertions when a row disables defaults', () => {
+    const suite = createSuite('{{missing}}');
+    suite.tests![0].options = { disableDefaultAsserts: true };
+    expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('{{missing}}');
+  });
+
+  it('does not apply default options before an ordinary row selects its assertions', () => {
+    const suite = createSuite();
+    suite.defaultTest = {
+      options: { disableDefaultAsserts: true },
+      assert: [{ type: 'equals', value: '{{expected}}' }],
+    };
+    expect(() => createEvalBar(suite, { repeat: 1 })).toThrow('{{expected}}');
+  });
+
+  it('honors scenario opt-outs and per-test overrides without skipping scenario assertions', () => {
+    const defaultTest = { assert: [{ type: 'equals', value: '{{expected}}' }] };
+    const config = {
+      options: { disableDefaultAsserts: true },
+      assert: [{ type: 'contains', value: '{{local}}' }],
+    };
+    const bar = (test: TestCase) =>
+      createEvalBar(
+        { defaultTest, scenarios: [{ config: [config], tests: [test] }] },
+        { repeat: 1 },
+      );
+    expect(() => bar({ vars: { local: 'Paris' } })).not.toThrow();
+    expect(() => bar({})).toThrow('{{local}}');
+    expect(() =>
+      bar({ vars: { local: 'Paris' }, options: { disableDefaultAsserts: false } }),
+    ).toThrow('{{expected}}');
+  });
 
   it('checks default-only tests and scenarios with implicit test rows', () => {
     const defaultTest = { assert: [{ type: 'equals', value: '{{expected}}' }] };

@@ -204,6 +204,43 @@ tests:
     expect(fs.readFileSync(selectedLock, 'utf8')).toBe(originalLock);
   });
 
+  it('locks and verifies mixed rows that opt out of default assertions', () => {
+    const selectedConfig = path.join(tempDir, 'disabled-defaults.yaml');
+    const selectedLock = path.join(tempDir, 'disabled-defaults.lock.json');
+    const outputPath = path.join(tempDir, 'disabled-defaults-output.json');
+    const config = `providers: [echo]
+prompts: ['{{input}}']
+defaultTest:
+  assert: [{ type: equals, value: '{{expected}}' }]
+tests:
+  - vars: { input: Paris, expected: Paris }
+  - vars: { input: London }
+    options: { disableDefaultAsserts: true }
+    assert: [{ type: equals, value: London }]
+`;
+    fs.writeFileSync(selectedConfig, config);
+    for (const args of [[], ['--lock', selectedLock], ['--verify', selectedLock]]) {
+      const result = runEval([...args, '-o', outputPath], '100', selectedConfig);
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      const rows = JSON.parse(fs.readFileSync(outputPath, 'utf8')).results.results;
+      expect(rows).toMatchObject([
+        { success: true, score: 1, response: { output: 'Paris' } },
+        { success: true, score: 1, response: { output: 'London' } },
+      ]);
+      expect(rows[1].gradingResult.componentResults).toHaveLength(1);
+    }
+
+    const originalLock = fs.readFileSync(selectedLock, 'utf8');
+    fs.writeFileSync(
+      selectedConfig,
+      config.replace('disableDefaultAsserts: true', 'disableDefaultAsserts: false'),
+    );
+    const rejected = runEval(['--verify', selectedLock], '100', selectedConfig);
+    expect(rejected.status, rejected.stderr || rejected.stdout).toBe(3);
+    expect(rejected.stdout + rejected.stderr).toContain('{{expected}}');
+    expect(fs.readFileSync(selectedLock, 'utf8')).toBe(originalLock);
+  });
+
   it('rejects runtime-only stored-output criteria before registration or verification', () => {
     const selectedConfig = path.join(tempDir, 'stored-output.cjs');
     const selectedLock = path.join(tempDir, 'stored-output.lock.json');

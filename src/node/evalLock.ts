@@ -534,34 +534,40 @@ function validateCommittedTemplateVariables(
   disableVarExpansion: boolean,
 ): void {
   const defaultTest = asRecord(testSuite.defaultTest);
-  const validateRow = (entries: unknown[]) => {
-    const records = entries.map(asRecord).filter((record) => record !== undefined);
+  const validateRow = (testValue: unknown, scenarioConfig?: unknown) => {
+    const test = asRecord(testValue);
+    const config = asRecord(scenarioConfig);
     let vars: Record<string, unknown> = {};
     let options: Record<string, unknown> = {};
-    for (const record of records) {
-      const testVars = asRecord(record.vars);
+    for (const record of [defaultTest, config, test]) {
+      const testVars = asRecord(record?.vars);
       if (testVars) {
         assertPlainDataObject(testVars);
         vars = { ...vars, ...testVars };
       }
-      options = { ...options, ...asRecord(record.options) };
+      options = { ...options, ...asRecord(record?.options) };
     }
     const validateReference = committedVariableValidator(
       vars,
       disableVarExpansion || Boolean(options.disableVarExpansion),
     );
-    for (const record of records) {
-      validateDataOnlyAssertions(record.assert, false, validateReference);
+    // The evaluator selects defaults before inheriting options on ordinary rows.
+    // Scenario rows already have their default, config, and test options merged.
+    const rowOptions = config ? options : asRecord(test?.options);
+    if (rowOptions?.disableDefaultAsserts !== true) {
+      validateDataOnlyAssertions(defaultTest?.assert, false, validateReference);
     }
+    validateDataOnlyAssertions(config?.assert, false, validateReference);
+    validateDataOnlyAssertions(test?.assert, false, validateReference);
   };
 
   // Bind references only after default, scenario, and per-test variables are merged.
   const tests = Array.isArray(testSuite.tests) ? testSuite.tests : [];
   for (const test of tests) {
-    validateRow([defaultTest, test]);
+    validateRow(test);
   }
   if (tests.length === 0 && !testSuite.scenarios) {
-    validateRow([defaultTest]);
+    validateRow({});
   }
   for (const scenarioValue of Array.isArray(testSuite.scenarios) ? testSuite.scenarios : []) {
     const scenario = asRecord(scenarioValue);
@@ -569,7 +575,7 @@ function validateCommittedTemplateVariables(
     const scenarioTests = Array.isArray(scenario?.tests) ? scenario.tests : [{}];
     for (const config of configs) {
       for (const test of scenarioTests) {
-        validateRow([defaultTest, config, test]);
+        validateRow(test, config);
       }
     }
   }
