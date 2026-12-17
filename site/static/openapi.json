@@ -2653,11 +2653,43 @@
             "description": "Full SHA256 for blob; 12-character hash plus extension for legacy media",
             "name": "filename",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "One byte range, for example bytes=0-1023 or bytes=-512."
+            },
+            "required": false,
+            "description": "One byte range, for example bytes=0-1023 or bytes=-512.",
+            "name": "Range",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "Local downloads return the full file when this is present."
+            },
+            "required": false,
+            "description": "Local downloads return the full file when this is present.",
+            "name": "If-Range",
+            "in": "header"
           }
         ],
         "responses": {
           "200": {
             "description": "Media bytes",
+            "content": {
+              "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
+            }
+          },
+          "206": {
+            "description": "Requested byte range",
+            "headers": {
+              "Content-Range": {
+                "schema": { "type": "string" },
+                "description": "Byte offsets and total length"
+              }
+            },
             "content": {
               "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
             }
@@ -2695,6 +2727,15 @@
                   "required": ["error"],
                   "additionalProperties": {}
                 }
+              }
+            }
+          },
+          "416": {
+            "description": "Unsatisfiable byte range",
+            "headers": {
+              "Content-Range": {
+                "schema": { "type": "string" },
+                "description": "Total length in bytes"
               }
             }
           },
@@ -5863,11 +5904,43 @@
             "required": true,
             "name": "hash",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "One byte range, for example bytes=0-1023 or bytes=-512."
+            },
+            "required": false,
+            "description": "One byte range, for example bytes=0-1023 or bytes=-512.",
+            "name": "Range",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "Local downloads return the full file when this is present."
+            },
+            "required": false,
+            "description": "Local downloads return the full file when this is present.",
+            "name": "If-Range",
+            "in": "header"
           }
         ],
         "responses": {
           "200": {
             "description": "Blob bytes",
+            "content": {
+              "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
+            }
+          },
+          "206": {
+            "description": "Requested byte range",
+            "headers": {
+              "Content-Range": {
+                "schema": { "type": "string" },
+                "description": "Byte offsets and total length"
+              }
+            },
             "content": {
               "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
             }
@@ -5932,6 +6005,15 @@
                   "required": ["error"],
                   "additionalProperties": {}
                 }
+              }
+            }
+          },
+          "416": {
+            "description": "Unsatisfiable byte range",
+            "headers": {
+              "Content-Range": {
+                "schema": { "type": "string" },
+                "description": "Total length in bytes"
               }
             }
           },

@@ -9,6 +9,7 @@ import { isSafeInlineBlobMimeType } from '../../blobs';
 import logger from '../../logger';
 import { getMediaStorage, mediaExists, retrieveMedia } from '../../storage';
 import { MediaRouteParamsSchema, MediaSchemas } from '../../types/api/media';
+import { sendMediaBytes } from '../utils/downloadHelpers';
 import { replyValidationError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
@@ -124,14 +125,13 @@ mediaRouter.get('/:type/:filename', async (req: Request, res: Response): Promise
         res.setHeader('Content-Disposition', 'attachment');
       }
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Length', data.length);
       res.setHeader(
         'Cache-Control',
         mimeType === 'application/octet-stream'
           ? 'no-store'
           : 'public, max-age=31536000, immutable',
       );
-      res.send(data);
+      sendMediaBytes(req, res, data);
       return;
     }
 
@@ -156,9 +156,8 @@ mediaRouter.get('/:type/:filename', async (req: Request, res: Response): Promise
     const contentType = contentTypes[extension] || 'application/octet-stream';
 
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Length', data.length);
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); // 1 year cache (content-addressed)
-    res.send(data);
+    sendMediaBytes(req, res, data);
   } catch (error) {
     logger.error('[Media API] Error serving media', { error });
     res.status(500).json({ error: 'Failed to serve media' });

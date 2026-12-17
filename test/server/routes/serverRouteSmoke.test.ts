@@ -38,7 +38,7 @@ type SmokeCase = [
   method: 'get' | 'post' | 'patch' | 'delete' | 'put',
   template: string,
   status: number,
-  request?: { path?: string; body?: object },
+  request?: { path?: string; body?: object; headers?: Record<string, string> },
 ];
 
 const smokeCases: SmokeCase[] = [
@@ -105,7 +105,12 @@ const smokeCases: SmokeCase[] = [
     404,
     { path: '/api/media/info/audio/abcdef123456.mp3' },
   ],
-  ['get', '/api/media/{type}/{filename}', 404, { path: '/api/media/audio/abcdef123456.mp3' }],
+  [
+    'get',
+    '/api/media/{type}/{filename}',
+    404,
+    { path: '/api/media/audio/abcdef123456.mp3', headers: { Range: 'bytes=0-1' } },
+  ],
   ['get', '/api/model-audit/check-installed', 200],
   ['get', '/api/model-audit/scanners', 400],
   ['post', '/api/model-audit/check-path', 400, { body: {} }],
@@ -139,7 +144,12 @@ const smokeCases: SmokeCase[] = [
   ['get', '/api/version', 200],
   ['get', '/api/blobs/library', 400, { path: '/api/blobs/library?limit=abc' }],
   ['get', '/api/blobs/library/evals', 400, { path: '/api/blobs/library/evals?limit=abc' }],
-  ['get', '/api/blobs/{hash}', 400, { path: '/api/blobs/not-a-hash' }],
+  [
+    'get',
+    '/api/blobs/{hash}',
+    400,
+    { path: '/api/blobs/not-a-hash', headers: { Range: 'bytes=0-1' } },
+  ],
 ];
 
 const document = createServerOpenApiDocument();
@@ -177,6 +187,7 @@ describe('documented server routes', { concurrent: false }, () => {
 
   it.each(smokeCases)('%s %s', async (method, template, status, request) => {
     const response = await api[method](request?.path ?? template)
+      .set(request?.headers ?? {})
       .send(request?.body)
       .expect(status)
       .expect('Content-Type', /application\/json/);
