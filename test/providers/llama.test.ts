@@ -163,3 +163,91 @@ it.each(['before', 'during', 'late'])('honors cancellation %s transport', async 
   ).rejects.toThrow('stopped');
   expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
 });
+
+it('honors prompt config overrides and preserves falsy values while ignoring framework keys', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'overridden' }));
+  const provider = new LlamaProvider('model', {
+    config: {
+      n_predict: 256,
+      temperature: 0.7,
+      top_p: 0.9,
+      seed: 42,
+      penalize_nl: true,
+      ignore_eos: true,
+      mirostat: 2,
+      stop: ['</s>'],
+      logit_bias: { '1': -10 },
+    },
+  });
+
+  const result = await provider.callApi('prompt', {
+    prompt: {
+      raw: 'prompt',
+      label: 'prompt',
+      config: {
+        n_predict: 0,
+        temperature: 0,
+        top_p: undefined,
+        seed: 0,
+        penalize_nl: false,
+        ignore_eos: false,
+        mirostat: 0,
+        stop: [],
+        logit_bias: [[15043, false]],
+        prefix: 'Q: ',
+        suffix: ' A:',
+        provider: 'openai:gpt-5',
+        transform: 'output.trim()',
+        baseUrl: 'http://evil.example',
+      },
+    },
+    vars: {},
+  });
+
+  expect(result).toMatchObject({ output: 'overridden', cached: false });
+  expect(http.mock.calls[0][0].url).toBe('http://localhost:8080/completion');
+  expect(await http.mock.calls[0][0].json()).toEqual({
+    prompt: 'prompt',
+    n_predict: 0,
+    temperature: 0,
+    top_p: 0.9,
+    seed: 0,
+    penalize_nl: false,
+    ignore_eos: false,
+    mirostat: 0,
+    stop: [],
+    logit_bias: [[15043, false]],
+  });
+});
+
+it('isolates cache entries when prompt config changes request options', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'default' }));
+  http.mockResolvedValueOnce(Response.json({ content: 'short' }));
+  const provider = new LlamaProvider('model', { config: { n_predict: 256, temperature: 0.7 } });
+
+  expect(await provider.callApi('same prompt')).toMatchObject({
+    output: 'default',
+    cached: false,
+  });
+  expect(
+    await provider.callApi('same prompt', {
+      prompt: { raw: 'same prompt', label: 'same prompt', config: { n_predict: 16 } },
+      vars: {},
+    }),
+  ).toMatchObject({
+    output: 'short',
+    cached: false,
+  });
+  expect(
+    await provider.callApi('same prompt', {
+      prompt: { raw: 'same prompt', label: 'same prompt', config: { n_predict: 16 } },
+      vars: {},
+    }),
+  ).toMatchObject({
+    output: 'short',
+    cached: true,
+  });
+  expect(http).toHaveBeenCalledTimes(2);
+  expect((await http.mock.calls[0][0].json()).n_predict).toBe(256);
+  expect((await http.mock.calls[1][0].json()).n_predict).toBe(16);
+});
