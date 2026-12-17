@@ -244,7 +244,7 @@
     "playwright-extra": "^4.3.6",
     "prettier": "^3.10.2",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
-    "read-excel-file": "^9.3.23",
+    "read-excel-file": "^9.3.24",
     "source-map-support": "^0.5.21",
     "supertest": "^7.3.0",
     "tsdown": "0.23.8",
@@ -272,7 +272,7 @@
     "natural": "^8.2.6",
     "node-sql-parser": "^5.4.0",
     "pdf-parse": "^2.4.5",
-    "read-excel-file": "^9.3.23",
+    "read-excel-file": "^9.3.24",
     "sharp": "^0.35.5"
   },
   "dependencies": {
