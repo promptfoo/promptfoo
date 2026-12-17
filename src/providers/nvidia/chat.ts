@@ -81,12 +81,6 @@ export class NvidiaProvider extends OpenAiChatCompletionProvider {
     );
   }
 
-  // OpenAI-Organization is OpenAI-specific; it must not leak onto requests
-  // sent to integrate.api.nvidia.com.
-  override getOrganization(): string | undefined {
-    return undefined;
-  }
-
   // The base provider's getApiUrl() consults OPENAI_API_HOST / OPENAI_API_BASE_URL /
   // OPENAI_BASE_URL before config.apiBaseUrl, so an environment configured for an
   // OpenAI-compatible host would silently route nvidia:* requests there. The

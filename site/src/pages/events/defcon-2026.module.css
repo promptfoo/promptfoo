@@ -214,19 +214,6 @@
   max-width: 900px;
 }
 
-.eyebrow {
-  display: inline-block;
-  margin-bottom: 1.5rem;
-  padding: 0.5rem 1rem;
-  background: rgba(0, 255, 65, 0.05);
-  border: 1px solid var(--dc-line);
-  color: var(--dc-green);
-  font-family: var(--dc-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.2em;
-}
-
 /* Identity, not logistics: this is why we are at someone else's booth. */
 .identity {
   margin: 0 0 0.85rem;
@@ -581,15 +568,6 @@
 
 .runHeader {
   margin-bottom: 1.75rem;
-}
-
-.runKicker {
-  margin-bottom: 0.6rem;
-  font-family: var(--dc-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  color: var(--dc-green-dim);
 }
 
 .runTitle {

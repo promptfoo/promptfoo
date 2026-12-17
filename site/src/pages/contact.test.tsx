@@ -28,11 +28,28 @@ function verify(token = 'test-turnstile-token') {
   act(() => turnstile.render.mock.lastCall![1].callback(token));
 }
 
-describe('contact form', () => {
-  it('submits contact details to Formspark in the POST body', () => {
-    render(<ContactPage />);
+function renderContact() {
+  const { unmount } = render(<ContactPage />);
+  const button = screen.getByRole('button', { name: 'Contact sales' });
+  return { unmount, button, form: button.closest('form')! };
+}
 
-    const form = screen.getByRole('button', { name: 'Contact sales' }).closest('form')!;
+describe('contact form', () => {
+  it('submits contact details to Formspark only after verification', () => {
+    const { button, form } = renderContact();
+    expect(turnstile.render).toHaveBeenCalledWith(
+      expect.any(HTMLElement),
+      expect.objectContaining({
+        sitekey: '0x4AAAAAAExEs4irtoVm_IKg',
+        action: 'contact',
+        'response-field': false,
+        'refresh-expired': 'auto',
+      }),
+    );
+    expect(button).toBeDisabled();
+    expect(fireEvent.submit(form)).toBe(false);
+    expect(new FormData(form).get('cf-turnstile-response')).toBe('');
+
     fireEvent.change(screen.getByLabelText(/Full name/), { target: { value: 'Test Visitor' } });
     fireEvent.change(screen.getByLabelText(/Work email/), {
       target: { value: 'visitor@example.com' },
@@ -56,46 +73,25 @@ describe('contact form', () => {
       message: 'Please share a demo.',
       'cf-turnstile-response': 'test-turnstile-token',
     });
-    expect(screen.getByRole('button', { name: 'Contact sales' })).toBeEnabled();
+    expect(button).toBeEnabled();
     expect(fireEvent.submit(form)).toBe(true);
   });
 
-  it('blocks submission until the existing Turnstile widget verifies the visitor', () => {
-    render(<ContactPage />);
-
-    const button = screen.getByRole('button', { name: 'Contact sales' });
-    const form = button.closest('form')!;
-    expect(turnstile.render).toHaveBeenCalledWith(
-      expect.any(HTMLElement),
-      expect.objectContaining({
-        sitekey: '0x4AAAAAAExEs4irtoVm_IKg',
-        action: 'contact',
-        'response-field': false,
-        'refresh-expired': 'auto',
-      }),
-    );
-    expect(button).toBeDisabled();
-    expect(fireEvent.submit(form)).toBe(false);
-    expect(new FormData(form).get('cf-turnstile-response')).toBe('');
-  });
-
   it.each([
-    'expired-callback',
-    'timeout-callback',
-    'error-callback',
-    'unsupported-callback',
-  ] as const)('clears the token and blocks submission after %s', (callback) => {
-    render(<ContactPage />);
+    ['expired-callback', /complete the verification/i],
+    ['timeout-callback', /complete the verification/i],
+    ['error-callback', /refresh the page/i],
+    ['unsupported-callback', /refresh the page/i],
+  ] as const)('clears the token and blocks submission after %s', (callback, guidance) => {
+    const { button, form } = renderContact();
     verify();
 
     act(() => turnstile.render.mock.lastCall![1][callback]());
 
-    const button = screen.getByRole('button', { name: 'Contact sales' });
-    const form = button.closest('form')!;
     expect(button).toBeDisabled();
     expect(new FormData(form).get('cf-turnstile-response')).toBe('');
     expect(fireEvent.submit(form)).toBe(false);
-    expect(screen.getByRole('status')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent(guidance);
 
     verify('fresh-token');
     expect(button).toBeEnabled();
@@ -104,22 +100,20 @@ describe('contact form', () => {
   });
 
   it('removes the widget on navigation and requires a fresh token on return', () => {
-    const { unmount } = render(<ContactPage />);
+    const { unmount } = renderContact();
     verify();
     unmount();
 
     expect(turnstile.remove).toHaveBeenCalledWith('contact-widget');
-    render(<ContactPage />);
+    const { button } = renderContact();
     expect(turnstile.render).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('button', { name: 'Contact sales' })).toBeDisabled();
+    expect(button).toBeDisabled();
     verify();
-    expect(screen.getByRole('button', { name: 'Contact sales' })).toBeEnabled();
+    expect(button).toBeEnabled();
   });
 
-  it('keeps the honeypot hidden and out of normal submissions', () => {
-    render(<ContactPage />);
-
-    const form = screen.getByRole('button', { name: 'Contact sales' }).closest('form')!;
+  it('includes the hidden honeypot signal only when a bot checks it', () => {
+    const { form } = renderContact();
     const honeypot = screen.getByRole('checkbox', { hidden: true });
 
     expect(honeypot).toHaveAttribute('name', '_gotcha');
@@ -129,13 +123,8 @@ describe('contact form', () => {
     expect(honeypot).toHaveAttribute('autocomplete', 'off');
     expect(honeypot).not.toBeRequired();
     expect(new FormData(form).has('_gotcha')).toBe(false);
-  });
 
-  it('includes the honeypot signal when a bot checks it', () => {
-    render(<ContactPage />);
-
-    const form = screen.getByRole('button', { name: 'Contact sales' }).closest('form')!;
-    fireEvent.click(screen.getByRole('checkbox', { hidden: true }));
+    fireEvent.click(honeypot);
 
     expect(new FormData(form).get('_gotcha')).toBe('on');
   });
