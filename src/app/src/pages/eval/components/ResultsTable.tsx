@@ -1652,7 +1652,6 @@ function ResultsTable({
     config,
     version,
     filteredMetrics,
-    setFilteredMetrics,
     filteredResultsCount,
     fetchEvalData,
     isFetching,
@@ -1745,11 +1744,6 @@ function ResultsTable({
       });
 
       setTable(newTable);
-      if (transition && filteredMetrics?.[promptIndex]) {
-        const updatedMetrics = [...filteredMetrics];
-        updatedMetrics[promptIndex] = transition.update(filteredMetrics[promptIndex]);
-        setFilteredMetrics(updatedMetrics);
-      }
       if (inComparisonMode) {
         showToast('Ratings are not saved in comparison mode', 'warning');
       } else {
@@ -1761,22 +1755,32 @@ function ResultsTable({
             gradingResult,
             table: newTable,
           });
+          // A matching test can include sibling outputs outside the filter. Only the
+          // server can recompute membership after the rating has been persisted.
+          const current = useTableStore.getState();
+          const query = current.activeEvalQuery;
+          if (
+            transition &&
+            current.table === newTable &&
+            query &&
+            query.evalId === evalId &&
+            current.evalId === evalId &&
+            (query.options.filterMode !== 'all' ||
+              query.options.searchText ||
+              query.options.filters.length)
+          ) {
+            await current.fetchEvalData(query.evalId, {
+              ...query.options,
+              skipSettingEvalId: true,
+              skipLoadingState: true,
+            });
+          }
         } catch (error) {
           console.error('Failed to update table:', error);
         }
       }
     },
-    [
-      body,
-      head,
-      setTable,
-      evalId,
-      inComparisonMode,
-      showToast,
-      filteredMetrics,
-      setFilteredMetrics,
-      version,
-    ],
+    [body, head, setTable, evalId, inComparisonMode, showToast, version],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.

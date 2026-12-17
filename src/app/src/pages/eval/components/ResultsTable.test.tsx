@@ -629,6 +629,64 @@ describe('local and persisted grades', () => {
   const renderGrade = (gradingResult?: GradingResult, initial: Partial<EvaluateTableOutput> = {}) =>
     renderTable({ head, body: [{ ...row, outputs: [{ ...output, ...initial, gradingResult }] }] });
 
+  it('refreshes failure membership after rating a skipped sibling in a matching row', async () => {
+    const skip = { skipped: true, pass: false, score: 0, reason: 'No reference' };
+    const zero = { ...metrics, testPassCount: 0, testFailCount: 0, testSkipCount: 0, score: 0 };
+    const failed = { ...zero, testFailCount: 1 };
+    const data = header({ ...zero, testSkipCount: 1 }, failed);
+    data.body = [
+      {
+        ...row,
+        outputs: [
+          {
+            ...output,
+            pass: false,
+            score: 0,
+            failureReason: 3,
+            gradingResult: { ...skip, componentResults: [skip] },
+          },
+          {
+            ...output,
+            id: 'second',
+            text: 'Wrong answer',
+            pass: false,
+            score: 0,
+            failureReason: 1,
+            gradingResult: low,
+          },
+        ],
+      },
+    ];
+    const fetchEvalData = vi.fn().mockResolvedValue(null);
+    const options = {
+      pageIndex: 0,
+      pageSize: 50,
+      filterMode: 'failures' as const,
+      searchText: '',
+      filters: [],
+    };
+    store.setState({
+      fetchEvalData,
+      activeEvalQuery: { evalId: 'sample', options },
+      filteredMetrics: [zero, failed],
+    });
+    renderTable(data, { filterMode: 'failures' });
+    fetchEvalData.mockClear();
+    await userEvent.click(screen.getAllByRole('button', { name: good })[0]);
+    expect(store.getState().filteredMetrics).toEqual([zero, failed]);
+    expect(store.getState().table!.head.prompts[0].metrics).toMatchObject({
+      testSkipCount: 0,
+      testPassCount: 1,
+    });
+    await waitFor(() =>
+      expect(fetchEvalData).toHaveBeenCalledWith('sample', {
+        ...options,
+        skipLoadingState: true,
+        skipSettingEvalId: true,
+      }),
+    );
+  });
+
   it('clears the skipped status on a manual pass and restores it when the rating is removed', async () => {
     const skip = { skipped: true, pass: false, score: 0, reason: 'No reference' };
     const skippedMetrics = {
@@ -655,13 +713,11 @@ describe('local and persisted grades', () => {
         },
       ],
     });
-    act(() => store.setState({ filteredMetrics: [skippedMetrics] }));
     const counts = () => store.getState().table!.head.prompts[0].metrics;
     await userEvent.click(button(good));
     const current = () => store.getState().table!.body[0].outputs[0];
     expect(current()).toMatchObject({ pass: true, score: 1, failureReason: 0 });
     expect(counts()).toMatchObject({ testPassCount: 1, testFailCount: 0, testSkipCount: 0 });
-    expect(store.getState().filteredMetrics?.[0]).toEqual(counts());
     expect(writes().pop()?.body).not.toHaveProperty('skipped');
     await userEvent.click(button(bad));
     expect(current()).toMatchObject({ pass: false, score: 0, failureReason: 1 });
@@ -674,7 +730,6 @@ describe('local and persisted grades', () => {
       gradingResult: skip,
     });
     expect(counts()).toEqual(skippedMetrics);
-    expect(store.getState().filteredMetrics?.[0]).toEqual(skippedMetrics);
     expect(writes().pop()?.body).toMatchObject(skip);
   });
 
