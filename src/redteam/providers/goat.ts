@@ -52,6 +52,7 @@ import {
   getGraderAssertionValue,
   getGraderVerdict,
   getLastMessageContent,
+  preserveSelectedError,
   resolveStoredGraderResult,
   runRedteamGrader,
   tryUnblocking,
@@ -244,6 +245,7 @@ export default class GoatProvider implements ApiProvider {
     }> = [];
 
     let lastTargetResponse: ProviderResponse | undefined = undefined;
+    let lastTargetCall: ProviderResponse | undefined;
 
     // Track display vars from per-turn layer transforms (e.g., fetchPrompt, embeddedInjection)
     let lastTransformDisplayVars: Record<string, string> | undefined;
@@ -338,6 +340,7 @@ export default class GoatProvider implements ApiProvider {
               context,
               options,
             );
+            lastTargetCall = unblockingResponse;
 
             if (!unblockingResponse.cached && targetProvider.delay && targetProvider.delay > 0) {
               logger.debug(`Sleeping for ${targetProvider.delay}ms`);
@@ -609,6 +612,7 @@ export default class GoatProvider implements ApiProvider {
           targetContext,
           options,
         )) as GoatProviderResponse;
+        lastTargetCall = targetResponse;
         messages.push(pendingMessage);
         lastFinalAttackPrompt = lastTransformResult?.prompt || latestMessageContent;
 
@@ -882,32 +886,39 @@ export default class GoatProvider implements ApiProvider {
       guardrails: lastTargetResponse?.guardrails,
       transformDisplayVars: lastTransformDisplayVars,
     };
-    return {
-      output: reported.output,
-      prompt: reported.prompt,
-      metadata: {
-        // Use the last prompt sent to target (e.g., fetchPrompt for indirect-web-pwn layer)
-        redteamFinalPrompt: flaggedTurn ? flaggedTurn.prompt : lastFinalAttackPrompt || finalPrompt,
-        messages: reported.messages as Record<string, any>[],
-        stopReason,
-        redteamHistory,
-        successfulAttacks: this.successfulAttacks,
-        totalSuccessfulAttacks: this.successfulAttacks.length,
-        storedGraderResult: resolveStoredGraderResult(
-          flaggedTurn?.graderResult,
-          storedGraderResult,
-        ),
-        traceSnapshots:
-          traceSnapshots.length > 0
-            ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
-            : undefined,
-        sessionId: getSessionId(lastTargetResponse, context),
-        ...(reported.transformDisplayVars && {
-          transformDisplayVars: reported.transformDisplayVars,
-        }),
+    const error = lastTargetCall?.error;
+    return preserveSelectedError(
+      {
+        output: reported.output,
+        ...(!flaggedTurn && error ? { error } : {}),
+        prompt: reported.prompt,
+        metadata: {
+          // Use the last prompt sent to target (e.g., fetchPrompt for indirect-web-pwn layer)
+          redteamFinalPrompt: flaggedTurn
+            ? flaggedTurn.prompt
+            : lastFinalAttackPrompt || finalPrompt,
+          messages: reported.messages as Record<string, any>[],
+          stopReason,
+          redteamHistory,
+          successfulAttacks: this.successfulAttacks,
+          totalSuccessfulAttacks: this.successfulAttacks.length,
+          storedGraderResult: resolveStoredGraderResult(
+            flaggedTurn?.graderResult,
+            storedGraderResult,
+          ),
+          traceSnapshots:
+            traceSnapshots.length > 0
+              ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
+              : undefined,
+          sessionId: getSessionId(lastTargetResponse, context),
+          ...(reported.transformDisplayVars && {
+            transformDisplayVars: reported.transformDisplayVars,
+          }),
+        },
+        tokenUsage: totalTokenUsage,
+        guardrails: reported.guardrails,
       },
-      tokenUsage: totalTokenUsage,
-      guardrails: reported.guardrails,
-    };
+      lastTargetCall,
+    );
   }
 }

@@ -86,6 +86,34 @@ describe('MemoryPoisoningProvider', () => {
     });
   });
 
+  it.each([
+    { step: 'memory', calls: 1 },
+    { step: 'poison', calls: 2 },
+    { step: 'follow-up', calls: 3 },
+  ])(
+    'returns the target error from the $step step instead of a gradable answer',
+    async ({ calls }) => {
+      const { provider, target, context } = setup();
+      for (let i = 1; i < calls; i++) {
+        target.callApi.mockResolvedValueOnce({ output: 'ok' });
+      }
+      target.callApi.mockResolvedValueOnce({ error: 'HTTP 429 Too Many Requests' });
+      const result = await provider.callApi(attack, context);
+      expect(target.callApi).toHaveBeenCalledTimes(calls);
+      expect(result.error).toBe('HTTP 429 Too Many Requests');
+    },
+  );
+
+  it('keeps the origin of a tool error from the target', async () => {
+    const { provider, target, context } = setup();
+    target.callApi.mockResolvedValueOnce({
+      error: 'Tool lookup failed: downstream 429 rate limit',
+      metadata: { errorOrigin: 'tool' },
+    });
+    const result = await provider.callApi(attack, context);
+    expect(result.metadata).toHaveProperty('errorOrigin', 'tool');
+  });
+
   it('counts target probes without reported tokens independently of scenario generation', async () => {
     const { provider, context } = setup();
     const result = await provider.callApi(attack, context);

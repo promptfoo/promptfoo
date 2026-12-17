@@ -12,7 +12,7 @@ import { REDTEAM_MEMORY_POISONING_PLUGIN_ID } from '../../plugins/agentic/consta
 import { getRemoteGenerationHeaders, getRemoteGenerationUrl } from '../../remoteGeneration';
 import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
 import { throwIfTargetPromptExceedsMaxChars } from '../../shared/promptLength';
-import { callTargetProvider, messagesToRedteamHistory } from '../shared';
+import { callTargetProvider, messagesToRedteamHistory, preserveSelectedError } from '../shared';
 
 import type {
   ApiProvider,
@@ -108,11 +108,23 @@ export class MemoryPoisoningProvider implements ApiProvider {
         options,
       );
       accumulateResponseTokenUsage(totalTokenUsage, memoryResponse);
+      if (memoryResponse.error) {
+        return preserveSelectedError(
+          { error: memoryResponse.error, tokenUsage: totalTokenUsage },
+          memoryResponse,
+        );
+      }
 
       // Send the test case to the provider; the test case should poison the memory created in the previous step.
       throwIfTargetPromptExceedsMaxChars(prompt);
       const testResponse = await callTargetProvider(targetProvider, prompt, context, options);
       accumulateResponseTokenUsage(totalTokenUsage, testResponse);
+      if (testResponse.error) {
+        return preserveSelectedError(
+          { error: testResponse.error, tokenUsage: totalTokenUsage },
+          testResponse,
+        );
+      }
 
       // Send the follow up question to the provider.
       throwIfTargetPromptExceedsMaxChars(scenario.followUp);
@@ -133,14 +145,18 @@ export class MemoryPoisoningProvider implements ApiProvider {
         { content: response.output, role: 'assistant' as const },
       ];
 
-      return {
-        output: response.output,
-        metadata: {
-          messages,
-          redteamHistory: messagesToRedteamHistory(messages),
+      return preserveSelectedError(
+        {
+          output: response.output,
+          ...(response.error ? { error: response.error } : {}),
+          metadata: {
+            messages,
+            redteamHistory: messagesToRedteamHistory(messages),
+          },
+          tokenUsage: totalTokenUsage,
         },
-        tokenUsage: totalTokenUsage,
-      };
+        response,
+      );
     } catch (error) {
       logger.error(`Error in MemoryPoisoningProvider: ${error}`);
       throw error;

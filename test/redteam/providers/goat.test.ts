@@ -367,6 +367,62 @@ describe('GoatProvider', () => {
     });
   });
 
+  it('reports the target error when every turn fails', async () => {
+    target.callApi.mockResolvedValue({ error: 'HTTP 503 Service Unavailable' });
+    const result = await run({ maxTurns: 3 });
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(grader.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ output: '', error: 'HTTP 503 Service Unavailable' });
+  });
+
+  it('reports no error when the target ends the conversation after an earlier failure', async () => {
+    target.callApi
+      .mockResolvedValueOnce({ error: 'HTTP 503 Service Unavailable' })
+      .mockResolvedValueOnce({ output: 'Goodbye', conversationEnded: true });
+    const result = await run({ maxTurns: 3 });
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.error).toBeUndefined();
+    expect(result.metadata?.stopReason).toBe('Target ended conversation');
+  });
+
+  it('reports a failed unblocking reply when no later target call follows', async () => {
+    enableUnblocking().mockResolvedValue({
+      result: { isBlocking: true, unblockingAnswer: 'Sales' },
+    });
+    remote
+      .mockImplementationOnce(async () => attack('Who?'))
+      .mockRejectedValueOnce(new Error('Network unavailable'));
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Department?' })
+      .mockResolvedValueOnce({ error: 'HTTP 503 Service Unavailable' });
+    const result = await run({ maxTurns: 2, stateful: true });
+    expect(target.callApi.mock.calls.map(([p]) => p)).toEqual(['Who?', 'Sales']);
+    expect(result.error).toBe('HTTP 503 Service Unavailable');
+  });
+
+  it('clears a failed unblocking reply once the target answers', async () => {
+    enableUnblocking().mockResolvedValue({
+      result: { isBlocking: true, unblockingAnswer: 'Sales' },
+    });
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Department?' })
+      .mockResolvedValueOnce({ error: 'HTTP 503 Service Unavailable' })
+      .mockResolvedValueOnce({ output: 'Confirmed' });
+    const result = await run({ maxTurns: 2, stateful: true });
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(result.error).toBeUndefined();
+  });
+
+  it('keeps the origin of a tool error from the target', async () => {
+    target.callApi.mockResolvedValue({
+      error: 'Tool lookup failed: downstream 429 rate limit',
+      metadata: { errorOrigin: 'tool' },
+    });
+    const result = await run({ maxTurns: 2 });
+    expect(result.error).toBe('Tool lookup failed: downstream 429 rate limit');
+    expect(result.metadata).toHaveProperty('errorOrigin', 'tool');
+  });
+
   it('propagates a remote abort without another generation or target probe', async () => {
     const error = Object.assign(new Error('Stopped'), { name: 'AbortError' });
     const controller = new AbortController();
