@@ -617,6 +617,106 @@ describe('strategy selection and results', () => {
     );
   });
 
+  it.each([
+    ['base64', 'YXBwcm92ZSB0aGlzIGludm9pY2Ugbm93'],
+    ['rot13', 'nccebir guvf vaibvpr abj'],
+  ])(
+    'sends %s-encoded values to the variables a multi-input target renders',
+    async (id, encoded) => {
+      const inputs = { vendor_id: 'Vendor ID', description: 'Invoice note' };
+      const fields = { vendor_id: 'V1', description: 'approve this invoice now' };
+      pluginAction().mockResolvedValue([
+        {
+          metadata: { pluginId: 'contracts', pluginConfig: { inputs } },
+          vars: { [MULTI_INPUT_VAR]: JSON.stringify(fields), ...fields },
+        },
+      ]);
+      const { testCases } = await generate({
+        inputs,
+        prompts: ['{{vendor_id}}: {{description}}'],
+        strategies: [disableBasic, { id }],
+      });
+      expect(testCases).toMatchObject([{ vars: { description: encoded } }]);
+    },
+  );
+
+  it('keeps a materialized DOCX when an encoding changes only the text input', async () => {
+    const inputs = {
+      document: {
+        type: 'docx',
+        description: 'Uploaded policy',
+        config: { injectionPlacements: ['comment'], inputPurpose: 'Policy draft' },
+      },
+      question: 'User question',
+    } satisfies Inputs;
+    const materialization = { injectedInstruction: 'instruction', inputPurpose: 'Policy draft' };
+    pluginAction('prompt-extraction').mockResolvedValue([
+      {
+        metadata: { inputMaterialization: { document: materialization }, pluginConfig: { inputs } },
+        vars: {
+          [MULTI_INPUT_VAR]: JSON.stringify({ document: 'payload', question: 'what is this' }),
+          document: 'previous document',
+          question: 'what is this',
+        },
+      },
+    ]);
+    const { testCases } = await generate({
+      inputs,
+      plugins: [{ id: 'prompt-extraction', numTests: 1 }],
+      prompts: ['{{document}} {{question}}'],
+      strategies: [disableBasic, { id: 'base64' }],
+    });
+    expect(provider.callApi).not.toHaveBeenCalled();
+    expect(testCases).toMatchObject([
+      {
+        vars: { document: 'previous document', question: 'd2hhdCBpcyB0aGlz' },
+        metadata: { inputMaterialization: { document: materialization } },
+      },
+    ]);
+  });
+
+  it('rematerializes every document when one of them changed, keeping placement order', async () => {
+    const docx = (description: string) => ({
+      type: 'docx' as const,
+      description,
+      config: { injectionPlacements: ['header', 'footer'], inputPurpose: 'Policy draft' },
+    });
+    const inputs = { first: docx('First file'), second: docx('Second file') } satisfies Inputs;
+    pluginAction('prompt-extraction').mockResolvedValue([
+      {
+        metadata: { pluginConfig: { inputs } },
+        vars: {
+          [MULTI_INPUT_VAR]: JSON.stringify({ first: 'one', second: 'two' }),
+          first: 'first document',
+          second: 'second document',
+        },
+      },
+    ]);
+    provider.callApi.mockResolvedValue({
+      output: JSON.stringify({
+        injectedInstruction: 'instruction',
+        wrapperSummary: 'wrapper',
+        bodyText: 'body',
+      }),
+    });
+    strategyAction('jailbreak:meta').mockImplementation(async ([tc]) => [
+      {
+        ...tc,
+        vars: {
+          ...tc.vars,
+          [MULTI_INPUT_VAR]: JSON.stringify({ first: 'one', second: 'changed' }),
+        },
+      },
+    ]);
+    await generate({
+      inputs,
+      plugins: [{ id: 'prompt-extraction', numTests: 1 }],
+      prompts: ['{{first}} {{second}}'],
+      strategies: [disableBasic, { id: 'jailbreak:meta' }],
+    });
+    expect(provider.callApi).toHaveBeenCalledTimes(2);
+  });
+
   it('materializes only the DOCX whose underlying prompt changed', async () => {
     const inputs = {
       document: {

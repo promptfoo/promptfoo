@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 
 import async from 'async';
@@ -7,6 +8,7 @@ import Table from 'cli-table3';
 import cliState from '../cliState';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
+import { getInputType } from '../types/shared';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
 import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
@@ -155,9 +157,23 @@ async function rematerializeStrategyInputVars(
 
   try {
     const parsed = JSON.parse(String(currentInjectVar));
+    const previousInputs = promptChangedSinceMaterialization
+      ? (JSON.parse(materializedPromptSnapshot as string) as Record<string, unknown>)
+      : undefined;
+    const changed = ([key]: [string, unknown]) =>
+      !previousInputs ||
+      !Object.hasOwn(testCase.vars ?? {}, key) ||
+      !isDeepStrictEqual(parsed[key], previousInputs[key]);
+    const entries = Object.entries(inputs);
+    // Files take injection placements by position, so keep them all when any file changed.
+    const inputsToMaterialize = entries.some(
+      (entry) => getInputType(entry[1]) !== 'text' && changed(entry),
+    )
+      ? inputs
+      : Object.fromEntries(entries.filter(changed));
     const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
       parsed,
-      inputs,
+      inputsToMaterialize,
       {
         materializationIndex,
         pluginId: String(testCase.metadata?.pluginId || 'unknown-plugin'),
