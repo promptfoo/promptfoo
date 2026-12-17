@@ -35,3 +35,23 @@ describe('validateSharpDependency', () => {
     await expect(result).rejects.toThrow("plugin 'unsafebench'");
   });
 });
+
+it.each(['image', { id: 'image' }])(
+  'rejects a layer with a Sharp-dependent step %j',
+  async (step) => {
+    const strategies = [{ id: 'layer', config: { steps: [step] } }];
+
+    await expect(validateSharpDependency(strategies, [], async () => false)).rejects.toThrow(
+      "The sharp library is required for strategy 'layer'",
+    );
+    await expect(
+      validateSharpDependency(strategies, [], async () => true),
+    ).resolves.toBeUndefined();
+  },
+);
+
+it('allows a layer without an image step when Sharp is missing', async () => {
+  const strategies = [{ id: 'layer', config: { steps: ['audio'] } }];
+
+  await expect(validateSharpDependency(strategies, [], async () => false)).resolves.toBeUndefined();
+});
