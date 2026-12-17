@@ -145,6 +145,10 @@ it('preserves unrelated failures without throttling the provider', async () => {
     error: 'Tool rate limit exceeded (429)',
     metadata: { errorOrigin: 'tool' },
   });
+  await expectAttempts({
+    error: 'Your prepayment credits are depleted. Adding funds gives higher rate limits.',
+    metadata: { http: { status: 402, statusText: 'Payment Required' } },
+  });
   expect(Object.values(registry.getMetrics())).toMatchObject([{ rateLimitHits: 0 }]);
 });
 
@@ -185,6 +189,12 @@ it.each([
   ['Invalid value for max_tokens: 1429', 1],
   ['request_id: a429b', 1],
   ['API error: Quota exceeded: HTTP 429 Too Many Requests', 1],
+  [
+    'Gemini Interactions HTTP 402: {"error":{"message":"Your prepayment credits are depleted. Adding funds can also move you to a higher tier with higher rate limits.","code":"payment_required"}}',
+    1,
+  ],
+  ['API call error: 402 Payment Required: add funds for higher rate limits', 1],
+  ['API error: 402 tokens exceed the rate limit', 2],
 ] as const)('schedules returned and thrown %s errors (attempts=%i)', async (message, attempts) => {
   vi.useFakeTimers();
   await expectAttempts({ error: message }, attempts);

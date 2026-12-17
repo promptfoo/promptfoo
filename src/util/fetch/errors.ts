@@ -35,6 +35,9 @@ export const HARD_QUOTA_ERROR_CODES: ReadonlySet<string> = new Set([
   // through to the per-window retry loop and a single test can take ~20 min
   // before failing. References: https://github.com/promptfoo/promptfoo/issues/10855
   'credit_balance_exhausted',
+  // Returned by Google AI Studio / OpenRouter when prepaid credits are depleted
+  // (HTTP 402 Payment Required). Retrying will not succeed.
+  'payment_required',
 ]);
 
 /**
@@ -49,6 +52,7 @@ export const DEFINITIVE_BILLING_ERROR_CODES: ReadonlySet<string> = new Set([
   'billing_hard_limit_reached',
   'billing_not_active',
   'access_terminated',
+  'payment_required',
 ]);
 
 /**
@@ -235,6 +239,18 @@ export function hasHttp429Status(message = ''): boolean {
     /^\s*(?:429|\(429\))\s*$/.test(message) ||
     /\b429\s+too many requests\b|\breturned\s+429[.!]?\s*$/i.test(message) ||
     /\b429 status code \(no body\)$/i.test(message)
+  );
+}
+
+/**
+ * Recognize HTTP 402 Payment Required diagnostics (or a `payment_required` code)
+ * without matching unrelated counts or IDs (e.g. "402 tokens").
+ */
+export function isPaymentRequiredErrorMessage(message = ''): boolean {
+  return (
+    /\b(?:HTTP(?:\/[\d.]+)?|status(?:\s+code)?)\b[\s:(=]+402\b/i.test(message) ||
+    /"(?:code|status(?:Code)?)"\s*:\s*(?:402|"402"|"payment_required")\s*[,}]/i.test(message) ||
+    /\b402\s+payment required\b/i.test(message)
   );
 }
 

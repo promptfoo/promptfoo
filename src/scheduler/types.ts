@@ -3,7 +3,11 @@ import { isResponseHeadersObserverErrorResponse } from '../util/fetch/responseHe
  * Shared types for the scheduler module.
  */
 
-import { hasHttp429Status, isHttpRateLimitError } from '../util/fetch/errors';
+import {
+  hasHttp429Status,
+  isHttpRateLimitError,
+  isPaymentRequiredErrorMessage,
+} from '../util/fetch/errors';
 
 import type { ProviderResponse } from '../types/providers';
 
@@ -31,7 +35,11 @@ export interface RateLimitExecuteOptions<T> {
 }
 
 export function isRateLimitError(error: Error | undefined): boolean {
-  const message = error?.message?.toLowerCase() ?? '';
+  const rawMessage = error?.message ?? '';
+  if (isPaymentRequiredErrorMessage(rawMessage)) {
+    return false;
+  }
+  const message = rawMessage.toLowerCase();
   return (
     hasHttp429Status(message) ||
     message.includes('rate limit') ||
@@ -59,10 +67,11 @@ export function isProviderResponseRateLimited(
   }
   // Tool diagnostics may mention their own quota without describing the model request.
   const responseError = result?.metadata?.errorOrigin === 'tool' ? undefined : result?.error;
-  // Structured signal — never retry a hard quota.
+  // Structured signal — never retry a hard quota or HTTP 402 billing failure.
   if (
     result?.metadata?.rateLimitRetryable === false ||
-    result?.metadata?.rateLimitKind === 'quota'
+    result?.metadata?.rateLimitKind === 'quota' ||
+    result?.metadata?.http?.status === 402
   ) {
     return false;
   }
@@ -78,11 +87,15 @@ export function isProviderResponseRateLimited(
   // wrap it in a prefix (e.g. `"API call error: HttpRateLimitError: Quota
   // exceeded: ..."`), so this is a substring match rather than a
   // startsWith. The substring is specific enough that false positives are
-  // implausible in normal API error envelopes.
-  if (responseError?.includes('Quota exceeded:')) {
+  // implausible in normal API error envelopes. Also fail fast on HTTP 402
+  // billing errors whose upgrade copy may mention "higher rate limits".
+  if (responseError?.includes('Quota exceeded:') || isPaymentRequiredErrorMessage(responseError)) {
     return false;
   }
-  if (error?.message?.includes('Quota exceeded:')) {
+  if (
+    error?.message?.includes('Quota exceeded:') ||
+    isPaymentRequiredErrorMessage(error?.message)
+  ) {
     return false;
   }
 
