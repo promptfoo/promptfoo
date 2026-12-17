@@ -481,6 +481,10 @@ assert:
 
 If the function returns a plain `boolean` or `number`, the standard failure message (`Custom function returned true/false`) is used when the assertion fails.
 
+## Dependent grading steps
+
+Separate assertions do not pass results to one another. To run an expensive check only after a prerequisite passes, put both steps inside one async custom assertion: await the first result, return it on failure, then run the second check. The [gated grading example](https://github.com/promptfoo/promptfoo/tree/main/examples/gated-grading) uses the public `assertions.runAssertion` API to validate JSON against a schema before calling an LLM judge, and retains both results in `componentResults`.
+
 ## Other assertion types
 
 For more info on assertions, see [Test assertions](/docs/configuration/expected-outputs).
