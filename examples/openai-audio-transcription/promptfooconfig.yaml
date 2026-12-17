@@ -40,7 +40,7 @@ providers:
 tests:
   # Test with Neil Armstrong's famous moon landing quote
   - vars:
-      audio_file: examples/openai-audio-transcription/sample-audio.mp3
+      audio_file: sample-audio.mp3
     assert:
       - type: contains
         value: small step
