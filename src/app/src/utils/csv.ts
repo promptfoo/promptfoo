@@ -1,4 +1,4 @@
-import { escapeCsvFormula } from '@promptfoo/util/csv';
+import { escapeCsvFormula } from '@promptfoo/presentation/csv';
 
 /** Apply the same text policy as eval downloads before quoting a CSV field. */
 export function formatCsvCell(value: string, alwaysQuote = false): string {

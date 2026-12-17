@@ -1,6 +1,7 @@
 import { Button } from '@app/components/ui/button';
 import { DownloadIcon } from '@app/components/ui/icons';
 import { formatASRForDisplay } from '@promptfoo/app/src/utils/redteam';
+import { escapeCsvFormula } from '@promptfoo/presentation/csv';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
 import {
   ALIASED_PLUGIN_MAPPINGS,
@@ -9,7 +10,6 @@ import {
   riskCategorySeverityMap,
   Severity,
 } from '@promptfoo/redteam/constants';
-import { escapeCsvFormula } from '@promptfoo/util/csv';
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import {
   type CategoryStats,
