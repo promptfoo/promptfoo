@@ -167,7 +167,8 @@ type EnvVars = {
   //=========================================================================
   /**
    * Comma-separated list of trusted origins allowed to make cross-site
-   * mutating requests to the promptfoo server.
+   * mutating requests to the promptfoo server. In strict viewer mode, these
+   * origins can also read results and connect to Socket.IO.
    * Example: "https://app.example.com,https://admin.example.com"
    */
   PROMPTFOO_CSRF_ALLOWED_ORIGINS?: string;

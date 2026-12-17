@@ -8,10 +8,10 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 // Hostnames that all resolve to the local machine.
 // Requests between these are treated as same-origin equivalent.
-const KNOWN_LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', 'local.promptfoo.app']);
+const KNOWN_LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]', 'local.promptfoo.app'];
 
 function isLocalHost(hostname: string): boolean {
-  return hostname === '::1' || KNOWN_LOCAL_HOSTS.has(hostname);
+  return hostname === '::1' || KNOWN_LOCAL_HOSTS.includes(hostname);
 }
 
 function getAllowedOrigins(): Set<string> {
@@ -31,8 +31,8 @@ function stripPort(host: string): string {
   return host.replace(/:\d+$/, '');
 }
 
-// Build the CORS list from the server authority and operator settings. Never
-// reflect an arbitrary Origin or infer a proxy's public URL from forwarded headers.
+// Only operator settings and the actual listener can grant an origin.
+// A matching Host and Origin alone cannot establish trust.
 export function createViewerOriginPolicy() {
   if (!getEnvBool('PROMPTFOO_VIEWER_STRICT_ORIGINS')) {
     return undefined;
@@ -41,26 +41,27 @@ export function createViewerOriginPolicy() {
     const url = URL.parse(value);
     return url?.origin === value && (url.protocol === 'http:' || url.protocol === 'https:');
   });
-  return ({ origin, host }: IncomingHttpHeaders): string[] | null => {
+  return ({ origin, host }: IncomingHttpHeaders, port: number | undefined): string[] | null => {
     if (origin === undefined) {
       // Scripts and SDKs still pass through the existing CSRF middleware.
       return [];
     }
-    const origins = [...trusted];
-    // The viewer serves HTTP. TLS terminators must opt in with their exact origin.
-    const authority = host?.toLowerCase();
-    const target = authority && URL.parse(`http://${authority}`);
-    if (target && (target.host === authority || target.hostname + ':80' === authority)) {
-      if (isLocalHost(target.hostname)) {
-        const port = target.port ? ':' + target.port : '';
-        for (const alias of KNOWN_LOCAL_HOSTS) {
-          origins.push(`http://${alias}${port}`);
-        }
-      } else {
-        origins.push(target.origin);
-      }
+    if (trusted.includes(origin)) {
+      return trusted;
     }
-    return origins.includes(origin) ? origins : null;
+    if (!host || !port) {
+      return null;
+    }
+    const authority = host.toLowerCase();
+    const local = KNOWN_LOCAL_HOSTS.some(
+      (alias) => authority === `${alias}:${port}` || (port === 80 && authority === alias),
+    );
+    if (!local) {
+      return null;
+    }
+    const suffix = port === 80 ? '' : `:${port}`;
+    const aliases = KNOWN_LOCAL_HOSTS.map((alias) => `http://${alias}${suffix}`);
+    return aliases.includes(origin) ? aliases : null;
   };
 }
 

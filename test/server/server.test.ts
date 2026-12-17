@@ -188,7 +188,7 @@ it('checks browser origins on Socket.IO handshakes, polling sessions and upgrade
   const failed = vi.fn();
   deniedSocket.on('connect_error', failed).connect();
   await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce(), poll);
-  for (const origin of [url, trusted, undefined]) {
+  for (const origin of [url, url.replace('127.0.0.1', 'localhost'), trusted, undefined]) {
     const socket = connect(url, origin);
     const init = vi.fn();
     socket.on('init', init).connect();

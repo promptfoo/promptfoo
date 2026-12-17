@@ -1,4 +1,5 @@
 import { beforeAll, expect, it } from 'vitest';
+import { createViewerOriginPolicy } from '../../../src/server/middleware/csrfProtection';
 import { createApp } from '../../../src/server/server';
 import { setupTestServer } from '../../util/testServer';
 import { mockProcessEnv } from '../../util/utils';
@@ -7,16 +8,13 @@ beforeAll(() =>
   mockProcessEnv({
     PROMPTFOO_VIEWER_STRICT_ORIGINS: 'true',
     PROMPTFOO_CSRF_ALLOWED_ORIGINS:
-      'https://proxy.example, https://viewer.example:9443, *, null, data:text/plain,x',
+      'https://proxy.example, https://viewer.example:9443, http://viewer.example:15500, *, null, data:text/plain,x',
   }),
 );
 const api = setupTestServer(createApp);
 
 it.each([
   ['viewer.example:15500', 'http://viewer.example:15500'],
-  ['viewer.example:80', 'http://viewer.example'],
-  ['127.0.0.1:15500', 'http://localhost:15500'],
-  ['localhost:15500', 'http://[::1]:15500'],
   ['internal:15500', 'https://proxy.example'],
   ['internal:15500', 'https://viewer.example:9443'],
 ])('allows %s to serve the trusted origin %s', async (host, origin) => {
@@ -24,6 +22,31 @@ it.each([
   expect(r.headers['access-control-allow-origin']).toBe(origin);
   expect(r.headers.vary).toContain('Origin');
   await api.options('/health').set('Host', host).set('Origin', origin).expect(204);
+});
+
+it.each([
+  ['viewer.example:80', 'http://viewer.example'],
+  ['unlisted.example:15500', 'http://unlisted.example:15500'],
+  ['localhost:1', 'http://localhost:1'],
+])('does not trust a matching Host and Origin from %s', async (host, origin) => {
+  const headers = { Host: host, Origin: origin };
+  const r = await api.get('/health').set(headers).expect(403);
+  expect(r.headers['access-control-allow-origin']).toBeUndefined();
+  await api.options('/api/eval').set(headers).expect(403);
+  await api.post('/api/eval').set(headers).type('json').send('{').expect(403);
+});
+
+it('only accepts local aliases on the listening port, including the default HTTP port', () => {
+  const policy = createViewerOriginPolicy();
+  expect(policy).toBeDefined();
+  const local = { host: '127.0.0.1:15500', origin: 'http://localhost:15500' };
+  expect(policy?.(local, 15500)).toContain(local.origin);
+  expect(policy?.(local, 15501)).toBeNull();
+  expect(policy?.(local, undefined)).toBeNull();
+  expect(policy?.({ ...local, host: 'other.example:15500' }, 15500)).toBeNull();
+  for (const host of ['localhost', 'LOCALHOST:80']) {
+    expect(policy?.({ host, origin: 'http://[::1]' }, 80)).toContain('http://[::1]');
+  }
 });
 
 it.each([

@@ -129,7 +129,7 @@ export function createApp() {
   const viewerOrigins = createViewerOriginPolicy();
   if (viewerOrigins) {
     app.use((req, res, next) => {
-      const origins = viewerOrigins(req.headers);
+      const origins = viewerOrigins(req.headers, req.socket.localPort);
       if (!origins) {
         res.vary('Origin');
         sendError(res, 403, 'Origin not allowed');
@@ -399,6 +399,10 @@ export async function startServer(
   const app = createApp();
 
   const httpServer = http.createServer(app);
+  function listeningPort() {
+    const address = httpServer.address();
+    return address && typeof address !== 'string' ? address.port : undefined;
+  }
   const viewerOrigins = createViewerOriginPolicy();
   const io = new SocketIOServer(httpServer, {
     // Engine.IO runs this middleware on every polling request and upgrade.
@@ -406,7 +410,7 @@ export async function startServer(
     // where browsers do not enforce CORS response headers.
     cors: viewerOrigins
       ? (req, callback) => {
-          const origins = viewerOrigins(req.headers);
+          const origins = viewerOrigins(req.headers, listeningPort());
           if (!origins) {
             callback(new Error('Origin not allowed'));
             return;
@@ -604,8 +608,7 @@ export async function startServer(
       httpServer.removeListener('error', handleStartupError);
       httpServer.on('error', handleRuntimeError);
 
-      const address = httpServer.address();
-      const boundPort = address && typeof address !== 'string' ? address.port : port;
+      const boundPort = listeningPort() ?? port;
       const url = `http://${host ?? 'localhost'}:${boundPort}`;
       logger.info(`Server running at ${url} and monitoring for new evals.`);
       openBrowser(browserBehavior, boundPort).catch((error) => {
