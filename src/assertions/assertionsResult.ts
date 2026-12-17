@@ -285,22 +285,26 @@ function retainedCopyEntryIndexes(
   return copyEntryIndexes;
 }
 
-// Copy roles for the flattened lists inside assert-set entries, keyed
+// Copy roles for the flattened lists inside retained entries, keyed
 // by the entry's index path from the root list (for example "0" for
 // the first root entry and "0.2" for its third component). Recording
-// only the root roles leaves each assert-set list to copy quotas
-// inferred from its retained groups: a scorer that adds a classifier
-// beneath a group inside the set, or edits an original or a copy in
-// place, breaks the content match those quotas rely on and an
+// only the root roles leaves each nested list to copy quotas inferred
+// from its retained groups, or to a raw reading when the list sits
+// under a group summaries treat as never flattened: a scorer that
+// adds a classifier beneath a group inside an assert-set, edits an
+// original or a copy in place, or returns a fresh wrapper holding
+// the flattened list it received breaks the content match those
+// quotas rely on, or hides the copies from them entirely, and an
 // independent identical sibling is discarded or a copy is scored
-// again. Roles are recorded for a set list when this module emitted
-// copies into it, which the copy registry recognizes, or when a
-// component list in its subtree changed while the scorer ran. A set
-// list with neither keeps the quota reading, which covers a set
-// result assembled outside this module, whose copies the registry
-// cannot recognize. The walk follows the entries summaries visit:
-// retained copies are not descended into, and a shared entry is
-// recorded at the first path that reaches it.
+// again. Roles are recorded for any list this module emitted copies
+// into, which the copy registry recognizes wherever the scorer
+// relocated that list, and for an assert-set list when a component
+// list in its subtree changed while the scorer ran. A set list with
+// neither keeps the quota reading, which covers a set result
+// assembled outside this module, whose copies the registry cannot
+// recognize. The walk follows the entries summaries visit: retained
+// copies are not descended into, and a shared entry is recorded at
+// the first path that reaches it.
 // Every entry whose subtree holds a changed component list, found by
 // propagating the changed owners up the reachable parent edges.
 function changedSubtreeOwners(
@@ -476,49 +480,55 @@ function nestedCopyEntryIndexes(
       continue;
     }
     let canonicalIndexes: number[] | undefined;
-    if (node.metadata?.assertionSet != null) {
-      const recognizedCopy = components.some(
-        (component) =>
+    const recognizedCopy = components.some(
+      (component) =>
+        component &&
+        typeof component === 'object' &&
+        flattenedCopyOriginals.has(resolveIdentity(component)),
+    );
+    // A recognized copy needs its roles recorded wherever the list
+    // now sits, including under a fresh wrapper a scorer returned
+    // around the flattened list, which summaries would otherwise
+    // read as a raw group. With no recognized copy, only an
+    // assert-set list whose subtree changed needs recording: its
+    // recorded roles replace the copy quotas summaries would infer
+    // there. Any other list keeps its existing reading, so the
+    // recording walk is skipped entirely.
+    if (
+      recognizedCopy ||
+      (node.metadata?.assertionSet != null && subtreeChanged.has(resolveIdentity(node)))
+    ) {
+      const copyEntryIndexes = retainedCopyEntryIndexes(
+        components,
+        (entry) => flattenedCopyOriginals.has(entry),
+        resolveIdentity,
+      );
+      // A copy the list-local lookup left canonical may still be a
+      // copy of an evaluation surviving outside this list; those
+      // candidates are resolved against the whole retained tree
+      // after the walk.
+      const recorded = new Set(copyEntryIndexes);
+      components.forEach((component, index) => {
+        if (
+          !recorded.has(index) &&
           component &&
           typeof component === 'object' &&
-          flattenedCopyOriginals.has(resolveIdentity(component)),
+          flattenedCopyOriginals.has(resolveIdentity(component))
+        ) {
+          candidates.push({
+            canonical: canonicalFlattenedEntry(component, resolveIdentity),
+            entryPath: `${path}.${index}`,
+            setPath: path,
+            index,
+            resolved: false,
+          });
+        }
+      });
+      nested[path] = copyEntryIndexes;
+      const copies = new Set(copyEntryIndexes);
+      canonicalIndexes = components.flatMap((_component, index) =>
+        copies.has(index) ? [] : [index],
       );
-      // With no recognized copy in the list and no changed list in its
-      // subtree, the recorded roles would be empty and every entry is
-      // canonical, so the subtree walk is skipped entirely.
-      if (recognizedCopy || subtreeChanged.has(resolveIdentity(node))) {
-        const copyEntryIndexes = retainedCopyEntryIndexes(
-          components,
-          (entry) => flattenedCopyOriginals.has(entry),
-          resolveIdentity,
-        );
-        // A copy the list-local lookup left canonical may still be a
-        // copy of an evaluation surviving outside this list; those
-        // candidates are resolved against the whole retained tree
-        // after the walk.
-        const recorded = new Set(copyEntryIndexes);
-        components.forEach((component, index) => {
-          if (
-            !recorded.has(index) &&
-            component &&
-            typeof component === 'object' &&
-            flattenedCopyOriginals.has(resolveIdentity(component))
-          ) {
-            candidates.push({
-              canonical: canonicalFlattenedEntry(component, resolveIdentity),
-              entryPath: `${path}.${index}`,
-              setPath: path,
-              index,
-              resolved: false,
-            });
-          }
-        });
-        nested[path] = copyEntryIndexes;
-        const copies = new Set(copyEntryIndexes);
-        canonicalIndexes = components.flatMap((_component, index) =>
-          copies.has(index) ? [] : [index],
-        );
-      }
     }
     const indexes = canonicalIndexes ?? components.map((_component, index) => index);
     for (let i = indexes.length - 1; i >= 0; i--) {
@@ -555,10 +565,10 @@ function nestedCopyEntryIndexes(
 // wrapper leaves the grader group copy holding the classifier, so
 // the classifier copy beside it is still a copy, while a copy whose
 // group and original the scorer removed is the only occurrence left
-// and counts as genuine. Assert-set lists inside the retained
-// entries get the same treatment by index path (see
-// nestedCopyEntryIndexes), including under a raw root list, whose
-// entries can still hold a set the scorer mutated.
+// and counts as genuine. Nested lists inside the retained entries
+// get the same treatment by index path (see nestedCopyEntryIndexes),
+// including a flattened list a scorer relocated under a fresh
+// wrapper and a set the scorer mutated under a raw root list.
 // Identity is the only provenance signal available here: a list of
 // clones of the flattened entries reads as raw and its copies count
 // again.

@@ -1578,6 +1578,74 @@ describe('calculateGraderCalibration', () => {
     }
   });
 
+  it('preserves copy roles for a scorer-wrapped component list', async () => {
+    // A scorer that returns a fresh wrapper holding the flattened list
+    // it received relocates that list under a raw group. The copies in
+    // it are still copies, whether the correct classifier sits inside
+    // an assert-set or a plain group, beside an incorrect standalone
+    // classifier: 2 scored at accuracy 1 / 2, not 3 at 2 / 3, before
+    // and after a JSON round trip.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const group = (): GradingResult => ({
+      pass: true,
+      score: 1,
+      reason: 'group ok',
+      componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+    });
+    const wrong = () => classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0);
+    async function wrappedResult(first: GradingResult) {
+      const parent = new AssertionsResult({});
+      parent.addResult({ index: 0, result: first });
+      parent.addResult({ index: 1, result: wrong() });
+      return parent.testResult(async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [
+          {
+            pass: true,
+            score: 1,
+            reason: 'wrapper ok',
+            componentResults: context!.componentResults,
+          },
+        ],
+      }));
+    }
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({ index: 0, result: group() });
+    for (const first of [await set.testResult(), group()]) {
+      const parentResult = await wrappedResult(first);
+      for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.excludedAssertions).toBe(0);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+      }
+    }
+  });
+
   it('snapshots a wide component list without spreading it into a call', async () => {
     // A custom grader can return a wide but valid component list.
     // Snapshotting it before the scoring function runs must not spread

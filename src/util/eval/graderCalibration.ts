@@ -75,8 +75,8 @@ interface GraderCalibrationGradingResult {
     // changed (see GradingResult); exactly those entries are skipped,
     // with no copy quotas inferred from the retained groups.
     componentResultsCopyEntries?: unknown;
-    // The same recorded copy roles for assert-set lists inside the
-    // root list, keyed by the set entry's index path from the root
+    // The same recorded copy roles for nested lists inside the root
+    // list, keyed by the holding entry's index path from the root
     // list (see GradingResult).
     componentResultsNestedCopyEntries?: unknown;
   } | null;
@@ -327,7 +327,7 @@ function recordedIndexSet(value: unknown): Set<number> | undefined {
     : undefined;
 }
 
-// Recorded copy roles for nested assert-set lists, keyed by index
+// Recorded copy roles for nested component lists, keyed by index
 // path. Entries whose value is not an index list are dropped, so a
 // malformed stored record falls back to copy quotas for that list.
 function recordedNestedCopyEntries(value: unknown): Map<string, Set<number>> | undefined {

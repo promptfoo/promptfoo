@@ -682,14 +682,17 @@ export interface GradingResult {
     // on results no scoring function ran on, where quota inference
     // still applies.
     componentResultsCopyEntries?: number[];
-    // The same recorded copy roles for assert-set component lists
-    // inside the root list, keyed by the set entry's index path from
-    // the root list (for example "0" or "0.2"). A scorer that mutates
-    // inside a set, by adding a child beneath a group in it or editing
-    // an entry in place, breaks copy quotas for the set's own list
-    // even when the root roles are recorded, so summaries skip exactly
-    // the recorded entries in each listed set instead of inferring
-    // quotas there. Absent when no retained set list needed recording.
+    // The same recorded copy roles for nested component lists inside
+    // the root list, keyed by the holding entry's index path from the
+    // root list (for example "0" or "0.2"). A scorer that mutates
+    // inside an assert-set, by adding a child beneath a group in it or
+    // editing an entry in place, breaks copy quotas for the set's own
+    // list even when the root roles are recorded, and a scorer that
+    // returns a fresh wrapper holding the flattened list it received
+    // relocates its copies under a raw group; summaries skip exactly
+    // the recorded entries in each listed list instead of inferring
+    // quotas, or reading the list as raw, there. Absent when no
+    // retained nested list needed recording.
     componentResultsNestedCopyEntries?: Record<string, number[]>;
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)
