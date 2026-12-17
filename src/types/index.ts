@@ -335,8 +335,14 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 
 /** Runtime options stored with an evaluation for reproducible resume and retry behavior. */
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
+  /** @internal Limit on top-level tests after range filtering. */
+  filterFirstN?: number;
+  /** @internal Test description pattern applied before the range and limit. */
+  filterPattern?: string;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
+  /** @internal Older evaluations selected providers by result ID or label only. */
+  providerSelectorMode?: 'runtime-first';
 };
 
 const PromptMetricsSchema = z.object({
@@ -858,7 +864,7 @@ export type AssertionValueFunction = (
   context: AssertionValueFunctionContext,
 ) => AssertionValueFunctionResult | Promise<AssertionValueFunctionResult>;
 
-export type AssertionValue = string | string[] | number | object | AssertionValueFunction;
+export type AssertionValue = string | string[] | number | boolean | object | AssertionValueFunction;
 
 export type AssertionValueFunctionResult = boolean | number | GradingResult;
 
@@ -1548,6 +1554,8 @@ export interface ResultsFile {
   vars?: string[];
   // Included by readResult() in util.
   datasetId?: string | null;
+  /** Stored traces, present only when the evaluation has any. */
+  traces?: TraceData[];
 }
 
 // The eval results list returned by the server and used for the eval picker

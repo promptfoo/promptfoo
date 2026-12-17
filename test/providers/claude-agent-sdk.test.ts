@@ -221,6 +221,8 @@ async function* createMockQuery(messages: StreamFrame | StreamFrame[]) {
 
 type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
 interface CliTurn {
+  exitCode?: number;
+  legacyMcpCli?: boolean;
   controls?: (init: Initialize) => SDKControlRequest['request'][];
   promptConfig?: ClaudeCodeOptions;
   traceparent?: string;
@@ -253,7 +255,12 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
       initialize = message.request;
       send({
         type: 'control_response',
-        response: { subtype: 'success', request_id: message.request_id, response: {} },
+        response: {
+          subtype: 'success',
+          request_id: message.request_id,
+          response:
+            initialize.mcpServers && !turn.legacyMcpCli ? { mcp_servers_applied: true } : {},
+        },
       });
       return;
     }
@@ -275,7 +282,7 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
       send(frame);
     }
     stdout.end();
-    child.exitCode = 0;
+    child.exitCode = turn.exitCode ?? 0;
     child.emit('exit', child.exitCode, null);
   });
 
@@ -1290,6 +1297,76 @@ describe('ClaudeCodeSDKProvider', () => {
     });
 
     describe('assistant errors and api_error_status', () => {
+      const unchecked = {
+        tool_name: 'Write',
+        tool_use_id: 'write',
+        tool_input: { file_path: 'report.md' },
+        auto_mode_unchecked: 'no_verdict' as const,
+      };
+
+      it.each([
+        [0, 'Incomplete answer'],
+        [1, 'Incomplete answer'],
+        [1, ''],
+      ] as const)(
+        'keeps an unchecked action failure and usage on CLI exit %i with text %j',
+        async (exitCode, text) => {
+          const { result } = await runCli(
+            { permission_mode: 'auto' },
+            {
+              exitCode,
+              frames: [
+                success(text, {
+                  is_error: true,
+                  permission_denials: [unchecked],
+                  total_cost_usd: 0.003,
+                  usage: { input_tokens: 20, output_tokens: 30 },
+                }),
+              ],
+            },
+          );
+          expect(result.error).toContain('auto mode could not check');
+          expect(result.output).toBeUndefined();
+          expect(result).toMatchObject({
+            metadata: { permissionDenials: [unchecked] },
+            cost: 0.003,
+            tokenUsage: { prompt: 20, completion: 30, total: 50 },
+          });
+        },
+      );
+
+      it('propagates an unrelated stream failure even after an error result', async () => {
+        mockQuery.mockReturnValueOnce(
+          (async function* () {
+            yield success('Incomplete answer', { is_error: true, permission_denials: [unchecked] });
+            throw new Error('Broken transport');
+          })(),
+        );
+        const result = await makeProvider().callApi('Test prompt');
+        expect(result.error).toContain('Broken transport');
+        expect(result.output).toBeUndefined();
+      });
+
+      it('does not cache an SDK error and respects an explicitly successful result with denials', async () => {
+        mockQuery
+          .mockReturnValueOnce(
+            createMockQuery(success('Unavailable', { is_error: true, api_error_status: 529 })),
+          )
+          .mockReturnValueOnce(
+            createMockQuery(success('done', { permission_denials: [unchecked] })),
+          );
+        const provider = makeProvider();
+        const failed = await provider.callApi('Test prompt');
+        expect(failed.error).toContain('API error');
+        expect(failed.output).toBeUndefined();
+        expect(failed.metadata?.apiErrorStatus).toBe(529);
+        await expect(provider.callApi('Test prompt')).resolves.toMatchObject({
+          output: 'done',
+          metadata: { permissionDenials: [unchecked] },
+        });
+        expect(mockQuery).toHaveBeenCalledTimes(2);
+      });
+
       it('exposes an SDK error status only when populated', async () => {
         const overloaded = await callWithMessages(success('ok', { api_error_status: 529 }));
         expect(overloaded.error).toBeUndefined();
@@ -1748,12 +1825,13 @@ describe('ClaudeCodeSDKProvider', () => {
         { name: 'python', path: 'server.py', env: { MODE: 'script' } },
       ];
       const original = structuredClone(servers);
-      const { flags } = await runCli({
+      const { flags, initialize } = await runCli({
         mcp: { server: { name: 'search', ...search }, servers, exclude_tools: [] },
       });
       expect(servers).toEqual(original);
-      expect(flags).toMatchObject({ 'strict-mcp-config': true });
-      expect(JSON.parse(String(flags['mcp-config'])).mcpServers).toEqual({
+      expect(flags).toMatchObject({ 'strict-mcp-config': true, 'await-initialize': true });
+      expect(flags).not.toHaveProperty('mcp-config');
+      expect(initialize?.mcpServers).toEqual({
         search: { type: 'stdio', ...search },
         npx: { type: 'stdio', command: 'npx', args: ['-y', 'some-server'] },
         [url]: { type: 'http', url, headers: {} },
@@ -1768,8 +1846,22 @@ describe('ClaudeCodeSDKProvider', () => {
       });
     });
 
+    it('stops before sending a prompt when a custom CLI cannot read MCP servers over stdin', async () => {
+      const { args, flags, prompt, result } = await runCli(
+        {
+          mcp: { server: { command: 'search', env: { API_TOKEN: 'fixture-secret' } } },
+        },
+        { legacyMcpCli: true },
+      );
+
+      expect(result.error).toContain('2.1.326');
+      expect(prompt).toBeUndefined();
+      expect(flags).not.toHaveProperty('mcp-config');
+      expect(args.join(' ')).not.toContain('fixture-secret');
+    });
+
     it('omits disabled MCP servers even if their names collide and strict config is off', async () => {
-      const { flags } = await runCli({
+      const { flags, initialize } = await runCli({
         mcp: {
           enabled: false,
           server: { name: 'disabled', command: 'npx', args: ['disabled-server'] },
@@ -1779,14 +1871,15 @@ describe('ClaudeCodeSDKProvider', () => {
       });
       expect(flags).not.toHaveProperty('strict-mcp-config');
       expect(flags).not.toHaveProperty('mcp-config');
+      expect(initialize).not.toHaveProperty('mcpServers');
     });
 
     it('keeps distinct case, hyphen and prototype-property names in the CLI config', async () => {
       const names = ['tools-local', 'tools_local', 'Tools-local', 'constructor', 'toString'];
-      const { flags } = await runCli({
+      const { initialize } = await runCli({
         mcp: { servers: names.map((name) => ({ name, command: 'mcp-server' })) },
       });
-      const servers = JSON.parse(String(flags['mcp-config'])).mcpServers;
+      const servers = initialize?.mcpServers ?? {};
       expect(Object.keys(servers)).toHaveLength(names.length);
       for (const name of names) {
         expect(servers[name]).toEqual({ type: 'stdio', command: 'mcp-server', args: [] });
@@ -1836,7 +1929,11 @@ describe('ClaudeCodeSDKProvider', () => {
         url,
         auth: { type: 'api_key' as const, value: '', api_key: 'legacy-key' },
       };
-      const { flags } = await runCli({ mcp: { servers: [remote, legacy] } });
+      const { args, flags, initialize, result } = await runCli({
+        mcp: { servers: [remote, legacy] },
+      });
+      expect(result.output).toBe('done');
+      expect(args.join(' ')).not.toMatch(/fixture-secret|fixture-token|legacy-key/);
       expect(requests.map((r) => [r.method, r.url])).toEqual([
         ['GET', '/mcp/.well-known/oauth-authorization-server'],
         ['POST', '/token'],
@@ -1846,7 +1943,8 @@ describe('ClaudeCodeSDKProvider', () => {
         client_id: 'fixture-client',
         client_secret: 'fixture-secret',
       });
-      expect(JSON.parse(String(flags['mcp-config'])).mcpServers).toEqual({
+      expect(flags).not.toHaveProperty('mcp-config');
+      expect(initialize?.mcpServers).toEqual({
         remote: {
           type: 'http',
           url,

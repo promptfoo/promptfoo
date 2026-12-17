@@ -509,6 +509,13 @@ async function runAssertionInternal({
   type ValueFromScriptType = string | boolean | number | GradingResult | object | undefined;
   let renderedValue = assertion.value;
   let valueFromScript: ValueFromScriptType;
+  const baseType = getAssertionBaseType(assertion);
+  const loadValue = (reference: string) => {
+    const value = processFileReference(reference);
+    const graded =
+      MODEL_GRADED_ASSERTION_TYPES.has(baseType) || baseType === 'g-eval' || baseType === 'pi';
+    return typeof value === 'string' && graded ? nunjucks.renderString(value, resolvedVars) : value;
+  };
   const scriptFailure = (reason: string): GradingResult =>
     applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
   if (typeof renderedValue === 'string') {
@@ -541,7 +548,7 @@ async function runAssertionInternal({
           return scriptFailure((error as Error).message);
         }
       } else {
-        renderedValue = processFileReference(renderedValue);
+        renderedValue = loadValue(renderedValue);
       }
     } else if (isPackagePath(renderedValue)) {
       const basePath = cliState.basePath || '';
@@ -568,7 +575,7 @@ async function runAssertionInternal({
     renderedValue = renderedValue.map((v) => {
       if (typeof v === 'string') {
         if (v.startsWith('file://')) {
-          return processFileReference(v);
+          return loadValue(v);
         }
         return renderAssertionTemplate(v, resolvedVars, disableTemplating);
       }
@@ -580,7 +587,6 @@ async function runAssertionInternal({
   // Script assertion types (javascript, python, ruby) interpret renderedValue as code to execute
   // All other types should use the script output as the comparison value
   const SCRIPT_RESULT_ASSERTIONS = new Set(['javascript', 'python', 'ruby']);
-  const baseType = getAssertionBaseType(assertion);
 
   if (valueFromScript !== undefined && !SCRIPT_RESULT_ASSERTIONS.has(baseType)) {
     // Validate the script result type - only javascript/python/ruby can return functions
@@ -592,12 +598,15 @@ async function runAssertionInternal({
       );
     }
 
-    // Validate the script didn't return boolean or GradingResult
-    // These are only valid for javascript/python/ruby assertion types
-    if (typeof valueFromScript === 'boolean') {
+    // Boolean results are also valid JSON Schemas for JSON assertions.
+    if (
+      typeof valueFromScript === 'boolean' &&
+      baseType !== 'is-json' &&
+      baseType !== 'contains-json'
+    ) {
       throw new Error(
         `Script for "${assertion.type}" assertion returned a boolean. ` +
-          `Only javascript/python/ruby assertion types can return boolean values. ` +
+          `Only javascript/python/ruby, is-json, and contains-json assertion types can return boolean values. ` +
           `For other assertion types, return the expected value (string, number, array, or object).`,
       );
     }
@@ -791,6 +800,10 @@ export async function runAssertions({
     threshold: test.threshold,
     shortCircuitTestFailures,
   });
+  if (test.assert.length === 1 && test.assert[0].type === 'select-best') {
+    // The comparison keeps the winner's score and zeros the others.
+    return mainAssertResult.testResult(assertScoringFunction, 1);
+  }
   const subAssertResults: AssertionsResult[] = [];
   const asserts: {
     assertion: Assertion;
@@ -935,8 +948,10 @@ export async function runCompareAssertion(
   // The matcher needs options and vars, not the assertion list. A runtime assertion can
   // contain a provider with a circular SDK client, which getFinalTest cannot deep-clone.
   test = getFinalTest({ ...test, assert: undefined }, assertion);
+  const resolvedVars = context?.vars ?? test.vars ?? {};
+  const renderedCriteria = nunjucks.renderString(assertion.value, resolvedVars);
   const comparisonResults = await matchesSelectBest(
-    assertion.value,
+    renderedCriteria,
     outputs,
     test.options,
     test.vars,
@@ -952,6 +967,12 @@ export async function runCompareAssertion(
   };
   return comparisonResults.map((result) => ({
     ...result,
+    ...(renderedCriteria !== assertion.value && {
+      metadata: {
+        ...result.metadata,
+        renderedAssertionValue: renderedCriteria,
+      },
+    }),
     assertion: safeAssertion,
   }));
 }
