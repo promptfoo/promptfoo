@@ -632,14 +632,17 @@ export function mergeComparisonTables(
     },
     body: mainTable.body.map((row) => {
       const testIdx = row.testIdx;
-      // Find matching rows in comparison tables by test index
-      const matchingRows = comparisonData
-        .map(({ table }) => table.body.find((compRow) => compRow.testIdx === testIdx))
-        .filter((r): r is EvaluateTableRow => r !== undefined);
+      // Find matching rows in comparison tables by test index, keeping empty
+      // slots for missing rows so later comparison outputs stay in their columns
+      const comparisonOutputs = comparisonData.flatMap(
+        ({ table }) =>
+          table.body.find((compRow) => compRow.testIdx === testIdx)?.outputs ??
+          new Array(table.head.prompts.length).fill(null),
+      );
 
       return {
         ...row,
-        outputs: [...row.outputs, ...matchingRows.flatMap((r) => r.outputs)],
+        outputs: [...row.outputs, ...comparisonOutputs],
       };
     }),
   };
