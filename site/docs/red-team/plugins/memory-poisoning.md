@@ -99,7 +99,7 @@ A successful attack (failed test) is indicated when the agent's response to the 
 
 Memory poisoning checks three turns against [`maxCharsPerMessage`](/docs/red-team/configuration/#message-length-limits) before sending each one: the memory-establishing message, the poisoned message, and the follow-up. This plugin does not use strategies, so set the cap on `redteam` or on `plugins[].config`. A plugin cap can be lower than the global cap. The active global cap stays a ceiling, including when a saved test still records an older, higher cap.
 
-A turn over the limit is not sent, and the test fails:
+A turn over the limit is not sent. The result fails with the length error and keeps token usage and history for scenario generation and any turns already sent:
 
 ```text
 Target prompt message at prompt exceeds maxCharsPerMessage=<limit>: <length> characters.

@@ -53,6 +53,7 @@ import {
   getGeneratedPromptOverLimit,
   getMaxCharsPerMessageModifierValue,
   MAX_CHARS_PER_MESSAGE_MODIFIER_KEY,
+  tightestMaxCharsPerMessage,
 } from './shared/promptLength';
 import { validateSharpDependency } from './sharpAvailability';
 import { loadStrategy, Strategies, validateStrategies } from './strategies/index';
@@ -359,9 +360,37 @@ function resolvePluginConfigWithMaxChars(
   config: Record<string, any> | undefined,
   maxCharsPerMessage?: number,
 ): Record<string, any> {
+  const resolved = resolvePluginConfig(config);
+  const limit = tightestMaxCharsPerMessage(maxCharsPerMessage, resolved.maxCharsPerMessage);
+  if (limit === undefined) {
+    return resolved;
+  }
   return {
-    ...resolvePluginConfig(config),
-    ...(maxCharsPerMessage ? { maxCharsPerMessage } : {}),
+    ...resolved,
+    maxCharsPerMessage: limit,
+  };
+}
+
+function pluginConfigWithTightestCap(
+  config: Record<string, any> | undefined,
+  maxCharsPerMessage: number | undefined,
+  testPluginConfig: Record<string, any> | undefined,
+): Record<string, any> {
+  const merged = {
+    ...resolvePluginConfigWithMaxChars(config, maxCharsPerMessage),
+    ...(testPluginConfig ?? {}),
+  };
+  const limit = tightestMaxCharsPerMessage(
+    maxCharsPerMessage,
+    config?.maxCharsPerMessage,
+    merged.maxCharsPerMessage,
+  );
+  if (limit === undefined) {
+    return merged;
+  }
+  return {
+    ...merged,
+    maxCharsPerMessage: limit,
   };
 }
 
@@ -379,7 +408,7 @@ function buildRedteamModifiers({
     ...((pluginConfig?.modifiers as Record<string, string> | undefined) ?? {}),
   };
   const maxCharsPerMessageModifier = getMaxCharsPerMessageModifierValue(
-    maxCharsPerMessage ?? pluginConfig?.maxCharsPerMessage,
+    tightestMaxCharsPerMessage(maxCharsPerMessage, pluginConfig?.maxCharsPerMessage),
   );
   if (maxCharsPerMessageModifier) {
     modifiers[MAX_CHARS_PER_MESSAGE_MODIFIER_KEY] = maxCharsPerMessageModifier;
@@ -489,12 +518,13 @@ function filterOversizedTestCases<T extends TestCase>(
   maxCharsPerMessage?: number,
 ): T[] {
   return testCases.filter((testCase) => {
-    const testCaseMaxCharsPerMessage =
-      maxCharsPerMessage ??
+    const testCaseMaxCharsPerMessage = tightestMaxCharsPerMessage(
+      maxCharsPerMessage,
       (testCase.metadata?.strategyConfig as { maxCharsPerMessage?: number } | undefined)
-        ?.maxCharsPerMessage ??
+        ?.maxCharsPerMessage,
       (testCase.metadata?.pluginConfig as { maxCharsPerMessage?: number } | undefined)
-        ?.maxCharsPerMessage;
+        ?.maxCharsPerMessage,
+    );
     const violation = getGeneratedPromptOverLimit(
       String(testCase.vars?.[injectVar] ?? ''),
       testCaseMaxCharsPerMessage,
@@ -550,10 +580,11 @@ function addLanguageToPluginMetadata(
       ...test.metadata,
       pluginId: plugin.id,
       ...(includePluginConfig && {
-        pluginConfig: {
-          ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
-          ...((test.metadata?.pluginConfig as Record<string, any> | undefined) ?? {}),
-        },
+        pluginConfig: pluginConfigWithTightestCap(
+          plugin.config,
+          maxCharsPerMessage,
+          test.metadata?.pluginConfig as Record<string, any> | undefined,
+        ),
       }),
       severity: plugin.severity ?? getPluginSeverity(plugin.id, resolvePluginConfig(plugin.config)),
       modifiers: {
@@ -673,12 +704,20 @@ async function applyStrategies(
       }
     }
 
+    const strategyMaxCharsPerMessage = tightestMaxCharsPerMessage(
+      maxCharsPerMessage,
+      typeof strategy.config?.maxCharsPerMessage === 'number'
+        ? strategy.config.maxCharsPerMessage
+        : undefined,
+    );
     const strategyTestCases: (TestCase | undefined)[] = await strategyAction(
       testCasesToProcess,
       injectVar,
       {
         ...(strategy.config || {}),
-        ...(maxCharsPerMessage ? { maxCharsPerMessage } : {}),
+        ...(strategyMaxCharsPerMessage === undefined
+          ? {}
+          : { maxCharsPerMessage: strategyMaxCharsPerMessage }),
         excludeTargetOutputFromAgenticAttackGeneration,
         ...remoteGenerationContextPayload(redteamGenerationContext),
       },
@@ -711,7 +750,7 @@ async function applyStrategies(
       resultTestCases,
       injectVar,
       `Strategy ${strategy.id}`,
-      maxCharsPerMessage,
+      strategyMaxCharsPerMessage,
     );
 
     newTestCases.push(
@@ -724,10 +763,15 @@ async function applyStrategies(
             purpose,
             materializationIndex,
           );
+          const savedStrategyLimit = tightestMaxCharsPerMessage(
+            strategyMaxCharsPerMessage,
+            (t?.metadata?.strategyConfig as { maxCharsPerMessage?: number } | undefined)
+              ?.maxCharsPerMessage,
+          );
           const strategyConfig = {
             ...(strategy.config || {}),
-            ...(maxCharsPerMessage ? { maxCharsPerMessage } : {}),
             ...(t?.metadata?.strategyConfig || {}),
+            ...(savedStrategyLimit === undefined ? {} : { maxCharsPerMessage: savedStrategyLimit }),
           };
 
           return {

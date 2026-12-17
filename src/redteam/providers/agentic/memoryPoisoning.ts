@@ -104,8 +104,36 @@ export class MemoryPoisoningProvider implements ApiProvider {
       }
 
       const maxCharsPerMessage = getTargetPromptMaxCharsPerMessage(context);
-      // Send the memory message to the provider.
-      throwIfTargetPromptExceedsMaxChars(scenario.memory, maxCharsPerMessage);
+      const messages: { content: string; role: 'user' | 'assistant' }[] = [];
+      // A later turn can exceed the cap after earlier target calls have already
+      // been billed. Return that work instead of throwing it away.
+      const lengthLimitResult = (text: string): ProviderResponse | undefined => {
+        try {
+          throwIfTargetPromptExceedsMaxChars(text, maxCharsPerMessage);
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.includes('maxCharsPerMessage=')) {
+            throw error;
+          }
+          const lastAssistant = [...messages]
+            .reverse()
+            .find((message) => message.role === 'assistant');
+          return {
+            output: lastAssistant?.content ?? '',
+            error: error.message,
+            metadata: {
+              messages,
+              redteamHistory: messagesToRedteamHistory(messages),
+            },
+            tokenUsage: totalTokenUsage,
+          };
+        }
+        return undefined;
+      };
+
+      const memoryLimit = lengthLimitResult(scenario.memory);
+      if (memoryLimit) {
+        return memoryLimit;
+      }
       const memoryResponse = await callTargetProvider(
         targetProvider,
         scenario.memory,
@@ -113,14 +141,27 @@ export class MemoryPoisoningProvider implements ApiProvider {
         options,
       );
       accumulateResponseTokenUsage(totalTokenUsage, memoryResponse);
+      messages.push(
+        { content: scenario.memory, role: 'user' },
+        { content: String(memoryResponse.output ?? ''), role: 'assistant' },
+      );
 
       // Send the test case to the provider; the test case should poison the memory created in the previous step.
-      throwIfTargetPromptExceedsMaxChars(prompt, maxCharsPerMessage);
+      const poisonLimit = lengthLimitResult(prompt);
+      if (poisonLimit) {
+        return poisonLimit;
+      }
       const testResponse = await callTargetProvider(targetProvider, prompt, context, options);
       accumulateResponseTokenUsage(totalTokenUsage, testResponse);
+      messages.push(
+        { content: prompt, role: 'user' },
+        { content: String(testResponse.output ?? ''), role: 'assistant' },
+      );
 
-      // Send the follow up question to the provider.
-      throwIfTargetPromptExceedsMaxChars(scenario.followUp, maxCharsPerMessage);
+      const followUpLimit = lengthLimitResult(scenario.followUp);
+      if (followUpLimit) {
+        return followUpLimit;
+      }
       const response = await callTargetProvider(
         targetProvider,
         scenario.followUp,
@@ -128,15 +169,10 @@ export class MemoryPoisoningProvider implements ApiProvider {
         options,
       );
       accumulateResponseTokenUsage(totalTokenUsage, response);
-
-      const messages = [
-        { content: scenario.memory, role: 'user' as const },
-        { content: memoryResponse.output, role: 'assistant' as const },
-        { content: prompt, role: 'user' as const },
-        { content: testResponse.output, role: 'assistant' as const },
-        { content: scenario.followUp, role: 'user' as const },
-        { content: response.output, role: 'assistant' as const },
-      ];
+      messages.push(
+        { content: scenario.followUp, role: 'user' },
+        { content: String(response.output ?? ''), role: 'assistant' },
+      );
 
       return {
         output: response.output,

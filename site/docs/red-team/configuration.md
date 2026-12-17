@@ -369,13 +369,13 @@ Set the cap in any of these places:
 - `plugins[].config.maxCharsPerMessage` sets the plugin cap. It applies when the test has no strategy cap.
 - `strategies[].config.maxCharsPerMessage` sets the cap stored for that strategy. On a saved test it is used instead of the plugin cap.
 
-The effective limit is the smallest of the active global cap and the cap stored on the test. A saved test can still record the higher cap from an earlier scan. Lowering `redteam.maxCharsPerMessage` and rerunning that test keeps the new global ceiling.
+The effective limit is the smallest of the active global cap and the cap stored on the test. Generation uses that same limit: a global cap of 280 does not replace a plugin cap of 180 or a strategy cap of 120, and rows over the tighter cap are dropped before they are saved. A saved test can still record the higher cap from an earlier scan. Lowering `redteam.maxCharsPerMessage` and rerunning that test keeps the new global ceiling.
 
 Promptfoo checks the rendered user message before the target call. These runtime strategies also check text they generate during the eval:
 
 - **Best-of-N** checks every rendered candidate and does not send one that is over the cap. The candidate result includes the length error.
 - **Authoritative markup injection** checks the rendered attack, including the surrounding prompt template, and fails the test before calling the target.
-- **Memory poisoning** checks the memory-establishing message, the poisoned message, and the follow-up. The over-limit turn is not sent. Earlier turns that already fit may have been sent.
+- **Memory poisoning** checks the memory-establishing message, the poisoned message, and the follow-up. The over-limit turn is not sent. Earlier turns that already fit may have been sent, and the result keeps their token usage and history.
 
 The error is:
 

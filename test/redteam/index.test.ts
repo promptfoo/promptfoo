@@ -306,6 +306,34 @@ describe('synthesize', () => {
     ]);
   });
 
+  it('keeps a tighter plugin or strategy cap when the global cap is looser', async () => {
+    const plugin = pluginAction().mockResolvedValue([row('kept')]);
+    const strategy = strategyAction('best-of-n').mockImplementation(async (testCases) => [
+      ...testCases,
+      row('x'.repeat(200)),
+    ]);
+    const { testCases } = await generate({
+      maxCharsPerMessage: 280,
+      plugins: [{ id: 'contracts', numTests: 1, config: { maxCharsPerMessage: 180 } }],
+      strategies: [{ id: 'best-of-n', config: { maxCharsPerMessage: 120 } }],
+    });
+
+    expect(plugin.mock.calls[0]?.[0].config ?? {}).toMatchObject({
+      maxCharsPerMessage: 180,
+      modifiers: {
+        maxCharsPerMessage: 'Each generated user message must be 180 characters or fewer.',
+      },
+    });
+    expect(strategy.mock.calls[0]?.[2] ?? {}).toMatchObject({ maxCharsPerMessage: 120 });
+    expect(testCases.map((test) => test.vars?.query)).not.toContain('x'.repeat(200));
+    expect(
+      testCases.find((test) => test.metadata?.strategyId === 'best-of-n')?.metadata,
+    ).toMatchObject({
+      pluginConfig: { maxCharsPerMessage: 180 },
+      strategyConfig: { maxCharsPerMessage: 120 },
+    });
+  });
+
   it('estimates the expanded AIUC control with an explicit plugin override and a skipped plugin', async () => {
     const ids = ['hallucination', 'rag-source-attribution', 'unverifiable-claims'];
     for (const id of ids) {

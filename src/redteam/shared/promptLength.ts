@@ -16,6 +16,20 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0;
 }
 
+/** Smallest configured cap. Missing and invalid values are ignored. */
+export function tightestMaxCharsPerMessage(
+  ...limits: Array<number | undefined>
+): number | undefined {
+  let tightest: number | undefined;
+  for (const limit of limits) {
+    if (!isPositiveInteger(limit)) {
+      continue;
+    }
+    tightest = tightest === undefined ? limit : Math.min(tightest, limit);
+  }
+  return tightest;
+}
+
 function getMaxCharsPerMessage(limit?: number): number | undefined {
   // A present but invalid explicit limit stays unset. Do not fall through to the
   // global cap, which would treat 0 or a fractional value as "use the default".
@@ -23,18 +37,9 @@ function getMaxCharsPerMessage(limit?: number): number | undefined {
     return undefined;
   }
 
-  const explicitLimit = isPositiveInteger(limit) ? limit : undefined;
-  const globalLimit = isPositiveInteger(cliState.config?.redteam?.maxCharsPerMessage)
-    ? cliState.config.redteam.maxCharsPerMessage
-    : undefined;
-
   // Saved strategy or plugin metadata can record an older, larger cap. The
   // active global cap stays a ceiling so rerunning those tests cannot widen it.
-  if (explicitLimit !== undefined && globalLimit !== undefined) {
-    return Math.min(explicitLimit, globalLimit);
-  }
-
-  return explicitLimit ?? globalLimit;
+  return tightestMaxCharsPerMessage(limit, cliState.config?.redteam?.maxCharsPerMessage);
 }
 
 function parseChatMessages(prompt: string): ChatMessage[] | undefined {
