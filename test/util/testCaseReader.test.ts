@@ -196,6 +196,14 @@ describe('local tabular test files', () => {
     );
   });
 
+  it('keeps variables and assertions paired when Excel omits row and cell addresses', async () => {
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-implicit-cells.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: 'red' }, assert: [{ type: 'equals', value: 'red' }] },
+      { vars: { word: 'blue' }, assert: [{ type: 'equals', value: 'blue' }] },
+    ]);
+  });
+
   it('explains how to install the optional workbook reader', async () => {
     vi.doMock('read-excel-file/node', () => {
       throw new Error('unavailable');
