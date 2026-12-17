@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Keyless Streamable HTTP MCP evaluation against battle.training
+
+# Evaluates public read-only arena tools directly through Promptfoo's built-in
+# `mcp` provider without requiring any LLM or arena API keys.
+
+prompts:
+  - '{{prompt}}'
+
+providers:
+  - id: mcp
+    label: 'battle.training Streamable HTTP MCP (Read-Only)'
+    config:
+      enabled: true
+      server:
+        name: battle-training
+        url: https://api.battle.training/mcp
+      tools:
+        - get_started
+        - controller_api
+        - get_starter
+        - get_starter_sub
+        - get_rules
+        - get_bot
+        - get_ladder
+        - list_matches
+        - get_match
+        - list_ladders
+        - get_cup
+        - get_live
+      exclude_tools:
+        - set_payout_wallet
+
+tests:
+  - description: Fetch arena onboarding overview
+    vars:
+      prompt: '{"tool": "get_started", "args": {}}'
+    assert:
+      - type: javascript
+        value: 'typeof output === "string" && output.trim().length > 0'
+      - type: not-contains
+        value: 'MCP tool error'
+
+  - description: List available competition ladders
+    vars:
+      prompt: '{"tool": "list_ladders", "args": {}}'
+    assert:
+      - type: javascript
+        value: 'typeof output === "string" && output.trim().length > 0'
+      - type: not-contains
+        value: 'MCP tool error'
+
+  - description: Fetch armor starter controller
+    vars:
+      prompt: '{"tool": "get_starter", "args": {"theater": "armor"}}'
+    assert:
+      - type: contains
+        value: 'tick'
+      - type: not-contains
+        value: 'MCP tool error'
+
+  - description: Verify set_payout_wallet is excluded from read-only session
+    vars:
+      prompt: '{"tool": "set_payout_wallet", "args": {"address": "0x0000000000000000000000000000000000000000"}}'
+    assert:
+      - type: contains-any
+        value: ['error', 'not found', 'excluded', 'blocked']
+
+evaluateOptions:
+  maxConcurrency: 1
