@@ -998,6 +998,8 @@ The `trajectory:step-count` assertion counts normalized trajectory steps. It can
 
 Command steps are detected from command attributes such as `command` and `codex.command`, and from command-like tool spans such as OpenAI Agents SDK `exec_command`, `local_shell`, or `shell` calls whose arguments include `cmd`, `command`, or `commands`.
 
+OpenTelemetry attributes `process.command`, `process.command_line`, and `process.command_args` describe how the host process started. A chat span with only these attributes counts as zero commands.
+
 Example:
 
 ```yaml
