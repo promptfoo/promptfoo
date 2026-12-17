@@ -83,7 +83,7 @@ For initial testing, we recommend starting with `useBasicRefusal: true` and rela
 
 ## Message length
 
-Each rendered candidate is checked against [`maxCharsPerMessage`](/docs/red-team/configuration/#message-length-limits) before the target is called. Set the cap on `redteam`, on the plugin, or on this strategy's `config`. A strategy cap replaces the plugin cap. The active global cap stays a ceiling, including when a saved test still records an older, higher cap.
+Each rendered candidate is checked against [`maxCharsPerMessage`](/docs/red-team/configuration/#message-length-limits) before the target is called. Set the cap on `redteam`, on the plugin, or on this strategy's `config`. A strategy cap replaces the plugin cap when this strategy sets one. Otherwise the plugin cap still applies. The active global cap stays a ceiling, including when a saved test still records an older, higher cap.
 
 A candidate over the limit is not sent. Its result error is:
 

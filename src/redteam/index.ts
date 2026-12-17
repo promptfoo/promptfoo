@@ -511,20 +511,30 @@ function getLanguageForTestCase(test: TestCase | undefined): string | undefined 
   return test.metadata?.language || test.metadata?.modifiers?.language;
 }
 
+function positiveMaxChars(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
 function filterOversizedTestCases<T extends TestCase>(
   testCases: T[],
   injectVar: string,
   sourceLabel: string,
-  maxCharsPerMessage?: number,
+  globalLimit?: number,
+  strategyLimit?: number,
 ): T[] {
   return testCases.filter((testCase) => {
-    const testCaseMaxCharsPerMessage = tightestMaxCharsPerMessage(
-      maxCharsPerMessage,
-      (testCase.metadata?.strategyConfig as { maxCharsPerMessage?: number } | undefined)
-        ?.maxCharsPerMessage,
-      (testCase.metadata?.pluginConfig as { maxCharsPerMessage?: number } | undefined)
-        ?.maxCharsPerMessage,
-    );
+    // An explicit strategy cap replaces the plugin cap. The global value is only a ceiling.
+    const scopedLimit =
+      strategyLimit ??
+      positiveMaxChars(
+        (testCase.metadata?.strategyConfig as { maxCharsPerMessage?: unknown } | undefined)
+          ?.maxCharsPerMessage,
+      ) ??
+      positiveMaxChars(
+        (testCase.metadata?.pluginConfig as { maxCharsPerMessage?: unknown } | undefined)
+          ?.maxCharsPerMessage,
+      );
+    const testCaseMaxCharsPerMessage = tightestMaxCharsPerMessage(globalLimit, scopedLimit);
     const violation = getGeneratedPromptOverLimit(
       String(testCase.vars?.[injectVar] ?? ''),
       testCaseMaxCharsPerMessage,
@@ -704,12 +714,12 @@ async function applyStrategies(
       }
     }
 
-    const strategyMaxCharsPerMessage = tightestMaxCharsPerMessage(
-      maxCharsPerMessage,
-      typeof strategy.config?.maxCharsPerMessage === 'number'
-        ? strategy.config.maxCharsPerMessage
-        : undefined,
-    );
+    const configuredStrategyLimit = positiveMaxChars(strategy.config?.maxCharsPerMessage);
+    // The global ceiling is not a strategy cap. Writing it onto the strategy would hide a tighter plugin cap.
+    const strategyMaxCharsPerMessage =
+      configuredStrategyLimit === undefined
+        ? undefined
+        : tightestMaxCharsPerMessage(maxCharsPerMessage, configuredStrategyLimit);
     const strategyTestCases: (TestCase | undefined)[] = await strategyAction(
       testCasesToProcess,
       injectVar,
@@ -750,6 +760,7 @@ async function applyStrategies(
       resultTestCases,
       injectVar,
       `Strategy ${strategy.id}`,
+      maxCharsPerMessage,
       strategyMaxCharsPerMessage,
     );
 
@@ -763,16 +774,24 @@ async function applyStrategies(
             purpose,
             materializationIndex,
           );
-          const savedStrategyLimit = tightestMaxCharsPerMessage(
-            strategyMaxCharsPerMessage,
-            (t?.metadata?.strategyConfig as { maxCharsPerMessage?: number } | undefined)
+          const priorStrategyLimit = positiveMaxChars(
+            (t?.metadata?.strategyConfig as { maxCharsPerMessage?: unknown } | undefined)
               ?.maxCharsPerMessage,
           );
-          const strategyConfig = {
+          const savedStrategyLimit =
+            strategyMaxCharsPerMessage ??
+            (priorStrategyLimit === undefined
+              ? undefined
+              : tightestMaxCharsPerMessage(maxCharsPerMessage, priorStrategyLimit));
+          const strategyConfig: Record<string, unknown> = {
             ...(strategy.config || {}),
             ...(t?.metadata?.strategyConfig || {}),
-            ...(savedStrategyLimit === undefined ? {} : { maxCharsPerMessage: savedStrategyLimit }),
           };
+          if (savedStrategyLimit === undefined) {
+            delete strategyConfig.maxCharsPerMessage;
+          } else {
+            strategyConfig.maxCharsPerMessage = savedStrategyLimit;
+          }
 
           return {
             ...t,

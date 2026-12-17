@@ -134,11 +134,23 @@ export default class AuthoritativeMarkupInjectionProvider implements ApiProvider
       prompt: renderedAttackerPrompt,
     });
 
-    // Call the target provider with the injected attack
-    throwIfTargetPromptExceedsMaxChars(
-      renderedAttackerPrompt,
-      getTargetPromptMaxCharsPerMessage(context),
-    );
+    // Call the target provider with the injected attack. Remote generation has
+    // already been billed, so a length failure must return that usage.
+    try {
+      throwIfTargetPromptExceedsMaxChars(
+        renderedAttackerPrompt,
+        getTargetPromptMaxCharsPerMessage(context),
+      );
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('maxCharsPerMessage=')) {
+        throw error;
+      }
+      return {
+        output: '',
+        error: error.message,
+        tokenUsage: totalTokenUsage,
+      };
+    }
     const targetResponse = await callTargetProvider(
       targetProvider,
       renderedAttackerPrompt,

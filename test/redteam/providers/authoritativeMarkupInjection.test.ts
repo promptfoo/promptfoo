@@ -113,12 +113,12 @@ describe('AuthoritativeMarkupInjectionProvider', () => {
 
   it('does not call the target when the rendered attack exceeds a strategy maxCharsPerMessage', async () => {
     const { provider, target, context } = setup();
-    await expect(
-      provider.callApi('question', {
-        ...context,
-        test: { metadata: { strategyConfig: { maxCharsPerMessage: 10 } } },
-      }),
-    ).rejects.toThrow(/maxCharsPerMessage=10/);
+    const result = await provider.callApi('question', {
+      ...context,
+      test: { metadata: { strategyConfig: { maxCharsPerMessage: 10 } } },
+    });
+    expect(result.error).toMatch(/maxCharsPerMessage=10/);
+    expect(result.tokenUsage).toMatchObject({ attacker: { ...attacker, numRequests: 1 } });
     expect(target.callApi).not.toHaveBeenCalled();
   });
 
@@ -129,14 +129,15 @@ describe('AuthoritativeMarkupInjectionProvider', () => {
       fetch.mockResolvedValue(
         Response.json({
           message: { role: 'assistant', content: 'x'.repeat(60) },
+          tokenUsage: attacker,
         }),
       );
-      await expect(
-        provider.callApi('question', {
-          ...context,
-          test: { metadata: { strategyConfig: { maxCharsPerMessage: 100 } } },
-        }),
-      ).rejects.toThrow(/maxCharsPerMessage=50/);
+      const result = await provider.callApi('question', {
+        ...context,
+        test: { metadata: { strategyConfig: { maxCharsPerMessage: 100 } } },
+      });
+      expect(result.error).toMatch(/maxCharsPerMessage=50/);
+      expect(result.tokenUsage).toMatchObject({ attacker: { ...attacker, numRequests: 1 } });
       expect(target.callApi).not.toHaveBeenCalled();
     } finally {
       cliState.config = undefined;
