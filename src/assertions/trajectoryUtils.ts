@@ -170,7 +170,12 @@ function extractToolName(span: TraceSpan): string | undefined {
       return trimmed;
     }
 
-    if (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key)) {
+    if (
+      /(^|[._])tool($|[._])/i.test(key) &&
+      !/(^|[._])(result|output|definition|definitions|type|description|id|call_id|schema|json_schema|parameter|parameters|choice|version|metadata|count|duration|latency|status|error|kind)($|[._])/i.test(
+        key,
+      )
+    ) {
       return trimmed;
     }
   }
@@ -196,7 +201,11 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (/result|output|error|status/i.test(key)) {
+    if (
+      /result|output|error|status|token|usage|mime_?type|cost|count|length|size|bytes|encoding|schema|messages/i.test(
+        key,
+      )
+    ) {
       continue;
     }
 
