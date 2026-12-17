@@ -332,4 +332,12 @@ describe('retrieval inputs', () => {
     });
     expect(provider.callApi.mock.calls[0][0]).toContain(prompt);
   });
+
+  it.each(['', 0, false])('does not grade the prompt for explicit context %j', async (context) => {
+    const provider = createMockProvider();
+    await expect(
+      check({ type: 'context-recall', value: expected, provider }, { context }, query),
+    ).rejects.toThrow('Context is required');
+    expect(provider.callApi).not.toHaveBeenCalled();
+  });
 });
