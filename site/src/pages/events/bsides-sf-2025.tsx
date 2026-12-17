@@ -152,8 +152,8 @@ export default function BSidesSF2025(): React.ReactElement {
                 <div className={styles.whyNumber}>01</div>
                 <h3>Grassroots Energy</h3>
                 <p>
-                  BSides captures the authentic hacker spirit—community-organized, volunteer-run,
-                  and focused on sharing knowledge over selling products.
+                  BSides is community-organized, volunteer-run, and focused on sharing knowledge
+                  over selling products.
                 </p>
               </div>
               <div className={styles.whyItem}>
