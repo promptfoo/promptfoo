@@ -60,16 +60,16 @@ describe('conversation history', () => {
       }),
     );
     const url = new URL(http.mock.calls[0][0].url);
-    expect(url.pathname).toBe('/v1/convai/agents/desk/conversations');
+    expect(url.pathname).toBe('/v1/convai/conversations');
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      status: 'completed',
-      start_date: '2026-01-01',
-      end_date: '2026-02-01',
-      limit: '9',
+      agent_id: 'desk',
+      call_start_after_unix: String(Date.parse('2026-01-01') / 1000),
+      call_start_before_unix: String(Date.parse('2026-02-01') / 1000),
+      page_size: '9',
     });
     expect(JSON.parse(String(result.output))).toEqual({
       agent_id: 'desk',
-      total_conversations: 2,
+      total_conversations: 1,
       conversations: [
         {
           conversation_id: 'call-1',
@@ -78,11 +78,65 @@ describe('conversation history', () => {
           status: 'completed',
           turn_count: 2,
         },
-        { conversation_id: 'call-2', status: 'failed', turn_count: 0 },
       ],
     });
-    expect(result.metadata).toMatchObject({ agentId: 'desk', conversationCount: 2 });
+    expect(result.metadata).toMatchObject({ agentId: 'desk', conversationCount: 1 });
   });
+
+  it('preserves native fields and pagination after page-local status filtering', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        conversations: [
+          {
+            conversation_id: 'a',
+            status: 'done',
+            start_time_unix_secs: 0,
+            call_duration_secs: 2,
+            message_count: 3,
+          },
+        ],
+        has_more: true,
+        next_cursor: 'next/page',
+      }),
+    );
+    const result = await provider('desk').callApi(
+      '*',
+      context({ status: 'completed', cursor: 'prev/page', startDate: 0, endDate: ' ' }),
+    );
+    const request = http.mock.calls[0][0];
+    expect(request.url).toBe(
+      'https://api.elevenlabs.io/v1/convai/conversations?agent_id=desk&call_start_after_unix=0&cursor=prev%2Fpage',
+    );
+    expect(request.headers.get('xi-api-key')).toBe('reader');
+    expect(JSON.parse(String(result.output))).toMatchObject({
+      conversations: [
+        {
+          status: 'done',
+          created_at: '1970-01-01T00:00:00.000Z',
+          duration_seconds: 2,
+          turn_count: 3,
+        },
+      ],
+      has_more: true,
+      next_cursor: 'next/page',
+    });
+  });
+
+  it('does not fall back to an OpenAI credential', () => {
+    mockProcessEnv({ OPENAI_API_KEY: 'fake-openai' });
+    expect(() => new ElevenLabsHistoryProvider(id)).toThrow('ELEVENLABS_API_KEY');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each(['startDate', 'endDate'])(
+    'rejects an invalid %s without sending a request',
+    async (field) => {
+      expect(
+        (await provider('desk').callApi('*', context({ [field]: 'invalid-date' }))).error,
+      ).toContain(field);
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
 
   it('requires an agent to list conversations', async () => {
     expect((await provider().callApi('*')).error).toContain('Agent ID');
@@ -90,14 +144,16 @@ describe('conversation history', () => {
   });
 
   it.each([
-    ['', '/v1/convai/agents/desk/conversations', 'list conversations'],
+    ['', '/v1/convai/conversations', 'list conversations'],
     ['call-9', '/v1/convai/conversations/call-9', 'retrieve conversation'],
   ])('reports the diagnostic from the selected operation for %j', async (prompt, path, action) => {
     http.mockResolvedValueOnce(Response.json({ message: 'not found' }, { status: 404 }));
     const result = await provider('desk').callApi(prompt);
     expect(result.error).toContain(action);
     expect(result.error).toContain('not found');
-    expect(new URL(http.mock.calls[0][0].url).pathname).toBe(path);
+    const request = http.mock.calls[0][0];
+    expect(request.url).toBe('https://api.elevenlabs.io' + path + (prompt ? '' : '?agent_id=desk'));
+    expect(request.headers.get('xi-api-key')).toBe('reader');
   });
 
   it.each([
