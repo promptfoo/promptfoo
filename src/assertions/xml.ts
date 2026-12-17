@@ -590,6 +590,22 @@ export function containsXml(
   return { isValid: false, reason: 'No valid XML content found matching the requirements' };
 }
 
+function normalizeRequiredElements(elements: unknown[]): string[] {
+  return elements.map((element) => {
+    if (
+      (typeof element !== 'string' && typeof element !== 'number') ||
+      (typeof element === 'number' && !Number.isFinite(element))
+    ) {
+      throw new Error('xml assertion required elements must be non-blank dot-separated paths');
+    }
+    const path = String(element).trim();
+    if (!path || path.split('.').some((segment) => !segment.trim())) {
+      throw new Error('xml assertion required elements must be non-blank dot-separated paths');
+    }
+    return path;
+  });
+}
+
 export const handleIsXml = ({
   assertion,
   renderedValue,
@@ -599,19 +615,25 @@ export const handleIsXml = ({
 }: AssertionParams): GradingResult => {
   let requiredElements: string[] | undefined;
   if (typeof renderedValue === 'string') {
-    requiredElements = renderedValue.split(',').map((el) => el.trim());
+    requiredElements = normalizeRequiredElements(renderedValue.split(','));
   } else if (Array.isArray(renderedValue) && renderedValue.length > 0) {
-    requiredElements = renderedValue.map((element: { toString(): string }) => element.toString());
+    requiredElements = normalizeRequiredElements(renderedValue);
   } else if (
     renderedValue !== null &&
     typeof renderedValue === 'object' &&
     Object.keys(renderedValue).length > 0
   ) {
     if ('requiredElements' in renderedValue && Array.isArray(renderedValue.requiredElements)) {
-      requiredElements = renderedValue.requiredElements.map((el) => el.toString());
+      requiredElements = normalizeRequiredElements(renderedValue.requiredElements);
     } else {
       throw new Error('xml assertion must contain a string, array value, or no value');
     }
+  } else if (
+    renderedValue !== undefined &&
+    renderedValue !== null &&
+    !Array.isArray(renderedValue)
+  ) {
+    throw new Error('xml assertion must contain a string, array value, or no value');
   }
 
   const result = (baseType === 'is-xml' ? validateXml : containsXml)(
