@@ -1,20 +1,23 @@
-import Clone from 'rfdc';
+import path from 'node:path';
+
+import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
 
+export class InvalidResultsFileError extends Error {}
+
 /**
  * Predicate function for filtering test results
  */
 type ResultFilterFn = (result: EvaluateResult) => boolean;
 type TestFilterFn = (test: TestCase) => boolean;
-
-const clone = Clone({ circles: true });
 
 /**
  * Merges defaultTest.vars into a test case's vars for comparison purposes.
@@ -41,7 +44,6 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
  * @param pathOrId - JSON results file path or eval ID
  * @param filterFn - Predicate to determine which results to include
  * @param extractedTestFilter - Optional predicate for runtime-generated tests extracted from results
- * @param testConfigMap - Optional runtime-test to replayable-config mapping to preserve through clones
  * @returns Filtered array of tests
  */
 export async function filterTestsByResults(
@@ -49,7 +51,6 @@ export async function filterTestsByResults(
   pathOrId: string,
   filterFn: ResultFilterFn,
   extractedTestFilter?: TestFilterFn,
-  testConfigMap?: WeakMap<TestCase, TestCase>,
 ): Promise<Tests> {
   if (!testSuite.tests) {
     logger.debug('[filterTestsByResults] No tests in test suite');
@@ -59,12 +60,25 @@ export async function filterTestsByResults(
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
   let results: { results: EvaluateResult[] };
+  const json = pathOrId.toLowerCase().endsWith('.json');
   try {
-    if (pathOrId.endsWith('.json')) {
-      const output = await readOutput(pathOrId);
-      results = output.results;
+    // Only mixed-case JSON names can be both reports and stored IDs.
+    let useFile = pathOrId.endsWith('.json');
+    if (json && !useFile) {
+      const explicit =
+        path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+      useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+    }
+    const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
+    if (json && !eval_) {
+      results = readOutput(pathOrId).results;
+      if (
+        !Array.isArray(results?.results) ||
+        results.results.some((row) => typeof row?.success !== 'boolean')
+      ) {
+        throw new Error('Invalid results array');
+      }
     } else {
-      const eval_ = await Eval.findById(pathOrId);
       if (!eval_) {
         logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
         return [];
@@ -78,6 +92,11 @@ export async function filterTestsByResults(
       }
     }
   } catch (error) {
+    if (json) {
+      throw new InvalidResultsFileError(
+        `Could not load evaluation results from "${pathOrId}". Provide a readable Promptfoo JSON export.`,
+      );
+    }
     logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
     return [];
   }
@@ -161,13 +180,6 @@ export async function filterTestsByResults(
             ...runtimeVars,
           },
         };
-        const rawTest = testConfigMap?.get(test);
-        if (rawTest) {
-          testConfigMap?.set(testWithRuntimeVars, {
-            ...rawTest,
-            vars: clone({ ...rawTest.vars, ...runtimeVars }),
-          });
-        }
         logger.debug('[filterTestsByResults] Restored runtime vars for test', {
           varKeys: Object.keys(runtimeVars),
         });
@@ -237,7 +249,6 @@ export async function filterTestsByResults(
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    testConfigMap?.set(extractedTest, clone(extractedTest));
     extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
   }
 

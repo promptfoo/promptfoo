@@ -123,7 +123,6 @@ async function filterFailingTests(
   testSuite: TestSuite,
   pathOrId: string,
   extractedTestFilter?: TestFilterFn,
-  testConfigMap?: WeakMap<TestCase, TestCase>,
 ): Promise<Tests> {
   // Filter for all non-successful results (both assertion failures and errors)
   return filterTestsByResults(
@@ -131,7 +130,6 @@ async function filterFailingTests(
     pathOrId,
     (result) => !result.success,
     extractedTestFilter,
-    testConfigMap,
   );
 }
 
@@ -145,7 +143,6 @@ async function filterFailingOnlyTests(
   testSuite: TestSuite,
   pathOrId: string,
   extractedTestFilter?: TestFilterFn,
-  testConfigMap?: WeakMap<TestCase, TestCase>,
 ): Promise<Tests> {
   // Filter for assertion failures only, excluding errors
   return filterTestsByResults(
@@ -153,7 +150,6 @@ async function filterFailingOnlyTests(
     pathOrId,
     (result) => !result.success && result.failureReason !== ResultFailureReason.ERROR,
     extractedTestFilter,
-    testConfigMap,
   );
 }
 
@@ -167,14 +163,12 @@ async function filterErrorTests(
   testSuite: TestSuite,
   pathOrId: string,
   extractedTestFilter?: TestFilterFn,
-  testConfigMap?: WeakMap<TestCase, TestCase>,
 ): Promise<Tests> {
   return filterTestsByResults(
     testSuite,
     pathOrId,
     (result) => result.failureReason === ResultFailureReason.ERROR,
     extractedTestFilter,
-    testConfigMap,
   );
 }
 
@@ -191,15 +185,10 @@ async function filterErrorTests(
  *
  * @param testSuite - The test suite containing all tests
  * @param options - Configuration options for filtering
- * @param testConfigMap - Optional runtime-test to replayable-config mapping, retained through historical filters
  * @returns A filtered array of tests that match all the specified criteria
  * @throws {Error} If metadata filter format is invalid or if numeric filters contain non-numeric values
  */
-export async function filterTests(
-  testSuite: TestSuite,
-  options: FilterOptions,
-  testConfigMap?: WeakMap<TestCase, TestCase>,
-): Promise<Tests> {
+export async function filterTests(testSuite: TestSuite, options: FilterOptions): Promise<Tests> {
   let tests = testSuite.tests || [];
   let metadataFilter: TestFilterFn | undefined;
 
@@ -244,15 +233,14 @@ export async function filterTests(
 
       // Every filter must match, including separate filters for the same key.
       for (const { key, values } of parsedFilters) {
+        if (!Object.prototype.hasOwnProperty.call(test.metadata, key)) {
+          return false;
+        }
         const testValue = test.metadata[key];
-        const matches = values.some((value) => {
-          if (Array.isArray(testValue)) {
-            // For array metadata, check if any value includes the search term
-            return testValue.some((v) => v.toString().includes(value));
-          }
-          // For single value metadata, check if it includes the search term
-          return testValue !== undefined && testValue.toString().includes(value);
-        });
+        const metadataValues = Array.isArray(testValue) ? testValue : [testValue];
+        const matches = values.some((value) =>
+          metadataValues.some((entry) => entry?.toString().includes(value)),
+        );
 
         if (!matches) {
           logger.debug(
@@ -284,13 +272,11 @@ export async function filterTests(
       resultFilterTestSuite,
       options.failingOnly,
       metadataFilter,
-      testConfigMap,
     );
     const errorTests = await filterErrorTests(
       resultFilterTestSuite,
       options.errorsOnly,
       metadataFilter,
-      testConfigMap,
     );
 
     // Create a union of both sets, deduplicating by test identity
@@ -307,12 +293,7 @@ export async function filterTests(
     }
   } else if (options.failing) {
     // --filter-failing includes both failures and errors
-    tests = await filterFailingTests(
-      resultFilterTestSuite,
-      options.failing,
-      metadataFilter,
-      testConfigMap,
-    );
+    tests = await filterFailingTests(resultFilterTestSuite, options.failing, metadataFilter);
     if (tests.length === 0) {
       logNoTestsWarning('filter-failing', options.failing, 'no failures/errors');
     }
@@ -322,7 +303,6 @@ export async function filterTests(
       resultFilterTestSuite,
       options.failingOnly,
       metadataFilter,
-      testConfigMap,
     );
     if (tests.length === 0) {
       logNoTestsWarning(
@@ -332,12 +312,7 @@ export async function filterTests(
       );
     }
   } else if (options.errorsOnly) {
-    tests = await filterErrorTests(
-      resultFilterTestSuite,
-      options.errorsOnly,
-      metadataFilter,
-      testConfigMap,
-    );
+    tests = await filterErrorTests(resultFilterTestSuite, options.errorsOnly, metadataFilter);
     if (tests.length === 0) {
       logNoTestsWarning('filter-errors-only', options.errorsOnly, 'no errors');
     }
@@ -390,4 +365,20 @@ export async function filterTests(
   }
 
   return tests;
+}
+
+// Scenario tests are already filtered in the saved config or when loading retry -c.
+// Restore plain test selection before the evaluator assigns indices to both groups.
+export async function restoreTestPattern(testSuite: TestSuite, pattern?: string) {
+  if (pattern === undefined) {
+    return;
+  }
+  if (typeof pattern !== 'string' || !pattern) {
+    throw new Error('Invalid stored --filter-pattern');
+  }
+  testSuite.tests = await filterTests(testSuite, { pattern });
+  if (!testSuite.tests.length) {
+    // An implicit test could otherwise take the place of a missing error row.
+    testSuite.scenarios ??= [];
+  }
 }
