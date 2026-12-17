@@ -1,6 +1,7 @@
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 
+import { globSync, hasMagic } from 'glob/raw';
 import { VERSION } from '../constants';
 import {
   displayNameOverrides,
@@ -347,4 +348,20 @@ export async function writeSarifOutput(
 ): Promise<void> {
   const log = await createSarifLog(evalRecord, options);
   await fsPromises.writeFile(outputPath, `${JSON.stringify(log, null, 2)}\n`);
+}
+
+/**
+ * Returns the config file that SARIF results point at. A `-c` glob such as
+ * `evals/*.yaml` is expanded the same way as config loading does, so the
+ * results point at a real file and not at the pattern.
+ */
+export function resolveReportConfigPath(configPaths: string[]): string | undefined {
+  const [configPath] = configPaths.filter(Boolean);
+  if (!configPath || !hasMagic(configPath, { windowsPathsNoEscape: true })) {
+    return configPath;
+  }
+  const [firstMatch] = globSync(path.resolve(process.cwd(), configPath), {
+    windowsPathsNoEscape: true,
+  }).sort();
+  return firstMatch ? path.relative(process.cwd(), firstMatch) : configPath;
 }

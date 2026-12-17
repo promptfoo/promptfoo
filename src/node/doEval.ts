@@ -59,6 +59,7 @@ import {
 } from '../util/index';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { checkProviderApiKeys } from '../util/provider';
+import { resolveReportConfigPath } from '../util/sarif';
 import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
@@ -1195,7 +1196,9 @@ async function doEvalWithEnv(
     // Write outputs after share completes (so we can include shareableUrl)
     warnOnDegradedJsonlRecovery(evalRecord, paths);
     if (paths.length) {
-      const [configPath] = (cmdObj.config || [defaultConfigPath]).filter(Boolean) as string[];
+      const configPath = resolveReportConfigPath(
+        (cmdObj.config || [defaultConfigPath]).filter(Boolean) as string[],
+      );
       await writeMultipleOutputs(paths, evalRecord, shareableUrl, { configPath });
       logger.info(chalk.yellow(`Writing output to ${paths.join(', ')}`));
     }

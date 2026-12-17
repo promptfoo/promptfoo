@@ -6,7 +6,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
-import { createSarifLog } from '../../src/util/sarif';
+import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
 import { createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
 
@@ -237,5 +237,25 @@ describe('writeOutput with .sarif', () => {
     expect(log.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri).toBe(
       'evals/my%20config.yaml',
     );
+  });
+});
+
+describe('resolveReportConfigPath', () => {
+  it('returns a plain config path unchanged', () => {
+    expect(resolveReportConfigPath(['promptfooconfig.yaml'])).toBe('promptfooconfig.yaml');
+    expect(resolveReportConfigPath([])).toBeUndefined();
+  });
+
+  it('expands a config glob to the first matching file', () => {
+    const pattern = path.join('test', 'fixtures', 'rubric-json-template', '*.yaml');
+    const resolved = resolveReportConfigPath([pattern]);
+    expect(resolved).not.toBe(pattern);
+    expect(resolved).toMatch(/\.yaml$/);
+    expect(fs.existsSync(path.resolve(resolved!))).toBe(true);
+  });
+
+  it('keeps a glob that matches nothing', () => {
+    const pattern = path.join('test', 'fixtures', 'no-such-dir', '*.yaml');
+    expect(resolveReportConfigPath([pattern])).toBe(pattern);
   });
 });
