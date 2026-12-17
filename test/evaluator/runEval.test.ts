@@ -604,6 +604,43 @@ describe('runEval', () => {
     expect(replaced.error).toBeUndefined();
   });
 
+  it('does not apply a plugin cap to a Hydra seed the provider will not send', async () => {
+    const target = createMockProvider();
+    const hydra = createMockProvider({ id: 'promptfoo:redteam:hydra', response: { output: 'ok' } });
+    const prefix = 'P'.repeat(50);
+    const result = await runRow({
+      isRedteam: true,
+      provider: target,
+      prompt: toPrompt(`${prefix}{{q}}`),
+      test: {
+        vars: { q: 'y'.repeat(150) },
+        provider: hydra,
+        metadata: { pluginConfig: { maxCharsPerMessage: 180 }, strategyId: 'jailbreak:hydra' },
+      },
+      testSuite: { providers: [], prompts: [], redteam: { maxCharsPerMessage: 280 } },
+    });
+    expect(result.error).toBeUndefined();
+    expect(hydra.callApi).toHaveBeenCalledOnce();
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('still applies the global cap to a Hydra seed', async () => {
+    const hydra = createMockProvider({ id: 'promptfoo:redteam:hydra' });
+    const result = await runRow({
+      isRedteam: true,
+      provider: createMockProvider(),
+      prompt: toPrompt('{{q}}'),
+      test: {
+        vars: { q: 'y'.repeat(300) },
+        provider: hydra,
+        metadata: { pluginConfig: { maxCharsPerMessage: 180 } },
+      },
+      testSuite: { providers: [], prompts: [], redteam: { maxCharsPerMessage: 280 } },
+    });
+    expect(result.error).toContain('maxCharsPerMessage=280');
+    expect(hydra.callApi).not.toHaveBeenCalled();
+  });
+
   it.each([{ output: 'ok' }, { output: 'cached', cached: true }, { error: 'provider error' }])(
     'rounds elapsed latency across wall-clock rollback for %j',
     async (response) => {

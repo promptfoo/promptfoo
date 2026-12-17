@@ -142,6 +142,28 @@ function shouldSkipRedteamInjectVar(
   return hasGeneratedRedteamMetadata(test) || Boolean(test.assert?.some(hasNestedRedteamAssertion));
 }
 
+function configuredProviderId(provider: AtomicTestCase['provider']): string | undefined {
+  if (!provider || typeof provider === 'function') {
+    return undefined;
+  }
+  if (typeof provider === 'string') {
+    return provider;
+  }
+  return typeof provider.id === 'function' ? provider.id() : provider.id;
+}
+
+/**
+ * Adaptive red-team providers ignore the rendered seed and check the messages
+ * they actually send. Basic tests and static strategies send this prompt.
+ */
+function sendsRenderedPromptToTarget(test: AtomicTestCase): boolean {
+  const id = configuredProviderId(test.provider);
+  return !(
+    id === 'agentic:memory-poisoning' ||
+    (typeof id === 'string' && id.startsWith('promptfoo:redteam:'))
+  );
+}
+
 function getRedteamInjectVar(test: AtomicTestCase, prompt: Prompt, testSuite?: TestSuite): string {
   if (testSuite?.redteam?.injectVar) {
     return testSuite.redteam.injectVar;
@@ -430,14 +452,15 @@ async function renderRunEvalPrompt({
     skipRenderVars,
   );
   if (isRedteam) {
-    // Basic tests and static strategies call the target from here. A stored
-    // strategy cap replaces the plugin cap, and the suite cap stays a ceiling.
+    // Direct-target tests send this rendered prompt. Adaptive providers send
+    // different messages and check those themselves, so a plugin cap must not
+    // reject their seed. The suite cap remains a ceiling for every path.
+    const scopedLimit = sendsRenderedPromptToTarget(test)
+      ? getScopedMaxCharsPerMessage(test.metadata)
+      : undefined;
     throwIfTargetPromptExceedsMaxChars(
       renderedPrompt,
-      tightestMaxCharsPerMessage(
-        testSuite?.redteam?.maxCharsPerMessage,
-        getScopedMaxCharsPerMessage(test.metadata),
-      ),
+      tightestMaxCharsPerMessage(testSuite?.redteam?.maxCharsPerMessage, scopedLimit),
     );
   }
   const promptConfig = mergeProviderPromptConfig(promptForRender.config, test.options);
