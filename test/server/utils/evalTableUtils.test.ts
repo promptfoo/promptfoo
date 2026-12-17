@@ -39,6 +39,25 @@ it('combines and exports tables with missing scores, non-numeric metrics and abs
   expect(row).toEqual(['no grade', 'PASS', '', '', '', '']);
 });
 
+it('keeps later comparison cells aligned when a comparison has no matching test', () => {
+  const row = createEvaluateTableRow({
+    outputs: [createEvaluateTableOutput(), createEvaluateTableOutput()],
+  });
+  const mockTable = {
+    head: { prompts: [first, createCompletedPrompt('Second')], vars: [] },
+    body: [row],
+  };
+  const merged = mergeComparisonTables('main', mockTable, [
+    { evalId: 'missing', table: { ...mockTable, body: [] } },
+    { evalId: 'present', table: mockTable },
+  ]);
+
+  expect(merged.body[0].outputs).toHaveLength(6);
+  expect(merged.body[0].outputs[2]).toBeUndefined();
+  expect(merged.body[0].outputs[3]).toBeUndefined();
+  expect(merged.body[0].outputs.slice(4)).toEqual(row.outputs);
+});
+
 it('exports formula-like variables as literal text while preserving signed numbers and ordinary text', () => {
   const formulas = [
     "=cmd|'/c calc'!A1",

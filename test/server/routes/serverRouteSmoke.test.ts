@@ -5,12 +5,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { globalLogCallback, setLogCallback } from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
+import EvalResult from '../../../src/models/evalResult';
 import {
   createServerOpenApiDocument,
   createServerOpenApiRegistry,
 } from '../../../src/openapi/server';
 import { createApp } from '../../../src/server/server';
 import telemetry from '../../../src/telemetry';
+import { createCompletedPrompt, createEvaluateResult } from '../../factories/eval';
 import { setupTestServer } from '../../util/testServer';
 
 vi.mock('../../../src/util/modelAuditInstall', () => ({
@@ -83,6 +85,7 @@ const smokeCases: SmokeCase[] = [
   ['get', '/api/eval/{id}/metadata-keys', 400, { path: '/api/eval/ab/metadata-keys' }],
   ['get', '/api/eval/{id}/metadata-values', 400, { path: '/api/eval/eval-1/metadata-values' }],
   ['post', '/api/eval/{id}/results', 400, { path: '/api/eval/eval-1/results', body: {} }],
+  ['delete', '/api/eval/{evalId}/results/{id}', 404, { path: '/api/eval/eval-1/results/result-1' }],
   ['post', '/api/eval/replay', 400, { body: {} }],
   [
     'post',
@@ -213,6 +216,17 @@ describe('documented server routes', { concurrent: false }, () => {
     expect(await Eval.findById(remove.id)).toBeUndefined();
     expect(await Eval.findById(keep.id)).toBeDefined();
     await keep.delete();
+  });
+
+  it('deletes an individual saved result', async () => {
+    const evaluation = await Eval.create({}, []);
+    const prompt = createCompletedPrompt();
+    await evaluation.addPrompts([prompt]);
+    await evaluation.addResult(createEvaluateResult({ prompt }));
+    const [result] = await EvalResult.findManyByEvalId(evaluation.id);
+    await api.delete(`/api/eval/${evaluation.id}/results/${result.id}`).expect(204);
+    expect(await EvalResult.findById(result.id)).toBeNull();
+    await evaluation.delete();
   });
 
   it('handles malformed JSON before route dispatch and keeps the app healthy', async () => {

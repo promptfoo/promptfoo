@@ -237,6 +237,22 @@ it('pairs chosen and rejected answers with prompt identities in the DPO export',
   ]);
 });
 
+it('uses the first surviving result when exporting a row with a deleted cell', async () => {
+  const sparse = row(1, 'one');
+  sparse.outputs[1] = passed;
+  // The server sends missing array entries as null over JSON.
+  useTableStore.setState({ table: JSON.parse(JSON.stringify(table(sparse))) });
+  renderDialog();
+  await userEvent.click(button('Human Eval YAML'));
+  expect(yaml.load(await readDownload('eval-17-human-eval-cases.yaml'))).toEqual([
+    {
+      vars: { query: 'one', output: 'good' },
+      metadata: { index: 1 },
+      assert: [{ type: 'javascript', value: 'JSON.parse(output).pass' }],
+    },
+  ]);
+});
+
 it('exports human eval cases with the expected verdict, output text and optional grader fields', async () => {
   useTableStore.setState({
     table: table(
