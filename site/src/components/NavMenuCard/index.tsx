@@ -13,17 +13,11 @@ export interface NavMenuCardItem {
   sectionTitle?: string;
 }
 
-interface NavMenuCardProps {
-  label: string;
-  items: NavMenuCardItem[];
-  position?: 'left' | 'right';
-}
+type NavMenuCardProps = { label: string; items: NavMenuCardItem[]; position?: 'left' | 'right' };
 
-export default function NavMenuCard({
-  label,
-  items,
-  position = 'left',
-}: NavMenuCardProps): React.ReactElement {
+export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement {
+  const { label, items, position = 'left' } = props;
+
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const dropdownId = useId();
