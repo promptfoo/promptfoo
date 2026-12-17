@@ -290,6 +290,10 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-9v6h-8rgp-m69f, GHSA-3g9m-rv3r-w5w2, GHSA-r4pc-4jcp-7pqc, GHSA-3xpg-4rpp-hhhm.
   ['undici', '<7.30.2 || >=8.0.0 <8.12.4'],
   ['uuid', '<11.1.1'], // GHSA-w5hq-g745-h8pq
+  [
+    'vite',
+    '>=4.0.0 <6.4.6 || >=7.0.0 <7.3.8 || >=8.0.0 <8.1.7 || >=8.2.0 <8.2.5 || >=8.3.0 <8.3.7',
+  ], // GHSA-p4f5-76q4-ffq7
   ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
   // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr.
   ['ws', '<5.2.8 || >=6.0.0 <6.2.7 || >=7.0.0 <7.5.14 || >=8.0.0 <8.23.0'],
