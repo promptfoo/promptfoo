@@ -1,14 +1,15 @@
-import fs from 'fs';
+import fs from 'node:fs';
 
 import * as yaml from 'js-yaml';
 import logger from '../../logger';
-import { UnifiedConfig } from '../../types/index';
 import { orderKeys } from '../json';
+
+import type { UnifiedConfig } from '../../types/index';
 
 export function writePromptfooConfig(
   config: Partial<UnifiedConfig>,
   outputPath: string,
-  headerComments?: string[],
+  headerComments: readonly string[] = [],
 ): Partial<UnifiedConfig> {
   const orderedConfig = orderKeys(config, [
     'description',
@@ -26,11 +27,12 @@ export function writePromptfooConfig(
     return orderedConfig;
   }
 
-  const schemaComment = `# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json`;
-  const headerCommentLines = headerComments
-    ? headerComments.map((comment) => `# ${comment}`).join('\n') + '\n'
-    : '';
-
-  fs.writeFileSync(outputPath, `${schemaComment}\n${headerCommentLines}${yamlContent}`);
+  const header = [
+    'yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
+    ...headerComments,
+  ]
+    .map((comment) => `# ${comment}`)
+    .join('\n');
+  fs.writeFileSync(outputPath, `${header}\n${yamlContent}`);
   return orderedConfig;
 }
