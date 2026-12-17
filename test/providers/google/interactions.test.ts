@@ -9,6 +9,9 @@ import { getCache, withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
 import { GoogleInteractionsProvider } from '../../../src/providers/google/interactions';
+import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
+import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { createTempDir, removeTempDir } from '../../util/utils';
 import {
   bytes,
@@ -1838,5 +1841,51 @@ describe('video selection and authenticated downloads', () => {
     expect(error).toContain('Failed to store');
     expect(error).toContain(credentialFile('detected'));
     await expectNoAssets();
+  });
+
+  it('preserves HTTP 402 metadata on data.error responses so the scheduler fails fast', async () => {
+    const paymentError = () =>
+      Response.json(
+        {
+          error: {
+            message:
+              'Your prepayment credits are depleted. Adding funds can also move you to a higher tier with higher rate limits.',
+            code: 'payment_required',
+          },
+        },
+        { status: 402, statusText: 'Payment Required' },
+      );
+
+    http.mockImplementation(async () => paymentError());
+    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+    const registry = new RateLimitRegistry({ maxConcurrency: 4 });
+    try {
+      const wrapped = wrapProviderWithRateLimiting(provider('gemini-4-hydrogen'), registry);
+      const initialResult = await wrapped.callApi('hello');
+      expect(initialResult.error).toContain('Your prepayment credits are depleted');
+      expect(initialResult.metadata).toMatchObject({
+        http: { status: 402, statusText: 'Payment Required' },
+        rateLimitKind: 'quota',
+        rateLimitRetryable: false,
+      });
+      expect(isProviderResponseRateLimited(initialResult, undefined)).toBe(false);
+      expect(http).toHaveBeenCalledOnce();
+      expect(Object.values(registry.getMetrics())).toMatchObject([
+        { rateLimitHits: 0, retriedRequests: 0 },
+      ]);
+    } finally {
+      registry.dispose();
+    }
+
+    http.mockReset();
+    http.mockResolvedValueOnce(Response.json(pending)).mockResolvedValueOnce(paymentError());
+    const pollResult = await provider('gemini-4-hydrogen').callApi('hello');
+    expect(pollResult.error).toContain('Your prepayment credits are depleted');
+    expect(pollResult.metadata).toMatchObject({
+      http: { status: 402, statusText: 'Payment Required' },
+      rateLimitKind: 'quota',
+      rateLimitRetryable: false,
+    });
+    expect(isProviderResponseRateLimited(pollResult, undefined)).toBe(false);
   });
 });

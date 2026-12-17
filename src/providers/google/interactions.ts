@@ -34,6 +34,25 @@ import type { CompletionOptions, GoogleProviderConfig } from './types';
 
 const revisionHeader = { 'Api-Revision': '2026-05-20' };
 
+function buildPaymentRequiredMetadata(
+  status: number | undefined,
+  statusText: string | undefined,
+  code: string | number | undefined,
+): Record<string, unknown> | undefined {
+  if (
+    status !== 402 &&
+    code !== 402 &&
+    (typeof code !== 'string' || code.toLowerCase() !== 'payment_required')
+  ) {
+    return undefined;
+  }
+  return {
+    ...(status ? { http: { status, ...(statusText ? { statusText } : {}) } } : {}),
+    rateLimitKind: 'quota',
+    rateLimitRetryable: false,
+  };
+}
+
 type InteractionContent = {
   type?: string;
   text?: string;
@@ -53,7 +72,7 @@ type InteractionStep = {
 type InteractionResponse = {
   id?: string;
   status?: string;
-  error?: { message?: string };
+  error?: { message?: string; code?: string | number };
   steps?: InteractionStep[];
   usage?: {
     total_input_tokens?: number;
@@ -1304,14 +1323,23 @@ export class GoogleInteractionsProvider implements ApiProvider {
       return { error: `Gemini Interactions API error: ${String(err)}` };
     }
 
+    const paymentRequiredMetadata = buildPaymentRequiredMetadata(
+      httpStatus,
+      httpStatusText,
+      data.error?.code,
+    );
     if (data.error?.message) {
-      return { error: `Gemini Interactions API error: ${data.error.message}` };
+      return {
+        error: `Gemini Interactions API error: ${data.error.message}`,
+        ...(paymentRequiredMetadata && { metadata: paymentRequiredMetadata }),
+      };
     }
     if (httpStatus && (httpStatus < 200 || httpStatus >= 300)) {
       // Gateways and proxies can fail without a Google-shaped `error.message` body.
       return {
         error: `Gemini Interactions API error: HTTP ${httpStatus} ${httpStatusText}`.trim(),
         raw: data,
+        ...(paymentRequiredMetadata && { metadata: paymentRequiredMetadata }),
       };
     }
 
@@ -1346,14 +1374,24 @@ export class GoogleInteractionsProvider implements ApiProvider {
         return { error: `Gemini Interactions API polling error: ${String(err)}` };
       }
       pollCount++;
+      const pollPaymentRequiredMetadata = buildPaymentRequiredMetadata(
+        httpStatus,
+        httpStatusText,
+        data.error?.code,
+      );
       if (data.error?.message) {
-        return { error: `Gemini Interactions API error: ${data.error.message}`, raw: data };
+        return {
+          error: `Gemini Interactions API error: ${data.error.message}`,
+          raw: data,
+          ...(pollPaymentRequiredMetadata && { metadata: pollPaymentRequiredMetadata }),
+        };
       }
       if (httpStatus && (httpStatus < 200 || httpStatus >= 300)) {
         return {
           error:
             `Gemini Interactions API polling error: HTTP ${httpStatus} ${httpStatusText}`.trim(),
           raw: data,
+          ...(pollPaymentRequiredMetadata && { metadata: pollPaymentRequiredMetadata }),
         };
       }
     }
