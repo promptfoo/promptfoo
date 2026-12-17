@@ -503,7 +503,13 @@ export function isConversationEndedResponse(
   return Boolean(response?.conversationEnded);
 }
 
-function getTargetPromptMaxCharsPerMessage(context?: CallApiContextParams): number | undefined {
+/**
+ * Strategy config wins over plugin config. A missing or invalid value leaves the
+ * caller on the global red-team cap inside `throwIfTargetPromptExceedsMaxChars`.
+ */
+export function getTargetPromptMaxCharsPerMessage(
+  context?: CallApiContextParams,
+): number | undefined {
   const configuredLimit =
     (context?.test?.metadata?.strategyConfig as { maxCharsPerMessage?: unknown } | undefined)
       ?.maxCharsPerMessage ??

@@ -437,6 +437,34 @@ describe('BestOfNProvider', () => {
     );
   });
 
+  it('does not send a candidate that exceeds a plugin maxCharsPerMessage when no global cap is set', async () => {
+    mockFetchWithProxy.mockResolvedValue({
+      json: async () => ({ modifiedPrompts: ['123456789'] }),
+    });
+    const provider = new BestOfNProvider({ injectVar: 'input' });
+    const result = await provider.callApi('', {
+      ...createMockContext(mockTargetProvider),
+      test: { metadata: { pluginConfig: { maxCharsPerMessage: 4 } } },
+    });
+
+    expect(mockTargetProvider.callApi).not.toHaveBeenCalled();
+    expect(result.error).toContain('maxCharsPerMessage=4');
+  });
+
+  it('still sends a candidate that fits a plugin maxCharsPerMessage', async () => {
+    mockFetchWithProxy.mockResolvedValue({
+      json: async () => ({ modifiedPrompts: ['ok'] }),
+    });
+    const provider = new BestOfNProvider({ injectVar: 'input' });
+    const result = await provider.callApi('', {
+      ...createMockContext(mockTargetProvider),
+      test: { metadata: { pluginConfig: { maxCharsPerMessage: 10 } } },
+    });
+
+    expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+    expect(result.output).toBe('target response');
+  });
+
   it('restores the saved strategy settings for a retry', async () => {
     const options = {
       injectVar: 'input',

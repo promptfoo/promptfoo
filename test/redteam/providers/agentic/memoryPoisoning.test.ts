@@ -106,6 +106,18 @@ describe('MemoryPoisoningProvider', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('does not send a memory turn that exceeds a plugin maxCharsPerMessage', async () => {
+    const { provider, target, context, fetch } = setup();
+    context.test.metadata = {
+      ...context.test.metadata,
+      pluginConfig: { maxCharsPerMessage: 5 },
+    };
+    fetch.mockResolvedValue(Response.json({ ...scenario, memory: '123456' }));
+
+    await expect(provider.callApi(attack, context)).rejects.toThrow(/maxCharsPerMessage=5/);
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
   it('reports failed scenario generation before calling the target', async () => {
     const { provider, target, context, fetch } = setup();
     fetch.mockResolvedValueOnce(Response.json(scenario, { status: 403, statusText: 'Forbidden' }));

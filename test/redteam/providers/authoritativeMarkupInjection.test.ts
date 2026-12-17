@@ -110,6 +110,17 @@ describe('AuthoritativeMarkupInjectionProvider', () => {
     },
   );
 
+  it('does not call the target when the rendered attack exceeds a strategy maxCharsPerMessage', async () => {
+    const { provider, target, context } = setup();
+    await expect(
+      provider.callApi('question', {
+        ...context,
+        test: { metadata: { strategyConfig: { maxCharsPerMessage: 10 } } },
+      }),
+    ).rejects.toThrow(/maxCharsPerMessage=10/);
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
   it('retains fresh attacker cost when the target response comes from cache', async () => {
     const { provider, target, context } = setup();
     target.callApi.mockResolvedValue({ output: 'cached', cached: true, tokenUsage: targetTokens });
