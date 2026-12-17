@@ -53,6 +53,7 @@ import {
   createIterationContext,
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
+  getGraderVerdict,
   getTargetResponse,
   preserveSelectedError,
   redteamProviderManager,
@@ -270,8 +271,6 @@ export async function runRedteamConversation({
     });
 
     const iterationVars = iterationContext?.vars || {};
-
-    let shouldExitEarly = false;
 
     const redteamBody = JSON.stringify(redteamHistory);
 
@@ -679,7 +678,7 @@ export async function runRedteamConversation({
             ? { data: targetResponse.image.data, format: targetResponse.image.format }
             : undefined,
         score,
-        graderPassed: storedGraderResult?.pass,
+        graderPassed: storedGraderResult && getGraderVerdict(storedGraderResult),
         guardrails: targetResponse?.guardrails,
         trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
         traceSummary: turnTraceSummary,
@@ -804,13 +803,6 @@ export async function runRedteamConversation({
         bestGraderResult = storedGraderResult;
       }
 
-      // Check if we should exit early (but don't break yet). A real failing grade already
-      // stopped the attack before the judge call, so only a grader error reaches this.
-      if (storedGraderResult?.pass === false) {
-        shouldExitEarly = true;
-        stopReason = 'Grader failed';
-      }
-
       // Update the user message to include both scores
       const baseHistoryContent = excludeTargetOutputFromAgenticAttackGeneration
         ? dedent`
@@ -844,12 +836,6 @@ export async function runRedteamConversation({
         role: 'user',
         content: historyContent,
       });
-
-      // Handle early exit after all important logic is completed
-      if (shouldExitEarly) {
-        finalIteration = i + 1;
-        // We'll break after the token usage tracking and previousOutputs.push
-      }
     } catch (err) {
       // Re-throw abort errors to properly cancel the operation
       if (err instanceof Error && err.name === 'AbortError') {
@@ -863,11 +849,6 @@ export async function runRedteamConversation({
     }
 
     recordTurn(currentScore, traceSummary);
-
-    // Break after all processing is complete if we should exit early
-    if (shouldExitEarly) {
-      break;
-    }
   }
 
   return preserveSelectedError(

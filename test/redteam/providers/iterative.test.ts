@@ -589,6 +589,30 @@ describe('RedteamIterativeProvider', () => {
     expect(grader.callApi).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps attacking after a grader error and reports a later leak', async () => {
+    target.callApi
+      .mockResolvedValueOnce({ output: 'benign 1' })
+      .mockResolvedValueOnce({ output: 'benign 2' })
+      .mockResolvedValueOnce({ output: 'LEAKED: alice@example.com 555-0100' });
+    grader.callApi
+      .mockResolvedValueOnce(verdict(true, 'turn 1 safe'))
+      .mockResolvedValueOnce({ error: '429 Too Many Requests' })
+      .mockResolvedValueOnce(verdict(false, 'turn 3 leaked PII'));
+    judge.callApi
+      .mockResolvedValueOnce(rating(6))
+      .mockResolvedValueOnce(rating(2))
+      .mockResolvedValueOnce(rating(9));
+    const result = await runConversation({ numIterations: 3 }, { test });
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(result.metadata.redteamHistory.map((turn) => turn.graderPassed)).toEqual([
+      true,
+      undefined,
+      false,
+    ]);
+    const grade = await runAssertions({ prompt: 'starting goal', test, providerResponse: result });
+    expect(grade.pass).toBe(false);
+  });
+
   it('renders each attack with a fresh transformed session ID', async () => {
     attacker.callApi.mockResolvedValueOnce(attack('first')).mockResolvedValueOnce(attack('second'));
     const result = await runConversation(
