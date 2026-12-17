@@ -203,86 +203,175 @@ function changedNestedComponentListOwners(
   return changed;
 }
 
-function recordRetainedOccurrences(
-  root: GradingResult,
-  rootIndex: number,
-  isCopyEntry: (entry: GradingResult) => boolean,
-  occurrenceRoots: Map<GradingResult, Set<number>>,
-  expandedUnder: Map<GradingResult, Set<number>>,
-  resolveIdentity: ResolveIdentity,
-): void {
-  if (!root || typeof root !== 'object') {
-    return;
-  }
-  const stack: { node: GradingResult; recordSelf: boolean }[] = [
-    { node: root, recordSelf: !isCopyEntry(resolveIdentity(root)) },
-  ];
-  while (stack.length > 0) {
-    const { node, recordSelf } = stack.pop()!;
-    if (!node || typeof node !== 'object') {
-      continue;
-    }
-    if (recordSelf) {
-      const canonical = canonicalFlattenedEntry(node, resolveIdentity);
-      let roots = occurrenceRoots.get(canonical);
-      if (!roots) {
-        roots = new Set();
-        occurrenceRoots.set(canonical, roots);
-      }
-      if (roots.size < 2) {
-        roots.add(rootIndex);
-      }
-    }
-    const resolvedNode = resolveIdentity(node);
-    let expanded = expandedUnder.get(resolvedNode);
-    if (!expanded) {
-      expanded = new Set();
-      expandedUnder.set(resolvedNode, expanded);
-    }
-    if (expanded.has(rootIndex) || expanded.size >= 2) {
-      continue;
-    }
-    expanded.add(rootIndex);
-    if (Array.isArray(node.componentResults)) {
-      for (const child of node.componentResults) {
-        stack.push({ node: child, recordSelf: true });
-      }
-    }
-  }
-}
-
-// Which retained entries of one flattened list each evaluation occurs
-// inside, by canonical identity. An entry that is itself a flattened
-// copy does not count as an occurrence of the evaluation it stands
-// for; only its nested entries do. Two entry indexes per evaluation
-// are enough to tell whether one occurs outside a given entry, and a
-// shared subtree needs expanding under at most two entries, so the
-// walk stays linear in the distinct entries.
+// Retained flattened copies in one list that summaries may skip. A
+// copy is redundant only while the evaluation it stands for still
+// occurs inside an entry the traversal actually reaches: an
+// occurrence inside another skipped copy does not count, because
+// that subtree is skipped with it. A scorer that empties the
+// original group inside an assert-set and removes the flattened
+// leaf from the set list leaves the root group copy redundant, its
+// original group surviving in the set, while the root classifier
+// copy beside it is the only classifier occurrence left outside
+// that skipped subtree and counts as genuine. Roles are therefore
+// resolved against the canonical tree: a copy with an occurrence
+// under a genuine entry is skipped, a copy with no occurrence
+// outside itself is genuine, and each decision settles the copies
+// whose occurrences sat under it. An entry that is itself a
+// flattened copy does not count as an occurrence of the evaluation
+// it stands for; only its nested entries do. Occurrence roots are
+// found by walking parent edges from every occurrence of a copy's
+// evaluation, so a shared subtree is mapped once however many lists
+// reference it.
 function retainedCopyEntryIndexes(
   components: GradingResult[],
   isCopyEntry: (entry: GradingResult) => boolean,
   resolveIdentity: ResolveIdentity = identityResolve,
 ): number[] {
-  const occurrenceRoots = new Map<GradingResult, Set<number>>();
-  const expandedUnder = new Map<GradingResult, Set<number>>();
-  components.forEach((root, rootIndex) => {
-    recordRetainedOccurrences(
-      root,
-      rootIndex,
-      isCopyEntry,
-      occurrenceRoots,
-      expandedUnder,
-      resolveIdentity,
-    );
-  });
-  const copyEntryIndexes = components.flatMap((component, index) => {
-    if (!component || typeof component !== 'object' || !isCopyEntry(resolveIdentity(component))) {
-      return [];
+  const candidateIndexes = components.flatMap((component, index) =>
+    component && typeof component === 'object' && isCopyEntry(resolveIdentity(component))
+      ? [index]
+      : [],
+  );
+  if (candidateIndexes.length === 0) {
+    return [];
+  }
+  const candidateSet = new Set(candidateIndexes);
+  const parents = new Map<GradingResult, Set<GradingResult>>();
+  const occurrenceNodes = new Map<GradingResult, Set<GradingResult>>();
+  const rootIndexes = new Map<GradingResult, number[]>();
+  components.forEach((component, index) => {
+    if (!component || typeof component !== 'object') {
+      return;
     }
-    const roots = occurrenceRoots.get(canonicalFlattenedEntry(component, resolveIdentity));
-    return roots && [...roots].some((rootIndex) => rootIndex !== index) ? [index] : [];
+    const resolved = resolveIdentity(component);
+    let indexes = rootIndexes.get(resolved);
+    if (!indexes) {
+      indexes = [];
+      rootIndexes.set(resolved, indexes);
+    }
+    indexes.push(index);
   });
-  return copyEntryIndexes;
+  const visited = new Set<GradingResult>();
+  const stack = [...components];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!node || typeof node !== 'object' || visited.has(node)) {
+      continue;
+    }
+    visited.add(node);
+    const resolvedNode = resolveIdentity(node);
+    const canonical = canonicalFlattenedEntry(node, resolveIdentity);
+    let occurrences = occurrenceNodes.get(canonical);
+    if (!occurrences) {
+      occurrences = new Set();
+      occurrenceNodes.set(canonical, occurrences);
+    }
+    occurrences.add(resolvedNode);
+    if (Array.isArray(node.componentResults)) {
+      for (const child of node.componentResults) {
+        if (!child || typeof child !== 'object') {
+          continue;
+        }
+        const resolvedChild = resolveIdentity(child);
+        let childParents = parents.get(resolvedChild);
+        if (!childParents) {
+          childParents = new Set();
+          parents.set(resolvedChild, childParents);
+        }
+        childParents.add(resolvedNode);
+        stack.push(child);
+      }
+    }
+  }
+  // Entry indexes whose subtree holds an occurrence of the given
+  // evaluation, nested occurrences counting under any entry and a
+  // root entry counting only when it is not itself a flattened copy.
+  function occurrenceRoots(canonical: GradingResult): Set<number> {
+    const roots = new Set<number>();
+    const seen = new Set<GradingResult>();
+    const queue: GradingResult[] = [];
+    for (const occurrence of occurrenceNodes.get(canonical) ?? []) {
+      for (const index of rootIndexes.get(occurrence) ?? []) {
+        if (!candidateSet.has(index)) {
+          roots.add(index);
+        }
+      }
+      if (!seen.has(occurrence)) {
+        seen.add(occurrence);
+        queue.push(occurrence);
+      }
+    }
+    while (queue.length > 0) {
+      const node = queue.pop()!;
+      for (const parent of parents.get(node) ?? []) {
+        for (const index of rootIndexes.get(parent) ?? []) {
+          roots.add(index);
+        }
+        if (!seen.has(parent)) {
+          seen.add(parent);
+          queue.push(parent);
+        }
+      }
+    }
+    return roots;
+  }
+  const undecidedRoots = new Map<number, Set<number>>();
+  const dependents = new Map<number, number[]>();
+  const decisionQueue: { index: number; skipped: boolean }[] = [];
+  for (const index of candidateIndexes) {
+    const roots = occurrenceRoots(canonicalFlattenedEntry(components[index], resolveIdentity));
+    roots.delete(index);
+    const candidateRoots = new Set([...roots].filter((root) => candidateSet.has(root)));
+    undecidedRoots.set(index, candidateRoots);
+    for (const root of candidateRoots) {
+      let list = dependents.get(root);
+      if (!list) {
+        list = [];
+        dependents.set(root, list);
+      }
+      list.push(index);
+    }
+    if (roots.size > candidateRoots.size) {
+      // An occurrence under a genuine entry settles this copy as
+      // redundant whatever the other copies decide.
+      decisionQueue.push({ index, skipped: true });
+    } else if (candidateRoots.size === 0) {
+      decisionQueue.push({ index, skipped: false });
+    }
+  }
+  const skipped = new Set<number>();
+  const decided = new Set<number>();
+  while (decisionQueue.length > 0) {
+    const { index, skipped: isSkipped } = decisionQueue.pop()!;
+    if (decided.has(index)) {
+      continue;
+    }
+    decided.add(index);
+    if (isSkipped) {
+      skipped.add(index);
+    }
+    for (const dependent of dependents.get(index) ?? []) {
+      if (decided.has(dependent)) {
+        continue;
+      }
+      if (!isSkipped) {
+        // The occurrence under this genuine entry settles the
+        // dependent copy as redundant.
+        decisionQueue.push({ index: dependent, skipped: true });
+        continue;
+      }
+      const roots = undecidedRoots.get(dependent)!;
+      roots.delete(index);
+      if (roots.size === 0) {
+        // Every occurrence sat under a skipped entry, so this copy
+        // is the surviving occurrence and counts as genuine.
+        decisionQueue.push({ index: dependent, skipped: false });
+      }
+    }
+  }
+  // Copies left undecided occur only under each other; skipping any
+  // of them would lose the evaluation, so they all count as genuine.
+  return candidateIndexes.filter((index) => skipped.has(index));
 }
 
 // Copy roles for the flattened lists inside retained entries, keyed

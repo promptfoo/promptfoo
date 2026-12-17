@@ -524,6 +524,7 @@ export class GraderCalibrationCalculator {
       rawEntryIndexes?: Set<number>;
       copyEntryIndexes?: Set<number>;
       path: string;
+      nestedCopyEntries?: Map<string, Set<number>>;
     }[] = [
       {
         node: root,
@@ -532,6 +533,7 @@ export class GraderCalibrationCalculator {
         rawEntryIndexes,
         copyEntryIndexes,
         path,
+        nestedCopyEntries,
       },
     ];
     while (stack.length > 0) {
@@ -542,6 +544,7 @@ export class GraderCalibrationCalculator {
         rawEntryIndexes: rawIndexes,
         copyEntryIndexes: copyIndexes,
         path: nodePath,
+        nestedCopyEntries: nestedEntries,
       } = stack.pop()!;
       if (!node || typeof node !== 'object' || visited.has(node)) {
         continue;
@@ -580,10 +583,29 @@ export class GraderCalibrationCalculator {
         // refreshed, or from the entry's own metadata, which a scorer
         // run on the entry itself recorded. Either replaces quota
         // inference for that list; a raw marker on the entry means its
-        // list was never flattened at all.
+        // list was never flattened at all. A nested map the entry
+        // itself owns, recorded by a scorer run inside a custom
+        // grader result this entry came from, is rebased under this
+        // entry's path and carried into its subtree, so wrapper copy
+        // roles recorded there survive outer aggregation. Roles the
+        // outer record already carries for a path win, since that
+        // scorer ran later.
         const childCopyIndexes =
-          nestedCopyEntries?.get(childPath) ??
+          nestedEntries?.get(childPath) ??
           recordedIndexSet(component.metadata?.componentResultsCopyEntries);
+        const localNestedEntries = recordedNestedCopyEntries(
+          component.metadata?.componentResultsNestedCopyEntries,
+        );
+        let childNestedEntries = nestedEntries;
+        if (localNestedEntries) {
+          childNestedEntries = new Map(nestedEntries);
+          for (const [localPath, indexes] of localNestedEntries) {
+            const rebasedPath = `${childPath}.${localPath}`;
+            if (!childNestedEntries.has(rebasedPath)) {
+              childNestedEntries.set(rebasedPath, indexes);
+            }
+          }
+        }
         stack.push({
           node: component,
           inheritedAssertion: childInherited,
@@ -593,6 +615,7 @@ export class GraderCalibrationCalculator {
           rawEntryIndexes: recordedIndexSet(component.metadata?.componentResultsRawEntries),
           copyEntryIndexes: childCopyIndexes,
           path: childPath,
+          nestedCopyEntries: childNestedEntries,
         });
       }
     }
