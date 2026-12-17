@@ -7,6 +7,7 @@ import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import invariant from '../util/invariant';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { finishReasonFields } from './finishReason';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { loadWatsonXDependency } from './watsonx-availability';
 import type { WatsonXAI as WatsonXAIClient } from '@ibm-cloud/watsonx-ai';
@@ -147,6 +148,7 @@ function convertResponse(response: z.infer<typeof TextGenResponseSchema>): Provi
     error: undefined,
     output: firstResult.generated_text || '',
     tokenUsage,
+    ...finishReasonFields(firstResult.stop_reason),
     cost: undefined,
     cached: undefined,
     logProbs: undefined,
@@ -174,8 +176,8 @@ function sortObject(obj: any): any {
 
 const WATSONX_SECRET_FIELD_NAMES = new Set(['apiKey', 'apiBearerToken']);
 const WATSONX_CACHE_HASH_KEY = 'promptfoo:watsonx:cache-key:v1';
-// Older responses may contain a cost from another region or an unknown tier priced as zero.
-const WATSONX_RESPONSE_CACHE_VERSION = 'v3';
+// Responses cached before v4 can lack a finish reason.
+const WATSONX_RESPONSE_CACHE_VERSION = 'v4';
 
 function hashWatsonXCacheValue(value: unknown): string {
   return crypto
@@ -630,7 +632,7 @@ export class WatsonXProvider implements ApiProvider {
     return withGenAISpan(
       spanContext,
       () => this.callApiInternal(prompt, context, options),
-      extractGenAIResponse,
+      (response) => extractGenAIResponse(response, true),
     );
   }
 
@@ -861,25 +863,16 @@ export class WatsonXChatProvider extends WatsonXProvider {
     const choice = result?.choices?.[0];
     const message = choice?.message;
 
-    // Handle tool calls if present
-    if (message?.tool_calls?.length) {
-      return {
-        output: JSON.stringify(message.tool_calls),
-        tokenUsage: {
-          prompt: result?.usage?.prompt_tokens,
-          completion: result?.usage?.completion_tokens,
-          total: result?.usage?.total_tokens,
-        },
-      };
-    }
-
     return {
-      output: message?.content || '',
+      output: message?.tool_calls?.length
+        ? JSON.stringify(message.tool_calls)
+        : message?.content || '',
       tokenUsage: {
         prompt: result?.usage?.prompt_tokens,
         completion: result?.usage?.completion_tokens,
         total: result?.usage?.total_tokens,
       },
+      ...finishReasonFields(choice?.finish_reason),
     };
   }
 }

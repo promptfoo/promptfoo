@@ -93,7 +93,9 @@ it('sends the chat messages in order and returns tool calls with their token cos
 
   api.chat.mockReturnValueOnce({
     ...chat,
-    choices: [{ message: { content: 'intermediate', tool_calls: calls } }],
+    choices: [
+      { finish_reason: 'tool_calls', message: { content: 'intermediate', tool_calls: calls } },
+    ],
   });
   api.prices.mockReturnValueOnce(metadata('mistral_large_input', 'mistral_large'));
   const messages = [
@@ -109,7 +111,11 @@ it('sends the chat messages in order and returns tool calls with their token cos
     randomSeed: 0,
   });
   const result = await instance.callApi(JSON.stringify(messages));
-  expect(result).toMatchObject({ output: JSON.stringify(calls), tokenUsage: billing });
+  expect(result).toMatchObject({
+    output: JSON.stringify(calls),
+    finishReason: 'tool_calls',
+    tokenUsage: billing,
+  });
   expect(result.cost).toBeCloseTo(0.0011755, 12);
   expect(requests[0]).toEqual({
     path: '/ml/v1/text/chat',
@@ -411,4 +417,34 @@ it('uses the US South generation endpoint and API version by default', async () 
   expect(destination).toBe(
     'https://us-south.ml.cloud.ibm.com/ml/v1/text/generation?version=2023-05-29',
   );
+});
+
+it.each([
+  ['eos_token', 'stop'],
+  ['token_limit', 'length'],
+  ['cancelled', 'cancelled'],
+  [undefined, undefined],
+])('reports generation stop_reason %s across cache hits', async (raw, expected) => {
+  enableCache();
+  api.generation.mockReturnValueOnce({
+    ...text,
+    results: [{ ...text.results[0], stop_reason: raw }],
+  });
+  const client = await load('watsonx:alias', { cost: 0 });
+  const first = await client.callApi('hello');
+  expect(first.output).toBe('answer');
+  expect(first.finishReason).toBe(expected);
+  const next = await client.callApi('hello');
+  expect(next.cached).toBe(true);
+  expect(next.finishReason).toBe(expected);
+});
+it.each(['length', null])('handles chat finish_reason %s', async (reason) => {
+  api.chat.mockReturnValueOnce({
+    ...chat,
+    choices: [{ message: { content: 'hello' }, finish_reason: reason }],
+  });
+  const client = await load('watsonx:chat:alias', { cost: 0 });
+  const result = await client.callApi('question');
+  expect(result.output).toBe('hello');
+  expect(result.finishReason).toBe(reason ?? undefined);
 });
