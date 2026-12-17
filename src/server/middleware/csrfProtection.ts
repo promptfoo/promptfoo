@@ -1,4 +1,6 @@
-import { getEnvString } from '../../envars';
+import type { IncomingHttpHeaders } from 'node:http';
+
+import { getEnvBool, getEnvString } from '../../envars';
 import logger from '../../logger';
 import type { NextFunction, Request, Response } from 'express';
 
@@ -33,6 +35,46 @@ function getAllowedOrigins(): Set<string> {
 
 function stripPort(host: string): string {
   return host.replace(/:\d+$/, '');
+}
+
+// A separate opt-in check for both reads and writes. Keep the existing CSRF rules
+// below in force, including for clients that omit Origin.
+export function createViewerOriginCheck() {
+  if (!getEnvBool('PROMPTFOO_VIEWER_STRICT_ORIGINS')) {
+    return undefined;
+  }
+  const allowed = getAllowedOrigins();
+  return ({ origin, host }: IncomingHttpHeaders): boolean => {
+    if (origin === undefined) {
+      return true;
+    }
+    try {
+      const source = new URL(origin);
+      // The browser sends a serialized origin, never a URL with credentials or a path.
+      if (source.origin !== origin || !['http:', 'https:'].includes(source.protocol)) {
+        return false;
+      }
+      if (allowed.has(origin)) {
+        return true;
+      }
+      // The viewer itself serves HTTP. TLS terminators can allowlist their exact
+      // public origin without trusting client-supplied forwarding headers.
+      if (!host || source.protocol !== 'http:') {
+        return false;
+      }
+      const target = new URL(`http://${host}`);
+      if (target.host !== host.toLowerCase() && target.hostname + ':80' !== host.toLowerCase()) {
+        return false;
+      }
+      return (
+        source.port === target.port &&
+        (source.hostname === target.hostname ||
+          (isLocalHost(source.hostname) && isLocalHost(target.hostname)))
+      );
+    } catch {
+      return false;
+    }
+  };
 }
 
 function isAllowedCrossSite(origin: string, host: string): boolean {

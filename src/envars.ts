@@ -171,6 +171,10 @@ type EnvVars = {
    * Example: "https://app.example.com,https://admin.example.com"
    */
   PROMPTFOO_CSRF_ALLOWED_ORIGINS?: string;
+  /** Restrict the viewer's HTTP and Socket.IO browser origins, including reads. */
+  PROMPTFOO_VIEWER_STRICT_ORIGINS?: boolean;
+  /** Bind the web viewer only to 127.0.0.1. */
+  PROMPTFOO_VIEWER_LOOPBACK?: boolean;
 
   //=========================================================================
   // HTTP proxy settings
