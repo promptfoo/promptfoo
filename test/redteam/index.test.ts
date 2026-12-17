@@ -1022,6 +1022,16 @@ describe('file-based generation', () => {
     expect(() => resolvePluginConfig({ input: invalidJson })).toThrow();
   });
 
+  it('parses .yml config values as YAML', () => {
+    const input = file('config.yml', 'nested: yml');
+    expect(resolvePluginConfig({ input })).toEqual({ input: { nested: 'yml' } });
+  });
+
+  it('parses JSON config values saved with a byte order mark', () => {
+    const input = file('config.json', '\uFEFF{"nested":"json"}');
+    expect(resolvePluginConfig({ input })).toEqual({ input: { nested: 'json' } });
+  });
+
   it('reports the missing config path', () => {
     const missing = path.join(directory, 'missing.yaml');
     expect(() => resolvePluginConfig({ input: 'file://' + missing })).toThrow(
