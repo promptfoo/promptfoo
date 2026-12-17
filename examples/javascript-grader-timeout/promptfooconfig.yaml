@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Bound CPU-heavy JavaScript grading
+prompts:
+  - '{{candidate}}'
+providers:
+  - echo
+defaultTest:
+  assert:
+    - type: javascript
+      value: file://grader.cjs
+tests:
+  - description: Passing grader
+    vars:
+      candidate: PASS
+  - description: Failing grader
+    vars:
+      candidate: FAIL
+  - description: Infinite-loop grader
+    vars:
+      candidate: HANG
