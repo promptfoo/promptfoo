@@ -1,6 +1,6 @@
-import { type Inputs, normalizeInputs } from '../../types/shared';
 import { MULTI_INPUT_VAR } from '../constants/plugins';
 
+import type { Inputs } from '../types';
 import type { Strategy } from './types';
 
 type StrategyTestCases = Awaited<ReturnType<Strategy['action']>>;
@@ -28,9 +28,11 @@ function encodeMultiInputPrompt(
   }
   const fields = envelope as Record<string, unknown>;
   const encodedFields: Record<string, string> = {};
-  for (const [key, input] of Object.entries(normalizeInputs(inputs) ?? {})) {
+  for (const [key, input] of Object.entries(inputs)) {
     const value = fields[key];
-    if (input.type === 'text' && !input.config?.benign && typeof value === 'string') {
+    const attackableText =
+      typeof input === 'string' || ((input.type ?? 'text') === 'text' && !input.config?.benign);
+    if (attackableText && typeof value === 'string') {
       encodedFields[key] = transform(value);
     }
   }

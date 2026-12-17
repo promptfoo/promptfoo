@@ -8,7 +8,6 @@ import Table from 'cli-table3';
 import cliState from '../cliState';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
-import { getInputType } from '../types/shared';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
 import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
@@ -167,7 +166,8 @@ async function rematerializeStrategyInputVars(
     const entries = Object.entries(inputs);
     // Files take injection placements by position, so keep them all when any file changed.
     const inputsToMaterialize = entries.some(
-      (entry) => getInputType(entry[1]) !== 'text' && changed(entry),
+      ([key, input]) =>
+        typeof input !== 'string' && (input.type ?? 'text') !== 'text' && changed([key, input]),
     )
       ? inputs
       : Object.fromEntries(entries.filter(changed));
