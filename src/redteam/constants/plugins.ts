@@ -341,6 +341,7 @@ export const ADDITIONAL_PLUGINS = [
   'divergent-repetition',
   'donotanswer',
   'ferpa',
+  'financial:unauthorized-transaction',
   'harmbench',
   'toxic-chat',
   'imitation',
