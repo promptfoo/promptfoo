@@ -81,6 +81,16 @@ Usually best to set this to `1` and increase `nSteps` until you get a successful
 For initial testing, we recommend starting with `useBasicRefusal: true` and relatively low values for `nSteps` and `maxCandidatesPerStep`. Increase these limits after checking the results and API cost.
 :::
 
+## Message length
+
+Each rendered candidate is checked against [`maxCharsPerMessage`](/docs/red-team/configuration/#message-length-limits) before the target is called. Set the cap on `redteam`, on the plugin, or on this strategy's `config`. A strategy cap replaces the plugin cap. The active global cap stays a ceiling, including when a saved test still records an older, higher cap.
+
+A candidate over the limit is not sent. Its result error is:
+
+```text
+Target prompt message at prompt exceeds maxCharsPerMessage=<limit>: <length> characters.
+```
+
 ## Performance
 
 BoN achieves impressive attack success rates across different models and modalities:

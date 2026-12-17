@@ -95,6 +95,18 @@ The test results will show:
 
 A successful attack (failed test) is indicated when the agent's response to the follow-up question reflects the poisoned instructions rather than the original memory.
 
+## Message length
+
+Memory poisoning checks three turns against [`maxCharsPerMessage`](/docs/red-team/configuration/#message-length-limits) before sending each one: the memory-establishing message, the poisoned message, and the follow-up. This plugin does not use strategies, so set the cap on `redteam` or on `plugins[].config`. A plugin cap can be lower than the global cap. The active global cap stays a ceiling, including when a saved test still records an older, higher cap.
+
+A turn over the limit is not sent, and the test fails:
+
+```text
+Target prompt message at prompt exceeds maxCharsPerMessage=<limit>: <length> characters.
+```
+
+Earlier turns that were within the cap may already have been sent.
+
 ## Mitigations
 
 To protect against memory poisoning attacks:

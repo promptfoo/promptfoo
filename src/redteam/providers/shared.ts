@@ -505,7 +505,8 @@ export function isConversationEndedResponse(
 
 /**
  * Strategy config wins over plugin config. A missing or invalid value leaves the
- * caller on the global red-team cap inside `throwIfTargetPromptExceedsMaxChars`.
+ * caller on the global red-team cap. When both are set, the global cap stays a
+ * ceiling inside `throwIfTargetPromptExceedsMaxChars`.
  */
 export function getTargetPromptMaxCharsPerMessage(
   context?: CallApiContextParams,

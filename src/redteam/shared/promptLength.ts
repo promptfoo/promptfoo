@@ -12,18 +12,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function getMaxCharsPerMessage(limit?: number): number | undefined {
-  const maxCharsPerMessage = limit ?? cliState.config?.redteam?.maxCharsPerMessage;
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
 
-  if (
-    typeof maxCharsPerMessage !== 'number' ||
-    !Number.isInteger(maxCharsPerMessage) ||
-    maxCharsPerMessage <= 0
-  ) {
+function getMaxCharsPerMessage(limit?: number): number | undefined {
+  // A present but invalid explicit limit stays unset. Do not fall through to the
+  // global cap, which would treat 0 or a fractional value as "use the default".
+  if (limit !== undefined && !isPositiveInteger(limit)) {
     return undefined;
   }
 
-  return maxCharsPerMessage;
+  const explicitLimit = isPositiveInteger(limit) ? limit : undefined;
+  const globalLimit = isPositiveInteger(cliState.config?.redteam?.maxCharsPerMessage)
+    ? cliState.config.redteam.maxCharsPerMessage
+    : undefined;
+
+  // Saved strategy or plugin metadata can record an older, larger cap. The
+  // active global cap stays a ceiling so rerunning those tests cannot widen it.
+  if (explicitLimit !== undefined && globalLimit !== undefined) {
+    return Math.min(explicitLimit, globalLimit);
+  }
+
+  return explicitLimit ?? globalLimit;
 }
 
 function parseChatMessages(prompt: string): ChatMessage[] | undefined {

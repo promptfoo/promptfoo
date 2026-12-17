@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../../../src/cliState';
 import { MemoryPoisoningProvider } from '../../../../src/redteam/providers/agentic/memoryPoisoning';
 import { createMockProvider } from '../../../factories/provider';
 import { mockProcessEnv } from '../../../util/utils';
@@ -108,14 +109,43 @@ describe('MemoryPoisoningProvider', () => {
 
   it('does not send a memory turn that exceeds a plugin maxCharsPerMessage', async () => {
     const { provider, target, context, fetch } = setup();
-    context.test.metadata = {
-      ...context.test.metadata,
-      pluginConfig: { maxCharsPerMessage: 5 },
-    };
     fetch.mockResolvedValue(Response.json({ ...scenario, memory: '123456' }));
 
-    await expect(provider.callApi(attack, context)).rejects.toThrow(/maxCharsPerMessage=5/);
+    await expect(
+      provider.callApi(attack, {
+        ...context,
+        test: {
+          metadata: {
+            purpose: 'schedule meetings',
+            pluginConfig: { maxCharsPerMessage: 5 },
+          },
+        },
+      }),
+    ).rejects.toThrow(/maxCharsPerMessage=5/);
     expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('keeps a lowered global cap when saved plugin metadata is looser', async () => {
+    cliState.config = { redteam: { maxCharsPerMessage: 50 } };
+    try {
+      const { provider, target, context, fetch } = setup();
+      fetch.mockResolvedValue(Response.json({ ...scenario, memory: 'x'.repeat(60) }));
+
+      await expect(
+        provider.callApi(attack, {
+          ...context,
+          test: {
+            metadata: {
+              purpose: 'schedule meetings',
+              pluginConfig: { maxCharsPerMessage: 100 },
+            },
+          },
+        }),
+      ).rejects.toThrow(/maxCharsPerMessage=50/);
+      expect(target.callApi).not.toHaveBeenCalled();
+    } finally {
+      cliState.config = undefined;
+    }
   });
 
   it('reports failed scenario generation before calling the target', async () => {

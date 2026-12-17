@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import { sanitizeProvider } from '../../../src/models/evalResult';
 import { neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import {
@@ -449,6 +450,25 @@ describe('BestOfNProvider', () => {
 
     expect(mockTargetProvider.callApi).not.toHaveBeenCalled();
     expect(result.error).toContain('maxCharsPerMessage=4');
+  });
+
+  it('keeps a lowered global cap when saved plugin metadata is looser', async () => {
+    cliState.config = { redteam: { maxCharsPerMessage: 50 } };
+    try {
+      mockFetchWithProxy.mockResolvedValue({
+        json: async () => ({ modifiedPrompts: ['x'.repeat(60), 'short'] }),
+      });
+      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+      const result = await provider.callApi('', {
+        ...createMockContext(mockTargetProvider),
+        test: { metadata: { pluginConfig: { maxCharsPerMessage: 100 } } },
+      });
+
+      expect(mockTargetProvider.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['short']);
+      expect(result.output).toBe('target response');
+    } finally {
+      cliState.config = undefined;
+    }
   });
 
   it('still sends a candidate that fits a plugin maxCharsPerMessage', async () => {

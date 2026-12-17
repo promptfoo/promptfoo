@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import AuthoritativeMarkupInjectionProvider from '../../../src/redteam/providers/authoritativeMarkupInjection';
 import { isResponseHeadersObserverErrorResponse } from '../../../src/util/fetch/responseHeadersObserver';
 import {
@@ -119,6 +120,27 @@ describe('AuthoritativeMarkupInjectionProvider', () => {
       }),
     ).rejects.toThrow(/maxCharsPerMessage=10/);
     expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('keeps a lowered global cap when saved strategy metadata is looser', async () => {
+    cliState.config = { redteam: { maxCharsPerMessage: 50 } };
+    try {
+      const { provider, target, context, fetch } = setup();
+      fetch.mockResolvedValue(
+        Response.json({
+          message: { role: 'assistant', content: 'x'.repeat(60) },
+        }),
+      );
+      await expect(
+        provider.callApi('question', {
+          ...context,
+          test: { metadata: { strategyConfig: { maxCharsPerMessage: 100 } } },
+        }),
+      ).rejects.toThrow(/maxCharsPerMessage=50/);
+      expect(target.callApi).not.toHaveBeenCalled();
+    } finally {
+      cliState.config = undefined;
+    }
   });
 
   it('retains fresh attacker cost when the target response comes from cache', async () => {
