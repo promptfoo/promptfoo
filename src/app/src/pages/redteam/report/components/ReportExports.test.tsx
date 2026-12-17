@@ -113,6 +113,23 @@ describe('report exports', () => {
     ]);
   });
 
+  it('escapes formula-like report cells only in the CSV download', async () => {
+    const report = structuredClone(evalData);
+    const result = report.results.results[0];
+    result.vars.prompt = '=1+2';
+    result.provider.label = '+42';
+    result.response = { output: '@example, "quoted"' };
+    const original = structuredClone(report);
+    renderWithProviders(<ReportDownloadButton evalDescription="Example" evalData={report} />);
+
+    await download('CSV');
+    expect(await readCsv()).toMatchObject([
+      { Prompt: "'=1+2", Target: '+42', Response: `'@example, "quoted"` },
+    ]);
+    await download('JSON');
+    expect(JSON.parse(await files[1].blob!.text())).toEqual(original);
+  });
+
   it('exports only configured frameworks, including their categories and threshold status', async () => {
     useReportStore.setState({ pluginPassRateThreshold: 0.8, showUntestedPlugins: false });
     renderWithProviders(

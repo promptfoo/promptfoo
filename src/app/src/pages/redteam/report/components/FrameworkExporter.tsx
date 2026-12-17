@@ -9,6 +9,7 @@ import {
   riskCategorySeverityMap,
   Severity,
 } from '@promptfoo/redteam/constants';
+import { escapeCsvFormula } from '@promptfoo/util/csv';
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import {
   type CategoryStats,
@@ -107,32 +108,35 @@ function getRows({
 }
 
 function toCsv(rows: FrameworkRow[]) {
-  return stringify([
+  return stringify(
     [
-      'Framework',
-      'Category',
-      'Plugin',
-      'Severity',
-      'Tests Run',
-      'Attacks Successful',
-      'Attack Success Rate (%)',
-      'Status',
+      [
+        'Framework',
+        'Category',
+        'Plugin',
+        'Severity',
+        'Tests Run',
+        'Attacks Successful',
+        'Attack Success Rate (%)',
+        'Status',
+      ],
+      ...rows.map((row) => [
+        row.framework,
+        row.category,
+        row.plugin,
+        row.severity,
+        row.testsRun,
+        row.attacksSuccessful,
+        row.attackSuccessRate === null
+          ? row.frameworkId === 'aiuc:1'
+            ? ''
+            : '0'
+          : formatASRForDisplay(row.attackSuccessRate),
+        row.status,
+      ]),
     ],
-    ...rows.map((row) => [
-      row.framework,
-      row.category,
-      row.plugin,
-      row.severity,
-      row.testsRun,
-      row.attacksSuccessful,
-      row.attackSuccessRate === null
-        ? row.frameworkId === 'aiuc:1'
-          ? ''
-          : '0'
-        : formatASRForDisplay(row.attackSuccessRate),
-      row.status,
-    ]),
-  ]);
+    { cast: { string: escapeCsvFormula } },
+  );
 }
 
 const FrameworkExporter = (props: FrameworkExporterProps) => {

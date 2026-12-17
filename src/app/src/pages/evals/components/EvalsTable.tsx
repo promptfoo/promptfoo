@@ -15,6 +15,7 @@ import { DeleteIcon } from '@app/components/ui/icons';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
+import { formatCsvCell } from '@app/utils/csv';
 import { formatDataGridDate } from '@app/utils/date';
 import invariant from '@promptfoo/util/invariant';
 import { Link, useLocation } from 'react-router';
@@ -154,10 +155,10 @@ export default function EvalsTable({
       headers.join(','),
       ...rows.map((row) =>
         [
-          row.evalId,
+          formatCsvCell(row.evalId),
           new Date(row.createdAt).toISOString(),
           row.isRedteam ? 'Red Team' : 'Eval',
-          `"${(row.description || row.label || '').replace(/"/g, '""')}"`,
+          formatCsvCell(row.description || row.label || '', true),
           row.passRate.toFixed(2),
           row.numTests,
         ].join(','),

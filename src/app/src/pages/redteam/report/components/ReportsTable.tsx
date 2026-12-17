@@ -5,6 +5,7 @@ import { Badge } from '@app/components/ui/badge';
 import { EVAL_ROUTES, REDTEAM_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
+import { formatCsvCell } from '@app/utils/csv';
 import { formatDataGridDate } from '@app/utils/date';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { Link } from 'react-router';
@@ -81,12 +82,12 @@ export default function ReportsTable({ onReportSelected }: ReportsTableProps) {
         const target =
           row.providers.length > 0 ? (row.providers[0].label ?? row.providers[0].id) : 'No target';
         return [
-          `"${(row.description || 'Untitled Evaluation').replace(/"/g, '""')}"`,
-          `"${target.replace(/"/g, '""')}"`,
+          formatCsvCell(row.description || 'Untitled Evaluation', true),
+          formatCsvCell(target, true),
           new Date(row.createdAt).toISOString(),
           formatASRForDisplay(row.attackSuccessRate ?? 0),
           row.numTests,
-          row.evalId,
+          formatCsvCell(row.evalId),
         ].join(',');
       }),
     ];

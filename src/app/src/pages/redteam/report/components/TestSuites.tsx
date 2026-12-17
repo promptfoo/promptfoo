@@ -5,6 +5,7 @@ import { Button } from '@app/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
+import { formatCsvCell } from '@app/utils/csv';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { getRiskCategorySeverityMap } from '@promptfoo/presentation/redteamConfig';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
@@ -266,18 +267,9 @@ const TestSuites = ({
       severityDisplayNames[subCategory.severity as Severity],
     ]);
 
-    // Combine headers and data with proper escaping for CSV
-    const escapeCSV = (cell: string) => {
-      // If cell contains commas, quotes, or newlines, wrap in quotes and escape any quotes
-      if (/[",\n]/.test(cell)) {
-        return `"${cell.replace(/"/g, '""')}"`;
-      }
-      return cell;
-    };
-
     const csvContent = [
-      headers.map(escapeCSV).join(','),
-      ...csvData.map((row) => row.map((cell) => escapeCSV(String(cell))).join(',')),
+      headers.map((cell) => formatCsvCell(cell)).join(','),
+      ...csvData.map((row) => row.map((cell) => formatCsvCell(String(cell))).join(',')),
     ].join('\n');
 
     // Create and trigger download

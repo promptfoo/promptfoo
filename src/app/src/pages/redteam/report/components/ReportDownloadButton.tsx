@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { useTelemetry } from '@app/hooks/useTelemetry';
 import { displayNameOverrides } from '@promptfoo/redteam/constants';
+import { escapeCsvFormula } from '@promptfoo/util/csv';
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import { getPluginIdFromResult, getStrategyIdFromTest } from '../components/shared';
 import type { EvaluateResult, ResultsFile } from '@promptfoo/types';
@@ -71,6 +72,7 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
 
     return stringify(rows, {
       header: true,
+      cast: { string: escapeCsvFormula },
       quoted: true,
       quoted_string: true,
       quoted_empty: true,
