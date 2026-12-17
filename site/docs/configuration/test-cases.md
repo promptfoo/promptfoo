@@ -465,6 +465,8 @@ Generate tests programmatically:
 
 ### JavaScript/TypeScript
 
+A generator can choose a different `assert` list for each input. For example, branch on a trusted `kind` field to emit JSON-schema checks for classification requests and SQL checks for query requests. See the [conditional-assertions example](https://github.com/promptfoo/promptfoo/tree/main/examples/config-conditional-assertions). Choose checks from the test input, not the model output; `defaultTest` assertions still apply unless disabled.
+
 ```yaml title="promptfooconfig.yaml"
 tests: file://generate_tests.js
 ```
