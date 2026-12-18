@@ -11,7 +11,7 @@ import {
 import { create } from 'zustand';
 import { persist, subscribeWithSelector } from 'zustand/middleware';
 import logger from '../../../../../logger';
-import { hasHumanRating } from './utils';
+import { collectUniqueGradingProviders, hasHumanRating } from './utils';
 import type { Policy, PolicyObject } from '@promptfoo/redteam/types';
 import type {
   EvalResultsFilterMode,
@@ -304,6 +304,30 @@ interface TableState {
    */
   stats: EvaluateStats | null;
 
+  /**
+   * Unique LLM-as-a-judge provider ids accumulated across paginated table
+   * fetches for the current eval. The visible `table` is only one page, so the
+   * EvalHeader Judges list reads this instead. Tradeoff: judges from pages the
+   * user has not visited yet are missing until those pages are fetched; this
+   * avoids a backend aggregate / extra full-results request.
+   */
+  accumulatedGradingProviders: string[];
+
+  /**
+   * Judges last returned for each table query in the current scope. Refetching
+   * a page replaces that page's entry, so a retry that changes the grader
+   * drops the old judge without forgetting judges loaded from other pages.
+   */
+  gradingProviderPageContributions: Record<string, string[]>;
+
+  /**
+   * The eval plus comparison evals whose rows produced
+   * `accumulatedGradingProviders`. The table endpoint merges comparison eval
+   * outputs into each page, so judges are only accumulated while this scope is
+   * unchanged.
+   */
+  accumulatedGradingProvidersScope: string | null;
+
   fetchEvalData: (id: string, options?: FetchEvalOptions) => Promise<EvalTableDTO | null>;
   activeEvalQuery: EvalTableQuery | null;
   isFetching: boolean;
@@ -541,6 +565,45 @@ const clearFilters = (prevState: TableState) => ({
   },
 });
 
+/** Identifies the set of evals whose rows a table fetch can return. */
+function getGradingProvidersScope(evalId: string, comparisonEvalIds: string[]): string {
+  return JSON.stringify([evalId, ...[...comparisonEvalIds].sort()]);
+}
+
+/** One table query. A later fetch with the same key replaces that page's judges. */
+function getGradingProviderPageKey(options: EvalTableQuery['options']): string {
+  return JSON.stringify([
+    options.pageIndex,
+    options.pageSize,
+    options.filterMode,
+    options.searchText,
+    options.filters,
+  ]);
+}
+
+function uniqueGradingProviders(pages: Record<string, string[]>): string[] {
+  return Array.from(new Set(Object.values(pages).flat())).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * A full first page is the whole result set, so it supersedes every previously
+ * loaded page. A partial page replaces only its own contribution: an in-place
+ * retry can change that page's grader without deleting judges already loaded
+ * from other pages.
+ */
+function nextGradingProviderPages(
+  previous: Record<string, string[]> | undefined,
+  pageKey: string,
+  pageJudges: string[],
+  sameScope: boolean,
+  complete: boolean,
+): Record<string, string[]> {
+  if (sameScope && !complete) {
+    return { ...previous, [pageKey]: pageJudges };
+  }
+  return { [pageKey]: pageJudges };
+}
+
 type ForegroundEvalRequest = {
   query: EvalTableQuery;
   settled: Promise<void>;
@@ -552,7 +615,18 @@ let foregroundEvalRequest: ForegroundEvalRequest | null = null;
 export const useTableStore = create<TableState>()(
   subscribeWithSelector((set, get) => ({
     evalId: null,
-    setEvalId: (evalId: string) => set(() => ({ evalId, filteredMetrics: null })),
+    setEvalId: (evalId: string) =>
+      set((state) => ({
+        evalId,
+        filteredMetrics: null,
+        ...(state.evalId === evalId
+          ? {}
+          : {
+              accumulatedGradingProviders: [],
+              accumulatedGradingProvidersScope: null,
+              gradingProviderPageContributions: {},
+            }),
+      })),
 
     author: null,
     setAuthor: (author: string | null) => set(() => ({ author })),
@@ -567,12 +641,19 @@ export const useTableStore = create<TableState>()(
      * are not updated.
      */
     setTable: (table: EvaluateTable | null) => {
-      set((prevState) => ({
-        table,
-        highlightedResultsCount: computeHighlightCount(table),
-        userRatedResultsCount: computeUserRatedCount(table),
-        filters: prevState.filters,
-      }));
+      set((prevState) => {
+        const pageJudges = collectUniqueGradingProviders(table);
+        const accumulatedGradingProviders = Array.from(
+          new Set([...prevState.accumulatedGradingProviders, ...pageJudges]),
+        ).sort((a, b) => a.localeCompare(b));
+        return {
+          table,
+          highlightedResultsCount: computeHighlightCount(table),
+          userRatedResultsCount: computeUserRatedCount(table),
+          accumulatedGradingProviders,
+          filters: prevState.filters,
+        };
+      });
     },
 
     config: null,
@@ -588,6 +669,10 @@ export const useTableStore = create<TableState>()(
       set(() => ({ filteredMetrics: metrics })),
 
     stats: null,
+
+    accumulatedGradingProviders: [],
+    gradingProviderPageContributions: {},
+    accumulatedGradingProvidersScope: null,
 
     highlightedResultsCount: 0,
     userRatedResultsCount: 0,
@@ -647,6 +732,11 @@ export const useTableStore = create<TableState>()(
         currentState.currentMetadataKeysRequest.abort();
       }
 
+      const gradingProvidersScope = getGradingProvidersScope(id, comparisonEvalIds);
+      const switchingEval = !skipSettingEvalId && get().evalId !== id;
+      const scopeChanged =
+        get().evalId === id && get().accumulatedGradingProvidersScope !== gradingProvidersScope;
+
       set({
         activeEvalQuery: query,
         isFetching: skipLoadingState ? get().isFetching : true,
@@ -660,6 +750,12 @@ export const useTableStore = create<TableState>()(
         metadataValuesLoading: {},
         metadataValuesError: {},
         currentMetadataValuesRequests: {},
+        // Reset judge aggregate when loading a different eval or comparison set;
+        // keep it when paging/filtering within the same scope so Judges stay
+        // evaluation-wide.
+        ...(switchingEval || scopeChanged
+          ? { accumulatedGradingProviders: [], gradingProviderPageContributions: {} }
+          : {}),
       });
 
       try {
@@ -713,31 +809,57 @@ export const useTableStore = create<TableState>()(
             return data;
           }
 
-          set((prevState) => ({
-            table: data.table,
-            filteredResultsCount: data.filteredCount,
-            totalResultsCount: data.totalCount,
-            highlightedResultsCount: computeHighlightCount(data.table),
-            userRatedResultsCount: computeUserRatedCount(data.table),
-            config: data.config,
-            version: data.version,
-            author: data.author,
-            evalId: skipSettingEvalId ? get().evalId : id,
-            shouldHighlightSearchText: searchText !== '',
-            // Store filtered metrics from backend (null when no filters or feature disabled)
-            filteredMetrics: data.filteredMetrics || null,
-            // Store evaluation-level stats including durationMs
-            stats: data.stats || null,
-            filters: {
-              ...prevState.filters,
-              options: {
-                metric: computeAvailableMetrics(data.table),
-                metadata: [],
-                ...redteamOptions,
+          if (skipSettingEvalId && get().evalId !== id) {
+            return data;
+          }
+
+          set((prevState) => {
+            const nextEvalId = skipSettingEvalId ? prevState.evalId : id;
+            const pageJudges = collectUniqueGradingProviders(data.table);
+            const sameScope =
+              prevState.evalId === nextEvalId &&
+              prevState.accumulatedGradingProvidersScope === gradingProvidersScope;
+            const complete = pageIndex === 0 && data.table.body.length === data.totalCount;
+            const gradingProviderPageContributions = nextGradingProviderPages(
+              prevState.gradingProviderPageContributions,
+              getGradingProviderPageKey(query.options),
+              pageJudges,
+              sameScope,
+              complete,
+            );
+            const accumulatedGradingProviders = uniqueGradingProviders(
+              gradingProviderPageContributions,
+            );
+
+            return {
+              table: data.table,
+              filteredResultsCount: data.filteredCount,
+              totalResultsCount: data.totalCount,
+              highlightedResultsCount: computeHighlightCount(data.table),
+              userRatedResultsCount: computeUserRatedCount(data.table),
+              config: data.config,
+              version: data.version,
+              author: data.author,
+              evalId: nextEvalId,
+              shouldHighlightSearchText: searchText !== '',
+              // Store filtered metrics from backend (null when no filters or feature disabled)
+              filteredMetrics: data.filteredMetrics || null,
+              // Store evaluation-level stats including durationMs
+              stats: data.stats || null,
+              accumulatedGradingProviders,
+              gradingProviderPageContributions,
+              accumulatedGradingProvidersScope: gradingProvidersScope,
+              filters: {
+                ...prevState.filters,
+                options: {
+                  metric: computeAvailableMetrics(data.table),
+                  metadata: [],
+                  ...redteamOptions,
+                },
+                policyIdToNameMap,
               },
-              policyIdToNameMap,
-            },
-          }));
+            };
+          });
 
           // Metadata keys will be fetched lazily when user opens metadata filter dropdown
 
