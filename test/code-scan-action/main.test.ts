@@ -12,6 +12,7 @@ import { version as pinnedVersion } from '../../package.json';
 import { codeScansCommand } from '../../src/codeScan';
 import { loadConfig } from '../../src/codeScan/config/loader';
 import { executeScan } from '../../src/codeScan/scanner';
+import { throwsError } from '../util/throwing';
 import { mockProcessEnv } from '../util/utils';
 
 import type { scanResponseToSarif } from '../../src/codeScan/util/sarif';
@@ -78,9 +79,7 @@ const originalPath = process.env.PATH;
 const originalNode = process.execPath;
 const manifest = load(
   fs.readFileSync(path.join(__dirname, '../../code-scan-action/action.yml'), 'utf8'),
-) as {
-  inputs: Record<string, { default?: string }>;
-};
+) as { inputs: Record<string, { default?: string }> };
 const sarifName = 'reports/findings.sarif';
 const npmRelativePath = path.join('node_modules', 'npm', 'bin', 'npm-cli.js');
 const npmExecutableName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -133,13 +132,8 @@ function installBin(dir: string, bin: string | Record<string, string>, file?: st
 }
 
 function pullRequest(head: string | null) {
-  return {
-    pull_request: {
-      number: 42,
-      head: { repo: { full_name: head }, sha: 'abc123' },
-      base: { repo: { full_name: 'owner/repo' } },
-    },
-  };
+  const base = { repo: { full_name: 'owner/repo' } };
+  return { pull_request: { number: 42, head: { repo: { full_name: head }, sha: 'abc123' }, base } };
 }
 
 beforeEach(() => {
@@ -307,9 +301,8 @@ describe('scanner installation and credentials', () => {
       ],
       [runtime, expect.any(Array), expect.objectContaining({ ignoreReturnCode: true })],
     ]);
-    expect(exec.exec.mock.calls[2][1][0]).toBe(
-      path.join(prefix, 'node_modules', 'promptfoo', 'dist/cli.cjs'),
-    );
+    const actual = exec.exec.mock.calls[2][1][0];
+    expect(actual).toBe(path.join(prefix, 'node_modules', 'promptfoo', 'dist/cli.cjs'));
     expect(executeScan).toHaveBeenCalledExactlyOnceWith(
       workspace,
       expect.objectContaining({
@@ -345,9 +338,7 @@ describe('scanner installation and credentials', () => {
   });
 
   it.each([false, true])('keeps the install error when cleanup is blocked: %s', async (blocked) => {
-    install = () => {
-      throw new Error('install failed');
-    };
+    install = throwsError('install failed');
     cleanup.blocked = blocked;
     await runAction('install failed');
     assertNoScan();
@@ -380,9 +371,8 @@ describe('scanner installation and credentials', () => {
     install = (dir) => installBin(dir, bin, file);
     await runAction();
     expect(exec.exec.mock.calls[1][1]).toContain(`promptfoo@${version}`);
-    expect(exec.exec.mock.calls[2][1][0]).toBe(
-      path.join(prefix, 'node_modules', 'promptfoo', file),
-    );
+    const actual = exec.exec.mock.calls[2][1][0];
+    expect(actual).toBe(path.join(prefix, 'node_modules', 'promptfoo', file));
   });
 
   it.each([
@@ -402,29 +392,24 @@ describe('scanner installation and credentials', () => {
     assertNoScan();
   });
 
-  it.each(['missing', 'empty', 'parent', 'absolute', 'symlink'])(
-    'rejects %s bin before minting credentials',
-    async (kind) => {
-      install = (dir) => {
-        const outside = write(path.join(dir, '../outside.js'));
-        const bins: Record<string, string> = {
-          empty: '',
-          parent: '../outside.js',
-          absolute: outside,
-          symlink: 'entry.js',
-        };
-        installBin(dir, { promptfoo: bins[kind] });
-        if (kind === 'symlink') {
-          fs.symlinkSync(outside, path.join(dir, 'entry.js'), 'file');
-        }
-      };
-      await runAction(
-        kind === 'missing' || kind === 'empty' ? 'does not declare' : 'within its package',
-      );
-      assertNoScan();
-      expect(fs.existsSync(prefix)).toBe(false);
-    },
-  );
+  const kinds = ['missing', 'empty', 'parent', 'absolute', 'symlink'];
+  it.each(kinds)('rejects %s bin before minting credentials', async (kind) => {
+    install = (dir) => {
+      const outside = write(path.join(dir, '../outside.js'));
+      const parent = '../outside.js';
+      const symlink = 'entry.js';
+      const bins: Record<string, string> = { empty: '', parent, absolute: outside, symlink };
+      installBin(dir, { promptfoo: bins[kind] });
+      if (kind === 'symlink') {
+        fs.symlinkSync(outside, path.join(dir, 'entry.js'), 'file');
+      }
+    };
+    await runAction(
+      kind === 'missing' || kind === 'empty' ? 'does not declare' : 'within its package',
+    );
+    assertNoScan();
+    expect(fs.existsSync(prefix)).toBe(false);
+  });
 
   it('skips unsafe PATH candidates before accepting a Windows-layout npm', async () => {
     fs.unlinkSync(bundledNpm);
@@ -491,12 +476,11 @@ describe('generateConfigFile', () => {
     }
   }
 
-  it('writes a normalized config for full-repository scans', () => {
+  it('writes a normalized config for full-repository scans', () =>
     expect(readGeneratedConfig(' HIGH ')).toStrictEqual({
       minimumSeverity: 'high',
       diffsOnly: false,
-    });
-  });
+    }));
 
   it.each([
     'Review "auth": carefully',
@@ -527,9 +511,8 @@ describe('generateConfigFile', () => {
 
   it.each([null, false, 0, { nested: ['guidance'] }, ['guidance']])(
     'rejects invalid guidance before serialization: %j',
-    (guidance) => {
-      expect(() => readGeneratedConfig('high', guidance as unknown as string)).toThrow(ZodError);
-    },
+    (guidance) =>
+      expect(() => readGeneratedConfig('high', guidance as unknown as string)).toThrow(ZodError),
   );
 
   it('rejects invalid severities', () => {
@@ -544,10 +527,8 @@ describe('generateConfigFile', () => {
     expect(thrown).toBeInstanceOf(ZodError);
 
     const issue = (thrown as ZodError).issues[0];
-    expect(issue).toMatchObject({
-      code: 'invalid_value',
-      message: expect.stringContaining('Invalid option'),
-    });
+    const code = 'invalid_value';
+    expect(issue).toMatchObject({ code, message: expect.stringContaining('Invalid option') });
     expect(issue).toHaveProperty('values', ['critical', 'high', 'medium', 'low', 'none']);
   });
 });
@@ -584,15 +565,13 @@ describe('workflow inputs and authorization', () => {
     expect(core.warning).not.toHaveBeenCalledWith(expect.stringContaining('Both min-severity'));
   });
 
-  it.each(['  Review authentication\r\n\r\n', '  \t  '])(
-    'preserves inline guidance whitespace: %j',
-    async (guidance) => {
-      inputs.guidance = guidance;
-      await runAction();
-      expect(config).toStrictEqual({ minimumSeverity: 'medium', diffsOnly: false, guidance });
-      expect(fs.existsSync(configPath)).toBe(false);
-    },
-  );
+  const guidanceInputs = ['  Review authentication\r\n\r\n', '  \t  '];
+  it.each(guidanceInputs)('preserves inline guidance whitespace: %j', async (guidance) => {
+    inputs.guidance = guidance;
+    await runAction();
+    expect(config).toStrictEqual({ minimumSeverity: 'medium', diffsOnly: false, guidance });
+    expect(fs.existsSync(configPath)).toBe(false);
+  });
 
   it('preserves whitespace in guidance read from a file', async () => {
     const guidance = '  Review authentication\r\n\r\n';
@@ -638,25 +617,20 @@ describe('workflow inputs and authorization', () => {
     github.context.eventName = 'workflow_dispatch';
     github.context.payload = { inputs: { pr_number: '72' } };
     mockProcessEnv({ GITHUB_BASE_REF: undefined });
-    pulls.get.mockResolvedValue({
-      data: { number: 72, head: { sha: 'abc' }, base: { ref: 'release' } },
-    });
-    pulls.listFiles.mockResolvedValue({
-      data: [{ filename: '.github/workflows/promptfoo-code-scan.yml', status: 'modified' }],
-    });
+    const data = { number: 72, head: { sha: 'abc' }, base: { ref: 'release' } };
+    pulls.get.mockResolvedValue({ data });
+    const filename = '.github/workflows/promptfoo-code-scan.yml';
+    pulls.listFiles.mockResolvedValue({ data: [{ filename, status: 'modified' }] });
     await runAction();
     expect(results()).toEqual([]);
     expect(pulls.get).toHaveBeenCalledWith({ ...owner, pull_number: 72 });
-    expect(executeScan).toHaveBeenCalledWith(
-      workspace,
-      expect.objectContaining({ base: 'release', githubPr: 'owner/repo#72' }),
-    );
+    const expected = { base: 'release', githubPr: 'owner/repo#72' };
+    expect(executeScan).toHaveBeenCalledWith(workspace, expect.objectContaining(expected));
   });
 
   it('skips a PR adding only the setup workflow', async () => {
-    pulls.listFiles.mockResolvedValue({
-      data: [{ filename: '.github/workflows/promptfoo-code-scan.yml', status: 'added' }],
-    });
+    const filename = '.github/workflows/promptfoo-code-scan.yml';
+    pulls.listFiles.mockResolvedValue({ data: [{ filename, status: 'added' }] });
     await runAction();
     expect(exec.exec).not.toHaveBeenCalled();
     assertNoScan();
@@ -682,9 +656,8 @@ describe('workflow inputs and authorization', () => {
         ];
       }
       await runAction();
-      expect(core.info).toHaveBeenCalledWith(
-        expect.stringMatching(/Scan skipped: .*maintainer approval/i),
-      );
+      const pattern = /Scan skipped: .*maintainer approval/i;
+      expect(core.info).toHaveBeenCalledWith(expect.stringMatching(pattern));
       expect(pulls.createReview).not.toHaveBeenCalled();
       expect(issues.createComment).not.toHaveBeenCalled();
       assertNoReport();
@@ -708,24 +681,21 @@ describe('finding destinations', () => {
   it('publishes a summary without claiming all clear when the server sent no verdict', async () => {
     response.review = 'Scanned 10 files.';
     await runAction();
-    expect(pulls.createReview.mock.calls[0][0].body).toMatch(
-      /^Scanned 10 files.*Minimum severity threshold: .*Medium/s,
-    );
+    const actual = pulls.createReview.mock.calls[0][0].body;
+    expect(actual).toMatch(/^Scanned 10 files.*Minimum severity threshold: .*Medium/s);
   });
 
-  it.each(['approval', undefined])(
-    'publishes a file-only finding with skipReason=%s',
-    async (skipReason) => {
-      response.skipReason = skipReason;
-      response.comments = [
-        { file: 'src/other.ts', line: null, severity: 'high', finding: 'unsafe tool' },
-      ];
-      await runAction();
-      expect(pulls.createReview).not.toHaveBeenCalled();
-      expectGeneralComment(/\*\*src\/other\.ts\*\*.*unsafe tool/s);
-      expect(results()).toEqual([['src/other.ts', 'unsafe tool']]);
-    },
-  );
+  const skipReasons = ['approval', undefined];
+  it.each(skipReasons)('publishes a file-only finding with skipReason=%s', async (skipReason) => {
+    response.skipReason = skipReason;
+    response.comments = [
+      { file: 'src/other.ts', line: null, severity: 'high', finding: 'unsafe tool' },
+    ];
+    await runAction();
+    expect(pulls.createReview).not.toHaveBeenCalled();
+    expectGeneralComment(/\*\*src\/other\.ts\*\*.*unsafe tool/s);
+    expect(results()).toEqual([['src/other.ts', 'unsafe tool']]);
+  });
 
   it('posts a fileless finding from a skipped scan without uploading empty SARIF', async () => {
     response.skipReason = 'approval';
@@ -793,16 +763,14 @@ describe('GitHub API failures and comment placement', () => {
     assertNoScan();
   });
 
-  function inline(path: string, line: number, finding: string, start?: number) {
-    return {
-      path,
-      line,
-      body: expect.stringContaining(finding),
-      side: 'RIGHT',
-      start_line: start,
-      start_side: start ? 'RIGHT' : undefined,
-    };
-  }
+  const inline = (path: string, line: number, finding: string, start?: number) => ({
+    path,
+    line,
+    body: expect.stringContaining(finding),
+    side: 'RIGHT',
+    start_line: start,
+    start_side: start ? 'RIGHT' : undefined,
+  });
 
   function gitReviewDiff(files: string[], quoted: boolean) {
     const git = (args: string[], input?: string) =>
@@ -851,22 +819,14 @@ describe('GitHub API failures and comment placement', () => {
     'posts findings at the last visible line with core.quotePath=%s',
     async (quoted) => {
       const files = [
-        'plain.ts',
-        'with space.ts',
-        'with\ttab.ts',
-        'with"quote.ts',
-        'with\\backslash.ts',
-        'café.ts',
-        '😀.ts',
-        'unicode\u2028separator.ts',
-        'unicode\u2029paragraph.ts',
-        'with\nnewline.ts',
-        'with\rcarriage.ts',
-        'with\x07bell.ts',
-        'with\bbackspace.ts',
-        'with\vvertical.ts',
-        'with\fformfeed.ts',
-      ];
+        ['plain.ts', 'with space.ts', 'with\ttab.ts'],
+        ['with"quote.ts', 'with\\backslash.ts'],
+        ['café.ts', '😀.ts'],
+        ['unicode\u2028separator.ts', 'unicode\u2029paragraph.ts'],
+        ['with\nnewline.ts', 'with\rcarriage.ts'],
+        ['with\x07bell.ts', 'with\bbackspace.ts'],
+        ['with\vvertical.ts', 'with\fformfeed.ts'],
+      ].flat();
       pulls.get.mockResolvedValue({ data: gitReviewDiff(files, quoted) });
       const filesWithoutLines = ['deleted.ts', 'image.png', 'renamed.ts'];
       response.comments = [...files, ...filesWithoutLines].map((file) => ({
@@ -915,14 +875,10 @@ diff --git "a/src/caf\303\251.ts" "b/src/caf\303\251.ts"
       { file: 'src/other.ts', line: 500, finding: 'Outside diff' },
     ];
     await runAction();
-    expect(core.warning).toHaveBeenCalledWith(
-      expect.stringMatching(/approval.*processing findings/),
-    );
-    expect(pulls.get).toHaveBeenCalledWith({
-      ...owner,
-      pull_number: 42,
-      mediaType: { format: 'diff' },
-    });
+    const actual = core.warning;
+    expect(actual).toHaveBeenCalledWith(expect.stringMatching(/approval.*processing findings/));
+    const mediaType = { format: 'diff' };
+    expect(pulls.get).toHaveBeenCalledWith({ ...owner, pull_number: 42, mediaType });
     expect(pulls.createReview).toHaveBeenCalledExactlyOnceWith({
       ...owner,
       pull_number: 42,

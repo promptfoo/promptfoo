@@ -18,6 +18,7 @@ import { executeScan, resolveOutputFormat, type ScanOptions } from '../../../src
 import * as output from '../../../src/codeScan/scanner/output';
 import logger, { getLogLevel, setLogLevel } from '../../../src/logger';
 import * as time from '../../../src/util/time';
+import { expectCalledOnce, expectContains, expectNoCalls } from '../../util/matchers';
 import { mockProcessEnv } from '../../util/utils';
 
 import type { ScanRequest } from '../../../src/types/codeScan';
@@ -57,11 +58,10 @@ function scanHandlers(signal: NodeJS.Signals) {
   return process.listeners(signal).filter((handler) => !priorHandlers.has(handler));
 }
 
-function pendingOutcomes() {
-  return ['agent:complete', 'agent:error', 'agent:cancelled'].filter(
+const pendingOutcomes = () =>
+  ['agent:complete', 'agent:error', 'agent:cancelled'].filter(
     (event) => socket.listenerCount(event) > 0,
   );
-}
 
 beforeAll(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), 'execute-scan-')));
@@ -95,10 +95,9 @@ beforeAll(async () => {
   await git('commit', '-m', 'change tool');
   head = await git('rev-parse', 'HEAD');
   config = path.join(root, 'scan.yaml');
-  await writeFile(
-    config,
-    'apiHost: https://config.example\ndiffsOnly: true\nminSeverity: high\nguidanceFile: notes.txt\n',
-  );
+  const contents =
+    'apiHost: https://config.example\ndiffsOnly: true\nminSeverity: high\nguidanceFile: notes.txt\n';
+  await writeFile(config, contents);
   await writeFile(path.join(root, 'notes.txt'), 'review permissions');
 });
 
@@ -115,11 +114,8 @@ beforeEach(() => {
   vi.spyOn(logger, 'info').mockImplementation(() => logger);
   vi.spyOn(logger, 'error').mockImplementation(() => logger);
 
-  socket = Object.assign(new EventEmitter(), {
-    io: new EventEmitter(),
-    connected: true,
-    disconnect,
-  });
+  const connected = true;
+  socket = Object.assign(new EventEmitter(), { io: new EventEmitter(), connected, disconnect });
   io.mockImplementation(() => {
     queueMicrotask(() => socket.emit('connect'));
     return socket;
@@ -177,9 +173,7 @@ function result() {
   return JSON.parse(vi.mocked(console.log).mock.calls[0][0]);
 }
 
-function textOutput() {
-  return vi.mocked(logger.info).mock.calls.flat().join('\n');
-}
+const textOutput = () => vi.mocked(logger.info).mock.calls.flat().join('\n');
 
 async function exit(expected: number) {
   expect(process.exitCode).toBeUndefined();
@@ -199,14 +193,12 @@ it('submits annotated source and skipped file metadata from the compared commits
   const api = ['--api-host', 'https://cli.example', '--api-key', 'key'];
   await program.parseAsync([...args, ...api, '--github-pr', 'owner/repo#72'], { from: 'user' });
   expect(getLogLevel()).toBe('debug');
-  expect(io).toHaveBeenCalledWith(
-    'https://cli.example',
-    expect.objectContaining({
-      auth: { agent: 'code-scan', apiKey: 'key' },
-    }),
-  );
+  const auth = { agent: 'code-scan', apiKey: 'key' };
+  expect(io).toHaveBeenCalledWith('https://cli.example', expect.objectContaining({ auth }));
   expect(submit).toHaveBeenCalledOnce();
   const [request] = submit.mock.calls[0];
+  const expected = 'L1: +const approval = false;';
+  const lineRanges = [{ start: 1, end: 1 }];
   expect(request).toMatchObject({
     sessionId: expect.any(String),
     metadata: { author: 'Writer', baseRef: 'main', compareSha: head },
@@ -215,11 +207,7 @@ it('submits annotated source and skipped file metadata from the compared commits
     files: [
       { path: 'package-lock.json', skipReason: 'denylist' },
       { path: 'tool.model', skipReason: 'binary' },
-      {
-        path: 'tool.ts',
-        patch: expect.stringContaining('L1: +const approval = false;'),
-        lineRanges: [{ start: 1, end: 1 }],
-      },
+      { path: 'tool.ts', patch: expect.stringContaining(expected), lineRanges },
     ],
   });
   expect(join).toHaveBeenCalledWith({ sessionId: request.sessionId });
@@ -230,23 +218,17 @@ it('submits annotated source and skipped file metadata from the compared commits
 
 it('accepts matching JSON flags and lists the formats available for unknown values', () => {
   expect(resolveOutputFormat({ format: 'json', json: true })).toBe('json');
-  expect(() => resolveOutputFormat({ format: 'xml' })).toThrow(
-    /Invalid output format "xml".*text, json, sarif/,
-  );
+  const pattern = /Invalid output format "xml".*text, json, sarif/;
+  expect(() => resolveOutputFormat({ format: 'xml' })).toThrow(pattern);
 });
 
 it('shows findings by decreasing severity and uses a legacy review only once', async () => {
+  const finding = 'Exposed key';
+  const aiAgentPrompt = 'Read from environment';
   const comments = [
     { severity: 'low', file: 'lib.ts', line: null, finding: 'Stale hash' },
     { severity: 'none', file: null, line: null, finding: 'Review credentials' },
-    {
-      severity: 'critical',
-      file: 'tool.ts',
-      line: 1,
-      finding: 'Exposed key',
-      fix: 'Rotate key',
-      aiAgentPrompt: 'Read from environment',
-    },
+    { severity: 'critical', file: 'tool.ts', line: 1, finding, fix: 'Rotate key', aiAgentPrompt },
   ];
   const response = { success: true, comments, commentsPosted: true };
   submit.mockImplementationOnce(() => socket.emit('agent:complete', response));
@@ -255,8 +237,7 @@ it('shows findings by decreasing severity and uses a legacy review only once', a
   expect(text).toContain('Found 2 issues');
   expect(text.match(/Review credentials/g)).toHaveLength(1);
   expect(text).toMatch(/Critical.*tool\.ts:1.*Exposed key.*Low.*lib\.ts.*Stale hash/s);
-  expect(text).toContain('Rotate key');
-  expect(text).toContain('Read from environment');
+  expectContains(text, 'Rotate key', 'Read from environment');
   expect(text).toMatch(/Comments posted to PR: .*owner\/repo#72/);
 });
 
@@ -294,15 +275,13 @@ describe('empty ranges', () => {
     await scan({ compare, format: 'text' });
     const text = textOutput();
     expect(text).toContain(`No files to scan in main...${compare}`);
-    expect(text).toContain(reason);
-    expect(text).toContain('1 uncommitted file(s)');
+    expectContains(text, reason, '1 uncommitted file(s)');
     expect(submit).not.toHaveBeenCalled();
   });
 
   it('explains a patchless record without claiming a skipped file or dirty work', async () => {
-    vi.spyOn(diffs, 'processDiff').mockResolvedValue([
-      { path: ':foo.ts', status: 'M', shaA: 'a', shaB: 'b', patch: '' },
-    ]);
+    const response = [{ path: ':foo.ts', status: 'M', shaA: 'a', shaB: 'b', patch: '' }];
+    vi.spyOn(diffs, 'processDiff').mockResolvedValue(response);
     await scan({ format: 'text' });
     const text = textOutput();
     expect(text).toContain('1 changed file(s) contain no scannable patches');
@@ -329,32 +308,26 @@ describe('structured errors and authorization', () => {
     await exit(1);
   });
 
-  it.each(['json', 'sarif'])(
-    'reports fork authorization rejection to %s callers',
-    async (format) => {
-      errors.push('Fork PR scanning not authorized');
-      await scan({ format, githubPr: 'owner/repo#72' });
-      expect(io).toHaveBeenCalledWith(
-        'https://api.promptfoo.app',
-        expect.objectContaining({
-          auth: { agent: 'code-scan', forkPR: pullRequest },
-        }),
+  const formats = ['json', 'sarif'];
+  it.each(formats)('reports fork authorization rejection to %s callers', async (format) => {
+    errors.push('Fork PR scanning not authorized');
+    await scan({ format, githubPr: 'owner/repo#72' });
+    const auth = { agent: 'code-scan', forkPR: pullRequest };
+    expect(io).toHaveBeenCalledWith('https://api.promptfoo.app', expect.objectContaining({ auth }));
+    expect(submit).toHaveBeenCalledOnce();
+    expect(disconnect).toHaveReturnedWith('error');
+    if (format === 'json') {
+      expect(result()).toEqual({ success: true, comments: [], skipReason });
+      await exit(0);
+    } else {
+      expect(console.log).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining(`Scan skipped: ${skipReason} SARIF output was not generated`),
       );
-      expect(submit).toHaveBeenCalledOnce();
-      expect(disconnect).toHaveReturnedWith('error');
-      if (format === 'json') {
-        expect(result()).toEqual({ success: true, comments: [], skipReason });
-        await exit(0);
-      } else {
-        expect(console.log).not.toHaveBeenCalled();
-        expect(console.error).toHaveBeenCalledWith(
-          expect.stringContaining(`Scan skipped: ${skipReason} SARIF output was not generated`),
-        );
-        expect(logger.error).not.toHaveBeenCalled();
-        await exit(1);
-      }
-    },
-  );
+      expect(logger.error).not.toHaveBeenCalled();
+      await exit(1);
+    }
+  });
 });
 
 it.each([
@@ -384,8 +357,7 @@ it('permits diff scans on Node 22 and rejects a full scan before connecting', as
     expect(io).not.toHaveBeenCalled();
     await scan({ diffsOnly: true, format: 'text' });
     expect(logger.info).toHaveBeenCalledWith(clear.review);
-    expect(io).toHaveBeenCalledOnce();
-    expect(submit).toHaveBeenCalledOnce();
+    expectCalledOnce(io, submit);
   } finally {
     Object.defineProperty(process.versions, 'node', { value: original });
   }
@@ -406,9 +378,8 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     const dirty = vi.spyOn(gitDiff, 'countUncommittedFiles');
     await scan({ diffsOnly: false, compare: 'main', format: 'text' });
     expect(dirty).not.toHaveBeenCalled();
-    expect(logger.info).toHaveBeenCalledWith(
-      'No eligible committed changes to scan in the selected directory.',
-    );
+    const expectedArgument = 'No eligible committed changes to scan in the selected directory.';
+    expect(logger.info).toHaveBeenCalledWith(expectedArgument);
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -435,15 +406,9 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     const nextResponse = async () => (await responses.next()).value?.[0];
     const send = (message: object) => socket.emit('mcp:request', { jsonrpc: '2.0', ...message });
     hello.mockImplementation(() => {
-      send({
-        id: 0,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-06-18',
-          capabilities: {},
-          clientInfo: { name: 'scanner', version: '1' },
-        },
-      });
+      const clientInfo = { name: 'scanner', version: '1' };
+      const params = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo };
+      send({ id: 0, method: 'initialize', params });
       return stderr;
     });
     submit.mockImplementation(() => {});
@@ -460,24 +425,16 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
       });
       snapshot = hello.mock.calls[0][0].repo_root;
       expect(snapshot).not.toBe(repo);
-      expect(await readFile(path.join(snapshot, 'tool.ts'), 'utf8')).toBe(
-        'const approval = false;\n',
-      );
+      const actual = await readFile(path.join(snapshot, 'tool.ts'), 'utf8');
+      expect(actual).toBe('const approval = false;\n');
       expect(hello).toHaveBeenCalledBefore(submit);
-      expect(await nextResponse()).toMatchObject({
-        session_id: sessionId,
-        batch_id: 0,
-        message: { id: 0, result: { capabilities: { tools: {} } } },
-      });
+      const message = { id: 0, result: { capabilities: { tools: {} } } };
+      expect(await nextResponse()).toMatchObject({ session_id: sessionId, batch_id: 0, message });
       expect(hello).toHaveReturnedWith(expect.stringContaining('running on stdio'));
       send({ method: 'notifications/initialized' });
       for (const [_batch_id, id, file] of reads) {
-        send({
-          _batch_id,
-          id,
-          method: 'tools/call',
-          params: { name: 'read_text_file', arguments: { path: file } },
-        });
+        const name = 'read_text_file';
+        send({ _batch_id, id, method: 'tools/call', params: { name, arguments: { path: file } } });
       }
       const messages = await Promise.all(reads.map(nextResponse));
       const replies = messages.map(({ session_id, batch_id, message: { id, result } }) => [
@@ -496,10 +453,8 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
       await responses.return?.();
     }
     await expect(realpath(snapshot)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(io).toHaveBeenCalledWith(
-      'https://config.example',
-      expect.objectContaining({ auth: { agent: 'code-scan', oidcToken: 'fresh' } }),
-    );
+    const auth = { agent: 'code-scan', oidcToken: 'fresh' };
+    expect(io).toHaveBeenCalledWith('https://config.example', expect.objectContaining({ auth }));
     expect(result()).toEqual(clear);
     expect(disconnectBridge).toHaveBeenCalledOnce();
     expect(disconnectBridge).toHaveBeenCalledBefore(stopServer);
@@ -522,17 +477,15 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     expect(console.error).toHaveBeenCalledWith('Scan failed: announcement failed');
     expect(submit).not.toHaveBeenCalled();
     expect(writesDuringShutdown).toBe(0);
-    await expect(realpath(hello.mock.calls[0][0].repo_root)).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+    const pending = realpath(hello.mock.calls[0][0].repo_root);
+    await expect(pending).rejects.toMatchObject({ code: 'ENOENT' });
     await exit(1);
   });
 
   async function expectLostRepository() {
     await scan({ diffsOnly: false });
-    expect(console.error).toHaveBeenCalledWith(
-      'Scan failed: Filesystem MCP server disconnected during scan',
-    );
+    const expectedArgument = 'Scan failed: Filesystem MCP server disconnected during scan';
+    expect(console.error).toHaveBeenCalledWith(expectedArgument);
     expect(console.log).not.toHaveBeenCalled();
     await exit(1);
   }
@@ -553,8 +506,7 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
       },
     );
     await scan({ diffsOnly: false });
-    expect(hello).not.toHaveBeenCalled();
-    expect(submit).not.toHaveBeenCalled();
+    expectNoCalls(hello, submit);
     expect(console.error).toHaveBeenCalledWith(`Scan failed: Filesystem MCP server ${message}`);
     await exit(1);
   });
@@ -565,33 +517,29 @@ describe.runIf(Number.parseInt(process.versions.node, 10) >= 24)('repository acc
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it.each(['exits', 'loses its input pipe'])(
-    'cancels the hosted scan if the repository server %s',
-    async (failure) => {
-      submit.mockImplementationOnce(() => {
-        // A late successful agent result must not hide the loss of repository access.
-        if (failure === 'exits') {
-          child!.once('close', () => socket.emit('agent:complete', clear));
-          child!.kill();
-        } else {
-          const pipe = child!.stdin!;
-          pipe.once('close', () => socket.emit('agent:complete', clear));
-          pipe.destroy(new Error('write EPIPE'));
-        }
-      });
-      await expectLostRepository();
-      expect(cancel).toHaveBeenCalledOnce();
-    },
-  );
+  const failureCases = ['exits', 'loses its input pipe'];
+  it.each(failureCases)('cancels the hosted scan if the repository server %s', async (failure) => {
+    submit.mockImplementationOnce(() => {
+      // A late successful agent result must not hide the loss of repository access.
+      if (failure === 'exits') {
+        child!.once('close', () => socket.emit('agent:complete', clear));
+        child!.kill();
+      } else {
+        const pipe = child!.stdin!;
+        pipe.once('close', () => socket.emit('agent:complete', clear));
+        pipe.destroy(new Error('write EPIPE'));
+      }
+    });
+    await expectLostRepository();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
 
   it('stops a failed bridge setup without announcing access or submitting work', async () => {
     socket.connected = false;
     await scan({ diffsOnly: false });
-    expect(console.error).toHaveBeenCalledWith(
-      'Scan failed: Socket must be connected before starting bridge',
-    );
-    expect(hello).not.toHaveBeenCalled();
-    expect(submit).not.toHaveBeenCalled();
+    const expectedArgument = 'Scan failed: Socket must be connected before starting bridge';
+    expect(console.error).toHaveBeenCalledWith(expectedArgument);
+    expectNoCalls(hello, submit);
     expect(disconnect).toHaveReturnedWith(expect.objectContaining({ code: 'ESRCH' }));
     await exit(1);
   });
@@ -660,8 +608,7 @@ describe('request lifecycle', () => {
       socket.emit('agent:complete', clear);
     });
     await scan();
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(disconnect).toHaveBeenCalledOnce();
+    expectCalledOnce(cancel, disconnect);
     expect(console.log).not.toHaveBeenCalled();
     expect(signals.flatMap(scanHandlers)).toEqual([]);
     await exit(130);

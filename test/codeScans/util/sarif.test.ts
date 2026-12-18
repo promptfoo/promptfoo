@@ -11,23 +11,18 @@ const finding = {
 };
 const ruleId = 'promptfoo/code-scan-finding';
 
-function report(overrides: Partial<Comment> = {}) {
-  return scanResponseToSarif({ success: true, comments: [{ ...finding, ...overrides }] }).runs[0]
+const report = (overrides: Partial<Comment> = {}) =>
+  scanResponseToSarif({ success: true, comments: [{ ...finding, ...overrides }] }).runs[0]
     .results[0];
-}
 
 it('emits a SARIF rule, encoded location, remediation and review for a finding', () => {
+  const file = 'src\\chat room\\café/a#%.ts';
   const response = scanResponseToSarif({
     success: true,
     comments: [
       { ...finding, file: null },
       { ...finding, severity: CodeScanSeverity.NONE },
-      {
-        ...finding,
-        file: 'src\\chat room\\café/a#%.ts',
-        fix: 'Restrict tools.',
-        aiAgentPrompt: 'Validate scopes.',
-      },
+      { ...finding, file, fix: 'Restrict tools.', aiAgentPrompt: 'Validate scopes.' },
     ],
     review: 'Review permissions.',
   });
@@ -35,32 +30,17 @@ it('emits a SARIF rule, encoded location, remediation and review for a finding',
   expect(response.version).toBe('2.1.0');
   expect(response.runs).toHaveLength(1);
   const [run] = response.runs;
-  expect(run.tool.driver).toMatchObject({
-    name: 'Promptfoo Code Scan',
-    informationUri: 'https://www.promptfoo.dev/docs/code-scanning/cli/',
-    rules: [{ id: ruleId }],
-  });
+  const name = 'Promptfoo Code Scan';
+  const informationUri = 'https://www.promptfoo.dev/docs/code-scanning/cli/';
+  expect(run.tool.driver).toMatchObject({ name, informationUri, rules: [{ id: ruleId }] });
   expect(run.properties?.promptfoo?.review).toBe('Review permissions.');
-  expect(run.results).toMatchObject([
-    {
-      ruleId,
-      level: 'error',
-      message: { text: 'Unsafe tool.' },
-      properties: {
-        severity: 'critical',
-        fix: 'Restrict tools.',
-        aiAgentPrompt: 'Validate scopes.',
-      },
-      locations: [
-        {
-          physicalLocation: {
-            artifactLocation: { uri: 'src/chat%20room/caf%C3%A9/a%23%25.ts' },
-            region: { startLine: 10, endLine: 12 },
-          },
-        },
-      ],
-    },
-  ]);
+  const message = { text: 'Unsafe tool.' };
+  const fix = 'Restrict tools.';
+  const properties = { severity: 'critical', fix, aiAgentPrompt: 'Validate scopes.' };
+  const uri = 'src/chat%20room/caf%C3%A9/a%23%25.ts';
+  const physicalLocation = { artifactLocation: { uri }, region: { startLine: 10, endLine: 12 } };
+  const locations = [{ physicalLocation }];
+  expect(run.results).toMatchObject([{ ruleId, level: 'error', message, properties, locations }]);
 });
 
 it.each([
@@ -97,9 +77,8 @@ it('omits unused rule and review metadata when all comments lack reportable loca
   expect(run.properties).toBeUndefined();
 });
 
-function hash(overrides: Partial<Comment>) {
-  return report(overrides).partialFingerprints.promptfooFindingHash;
-}
+const hash = (overrides: Partial<Comment>) =>
+  report(overrides).partialFingerprints.promptfooFindingHash;
 
 it('preserves the published fingerprint across line shifts and equivalent wording', () => {
   const original = '60d34b9ce15911afa9275c11234d29d00808475684693450eecb53813d574c00';

@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from '
 import { MAX_BLOB_SIZE_BYTES } from '../../../src/codeScan/constants/filtering';
 import * as gitCommand from '../../../src/codeScan/git/command';
 import { createFilesystemSnapshot } from '../../../src/codeScan/mcp/snapshot';
-import { createTempDir, removeTempDir } from '../../util/utils';
+import { createTempDir, removeTempDir, useTempDir } from '../../util/utils';
 
 // Keep Git subprocesses and their trace files outside the snapshot directory.
 vi.mock('node:os', { spy: true });
@@ -41,14 +41,11 @@ beforeAll(() => {
   write('src/tokenizer.ts', 'export function pick(key: string) { return key || "key-short"; }');
   write('app/lib/feature.ts', 'API_KEY=process.env.SERVICE_KEY');
   for (const name of [
-    'dist/generated.js',
-    '.github/dist/generated.js',
-    'config/clientCredentials.json',
-    'config/.env.production',
-    'config/private.pem',
-    'config/secrets.json',
-    'credentials/nested/normal.ts',
-  ]) {
+    ['dist/generated.js', '.github/dist/generated.js'],
+    ['config/clientCredentials.json', 'config/.env.production'],
+    ['config/private.pem', 'config/secrets.json'],
+    ['credentials/nested/normal.ts'],
+  ].flat()) {
     write(name, 'ordinary text');
   }
   // Hide a NUL between the diff classifier's samples.
@@ -97,11 +94,8 @@ it('serves only public regular files from the requested commit, leaving the chec
   try {
     expect(snapshot.commit).toBe(compare);
     expect((await readdir(snapshot.rootDir)).sort()).toEqual(['app', 'src']);
-    expect((await readdir(path.join(snapshot.rootDir, 'src'))).sort()).toEqual([
-      'notes.custom',
-      'some code.ts',
-      'tokenizer.ts',
-    ]);
+    const expected = ['notes.custom', 'some code.ts', 'tokenizer.ts'];
+    expect((await readdir(path.join(snapshot.rootDir, 'src'))).sort()).toEqual(expected);
     const read = (name: string) => readFile(path.join(snapshot.rootDir, name), 'utf8');
     expect(await read(source)).toBe('export const value = 1;');
     expect(await read('src/notes.custom')).toBe('first line\nsecond line\n');
@@ -116,9 +110,8 @@ it('scopes nested snapshots to their subtree while preserving repository-relativ
   const snapshot = await createFilesystemSnapshot(path.join(repository, 'app'));
   onTestFinished(snapshot.dispose);
   expect(await readdir(snapshot.rootDir)).toEqual(['app']);
-  expect(await readFile(path.join(snapshot.rootDir, 'app/lib/feature.ts'), 'utf8')).toBe(
-    'API_KEY=process.env.SERVICE_KEY',
-  );
+  const actual = await readFile(path.join(snapshot.rootDir, 'app/lib/feature.ts'), 'utf8');
+  expect(actual).toBe('API_KEY=process.env.SERVICE_KEY');
 });
 
 it('excludes a nested subtree if its ancestor is private', async () => {
@@ -131,24 +124,21 @@ it('refuses temporary storage inside the checkout even for a nested scan', async
   const temp = path.join(repository, 'scratch');
   mkdirSync(temp, { recursive: true });
   vi.mocked(tmpdir).mockReturnValue(temp);
-  await expect(createFilesystemSnapshot(path.join(repository, 'app'))).rejects.toMatchObject(
-    privateError,
-  );
+  const pending = createFilesystemSnapshot(path.join(repository, 'app'));
+  await expect(pending).rejects.toMatchObject(privateError);
   expect(tmpdir).toHaveReturnedWith(temp);
   expect(await readdir(temp)).toEqual([]);
 });
 
 it('rejects a missing ref privately before starting other Git processes', async () => {
   const commands = vi.spyOn(gitCommand, 'runGit');
-  await expect(
-    createFilesystemSnapshot(repository, 'missing-private-branch'),
-  ).rejects.toMatchObject(privateError);
+  const pending = createFilesystemSnapshot(repository, 'missing-private-branch');
+  await expect(pending).rejects.toMatchObject(privateError);
   expect(commands).toHaveBeenCalledOnce();
 });
 
 it.each(['wrong ID', 'short body'])('cleans up after a %s from Git', async (fault) => {
-  const temp = createTempDir();
-  onTestFinished(() => removeTempDir(temp));
+  const temp = useTempDir();
   vi.mocked(tmpdir).mockReturnValue(temp);
   let allocated = false;
   const read = gitCommand.readGitBlobBatch;

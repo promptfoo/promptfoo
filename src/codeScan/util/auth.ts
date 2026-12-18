@@ -36,9 +36,7 @@ export function resolveAuthCredentials(
   const oidcToken = process.env.GITHUB_OIDC_TOKEN;
   if (oidcToken) {
     logger.debug('Using GitHub OIDC token');
-    return {
-      oidcToken,
-    };
+    return { oidcToken };
   }
 
   // 5. Fork PR context (for fork PRs where OIDC is unavailable)

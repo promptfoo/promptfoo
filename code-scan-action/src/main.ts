@@ -42,16 +42,8 @@ interface ActionInputs {
 }
 
 interface PullRequestForkPayload {
-  head?: {
-    repo?: {
-      full_name?: string | null;
-    } | null;
-  } | null;
-  base?: {
-    repo?: {
-      full_name?: string | null;
-    } | null;
-  } | null;
+  head?: { repo?: { full_name?: string | null } | null } | null;
+  base?: { repo?: { full_name?: string | null } | null } | null;
 }
 
 const FORK_PR_AUTH_SKIP_REASON =
@@ -136,11 +128,9 @@ async function getBaseBranch(githubToken: string, context: PullRequestContext): 
 
   // For workflow_dispatch, fetch PR details to get actual base branch
   core.info('📥 Fetching PR details to determine base branch...');
-  const { data: pr } = await github.getOctokit(githubToken).rest.pulls.get({
-    owner: context.owner,
-    repo: context.repo,
-    pull_number: context.number,
-  });
+  const { data: pr } = await github
+    .getOctokit(githubToken)
+    .rest.pulls.get({ owner: context.owner, repo: context.repo, pull_number: context.number });
 
   core.info(`✅ PR targets base branch: ${pr.base.ref}`);
   return pr.base.ref;
@@ -252,9 +242,7 @@ async function installPromptfooCli(promptfooVersion: string, installDir: string)
   const packageDir = path.join(installDir, 'node_modules', 'promptfoo');
   const packageManifest = JSON.parse(
     fs.readFileSync(path.join(packageDir, 'package.json'), 'utf-8'),
-  ) as {
-    bin?: string | Record<string, unknown>;
-  };
+  ) as { bin?: string | Record<string, unknown> };
   const relativeEntrypoint =
     typeof packageManifest.bin === 'string' ? packageManifest.bin : packageManifest.bin?.promptfoo;
 
@@ -734,11 +722,7 @@ async function runCodeScan(): Promise<void> {
         // Keep compatibility with CLI releases that reported an authorized fork skip as text
         // while the action and CLI roll out independently.
         if (`${scanOutput}\n${scanError}`.includes('Fork PR scanning not authorized')) {
-          return {
-            success: true,
-            comments: [],
-            skipReason: FORK_PR_AUTH_SKIP_REASON,
-          };
+          return { success: true, comments: [], skipReason: FORK_PR_AUTH_SKIP_REASON };
         }
 
         core.error(`CLI exited with code ${exitCode}`);
