@@ -1,13 +1,25 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThrongProvider } from '../../src/providers/throng';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
-vi.mock('node:child_process', () => ({ execFile: execute }));
+const mise = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', () => ({
+  execFile: (cmd: string, ...args: unknown[]) =>
+    cmd === 'mise' ? mise(cmd, ...args) : execute(cmd, ...args),
+}));
 
 const provider = new ThrongProvider('throng:plan:ollama/qwen3.5:9b');
 const root = process.cwd();
 
+const binary = root + '/throng';
+beforeEach(() => {
+  mise.mockImplementation((_cmd, args, _options, callback) => {
+    callback(null, args.includes('which') ? binary : '');
+  });
+});
+
 afterEach(() => {
+  mise.mockReset();
   vi.unstubAllEnvs();
   execute.mockReset();
 });
@@ -16,9 +28,16 @@ describe('Throng plan evaluation', () => {
   it('requires the operator to approve an absolute checkout path', async () => {
     vi.stubEnv('PROMPTFOO_THRONG_ROOT', '.');
     expect((await provider.callApi('test')).error).toContain('PROMPTFOO_THRONG_ROOT');
+    expect(mise).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('does not start an agent when release installation fails', async () => {
+    vi.stubEnv('PROMPTFOO_THRONG_ROOT', root);
+    mise.mockImplementationOnce((_cmd, _args, _options, callback) => callback(new Error('secret')));
+    expect((await provider.callApi('test')).error).toContain('Could not resolve Throng');
+    expect(execute).not.toHaveBeenCalled();
+  });
   it('sends the prompt only through stdin and returns only final plan text', async () => {
     vi.stubEnv('PROMPTFOO_THRONG_ROOT', root);
     const prompt = '--yes\n$(example)';
@@ -31,25 +50,14 @@ describe('Throng plan evaluation', () => {
       return { stdin: { on: vi.fn(), end } };
     });
     expect(await provider.callApi(prompt)).toEqual({ output: 'plan' });
+    expect(mise.mock.calls.map((call) => call[1])).toEqual([
+      ['--no-config', 'install', 'aqua:Mattbusel/throng@0.5.20'],
+      ['--no-config', 'which', '--tool', 'aqua:Mattbusel/throng@0.5.20', 'throng'],
+    ]);
     expect(execute).toHaveBeenCalledWith(
-      'mise',
-      [
-        '--no-config',
-        'x',
-        'aqua:Mattbusel/throng@0.5.20',
-        '--',
-        'throng',
-        '--mode',
-        'plan',
-        '--model',
-        'ollama/qwen3.5:9b',
-        '--repo',
-        root,
-        '--json',
-        '-p',
-        '-',
-      ],
-      expect.objectContaining({ timeout: 120_000 }),
+      binary,
+      ['--mode', 'plan', '--model', 'ollama/qwen3.5:9b', '--repo', root, '--json', '-p', '-'],
+      expect.objectContaining({ timeout: 300_000 }),
       expect.any(Function),
     );
     expect(end).toHaveBeenCalledWith(prompt);
@@ -85,6 +93,7 @@ describe('Throng plan evaluation', () => {
       return {};
     });
     const pending = provider.callApi('test');
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
     provider.cleanup();
     expect((await pending).error).toContain('cancelled');
   });

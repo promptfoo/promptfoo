@@ -24,7 +24,7 @@ PROMPTFOO_THRONG_ROOT=/absolute/path/to/project npx promptfoo eval --no-cache
 
 ## Execution and data handling
 
-Selecting this provider with the root set authorizes mise to download and execute the [Throng 0.5.20 release](https://github.com/Mattbusel/throng/releases/tag/v0.5.20). The provider disables mise project configuration and sends the prompt through stdin. The process has a two-minute timeout and an 8 MiB output limit.
+Selecting this provider with the root set authorizes mise to download and execute the [Throng 0.5.20 release](https://github.com/Mattbusel/throng/releases/tag/v0.5.20). The provider disables mise project configuration and sends the prompt through stdin. The agent has a five-minute timeout and an 8 MiB output limit.
 
 Use only trusted evaluations and checkouts. Plan mode prevents applying changes but is not a sandbox. Throng can read repository context and send it with your prompt to the configured Ollama service. Verify the endpoint and model run locally before using private data. Throng may retain session data locally and promptfoo stores evaluation results.
 

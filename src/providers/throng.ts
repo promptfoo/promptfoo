@@ -57,29 +57,39 @@ export class ThrongProvider implements ApiProvider {
       ? AbortSignal.any([controller.signal, options.abortSignal])
       : controller.signal;
     try {
+      // On Windows killing a mise wrapper can leave Throng running. Resolve
+      // the pinned binary first so cancellation reaches the agent directly.
+      const release = 'aqua:Mattbusel/throng@0.5.20';
+      const mise = (args: string[]) =>
+        new Promise<string>((resolve, reject) => {
+          signal.throwIfAborted();
+          execFile(
+            'mise',
+            ['--no-config', ...args],
+            { encoding: 'utf8', signal, timeout: 120_000, windowsHide: true },
+            (error, stdout) => {
+              if (error) {
+                reject(error);
+              } else {
+                resolve(stdout.trim());
+              }
+            },
+          );
+        });
+      await mise(['install', release]);
+      const binary = await mise(['which', '--tool', release, 'throng']);
+      if (!path.isAbsolute(binary)) {
+        return { error: 'Could not locate the Throng executable.' };
+      }
+      signal.throwIfAborted();
       return await new Promise<ProviderResponse>((resolve) => {
         const child = execFile(
-          'mise',
-          [
-            '--no-config',
-            'x',
-            'aqua:Mattbusel/throng@0.5.20',
-            '--',
-            'throng',
-            '--mode',
-            'plan',
-            '--model',
-            this.model,
-            '--repo',
-            root,
-            '--json',
-            '-p',
-            '-',
-          ],
+          binary,
+          ['--mode', 'plan', '--model', this.model, '--repo', root, '--json', '-p', '-'],
           {
             encoding: 'utf8',
             signal,
-            timeout: 120_000,
+            timeout: 300_000,
             maxBuffer: 8 * 1024 * 1024,
             windowsHide: true,
           },
@@ -88,12 +98,7 @@ export class ThrongProvider implements ApiProvider {
             if (signal.aborted) {
               resolve({ error: 'Throng evaluation cancelled' });
             } else if (error) {
-              resolve({
-                error:
-                  error.code === 'ENOENT'
-                    ? 'Install mise to evaluate Throng plans.'
-                    : 'Throng process failed or timed out.',
-              });
+              resolve({ error: 'Throng process failed or timed out.' });
             } else {
               resolve(parseResult(stdout));
             }
@@ -102,6 +107,12 @@ export class ThrongProvider implements ApiProvider {
         child.stdin?.on('error', () => resolve({ error: 'Could not deliver the Throng prompt.' }));
         child.stdin?.end(prompt);
       });
+    } catch {
+      return {
+        error: signal.aborted
+          ? 'Throng evaluation cancelled'
+          : 'Could not resolve Throng. Check the mise installation and network access.',
+      };
     } finally {
       this.running.delete(controller);
     }
