@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as extensions from '../../src/util/fileExtensions';
 import { filterByRange, parseFilterRange } from '../../src/util/filterRange';
+import { throwsValue } from '../util/throwing';
 
 describe('portable validation through the legacy paths', () => {
   it('recognizes scripts by their full extension', () => {
@@ -23,9 +24,8 @@ describe('portable validation through the legacy paths', () => {
     expect(extensions.isAudioFile('file.')).toBe(false);
   });
 
-  it('keeps all items without a filter', () => {
-    expect(filterByRange(['a', 'b'], undefined)).toEqual(['a', 'b']);
-  });
+  it('keeps all items without a filter', () =>
+    expect(filterByRange(['a', 'b'], undefined)).toEqual(['a', 'b']));
 
   it.each(['1.5:2', 'a:2'])('reports the invalid bound in %s', (range) => {
     expect(() => parseFilterRange(range)).toThrow(
@@ -33,17 +33,14 @@ describe('portable validation through the legacy paths', () => {
     );
   });
 
-  it('diagnoses unsafe integers', () => {
+  it('diagnoses unsafe integers', () =>
     expect(() => parseFilterRange('0:9007199254740992')).toThrow(
       '--filter-range bounds must be safe integers, got: 0:9007199254740992',
-    );
-  });
+    ));
 
   it('invokes the empty-range adapter only when filtering excludes every item', () => {
     const error = new Error('adapter failed');
-    const onEmpty = vi.fn(() => {
-      throw error;
-    });
+    const onEmpty = vi.fn(throwsValue(error));
     expect(filterByRange([], '1:', onEmpty)).toEqual([]);
     let thrown: unknown;
     try {

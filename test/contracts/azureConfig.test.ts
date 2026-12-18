@@ -1,41 +1,20 @@
 import Ajv from 'ajv';
-import { aroundEach, describe, expect, expectTypeOf, it, onTestFinished } from 'vitest';
-import {
-  AzureChatConfigInputJsonSchema,
-  AzureChatConfigInputSchema,
-  AzureCompletionConfigInputJsonSchema,
-  AzureCompletionConfigInputSchema,
-  AzureEmbeddingConfigInputJsonSchema,
-  AzureEmbeddingConfigInputSchema,
-  AzureProviderOptionsInputJsonSchema,
-  AzureProviderOptionsInputSchema,
-  AzureResponsesConfigInputJsonSchema,
-  AzureResponsesConfigInputSchema,
-  AzureSharedConfigInputJsonSchema,
-  AzureSharedConfigInputSchema,
-} from '../../src/contracts';
+import { describe, expect, expectTypeOf, it, onTestFinished } from 'vitest';
+import * as contracts from '../../src/contracts';
 import { loadApiProvider } from '../../src/providers';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { AzureResponsesProvider } from '../../src/providers/azure/responses';
-import { mockHttp } from '../providers/mockHttp';
+import * as parts from '../factories/parts';
+import { mockHttp, queueJson } from '../providers/mockHttp';
 import { withoutCache } from '../providers/openai/shared';
 import { mockProcessEnv } from '../util/utils';
 import type { z } from 'zod';
 
-import type {
-  AzureChatConfigInput,
-  AzureProviderOptionsInput,
-  AzureResponsesConfigInput,
-} from '../../src/contracts';
-import type {
-  AzureCompletionOptions,
-  AzureProviderOptions,
-  AzureResponsesOptions,
-} from '../../src/providers/azure/types';
+import type * as Provider from '../../src/providers/azure/types';
 import type { ProviderOptions } from '../../src/types/providers';
 
 const ajv = new Ajv({ strict: true });
-const validateOptions = ajv.compile(AzureProviderOptionsInputJsonSchema);
+const validateOptions = ajv.compile(contracts.AzureProviderOptionsInputJsonSchema);
 const shared = {
   apiKey: '{{ env.KEY }}',
   apiKeyEnvar: 'CUSTOM_KEY',
@@ -59,14 +38,11 @@ const invalidShared: unknown[] = [
   { apiVersion: 1 },
   { unknown: true },
 ];
-const nestedFormat = {
-  type: 'json_schema',
-  json_schema: {
-    name: 'result',
-    strict: false,
-    schema: { type: 'object', $defs: { item: { type: 'string' } }, additionalProperties: true },
-  },
-};
+const nestedFormat = parts.jsonSchema({
+  name: 'result',
+  strict: false,
+  schema: { type: 'object', $defs: { item: { type: 'string' } }, additionalProperties: true },
+});
 const chat = {
   deployment_id: 'deployment',
   ...shared,
@@ -79,7 +55,7 @@ const chat = {
   functions: 'file://functions.json',
   function_call: { name: 'lookup' },
   tools: 'file://tools.yaml',
-  tool_choice: { type: 'function', function: { name: 'lookup' } },
+  tool_choice: parts.functionTool({ name: 'lookup' }),
   response_format: nestedFormat,
   stop: ['end'],
   seed: 1,
@@ -111,24 +87,21 @@ describe('Azure portable configuration contracts', () => {
   for (const { name, schema, jsonSchema, valid, invalid } of [
     {
       name: 'shared',
-      schema: AzureSharedConfigInputSchema,
-      jsonSchema: AzureSharedConfigInputJsonSchema,
+      schema: contracts.AzureSharedConfigInputSchema,
+      jsonSchema: contracts.AzureSharedConfigInputJsonSchema,
       valid: [{}, shared],
       invalid: invalidShared,
     },
     {
       name: 'chat',
-      schema: AzureChatConfigInputSchema,
-      jsonSchema: AzureChatConfigInputJsonSchema,
+      schema: contracts.AzureChatConfigInputSchema,
+      jsonSchema: contracts.AzureChatConfigInputJsonSchema,
       valid: [{}, chat, { response_format: 'file://format.json' }],
       invalid: [
         { temperature: 'warm' },
         { o1: 1 },
         {
-          response_format: {
-            type: 'json_schema',
-            json_schema: { name: 'result', strict: 'false', schema: {} },
-          },
+          response_format: parts.jsonSchema({ name: 'result', strict: 'false', schema: {} }),
         },
         { mcp: { server: { command: 'node' } } },
         { mcp: { enabled: true, server: { url: 123 } } },
@@ -142,8 +115,8 @@ describe('Azure portable configuration contracts', () => {
     },
     {
       name: 'responses',
-      schema: AzureResponsesConfigInputSchema,
-      jsonSchema: AzureResponsesConfigInputJsonSchema,
+      schema: contracts.AzureResponsesConfigInputSchema,
+      jsonSchema: contracts.AzureResponsesConfigInputJsonSchema,
       valid: [
         {},
         {
@@ -198,8 +171,8 @@ describe('Azure portable configuration contracts', () => {
     },
     {
       name: 'completion',
-      schema: AzureCompletionConfigInputSchema,
-      jsonSchema: AzureCompletionConfigInputJsonSchema,
+      schema: contracts.AzureCompletionConfigInputSchema,
+      jsonSchema: contracts.AzureCompletionConfigInputJsonSchema,
       valid: [
         {},
         shared,
@@ -218,8 +191,8 @@ describe('Azure portable configuration contracts', () => {
     },
     {
       name: 'embedding',
-      schema: AzureEmbeddingConfigInputSchema,
-      jsonSchema: AzureEmbeddingConfigInputJsonSchema,
+      schema: contracts.AzureEmbeddingConfigInputSchema,
+      jsonSchema: contracts.AzureEmbeddingConfigInputJsonSchema,
       valid: [{}, shared, { dimensions: 128 }],
       invalid: [{ dimensions: '128' }, { temperature: 0 }],
     },
@@ -246,16 +219,14 @@ describe('Azure portable configuration contracts', () => {
     })) {
       const input = { id: `${prefix}:${route}:deployment:with:colons`, config };
       expect(validateOptions(input), input.id).toBe(true);
-      expect(AzureProviderOptionsInputSchema.parse(input)).toEqual(input);
+      expect(contracts.AzureProviderOptionsInputSchema.parse(input)).toEqual(input);
     }
   });
-  it.each(['azure:embedding', 'azureopenai:embeddings', 'azure:embedding:'])(
-    'retains the legacy embedding deployment default for %s',
-    (id) => {
-      expect(AzureProviderOptionsInputSchema.parse({ id })).toEqual({ id });
-      expect(validateOptions({ id })).toBe(true);
-    },
-  );
+  const idCases = ['azure:embedding', 'azureopenai:embeddings', 'azure:embedding:'];
+  it.each(idCases)('retains the legacy embedding deployment default for %s', (id) => {
+    expect(contracts.AzureProviderOptionsInputSchema.parse({ id })).toEqual({ id });
+    expect(validateOptions({ id })).toBe(true);
+  });
   it.each([
     { id: 'azure:chat:deployment', config: { temperature: 'warm' } },
     { id: 'azure:chat:deployment', config: { max_output_tokens: 16 } },
@@ -264,28 +235,28 @@ describe('Azure portable configuration contracts', () => {
     { id: 'azure:foundry-agent:deployment' },
     { id: 'openai:chat:deployment' },
   ])('cannot escape through another API or an unrestricted fallback: %j', (input) => {
-    expect(AzureProviderOptionsInputSchema.safeParse(input).success).toBe(false);
+    expect(contracts.AzureProviderOptionsInputSchema.safeParse(input).success).toBe(false);
     expect(validateOptions(input)).toBe(false);
   });
   it('preserves deprecation metadata and typed options', () => {
-    expect(AzureChatConfigInputJsonSchema.properties?.o1).toMatchObject({ deprecated: true });
-    expectTypeOf<AzureChatConfigInput>().toEqualTypeOf<
-      z.input<typeof AzureChatConfigInputSchema>
+    const actual = contracts.AzureChatConfigInputJsonSchema.properties?.o1;
+    expect(actual).toMatchObject({ deprecated: true });
+    expectTypeOf<contracts.AzureChatConfigInput>().toEqualTypeOf<
+      z.input<typeof contracts.AzureChatConfigInputSchema>
     >();
-    expectTypeOf<AzureProviderOptionsInput>().not.toBeAny();
-    expectTypeOf<AzureProviderOptions<AzureCompletionOptions>>().toEqualTypeOf<
-      Pick<ProviderOptions<AzureCompletionOptions>, 'config' | 'id' | 'env'>
+    expectTypeOf<contracts.AzureProviderOptionsInput>().not.toBeAny();
+    expectTypeOf<Provider.AzureProviderOptions<Provider.AzureCompletionOptions>>().toEqualTypeOf<
+      Pick<ProviderOptions<Provider.AzureCompletionOptions>, 'config' | 'id' | 'env'>
     >();
     expectTypeOf<{
       id: 'azure:chat:deployment';
       config: { temperature: string };
-    }>().not.toExtend<AzureProviderOptionsInput>();
+    }>().not.toExtend<contracts.AzureProviderOptionsInput>();
   });
 });
 
 describe('parsed Azure requests', () => {
-  const send = mockHttp('OPENAI_');
-  aroundEach(withoutCache);
+  const send = mockHttp('OPENAI_', withoutCache);
 
   it('flattens Responses tools and sends the budget and reasoning to the deployment', async () => {
     const azureConfig = {
@@ -293,31 +264,21 @@ describe('parsed Azure requests', () => {
       max_output_tokens: 128,
       max_tool_calls: 5,
       reasoning_effort: 'low',
-      tools: [
-        {
-          type: 'function',
-          function: { name: 'lookup', parameters: { type: 'object', properties: {} } },
-        },
-      ],
+      tools: [parts.functionTool({ name: 'lookup', parameters: parts.objectSchema({}) })],
       tool_choice: { type: 'function', name: 'lookup' },
       metadata: { experiment: 'compatibility' },
       parallel_tool_calls: false,
-    } satisfies AzureResponsesConfigInput & AzureResponsesOptions;
+    } satisfies contracts.AzureResponsesConfigInput & Provider.AzureResponsesOptions;
 
-    expect(ajv.validate(AzureResponsesConfigInputJsonSchema, azureConfig)).toBe(true);
-    const config = AzureResponsesConfigInputSchema.parse(azureConfig);
+    expect(ajv.validate(contracts.AzureResponsesConfigInputJsonSchema, azureConfig)).toBe(true);
+    const config = contracts.AzureResponsesConfigInputSchema.parse(azureConfig);
     expect(config).toEqual(azureConfig);
     const provider = new AzureResponsesProvider('deployment', {
       config: { ...config, apiKey: 'test-key', apiHost: 'fixture.openai.azure.com' },
     });
-    send.mockResolvedValueOnce(
-      Response.json({
-        output: [
-          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
-        ],
-        usage: { input_tokens: 1, output_tokens: 1 },
-      }),
-    );
+    const content = [{ type: 'output_text', text: 'ok' }];
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    queueJson(send, { output: [{ type: 'message', role: 'assistant', content }], usage });
     expect((await provider.callApi('Hello')).output).toBe('ok');
     expect(new URL(send.mock.calls[0][0].url).host).toBe('fixture.openai.azure.com');
     const body = await send.mock.calls[0][0].json();
@@ -326,7 +287,7 @@ describe('parsed Azure requests', () => {
       max_tool_calls: 5,
       max_output_tokens: 128,
       reasoning: { effort: 'low' },
-      tools: [{ type: 'function', name: 'lookup', parameters: { type: 'object', properties: {} } }],
+      tools: [{ type: 'function', name: 'lookup', parameters: parts.objectSchema({}) }],
       tool_choice: azureConfig.tool_choice,
       metadata: azureConfig.metadata,
       parallel_tool_calls: false,
@@ -341,28 +302,25 @@ describe('parsed Azure requests', () => {
     { data_sources: search },
   ])('forwards Chat retrieval options and respects explicit temperature: %j', async (input) => {
     onTestFinished(mockProcessEnv({ OPENAI_TEMPERATURE: '0.7' }));
-    const config = AzureChatConfigInputSchema.parse(input);
+    const config = contracts.AzureChatConfigInputSchema.parse(input);
     const provider = new AzureChatCompletionProvider('gpt-4.1', { config });
     const { body } = await provider.getOpenAiBody('Hello');
     expect(body).toMatchObject({ temperature: 0.7, ...input });
   });
 
   it('renders the Responses reasoning summary without adding a tool-call limit', async () => {
-    const provider = new AzureResponsesProvider('gpt-6', {
-      config: AzureResponsesConfigInputSchema.parse({
-        temperature: 0,
-        reasoning: { summary: '{{ summary }}' },
-      }),
-    });
-    const body = await provider.getAzureResponsesBody('Hello', {
-      vars: { summary: 'auto' },
-      prompt: { raw: 'Hello', label: 'Hello' },
-    });
+    const input = { temperature: 0, reasoning: { summary: '{{ summary }}' } };
+    const options = { config: contracts.AzureResponsesConfigInputSchema.parse(input) };
+    const provider = new AzureResponsesProvider('gpt-6', options);
+    const context = { vars: { summary: 'auto' }, prompt: { raw: 'Hello', label: 'Hello' } };
+    const body = await provider.getAzureResponsesBody('Hello', context);
     expect(body).toMatchObject({ temperature: 0, reasoning: { summary: 'auto' } });
     expect(body).not.toHaveProperty('max_tool_calls');
   });
   it('retains the legacy omission of a zero runtime tool-call limit', async () => {
-    const config: AzureResponsesOptions & { max_tool_calls: number } = { max_tool_calls: 0 };
+    const config: Provider.AzureResponsesOptions & { max_tool_calls: number } = {
+      max_tool_calls: 0,
+    };
     const provider = new AzureResponsesProvider('gpt-4.1', { config });
     expect(await provider.getAzureResponsesBody('Hello')).not.toHaveProperty('max_tool_calls');
   });
@@ -370,17 +328,14 @@ describe('parsed Azure requests', () => {
     'matches %s Responses registry defaults and explicit deployments',
     async (prefix) => {
       for (const suffix of ['', ':', ':custom:deployment']) {
-        const input = {
-          id: `${prefix}:responses${suffix}`,
-          config: { apiKey: 'test-key', max_tool_calls: 1 },
-        };
-        const parsed = AzureProviderOptionsInputSchema.parse(input);
+        const config = { apiKey: 'test-key', max_tool_calls: 1 };
+        const input = { id: `${prefix}:responses${suffix}`, config };
+        const parsed = contracts.AzureProviderOptionsInputSchema.parse(input);
         expect(validateOptions(input)).toBe(true);
         const provider = await loadApiProvider(parsed.id, { options: { config: parsed.config } });
         expect(provider).toBeInstanceOf(AzureResponsesProvider);
-        expect(
-          await (provider as AzureResponsesProvider).getAzureResponsesBody('Hello'),
-        ).toMatchObject({
+        const actual = await (provider as AzureResponsesProvider).getAzureResponsesBody('Hello');
+        expect(actual).toMatchObject({
           max_tool_calls: 1,
           model: suffix === ':custom:deployment' ? 'custom:deployment' : 'gpt-4.1-2025-04-14',
         });
@@ -388,7 +343,7 @@ describe('parsed Azure requests', () => {
       for (const route of ['chat', 'completion']) {
         for (const suffix of ['', ':']) {
           const id = `${prefix}:${route}${suffix}`;
-          expect(AzureProviderOptionsInputSchema.safeParse({ id }).success).toBe(false);
+          expect(contracts.AzureProviderOptionsInputSchema.safeParse({ id }).success).toBe(false);
           expect(validateOptions({ id })).toBe(false);
           await expect(loadApiProvider(id)).rejects.toThrow(/requires a deployment name/);
         }

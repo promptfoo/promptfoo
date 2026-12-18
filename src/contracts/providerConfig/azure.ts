@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { inputJsonSchema } from './inputJsonSchema.js';
 import {
   OpenAiChatConfigInputSchema,
   OpenAiCompletionConfigInputSchema,
@@ -156,27 +157,11 @@ export type AzureCompletionConfigInput = z.input<typeof AzureCompletionConfigInp
 export type AzureEmbeddingConfigInput = z.input<typeof AzureEmbeddingConfigInputSchema>;
 export type AzureProviderOptionsInput = z.input<typeof AzureProviderOptionsInputSchema>;
 
-export const AzureSharedConfigInputJsonSchema = z.toJSONSchema(AzureSharedConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
-export const AzureChatConfigInputJsonSchema = z.toJSONSchema(AzureChatConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
-export const AzureResponsesConfigInputJsonSchema = z.toJSONSchema(AzureResponsesConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
-export const AzureCompletionConfigInputJsonSchema = z.toJSONSchema(
+export const AzureSharedConfigInputJsonSchema = inputJsonSchema(AzureSharedConfigInputSchema);
+export const AzureChatConfigInputJsonSchema = inputJsonSchema(AzureChatConfigInputSchema);
+export const AzureResponsesConfigInputJsonSchema = inputJsonSchema(AzureResponsesConfigInputSchema);
+export const AzureCompletionConfigInputJsonSchema = inputJsonSchema(
   AzureCompletionConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const AzureEmbeddingConfigInputJsonSchema = z.toJSONSchema(AzureEmbeddingConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
-export const AzureProviderOptionsInputJsonSchema = z.toJSONSchema(AzureProviderOptionsInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
+export const AzureEmbeddingConfigInputJsonSchema = inputJsonSchema(AzureEmbeddingConfigInputSchema);
+export const AzureProviderOptionsInputJsonSchema = inputJsonSchema(AzureProviderOptionsInputSchema);

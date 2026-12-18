@@ -1,34 +1,18 @@
 import Ajv from 'ajv';
 import { describe, expect, it } from 'vitest';
-import {
-  CustomCodeProviderOptionsInputJsonSchema,
-  CustomCodeProviderOptionsInputSchema,
-  ExecProviderOptionsInputJsonSchema,
-  ExecProviderOptionsInputSchema,
-  GolangProviderOptionsInputJsonSchema,
-  GolangProviderOptionsInputSchema,
-  JavaScriptConfigInputSchema,
-  JavaScriptProviderOptionsInputJsonSchema,
-  JavaScriptProviderOptionsInputSchema,
-  PythonConfigInputJsonSchema,
-  PythonConfigInputSchema,
-  PythonProviderOptionsInputJsonSchema,
-  PythonProviderOptionsInputSchema,
-  RubyProviderOptionsInputJsonSchema,
-  RubyProviderOptionsInputSchema,
-} from '../../src/contracts';
+import * as contracts from '../../src/contracts';
 
 const ajv = new Ajv({ strict: false });
-const validate = ajv.compile(CustomCodeProviderOptionsInputJsonSchema);
+const validate = ajv.compile(contracts.CustomCodeProviderOptionsInputJsonSchema);
 const families = [
   [
-    JavaScriptProviderOptionsInputSchema,
-    JavaScriptProviderOptionsInputJsonSchema,
+    contracts.JavaScriptProviderOptionsInputSchema,
+    contracts.JavaScriptProviderOptionsInputJsonSchema,
     ['file://missing.mjs', './provider.ts', 'C:\\dir\\agent.CTS'],
   ],
   [
-    PythonProviderOptionsInputSchema,
-    PythonProviderOptionsInputJsonSchema,
+    contracts.PythonProviderOptionsInputSchema,
+    contracts.PythonProviderOptionsInputJsonSchema,
     [
       'python:agent.py',
       'file://{{ env.DIR }}/agent.py:ask',
@@ -40,13 +24,13 @@ const families = [
     ],
   ],
   [
-    GolangProviderOptionsInputSchema,
-    GolangProviderOptionsInputJsonSchema,
+    contracts.GolangProviderOptionsInputSchema,
+    contracts.GolangProviderOptionsInputJsonSchema,
     ['golang:agent.go:CallApi', 'file://agent.go:call_api', 'file:///dir/agent.go'],
   ],
   [
-    RubyProviderOptionsInputSchema,
-    RubyProviderOptionsInputJsonSchema,
+    contracts.RubyProviderOptionsInputSchema,
+    contracts.RubyProviderOptionsInputJsonSchema,
     [
       'ruby:agent.rb',
       'file://C:/my scripts/agent.rb:ask',
@@ -57,8 +41,8 @@ const families = [
     ],
   ],
   [
-    ExecProviderOptionsInputSchema,
-    ExecProviderOptionsInputJsonSchema,
+    contracts.ExecProviderOptionsInputSchema,
+    contracts.ExecProviderOptionsInputJsonSchema,
     ['exec: python chain.py', 'exec:node "my script.js"'],
   ],
 ] as const;
@@ -71,7 +55,7 @@ describe('portable custom code provider options', () => {
         for (const id of candidates) {
           expect(schema.safeParse({ id }).success, id).toBe(candidates === ids);
           expect(accepts({ id }), id).toBe(candidates === ids);
-          expect(CustomCodeProviderOptionsInputSchema.parse({ id })).toEqual({ id });
+          expect(contracts.CustomCodeProviderOptionsInputSchema.parse({ id })).toEqual({ id });
           expect(validate({ id }), id).toBe(true);
         }
       }
@@ -96,17 +80,11 @@ describe('portable custom code provider options', () => {
     { id: './missing.js', config: { workers: 'owned by this module' } },
     { id: 'exec:missing --flag', config: { basePath: './scripts' } },
   ])('round-trips $id without loading code or resolving references', ({ id, config }) => {
-    const input = {
-      id,
-      label: 'Example',
-      env: { CUSTOM_SETTING: 'value' },
-      inputs: { question: '{{prompt}}' },
-      config: {
-        ...config,
-        custom: [null, true, 0, { settings: 'file://missing.json', text: '{{vars.question}}' }],
-      },
-    };
-    expect(CustomCodeProviderOptionsInputSchema.parse(input)).toEqual(input);
+    const env = { CUSTOM_SETTING: 'value' };
+    const inputs = { question: '{{prompt}}' };
+    const custom = [null, true, 0, { settings: 'file://missing.json', text: '{{vars.question}}' }];
+    const input = { id, label: 'Example', env, inputs, config: { ...config, custom } };
+    expect(contracts.CustomCodeProviderOptionsInputSchema.parse(input)).toEqual(input);
     expect(validate(input)).toBe(true);
   });
 
@@ -147,7 +125,7 @@ describe('portable custom code provider options', () => {
     { id: 'agent.ts', config: [] },
     { id: 'agent.ts', extra: true },
   ])('rejects %j in both Zod and JSON Schema', (input) => {
-    expect(CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(false);
+    expect(contracts.CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(false);
     expect(validate(input)).toBe(false);
   });
 
@@ -160,13 +138,14 @@ describe('portable custom code provider options', () => {
     [123, false],
   ])('checks the reserved linkedTargetId %j in every family', (linkedTargetId, expected) => {
     const config = { linkedTargetId };
-    expect(PythonConfigInputSchema.safeParse(config).success).toBe(expected);
-    expect(ajv.compile(PythonConfigInputJsonSchema)(config)).toBe(expected);
+    expect(contracts.PythonConfigInputSchema.safeParse(config).success).toBe(expected);
+    expect(ajv.compile(contracts.PythonConfigInputJsonSchema)(config)).toBe(expected);
     for (const [schema, json, [id]] of families) {
       const input = { id, config };
       expect(schema.safeParse(input).success).toBe(expected);
       expect(ajv.compile(json)(input)).toBe(expected);
-      expect(CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(expected);
+      const actual = contracts.CustomCodeProviderOptionsInputSchema.safeParse(input).success;
+      expect(actual).toBe(expected);
       expect(validate(input)).toBe(expected);
     }
   });
@@ -177,24 +156,23 @@ describe('portable custom code provider options', () => {
     );
     const input = { id: './agent.js', config };
     expect(validate(input)).toBe(true);
-    const parsed = CustomCodeProviderOptionsInputSchema.parse(input).config!;
+    const parsed = contracts.CustomCodeProviderOptionsInputSchema.parse(input).config!;
     expect(parsed).toStrictEqual(config);
-    expect(JavaScriptConfigInputSchema.parse(config)).toStrictEqual(config);
+    expect(contracts.JavaScriptConfigInputSchema.parse(config)).toStrictEqual(config);
     expect(Object.hasOwn(parsed, '__proto__')).toBe(true);
     expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
     expect(Object.getPrototypeOf((parsed.payload as object[])[0])).toBe(Object.prototype);
     expect(Object.hasOwn(Object.prototype, 'probe')).toBe(false);
     expect(Object.hasOwn(Object.prototype, 'nested')).toBe(false);
     config.payload[0].__proto__.nested = () => {};
-    expect(CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(false);
+    expect(contracts.CustomCodeProviderOptionsInputSchema.safeParse(input).success).toBe(false);
   });
 
-  it('rejects non-JSON script options', () => {
+  it('rejects non-JSON script options', () =>
     expect(
-      CustomCodeProviderOptionsInputSchema.safeParse({
+      contracts.CustomCodeProviderOptionsInputSchema.safeParse({
         id: 'agent.ts',
         config: { nested: [{ callback() {} }] },
       }).success,
-    ).toBe(false);
-  });
+    ).toBe(false));
 });

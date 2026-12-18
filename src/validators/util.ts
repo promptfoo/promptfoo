@@ -52,17 +52,13 @@ export function formatConfigHeaders({
  * Validates session configuration for both client and server sessions
  * Logs warnings if configuration looks invalid but does not prevent test execution
  */
-export function validateSessionConfig({
-  provider,
-  sessionSource,
-  sessionConfig,
-}: {
+export function validateSessionConfig(input: {
   provider: ApiProvider;
   sessionSource: string;
   sessionConfig?: { sessionSource?: string; sessionParser?: string };
 }): void {
-  const configStr = JSON.stringify(provider.config || {});
-  const hasSessionIdTemplate = configStr.includes('{{sessionId}}');
+  const { provider, sessionSource, sessionConfig } = input;
+  const hasSessionIdTemplate = JSON.stringify(provider.config || {}).includes('{{sessionId}}');
 
   // Both client and server sessions require {{sessionId}} in the config
   if (!hasSessionIdTemplate) {
@@ -74,10 +70,7 @@ export function validateSessionConfig({
     logger.warn(
       '[testProviderSession] Warning: {{sessionId}} not found in provider configuration. ' +
         reasonMessage,
-      {
-        providerId: provider.id,
-        sessionSource,
-      },
+      { providerId: provider.id, sessionSource },
     );
   }
 
@@ -89,9 +82,7 @@ export function validateSessionConfig({
       logger.warn(
         '[testProviderSession] Warning: Session source is server but no session parser configured. ' +
           'When using server-side sessions, you should configure a session parser to extract the session ID from the response.',
-        {
-          providerId: provider.id,
-        },
+        { providerId: provider.id },
       );
     }
   }

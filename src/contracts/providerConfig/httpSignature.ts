@@ -51,14 +51,11 @@ const PfxSignatureAuthSchema = BaseSignatureAuthSchema.extend({
   certContent: z.string().optional(), // Base64 encoded certificate content
   keyContent: z.string().optional(), // Base64 encoded private key content
 }).refine(
-  (data) => {
-    return (
-      data.pfxPath ||
-      data.pfxContent ||
-      (data.certPath && data.keyPath) ||
-      (data.certContent && data.keyContent)
-    );
-  },
+  (data) =>
+    data.pfxPath ||
+    data.pfxContent ||
+    (data.certPath && data.keyPath) ||
+    (data.certContent && data.keyContent),
   {
     error:
       'Either pfxPath, pfxContent, both certPath and keyPath, or both certContent and keyContent must be provided for PFX type',

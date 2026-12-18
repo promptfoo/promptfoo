@@ -1,22 +1,18 @@
 import Ajv from 'ajv';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import {
-  GeminiProviderOptionsInputJsonSchema,
-  GeminiProviderOptionsInputSchema,
-  GoogleAiStudioConfigInputSchema,
-  VertexGeminiConfigInputSchema,
-} from '../../src/contracts';
+import * as contracts from '../../src/contracts';
+import * as parts from '../factories/parts';
+import { invalidConfig, mcpProviderCases, validConfig } from './providerCases';
 
-import type { GoogleAiStudioConfigInput } from '../../src/contracts';
 import type { CompletionOptions } from '../../src/providers/google/types';
 
-const validate = new Ajv({ strict: false }).compile(GeminiProviderOptionsInputJsonSchema);
+const validate = new Ajv({ strict: false }).compile(contracts.GeminiProviderOptionsInputJsonSchema);
 
 describe('portable Gemini configuration', () => {
   const cases: [unknown, boolean][] = [
     [{ id: 'google:gemini-omni-1.1-flash-preview' }, true],
     [{ id: 'vertex:gemini-omni-1.1-flash' }, true],
-    [{ id: 'vertex:gemini-2.5-flash', config: { tools: ['{{ toolFile }}'] } }, true],
+    validConfig('vertex:gemini-2.5-flash', { tools: ['{{ toolFile }}'] }),
     [{ id: 'vertex:chat:gemini-omni-1.1-flash' }, true],
     [{ id: 'vertex:gemini-robotics-er-2-preview' }, true],
     [{ id: 'vertex:chat:gemini-robotics-er-2-preview' }, true],
@@ -32,18 +28,15 @@ describe('portable Gemini configuration', () => {
         ],
       },
       {
-        tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+        tools: [parts.functionTool({ name: 'lookup', parameters: { type: 'object' } })],
       },
       {
         tools: [
-          {
-            type: 'function',
-            function: { name: 'lookup', strict: false, parameters: { type: 'object' } },
-          },
-          { type: 'function', function: { name: 'a', strict: true } },
+          parts.functionTool({ name: 'lookup', strict: false, parameters: { type: 'object' } }),
+          parts.functionTool({ name: 'a', strict: true }),
         ],
       },
-      { tools: [{ type: 'function', function: { name: 'lookup', strict: null } }] },
+      { tools: [parts.functionTool({ name: 'lookup', strict: null })] },
       { tools: ['file://one.json', 'file://two.yaml'] },
       { tools: '{{ toolFile }}' },
       { tools: '{{ directory }}/{{ name }}.json' },
@@ -57,140 +50,75 @@ describe('portable Gemini configuration', () => {
       { generationConfig: { thinking_config: { thinking_budget: 0, include_thoughts: true } } },
       { generationConfig: { thinkingConfig: { thinking_budget: 0 } } },
       { generationConfig: { thinking_config: { thinkingLevel: 'low' } } },
-    ].map((config): [unknown, boolean] => [{ id: 'google:gemini-2.5-flash', config }, true]),
+    ].map((config) => validConfig('google:gemini-2.5-flash', config)),
     ...[
       { thinkingConfig: { thinkingLevel: 'XHIGH', includeThoughts: true } },
       { thinkingConfig: { thinkingLevel: 'xhigh' } },
       { thinking_config: { thinking_level: 'XHIGH' } },
-    ].flatMap((generationConfig): [unknown, boolean][] => [
-      [{ id: 'google:gemini-4-hydrogen', config: { generationConfig } }, true],
-      [{ id: 'vertex:gemini-4-hydrogen', config: { generationConfig } }, true],
+    ].flatMap((generationConfig) => [
+      validConfig('google:gemini-4-hydrogen', { generationConfig }),
+      validConfig('vertex:gemini-4-hydrogen', { generationConfig }),
     ]),
-    [
-      {
-        id: 'vertex:gemini-3.5-transcribe',
-        config: { generationConfig: { audioTranscriptionConfig: { languageCodes: ['en-US'] } } },
-      },
-      true,
-    ],
+    validConfig('vertex:gemini-3.5-transcribe', {
+      generationConfig: { audioTranscriptionConfig: { languageCodes: ['en-US'] } },
+    }),
     [{ id: 'google:gemini-2.5-flash', inputs: { question: '{{query}}' } }, true],
-    [
-      {
-        id: 'google:gemini-2.5-flash',
-        config: { mcp: { enabled: true, server: { command: 'fixture' } } },
-      },
-      true,
-    ],
-    [
-      {
-        id: 'google:gemini-2.5-flash',
-        config: { mcp: { server: { command: 'fixture' }, defaultArgs: { session: 'ignored' } } },
-      },
-      false,
-    ],
-    [
-      {
-        id: 'google:gemini-2.5-flash',
-        config: { mcp: { server: { command: 'fixture' }, transform: 'output' } },
-      },
-      false,
-    ],
+    ...mcpProviderCases('google:gemini-2.5-flash'),
     [{ id: 'google:gemini-2.5-flash' }, true],
-    [
-      {
-        id: 'palm:gemini-2.5-pro',
-        config: { apiKey: '{{ env.KEY }}', temperature: 0, streaming: false },
-      },
-      true,
-    ],
-    [
-      {
-        id: 'vertex:chat:gemini-2.5-pro',
-        config: {
-          credentials: 'file://key.json',
-          projectId: '{{ project }}',
-          expressMode: false,
-          strictMutualExclusivity: true,
-          scopes: ['scope'],
-          modelArmor: { promptTemplate: 'template' },
-        },
-      },
-      true,
-    ],
-    [
-      {
-        id: 'vertex:gemini-2.5-flash',
-        config: { googleAuthOptions: { credentials: { client_email: 'test@example.com' } } },
-      },
-      true,
-    ],
-    [
-      {
-        id: 'google:gemini-2.5-flash',
-        config: {
-          responseSchema: { type: 'object', properties: { answer: { type: 'string' } } },
-          generationConfig: { thinkingConfig: { thinkingBudget: -1 } },
-          passthrough: { cachedContent: 'cache-id' },
-        },
-      },
-      true,
-    ],
-    [
-      {
-        id: 'google:gemini-2.5-flash',
-        config: {
-          responseSchema: 'file://schema.json',
-          functionToolCallbacks: { lookup: 'file://lookup.js:run' },
-          tools: [{ functionDeclarations: [{ name: 'lookup', parameters: { type: 'OBJECT' } }] }],
-        },
-      },
-      true,
-    ],
+    validConfig('palm:gemini-2.5-pro', {
+      apiKey: '{{ env.KEY }}',
+      temperature: 0,
+      streaming: false,
+    }),
+    validConfig('vertex:chat:gemini-2.5-pro', {
+      credentials: 'file://key.json',
+      projectId: '{{ project }}',
+      expressMode: false,
+      strictMutualExclusivity: true,
+      scopes: ['scope'],
+      modelArmor: { promptTemplate: 'template' },
+    }),
+    validConfig('vertex:gemini-2.5-flash', {
+      googleAuthOptions: { credentials: { client_email: 'test@example.com' } },
+    }),
+    validConfig('google:gemini-2.5-flash', {
+      responseSchema: parts.objectSchema({ answer: { type: 'string' } }),
+      generationConfig: { thinkingConfig: { thinkingBudget: -1 } },
+      passthrough: { cachedContent: 'cache-id' },
+    }),
+    validConfig('google:gemini-2.5-flash', {
+      responseSchema: 'file://schema.json',
+      functionToolCallbacks: { lookup: 'file://lookup.js:run' },
+      tools: [{ functionDeclarations: [{ name: 'lookup', parameters: { type: 'OBJECT' } }] }],
+    }),
     [{ id: 'google:chat:gemini-2.5-flash' }, true],
     [{ id: 'palm:chat:gemini-4-argon' }, true],
     [{ id: 'vertex:gemini-transcribe-1' }, true],
     ...[
-      'google:live:gemini-2.5-flash',
-      'google:gemini-2.5-flash-image',
-      'google:gemini-nano-banana-2.1',
-      'google:gemini-nano-banana-3',
-      'palm:chat:gemini-nano-banana-3',
-      'vertex:gemini-nano-banana-3',
-      'google:gemini-omni-flash-preview',
-      'vertex:gemini-omni-1.1-flash-preview',
-      'vertex:chat:gemini-omni-1.1-flash-preview',
-      'google:gemini-omni-1.1-flash',
-      'palm:gemini-omni-1.1-flash',
-      'google:gemini-omni-1.2-flash',
-      'palm:chat:gemini-omni-1.2-flash',
-      'vertex:gemini-omni-1.2-flash',
-      'vertex:chat:gemini-omni-1.2-flash',
-      'google:gemini-robotics-er-2-preview',
-      'palm:gemini-robotics-er-2-preview',
-      'vertex:interactions:gemini-robotics-er-2-preview',
-      'google:gemini-3.5-live-translate-preview',
-      'google:gemini-robotics-er-2-streaming-preview',
-      'google:gemini-3.5-transcribe',
-      'vertex:gemini-3.5-transcribe-live',
-      'google:gemini-transcribe-1',
-      'palm:chat:gemini-transcribe-1',
-      'google:gemini-transcribe-live-1',
-      'vertex:gemini-transcribe-live-1',
-      'google:gemini-4-live',
-      'palm:chat:gemini-4-live-translate',
-      'vertex:gemini-4-live-translate',
-      'vertex:chat:gemini-4-live',
-      'google:interactions:gemini-4-hydrogen',
-      'google:gemini-decision-1',
-      'palm:gemini-decision-1',
-      'vertex:gemini-decision-1',
-      'vertex:chat:gemini-decision-1',
-      'google:embedding:gemini-embedding-001',
-      'vertex:video:veo',
-      'vertex:claude-sonnet',
-      'google:gemini-',
-      'Google:gemini-2.5-flash',
-    ].map((id): [unknown, boolean] => [{ id }, false]),
+      ['google:live:gemini-2.5-flash', 'google:gemini-2.5-flash-image'],
+      ['google:gemini-nano-banana-2.1', 'google:gemini-nano-banana-3'],
+      ['palm:chat:gemini-nano-banana-3', 'vertex:gemini-nano-banana-3'],
+      ['google:gemini-omni-flash-preview'],
+      ['vertex:gemini-omni-1.1-flash-preview', 'vertex:chat:gemini-omni-1.1-flash-preview'],
+      ['google:gemini-omni-1.1-flash', 'palm:gemini-omni-1.1-flash'],
+      ['google:gemini-omni-1.2-flash', 'palm:chat:gemini-omni-1.2-flash'],
+      ['vertex:gemini-omni-1.2-flash', 'vertex:chat:gemini-omni-1.2-flash'],
+      ['google:gemini-robotics-er-2-preview', 'palm:gemini-robotics-er-2-preview'],
+      ['vertex:interactions:gemini-robotics-er-2-preview'],
+      ['google:gemini-3.5-live-translate-preview', 'google:gemini-robotics-er-2-streaming-preview'],
+      ['google:gemini-3.5-transcribe', 'vertex:gemini-3.5-transcribe-live'],
+      ['google:gemini-transcribe-1', 'palm:chat:gemini-transcribe-1'],
+      ['google:gemini-transcribe-live-1', 'vertex:gemini-transcribe-live-1'],
+      ['google:gemini-4-live', 'palm:chat:gemini-4-live-translate'],
+      ['vertex:gemini-4-live-translate', 'vertex:chat:gemini-4-live'],
+      ['google:interactions:gemini-4-hydrogen'],
+      ['google:gemini-decision-1', 'palm:gemini-decision-1'],
+      ['vertex:gemini-decision-1', 'vertex:chat:gemini-decision-1'],
+      ['google:embedding:gemini-embedding-001', 'vertex:video:veo', 'vertex:claude-sonnet'],
+      ['google:gemini-', 'Google:gemini-2.5-flash'],
+    ]
+      .flat()
+      .map((id): [unknown, boolean] => [{ id }, false]),
     ...[
       { generationConfig: { response_schema: 'file://schema.json' } },
       { generationConfig: { response_schema: '{"type":"object"}' } },
@@ -199,7 +127,7 @@ describe('portable Gemini configuration', () => {
           { google_search_retrieval: { dynamicRetrievalConfig: { dynamicThreshold: 'bad' } } },
         ],
       },
-      { tools: [{ type: 'function', function: { name: 'lookup' } }, { googleSearch: {} }] },
+      { tools: [parts.functionTool({ name: 'lookup' }), { googleSearch: {} }] },
       { tools: 'tools.json' },
       { tools: 'https://example.com/{{ name }}.json' },
       { tools: '{{   }}' },
@@ -212,51 +140,40 @@ describe('portable Gemini configuration', () => {
       { generationConfig: { thinking_config: { thinking_level: 'invalid' } } },
       { generationConfig: { thinkingConfig: { includeThoughts: 'yes' } } },
       { tools: [{ functionDeclarations: [{ name: 4 }] }] },
-      { tools: [{ type: 'function', function: { name: 'lookup', strict: 'true' } }] },
-    ].map((config): [unknown, boolean] => [{ id: 'google:gemini-2.5-flash', config }, false]),
-    ...[
+      { tools: [parts.functionTool({ name: 'lookup', strict: 'true' })] },
       { apiBaseUrl: 'https://proxy.example/google', apiKeyRequired: false },
       { context: 'context' },
       { examples: [{ input: 'in', output: 'out' }] },
       { functionToolStatefulApi: { url: 'https://example.test/state' } },
-    ].map((config): [unknown, boolean] => [{ id: 'google:gemini-2.5-flash', config }, false]),
-    [
-      {
-        id: 'vertex:gemini-2.5-flash',
-        config: { context: 'context', examples: [{ input: 'in', output: 'out' }] },
-      },
-      true,
-    ],
-    [
-      {
-        id: 'vertex:gemini-2.5-flash',
-        config: { functionToolStatefulApi: { url: 'https://example.test/state' } },
-      },
-      false,
-    ],
-    [{ id: 'vertex:gemini-2.5-flash', config: { apiBaseUrl: 'unsupported' } }, false],
+    ].map((config) => invalidConfig('google:gemini-2.5-flash', config)),
+    validConfig('vertex:gemini-2.5-flash', {
+      context: 'context',
+      examples: [{ input: 'in', output: 'out' }],
+    }),
+    invalidConfig('vertex:gemini-2.5-flash', {
+      functionToolStatefulApi: { url: 'https://example.test/state' },
+    }),
+    invalidConfig('vertex:gemini-2.5-flash', { apiBaseUrl: 'unsupported' }),
   ];
   it.each(cases)('preserves Zod/Ajv parity for %j', (input, accepted) => {
-    expect(GeminiProviderOptionsInputSchema.safeParse(input).success).toBe(accepted);
+    expect(contracts.GeminiProviderOptionsInputSchema.safeParse(input).success).toBe(accepted);
     expect(validate(input)).toBe(accepted);
   });
   it('applies no defaults or stripping and rejects executable values', () => {
-    expect(GoogleAiStudioConfigInputSchema.parse({})).toEqual({});
-    expect(VertexGeminiConfigInputSchema.parse({})).toEqual({});
-    expect(
-      GoogleAiStudioConfigInputSchema.safeParse({
-        functionToolCallbacks: { lookup: () => 'answer' },
-      }).success,
-    ).toBe(false);
-    expect(
-      GoogleAiStudioConfigInputSchema.safeParse({ passthrough: { callback: () => 'answer' } })
-        .success,
-    ).toBe(false);
+    expect(contracts.GoogleAiStudioConfigInputSchema.parse({})).toEqual({});
+    expect(contracts.VertexGeminiConfigInputSchema.parse({})).toEqual({});
+    const success = contracts.GoogleAiStudioConfigInputSchema.safeParse({
+      functionToolCallbacks: { lookup: () => 'answer' },
+    }).success;
+    expect(success).toBe(false);
+    const config = { passthrough: { callback: () => 'answer' } };
+    const actual = contracts.GoogleAiStudioConfigInputSchema.safeParse(config).success;
+    expect(actual).toBe(false);
   });
   it('shares runtime sampling types', () => {
     expectTypeOf<
       Pick<
-        GoogleAiStudioConfigInput,
+        contracts.GoogleAiStudioConfigInput,
         'temperature' | 'maxOutputTokens' | 'topP' | 'topK' | 'stopSequences'
       >
     >().toEqualTypeOf<
@@ -269,6 +186,6 @@ describe('portable Gemini configuration', () => {
         temperature: number | undefined;
         thinkingConfig: { thinkingLevel: 'XHIGH' } | undefined;
       };
-    }>().toExtend<GoogleAiStudioConfigInput>();
+    }>().toExtend<contracts.GoogleAiStudioConfigInput>();
   });
 });

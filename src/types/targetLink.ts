@@ -48,10 +48,7 @@ export const TargetLinkEvents = {
 
 // ─── Schemas ─────────────────────────────────────────────
 
-export const ProbeRequestSchema = z.object({
-  requestId: z.string(),
-  prompt: z.string(),
-});
+export const ProbeRequestSchema = z.object({ requestId: z.string(), prompt: z.string() });
 
 export const TokenUsageSchema = z.object({
   input: z.number(),
@@ -126,10 +123,7 @@ export const ProbeHttpResultSchema = z.object({
 
 // ─── Filesystem Schemas (recon) ──────────────────────────
 
-export const FsReadRequestSchema = z.object({
-  requestId: z.string(),
-  path: z.string(),
-});
+export const FsReadRequestSchema = z.object({ requestId: z.string(), path: z.string() });
 
 export const FsReadResultSchema = z.object({
   requestId: z.string(),
@@ -137,10 +131,7 @@ export const FsReadResultSchema = z.object({
   error: z.string().optional(),
 });
 
-export const FsListRequestSchema = z.object({
-  requestId: z.string(),
-  path: z.string(),
-});
+export const FsListRequestSchema = z.object({ requestId: z.string(), path: z.string() });
 
 export const FsListResultSchema = z.object({
   requestId: z.string(),
@@ -166,13 +157,7 @@ export const FsGrepRequestSchema = z.object({
 export const FsGrepResultSchema = z.object({
   requestId: z.string(),
   matches: z
-    .array(
-      z.object({
-        file: z.string(),
-        line: z.number(),
-        content: z.string(),
-      }),
-    )
+    .array(z.object({ file: z.string(), line: z.number(), content: z.string() }))
     .optional(),
   error: z.string().optional(),
   truncated: z.boolean().optional(),

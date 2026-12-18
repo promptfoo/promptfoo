@@ -5,11 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  readGlobalConfig,
-  writeGlobalConfig,
-  writeGlobalConfigPartial,
-} from '../../src/globalConfig/globalConfig';
+import * as settings from '../../src/globalConfig/globalConfig';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 
 describe('global config permissions', () => {
@@ -30,9 +26,9 @@ describe('global config permissions', () => {
   });
 
   it('creates and persists an ID on first read', () => {
-    const { id } = readGlobalConfig();
+    const { id } = settings.readGlobalConfig();
     expect(id).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
-    expect(readGlobalConfig()).toEqual({ id });
+    expect(settings.readGlobalConfig()).toEqual({ id });
     if (process.platform !== 'win32') {
       expect(fs.statSync(configDir).mode & 0o077).toBe(0);
       expect(fs.statSync(file).mode & 0o077).toBe(0);
@@ -47,7 +43,7 @@ describe('global config permissions', () => {
       fs.chmodSync(file, 0o444);
     }
 
-    expect(readGlobalConfig().cloud?.apiKey).toBe('old-fixture-key');
+    expect(settings.readGlobalConfig().cloud?.apiKey).toBe('old-fixture-key');
     if (process.platform !== 'win32') {
       expect(fs.statSync(file).mode & 0o777).toBe(0o400);
       expect(fs.statSync(configDir).mode & 0o777).toBe(0o755);
@@ -59,45 +55,43 @@ describe('global config permissions', () => {
       fs.mkdirSync(configDir);
       fs.symlinkSync('missing.yaml', file);
 
-      expect(() => writeGlobalConfig({ cloud: { apiKey: 'fixture-key' } })).toThrow(
-        'Create the global config symlink target',
+      const expectedError = 'Create the global config symlink target';
+      expect(() => settings.writeGlobalConfig({ cloud: { apiKey: 'fixture-key' } })).toThrow(
+        expectedError,
       );
       expect(fs.readlinkSync(file)).toBe('missing.yaml');
       expect(fs.readdirSync(configDir)).toEqual(['promptfoo.yaml']);
     });
 
-    it.each(['writeFileSync', 'renameSync'] as const)(
-      'rolls back after a failed %s',
-      (operation) => {
-        fs.mkdirSync(configDir);
-        const original = 'id: original\n';
-        const target = path.join(configDir, 'target.yaml');
-        fs.writeFileSync(target, original);
-        fs.symlinkSync('target.yaml', file);
+    const operationCases = ['writeFileSync', 'renameSync'] as const;
+    it.each(operationCases)('rolls back after a failed %s', (operation) => {
+      fs.mkdirSync(configDir);
+      const original = 'id: original\n';
+      const target = path.join(configDir, 'target.yaml');
+      fs.writeFileSync(target, original);
+      fs.symlinkSync('target.yaml', file);
 
-        const close = vi.spyOn(fs, 'closeSync');
-        const failure = vi.spyOn(fs, operation).mockImplementationOnce(() => {
-          throw new Error('injected credential write failure');
-        });
+      const close = vi.spyOn(fs, 'closeSync');
+      const failure = vi.spyOn(fs, operation).mockImplementationOnce(() => {
+        throw new Error('injected credential write failure');
+      });
+      syncBuiltinESMExports();
+      try {
+        const action = () => settings.writeGlobalConfig({ cloud: { apiKey: 'fixture-key' } });
+        expect(action).toThrow('injected credential write failure');
+        expect(close).toHaveBeenCalledTimes(1);
+        const [fd] = close.mock.calls[0];
+        expect(() => fs.fstatSync(fd)).toThrow(expect.objectContaining({ code: 'EBADF' }));
+      } finally {
+        failure.mockRestore();
+        close.mockRestore();
         syncBuiltinESMExports();
-        try {
-          expect(() => writeGlobalConfig({ cloud: { apiKey: 'fixture-key' } })).toThrow(
-            'injected credential write failure',
-          );
-          expect(close).toHaveBeenCalledTimes(1);
-          const [fd] = close.mock.calls[0];
-          expect(() => fs.fstatSync(fd)).toThrow(expect.objectContaining({ code: 'EBADF' }));
-        } finally {
-          failure.mockRestore();
-          close.mockRestore();
-          syncBuiltinESMExports();
-        }
+      }
 
-        expect(fs.readFileSync(target, 'utf8')).toBe(original);
-        expect(fs.readlinkSync(file)).toBe('target.yaml');
-        expect(fs.readdirSync(configDir).sort()).toEqual(['promptfoo.yaml', 'target.yaml']);
-      },
-    );
+      expect(fs.readFileSync(target, 'utf8')).toBe(original);
+      expect(fs.readlinkSync(file)).toBe('target.yaml');
+      expect(fs.readdirSync(configDir).sort()).toEqual(['promptfoo.yaml', 'target.yaml']);
+    });
 
     it('leaves a linked FIFO untouched', () => {
       fs.mkdirSync(configDir);
@@ -108,9 +102,8 @@ describe('global config permissions', () => {
       // A regressed in-place writer must fail the test rather than block opening the FIFO.
       const reader = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
       try {
-        expect(() => writeGlobalConfig({ cloud: { apiKey: 'fixture-key' } })).toThrow(
-          'regular file',
-        );
+        const action = () => settings.writeGlobalConfig({ cloud: { apiKey: 'fixture-key' } });
+        expect(action).toThrow('regular file');
         expect(fs.statSync(fifo).isFIFO()).toBe(true);
       } finally {
         fs.closeSync(reader);
@@ -130,8 +123,8 @@ describe('global config permissions', () => {
 
     const previous = fs.openSync(file, 'r');
     try {
-      writeGlobalConfigPartial({ cloud: { apiKey: 'new-fixture-key' } });
-      expect(readGlobalConfig().cloud?.apiKey).toBe('new-fixture-key');
+      settings.writeGlobalConfigPartial({ cloud: { apiKey: 'new-fixture-key' } });
+      expect(settings.readGlobalConfig().cloud?.apiKey).toBe('new-fixture-key');
       if (process.platform !== 'win32') {
         expect(fs.readFileSync(previous, 'utf8')).not.toContain('new-fixture-key');
         expect(fs.statSync(target).mode & 0o777).toBe(0o600);

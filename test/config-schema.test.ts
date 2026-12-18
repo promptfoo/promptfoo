@@ -1,13 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import Ajv from 'ajv';
+import Ajv, { type SchemaObject } from 'ajv';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { UnifiedConfigSchema } from '../src/types';
 import { normalizeConfigDraft, UnifiedConfigDraftSchema } from '../src/types/configDraft';
 import { pluginOptions } from '../src/validators/redteam';
-import type { SchemaObject } from 'ajv';
 
 const schemaPath = path.join(__dirname, '../site/static/config-schema.json');
 const schema: SchemaObject = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
@@ -15,10 +14,8 @@ const schema: SchemaObject = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
 // Follow an editor field path through references and composed schemas. [] selects array items.
 function declarations(node: SchemaObject, ...path: string[]): SchemaObject[] {
   if (typeof node.$ref === 'string') {
-    const target = node.$ref
-      .slice(2)
-      .split('/')
-      .reduce((value, key) => value[key], schema);
+    const parts = node.$ref.slice(2).split('/');
+    const target = parts.reduce((value, key) => value[key], schema);
     return declarations(target, ...path);
   }
 
@@ -65,18 +62,13 @@ describe('config-schema.json', () => {
       response_format: { type: 'json_object' },
       custom_option: 'custom_value',
     };
-    const metadata = {
-      pluginConfig: { option: true },
-      strategyConfig: { option: 'abc' },
-      tag: 'math',
-      experimentId: 123,
-      context: { nested: { question: 'How much?' } },
-    };
+    const pluginConfig = { option: true };
+    const strategyConfig = { option: 'abc' };
+    const context = { nested: { question: 'How much?' } };
+    const metadata = { pluginConfig, strategyConfig, tag: 'math', experimentId: 123, context };
     const row = { options, metadata };
-    const defaultTest = {
-      options: { ...options, provider: 'openai:gpt-4o-mini', runSerially: false },
-      metadata,
-    };
+    const provider = 'openai:gpt-4o-mini';
+    const defaultTest = { options: { ...options, provider, runSerially: false }, metadata };
     const config = { ...baseConfig, defaultTest, tests: [row] };
     expectAccepted(config);
     const parsed = UnifiedConfigSchema.parse(config);
@@ -94,36 +86,31 @@ describe('config-schema.json', () => {
 
     it('suggests the Vertex project in suite and provider env overrides', () => {
       const env = { GOOGLE_CLOUD_PROJECT: 'my-project' };
-      expectAccepted({
-        prompts: ['Embed this'],
-        providers: [{ id: 'vertex:embedding:gemini-embedding-001', env }],
-      });
+      const id = 'vertex:embedding:gemini-embedding-001';
+      expectAccepted({ prompts: ['Embed this'], providers: [{ id, env }] });
 
       for (const scope of [[], ['providers', '[]']]) {
-        expect(declarations(schema, ...scope, 'env', 'GOOGLE_CLOUD_PROJECT')).toContainEqual(
-          expect.objectContaining({ type: 'string' }),
-        );
+        const actual = declarations(schema, ...scope, 'env', 'GOOGLE_CLOUD_PROJECT');
+        expect(actual).toContainEqual(expect.objectContaining({ type: 'string' }));
       }
     });
 
     it('suggests each built-in plugin once for shorthand and configured plugins (#4773)', () => {
       const expected = [...new Set(pluginOptions)].sort();
-      expect(expected).toEqual(
-        expect.arrayContaining([
-          'bias',
-          'bias:age',
-          'bias:disability',
-          'bias:gender',
-          'bias:race',
-          'default',
-          'harmful',
-          'pii',
-        ]),
-      );
+      const items = [
+        'bias',
+        'bias:age',
+        'bias:disability',
+        'bias:gender',
+        'bias:race',
+        'default',
+        'harmful',
+        'pii',
+      ];
+      expect(expected).toEqual(expect.arrayContaining(items));
       for (const field of [[], ['id']]) {
         const choices = declarations(schema, 'redteam', 'plugins', '[]', ...field);
-        const values = choices.flatMap((choice) => choice.enum ?? []);
-        expect(values.sort()).toEqual(expected);
+        expect(choices.flatMap((choice) => choice.enum ?? []).sort()).toEqual(expected);
       }
     });
   });
@@ -131,12 +118,8 @@ describe('config-schema.json', () => {
   describe('external trace providers', () => {
     const endpoint = 'https://trace.example.com';
     const tempo = { id: 'tempo', endpoint, timeout: 1 };
-    const braintrust = {
-      id: 'braintrust',
-      endpoint,
-      projectId: '60bf8280-2df9-4ab8-8967-dfc69172d60c',
-      auth: { token: 'secret' },
-    };
+    const projectId = '60bf8280-2df9-4ab8-8967-dfc69172d60c';
+    const braintrust = { id: 'braintrust', endpoint, projectId, auth: { token: 'secret' } };
     const langfuse = { id: 'langfuse', endpoint, auth: { username: 'public', password: 'secret' } };
     const withTracing = (provider: object, queryDelay = 0) => ({
       ...baseConfig,
@@ -162,21 +145,18 @@ describe('config-schema.json', () => {
       expect(validate(withTracing(provider))).toBe(false);
     });
 
-    it('rejects a negative query delay', () => {
-      expect(validate(withTracing(tempo, -1))).toBe(false);
-    });
+    it('rejects a negative query delay', () =>
+      expect(validate(withTracing(tempo, -1))).toBe(false));
   });
 
   describe('runtime input parity', () => {
-    it.each(['scenarios', 'defaultTest', 'redteam'] as const)(
-      'rejects malformed %s in the published schema and at runtime',
-      (field) => {
-        const config = { ...baseConfig, [field]: 42 };
+    const fieldCases = ['scenarios', 'defaultTest', 'redteam'] as const;
+    it.each(fieldCases)('rejects malformed %s in the published schema and at runtime', (field) => {
+      const config = { ...baseConfig, [field]: 42 };
 
-        expect(UnifiedConfigSchema.safeParse(config).success).toBe(false);
-        expect(validate(config)).toBe(false);
-      },
-    );
+      expect(UnifiedConfigSchema.safeParse(config).success).toBe(false);
+      expect(validate(config)).toBe(false);
+    });
 
     it.each([
       ['providers', { providers: ['echo'] }, true],
@@ -196,6 +176,8 @@ describe('config-schema.json', () => {
       expect(UnifiedConfigSchema.safeParse(config).success).toBe(false);
     });
 
+    const invalidFlag = { tracing: { strategies: { fixture: { enabled: 'yes' } } } };
+    const invalidDepth = { tracing: { strategies: { fixture: { maxDepth: 0 } } } };
     it.each([
       ['defaulted nested lists may be omitted', {}, true],
       ['boolean tracing settings', { tracing: { enabled: true, maxDepth: 2 } }, true],
@@ -212,16 +194,8 @@ describe('config-schema.json', () => {
         true,
       ],
       ['string tracing settings', { tracing: { enabled: 'yes' } }, false],
-      [
-        'string tracing settings in a recursive override',
-        { tracing: { strategies: { fixture: { enabled: 'yes' } } } },
-        false,
-      ],
-      [
-        'invalid constraints in a recursive override',
-        { tracing: { strategies: { fixture: { maxDepth: 0 } } } },
-        false,
-      ],
+      ['string tracing settings in a recursive override', invalidFlag, false],
+      ['invalid constraints in a recursive override', invalidDepth, false],
     ] as const)('agrees on %s', (name, redteam, expected) => {
       const config = {
         ...baseConfig,
@@ -253,9 +227,8 @@ describe('config-schema.json', () => {
       expect(UnifiedConfigDraftSchema.safeParse(draft).success).toBe(true);
       expect(UnifiedConfigDraftSchema.safeParse({}).success).toBe(true);
       expect(UnifiedConfigSchema.safeParse(draft).success).toBe(false);
-      expect(UnifiedConfigDraftSchema.safeParse({ tracing: { otlp: { http: {} } } }).success).toBe(
-        true,
-      );
+      const otlp = { http: {} };
+      expect(UnifiedConfigDraftSchema.safeParse({ tracing: { otlp } }).success).toBe(true);
 
       const invalid = UnifiedConfigDraftSchema.safeParse({ tracing: { enabled: 'yes' } });
       expect(invalid.success).toBe(false);
@@ -289,10 +262,8 @@ describe('config-schema.json', () => {
       expect(() => UnifiedConfigSchema.parse({ ...baseConfig, targets: providers })).toThrow(
         "Exactly one of 'targets' or 'providers' must be provided, but not both",
       );
-      const invalid = UnifiedConfigDraftSchema.safeParse({
-        providers: ['echo'],
-        targets: ['echo'],
-      });
+      const input = { providers: ['echo'], targets: ['echo'] };
+      const invalid = UnifiedConfigDraftSchema.safeParse(input);
       expect(invalid.success).toBe(false);
       if (!invalid.success) {
         expect(invalid.error.issues).toEqual([
@@ -305,14 +276,9 @@ describe('config-schema.json', () => {
     });
 
     it('normalizes targets for consumers without mutating the authored draft or adding defaults', () => {
-      const draft = {
-        description: 'Authoring draft',
-        targets: ['echo'],
-        customEditorSetting: { retained: true },
-      };
-      const normalized = normalizeConfigDraft(draft);
-
-      expect(normalized).toEqual({
+      const customEditorSetting = { retained: true };
+      const draft = { description: 'Authoring draft', targets: ['echo'], customEditorSetting };
+      expect(normalizeConfigDraft(draft)).toEqual({
         description: 'Authoring draft',
         providers: ['echo'],
         customEditorSetting: { retained: true },
@@ -330,25 +296,16 @@ describe('config-schema.json', () => {
   describe('transforms in configuration files', () => {
     it('accepts transform expressions in provider, test and assertion options', () => {
       const transform = 'output.trim()';
-      expectAccepted({
-        ...baseConfig,
-        redteam: { provider: { id: 'echo', transform } },
-        tests: [
-          {
-            options: { transform, transformVars: 'vars', postprocess: 'output' },
-            assert: [
-              { type: 'equals', value: 'hello', transform, contextTransform: 'output.context' },
-            ],
-          },
-        ],
-      });
+      const type = 'equals';
+      const assert = [{ type, value: 'hello', transform, contextTransform: 'output.context' }];
+      const redteam = { provider: { id: 'echo', transform } };
+      const options = { transform, transformVars: 'vars', postprocess: 'output' };
+      expectAccepted({ ...baseConfig, redteam, tests: [{ options, assert }] });
     });
 
     it.each(['transform', 'transformVars', 'postprocess'])(
       'rejects an object for test option %s',
-      (key) => {
-        expect(validate({ ...baseConfig, tests: [{ options: { [key]: {} } }] })).toBe(false);
-      },
+      (key) => expect(validate({ ...baseConfig, tests: [{ options: { [key]: {} } }] })).toBe(false),
     );
 
     it.each(['transform', 'contextTransform'])('rejects an object for assertion %s', (key) => {
@@ -365,11 +322,8 @@ describe('config-schema.json', () => {
 
   describe('per-test repeat schema', () => {
     it('accepts positive integers and rejects invalid repeat counts', () => {
-      const config = {
-        prompts: ['hello'],
-        providers: ['echo'],
-        tests: [{ options: { repeat: 3 } }],
-      };
+      const tests = [{ options: { repeat: 3 } }];
+      const config = { prompts: ['hello'], providers: ['echo'], tests };
 
       expect(validate(config)).toBe(true);
 

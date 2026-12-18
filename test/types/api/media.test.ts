@@ -13,10 +13,7 @@ describe('legacy media parameter schema composition', () => {
     expect(schema.pick({ filename: true }).parse(params)).toEqual({ filename: params.filename });
     expect(
       schema.extend({ requestId: z.string() }).parse({ ...params, requestId: 'request' }),
-    ).toEqual({
-      ...params,
-      requestId: 'request',
-    });
+    ).toEqual({ ...params, requestId: 'request' });
     expect(schema.safeParse({ type: 'audio', filename: '../private' }).success).toBe(false);
     expect(schema.safeParse({ type: 'document', filename: params.filename }).success).toBe(false);
   });

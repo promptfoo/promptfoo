@@ -1,30 +1,14 @@
 import Ajv from 'ajv';
 import { describe, expect, it } from 'vitest';
-import {
-  LiteLLMChatConfigInputJsonSchema,
-  LiteLLMChatConfigInputSchema,
-  LiteLLMCompletionConfigInputJsonSchema,
-  LiteLLMCompletionConfigInputSchema,
-  LiteLLMEmbeddingConfigInputJsonSchema,
-  LiteLLMEmbeddingConfigInputSchema,
-  LiteLLMProviderOptionsInputJsonSchema,
-  LiteLLMProviderOptionsInputSchema,
-} from '../../src/contracts';
+import * as contracts from '../../src/contracts';
 
 describe('LiteLLM portable configuration contracts', () => {
-  const proxy = {
-    id: 'proxy-label',
-    apiBaseUrl: '{{ env.PROXY_URL }}',
-    apiKeyEnvar: 'CUSTOM_PROXY_KEY',
-    headers: { 'x-tenant': 'test' },
-  };
-  const chat = {
-    ...proxy,
-    temperature: 0,
-    max_completion_tokens: 100,
-    tools: 'file://tools.yaml',
-    passthrough: { metadata: { tags: ['evals'] } },
-  };
+  const apiBaseUrl = '{{ env.PROXY_URL }}';
+  const headers = { 'x-tenant': 'test' };
+  const proxy = { id: 'proxy-label', apiBaseUrl, apiKeyEnvar: 'CUSTOM_PROXY_KEY', headers };
+  const tools = 'file://tools.yaml';
+  const passthrough = { metadata: { tags: ['evals'] } };
+  const chat = { ...proxy, temperature: 0, max_completion_tokens: 100, tools, passthrough };
   const completion = { ...proxy, best_of: 2, stop: ['end'], max_tokens: 32 };
   const embedding = { ...proxy, passthrough: { dimensions: 128, encoding_format: 'float' } };
   const invalidCommon = [{ apiKeyEnvar: 123 }, { unknown: true }, { model: 'from-id' }, null];
@@ -32,8 +16,8 @@ describe('LiteLLM portable configuration contracts', () => {
   for (const { name, schema, jsonSchema, valid, invalid } of [
     {
       name: 'chat',
-      schema: LiteLLMChatConfigInputSchema,
-      jsonSchema: LiteLLMChatConfigInputJsonSchema,
+      schema: contracts.LiteLLMChatConfigInputSchema,
+      jsonSchema: contracts.LiteLLMChatConfigInputJsonSchema,
       valid: [{}, chat],
       invalid: [
         ...invalidCommon,
@@ -44,22 +28,22 @@ describe('LiteLLM portable configuration contracts', () => {
     },
     {
       name: 'completion',
-      schema: LiteLLMCompletionConfigInputSchema,
-      jsonSchema: LiteLLMCompletionConfigInputJsonSchema,
+      schema: contracts.LiteLLMCompletionConfigInputSchema,
+      jsonSchema: contracts.LiteLLMCompletionConfigInputJsonSchema,
       valid: [{}, completion],
       invalid: [...invalidCommon, { max_completion_tokens: 100 }, { tools: 'file://tools.yaml' }],
     },
     {
       name: 'embedding',
-      schema: LiteLLMEmbeddingConfigInputSchema,
-      jsonSchema: LiteLLMEmbeddingConfigInputJsonSchema,
+      schema: contracts.LiteLLMEmbeddingConfigInputSchema,
+      jsonSchema: contracts.LiteLLMEmbeddingConfigInputJsonSchema,
       valid: [{}, embedding],
       invalid: [...invalidCommon, { temperature: 0 }, { passthrough: 'dimensions' }],
     },
     {
       name: 'provider options',
-      schema: LiteLLMProviderOptionsInputSchema,
-      jsonSchema: LiteLLMProviderOptionsInputJsonSchema,
+      schema: contracts.LiteLLMProviderOptionsInputSchema,
+      jsonSchema: contracts.LiteLLMProviderOptionsInputJsonSchema,
       valid: [
         { id: 'litellm:gateway/model:v2', label: 'Proxy target', config: chat },
         { id: 'litellm:chat:gateway/model:v2' },
@@ -96,10 +80,10 @@ describe('LiteLLM portable configuration contracts', () => {
 
   it('rejects runtime callbacks and other non-JSON request values', () => {
     expect(
-      LiteLLMChatConfigInputSchema.safeParse({ functionToolCallbacks: { f() {} } }).success,
+      contracts.LiteLLMChatConfigInputSchema.safeParse({ functionToolCallbacks: { f() {} } })
+        .success,
     ).toBe(false);
-    expect(
-      LiteLLMChatConfigInputSchema.safeParse({ passthrough: { value: undefined } }).success,
-    ).toBe(false);
+    const passthrough = { value: undefined };
+    expect(contracts.LiteLLMChatConfigInputSchema.safeParse({ passthrough }).success).toBe(false);
   });
 });

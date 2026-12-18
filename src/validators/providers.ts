@@ -3,17 +3,11 @@ import { ProviderEnvOverridesSchema } from '../contracts/env';
 import { InputsSchema } from '../contracts/shared';
 import { StringOrFunctionSchema } from '../contracts/validators/shared';
 
-import type {
-  CallApiFunction,
-  ProviderClassificationResponse,
-  ProviderEmbeddingResponse,
-  ProviderId,
-  ProviderLabel,
-} from '../types/providers';
+import type * as Providers from '../types/providers';
 
 export const ProviderOptionsSchema = z.object({
-  id: z.custom<ProviderId>().optional(),
-  label: z.custom<ProviderLabel>().optional(),
+  id: z.custom<Providers.ProviderId>().optional(),
+  label: z.custom<Providers.ProviderLabel>().optional(),
   config: z.any().optional(),
   prompts: z.array(z.string()).optional(),
   transform: StringOrFunctionSchema.optional(),
@@ -22,23 +16,25 @@ export const ProviderOptionsSchema = z.object({
   inputs: InputsSchema.optional(),
 });
 
-const CallApiFunctionSchema = z.custom<CallApiFunction & { label?: string }>(
+const CallApiFunctionSchema = z.custom<Providers.CallApiFunction & { label?: string }>(
   (v) => typeof v === 'function',
 );
 
 export const ApiProviderSchema = z.object({
   id: z.custom<() => string>((v) => typeof v === 'function'),
-  callApi: z.custom<CallApiFunction>((v) => typeof v === 'function'),
+  callApi: z.custom<Providers.CallApiFunction>((v) => typeof v === 'function'),
   callEmbeddingApi: z
-    .custom<(prompt: string) => Promise<ProviderEmbeddingResponse>>((v) => typeof v === 'function')
-    .optional(),
-  supportsEmbeddingCancellation: z.boolean().optional(),
-  callClassificationApi: z
-    .custom<(prompt: string) => Promise<ProviderClassificationResponse>>(
+    .custom<(prompt: string) => Promise<Providers.ProviderEmbeddingResponse>>(
       (v) => typeof v === 'function',
     )
     .optional(),
-  label: z.custom<ProviderLabel>().optional(),
+  supportsEmbeddingCancellation: z.boolean().optional(),
+  callClassificationApi: z
+    .custom<(prompt: string) => Promise<Providers.ProviderClassificationResponse>>(
+      (v) => typeof v === 'function',
+    )
+    .optional(),
+  label: z.custom<Providers.ProviderLabel>().optional(),
   prompts: z.array(z.string()).optional(),
   transform: StringOrFunctionSchema.optional(),
   delay: z.number().optional(),
