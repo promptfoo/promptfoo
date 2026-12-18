@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { getShareAuthorizedBlob, storeBlob } from '../../src/blobs';
+import * as blobs from '../../src/blobs';
 import { extractAndStoreBinaryData } from '../../src/blobs/extractor';
 import { getDb } from '../../src/database';
 import { blobReferencesTable } from '../../src/database/tables';
@@ -45,7 +45,7 @@ async function expectStored(
   location: string,
   mimeType: string,
 ) {
-  const stored = await getShareAuthorizedBlob(hash, context.evalId);
+  const stored = await blobs.getShareAuthorizedBlob(hash, context.evalId);
   expect(stored?.data).toEqual(data);
   expect(stored?.metadata.mimeType).toBe(mimeType);
   const refs = await (await getDb()).select().from(blobReferencesTable);
@@ -55,6 +55,37 @@ async function expectStored(
     ]),
   );
 }
+
+it.each(['missing', 'unavailable'])('keeps media inline when the eval row is %s', async (state) => {
+  const check = vi.spyOn(blobs, 'isEvalPersisted');
+  if (state === 'unavailable') {
+    check.mockRejectedValue(new Error('no such table: evals'));
+  }
+  const record = vi.spyOn(blobs, 'recordBlobReference');
+  const response = {
+    output: url,
+    audio: clip,
+    metadata: { copy: 'promptfoo://blob/' + 'c'.repeat(64) },
+  };
+
+  const result = await extractAndStoreBinaryData(response, { ...context, evalId: 'missing' });
+
+  expect(result).toBe(response);
+  expect(result?.audio?.data).toBe(encoded);
+  expect(result?.audio?.blobRef).toBeUndefined();
+  expect(result?.output).toBe(url);
+  expect(check).toHaveBeenCalledExactlyOnceWith('missing');
+  expect(provider.store).not.toHaveBeenCalled();
+  expect(record).not.toHaveBeenCalled();
+  expect(await (await getDb()).select().from(blobReferencesTable)).toEqual([]);
+});
+
+it('does not query eval persistence for plain text', async () => {
+  const check = vi.spyOn(blobs, 'isEvalPersisted');
+  const response = { output: 'plain text answer' };
+  expect(await extract(response)).toBe(response);
+  expect(check).not.toHaveBeenCalled();
+});
 
 it('stores audio aliases and safe MIME types, falling back to WAV for unsafe subtypes', async () => {
   let index = 0;
@@ -91,7 +122,7 @@ it('stores audio aliases and safe MIME types, falling back to WAV for unsafe sub
 });
 
 it('externalizes identical concurrent images, output and nested previews once without sending their bytes', async () => {
-  const { ref } = await storeBlob(Buffer.from('existing'), 'image/png');
+  const { ref } = await blobs.storeBlob(Buffer.from('existing'), 'image/png');
   vi.mocked(provider.store).mockClear();
   const image = { data: url, mimeType: 'image/jpeg' };
   const input = {
@@ -141,7 +172,7 @@ it('records each copied reference under the right result without granting share 
   const hashes = [];
   const uris = [];
   for (const text of ['first', 'second']) {
-    const { ref } = await storeBlob(Buffer.from(text), 'image/png', {
+    const { ref } = await blobs.storeBlob(Buffer.from(text), 'image/png', {
       evalId: 'other',
       kind: 'image',
     });
@@ -155,7 +186,7 @@ it('records each copied reference under the right result without granting share 
   expect(local.map((ref) => ref.blobHash).sort()).toEqual(hashes.sort());
   for (const ref of local) {
     expect(ref).toMatchObject({ ...context, kind: null, location: 'response.output' });
-    expect(await getShareAuthorizedBlob(ref.blobHash, 'local')).toBeNull();
+    expect(await blobs.getShareAuthorizedBlob(ref.blobHash, 'local')).toBeNull();
   }
 });
 
