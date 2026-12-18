@@ -187,7 +187,7 @@ export async function createStreamResponse(
     return (accumulator, data, context) => {
       const trimmedTransform = transform.trim();
       // Check if it's a function expression (either arrow or regular)
-      const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(trimmedTransform);
+      const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/s.test(trimmedTransform);
 
       let transformFn: Function;
       // Add process parameter for ESM compatibility - allows process.mainModule.require to work

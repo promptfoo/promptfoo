@@ -440,6 +440,13 @@ it.each([
   },
 );
 
+it('handles a multiline arrow function in streamResponse (#12490)', async () => {
+  const multilineArrow = ['(accumulator,', ' event) => [{ output: event.data }, true]'].join('\n');
+  expect(await fromPeer({ streamResponse: multilineArrow }, 'answer')).toEqual({
+    output: 'answer',
+  });
+});
+
 it.each([
   [1001, true, false],
   [1003, true, false],
