@@ -1,4 +1,5 @@
 import { resolveProviderCreatorInput } from './creator';
+import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiImageProvider } from './openai/image';
 
@@ -33,13 +34,11 @@ function getGenMagicApiKey(
   if (config.apiKey !== undefined) {
     return config.apiKey;
   }
-  const apiKeyEnvar = config.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR;
-  const fromEnv = (env as Record<string, string | undefined> | undefined)?.[apiKeyEnvar];
-  if (typeof fromEnv === 'string' && fromEnv.length > 0) {
-    return fromEnv;
-  }
-  const fromProcess = process.env[apiKeyEnvar];
-  return typeof fromProcess === 'string' && fromProcess.length > 0 ? fromProcess : undefined;
+  return resolveProviderApiKey(
+    config,
+    env as Readonly<Record<string, string | undefined>> | undefined,
+    [GENMAGIC_API_KEY_ENV_VAR],
+  );
 }
 
 function getGenMagicConfig<T extends OpenAiSharedOptions>(config: T | undefined): T {
@@ -124,11 +123,16 @@ export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider
       return response;
     }
 
+    const promptConfig = context?.prompt?.config as
+      | { cost?: number; inputCost?: number; outputCost?: number }
+      | undefined;
+    const hasCostOverride =
+      hasExplicitCostConfig(this.config) ||
+      (promptConfig !== undefined && hasExplicitCostConfig(promptConfig));
+
     return {
       ...response,
-      ...(hasExplicitCostConfig(this.config)
-        ? {}
-        : { cost: response.cached ? 0 : costCents / 100 }),
+      ...(hasCostOverride ? {} : { cost: costCents / 100 }),
       metadata: {
         ...response.metadata,
         genmagic: { costCents },

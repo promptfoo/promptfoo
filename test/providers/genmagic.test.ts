@@ -1,4 +1,4 @@
-import { aroundEach, beforeEach, expect, it } from 'vitest';
+import { aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { createGenMagicProvider } from '../../src/providers/genmagic';
 import { mockProcessEnv } from '../util/utils';
@@ -127,23 +127,30 @@ it.each([
 );
 
 it('retries a transient chat HTTP 429 and returns the recovered response', async () => {
-  const provider = await loadApiProvider('genmagic:anthropic/claude-sonnet-5.5', {
-    options: { config: { maxRetries: 1 } },
-  });
-  mockProcessEnv({ GENMAGIC_API_KEY: 'gm-test-key' });
-  http
-    .mockResolvedValueOnce(
-      Response.json(
-        { error: { message: 'Temporarily rate limited', code: 'rate_limit_exceeded' } },
-        { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after-ms': '1' } },
-      ),
-    )
-    .mockResolvedValueOnce(Response.json(reply, { headers: { 'X-Cost-Cents': '0.5' } }));
-  const result = await provider.callApi('Hello');
-  expect(result.error).toBeUndefined();
-  expect(result.output).toBe('genmagic reply');
-  expect(result.cost).toBeCloseTo(0.005, 6);
-  expect(http).toHaveBeenCalledTimes(2);
+  vi.useFakeTimers();
+  try {
+    const provider = await loadApiProvider('genmagic:anthropic/claude-sonnet-5.5', {
+      options: { config: { maxRetries: 1 } },
+    });
+    mockProcessEnv({ GENMAGIC_API_KEY: 'gm-test-key' });
+    http
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: 'Temporarily rate limited', code: 'rate_limit_exceeded' } },
+          { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after-ms': '1' } },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(reply, { headers: { 'X-Cost-Cents': '0.5' } }));
+    const pending = provider.callApi('Hello');
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('genmagic reply');
+    expect(result.cost).toBeCloseTo(0.005, 6);
+    expect(http).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([
@@ -172,24 +179,51 @@ it.each([
 );
 
 it('retries a transient image HTTP 429 and returns the generated image', async () => {
-  const provider = await loadApiProvider('genmagic:image:google/gemini-nano-banana-3');
+  vi.useFakeTimers();
+  try {
+    const provider = await loadApiProvider('genmagic:image:google/gemini-nano-banana-3');
+    mockProcessEnv({ GENMAGIC_API_KEY: 'gm-test-key' });
+    http
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: 'Rate limit exceeded' } },
+          { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after-ms': '1' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          data: [{ url: 'https://genmagic.co/media/retried.png' }],
+        }),
+      );
+    const pending = provider.callApi('A minimalist ceramic mug');
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    expect(result.error).toBeUndefined();
+    expect(result.output).toContain('https://genmagic.co/media/retried.png');
+    expect(http).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('preserves reported header cost on cached replay and honors prompt-level cost overrides', async () => {
+  const provider = await loadApiProvider('genmagic:anthropic/claude-sonnet-5.5');
   mockProcessEnv({ GENMAGIC_API_KEY: 'gm-test-key' });
-  http
-    .mockResolvedValueOnce(
-      Response.json(
-        { error: { message: 'Rate limit exceeded' } },
-        { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after-ms': '1' } },
-      ),
-    )
-    .mockResolvedValueOnce(
-      Response.json({
-        data: [{ url: 'https://genmagic.co/media/retried.png' }],
-      }),
-    );
-  const result = await provider.callApi('A minimalist ceramic mug');
-  expect(result.error).toBeUndefined();
-  expect(result.output).toContain('https://genmagic.co/media/retried.png');
-  expect(http).toHaveBeenCalledTimes(2);
+  http.mockResolvedValueOnce(Response.json(reply, { headers: { 'X-Cost-Cents': '1.25' } }));
+  const first = await provider.callApi('Cache me');
+  const cached = await provider.callApi('Cache me');
+  expect(first.cost).toBeCloseTo(0.0125, 6);
+  expect(cached.cached).toBe(true);
+  expect(cached.cost).toBeCloseTo(0.0125, 6);
+  expect(http).toHaveBeenCalledOnce();
+
+  http.mockResolvedValueOnce(Response.json(reply, { headers: { 'X-Cost-Cents': '1.25' } }));
+  const overridden = await provider.callApi('Override cost', {
+    prompt: { raw: 'Override cost', label: 'override', config: { cost: 0.002 } },
+    vars: {},
+  });
+  expect(overridden.cost).toBeCloseTo(0.002 * 9, 6);
+  expect(overridden.metadata?.genmagic).toEqual({ costCents: 1.25 });
 });
 
 it.each([
