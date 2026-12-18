@@ -1,11 +1,41 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { LRUCache } from 'lru-cache';
 import invariant from '../util/invariant';
 import { extractJsonObjects, getAjv } from '../util/json';
 import { loadYaml } from '../util/yamlLoad';
 import type { ValidateFunction } from 'ajv';
 
 import type { AssertionParams, GradingResult } from '../types/index';
+
+// Ajv caches compiled schemas by object identity. Reuse parsed literal schemas
+// across rows so an unchanged YAML/JSON string does not generate a new validator.
+const parsedSchemaCache = new LRUCache<string, object | boolean>({
+  max: 100,
+  maxSize: 1_000_000,
+  sizeCalculation: (_schema, text) => text.length || 1,
+});
+
+function hasSchemaReferences(schema: object | boolean): boolean {
+  const pending: object[] = typeof schema === 'object' ? [schema] : [];
+  const visited = new Set<object>();
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    if (visited.has(current)) {
+      continue;
+    }
+    visited.add(current);
+    for (const [key, value] of Object.entries(current)) {
+      if (key === '$id' || key === '$ref' || key === '$dynamicRef' || key === '$recursiveRef') {
+        return true;
+      }
+      if (value !== null && typeof value === 'object') {
+        pending.push(value);
+      }
+    }
+  }
+  return false;
+}
 
 /**
  * Resolves the supplied schema into a validator, independently of the provider
@@ -21,6 +51,7 @@ function compileSchema(
     return undefined;
   }
   let schema: object | boolean;
+  let schemaText: string | undefined;
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       // Reference the JSON schema from external file
@@ -31,7 +62,9 @@ function compileSchema(
       schema = valueFromScript as object | boolean;
     } else {
       // An empty, whitespace-only, or comment-only document supplies no schema.
-      const parsed = loadYaml(renderedValue) as object | boolean | undefined;
+      schemaText = renderedValue;
+      const parsed =
+        parsedSchemaCache.get(schemaText) ?? (loadYaml(schemaText) as object | boolean | undefined);
       if (parsed === undefined) {
         return undefined;
       }
@@ -65,7 +98,18 @@ function compileSchema(
       return existing;
     }
   }
-  return ajv.compile(schema);
+  const validate = ajv.compile(schema);
+  if (
+    schemaText !== undefined &&
+    !parsedSchemaCache.has(schemaText) &&
+    !hasSchemaReferences(schema)
+  ) {
+    // Only remember successfully compiled schemas; a strict-mode failure must
+    // still be checked if a later evaluation uses another Ajv instance.
+    // Named/referenced schemas retain their registration and invalidation behavior.
+    parsedSchemaCache.set(schemaText, schema);
+  }
+  return validate;
 }
 
 export function handleIsJson({
