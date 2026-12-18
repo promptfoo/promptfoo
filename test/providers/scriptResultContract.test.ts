@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
 import { RubyProvider } from '../../src/providers/rubyCompletion';
+import {
+  accumulateResponseTokenUsage,
+  createEmptyTokenUsage,
+} from '../../src/util/tokenUsageUtils';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 const mocks = vi.hoisted(() => ({
@@ -80,7 +84,7 @@ describe.each([
   it.each([
     [
       { prompt: 4, completion: 5, total: 9 },
-      { total: 9, cached: 9, numRequests: 1 },
+      { total: 9, cached: 9, numRequests: 0 },
     ],
     [
       { prompt: 4, completion: 5, total: 9, numRequests: 0 },
@@ -88,7 +92,7 @@ describe.each([
     ],
     [
       { prompt: 0, completion: 0, total: 0 },
-      { total: 0, cached: 0, numRequests: 1 },
+      { total: 0, cached: 0, numRequests: 0 },
     ],
   ])('accounts for token usage on initial calls and cache hits for %j', async (usage, replay) => {
     execute.mockResolvedValue({ output: 'ok', tokenUsage: { ...usage } });
@@ -101,11 +105,75 @@ describe.each([
     expect(await new Provider(script, options).callApi('hello')).toEqual({
       output: 'ok',
       cached: true,
-      tokenUsage: replay,
+      tokenUsage: { ...usage, ...replay, incurredTokenUsage: {} },
     });
     expect(execute).toHaveBeenCalledTimes(1);
     const args = execute.mock.calls[0][language === 'Python' ? 1 : 2];
     expect(args).toStrictEqual(['hello', { config: { workers: 1 } }, undefined]);
+  });
+
+  it('retains detailed reported usage when replaying a cached result', async () => {
+    const tokenUsage = {
+      prompt: 10,
+      completion: 5,
+      total: 15,
+      cached: 3,
+      numRequests: 2,
+      completionDetails: { reasoning: 4 },
+      assertions: { total: 7 },
+      incurredTokenUsage: { total: 15, numRequests: 2 },
+    };
+    execute.mockResolvedValue({ output: 'answer', tokenUsage });
+
+    await provider.callApi('hello');
+    const cached = await provider.callApi('hello');
+
+    expect(cached).toMatchObject({
+      output: 'answer',
+      cached: true,
+      tokenUsage: {
+        prompt: 10,
+        completion: 5,
+        total: 15,
+        cached: 15,
+        numRequests: 2,
+        completionDetails: { reasoning: 4, cacheReadInputTokens: 3 },
+        assertions: { total: 7 },
+        incurredTokenUsage: {},
+      },
+    });
+    expect(JSON.parse(Array.from(mocks.cache.values())[0]).tokenUsage).toEqual(tokenUsage);
+    const usage = createEmptyTokenUsage();
+    accumulateResponseTokenUsage(usage, cached);
+    expect(usage.numRequests).toBe(2);
+    expect(usage.incurredTokenUsage?.numRequests ?? 0).toBe(0);
+    expect(usage.incurredTokenUsage?.total ?? 0).toBe(0);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains partial usage so cached totals can still be derived', async () => {
+    execute.mockResolvedValue({ output: 'answer', tokenUsage: { prompt: 10, completion: 5 } });
+    await provider.callApi('hello');
+
+    const cached = await provider.callApi('hello');
+    const usage = createEmptyTokenUsage();
+    accumulateResponseTokenUsage(usage, cached);
+
+    expect(usage).toMatchObject({ total: 15, prompt: 10, completion: 5, cached: 15 });
+    expect(usage.incurredTokenUsage?.total ?? 0).toBe(0);
+    expect(usage.incurredTokenUsage?.numRequests ?? 0).toBe(0);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains unknown usage on a cached result without inventing counts', async () => {
+    execute.mockResolvedValue({ output: 'answer' });
+    await provider.callApi('hello');
+
+    const cached = await provider.callApi('hello');
+
+    expect(cached).toEqual({ output: 'answer', cached: true });
+    expect(cached.tokenUsage).toBeUndefined();
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it('replays a valid result with an inherited error', async () => {
@@ -141,7 +209,7 @@ describe.each([
     expect(await provider.callApi('hello')).toEqual({
       output: 'stored',
       cached: true,
-      tokenUsage: { total: 6, cached: 6, numRequests: 1 },
+      tokenUsage: { total: 6, cached: 6, numRequests: 0, incurredTokenUsage: {} },
     });
   });
 
