@@ -7,7 +7,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { getSysExecutable, runPython, validatePythonPath } from '../../src/python/pythonUtils';
-import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { expectNoCalls } from '../util/matchers';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 const { probe } = vi.hoisted(() => ({ probe: vi.fn() }));
 vi.mock('child_process', async (importOriginal) => ({
@@ -29,7 +30,7 @@ class Child extends EventEmitter {
 }
 
 function holdNextChild() {
-  const started = createDeferred<Child>();
+  const started = Promise.withResolvers<Child>();
   launch.mockImplementationOnce(() => {
     const child = new Child();
     started.resolve(child);
@@ -42,9 +43,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   directory = createTempDir();
   vi.spyOn(os, 'tmpdir').mockReturnValue(directory);
-  vi.spyOn(childProcess, 'spawn').mockImplementation(
-    launch as unknown as typeof childProcess.spawn,
-  );
+  const spawnSpy = vi.spyOn(childProcess, 'spawn');
+  spawnSpy.mockImplementation(launch as unknown as typeof childProcess.spawn);
   probe.mockResolvedValue({ stdout: version });
   writeResult.mockImplementation((output) => {
     fs.writeFileSync(output, '{"type":"final_result","data":42}');
@@ -62,9 +62,7 @@ beforeEach(() => {
 
 afterEach(() => {
   Object.defineProperty(process, 'platform', { value: platform });
-  vi.unstubAllEnvs();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  vi.unstubAllEnvs().useRealTimers().restoreAllMocks();
   removeTempDir(directory);
 });
 
@@ -104,17 +102,15 @@ describe('Windows Python discovery', () => {
   it.each([
     { where: undefined, executable: 'C:\\Program Files\\Python\\python.exe' },
     { where: '', executable: 'C:\\Program Files\\Python\\python' },
-  ])(
-    'uses launcher path $executable with exactly one .exe suffix',
-    async ({ where, executable }) => {
-      availableCommands({
-        'where python': where,
-        [`py ${locate}`]: `${executable}\r\n`,
-        'python --version': version,
-      });
-      expect(await getSysExecutable()).toBe(python);
-    },
-  );
+  ])('uses launcher path $executable with exactly one .exe suffix', async (row) => {
+    const { where, executable } = row;
+    availableCommands({
+      'where python': where,
+      [`py ${locate}`]: `${executable}\r\n`,
+      'python --version': version,
+    });
+    expect(await getSysExecutable()).toBe(python);
+  });
 
   it('tries python directly after an empty where result and absent launcher', async () => {
     availableCommands({ 'where python': '', 'python --version': version });
@@ -129,14 +125,8 @@ describe('interpreter selection', () => {
   it('validates a path with spaces as one executable and launches it ahead of the env override', async () => {
     const python = '/tools/my venv/python';
     await cliState.withEnv({ PROMPTFOO_PYTHON: 'env-python' }, () => run(python));
-    expect(probe).toHaveBeenCalledWith(
-      python,
-      ['--version'],
-      expect.objectContaining({
-        timeout: 2500,
-        killSignal: 'SIGKILL',
-      }),
-    );
+    const expected = { timeout: 2500, killSignal: 'SIGKILL' };
+    expect(probe).toHaveBeenCalledWith(python, ['--version'], expect.objectContaining(expected));
     expect(launch.mock.calls[0][0]).toBe(python);
   });
 
@@ -157,9 +147,8 @@ describe('interpreter selection', () => {
   it('reports exhausted discovery and suggests the environment variable', async () => {
     availableCommands({});
     expect(await getSysExecutable()).toBeNull();
-    await expect(cliState.withEnv({ PROMPTFOO_PYTHON: '' }, () => run())).rejects.toThrow(
-      /Python 3 not found.*fallback commands.*PROMPTFOO_PYTHON/,
-    );
+    const pattern = /Python 3 not found.*fallback commands.*PROMPTFOO_PYTHON/;
+    await expect(cliState.withEnv({ PROMPTFOO_PYTHON: '' }, () => run())).rejects.toThrow(pattern);
     expect(launch).not.toHaveBeenCalled();
   });
 
@@ -167,8 +156,8 @@ describe('interpreter selection', () => {
     writeResult.mockImplementation((output, method) => {
       fs.writeFileSync(output, JSON.stringify({ type: 'final_result', data: method }));
     });
-    const validation = createDeferred<{ stdout: string }>();
-    const started = createDeferred<void>();
+    const validation = Promise.withResolvers<{ stdout: string }>();
+    const started = Promise.withResolvers<void>();
     probe.mockImplementation(() => {
       started.resolve();
       return validation.promise;
@@ -214,16 +203,11 @@ describe('interpreter selection', () => {
       ),
     );
     expect(probe.mock.calls.map(([, , options]) => options.env.PATH).sort()).toEqual(paths);
-    expect(
-      probe.mock.calls.map(([, , options]) => options.env.PROMPTFOO_INTERPRETER_PROBE),
-    ).toEqual(['file', 'file']);
+    const actual = probe.mock.calls.map(([, , options]) => options.env.PROMPTFOO_INTERPRETER_PROBE);
+    expect(actual).toEqual(['file', 'file']);
     expect(process.env.PROMPTFOO_INTERPRETER_PROBE).toBe('host');
-    expect(launch.mock.calls.map(([, , options]) => options.env?.PATH).sort()).toEqual([
-      '/fixture/first',
-      '/fixture/first',
-      '/fixture/second',
-      '/fixture/second',
-    ]);
+    const expected = ['/fixture/first', '/fixture/first', '/fixture/second', '/fixture/second'];
+    expect(launch.mock.calls.map(([, , options]) => options.env?.PATH).sort()).toEqual(expected);
   });
 
   it('keeps implicit fallback separate from each explicit interpreter inside a scope', async () => {
@@ -234,19 +218,14 @@ describe('interpreter selection', () => {
       'third-python --version': version,
     });
     await cliState.withEnv({ PROMPTFOO_PYTHON: '' }, async () => {
-      await Promise.all([
-        run(''),
-        expect(run('python')).rejects.toThrow('Python 3 not found. Tried "python"'),
-      ]);
+      const expectedError = 'Python 3 not found. Tried "python"';
+      await Promise.all([run(''), expect(run('python')).rejects.toThrow(expectedError)]);
       await expect(run('python')).rejects.toThrow('Tried "python"');
       await run('other-python');
       await run('third-python');
     });
-    expect(launch.mock.calls.map(([executable]) => executable)).toEqual([
-      'discovered-python',
-      'other-python',
-      'third-python',
-    ]);
+    const expected = ['discovered-python', 'other-python', 'third-python'];
+    expect(launch.mock.calls.map(([executable]) => executable)).toEqual(expected);
   });
 
   it('retries a shared failed validation after the executable is restored', async () => {
@@ -266,7 +245,7 @@ describe('interpreter selection', () => {
   });
 
   it('revalidates outside a scope and on direct worker validation after removal', async () => {
-    const slow = createDeferred<{ stdout: string }>();
+    const slow = Promise.withResolvers<{ stdout: string }>();
     probe.mockReturnValueOnce(slow.promise);
     const pending = run('slow-python');
     await run('removed-python');
@@ -279,9 +258,8 @@ describe('interpreter selection', () => {
     await cliState.withEnv({}, async () => {
       await run('removed-python');
       probe.mockRejectedValueOnce(new Error('removed'));
-      await expect(validatePythonPath('removed-python', true)).rejects.toThrow(
-        'Tried "removed-python"',
-      );
+      const pending = validatePythonPath('removed-python', true);
+      await expect(pending).rejects.toThrow('Tried "removed-python"');
     });
   });
 });
@@ -296,9 +274,7 @@ describe('caller cancellation', () => {
     caller.abort(reason);
     const prepare = vi.spyOn(fs.promises, 'mkdtemp');
     await expect(run(caller)).rejects.toBe(reason);
-    expect(probe).not.toHaveBeenCalled();
-    expect(prepare).not.toHaveBeenCalled();
-    expect(launch).not.toHaveBeenCalled();
+    expectNoCalls(probe, prepare, launch);
   });
 
   it('removes the prepared files without launching if aborted during the final write', async () => {
@@ -318,36 +294,33 @@ describe('caller cancellation', () => {
   it.each([
     ['SIGTERM', 1, null],
     ['SIGKILL', null, 'SIGKILL'],
-  ] as const)(
-    'holds files until actual child close after %s',
-    async (signal, exitCode, exitSignal) => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const caller = new AbortController();
-      const started = holdNextChild();
-      const pending = run(caller).catch((e) => e);
-      const child = await started;
-      const remove = vi.spyOn(fs.promises, 'rm');
-      caller.abort(reason);
-      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
-      await vi.advanceTimersByTimeAsync(999);
-      expect(child.kill).toHaveBeenCalledOnce();
-      if (signal === 'SIGKILL') {
-        await vi.advanceTimersByTimeAsync(1);
-        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-      }
-      child.emit('exit', exitCode, exitSignal);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(remove).not.toHaveBeenCalled();
-      const [request, response] = launch.mock.calls[0][1].slice(-2);
-      expect(fs.readFileSync(request, 'utf8')).toBe('["input-value"]');
-      expect(fs.readFileSync(response, 'utf8')).toBe('');
-      child.emit('close', exitCode, exitSignal);
-      expect(await pending).toBe(reason);
-      expect(vi.getTimerCount()).toBe(0);
-      expect(getEventListeners(caller.signal, 'abort')).toEqual([]);
-      expect(fs.readdirSync(directory)).toEqual([]);
-    },
-  );
+  ])('holds files until actual child close after %s', async (signal, exitCode, exitSignal) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const caller = new AbortController();
+    const started = holdNextChild();
+    const pending = run(caller).catch((e) => e);
+    const child = await started;
+    const remove = vi.spyOn(fs.promises, 'rm');
+    caller.abort(reason);
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(child.kill).toHaveBeenCalledOnce();
+    if (signal === 'SIGKILL') {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    }
+    child.emit('exit', exitCode, exitSignal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(remove).not.toHaveBeenCalled();
+    const [request, response] = launch.mock.calls[0][1].slice(-2);
+    expect(fs.readFileSync(request, 'utf8')).toBe('["input-value"]');
+    expect(fs.readFileSync(response, 'utf8')).toBe('');
+    child.emit('close', exitCode, exitSignal);
+    expect(await pending).toBe(reason);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(getEventListeners(caller.signal, 'abort')).toEqual([]);
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
 
   it('preserves a spawn failure before a later abort even without a shell end callback', async () => {
     const caller = new AbortController();

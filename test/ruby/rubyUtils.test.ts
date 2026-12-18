@@ -47,9 +47,8 @@ end`;
     expect(result).toBe('file');
   }
   const probes = execute.mock.calls.filter(([, args]) => args[0] === '--version');
-  expect(probes.map(([, , options]) => options.env)).toMatchObject(
-    paths.map((PATH) => ({ PATH, PROMPTFOO_REVIEW_ENV_PROBE: 'file' })),
-  );
+  const actual = probes.map(([, , options]) => options.env);
+  expect(actual).toMatchObject(paths.map((PATH) => ({ PATH, PROMPTFOO_REVIEW_ENV_PROBE: 'file' })));
   expect(process.env.PROMPTFOO_REVIEW_ENV_PROBE).toBe('host');
   expect(info).toHaveBeenCalledWith('INFO: loaded');
   expect(warn).toHaveBeenCalledWith('plain progress');
@@ -93,14 +92,13 @@ it('kills an aborted Ruby subprocess and waits for close before removing the req
 end`;
   try {
     await fs.writeFile(provider, script);
-    await expect(
-      cliState.withEnv({ PROMPTFOO_RUBY: 'other-ruby' }, () =>
-        runRuby(provider, 'call_embedding_api', [], {
-          rubyExecutable: 'configured-ruby',
-          abortSignal: controller.signal,
-        }),
-      ),
-    ).rejects.toBe(reason);
+    const pending = cliState.withEnv({ PROMPTFOO_RUBY: 'other-ruby' }, () =>
+      runRuby(provider, 'call_embedding_api', [], {
+        rubyExecutable: 'configured-ruby',
+        abortSignal: controller.signal,
+      }),
+    );
+    await expect(pending).rejects.toBe(reason);
     expect(closed).toEqual({ interrupted: true, removals: 0 });
     expect(read).not.toHaveBeenCalled();
     const outputPath = execute.mock.lastCall![1].at(-1);
@@ -126,23 +124,21 @@ describe('Ruby validation within an environment invocation', () => {
     execute.mockImplementation(launch);
   });
 
-  it.each([undefined, { PROMPTFOO_RUBY: 'ruby' }])(
-    'shares probes only within each invocation using %j',
-    async (env) => {
-      const names = ['ruby', 'ruby', 'second'];
-      execute.mockImplementationOnce(async (file, args) => {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        return launch(file, args);
+  const envCases = [undefined, { PROMPTFOO_RUBY: 'ruby' }];
+  it.each(envCases)('shares probes only within each invocation using %j', async (env) => {
+    const names = ['ruby', 'ruby', 'second'];
+    execute.mockImplementationOnce(async (file, args) => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return launch(file, args);
+    });
+    const invoke = () =>
+      cliState.withEnv(env, async () => {
+        expect(await Promise.all(names.map(run))).toEqual(names);
+        expect(await run('ruby')).toBe('ruby');
       });
-      const invoke = () =>
-        cliState.withEnv(env, async () => {
-          expect(await Promise.all(names.map(run))).toEqual(names);
-          expect(await run('ruby')).toBe('ruby');
-        });
-      await Promise.all([invoke(), invoke()]);
-      expect(probes().sort()).toEqual(['ruby', 'ruby', 'second', 'second']);
-    },
-  );
+    await Promise.all([invoke(), invoke()]);
+    expect(probes().sort()).toEqual(['ruby', 'ruby', 'second', 'second']);
+  });
 
   it('does not reuse an implicit fallback for an explicit request', async () => {
     vi.stubEnv('PROMPTFOO_RUBY', undefined);
@@ -150,10 +146,7 @@ describe('Ruby validation within an environment invocation', () => {
       if (args[0] === '--version') {
         throw new Error('Executable missing');
       }
-      if (args.length === 5) {
-        return launch(file, args);
-      }
-      return { stdout: '/fixture/fallback', stderr: '' };
+      return args.length === 5 ? launch(file, args) : { stdout: '/fixture/fallback', stderr: '' };
     });
     await cliState.withEnv(undefined, async () => {
       await Promise.all([
@@ -172,34 +165,28 @@ describe('Ruby validation within an environment invocation', () => {
   });
 
   it('bounds probe lifetime and retries after timeout within the same invocation', async () => {
-    execute.mockRejectedValueOnce(
-      Object.assign(new Error('Command killed'), { killed: true, signal: 'SIGKILL' }),
-    );
+    const details = { killed: true, signal: 'SIGKILL' };
+    execute.mockRejectedValueOnce(Object.assign(new Error('Command killed'), details));
     await cliState.withEnv(undefined, async () => {
       await expect(validateRubyPath('ruby', true)).rejects.toThrow('not found');
-      expect(execute).toHaveBeenCalledWith(
-        'ruby',
-        ['--version'],
-        expect.objectContaining({ timeout: 2500, killSignal: 'SIGKILL' }),
-      );
+      const fields = { timeout: 2500, killSignal: 'SIGKILL' };
+      expect(execute).toHaveBeenCalledWith('ruby', ['--version'], expect.objectContaining(fields));
       expect(await validateRubyPath('ruby', true)).toBe('ruby');
     });
     expect(execute).toHaveBeenCalledTimes(2);
   });
 });
 
-it.each(['ruby 3.3.0\n', 'jruby 9.4.0.0\n'])(
-  'accepts %s and preserves the executable path',
-  async (stdout) => {
-    execute.mockReset().mockResolvedValue({ stdout, stderr: '' });
-    expect(await tryPath('/custom/ruby')).toBe('/custom/ruby');
-    expect(execute).toHaveBeenCalledWith('/custom/ruby', ['--version'], {
-      env: expect.any(Object),
-      timeout: 2500,
-      killSignal: 'SIGKILL',
-    });
-  },
-);
+const stdoutCases = ['ruby 3.3.0\n', 'jruby 9.4.0.0\n'];
+it.each(stdoutCases)('accepts %s and preserves the executable path', async (stdout) => {
+  execute.mockReset().mockResolvedValue({ stdout, stderr: '' });
+  expect(await tryPath('/custom/ruby')).toBe('/custom/ruby');
+  expect(execute).toHaveBeenCalledWith('/custom/ruby', ['--version'], {
+    env: expect.any(Object),
+    timeout: 2500,
+    killSignal: 'SIGKILL',
+  });
+});
 
 it('rejects another interpreter version', async () => {
   execute.mockReset().mockResolvedValue({ stdout: 'Python 3.12.0', stderr: '' });

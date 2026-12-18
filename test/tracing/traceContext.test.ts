@@ -1,21 +1,16 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database';
-import { spansTable, tracesTable } from '../../src/database/tables';
-import { runDbMigrations } from '../../src/migrate';
-import Eval from '../../src/models/eval';
+import { tracesTable } from '../../src/database/tables';
 import * as transport from '../../src/tracing/providers/fetch';
 import { getTraceStore } from '../../src/tracing/store';
 import { extractTraceIdFromTraceparent, fetchTraceContext } from '../../src/tracing/traceContext';
-import { createDeferred } from '../util/utils';
+import { clearTraces, createTraceEvaluation } from './traceDatabase';
 
 import type { FetchTraceContextOptions } from '../../src/tracing/traceContext';
 
 const traceId = '0123456789abcdef0123456789abcdef';
-const providerConfig = {
-  id: 'langfuse' as const,
-  endpoint: 'https://traces.example',
-  auth: { username: 'public', password: 'secret' },
-};
+const auth = { username: 'public', password: 'secret' };
+const providerConfig = { id: 'langfuse' as const, endpoint: 'https://traces.example', auth };
 const query = (options: FetchTraceContextOptions = {}) =>
   fetchTraceContext(traceId, { providerConfig, queryDelay: 0, maxRetries: 0, ...options });
 const store = getTraceStore();
@@ -32,19 +27,13 @@ const network = (data: object[]) =>
   vi.spyOn(transport, 'fetchWithProxy').mockImplementation(async () => Response.json({ data }));
 let evaluationId: string;
 beforeAll(async () => {
-  await runDbMigrations();
-  evaluationId = (await Eval.create({}, [])).id;
+  evaluationId = await createTraceEvaluation();
 });
 beforeEach(async () => {
-  const db = await getDb();
-  await db.delete(spansTable).run();
-  await db.delete(tracesTable).run();
+  await clearTraces();
   await store.createTrace({ traceId, evaluationId, testCaseId: 'case' });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(() => vi.restoreAllMocks().useRealTimers());
 
 const turn = [
   observation('setup', 101, { type: 'SPAN' }),
@@ -62,12 +51,8 @@ it('limits relevant spans after storing all candidates and computes depth among 
     { name: 'review', depth: 1, parentSpanId: 'search' },
   ]);
   expect(ctx?.insights).toContain('Tool call search via "search" (duration 4ms)');
-  expect((await persisted()).map((s) => s.name)).toEqual([
-    'setup',
-    'search',
-    'review',
-    'search again',
-  ]);
+  const expected = ['setup', 'search', 'review', 'search again'];
+  expect((await persisted()).map((s) => s.name)).toEqual(expected);
 });
 
 it('applies wildcard filtering and the turn boundary to both cached and freshly fetched spans', async () => {
@@ -75,13 +60,8 @@ it('applies wildcard filtering and the turn boundary to both cached and freshly 
   const http = network(turn);
   const ctx = await query({ earliestStartTime: 100, spanFilter: ['s*ch*'], maxSpans: 1 });
   expect(ctx?.spans).toMatchObject([{ name: 'search' }]);
-  expect((await persisted()).map((s) => s.name)).toEqual([
-    'search previous turn',
-    'setup',
-    'search',
-    'review',
-    'search again',
-  ]);
+  const expected = ['search previous turn', 'setup', 'search', 'review', 'search again'];
+  expect((await persisted()).map((s) => s.name)).toEqual(expected);
   expect(new URL(String(http.mock.calls[0][0])).searchParams.get('fromStartTime')).toBe(iso(100));
 });
 
@@ -106,32 +86,17 @@ it('discards cycles and their descendants before storing valid sibling observati
 });
 
 it('redacts configured nested and numeric attributes and their echoes before writing to SQLite', async () => {
-  network([
-    observation('lookup', 1, {
-      name: 'request secret-token',
-      level: 'ERROR',
-      statusMessage: 'pin 123456 failed',
-      metadata: {
-        nested: { authorization: 'secret-token' },
-        'account.pin': 123456,
-        public: 'hello',
-      },
-    }),
-  ]);
-  const ctx = await query({
-    redactAttributes: ['authorization', 'account.pin'],
-    sanitizeAttributes: false,
-  });
+  const name = 'request secret-token';
+  const nested = { authorization: 'secret-token' };
+  const metadata = { nested, 'account.pin': 123456, public: 'hello' };
+  const extra = { name, level: 'ERROR', statusMessage: 'pin 123456 failed', metadata };
+  network([observation('lookup', 1, extra)]);
+  const input = { redactAttributes: ['authorization', 'account.pin'], sanitizeAttributes: false };
+  const ctx = await query(input);
+  const authorization = '[REDACTED]';
+  const attributes = { nested: { authorization }, 'account.pin': '[REDACTED]', public: 'hello' };
   expect(await persisted()).toMatchObject([
-    {
-      name: 'request [REDACTED]',
-      statusMessage: 'pin [REDACTED] failed',
-      attributes: {
-        nested: { authorization: '[REDACTED]' },
-        'account.pin': '[REDACTED]',
-        public: 'hello',
-      },
-    },
+    { name: 'request [REDACTED]', statusMessage: 'pin [REDACTED] failed', attributes },
   ]);
   expect(ctx?.spans[0].status).toEqual({ code: 'error', message: 'pin [REDACTED] failed' });
   expect(JSON.stringify(ctx)).not.toMatch(/secret-token|pin 123456/);
@@ -195,9 +160,7 @@ it('stops retrying invalid credentials', async () => {
 it('shares concurrent equivalent requests and refreshes after completion', async () => {
   const http = network(turn);
   const contexts = await Promise.all([query(), query()]);
-  for (const ctx of contexts) {
-    expect(ctx?.spans).toHaveLength(4);
-  }
+  contexts.forEach((ctx) => expect(ctx?.spans).toHaveLength(4));
   expect(http).toHaveBeenCalledOnce();
   await query();
   expect(http).toHaveBeenCalledTimes(2);
@@ -207,7 +170,7 @@ it('shares concurrent equivalent requests and refreshes after completion', async
 it('cancels one caller without aborting a concurrent request with the same filters', async () => {
   const one = new AbortController();
   const two = new AbortController();
-  const release = createDeferred<void>();
+  const release = Promise.withResolvers<void>();
   const http = network(turn).mockImplementation(async (_, init) => {
     await release.promise;
     init?.signal?.throwIfAborted();
@@ -226,18 +189,16 @@ it('cancels one caller without aborting a concurrent request with the same filte
 
 it('reads an existing local trace with per-query redaction', async () => {
   const http = network([]);
+  const spanInfo = { spanId: 'local', name: 'request', startTime: 100 };
   await store.addSpans(traceId, [
     {
-      spanId: 'local',
-      name: 'request',
-      startTime: 100,
+      ...spanInfo,
       attributes: { customer: 'alice', 'otel.span.kind_code': 2 },
     },
   ]);
   const ctx = await fetchTraceContext(traceId, { redactAttributes: ['customer'] });
-  expect(ctx?.spans).toMatchObject([
-    { name: 'request', kind: 'server', attributes: { customer: '[REDACTED]' } },
-  ]);
+  const attributes = { customer: '[REDACTED]' };
+  expect(ctx?.spans).toMatchObject([{ name: 'request', kind: 'server', attributes }]);
   expect(await persisted()).toMatchObject([{ attributes: { customer: 'alice' } }]);
   expect(http).not.toHaveBeenCalled();
 });

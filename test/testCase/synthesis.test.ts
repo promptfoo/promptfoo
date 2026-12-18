@@ -2,7 +2,8 @@ import { SingleBar } from 'cli-progress';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers/index';
 import { extractPersonas, synthesize } from '../../src/testCase/synthesis';
-import { createMockProvider } from '../factories/provider';
+import { createMockProvider, providerReturning, providerWithCall } from '../factories/provider';
+import { expectContains, expectSubstrings } from '../util/matchers';
 
 import type { ApiProvider } from '../../src/types/index';
 
@@ -17,19 +18,16 @@ describe('synthesize', () => {
       callApi.mockResolvedValueOnce({ output: '{"personas":["Customer"]}' });
     }
     callApi.mockRejectedValue(new Error('generation failed'));
-    vi.mocked(loadApiProvider).mockResolvedValue(
-      createMockProvider({ id: 'mock-provider', callApi }),
-    );
+    vi.mocked(loadApiProvider).mockResolvedValue(providerWithCall(callApi, 'mock-provider'));
 
-    await expect(
-      synthesize({
-        provider: 'mock-provider',
-        prompts: ['Answer {{question}}'],
-        tests: [],
-        numPersonas: 1,
-        numTestCasesPerPersona: 1,
-      }),
-    ).rejects.toThrow('generation failed');
+    const pending = synthesize({
+      provider: 'mock-provider',
+      prompts: ['Answer {{question}}'],
+      tests: [],
+      numPersonas: 1,
+      numTestCasesPerPersona: 1,
+    });
+    await expect(pending).rejects.toThrow('generation failed');
 
     expect(start).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledTimes(1);
@@ -46,30 +44,21 @@ describe('synthesize', () => {
   afterEach(() => vi.resetAllMocks());
 
   it('uses the prompts, extracted personas, variable names, instructions and examples to generate the requested rows', async () => {
+    const output =
+      '{"note":"Here are the personas"}\n{"user_personas":[{"persona":"Engineer"},{"name":"Manager"}]}';
     const callApi = vi
       .fn<ApiProvider['callApi']>()
-      .mockResolvedValueOnce({
-        output:
-          '{"note":"Here are the personas"}\n{"user_personas":[{"persona":"Engineer"},{"name":"Manager"}]}',
-      })
+      .mockResolvedValueOnce({ output })
       .mockResolvedValueOnce({ output: '{"vars":[{"question":"Build?"}]}' })
       .mockResolvedValueOnce({ output: '{"vars":[{"question":"Plan?"}]}' });
-    vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
-    await expect(synthesize(options)).resolves.toEqual([
-      { question: 'Build?' },
-      { question: 'Plan?' },
-    ]);
+    vi.mocked(loadApiProvider).mockResolvedValue(providerWithCall(callApi));
+    const pending = synthesize(options);
+    await expect(pending).resolves.toEqual([{ question: 'Build?' }, { question: 'Plan?' }]);
     const [personas, first, second] = callApi.mock.calls.map(([prompt]) => prompt);
-    expect(personas).toContain('Answer {{question}}');
-    expect(personas).toContain('Use {{language}}');
-    expect(personas).toContain('2 user personas');
+    expectContains(personas, 'Answer {{question}}', 'Use {{language}}', '2 user personas');
     expect(personas).toContain('{personas: string[]}');
-    expect(first).toContain('Engineer');
-    expect(first).toContain('Answer {{question}}');
-    expect(first).toContain('Use {{language}}');
-    expect(first).toContain('2 sets of values');
-    expect(first).toContain('Existing question');
-    expect(first).toContain('Japanese');
+    expectContains(first, 'Engineer', 'Answer {{question}}', 'Use {{language}}');
+    expectContains(first, '2 sets of values', 'Existing question', 'Japanese');
     expect(first).toContain('Focus on short questions.');
     expect(first).toContain('{vars: {question: string, language: string}[]}');
     expect(second).toContain('Manager');
@@ -82,18 +71,16 @@ describe('synthesize', () => {
         .fn<ApiProvider['callApi']>()
         .mockResolvedValueOnce({ output })
         .mockResolvedValueOnce({ output: '{"vars":[{"country":"France"},{"country":"Japan"}]}' });
-      vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
-      await expect(
-        synthesize({
-          provider: 'test-provider',
-          prompts: ['Visit {{country}}'],
-          tests: [],
-          numPersonas: 1,
-          numTestCasesPerPersona: 2,
-        }),
-      ).resolves.toEqual([{ country: 'France' }, { country: 'Japan' }]);
-      expect(callApi.mock.calls[1][0]).toContain('{vars: {country: string}[]}');
-      expect(callApi.mock.calls[1][0]).toContain('Traveler');
+      vi.mocked(loadApiProvider).mockResolvedValue(providerWithCall(callApi));
+      const pending = synthesize({
+        provider: 'test-provider',
+        prompts: ['Visit {{country}}'],
+        tests: [],
+        numPersonas: 1,
+        numTestCasesPerPersona: 2,
+      });
+      await expect(pending).resolves.toEqual([{ country: 'France' }, { country: 'Japan' }]);
+      expectSubstrings(() => callApi.mock.calls[1][0], '{vars: {country: string}[]}', 'Traveler');
     },
   );
 
@@ -107,21 +94,18 @@ describe('synthesize', () => {
       .fn<ApiProvider['callApi']>()
       .mockResolvedValueOnce({ output: '{"personas":["Customer"]}' })
       .mockResolvedValue(response);
-    vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
+    vi.mocked(loadApiProvider).mockResolvedValue(providerWithCall(callApi));
     await expect(synthesize(options)).rejects.toThrow(/vars/);
   });
 
-  it.each([{ personas: 'Customer' }, { personas: [null] }, '{"invalid": true}'])(
-    'stops after unusable personas %j',
-    async (output) => {
-      const provider = createMockProvider({ response: { output } });
-      vi.mocked(loadApiProvider).mockResolvedValue(provider);
-      await expect(
-        synthesize({ provider: options.provider, prompts: options.prompts, tests: [] }),
-      ).rejects.toThrow('Expected at least one user persona in the response');
-      expect(provider.callApi).toHaveBeenCalledTimes(1);
-    },
-  );
+  const outputCases = [{ personas: 'Customer' }, { personas: [null] }, '{"invalid": true}'];
+  it.each(outputCases)('stops after unusable personas %j', async (output) => {
+    const provider = providerReturning({ output });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    const pending = synthesize({ provider: options.provider, prompts: options.prompts, tests: [] });
+    await expect(pending).rejects.toThrow('Expected at least one user persona in the response');
+    expect(provider.callApi).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('extractPersonas', () => {

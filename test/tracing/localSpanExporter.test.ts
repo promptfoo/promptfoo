@@ -1,5 +1,5 @@
 import { ROOT_CONTEXT, trace } from '@opentelemetry/api';
-import { ExportResultCode } from '@opentelemetry/core';
+import { type ExportResult, ExportResultCode } from '@opentelemetry/core';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
   InMemorySpanExporter,
@@ -11,12 +11,9 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
 import { getTraceStore } from '../../src/tracing/store';
-import type { ExportResult } from '@opentelemetry/core';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
-beforeAll(async () => {
-  await runDbMigrations();
-});
+beforeAll(() => runDbMigrations());
 
 async function createTrace(traceId: string) {
   const evaluation = await Eval.create({}, []);
@@ -57,9 +54,8 @@ async function sampleBatch() {
   }
 }
 
-function exportSpans(spans: ReadableSpan[]) {
-  return new Promise<ExportResult>((resolve) => new LocalSpanExporter().export(spans, resolve));
-}
+const exportSpans = (spans: ReadableSpan[]) =>
+  new Promise<ExportResult>((resolve) => new LocalSpanExporter().export(spans, resolve));
 
 it('stores a mixed SDK batch under its trace IDs with parentage, timestamps and attributes', async () => {
   const { spans, parent, child, other } = await sampleBatch();
@@ -67,26 +63,20 @@ it('stores a mixed SDK batch under its trace IDs with parentage, timestamps and 
   await createTrace(other.traceId);
   expect((await exportSpans(spans)).code).toBe(ExportResultCode.SUCCESS);
   const store = getTraceStore();
+  const payload = [{ bytes: 'AP8=' }];
+  const spanInfo = { name: 'child', startTime: 100500, endTime: 101750, statusCode: 2 };
   expect(await store.getSpans(parent.traceId)).toMatchObject([
     { spanId: parent.spanId, name: 'parent', parentSpanId: undefined },
     {
       spanId: child.spanId,
       parentSpanId: parent.spanId,
-      name: 'child',
-      startTime: 100500,
-      endTime: 101750,
-      statusCode: 2,
+      ...spanInfo,
       statusMessage: 'request failed',
-      attributes: {
-        'service.name': 'test-service',
-        environment: 'span',
-        payload: [{ bytes: 'AP8=' }],
-      },
+      attributes: { 'service.name': 'test-service', environment: 'span', payload },
     },
   ]);
-  expect(await store.getSpans(other.traceId)).toMatchObject([
-    { spanId: other.spanId, name: 'other' },
-  ]);
+  const actual = await store.getSpans(other.traceId);
+  expect(actual).toMatchObject([{ spanId: other.spanId, name: 'other' }]);
 });
 
 it('retries spans whose trace appears after the first attempt and skips persistent orphans', async () => {

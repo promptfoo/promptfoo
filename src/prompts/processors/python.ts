@@ -1,12 +1,11 @@
 import * as fs from 'fs';
 
-import { PythonShell } from 'python-shell';
+import { PythonShell, type Options as PythonShellOptions } from 'python-shell';
 import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
 import { safeJsonStringify } from '../../util/json';
 import { type ScriptPromptInput, toScriptContext } from '../utils';
-import type { Options as PythonShellOptions } from 'python-shell';
 
 import type { Prompt } from '../../types/index';
 

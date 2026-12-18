@@ -66,8 +66,7 @@ export const executablePromptFunction = async (
       }
 
       if (fileHashes.length > 0 && isCacheEnabled()) {
-        const cache = getCache();
-        await cache.set(cacheKey, standardOutput);
+        await getCache().set(cacheKey, standardOutput);
       }
 
       resolve(standardOutput);
@@ -94,8 +93,7 @@ export async function processExecutableFile(
 ): Promise<Prompt[]> {
   // For display purposes, try to read the file if it exists and is a text file
   let rawContent = displayPath;
-  const scriptParts = parseScriptParts(filePath);
-  const firstPart = scriptParts[0];
+  const firstPart = parseScriptParts(filePath)[0];
 
   if (firstPart) {
     try {

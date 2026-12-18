@@ -6,12 +6,8 @@ import { createTrace } from '../../factories/trace';
 
 const traceId = '0123456789abcdef0123456789abcdef';
 const projectId = '12345678-1234-4123-8123-123456789abc';
-const config = {
-  id: 'braintrust' as const,
-  endpoint: 'https://api.braintrust.dev/proxy/',
-  projectId,
-  auth: { token: 'reader' },
-};
+const endpoint = 'https://api.braintrust.dev/proxy/';
+const config = { id: 'braintrust' as const, endpoint, projectId, auth: { token: 'reader' } };
 const rows = [
   {
     id: 'event',
@@ -49,15 +45,13 @@ it('requires a valid project ID and bearer token', () => {
 
 it('queries complete project traces by propagated ID, protecting BTQL headers under a reverse proxy', async () => {
   const http = network({ rows: [] });
-  const reader = createTraceProvider({
-    ...config,
-    headers: {
-      authorization: 'other',
-      aCcEpT: 'text/plain',
-      'content-TYPE': 'text/plain',
-      'X-Tenant': 'west',
-    },
-  });
+  const headers = {
+    authorization: 'other',
+    aCcEpT: 'text/plain',
+    'content-TYPE': 'text/plain',
+    'X-Tenant': 'west',
+  };
+  const reader = createTraceProvider({ ...config, headers });
   expect(await reader.fetchTrace(traceId.toUpperCase(), { maxSpans: 13 })).toBeNull();
   const [url, init] = http.mock.calls[0];
   expect(url).toBe('https://api.braintrust.dev/proxy/btql');
@@ -71,14 +65,12 @@ it('queries complete project traces by propagated ID, protecting BTQL headers un
   const body = JSON.parse(String(init?.body));
   expect(body.fmt).toBe('json');
   expect(body.query).toContain("project_logs('" + projectId + "', shape => 'traces')");
-  for (const field of [
+  [
     'metadata.trace_id',
     'metadata.promptfoo_trace_id',
     'metadata."promptfoo.trace_id"',
     'root_span_id',
-  ]) {
-    expect(body.query).toContain(field + " = '" + traceId + "'");
-  }
+  ].forEach((field) => expect(body.query).toContain(field + " = '" + traceId + "'"));
   expect(body.query).toContain('created >= now() - INTERVAL 1 DAY');
   expect(body.query).toMatch(/LIMIT 13\b/);
 });
@@ -86,11 +78,10 @@ it('queries complete project traces by propagated ID, protecting BTQL headers un
 it('normalizes trace timing, immediate parents, errors and tool arguments across nested BTQL rows', async () => {
   network({ rows });
   const result = await createTraceProvider(config).fetchTrace(traceId);
+  const spanInfo = { spanId: 'root', name: 'request', startTime: 1704067200000 };
   expect(result?.spans).toMatchObject([
     {
-      spanId: 'root',
-      name: 'request',
-      startTime: 1704067200000,
+      ...spanInfo,
       endTime: 1704067201000,
       statusCode: 1,
       attributes: {
@@ -122,35 +113,23 @@ it('normalizes trace timing, immediate parents, errors and tool arguments across
   ]);
   const tool = result!.spans[2];
   expect(isRelevantSpan(tool)).toBe(true);
-  expect(extractTrajectorySteps(createTrace([tool]))).toMatchObject([
-    { type: 'tool', name: 'search', args: { title: 'orders' } },
-  ]);
+  const actual = extractTrajectorySteps(createTrace([tool]));
+  expect(actual).toMatchObject([{ type: 'tool', name: 'search', args: { title: 'orders' } }]);
   expect(result!.spans[1].attributes).not.toHaveProperty('tool.arguments');
 });
 
 it('filters early and malformed spans from a data-shaped response before limiting the result', async () => {
-  network({
-    data: [
-      rows[0],
-      rows[1],
-      {},
-      { ...rows[2], input: '{"book":3}' },
-      { ...rows[2], span_id: 'later' },
-    ],
-  });
-  const result = await createTraceProvider(config).fetchTrace(traceId, {
-    earliestStartTime: 1704067200050,
-    maxSpans: 2,
-  });
-  expect(result?.spans).toMatchObject([
-    { spanId: 'child' },
-    { spanId: 'nested', attributes: { 'tool.arguments': '{"book":3}' } },
-  ]);
+  const input = '{"book":3}';
+  const data = [rows[0], rows[1], {}, { ...rows[2], input }, { ...rows[2], span_id: 'later' }];
+  network({ data });
+  const options = { earliestStartTime: 1704067200050, maxSpans: 2 };
+  const result = await createTraceProvider(config).fetchTrace(traceId, options);
+  const attributes = { 'tool.arguments': '{"book":3}' };
+  expect(result?.spans).toMatchObject([{ spanId: 'child' }, { spanId: 'nested', attributes }]);
 });
 
 it('rejects an invalid BTQL payload', async () => {
   network({ result: 'invalid' });
-  await expect(createTraceProvider(config).fetchTrace(traceId)).rejects.toThrow(
-    'invalid query response',
-  );
+  const pending = createTraceProvider(config).fetchTrace(traceId);
+  await expect(pending).rejects.toThrow('invalid query response');
 });

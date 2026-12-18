@@ -9,11 +9,9 @@ export const transformContext = (context: {
   config?: Record<string, unknown>;
 }): PromptFunctionContext => {
   invariant(context.provider, 'Provider is required');
-  return {
-    vars: context.vars,
-    provider: { id: context.provider.id(), label: context.provider.label },
-    config: context.config ?? {},
-  };
+  const vars = context.vars;
+  const provider = { id: context.provider.id(), label: context.provider.label };
+  return { vars, provider, config: context.config ?? {} };
 };
 
 /**
@@ -38,12 +36,7 @@ export async function processJsFile(
           ? `${labelPath}:${functionName}`
           : labelPath,
       function: (context) =>
-        promptFunction(
-          transformContext({
-            ...context,
-            config: prompt.config ?? {},
-          }),
-        ),
+        promptFunction(transformContext({ ...context, config: prompt.config ?? {} })),
       config: prompt.config ?? {},
     },
   ];

@@ -16,25 +16,16 @@ afterEach(() => {
 });
 
 it('assigns a stable ID and relative label to each nonempty chunk across files', async () => {
-  writeFileSync(
-    path.join(directory, 'chunks.txt'),
-    '---\r\n First\r\n----\r\nline\r\n --- \r\n\r\n---\r\n Second\r\n---',
-  );
+  const contents = '---\r\n First\r\n----\r\nline\r\n --- \r\n\r\n---\r\n Second\r\n---';
+  writeFileSync(path.join(directory, 'chunks.txt'), contents);
   writeFileSync(path.join(directory, 'single.txt'), ' Only ');
   const config = { temperature: 0, literal: '{{env.KEY}} {% if true %}text{% endif %}' };
-  const prompts = await readPrompts(
-    [{ id: 'file://*.txt', label: 'Group', config }],
-    directory,
-    '',
-  );
+  const promptPathOrGlobs = [{ id: 'file://*.txt', label: 'Group', config }];
+  const prompts = await readPrompts(promptPathOrGlobs, directory, '');
   prompts.sort((left, right) => left.id!.localeCompare(right.id!));
+  const label = 'Group: chunks.txt: First\n----\nline';
   expect(prompts).toEqual([
-    {
-      id: 'file://*.txt:chunks.txt:1',
-      raw: 'First\n----\nline',
-      label: 'Group: chunks.txt: First\n----\nline',
-      config,
-    },
+    { id: 'file://*.txt:chunks.txt:1', raw: 'First\n----\nline', label, config },
     { id: 'file://*.txt:chunks.txt:2', raw: 'Second', label: 'Group: chunks.txt: Second', config },
     { id: 'file://*.txt:single.txt', raw: 'Only', label: 'Group: single.txt: Only', config },
   ]);

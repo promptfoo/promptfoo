@@ -8,28 +8,20 @@ import Eval from '../../src/models/eval';
 import { TraceStore } from '../../src/tracing/store';
 
 describe('TraceStore', () => {
-  beforeAll(async () => {
-    await runDbMigrations();
-  });
+  beforeAll(() => runDbMigrations());
   const store = new TraceStore();
 
   it('scopes traces by evaluation and spans by trace, preserving their fields', async () => {
     const evaluation = await Eval.create({}, []);
     const other = await Eval.create({}, []);
-    const first = {
-      evaluationId: evaluation.id,
-      traceId: 'order',
-      testCaseId: 'case-a',
-      metadata: { source: 'test' },
-    };
+    const metadata = { source: 'test' };
+    const first = { evaluationId: evaluation.id, traceId: 'order', testCaseId: 'case-a', metadata };
     const second = { evaluationId: evaluation.id, traceId: 'retry', testCaseId: 'case-b' };
     const foreign = { evaluationId: other.id, traceId: 'foreign', testCaseId: 'case-a' };
     const root = { spanId: 'root', name: 'request', startTime: 100 };
+    const spanInfo = { spanId: 'child', parentSpanId: 'root', name: 'lookup', startTime: 105 };
     const child = {
-      spanId: 'child',
-      parentSpanId: 'root',
-      name: 'lookup',
-      startTime: 105,
+      ...spanInfo,
       endTime: 140,
       attributes: { num: 3 },
       statusCode: 2,
@@ -49,9 +41,8 @@ describe('TraceStore', () => {
     await store.addSpans('foreign', [{ ...root, name: 'other request' }]);
 
     const db = await getDb();
-    expect(await db.select().from(spansTable).where(eq(spansTable.spanId, 'child'))).toMatchObject([
-      { traceId: 'order', ...child },
-    ]);
+    const actual = await db.select().from(spansTable).where(eq(spansTable.spanId, 'child'));
+    expect(actual).toMatchObject([{ traceId: 'order', ...child }]);
     const expectedFirst = { ...first, spans: [root, child, nested, sibling] };
     // The depth limit must leave room for the later sibling in the span budget.
     const visible = await store.getSpans('order', { maxDepth: 2, maxSpans: 3 });
@@ -82,17 +73,10 @@ describe('TraceStore', () => {
       'gen_ai.usage.input_tokens': 100,
       'gen_ai.usage.output_tokens': 50,
     };
-    const raw = {
-      ...metrics,
-      authorization: 'sample',
-      headers: {
-        'x-api-key': 'sample',
-        Cookie: 'abc',
-        set_cookie: 'xyz',
-        accept: 'application/json',
-      },
-      nested: { api_key: 'sample', api_token: 'abc' },
-    };
+    const accept = 'application/json';
+    const headers = { 'x-api-key': 'sample', Cookie: 'abc', set_cookie: 'xyz', accept };
+    const nested = { api_key: 'sample', api_token: 'abc' };
+    const raw = { ...metrics, authorization: 'sample', headers, nested };
     const redacted = {
       ...metrics,
       authorization: '<redacted>',
@@ -107,19 +91,16 @@ describe('TraceStore', () => {
     await store.createTrace({ evaluationId: evaluation.id, traceId, testCaseId: 'case' });
     const logs = vi.spyOn(logger, 'debug');
     onTestFinished(() => logs.mockRestore());
-    await store.addSpans(traceId, [
-      { spanId: 'span', name: 'private-span-name', startTime: 0, attributes: raw },
-    ]);
+    const spans = [{ spanId: 'span', name: 'private-span-name', startTime: 0, attributes: raw }];
+    await store.addSpans(traceId, spans);
     expect(JSON.stringify(logs.mock.calls)).not.toContain('private-span-name');
     const options = { sanitizeAttributes: false };
     expect((await store.getTrace(traceId))?.spans[0].attributes).toEqual(redacted);
-    expect((await store.getTracesByEvaluation(evaluation.id))[0].spans[0].attributes).toEqual(
-      redacted,
-    );
+    const actual = (await store.getTracesByEvaluation(evaluation.id))[0].spans[0].attributes;
+    expect(actual).toEqual(redacted);
     expect((await store.getTrace(traceId, options))?.spans[0].attributes).toEqual(raw);
-    expect(
-      (await store.getTracesByEvaluation(evaluation.id, options))[0].spans[0].attributes,
-    ).toEqual(raw);
+    const result = await store.getTracesByEvaluation(evaluation.id, options);
+    expect(result[0].spans[0].attributes).toEqual(raw);
   });
 
   it('scrubs URL credentials before storage and on reads of older traces', async () => {
@@ -147,31 +128,24 @@ describe('TraceStore', () => {
   it('routes spans to the active in-memory eval and releases all lookups by ID afterwards', async () => {
     const owner = new Eval({});
     const neighbor = new Eval({});
-    const trace = {
-      evaluationId: owner.id,
-      traceId: 'transient',
-      testCaseId: 'case',
-      metadata: { vars: { input: 'hello' } },
-    };
+    const metadata = { vars: { input: 'hello' } };
+    const trace = { evaluationId: owner.id, traceId: 'transient', testCaseId: 'case', metadata };
     const release = store.beginInMemoryEvaluation(owner);
     try {
       await store.createTrace(trace);
       await store.createTrace({ ...trace, metadata: {} });
       const root = { spanId: 'root', name: 'root', startTime: 1, attributes: {} };
+      const spanInfo = { spanId: 'child', name: 'http', parentSpanId: 'root', startTime: 2 };
       const child = {
-        spanId: 'child',
-        name: 'http',
-        parentSpanId: 'root',
-        startTime: 2,
+        ...spanInfo,
         attributes: { authorization: 'private', 'url.query': 'token=private' },
       };
       await store.addSpans(trace.traceId, [child, root, child]);
       expect(await store.getTraceMetadata(trace.traceId)).toEqual(trace.metadata);
       expect(await store.getSpans(trace.traceId, { maxDepth: 1 })).toEqual([root]);
-      expect(await store.getSpans(trace.traceId, { sanitizeAttributes: false })).toEqual([
-        root,
-        { ...child, attributes: { authorization: 'private', 'url.query': 'token=%5BREDACTED%5D' } },
-      ]);
+      const actual = await store.getSpans(trace.traceId, { sanitizeAttributes: false });
+      const attributes = { authorization: 'private', 'url.query': 'token=%5BREDACTED%5D' };
+      expect(actual).toEqual([root, { ...child, attributes }]);
       expect(await store.getTrace(trace.traceId)).toMatchObject({ metadata: trace.metadata });
       expect(await store.getTracesByEvaluation(neighbor)).toEqual([]);
     } finally {
@@ -189,14 +163,9 @@ describe('TraceStore', () => {
     const errors = vi.spyOn(logger, 'error');
     onTestFinished(() => errors.mockRestore());
     const secret = 'private-bound-parameter';
-    await expect(
-      store.createTrace({
-        traceId: 'unlinked',
-        evaluationId: 'missing',
-        testCaseId: 'case',
-        metadata: { vars: { secret } },
-      }),
-    ).rejects.toThrow(/^Failed to create trace$/);
+    const metadata = { vars: { secret } };
+    const input = { traceId: 'unlinked', evaluationId: 'missing', testCaseId: 'case', metadata };
+    await expect(store.createTrace(input)).rejects.toThrow(/^Failed to create trace$/);
     expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
   });
 
@@ -207,9 +176,8 @@ describe('TraceStore', () => {
     await expect(store.createTrace({ ...trace, testCaseId: null! })).rejects.toThrow();
     expect(await store.getTrace(trace.traceId)).toBeNull();
     await store.createTrace(trace);
-    await expect(
-      store.addSpans(trace.traceId, [{ spanId: 'bad', name: null!, startTime: 0 }]),
-    ).rejects.toThrow();
+    const pending = store.addSpans(trace.traceId, [{ spanId: 'bad', name: null!, startTime: 0 }]);
+    await expect(pending).rejects.toThrow();
     expect(await store.getSpans(trace.traceId)).toEqual([]);
   });
 

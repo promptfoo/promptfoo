@@ -78,6 +78,14 @@ export const PromptfooAttributes = {
   USAGE_REJECTED_PREDICTION_TOKENS: 'promptfoo.usage.rejected_prediction_tokens',
 } as const;
 
+const COMPLETION_DETAIL_ATTRIBUTES = [
+  ['reasoning', GenAIAttributes.USAGE_REASONING_OUTPUT_TOKENS],
+  ['acceptedPrediction', PromptfooAttributes.USAGE_ACCEPTED_PREDICTION_TOKENS],
+  ['rejectedPrediction', PromptfooAttributes.USAGE_REJECTED_PREDICTION_TOKENS],
+  ['cacheReadInputTokens', GenAIAttributes.USAGE_CACHE_READ_INPUT_TOKENS],
+  ['cacheCreationInputTokens', GenAIAttributes.USAGE_CACHE_CREATION_INPUT_TOKENS],
+] as const;
+
 type GenAIOperationName = 'chat' | 'text_completion' | 'embeddings' | 'invoke_agent';
 
 const GEN_AI_PROVIDER_NAMES: Record<string, string> = {
@@ -100,14 +108,13 @@ const GEN_AI_PROVIDER_NAMES: Record<string, string> = {
 /** Maximum length for request/response body attributes (characters) */
 const MAX_BODY_LENGTH = 4096;
 
+type RedactionRule = { pattern: RegExp; replacement: string | ((match: string) => string) };
+
 /**
  * Patterns to redact from request/response bodies for security.
  * These patterns match common API key and secret formats.
  */
-const SENSITIVE_PATTERNS: Array<{
-  pattern: RegExp;
-  replacement: string | ((match: string) => string);
-}> = [
+const SENSITIVE_PATTERNS: Array<RedactionRule> = [
   // API keys with common prefixes (allow hyphens/underscores for keys like sk-proj-...)
   { pattern: /\b(sk-[a-zA-Z0-9_-]{20,})/g, replacement: '<REDACTED_API_KEY>' },
   { pattern: /\b(pk-[a-zA-Z0-9_-]{20,})/g, replacement: '<REDACTED_API_KEY>' },
@@ -129,10 +136,9 @@ const SENSITIVE_PATTERNS: Array<{
     pattern: /\b([a-zA-Z0-9/+=]{40})/g,
     replacement: (match) => {
       // Only redact if it looks like a base64-encoded secret (not normal text)
-      if (/^[A-Za-z0-9+/=]{40}$/.test(match) && match.includes('/')) {
-        return '<REDACTED_SECRET>';
-      }
-      return match;
+      return /^[A-Za-z0-9+/=]{40}$/.test(match) && match.includes('/')
+        ? '<REDACTED_SECRET>'
+        : match;
     },
   },
   // Generic long alphanumeric strings that look like secrets (64+ chars)
@@ -432,10 +438,7 @@ export async function withGenAISpan<T>(
       const valueAsRecord = value as Record<string, unknown>;
       if (valueAsRecord && typeof valueAsRecord.error === 'string' && valueAsRecord.error) {
         span.setAttribute('error.type', 'provider_error');
-        span.setStatus({
-          code: SpanStatusCode.ERROR,
-          message: valueAsRecord.error,
-        });
+        span.setStatus({ code: SpanStatusCode.ERROR, message: valueAsRecord.error });
       } else {
         span.setStatus({ code: SpanStatusCode.OK });
       }
@@ -452,10 +455,7 @@ export async function withGenAISpan<T>(
 
   return tracer.startActiveSpan(
     spanName,
-    {
-      kind: SpanKind.CLIENT,
-      attributes: buildRequestAttributes(ctx, operationName),
-    },
+    { kind: SpanKind.CLIENT, attributes: buildRequestAttributes(ctx, operationName) },
     parentContext,
     spanCallback,
   );
@@ -464,9 +464,7 @@ export async function withGenAISpan<T>(
 /**
  * Build request attributes for a GenAI span.
  */
-function normalizeOperationName(
-  operationName: GenAISpanContext['operationName'],
-): GenAIOperationName {
+function normalizeOperationName(operationName: GenAISpanContext['operationName']) {
   if (operationName === 'completion') {
     return 'text_completion';
   }
@@ -498,10 +496,8 @@ function buildRequestAttributes(
   if (operationName === 'invoke_agent' && ctx.agentId) {
     attrs[GenAIAttributes.AGENT_ID] = ctx.agentId;
   }
-  if (
-    operationName !== 'invoke_agent' ||
-    (ctx.model !== ctx.agentName && ctx.model !== ctx.agentId)
-  ) {
+  const notAgentInvocation = operationName !== 'invoke_agent';
+  if (notAgentInvocation || (ctx.model !== ctx.agentName && ctx.model !== ctx.agentId)) {
     attrs[GenAIAttributes.REQUEST_MODEL] = ctx.model;
   }
   if (ctx.openaiApiType && attrs[GenAIAttributes.PROVIDER_NAME] === 'openai') {
@@ -513,36 +509,28 @@ function buildRequestAttributes(
     attrs[SPAN_ROLE_ATTRIBUTE] = spanRole;
   }
 
+  function addIfDefined(key: keyof GenAISpanContext, attribute: string) {
+    if (ctx[key] != null) {
+      attrs[attribute] = ctx[key];
+    }
+  }
+
   // Optional request parameters
-  if (ctx.maxTokens != null) {
-    attrs[GenAIAttributes.REQUEST_MAX_TOKENS] = ctx.maxTokens;
-  }
-  if (ctx.temperature != null) {
-    attrs[GenAIAttributes.REQUEST_TEMPERATURE] = ctx.temperature;
-  }
-  if (ctx.topP != null) {
-    attrs[GenAIAttributes.REQUEST_TOP_P] = ctx.topP;
-  }
-  if (ctx.topK != null) {
-    attrs[GenAIAttributes.REQUEST_TOP_K] = ctx.topK;
-  }
+  addIfDefined('maxTokens', GenAIAttributes.REQUEST_MAX_TOKENS);
+  addIfDefined('temperature', GenAIAttributes.REQUEST_TEMPERATURE);
+  addIfDefined('topP', GenAIAttributes.REQUEST_TOP_P);
+  addIfDefined('topK', GenAIAttributes.REQUEST_TOP_K);
   if (ctx.stopSequences && ctx.stopSequences.length > 0) {
     attrs[GenAIAttributes.REQUEST_STOP_SEQUENCES] = ctx.stopSequences;
   }
-  if (ctx.frequencyPenalty != null) {
-    attrs[GenAIAttributes.REQUEST_FREQUENCY_PENALTY] = ctx.frequencyPenalty;
-  }
-  if (ctx.presencePenalty != null) {
-    attrs[GenAIAttributes.REQUEST_PRESENCE_PENALTY] = ctx.presencePenalty;
-  }
+  addIfDefined('frequencyPenalty', GenAIAttributes.REQUEST_FREQUENCY_PENALTY);
+  addIfDefined('presencePenalty', GenAIAttributes.REQUEST_PRESENCE_PENALTY);
 
   // Promptfoo context
   if (ctx.evalId) {
     attrs[PromptfooAttributes.EVAL_ID] = ctx.evalId;
   }
-  if (ctx.testIndex != null) {
-    attrs[PromptfooAttributes.TEST_INDEX] = ctx.testIndex;
-  }
+  addIfDefined('testIndex', PromptfooAttributes.TEST_INDEX);
   if (ctx.promptLabel) {
     attrs[PromptfooAttributes.PROMPT_LABEL] = ctx.promptLabel;
   }
@@ -584,10 +572,9 @@ function truncateBody(body: string, sanitize: boolean = true): string {
   const processed = sanitize ? sanitizeBody(body) : body;
 
   // Then truncate if needed
-  if (processed.length <= MAX_BODY_LENGTH) {
-    return processed;
-  }
-  return processed.slice(0, MAX_BODY_LENGTH - 15) + '... [truncated]';
+  return processed.length <= MAX_BODY_LENGTH
+    ? processed
+    : processed.slice(0, MAX_BODY_LENGTH - 15) + '... [truncated]';
 }
 
 /**
@@ -625,35 +612,10 @@ export function setGenAIResponseAttributes(
 
     // Completion details (reasoning tokens, etc.)
     if (usage.completionDetails) {
-      if (usage.completionDetails.reasoning != null) {
-        span.setAttribute(
-          GenAIAttributes.USAGE_REASONING_OUTPUT_TOKENS,
-          usage.completionDetails.reasoning,
-        );
-      }
-      if (usage.completionDetails.acceptedPrediction != null) {
-        span.setAttribute(
-          PromptfooAttributes.USAGE_ACCEPTED_PREDICTION_TOKENS,
-          usage.completionDetails.acceptedPrediction,
-        );
-      }
-      if (usage.completionDetails.rejectedPrediction != null) {
-        span.setAttribute(
-          PromptfooAttributes.USAGE_REJECTED_PREDICTION_TOKENS,
-          usage.completionDetails.rejectedPrediction,
-        );
-      }
-      if (usage.completionDetails.cacheReadInputTokens != null) {
-        span.setAttribute(
-          GenAIAttributes.USAGE_CACHE_READ_INPUT_TOKENS,
-          usage.completionDetails.cacheReadInputTokens,
-        );
-      }
-      if (usage.completionDetails.cacheCreationInputTokens != null) {
-        span.setAttribute(
-          GenAIAttributes.USAGE_CACHE_CREATION_INPUT_TOKENS,
-          usage.completionDetails.cacheCreationInputTokens,
-        );
+      for (const [key, attribute] of COMPLETION_DETAIL_ATTRIBUTES) {
+        if (usage.completionDetails[key] != null) {
+          span.setAttribute(attribute, usage.completionDetails[key]);
+        }
       }
     }
   }
@@ -714,6 +676,15 @@ export function getTraceparent(): string | undefined {
   return `00-${ctx.traceId}-${ctx.spanId}-${traceFlags}`;
 }
 
+// Link provider spans to their evaluation using the W3C parent and test metadata.
+export function testSpanFields(context?: CallApiContextParams) {
+  return {
+    testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
+    promptLabel: context?.prompt?.label,
+    traceparent: context?.traceparent,
+  };
+}
+
 /**
  * Build a `chat` GenAISpanContext from the fields every provider shares.
  *
@@ -736,9 +707,7 @@ export function buildChatSpanContext(args: {
     model,
     providerId,
     evalId: context?.evaluationId || (context?.test?.metadata?.evaluationId as string | undefined),
-    testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-    promptLabel: context?.prompt?.label,
-    traceparent: context?.traceparent,
+    ...testSpanFields(context),
     requestBody: prompt,
     ...request,
   };
@@ -803,10 +772,8 @@ export function openTurnSpan(
 ): void {
   if (state.activeTurnSpan) {
     try {
-      state.activeTurnSpan.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: 'Turn span not properly closed before next turn started',
-      });
+      const message = 'Turn span not properly closed before next turn started';
+      state.activeTurnSpan.setStatus({ code: SpanStatusCode.ERROR, message });
       state.activeTurnSpan.end(opts.eventTime);
     } catch {
       // ignore
