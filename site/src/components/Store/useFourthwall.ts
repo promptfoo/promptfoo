@@ -72,10 +72,7 @@ async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> 
 
   const response = await fetch(url.toString(), {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options?.headers,
-    },
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
   });
 
   if (!response.ok) {
@@ -273,9 +270,7 @@ export function useCart() {
         // API expects: { items: [{ variantId }] }
         const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/remove`, {
           method: 'POST',
-          body: JSON.stringify({
-            items: [{ variantId }],
-          }),
+          body: JSON.stringify({ items: [{ variantId }] }),
         });
         setCart(updatedCart);
         return updatedCart;
@@ -307,9 +302,7 @@ export function useCart() {
         // API expects: { items: [{ variantId, quantity }] }
         const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/change`, {
           method: 'POST',
-          body: JSON.stringify({
-            items: [{ variantId, quantity }],
-          }),
+          body: JSON.stringify({ items: [{ variantId, quantity }] }),
         });
         setCart(updatedCart);
         return updatedCart;
@@ -347,10 +340,9 @@ export function useCart() {
 
 // Format price for display (Fourthwall returns value in dollars, not cents)
 export function formatPrice(money: { value: number; currency: string }): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: money.currency,
-  }).format(money.value);
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: money.currency }).format(
+    money.value,
+  );
 }
 
 /** Strip product description HTML after the product modal opens in the browser. */
@@ -385,10 +377,7 @@ export function isProductSoldOut(product: FourthwallCatalogItem): boolean {
 
 // Get display name from attribute value (handles both string and object formats)
 export function getAttributeName(attr: FourthwallAttributeValue): string {
-  if (typeof attr === 'string') {
-    return attr;
-  }
-  return attr.name;
+  return typeof attr === 'string' ? attr : attr.name;
 }
 
 // Get swatch color if available (for color attributes)

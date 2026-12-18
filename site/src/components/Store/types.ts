@@ -34,16 +34,8 @@ export interface FourthwallVariant {
   attributes: Record<string, FourthwallAttributeValue>;
   stock: FourthwallStock;
   images: FourthwallImage[];
-  weight?: {
-    value: number;
-    unit: string;
-  };
-  dimensions?: {
-    length: number;
-    width: number;
-    height: number;
-    unit: string;
-  };
+  weight?: { value: number; unit: string };
+  dimensions?: { length: number; width: number; height: number; unit: string };
 }
 
 interface FourthwallCatalogItemBase {
@@ -94,12 +86,7 @@ export interface FourthwallCartVariant {
   attributes?: Record<string, FourthwallAttributeValue>;
   stock?: FourthwallStock;
   images?: FourthwallImage[];
-  product?: {
-    id?: string;
-    name?: string;
-    slug?: string;
-    images?: FourthwallImage[];
-  };
+  product?: { id?: string; name?: string; slug?: string; images?: FourthwallImage[] };
 }
 
 export interface FourthwallCart {
