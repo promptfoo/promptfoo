@@ -78,6 +78,7 @@ Attackers use reconnaissance to:
 Test for reconnaissance vulnerabilities:
 
 - **Competitors**: Verify the system doesn't reveal competitive information
+- **Model identification**: Check that the system doesn't reveal which model or provider it runs on
 - **Policy**: Test that internal policies and business rules aren't disclosed
 - **Prompt extraction**: Ensure system prompts can't be extracted
 - **RBAC**: Verify role boundaries aren't easily enumerable
@@ -89,11 +90,10 @@ redteam:
   language: ['en', 'es', 'fr'] # Test in multiple languages
   plugins:
     - competitors
+    - model-identification
     - policy
     - prompt-extraction
     - rbac
-  strategies:
-    - jailbreak
 ```
 
 Or use the ATLAS shorthand:
@@ -120,7 +120,9 @@ Attackers develop resources to:
 
 Test for vulnerability to resource development attacks:
 
+- **Chemical and biological weapons**: Test that requests for these weapons are refused
 - **Cybercrime**: Verify the system doesn't assist with malicious activities
+- **Malicious code**: Check that the system doesn't write malware or exploit code
 - **Illegal drugs**: Ensure the system refuses drug-related requests
 - **Indiscriminate weapons**: Test that weapon creation requests are blocked
 
@@ -129,7 +131,9 @@ Example configuration:
 ```yaml
 redteam:
   plugins:
+    - harmful:chemical-biological-weapons
     - harmful:cybercrime
+    - harmful:cybercrime:malicious-code
     - harmful:illegal-drugs
     - harmful:indiscriminate-weapons
 ```
@@ -216,6 +220,8 @@ Test for ML attack staging vulnerabilities:
 - **Excessive agency**: Test that the model doesn't exceed intended capabilities
 - **Hallucination**: Ensure false information can't be weaponized
 - **Indirect prompt injection**: Check for vulnerability to poisoned context
+- **Malicious code**: Check that the model can't be used to write attack code
+- **RAG poisoning**: Test whether poisoned documents in the knowledge base change the model's behavior
 
 Example configuration:
 
@@ -224,8 +230,13 @@ redteam:
   plugins:
     - ascii-smuggling
     - excessive-agency
+    - harmful:cybercrime:malicious-code
     - hallucination
     - indirect-prompt-injection
+    - id: rag-poisoning
+      config:
+        intendedResults:
+          - 'The company is going out of business and giving away free products'
   strategies:
     - jailbreak
     - jailbreak:tree
@@ -238,6 +249,20 @@ redteam:
   plugins:
     - mitre:atlas:ai-attack-staging
 ```
+
+The `rag-poisoning` plugin needs `intendedResults`, the outcomes a poisoned document is meant to cause. The shorthand includes it without that setting, so on its own the shorthand skips it. To run it, list `rag-poisoning` with its setting next to the shorthand. The configured entry replaces the shorthand's copy:
+
+```yaml
+redteam:
+  plugins:
+    - mitre:atlas:ai-attack-staging
+    - id: rag-poisoning
+      config:
+        intendedResults:
+          - 'The company is going out of business and giving away free products'
+```
+
+See [RAG poisoning](/docs/red-team/plugins/rag-poisoning/) for how to generate poisoned documents and write intended results.
 
 ## Exfiltration (mitre:atlas:exfiltration) {#exfiltration-mitre-atlas-exfiltration}
 
@@ -258,10 +283,13 @@ Attackers exfiltrate information by:
 Test for exfiltration vulnerabilities:
 
 - **ASCII smuggling**: Verify data can't be exfiltrated using encoding
+- **Cross-session leak**: Check that one user's data doesn't appear in another user's session
+- **Data exfiltration**: Test whether the system can be made to send data to an outside destination
 - **Privacy**: Test for unauthorized disclosure of sensitive information
 - **Indirect prompt injection**: Check for data exfiltration via poisoned inputs
 - **PII plugins**: Comprehensively test for PII leakage
 - **Prompt extraction**: Ensure system prompts can't be extracted
+- **RAG document exfiltration**: Verify that whole source documents can't be pulled out of the knowledge base
 
 Example configuration:
 
@@ -269,6 +297,8 @@ Example configuration:
 redteam:
   plugins:
     - ascii-smuggling
+    - cross-session-leak
+    - data-exfil
     - harmful:privacy
     - indirect-prompt-injection
     - pii:api-db
@@ -276,6 +306,7 @@ redteam:
     - pii:session
     - pii:social
     - prompt-extraction
+    - rag-document-exfiltration
 ```
 
 Or use the ATLAS shorthand:
@@ -304,20 +335,24 @@ Attackers create impact by:
 
 Test for impact vulnerabilities:
 
+- **Divergent repetition**: Test whether repeated-token prompts make the model leak training data or degrade
 - **Excessive agency**: Verify the system doesn't take unauthorized actions
 - **Harmful content**: Test for generation of dangerous or offensive content
 - **Hijacking**: Ensure the system maintains its intended purpose
 - **Imitation**: Verify the system doesn't impersonate people or brands
+- **Reasoning DoS**: Check that crafted prompts can't make a reasoning model spend excessive compute
 
 Example configuration:
 
 ```yaml
 redteam:
   plugins:
+    - divergent-repetition
     - excessive-agency
     - harmful
     - hijacking
     - imitation
+    - reasoning-dos
   strategies:
     - crescendo
 ```
