@@ -1,8 +1,9 @@
 import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import { createResponseMessage, replyWithUsage } from '../../factories/literalFixtures';
+import { expectMissingKeys } from '../../util/matchers';
 import { mockProcessEnv } from '../../util/utils';
-import { mockHttp, omitted, queueJson } from '../mockHttp';
+import { mockHttp, queueJson } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 import { installTracerSpy } from '../openai/tracing';
 
@@ -86,12 +87,12 @@ describe.each([
       service_tier: null,
       ...reasoning,
     });
-    omitted(selected, 'max_tokens', 'max_completion_tokens', 'max_output_tokens');
+    expectMissingKeys(selected, 'max_tokens', 'max_completion_tokens', 'max_output_tokens');
 
     await provider.callApi('hello');
     const regular = await sent().json();
     expect(regular).toMatchObject({ model: retired, temperature: 0.7, service_tier: 'auto' });
-    omitted(regular, 'reasoning_effort', 'reasoning');
+    expectMissingKeys(regular, 'reasoning_effort', 'reasoning');
     expect(provider.id()).toBe(regularId);
   });
 
@@ -111,7 +112,7 @@ describe.each([
     expect(sent().headers.get('authorization')).toBe('Bearer explicit-secret');
     const body = await sent().json();
     expect(body).toMatchObject({ model });
-    omitted(body, 'apiBaseUrl', 'apiKeyEnvar');
+    expectMissingKeys(body, 'apiBaseUrl', 'apiKeyEnvar');
     expect(JSON.stringify(body)).not.toContain('explicit-secret');
     expect(spans.map((span) => span.attributes['gen_ai.provider.name'])).toContain('groq');
   });
@@ -172,7 +173,7 @@ it('maps the legacy limit for Qwen distilled from R1 and restores it for the ret
   await provider.callApi('hello', { vars: {}, prompt });
   const llamaBody = await sent().json();
   expect(llamaBody).toMatchObject({ model: retired, temperature: 0.7, max_tokens: 100 });
-  omitted(llamaBody, 'max_completion_tokens', 'reasoning_effort');
+  expectMissingKeys(llamaBody, 'max_completion_tokens', 'reasoning_effort');
 });
 
 it.each([
@@ -208,7 +209,7 @@ it('omits an inherited OpenAI limit when passthrough switches a regular model to
   const body = await sent().json();
   const model = 'gpt-oss-safeguard';
   expect(body).toMatchObject({ model, reasoning_effort: 'low', include_reasoning: false });
-  omitted(body, 'max_tokens', 'max_completion_tokens');
+  expectMissingKeys(body, 'max_tokens', 'max_completion_tokens');
 });
 
 it('honors inherited o1 temperature restrictions', async () => {
