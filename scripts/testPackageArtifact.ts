@@ -981,7 +981,6 @@ for (const result of results) {
   const runChecks = async (mode: string) => {
     for (const format of ['esm', 'cjs']) {
       await runAsync(process.execPath, [scriptPath, mode, format], consumerDir, {
-        NODE_PATH: '',
         ...fixtureEnv(configDir),
         PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
       });
@@ -1129,7 +1128,6 @@ function optionalScriptChecks(
     for (const format of ['esm', 'cjs']) {
       console.log(
         await runAsync(process.execPath, [script, format, state], consumerDir, {
-          NODE_PATH: '',
           ...env,
           ...fixtureEnv(configDir),
         }),
