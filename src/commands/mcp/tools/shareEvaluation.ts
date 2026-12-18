@@ -147,24 +147,26 @@ export function registerShareEvaluationTool(server: McpServer) {
           );
         }
 
-        // Check if evaluation has already been shared (only for cloud)
-        let existingUrl: string | null = null;
-        if (cloudConfig.isEnabled() && !overwrite) {
-          const alreadyShared = await hasEvalBeenShared(evalRecord);
-          if (alreadyShared && evalId) {
-            existingUrl = await getShareableUrl(evalRecord, evalId, showAuth);
-            if (existingUrl) {
-              const shareData = {
-                url: existingUrl,
-                evalId,
-                createdAt: evalRecord.createdAt,
-                description: evalRecord.description,
-                isExisting: true,
-                message: 'Evaluation already shared',
-              };
-              return createToolResponse('share_evaluation', true, shareData);
-            }
+        if (cloudConfig.isEnabled() && !overwrite && (await hasEvalBeenShared(evalRecord))) {
+          const existingUrl = await getShareableUrl(evalRecord, evalRecord.id, showAuth);
+          if (!existingUrl) {
+            return createToolResponse(
+              'share_evaluation',
+              false,
+              { evalId: evalRecord.id },
+              'Could not build a link for the existing evaluation. Nothing was uploaded.',
+            );
           }
+
+          return createToolResponse('share_evaluation', true, {
+            url: existingUrl,
+            shareUrl: existingUrl,
+            evalId: evalRecord.id,
+            createdAt: evalRecord.createdAt,
+            description: evalRecord.description,
+            isExisting: true,
+            message: 'Evaluation already shared',
+          });
         }
 
         // Create new shareable URL
