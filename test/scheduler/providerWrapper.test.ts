@@ -149,6 +149,16 @@ it('preserves unrelated failures without throttling the provider', async () => {
     error: 'Your prepayment credits are depleted. Adding funds gives higher rate limits.',
     metadata: { http: { status: 402, statusText: 'Payment Required' } },
   });
+  await expectAttempts(
+    Object.assign(new Error('402 Insufficient credits. Add more at higher rate limits'), {
+      status: 402,
+    }),
+  );
+  await expectAttempts(
+    Object.assign(new Error('402 Insufficient credits. Add more at higher rate limits'), {
+      statusCode: 402,
+    }),
+  );
   expect(Object.values(registry.getMetrics())).toMatchObject([{ rateLimitHits: 0 }]);
 });
 

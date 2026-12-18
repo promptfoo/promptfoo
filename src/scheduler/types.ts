@@ -34,7 +34,18 @@ export interface RateLimitExecuteOptions<T> {
   canRetry?: () => boolean;
 }
 
+function hasHttp402ErrorStatus(error: Error | undefined): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const { status, statusCode } = error as { status?: unknown; statusCode?: unknown };
+  return status === 402 || statusCode === 402;
+}
+
 export function isRateLimitError(error: Error | undefined): boolean {
+  if (hasHttp402ErrorStatus(error)) {
+    return false;
+  }
   const rawMessage = error?.message ?? '';
   if (isPaymentRequiredErrorMessage(rawMessage)) {
     return false;
@@ -71,7 +82,8 @@ export function isProviderResponseRateLimited(
   if (
     result?.metadata?.rateLimitRetryable === false ||
     result?.metadata?.rateLimitKind === 'quota' ||
-    result?.metadata?.http?.status === 402
+    result?.metadata?.http?.status === 402 ||
+    hasHttp402ErrorStatus(error)
   ) {
     return false;
   }
