@@ -417,6 +417,11 @@ describe('TestSuiteSchema extensions', () => {
       'file://hooks.js:run',
       'file://./relative.ts:run',
       'file:///absolute.mjs:run',
+      'file://C:/path/to/file.py:run',
+      'file://C:\\path\\to\\file.js:run',
+      'file://d:/path/to/file.mjs:run',
+      'file:///C:/path/to/file.js:run',
+
       'file://hooks.cjs:run',
     ];
     expect(TestSuiteSchema.parse({ ...suite, extensions }).extensions).toEqual(extensions);
@@ -426,6 +431,12 @@ describe('TestSuiteSchema extensions', () => {
     ['path/to/file.py:function_name', 'Missing file:// prefix'],
     ['file://path/to/file.txt:function_name', 'Invalid file extension'],
     ['file://path/to/file.py', 'Missing function name'],
+    ['hooks', 'Missing protocol and selector'],
+    ['file://C:/path/to/file.py', 'Missing selector on Windows'],
+    ['file://C:/path/to/file.txt:run', 'Wrong file type on Windows'],
+    ['file://C:/path/to/file.py:run:extra', 'Extra selector on Windows'],
+    ['file:///C:/path/to/file.py', 'Missing selector on a canonical URL'],
+
     ['file://path/to/file.py:', 'Empty function name'],
     ['file://:function_name', 'Missing file path'],
     ['file://path/to/file.py:function_name:extra_arg', 'Extra argument'],
