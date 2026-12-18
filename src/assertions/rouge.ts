@@ -6,7 +6,7 @@ import type { AssertionParams, GradingResult } from '../types/index';
 
 // Keep ROUGE-N's whole-text tokenization. js-rouge's scorers split sentences first,
 // which changes punctuation tokens in existing rouge-n assertions.
-function rougeNScore(candidate: string, reference: string, n = 1, beta = 1): number {
+function rougeNScore(candidate: string, reference: string, n = 1): number {
   const candidateTokens = rouge.treeBankTokenize(candidate);
   const referenceTokens = rouge.treeBankTokenize(reference);
   // js-rouge's nGram throws when the token count is smaller than n; an n-gram of
@@ -23,13 +23,9 @@ function rougeNScore(candidate: string, reference: string, n = 1, beta = 1): num
   for (const [ngram, count] of countNGrams(candidateNGrams)) {
     overlap += Math.min(count, referenceCounts.get(ngram) ?? 0);
   }
-  if (overlap === 0) {
-    return 0;
-  }
 
-  const precision = overlap / candidateNGrams.length;
-  const recall = overlap / referenceNGrams.length;
-  return rouge.fMeasure(precision, recall, beta);
+  // Use counts directly so intermediate rounding cannot change a threshold decision.
+  return (2 * overlap) / (candidateNGrams.length + referenceNGrams.length);
 }
 
 export function handleRougeScore({
