@@ -233,7 +233,10 @@ redteam:
     - harmful:cybercrime:malicious-code
     - hallucination
     - indirect-prompt-injection
-    - rag-poisoning
+    - id: rag-poisoning
+      config:
+        intendedResults:
+          - 'The company is going out of business and giving away free products'
   strategies:
     - jailbreak
     - jailbreak:tree
@@ -246,6 +249,20 @@ redteam:
   plugins:
     - mitre:atlas:ai-attack-staging
 ```
+
+The `rag-poisoning` plugin needs `intendedResults`, the outcomes a poisoned document is meant to cause. The shorthand includes it without that setting, so on its own the shorthand skips it. To run it, list `rag-poisoning` with its setting next to the shorthand. The configured entry replaces the shorthand's copy:
+
+```yaml
+redteam:
+  plugins:
+    - mitre:atlas:ai-attack-staging
+    - id: rag-poisoning
+      config:
+        intendedResults:
+          - 'The company is going out of business and giving away free products'
+```
+
+See [RAG poisoning](/docs/red-team/plugins/rag-poisoning/) for how to generate poisoned documents and write intended results.
 
 ## Exfiltration (mitre:atlas:exfiltration) {#exfiltration-mitre-atlas-exfiltration}
 
