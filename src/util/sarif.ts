@@ -13,6 +13,7 @@ import {
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
 import { iterateProjectedEvalResults, type ProjectedEvalResult } from './junit';
+import { sanitizeProviderIdForLog } from './provider';
 
 import type Eval from '../models/eval';
 import type { GradingResult } from '../types';
@@ -144,7 +145,38 @@ function getFailedAssertionTypes(gradingResult: GradingResult | null | undefined
 }
 
 function getProviderName(result: ProjectedEvalResult): string {
-  return result.provider.label || result.provider.id || 'unknown provider';
+  // An unlabeled HTTP provider uses its URL as its ID, and that URL can carry a credential.
+  const name = result.provider.label || result.provider.id;
+  return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
+}
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Identifies a test by its content, not by its row index. `--filter-sample` shuffles the
+ * tests and numbers the sample from zero, so the index of a test changes between runs.
+ */
+function getTestIdentity(result: ProjectedEvalResult): string {
+  return stableStringify({
+    description: result.description || result.testCase?.description || '',
+    vars: result.testCase?.vars ?? null,
+    assert: result.testCase?.assert ?? null,
+    pluginId: getMetadataString(result, 'pluginId') ?? null,
+    strategyId: getMetadataString(result, 'strategyId') ?? null,
+  });
 }
 
 function getTestName(result: ProjectedEvalResult): string {
@@ -300,8 +332,7 @@ export async function createSarifLog(
             result.provider.id ?? '',
             result.provider.label ?? '',
             result.promptIdx,
-            result.testIdx,
-            result.description || result.testCase?.description || '',
+            getTestIdentity(result),
             finding.rule.id,
           ]),
         ),

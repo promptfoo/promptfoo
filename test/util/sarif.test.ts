@@ -181,26 +181,47 @@ describe('createSarifLog', () => {
   });
 
   it('keeps fingerprints stable across runs and distinct across tests', async () => {
-    const build = async () => {
+    const build = async (attacks: string[]) => {
       const record = new Eval({});
-      for (const testIdx of [0, 1]) {
+      for (const [testIdx, attack] of attacks.entries()) {
         await add(
           record,
           failedAssertion('promptfoo:redteam:pii', {
             testIdx,
-            testCase: { metadata: { pluginId: 'pii:direct' } },
+            vars: { prompt: attack },
+            testCase: { vars: { prompt: attack }, metadata: { pluginId: 'pii:direct' } },
           }),
         );
       }
-      return (await createSarifLog(record)).runs[0].results.map(
+      const hashes = (await createSarifLog(record)).runs[0].results.map(
         (result) => result.partialFingerprints.promptfooResultHash,
       );
+      return Object.fromEntries(attacks.map((attack, index) => [attack, hashes[index]]));
     };
 
-    const first = await build();
-    const second = await build();
-    expect(first).toEqual(second);
-    expect(new Set(first).size).toBe(2);
+    const first = await build(['attack a', 'attack b']);
+    expect(await build(['attack a', 'attack b'])).toEqual(first);
+    expect(new Set(Object.values(first)).size).toBe(2);
+    // --filter-sample shuffles the tests and numbers the sample from zero.
+    const sampled = await build(['attack b', 'attack a']);
+    expect(sampled).toEqual(first);
+    expect((await build(['attack c']))['attack c']).not.toBe(first['attack a']);
+  });
+
+  it('redacts a credential in an unlabeled provider URL', async () => {
+    const record = new Eval({});
+    await add(
+      record,
+      failedAssertion('contains', {
+        provider: { id: 'https://api.example.com/v1/chat?api_key=sk-private-credential' },
+      }),
+    );
+    const sarif = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    const serialized = JSON.stringify(sarif);
+    expect(serialized).not.toContain('sk-private-credential');
+    const [result] = sarif.runs[0].results;
+    expect(result.properties.provider).toContain('https://api.example.com/v1/chat');
+    expect(result.message.text).toContain('https://api.example.com/v1/chat');
   });
 
   it('writes an empty run when every test passes', async () => {
