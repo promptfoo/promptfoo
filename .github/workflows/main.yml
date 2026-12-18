@@ -142,9 +142,20 @@ jobs:
           ${{ matrix.node == '26.x' && 'npm rebuild better-sqlite3' || '' }}
 
       - name: Test
+        id: unit-tests
+        env:
+          PROMPTFOO_TEST_REPORT: ${{ matrix.shard && 'vitest-shard.json' || '' }}
         run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts' || '' }}
         # Preserve npm's -- separator on Windows so Vitest receives shards and exclusions.
         shell: bash
+
+      - name: Show the first failing assertion in the Windows shard summary
+        if: failure() && matrix.shard && steps.unit-tests.outcome == 'failure'
+        continue-on-error: true
+        uses: Mattbusel/throng/actions/test-summary@85ff35867eba4697c827a4be3665881f27633051
+        with:
+          report: vitest-shard.json
+          token: ''
 
       - name: Test process fixtures without parallel workers
         shell: bash
