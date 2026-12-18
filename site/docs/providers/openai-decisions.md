@@ -70,7 +70,7 @@ npx promptfoo@latest eval --no-cache -o results.json
 | `maxRetries`                                       | HTTP retry limit. Set to `0` to disable retries.                                                                                |
 | `cost`, `inputCost`, `outputCost`                  | Optional per-token prices. Set `cost` for a flat rate, or both `inputCost` and `outputCost`, to enable a cost estimate.         |
 
-Other services that implement the same `/v1/decisions` endpoint work through `apiBaseUrl`. For example, [Nace's Drex](https://console.nace.ai/docs/drex/guides/openai-compatible-decisions):
+Other services that implement the same `/v1/decisions` endpoint work through `apiBaseUrl`, as a provider or as the grader. For example, [Nace's Drex](https://console.nace.ai/docs/drex/guides/openai-compatible-decisions) works as a cheap, consistent `llm-rubric` grader: it bills input tokens only, and repeated runs grade the same output with the same probability. Use the entry below as a provider, or as `defaultTest.options.provider` to grade:
 
 ```yaml
 providers:
