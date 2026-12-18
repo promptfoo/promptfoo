@@ -90,3 +90,62 @@ it('copies and filters using full serialized content even when the row is collap
   );
   expect(screen.getByText(content)).toBeVisible();
 });
+
+it.each([
+  'javascript:globalThis.metadataProbe = true',
+  ' \u0000JaVaScRiPt:globalThis.metadataProbe = true',
+  'java\tscript:globalThis.metadataProbe = true',
+  'java\nscript:globalThis.metadataProbe = true',
+  'data:text/html,<script>globalThis.metadataProbe = true</script>',
+  'file:///private/file',
+  'mailto:user@example.com',
+  's3://bucket/key',
+  'vscode://file/private/file',
+  'blob:https://example.com/id',
+  'ftp://example.com/file',
+  '//example.com/path',
+])('renders non-HTTP metadata as text: %j', (value) => {
+  renderWithProviders(<MetadataPanel {...props()} metadata={{ source: value }} />);
+  const cell = screen.getByText('source').nextElementSibling;
+  expect(cell?.textContent).toBe(value);
+  expect(cell?.querySelector('a')).toBeNull();
+});
+
+it.each([
+  'http://example.com/path?query=value#fragment',
+  'HTTPS://example.com/path with spaces',
+  ' \nhttps://example.com/path\t',
+  'ht\ttps://example.com/path',
+])('keeps parsed HTTP(S) links clickable: %j', (value) => {
+  renderWithProviders(<MetadataPanel {...props()} metadata={{ source: value }} />);
+  const link = screen.getByRole('link');
+  expect(link).toHaveAttribute('href', value);
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+});
+
+it.each(['This is a very long string. '.repeat(50), `data:text/plain,${'x'.repeat(400)}`])(
+  'keeps long text inspectable, copyable and filterable',
+  async (longString) => {
+    const user = userEvent.setup();
+    const panel = { ...props(), metadata: { longKey: longString } };
+    const { rerender } = renderWithProviders(<MetadataPanel {...panel} />);
+    const truncatedValue = screen.getByText((content) => content.endsWith('...'));
+    expect(truncatedValue.textContent?.length).toBeLessThanOrEqual(300);
+    await user.click(truncatedValue);
+    expect(panel.onMetadataClick).toHaveBeenCalledWith('longKey');
+    rerender(
+      <MetadataPanel
+        {...panel}
+        expandedMetadata={{ longKey: { expanded: true, lastClickTime: 0 } }}
+      />,
+    );
+    const fullValue = screen.getByText((content) => content.includes(longString.substring(0, 50)));
+    expect(fullValue.textContent).toBe(longString);
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Copy metadata value for longKey' }));
+    expect(panel.onCopy).toHaveBeenCalledWith('longKey', longString);
+    await user.click(screen.getByRole('button', { name: 'Filter by longKey' }));
+    expect(panel.onApplyFilter).toHaveBeenCalledWith('longKey', longString);
+  },
+);
