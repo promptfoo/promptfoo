@@ -743,23 +743,32 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 // Keep the original input identity only when redaction would lose it. Never store
-// the original variables alongside the sanitized test case.
+// the original values alongside the sanitized test case.
 export function sanitizeResultTestCase(
   testCase: AtomicTestCase,
   metadata: EvaluateResult['metadata'],
 ) {
   const sanitized = sanitizeForDbWithSecrets(testCase);
-  if (isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
+  const hashes: { testVarsHash?: string; providerOutputHash?: string } = {};
+  if (!isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
+    hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
+  }
+  if (!isDeepStrictEqual(testCase?.providerOutput, sanitized?.providerOutput)) {
+    hashes.providerOutputHash = hash(
+      'sha256',
+      stableStringify(sanitizeForDb(testCase.providerOutput) ?? null),
+    );
+  }
+  if (!hashes.testVarsHash && !hashes.providerOutputHash) {
     return { testCase: sanitized, metadata };
   }
-  const testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
   return {
     testCase: sanitized,
     metadata: {
       ...metadata,
       [PROMPTFOO_METADATA_KEY]: {
         ...asRecord(metadata?.[PROMPTFOO_METADATA_KEY]),
-        testVarsHash,
+        ...hashes,
       },
     },
   };

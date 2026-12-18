@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
@@ -280,6 +280,57 @@ describe('createSarifLog', () => {
     expect.soft(await fingerprint('first {{input}}', 0)).toBe(original);
     expect(await fingerprint('second {{input}}', 1)).not.toBe(original);
   });
+
+  it('omits webhook credentials from failures and evaluation errors', async () => {
+    const record = new Eval({});
+    const provider = {
+      id: 'webhook:https://private-user:private-password@host/hook?token=private-token',
+    };
+    await add(record, failedAssertion('equals', { provider }));
+    await add(record, {
+      ...privateRow,
+      provider,
+      testIdx: 1,
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      error: 'request failed',
+    });
+    const log = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(log)).not.toMatch(/private-user|private-password|private-token/);
+    expect(log.runs[0].results.map((row) => row.properties.provider)).toEqual([
+      'webhook',
+      'webhook',
+    ]);
+  });
+
+  it.each([false, true])(
+    'identifies precomputed outputs before stripping (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, [privateRow.prompt]) : new Eval({});
+      const outputs = ['a', 'b', 'a'].map((letter) =>
+        Buffer.from(letter.repeat(60)).toString('base64'),
+      );
+      for (const [testIdx, providerOutput] of outputs.entries()) {
+        await add(record, failedAssertion('equals', { testIdx, testCase: { providerOutput } }));
+      }
+      if (persisted) {
+        expect((await record.getResults()).map((row) => row.testCase.providerOutput)).toEqual(
+          Array(3).fill('[REDACTED]'),
+        );
+      }
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'true');
+      const log = await createSarifLog(record);
+      const [first, second, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+      expect(first).toEqual(repeated);
+      expect(first).not.toEqual(second);
+      for (const output of outputs) {
+        expect(JSON.stringify(log)).not.toContain(output);
+      }
+    },
+  );
 
   it('omits executable provider commands from all SARIF fields', async () => {
     const record = new Eval({});

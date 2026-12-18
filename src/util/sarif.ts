@@ -149,6 +149,10 @@ function getFailedAssertionTypes(gradingResult: GradingResult | null | undefined
 function getProviderName(result: ProjectedEvalResult): string {
   // An unlabeled HTTP provider uses its URL as its ID, and that URL can carry a credential.
   const name = result.provider.label || result.provider.id;
+  // Webhook URLs can contain credentials in the authority, path, or query.
+  if (name?.startsWith('webhook:')) {
+    return 'webhook';
+  }
   // Executable IDs contain the full command, including any credentials in arguments.
   if (name?.startsWith('exec:')) {
     return 'exec';
@@ -164,6 +168,7 @@ function getTestIdentity(result: ProjectedEvalResult): string {
   return stableStringify({
     description: result.description || result.testCase?.description || '',
     vars: result.testVarsHash,
+    providerOutput: result.providerOutputHash,
     assert: result.testCase?.assert ?? null,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
     strategyId: getMetadataString(result, 'strategyId') ?? null,
@@ -282,7 +287,7 @@ export async function createSarifLog(
   const configUri = options.configPath ? toArtifactUri(options.configPath) : undefined;
 
   for await (const result of iterateProjectedEvalResults(evalRecord, {
-    includeTestVarsHash: true,
+    includeTestHashes: true,
   })) {
     if (result.success) {
       continue;
