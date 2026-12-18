@@ -435,6 +435,13 @@ export const providerMap: ProviderFactory[] = [
       return new A2AProvider(providerPath, providerOptions);
     },
   },
+  {
+    test: (providerPath: string) => providerPath === 'throng' || providerPath.startsWith('throng:'),
+    create: async (providerPath: string) => {
+      const { ThrongProvider } = await import('./throng');
+      return new ThrongProvider(providerPath);
+    },
+  },
   createScriptBasedProviderFactory('exec', null, ScriptCompletionProvider),
   createScriptBasedProviderFactory('golang', 'go', GolangProvider),
   createScriptBasedProviderFactory('python', 'py', PythonProvider),

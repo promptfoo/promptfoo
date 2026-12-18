@@ -124,6 +124,7 @@ type EnvVars = {
   PROMPTFOO_AUTHOR?: string;
   PROMPTFOO_CACHE_MAX_FILE_COUNT?: number;
   PROMPTFOO_CACHE_MAX_SIZE?: number;
+  PROMPTFOO_THRONG_ROOT?: string;
   PROMPTFOO_CACHE_PATH?: string;
   PROMPTFOO_CACHE_TTL?: number;
   PROMPTFOO_CACHE_TYPE?: 'memory' | 'disk';
