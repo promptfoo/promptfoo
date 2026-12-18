@@ -670,17 +670,21 @@ export interface GradingResult {
     // keep the flattened reading. Absent on a purely flattened or
     // purely raw list (see componentResultsFlattened).
     componentResultsRawEntries?: number[];
-    // Indexes of root component entries that are flattened copies
-    // retained after a custom scoring function ran, recorded by
-    // AssertionsResult.testResult() whether or not the scorer changed
-    // the list: editing a copy in place breaks the content match copy
-    // quotas rely on just as filtering the copy out does. Summaries
-    // skip exactly those entries instead of inferring copy quotas from
-    // the retained groups, which would consume an independent
-    // identical sibling when the scorer filtered the copy itself out.
-    // Absent on a purely raw list (see componentResultsFlattened) and
-    // on results no scoring function ran on, where quota inference
-    // still applies.
+    // Indexes of root component entries that are flattened copies,
+    // recorded by AssertionsResult.testResult() whether or not a
+    // custom scoring function ran or changed the list: editing a
+    // copy in place breaks the content match copy quotas rely on
+    // just as filtering the copy out does, and an unscored aggregate
+    // result embedded as a component of an outer aggregation, as
+    // when a JS grader returns a runAssertions result, is otherwise
+    // indistinguishable from a raw list a custom grader returned.
+    // Summaries skip exactly those entries instead of inferring copy
+    // quotas from the retained groups, which would consume an
+    // independent identical sibling when the scorer filtered the
+    // copy itself out. Absent on a purely raw list (see
+    // componentResultsFlattened), on an unscored result that emitted
+    // no copies, and on results stored before this recording, where
+    // quota inference still applies.
     componentResultsCopyEntries?: number[];
     // The same recorded copy roles for nested component lists inside
     // the root list, keyed by the holding entry's index path from the
@@ -691,8 +695,9 @@ export interface GradingResult {
     // returns a fresh wrapper holding the flattened list it received
     // relocates its copies under a raw group; summaries skip exactly
     // the recorded entries in each listed list instead of inferring
-    // quotas, or reading the list as raw, there. Absent when no
-    // retained nested list needed recording.
+    // quotas, or reading the list as raw, there. Recorded on an
+    // unscored aggregate root for the same reason as the root roles.
+    // Absent when no retained nested list needed recording.
     componentResultsNestedCopyEntries?: Record<string, number[]>;
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)

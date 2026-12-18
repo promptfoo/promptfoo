@@ -1707,6 +1707,169 @@ describe('calculateGraderCalibration', () => {
     }
   });
 
+  it('records flattening provenance for an unscored aggregate root', async () => {
+    // A JS grader can return a runAssertions result containing an
+    // assert-set, with no assertScoringFunction at either level. That
+    // embedded result's root list was already flattened, but it carries
+    // neither assertionSet metadata nor recorded copy indexes, so
+    // summaries read it as a raw list and score both the classifier
+    // beneath the set and its flattened sibling. The same holds for a
+    // plain group in place of the set. One correct nested classifier
+    // plus one incorrect top-level classifier is 2 scored at accuracy
+    // 1 / 2, not 3 at 2 / 3, before and after a JSON round trip.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const group = (): GradingResult => ({
+      pass: true,
+      score: 1,
+      reason: 'group ok',
+      componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+    });
+    async function embeddedResult(first: GradingResult) {
+      const inner = new AssertionsResult({});
+      inner.addResult({ index: 0, result: first });
+      const innerResult = await inner.testResult();
+      expect(innerResult.metadata?.componentResultsCopyEntries).toEqual([1]);
+      const parent = new AssertionsResult({});
+      parent.addResult({ index: 0, result: innerResult });
+      parent.addResult({
+        index: 1,
+        result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+      });
+      return parent.testResult();
+    }
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    for (const first of [await set.testResult(), group()]) {
+      const parentResult = await embeddedResult(first);
+      for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.excludedAssertions).toBe(0);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+      }
+    }
+  });
+
+  it('records nothing for an unscored result that emitted no copies', async () => {
+    // A flat unscored result holds no duplicate occurrence, so it
+    // records no copy roles at the root and none nested either. Its
+    // metadata stays exactly as it was, before and after a JSON
+    // round trip, and both classifiers still score once.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const root = new AssertionsResult({});
+    root.addResult({
+      index: 0,
+      result: classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+    });
+    root.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const rootResult = await root.testResult();
+    for (const candidate of [rootResult, JSON.parse(JSON.stringify(rootResult))]) {
+      expect(candidate.metadata).toBeUndefined();
+      expect(candidate.metadata?.componentResultsCopyEntries).toBeUndefined();
+      expect(candidate.metadata?.componentResultsNestedCopyEntries).toBeUndefined();
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
+  it('records nested copy roles for an unscored aggregate root', async () => {
+    // The retained first entry is itself an unscored aggregate whose
+    // own list holds a group beside the flattened copy of the
+    // classifier beneath it. The outer unscored root records that
+    // nested role under the first entry path, beside its own root
+    // roles, so summaries skip both copies. One correct nested
+    // classifier plus one incorrect top level classifier is 2
+    // scored at accuracy 1 / 2, before and after a JSON round trip.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const inner = new AssertionsResult({});
+    inner.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    const innerResult = await inner.testResult();
+    expect(innerResult.metadata?.componentResultsCopyEntries).toEqual([1]);
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: innerResult });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult();
+    expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([1, 2]);
+    expect(parentResult.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [1] });
+    expect(parentResult.componentResults?.[0].componentResults?.[1].reason).toBe('pass');
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      expect(candidate.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [1] });
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
   it('ignores skipped subtrees when resolving retained copy roles', async () => {
     // The assert-set holds a custom grader group with one correct
     // classifier, beside an incorrect standalone classifier. A scorer
@@ -1793,6 +1956,36 @@ describe('calculateGraderCalibration', () => {
     }));
     expect(parentResult.pass).toBe(true);
     expect(parentResult.reason).toBe('custom scoring');
+  });
+
+  it('reuses occurrence roots for aliases of the same grading result', async () => {
+    // A custom grader can reuse one child object throughout its
+    // component list. Flattening emits a copy per alias, and every
+    // copy resolves to the same canonical child, so resolving copy
+    // roles must compute that child's occurrence roots once rather
+    // than rescanning every alias per copy: the rescanning version
+    // is quadratic in the alias count and takes minutes at this
+    // width, so the test timeout is the regression check.
+    const child: GradingResult = { pass: true, score: 1, reason: 'child ok' };
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: Array.from({ length: 20_000 }, () => child),
+      },
+    });
+    const parentResult = await parent.testResult(async () => ({
+      pass: true,
+      score: 1,
+      reason: 'custom scoring',
+    }));
+    expect(parentResult.pass).toBe(true);
+    expect(parentResult.metadata?.componentResultsCopyEntries).toHaveLength(20_000);
+    expect(parentResult.metadata?.componentResultsCopyEntries?.[0]).toBe(1);
+    expect(parentResult.metadata?.componentResultsCopyEntries?.at(-1)).toBe(20_000);
   });
 
   it('does not serialize every subtree for deeply nested grader results', () => {

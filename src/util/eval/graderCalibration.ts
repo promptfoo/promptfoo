@@ -580,12 +580,12 @@ export class GraderCalibrationCalculator {
         const childPath = nodePath ? `${nodePath}.${index}` : `${index}`;
         // Recorded copy roles for this entry's own list come from the
         // root record's nested map, which a scorer run at the root
-        // refreshed, or from the entry's own metadata, which a scorer
-        // run on the entry itself recorded. Either replaces quota
-        // inference for that list; a raw marker on the entry means its
-        // list was never flattened at all. A nested map the entry
-        // itself owns, recorded by a scorer run inside a custom
-        // grader result this entry came from, is rebased under this
+        // refreshed, or from the entry's own metadata, recorded when
+        // the entry was itself an aggregate root, with or without a
+        // scorer. Either replaces quota inference for that list; a
+        // raw marker on the entry means its list was never flattened
+        // at all. A nested map the entry itself owns, recorded inside
+        // a custom grader result this entry came from, is rebased under this
         // entry's path and carried into its subtree, so wrapper copy
         // roles recorded there survive outer aggregation. Roles the
         // outer record already carries for a path win, since that

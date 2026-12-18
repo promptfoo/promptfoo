@@ -315,13 +315,42 @@ function retainedCopyEntryIndexes(
     }
     return roots;
   }
+  // Occurrence roots are computed once per canonical identity: a
+  // grader that reuses one child object throughout its component
+  // list emits a copy per alias, every copy resolves to that same
+  // canonical child, and rescanning all of its occurrences per copy
+  // is quadratic in the alias count. The cached candidate roots are
+  // copied per candidate, since each candidate's undecided set is
+  // mutated as decisions land; a genuine root is never the candidate
+  // itself, so it needs no per-candidate adjustment.
+  const occurrenceRootsCache = new Map<
+    GradingResult,
+    { candidateRoots: Set<number>; hasGenuineRoot: boolean }
+  >();
+  function cachedOccurrenceRoots(canonical: GradingResult): {
+    candidateRoots: Set<number>;
+    hasGenuineRoot: boolean;
+  } {
+    let cached = occurrenceRootsCache.get(canonical);
+    if (!cached) {
+      const roots = occurrenceRoots(canonical);
+      cached = {
+        candidateRoots: new Set([...roots].filter((root) => candidateSet.has(root))),
+        hasGenuineRoot: [...roots].some((root) => !candidateSet.has(root)),
+      };
+      occurrenceRootsCache.set(canonical, cached);
+    }
+    return cached;
+  }
   const undecidedRoots = new Map<number, Set<number>>();
   const dependents = new Map<number, number[]>();
   const decisionQueue: { index: number; skipped: boolean }[] = [];
   for (const index of candidateIndexes) {
-    const roots = occurrenceRoots(canonicalFlattenedEntry(components[index], resolveIdentity));
-    roots.delete(index);
-    const candidateRoots = new Set([...roots].filter((root) => candidateSet.has(root)));
+    const cached = cachedOccurrenceRoots(
+      canonicalFlattenedEntry(components[index], resolveIdentity),
+    );
+    const candidateRoots = new Set(cached.candidateRoots);
+    candidateRoots.delete(index);
     undecidedRoots.set(index, candidateRoots);
     for (const root of candidateRoots) {
       let list = dependents.get(root);
@@ -331,7 +360,7 @@ function retainedCopyEntryIndexes(
       }
       list.push(index);
     }
-    if (roots.size > candidateRoots.size) {
+    if (cached.hasGenuineRoot) {
       // An occurrence under a genuine entry settles this copy as
       // redundant whatever the other copies decide.
       decisionQueue.push({ index, skipped: true });
@@ -1061,6 +1090,39 @@ export class AssertionsResult {
         this.result.pass = false;
         this.result.score = 0;
         this.result.reason = `Scoring function error: ${(err as Error).message}`;
+      }
+    } else if (flattenedCopyOrigins.size > 0) {
+      // No scoring function ran, so the flattened list stands as
+      // emitted. Record its copy roles anyway: this result can be
+      // embedded as a component of an outer aggregation, as when a
+      // JS grader returns a runAssertions result containing an
+      // assert-set, and without recorded roles summaries cannot
+      // tell this already flattened list from a raw list a custom
+      // grader returned, so they score both a nested classifier and
+      // its flattened sibling. A result that emitted no copies
+      // holds no duplicate occurrence and records nothing, keeping
+      // its metadata as it was. Nested lists inside the retained
+      // entries get the same recording a scorer run would leave.
+      const copyEntryIndexes = retainedCopyEntryIndexes(flattenedComponentResults, (entry) =>
+        flattenedCopyOrigins.has(entry),
+      );
+      const nestedCopyEntries = nestedCopyEntryIndexes(
+        flattenedComponentResults,
+        copyEntryIndexes,
+        new Set(),
+        identityResolve,
+      );
+      if (copyEntryIndexes.length > 0 || Object.keys(nestedCopyEntries).length > 0) {
+        this.result = {
+          ...this.result,
+          metadata: {
+            ...this.result.metadata,
+            componentResultsCopyEntries: copyEntryIndexes,
+            ...(Object.keys(nestedCopyEntries).length > 0 && {
+              componentResultsNestedCopyEntries: nestedCopyEntries,
+            }),
+          },
+        };
       }
     }
 
