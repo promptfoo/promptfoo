@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 
+import { z } from 'zod';
 import { loadFromJavaScriptFile } from '../assertions/utils';
 import cliState from '../cliState';
 import { getEnvBool, getEnvInt } from '../envars';
@@ -14,7 +15,7 @@ import { extractJsonObjects, safeJsonStringify } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
 import { callProviderWithContext, getAndCheckProvider } from './providers';
-import { graderFail, normalizeMatcherTokenUsage } from './shared';
+import { graderFail, normalizeMatcherTokenUsage, tryParse } from './shared';
 
 import type {
   ApiProvider,
@@ -756,14 +757,34 @@ async function buildGradingProviderPrompt(
   };
 }
 
+const binaryVerdict = z.strictObject({
+  pass: z.boolean(),
+  reason: z.string().regex(/\S/),
+});
+
 export function parseJsonGradingResponse(
   label: string,
   resp: ProviderResponse,
+  binary = false,
 ): {
   parsed?: Partial<GradingResult> & Record<string, unknown>;
   failure?: Omit<GradingResult, 'assertion'>;
 } {
   const failWithTokens = (reason: string) => graderFailureFromResponse(reason, resp);
+
+  if (binary) {
+    const result = binaryVerdict.safeParse(
+      typeof resp.output === 'string' ? tryParse(resp.output) : resp.output,
+    );
+    if (!result.success) {
+      return {
+        failure: failWithTokens(
+          'Expected one JSON object with only a boolean "pass" and a nonblank string "reason"',
+        ),
+      };
+    }
+    return { parsed: result.data };
+  }
 
   let jsonObjects: unknown[] = [];
   if (typeof resp.output === 'string') {
@@ -872,6 +893,7 @@ function deriveVerdictFromGrader(
 
 export async function runJsonGradingPrompt({
   assertion,
+  binary = false,
   checkName,
   defaultPrompt,
   grading,
@@ -884,6 +906,7 @@ export async function runJsonGradingPrompt({
   audio,
 }: {
   assertion?: Assertion;
+  binary?: boolean;
   checkName: string;
   defaultPrompt: string;
   grading: GradingConfig;
@@ -922,7 +945,12 @@ export async function runJsonGradingPrompt({
       ...providerCallContext,
       hasGradingMedia: Boolean(imageCount || audio?.data || audio?.blobRef),
     },
-    providerPromptConfig,
+    binary && finalProvider.config?.output_schema
+      ? {
+          ...providerPromptConfig,
+          output_schema: z.toJSONSchema(binaryVerdict, { target: 'openapi-3.0' }),
+        }
+      : providerPromptConfig,
   );
   if (resp.error || !resp.output) {
     if (throwOnError) {
@@ -930,7 +958,7 @@ export async function runJsonGradingPrompt({
     }
     return graderFailureFromResponse(resp.error || 'No output', resp);
   }
-  const { parsed, failure } = parseJsonGradingResponse(label, resp);
+  const { parsed, failure } = parseJsonGradingResponse(label, resp, binary);
   if (!parsed) {
     return failure as Omit<GradingResult, 'assertion'>;
   }
@@ -938,7 +966,7 @@ export async function runJsonGradingPrompt({
   const threshold =
     typeof assertion?.threshold === 'string' ? Number(assertion.threshold) : assertion?.threshold;
 
-  const verdict = deriveVerdictFromGrader(parsed, threshold);
+  const verdict = deriveVerdictFromGrader(parsed, binary ? undefined : threshold);
   if (!verdict) {
     return graderFailureFromResponse(
       'Grader response contained neither a pass verdict nor a finite numeric score',

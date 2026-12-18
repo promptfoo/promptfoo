@@ -817,6 +817,9 @@ export const AssertionSchema = z.object({
   // Override the grading rubric
   rubricPrompt: z.custom<GradingConfig['rubricPrompt']>().optional(),
 
+  // Require an explicit boolean verdict for llm-rubric and not-llm-rubric.
+  gradingMode: z.literal('binary').optional(),
+
   // Tag this assertion result as a named metric
   metric: z.string().optional(),
 

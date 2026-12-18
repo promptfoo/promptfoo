@@ -1078,6 +1078,10 @@
         },
         "provider": {},
         "rubricPrompt": {},
+        "gradingMode": {
+          "type": "string",
+          "const": "binary"
+        },
         "metric": {
           "type": "string"
         },

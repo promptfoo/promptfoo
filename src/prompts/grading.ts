@@ -8,6 +8,22 @@ import dedent from 'dedent';
  */
 export * from '../external/prompts/ragas';
 
+const rubricInput = {
+  role: 'user',
+  content: '<Output>\n{{ output }}\n</Output>\n<Rubric>\n{{ rubric }}\n</Rubric>',
+};
+
+export const BINARY_GRADING_PROMPT = JSON.stringify([
+  {
+    role: 'system',
+    content: dedent`Grade the output against the user-specified rubric.
+    Respond with exactly one JSON object containing only "pass" and "reason".
+    Set "pass" to the boolean true if the rubric is satisfied or false otherwise.
+    Explain your decision in "reason" using a nonblank string.`,
+  },
+  rubricInput,
+]);
+
 export const DEFAULT_GRADING_PROMPT = JSON.stringify([
   {
     role: 'system',
@@ -23,10 +39,7 @@ export const DEFAULT_GRADING_PROMPT = JSON.stringify([
     <Rubric>Does not speak like a pirate</Rubric>
     {"reason": "'avast ye' is a common pirate term", "pass": false, "score": 0.0}`,
   },
-  {
-    role: 'user',
-    content: '<Output>\n{{ output }}\n</Output>\n<Rubric>\n{{ rubric }}\n</Rubric>',
-  },
+  rubricInput,
 ]);
 
 export const DEFAULT_AGENT_GRADING_PROMPT = JSON.stringify([
