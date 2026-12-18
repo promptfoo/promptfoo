@@ -1,0 +1,135 @@
+import { getEnvString, getProviderEnvString } from '../envars';
+import { resolveProviderCreatorInput } from './creator';
+import { OpenAiChatCompletionProvider } from './openai/chat';
+import { OpenAiImageProvider } from './openai/image';
+
+import type { EnvVarKey } from '../envars';
+import type { EnvOverrides } from '../types/env';
+import type { ApiProvider } from '../types/index';
+import type { ProviderCreatorOptions } from './creator';
+import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
+
+const GENMAGIC_API_BASE_URL = 'https://genmagic.co/api/v1';
+const GENMAGIC_API_KEY_ENV_VAR = 'GENMAGIC_API_KEY';
+const GENMAGIC_SUBTYPES = new Set(['chat', 'image']);
+
+type GenMagicChatOptions = {
+  config?: OpenAiCompletionOptions;
+  id?: string;
+  env?: EnvOverrides;
+};
+
+type GenMagicImageProviderOptions = NonNullable<
+  ConstructorParameters<typeof OpenAiImageProvider>[1]
+>;
+type GenMagicImageConfig = NonNullable<GenMagicImageProviderOptions['config']>;
+
+function getGenMagicApiKey(
+  config: OpenAiSharedOptions,
+  env: EnvOverrides | undefined,
+): string | undefined {
+  if (config.apiKey !== undefined) {
+    return config.apiKey;
+  }
+  const apiKeyEnvar = (config.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR) as EnvVarKey;
+  return getProviderEnvString(env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar);
+}
+
+function getGenMagicConfig<T extends OpenAiSharedOptions>(config: T | undefined): T {
+  return {
+    ...config,
+    apiBaseUrl: config?.apiBaseUrl ?? GENMAGIC_API_BASE_URL,
+    apiKeyEnvar: config?.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR,
+  } as T;
+}
+
+function getGenMagicMissingApiKeyErrorMessage(config: OpenAiSharedOptions): string {
+  return `GenMagic API key is not set. Set the ${config.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR} environment variable or add \`apiKey\` to the provider config.`;
+}
+
+export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider {
+  constructor(modelName: string, options: GenMagicChatOptions = {}) {
+    super(modelName, {
+      ...options,
+      config: getGenMagicConfig(options.config),
+    });
+  }
+
+  override id(): string {
+    return `genmagic:chat:${this.modelName}`;
+  }
+
+  override getApiKey(): string | undefined {
+    return getGenMagicApiKey(this.config, this.env);
+  }
+
+  override getApiUrl(): string {
+    return this.config.apiBaseUrl ?? GENMAGIC_API_BASE_URL;
+  }
+
+  protected override getMissingApiKeyErrorMessage(): string {
+    return getGenMagicMissingApiKeyErrorMessage(this.config);
+  }
+}
+
+export class GenMagicImageProvider extends OpenAiImageProvider {
+  constructor(modelName: string, options: GenMagicImageProviderOptions = {}) {
+    super(modelName, {
+      ...options,
+      config: getGenMagicConfig(options.config),
+    });
+  }
+
+  override id(): string {
+    return `genmagic:image:${this.modelName}`;
+  }
+
+  override getApiKey(): string | undefined {
+    return getGenMagicApiKey(this.config, this.env);
+  }
+
+  override getApiUrl(): string {
+    return this.config.apiBaseUrl ?? GENMAGIC_API_BASE_URL;
+  }
+}
+
+export function createGenMagicProvider(
+  providerPath: string,
+  options: ProviderCreatorOptions = {},
+): ApiProvider {
+  const providerOptions = resolveProviderCreatorInput(options);
+  const splits = providerPath.split(':');
+  const type = splits[1];
+  const isTypedProvider = GENMAGIC_SUBTYPES.has(type);
+
+  // Reject `genmagic:<unknown-subtype>:<model>` while allowing model IDs with
+  // a `:free` or `:tee` suffix such as `genmagic:google/gemma-4-31b-it:free`
+  // (where splits[1] contains `/` or `.`).
+  if (!isTypedProvider && splits.length >= 3 && /^[a-z][a-z0-9_-]*$/i.test(type)) {
+    throw new Error(
+      `Unknown GenMagic provider sub-type "${type}". ` +
+        'Use `genmagic:<model>` for chat, or `genmagic:chat:<model>` / `genmagic:image:<model>` for an explicit sub-type.',
+    );
+  }
+
+  const modelName = isTypedProvider ? splits.slice(2).join(':') : splits.slice(1).join(':');
+  if (!modelName) {
+    throw new Error(
+      'GenMagic model name is required. Use `genmagic:<model-name>`, `genmagic:chat:<model-name>`, or `genmagic:image:<model-name>`.',
+    );
+  }
+
+  if (type === 'image') {
+    return new GenMagicImageProvider(modelName, {
+      config: providerOptions.config as GenMagicImageConfig | undefined,
+      id: providerOptions.id,
+      env: providerOptions.env,
+    });
+  }
+
+  return new GenMagicChatCompletionProvider(modelName, {
+    config: providerOptions.config as OpenAiCompletionOptions | undefined,
+    id: providerOptions.id,
+    env: providerOptions.env,
+  });
+}

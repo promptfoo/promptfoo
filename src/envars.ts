@@ -259,6 +259,7 @@ type EnvVars = {
 
   AIML_API_KEY?: string;
 
+  GENMAGIC_API_KEY?: string;
   NOVITA_API_KEY?: string;
 
   // Anthropic
