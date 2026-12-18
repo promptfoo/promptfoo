@@ -716,6 +716,8 @@ Then run the eval command:
 promptfoo eval --assertions asserts.yaml --model-outputs outputs.json
 ```
 
+Assertions receive the recorded text, including trailing newlines. A literal placeholder such as `{{ tags }}` in an answer stays intact even when the record has tags.
+
 ### Tagging outputs
 
 Promptfoo accepts a slightly more complex JSON structure that includes an `output` field for the model's output and a `tags` field for the associated tags. These tags are shown in the web UI as a comma-separated list. It's useful if you want to keep track of certain output attributes:
