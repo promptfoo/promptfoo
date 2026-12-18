@@ -345,6 +345,50 @@ describe('createSarifLog', () => {
     expect(log.runs[0].results[0].properties.provider).toBe('exec');
   });
 
+  it('redacts path credentials throughout the report but distinguishes HTTP targets', async () => {
+    const record = new Eval({});
+    for (const token of ['token_privateTenantCredential123', 'token_privateTenantCredential456']) {
+      await add(
+        record,
+        failedAssertion('contains', {
+          provider: { id: `https://gateway.example/v1/${token}/responses` },
+        }),
+      );
+    }
+    const log = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(log)).not.toContain('privateTenantCredential');
+    const [first, second] = log.runs[0].results;
+    expect(first.properties.provider).toEqual(second.properties.provider);
+    expect(first.partialFingerprints).not.toEqual(second.partialFingerprints);
+  });
+
+  it.each([false, true])(
+    'fingerprints prompt options before redaction (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, [privateRow.prompt]) : new Eval({});
+      const [a, b] = ['a', 'b'].map((letter) => Buffer.from(letter.repeat(60)).toString('base64'));
+      const options = [
+        { prefix: a, suffix: a },
+        { prefix: b, suffix: a },
+        { prefix: a, suffix: b },
+        { suffix: a, prefix: a },
+      ];
+      for (const [testIdx, value] of options.entries()) {
+        await add(record, failedAssertion('equals', { testIdx, testCase: { options: value } }));
+      }
+      if (persisted) {
+        expect((await record.getResults())[0].testCase.options?.prefix).toBe('[REDACTED]');
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).toBe(hashes[3]);
+      expect(new Set(hashes).size).toBe(3);
+      for (const value of [a, b]) {
+        expect(JSON.stringify(log)).not.toContain(value);
+      }
+    },
+  );
+
   it('redacts a credential in an unlabeled provider URL', async () => {
     const record = new Eval({});
     await add(

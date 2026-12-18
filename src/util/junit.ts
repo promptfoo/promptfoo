@@ -114,6 +114,10 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeTestHashe
   const testVarsHash = needsHashes
     ? getInputHash(stored?.testVarsHash, result.testCase?.vars ?? null)
     : undefined;
+  const testOptionsHash =
+    needsHashes && result.testCase?.options
+      ? getInputHash(stored?.testOptionsHash, result.testCase.options)
+      : undefined;
   const providerOutputHash =
     needsHashes && result.testCase?.providerOutput !== undefined
       ? getInputHash(stored?.providerOutputHash, result.testCase.providerOutput)
@@ -129,6 +133,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeTestHashe
     prompt: projected.prompt,
     promptId: projected.promptId,
     testVarsHash,
+    testOptionsHash,
     providerOutputHash,
     promptIdx: projected.promptIdx,
     provider: projected.provider,

@@ -749,7 +749,8 @@ export function sanitizeResultTestCase(
   metadata: EvaluateResult['metadata'],
 ) {
   const sanitized = sanitizeForDbWithSecrets(testCase);
-  const hashes: { testVarsHash?: string; providerOutputHash?: string } = {};
+  const hashes: { testVarsHash?: string; testOptionsHash?: string; providerOutputHash?: string } =
+    {};
   if (!isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
     hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
   }
@@ -759,7 +760,13 @@ export function sanitizeResultTestCase(
       stableStringify(sanitizeForDb(testCase.providerOutput) ?? null),
     );
   }
-  if (!hashes.testVarsHash && !hashes.providerOutputHash) {
+  if (!isDeepStrictEqual(testCase?.options, sanitized?.options)) {
+    hashes.testOptionsHash = hash(
+      'sha256',
+      stableStringify(sanitizeForDb(testCase.options) ?? null),
+    );
+  }
+  if (Object.keys(hashes).length === 0) {
     return { testCase: sanitized, metadata };
   }
   return {

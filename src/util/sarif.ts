@@ -16,6 +16,7 @@ import { sha256 } from './createHash';
 import { stableStringify } from './json';
 import { iterateProjectedEvalResults, type ProjectedEvalResult } from './junit';
 import { sanitizeProviderIdForLog } from './provider';
+import { sanitizeUrlForLogging } from './sanitizer';
 
 import type Eval from '../models/eval';
 import type { GradingResult } from '../types';
@@ -147,8 +148,11 @@ function getFailedAssertionTypes(gradingResult: GradingResult | null | undefined
 }
 
 function getProviderName(result: ProjectedEvalResult): string {
-  // An unlabeled HTTP provider uses its URL as its ID, and that URL can carry a credential.
   const name = result.provider.label || result.provider.id;
+  // HTTP provider IDs can contain credentials in path segments as well as query parameters.
+  if (name && /^https?:\/\//i.test(name)) {
+    return sanitizeUrlForLogging(name);
+  }
   // Webhook URLs can contain credentials in the authority, path, or query.
   if (name?.startsWith('webhook:')) {
     return 'webhook';
@@ -168,6 +172,7 @@ function getTestIdentity(result: ProjectedEvalResult): string {
   return stableStringify({
     description: result.description || result.testCase?.description || '',
     vars: result.testVarsHash,
+    options: result.testOptionsHash,
     providerOutput: result.providerOutputHash,
     assert: result.testCase?.assert ?? null,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
