@@ -107,22 +107,25 @@ function getInputHash(stored: unknown, value: unknown): string {
   return typeof stored === 'string' ? stored : sha256(stableStringify(value));
 }
 
-function projectEvalResult(result: EvalResult | EvaluateResult, includeTestHashes: boolean) {
+function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFields: boolean) {
   // SARIF needs the original identity even when export strips variables or metadata.
   const stored = result.metadata?.__promptfoo;
-  const needsHashes = includeTestHashes && !result.success;
-  const testVarsHash = needsHashes
+  const needsSarifFields = includeSarifFields && !result.success;
+  const testVarsHash = needsSarifFields
     ? getInputHash(stored?.testVarsHash, result.testCase?.vars ?? null)
     : undefined;
-  const affixes = needsHashes ? getPromptAffixes(result.testCase?.options) : undefined;
+  const affixes = needsSarifFields ? getPromptAffixes(result.testCase?.options) : undefined;
   const testOptionsHash = affixes ? getInputHash(stored?.testOptionsHash, affixes) : undefined;
   const providerOutputHash =
-    needsHashes && result.testCase?.providerOutput !== undefined
+    needsSarifFields && result.testCase?.providerOutput !== undefined
       ? getInputHash(stored?.providerOutputHash, result.testCase.providerOutput)
       : undefined;
-  // SARIF classifies findings by these fields, so read them before export strips metadata.
-  const metadata = needsHashes ? result.testCase?.metadata : undefined;
+  // SARIF classifies findings by these fields, so read them before export strips metadata or grading results.
+  const metadata = needsSarifFields ? result.testCase?.metadata : undefined;
   const classification = {
+    failedAssertions: needsSarifFields
+      ? [...new Set(getFailedAssertionLabels(result.gradingResult))]
+      : [],
     pluginId: metadata?.pluginId as unknown,
     severity: metadata?.severity as unknown,
     strategyId: metadata?.strategyId as unknown,
@@ -152,20 +155,20 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeTestHashe
 
 export async function* iterateProjectedEvalResults(
   evalRecord: Eval,
-  { includeTestHashes = false } = {},
+  { includeSarifFields = false } = {},
 ): AsyncGenerator<ProjectedEvalResult> {
   const usesOldResults = evalRecord.useOldResults();
   if (usesOldResults || !evalRecord.persisted) {
     const results = usesOldResults ? await evalRecord.getResults() : evalRecord.results;
     for (const result of results) {
-      yield projectEvalResult(result, includeTestHashes);
+      yield projectEvalResult(result, includeSarifFields);
     }
     return;
   }
 
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
-      yield projectEvalResult(result, includeTestHashes);
+      yield projectEvalResult(result, includeSarifFields);
     }
   }
 }

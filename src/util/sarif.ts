@@ -19,7 +19,6 @@ import { sanitizeProviderIdForLog } from './provider';
 import { sanitizeUrlForLogging } from './sanitizer';
 
 import type Eval from '../models/eval';
-import type { GradingResult } from '../types';
 
 /** Plugin ids known to the red team metadata maps. */
 type Plugin = keyof typeof riskCategorySeverityMap;
@@ -31,7 +30,7 @@ const REDTEAM_RULE_PREFIX = 'promptfoo/redteam/';
 const ASSERTION_RULE_PREFIX = 'promptfoo/assertion/';
 const EVAL_ERROR_RULE_ID = 'promptfoo/eval-error';
 const MAX_SARIF_TEXT_LENGTH = 512;
-const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s()]+/gi;
+const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 
 type SarifLevel = 'error' | 'warning' | 'note';
 
@@ -143,14 +142,6 @@ function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Seve
   return riskCategorySeverityMap[pluginId as Plugin] ?? Severity.Medium;
 }
 
-function getFailedAssertionTypes(gradingResult: GradingResult | null | undefined): string[] {
-  const failedComponents =
-    gradingResult?.componentResults?.filter((component) => !component.pass) ?? [];
-  const sources =
-    failedComponents.length > 0 ? failedComponents : gradingResult ? [gradingResult] : [];
-  return [...new Set(sources.map((component) => component.assertion?.type ?? 'assertion'))];
-}
-
 function getProviderName(result: ProjectedEvalResult): string {
   const name = result.provider.label || result.provider.id;
   // Webhook URLs can contain credentials in the authority, path, or query.
@@ -163,8 +154,14 @@ function getProviderName(result: ProjectedEvalResult): string {
   }
   // Any embedded URL (HTTP, WebSocket, or a prefixed one such as `a2a:https://...`) can
   // contain credentials in the userinfo, path segments, or query parameters.
+  // Parentheses are valid in credentials. Keep the whole URL for the sanitizer.
   if (name?.includes('://')) {
-    return name.replace(EMBEDDED_URL_PATTERN, (url) => sanitizeUrlForLogging(url));
+    return name.replace(EMBEDDED_URL_PATTERN, (url) => {
+      // A second URL can hide credentials in what the parser treats as the first URL's path.
+      return url.indexOf('://') === url.lastIndexOf('://')
+        ? sanitizeUrlForLogging(url)
+        : '[REDACTED]';
+    });
   }
   return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
 }
@@ -228,7 +225,7 @@ function describeRedteamFinding(result: ProjectedEvalResult, pluginId: string): 
 }
 
 function describeAssertionFinding(result: ProjectedEvalResult): Finding {
-  const failedAssertions = getFailedAssertionTypes(result.gradingResult);
+  const failedAssertions = result.classification.failedAssertions;
   const primary = failedAssertions[0] ?? 'assertion';
   return {
     rule: {
@@ -297,7 +294,7 @@ export async function createSarifLog(
   const configUri = options.configPath ? toArtifactUri(options.configPath) : undefined;
 
   for await (const result of iterateProjectedEvalResults(evalRecord, {
-    includeTestHashes: true,
+    includeSarifFields: true,
   })) {
     if (result.success) {
       continue;

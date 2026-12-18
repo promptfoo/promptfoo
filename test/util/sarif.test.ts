@@ -420,6 +420,7 @@ describe('createSarifLog', () => {
   });
 
   it.each([
+    ['HTTP with parentheses', 'https://user:before(secret-password)after@agent.example/api'],
     ['A2A', 'a2a:https://user:a2a-secret-password@agent.example/a2a/v1'],
     ['WebSocket', 'wss://agent.example/ws/api_key/secret0123456789abc?api_key=ws-secret-query'],
   ])('redacts credentials in an unlabeled %s provider URL', async (_transport, id) => {
@@ -430,6 +431,33 @@ describe('createSarifLog', () => {
     const [result] = sarif.runs[0].results;
     expect(result.properties.provider).toContain('agent.example');
     expect(result.locations?.[0].logicalLocations[0].fullyQualifiedName).toContain('agent.example');
+  });
+
+  it('hides credentials when a provider embeds adjacent URLs', async () => {
+    const record = new Eval({});
+    const id = 'https://agent.example/api(https://user:secret-password@fallback.example/api)';
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    expect(JSON.stringify(await createSarifLog(record))).not.toContain('secret-password');
+  });
+
+  it('keeps failed assertion types when export strips grading results', async ({
+    onTestFinished,
+  }) => {
+    const record = await Eval.create({}, [privateRow.prompt]);
+    await add(record, failedAssertion('equals'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_GRADING_RESULT', 'false');
+    const original = await createSarifLog(record);
+    vi.stubEnv('PROMPTFOO_STRIP_GRADING_RESULT', 'true');
+    const stripped = await createSarifLog(record);
+    expect(stripped.runs[0].results[0]).toMatchObject({
+      ruleId: 'promptfoo/assertion/equals',
+      properties: { failedAssertions: ['equals'] },
+    });
+    expect(stripped).toEqual(original);
+    expect(JSON.stringify(stripped)).not.toContain('private-reason');
   });
 
   it('keeps red team classification when export strips metadata', async ({ onTestFinished }) => {
