@@ -111,6 +111,10 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
   // SARIF needs the original identity even when export strips variables or metadata.
   const stored = result.metadata?.__promptfoo;
   const needsSarifFields = includeSarifFields && !result.success;
+  const testAssertionsHash =
+    needsSarifFields && result.testCase?.assert
+      ? getInputHash(stored?.testAssertionsHash, result.testCase.assert)
+      : undefined;
   const testVarsHash = needsSarifFields
     ? getInputHash(stored?.testVarsHash, result.testCase?.vars ?? null)
     : undefined;
@@ -140,6 +144,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
     promptId: projected.promptId,
+    testAssertionsHash,
     testVarsHash,
     testOptionsHash,
     providerOutputHash,

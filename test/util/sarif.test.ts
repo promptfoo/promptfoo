@@ -229,6 +229,35 @@ describe('createSarifLog', () => {
     expect(JSON.stringify(stripped)).not.toMatch(/attack [ab]/);
   });
 
+  it('preserves assertion identity when storage redacts expected values', async () => {
+    const persisted = await Eval.create({}, [privateRow.prompt]);
+    const memory = new Eval({});
+    const values = ['a', 'b', 'a'].map((letter) =>
+      Buffer.from(letter.repeat(60)).toString('base64'),
+    );
+    for (const [testIdx, value] of values.entries()) {
+      const row = failedAssertion('equals', {
+        testIdx,
+        testCase: { assert: [{ type: 'equals', value }] },
+      });
+      await add(memory, row);
+      await add(persisted, row);
+    }
+    for (const row of await persisted.getResults()) {
+      expect(row.testCase.assert).toEqual([{ type: 'equals', value: '[REDACTED]' }]);
+    }
+    const log = await createSarifLog(persisted);
+    const hashes = log.runs[0].results.map((result) => result.partialFingerprints);
+    expect(hashes[0]).not.toEqual(hashes[1]);
+    expect(hashes[0]).toEqual(hashes[2]);
+    expect(hashes).toEqual(
+      (await createSarifLog(memory)).runs[0].results.map((result) => result.partialFingerprints),
+    );
+    for (const value of values) {
+      expect(JSON.stringify(log)).not.toContain(value);
+    }
+  });
+
   it.each(['single', 'batch'])(
     'distinguishes base64 attacks after %s writes redact their inputs',
     async (mode) => {
@@ -420,6 +449,8 @@ describe('createSarifLog', () => {
   });
 
   it.each([
+    ['HTTP with spaces', 'https://user:before secret-password@agent.example/api'],
+    ['A2A with spaces', 'a2a:https://user:before secret-password@agent.example/api'],
     ['HTTP with parentheses', 'https://user:before(secret-password)after@agent.example/api'],
     ['A2A', 'a2a:https://user:a2a-secret-password@agent.example/a2a/v1'],
     ['WebSocket', 'wss://agent.example/ws/api_key/secret0123456789abc?api_key=ws-secret-query'],

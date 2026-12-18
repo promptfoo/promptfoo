@@ -749,8 +749,18 @@ export function sanitizeResultTestCase(
   metadata: EvaluateResult['metadata'],
 ) {
   const sanitized = sanitizeForDbWithSecrets(testCase);
-  const hashes: { testVarsHash?: string; testOptionsHash?: string; providerOutputHash?: string } =
-    {};
+  const hashes: {
+    testAssertionsHash?: string;
+    testVarsHash?: string;
+    testOptionsHash?: string;
+    providerOutputHash?: string;
+  } = {};
+  if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
+    hashes.testAssertionsHash = hash(
+      'sha256',
+      stableStringify(sanitizeForDb(testCase.assert) ?? null),
+    );
+  }
   if (!isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
     hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
   }

@@ -30,7 +30,7 @@ const REDTEAM_RULE_PREFIX = 'promptfoo/redteam/';
 const ASSERTION_RULE_PREFIX = 'promptfoo/assertion/';
 const EVAL_ERROR_RULE_ID = 'promptfoo/eval-error';
 const MAX_SARIF_TEXT_LENGTH = 512;
-const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+const PROVIDER_URL_PATTERN = /^([a-z][a-z0-9+.-]*:)?([a-z][a-z0-9+.-]*:\/\/[\s\S]+)$/i;
 
 type SarifLevel = 'error' | 'warning' | 'note';
 
@@ -152,16 +152,14 @@ function getProviderName(result: ProjectedEvalResult): string {
   if (name?.startsWith('exec:')) {
     return 'exec';
   }
-  // Any embedded URL (HTTP, WebSocket, or a prefixed one such as `a2a:https://...`) can
-  // contain credentials in the userinfo, path segments, or query parameters.
-  // Parentheses are valid in credentials. Keep the whole URL for the sanitizer.
+  // Spaces can be part of URL credentials. Parse the complete target, including
+  // provider prefixes such as a2a:, and hide ambiguous or multiple URLs.
   if (name?.includes('://')) {
-    return name.replace(EMBEDDED_URL_PATTERN, (url) => {
-      // A second URL can hide credentials in what the parser treats as the first URL's path.
-      return url.indexOf('://') === url.lastIndexOf('://')
-        ? sanitizeUrlForLogging(url)
-        : '[REDACTED]';
-    });
+    const match = PROVIDER_URL_PATTERN.exec(name.trim());
+    if (!match || name.indexOf('://') !== name.lastIndexOf('://') || !URL.canParse(match[2])) {
+      return '[REDACTED]';
+    }
+    return (match[1] ?? '') + sanitizeUrlForLogging(match[2]);
   }
   return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
 }
@@ -176,7 +174,7 @@ function getTestIdentity(result: ProjectedEvalResult): string {
     vars: result.testVarsHash,
     options: result.testOptionsHash,
     providerOutput: result.providerOutputHash,
-    assert: result.testCase?.assert ?? null,
+    assert: result.testAssertionsHash ?? null,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
     strategyId: getMetadataString(result, 'strategyId') ?? null,
   });
