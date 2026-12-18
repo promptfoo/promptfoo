@@ -77,7 +77,7 @@ import {
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
-import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
+import { accumulateNamedMetrics, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import {
@@ -2391,14 +2391,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     row: EvaluateResult;
   }): void {
     metrics.score += row.score;
-    for (const [key, value] of Object.entries(row.namedScores)) {
-      accumulateNamedMetric(metrics, {
-        metricName: key,
-        metricValue: value,
-        gradingResult: row.gradingResult,
-        testVars: row.testCase?.vars || {},
-      });
-    }
+    accumulateNamedMetrics(metrics, {
+      namedScores: row.namedScores,
+      gradingResult: row.gradingResult,
+      testVars: row.testCase?.vars || {},
+    });
 
     if (derivedMetrics) {
       updateDerivedMetrics(metrics, derivedMetrics, evalStep, promptEvalCount);

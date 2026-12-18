@@ -8,83 +8,51 @@ export interface NamedMetricAccumulator {
   namedScoreWeights?: Record<string, number>;
 }
 
-interface NamedMetricContribution {
-  assertionCount: number;
-  metricWeightTotal: number;
-  weightedScoreTotal: number;
-}
-
-function getContributingAssertionCount(
-  gradingResult: GradingResult | null | undefined,
-  metricName: string,
-  testVars: Vars,
-): number {
-  const contributingAssertions =
-    gradingResult?.componentResults?.reduce((count, componentResult) => {
-      const renderedMetric = renderMetricName(componentResult.assertion?.metric, testVars);
-      return renderedMetric === metricName ? count + 1 : count;
-    }, 0) ?? 0;
-
-  return contributingAssertions > 0 ? contributingAssertions : 1;
-}
-
-function getNamedMetricContribution({
-  metricName,
-  metricValue,
-  gradingResult,
-  testVars = {},
-}: {
-  metricName: string;
-  metricValue: number;
-  gradingResult: GradingResult | null | undefined;
-  testVars?: Vars;
-}): NamedMetricContribution {
-  const assertionCount = getContributingAssertionCount(gradingResult, metricName, testVars);
-  const namedScoreWeights = gradingResult?.namedScoreWeights;
-  const hasNamedScoreWeight = Object.prototype.hasOwnProperty.call(
-    namedScoreWeights ?? {},
-    metricName,
-  );
-  const metricWeightTotal = hasNamedScoreWeight
-    ? (namedScoreWeights?.[metricName] ?? 0)
-    : assertionCount;
-
-  return {
-    assertionCount,
-    metricWeightTotal,
-    weightedScoreTotal: hasNamedScoreWeight ? metricValue * metricWeightTotal : metricValue,
-  };
-}
-
-export function accumulateNamedMetric(
+export function accumulateNamedMetrics(
   accumulator: NamedMetricAccumulator,
   {
-    metricName,
-    metricValue,
+    namedScores,
     gradingResult,
-    testVars,
+    testVars = {},
   }: {
-    metricName: string;
-    metricValue: number;
+    namedScores: Record<string, number>;
     gradingResult: GradingResult | null | undefined;
     testVars?: Vars;
   },
 ): void {
-  const { assertionCount, metricWeightTotal, weightedScoreTotal } = getNamedMetricContribution({
-    metricName,
-    metricValue,
-    gradingResult,
-    testVars,
-  });
+  const entries = Object.entries(namedScores);
+  if (entries.length === 0) {
+    return;
+  }
 
-  accumulator.namedScores[metricName] =
-    (accumulator.namedScores[metricName] ?? 0) + weightedScoreTotal;
-  accumulator.namedScoresCount[metricName] =
-    (accumulator.namedScoresCount[metricName] ?? 0) + assertionCount;
+  const assertionCounts = new Map<string, number>();
+  for (const componentResult of gradingResult?.componentResults ?? []) {
+    const metric = renderMetricName(componentResult.assertion?.metric, testVars);
+    if (metric !== undefined) {
+      assertionCounts.set(metric, (assertionCounts.get(metric) ?? 0) + 1);
+    }
+  }
 
+  const namedScoreWeights = gradingResult?.namedScoreWeights;
   accumulator.namedScoreWeights ||= {};
-  accumulator.namedScoreWeights[metricName] =
-    (accumulator.namedScoreWeights[metricName] ?? 0) + metricWeightTotal;
+  for (const [metricName, metricValue] of entries) {
+    const assertionCount = assertionCounts.get(metricName) ?? 1;
+    const hasNamedScoreWeight = Object.prototype.hasOwnProperty.call(
+      namedScoreWeights ?? {},
+      metricName,
+    );
+    const metricWeightTotal = hasNamedScoreWeight
+      ? (namedScoreWeights?.[metricName] ?? 0)
+      : assertionCount;
+    const weightedScoreTotal = hasNamedScoreWeight ? metricValue * metricWeightTotal : metricValue;
+
+    accumulator.namedScores[metricName] =
+      (accumulator.namedScores[metricName] ?? 0) + weightedScoreTotal;
+    accumulator.namedScoresCount[metricName] =
+      (accumulator.namedScoresCount[metricName] ?? 0) + assertionCount;
+    accumulator.namedScoreWeights[metricName] =
+      (accumulator.namedScoreWeights[metricName] ?? 0) + metricWeightTotal;
+  }
 }
 
 export function backfillNamedScoreWeights(accumulator: NamedMetricAccumulator): void {

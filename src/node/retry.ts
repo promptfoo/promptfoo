@@ -17,7 +17,7 @@ import {
 } from '../util/eval/filterProviders';
 import { restoreTestPattern } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
-import { accumulateNamedMetric } from '../util/namedMetrics';
+import { accumulateNamedMetrics } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
 import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
@@ -210,14 +210,11 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
         }
         metrics.cost += result.cost || 0;
 
-        for (const [key, value] of Object.entries(result.namedScores || {})) {
-          accumulateNamedMetric(metrics, {
-            metricName: key,
-            metricValue: value,
-            gradingResult: result.gradingResult,
-            testVars: result.testCase?.vars || {},
-          });
-        }
+        accumulateNamedMetrics(metrics, {
+          namedScores: result.namedScores || {},
+          gradingResult: result.gradingResult,
+          testVars: result.testCase?.vars || {},
+        });
 
         // Update assertion counts
         if (result.gradingResult?.componentResults) {
