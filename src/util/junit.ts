@@ -134,6 +134,12 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     severity: metadata?.severity as unknown,
     strategyId: metadata?.strategyId as unknown,
   };
+  // Export keeps only the provider ID and label. The sanitized configuration
+  // distinguishes targets that share a URL but send different request bodies.
+  const providerConfigHash =
+    needsSarifFields && 'config' in result.provider && result.provider.config
+      ? sha256(stableStringify(result.provider.config))
+      : undefined;
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
 
   return {
@@ -154,6 +160,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     classification,
     promptIdx: projected.promptIdx,
     provider: projected.provider,
+    providerConfigHash,
     score: projected.score,
     success: projected.success,
     testCase: projected.testCase,

@@ -30,8 +30,7 @@ const REDTEAM_RULE_PREFIX = 'promptfoo/redteam/';
 const ASSERTION_RULE_PREFIX = 'promptfoo/assertion/';
 const EVAL_ERROR_RULE_ID = 'promptfoo/eval-error';
 const MAX_SARIF_TEXT_LENGTH = 512;
-const PROVIDER_URL_PATTERN =
-  /^([a-z][a-z0-9+.-]*:)?((?:[a-z][a-z0-9+.-]*:\/\/|https?:|wss?:)([\s\S]*))$/i;
+const PROVIDER_PREFIX = /^[a-z][a-z0-9+.-]*:/i;
 
 type SarifLevel = 'error' | 'warning' | 'note';
 
@@ -143,6 +142,13 @@ function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Seve
   return riskCategorySeverityMap[pluginId as Plugin] ?? Severity.Medium;
 }
 
+function sanitizeProviderUrl(url: URL): string {
+  // A second URL can contain credentials that the outer URL parser treats as path text.
+  return url.href.slice(url.protocol.length).includes('://')
+    ? '[REDACTED]'
+    : sanitizeUrlForLogging(url.href);
+}
+
 function getProviderName(result: ProjectedEvalResult): string {
   const name = result.provider.label || result.provider.id;
   // Webhook URLs can contain credentials in the authority, path, or query.
@@ -153,19 +159,22 @@ function getProviderName(result: ProjectedEvalResult): string {
   if (name?.startsWith('exec:')) {
     return 'exec';
   }
-  // Spaces can be part of URL credentials. Parse the complete target, including
-  // provider prefixes such as a2a:, and hide ambiguous or multiple URLs.
-  // HTTP and WebSocket targets also accept zero or one slash after the scheme.
-  const match = name && PROVIDER_URL_PATTERN.exec(name.trim());
-  if (match) {
-    const [, prefix, target, remainder] = match;
-    const url = URL.parse(target);
-    if (!url || remainder.includes('://')) {
-      return '[REDACTED]';
-    }
-    return (prefix ?? '') + sanitizeUrlForLogging(url.href);
+  // Parse the entire target first. The URL parser accepts tabs and newlines
+  // in HTTP and WebSocket schemes, and spaces in credentials.
+  const direct = name && URL.parse(name);
+  if (direct && direct.host) {
+    return sanitizeProviderUrl(direct);
   }
-  if (name?.includes('://')) {
+  // Some providers wrap a target URL in a provider prefix such as a2a:.
+  const prefix = name?.trim().match(PROVIDER_PREFIX)?.[0];
+  if (prefix) {
+    const target = URL.parse(name.trim().slice(prefix.length));
+    if (target?.host) {
+      return prefix + sanitizeProviderUrl(target);
+    }
+  }
+  // Never display a malformed target as a plain provider ID.
+  if (name && /:\/\/|(?:https?|wss?):/i.test(name.replace(/[\t\n\r]/g, ''))) {
     return '[REDACTED]';
   }
   return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
@@ -345,6 +354,7 @@ export async function createSarifLog(
           JSON.stringify([
             result.provider.id ?? '',
             result.provider.label ?? '',
+            ...(result.providerConfigHash ? [result.providerConfigHash] : []),
             result.promptId || generateIdFromPrompt(result.prompt),
             promptHashes[result.promptIdx] ?? result.promptHash,
             getTestIdentity(result),

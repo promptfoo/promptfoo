@@ -336,6 +336,30 @@ describe('createSarifLog', () => {
     },
   );
 
+  it.each([false, true])(
+    'distinguishes target configurations at one URL (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      const bodies = [
+        { model: 'private-first', temperature: 0 },
+        { model: 'private-second', temperature: 0 },
+        { temperature: 0, model: 'private-first' },
+      ];
+      for (const [promptIdx, body] of bodies.entries()) {
+        const provider = {
+          id: 'https://agent.example/api',
+          config: { body, headers: { Authorization: 'Bearer private-key' } },
+        };
+        await add(record, failedAssertion('equals', { promptIdx, provider }));
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(JSON.stringify(log)).not.toContain('private-');
+    },
+  );
+
   it('omits webhook credentials from failures and evaluation errors', async () => {
     const record = new Eval({});
     const provider = {
@@ -475,6 +499,8 @@ describe('createSarifLog', () => {
   });
 
   it.each([
+    ['HTTPS with a tab', 'https\t:agent.example/api?api_key=sk-private-secret'],
+    ['WebSocket with a newline', 'ws\ns:agent.example/api?api_key=sk-private-secret'],
     ['HTTPS without slashes', 'https:agent.example/v1?api_key=sk-private-secret'],
     ['HTTP with one slash', 'http:/user:secret-password@agent.example/api'],
     ['HTTP with spaces', 'https://user:before secret-password@agent.example/api'],
@@ -490,6 +516,13 @@ describe('createSarifLog', () => {
     const [result] = sarif.runs[0].results;
     expect(result.properties.provider).toContain('agent.example');
     expect(result.locations?.[0].logicalLocations[0].fullyQualifiedName).toContain('agent.example');
+  });
+
+  it('hides malformed HTTP targets when parsing fails', async () => {
+    const record = new Eval({});
+    const id = 'https:bad host/api?api_key=sk-private-secret';
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    expect(JSON.stringify(await createSarifLog(record))).not.toContain('sk-private-secret');
   });
 
   it('hides credentials when a provider embeds adjacent URLs', async () => {
