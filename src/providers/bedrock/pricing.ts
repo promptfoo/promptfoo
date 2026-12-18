@@ -164,6 +164,8 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   // DeepSeek
   'deepseek.deepseek-r1': { input: 1.35, output: 5.4 },
   'deepseek.r1': { input: 1.35, output: 5.4 },
+  'deepseek.v3.2': { input: 0.62, output: 1.85 },
+  'deepseek.v3-v1': { input: 0.58, output: 1.68 },
   // Qwen
   'qwen.qwen3-32b': { input: 0.15, output: 0.6 },
   'qwen.qwen3-235b': { input: 0.18, output: 0.54 },
@@ -277,6 +279,68 @@ const GPT_OSS_REGION_PRICING: Record<string, Record<string, BedrockPricing>> = {
     'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
   },
 };
+
+// DeepSeek V3 rates do not follow the regional groupings either (AWS Price List, 2026-12-04).
+const DEEPSEEK_V3_REGION_PRICING: Record<string, Record<string, BedrockPricing>> = {
+  'ap-northeast-1': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.701666, output: 2.032411 },
+  },
+  'ap-south-1': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.682424, output: 1.976678 },
+  },
+  'ap-southeast-2': {
+    'deepseek.v3.2': { input: 0.64, output: 1.91 },
+    'deepseek.v3-v1': { input: 0.5974, output: 1.7304 },
+  },
+  'ap-southeast-3': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.6, output: 1.74 },
+  },
+  'eu-central-1': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.696, output: 2.016 },
+  },
+  'eu-north-1': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.58, output: 1.68 },
+  },
+  'eu-south-1': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.696, output: 2.016 },
+  },
+  'eu-west-1': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.696, output: 2.016 },
+  },
+  'eu-west-2': {
+    'deepseek.v3.2': { input: 0.961, output: 2.8675 },
+    'deepseek.v3-v1': { input: 0.899985, output: 2.606853 },
+  },
+  'sa-east-1': {
+    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'deepseek.v3-v1': { input: 0.696, output: 2.016 },
+  },
+  'us-east-1': {
+    'deepseek.v3.2': { input: 0.62, output: 1.85 },
+    'deepseek.v3-v1': { input: 0.58, output: 1.68 },
+  },
+  'us-east-2': {
+    'deepseek.v3.2': { input: 0.62, output: 1.85 },
+    'deepseek.v3-v1': { input: 0.58, output: 1.68 },
+  },
+  'us-west-2': {
+    'deepseek.v3.2': { input: 0.62, output: 1.85 },
+    'deepseek.v3-v1': { input: 0.58, output: 1.68 },
+  },
+};
+
+// Families whose complete region map replaces the shared regional tables.
+const MODEL_REGION_PRICING: [string, Record<string, Record<string, BedrockPricing>>][] = [
+  ['openai.gpt-oss-', GPT_OSS_REGION_PRICING],
+  ['deepseek.v3', DEEPSEEK_V3_REGION_PRICING],
+];
 
 const AP_NORTHEAST_1_AND_SA_EAST_1_PRICING: Record<string, BedrockPricing> = {
   'zai.glm-5': { input: 1.2, output: 3.84 },
@@ -448,8 +512,11 @@ export function getBedrockPricing(
   if (normalizedModelId.includes('zai.glm-5.3')) {
     return undefined;
   }
-  if (normalizedModelId.includes('openai.gpt-oss-') && region) {
-    const pricing = GPT_OSS_REGION_PRICING[region.toLowerCase()];
+  const familyRegionPricing = MODEL_REGION_PRICING.find(([prefix]) =>
+    normalizedModelId.includes(prefix),
+  )?.[1];
+  if (familyRegionPricing && region) {
+    const pricing = familyRegionPricing[region.toLowerCase()];
     if (!pricing) {
       return undefined;
     }
