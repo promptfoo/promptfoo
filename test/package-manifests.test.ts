@@ -270,7 +270,9 @@ const KNOWN_BAD_RELEASES = new Map([
   ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
-  ['minimatch', '>=11.0.0 <=11.0.9'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w
+  // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w,
+  // GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8.
+  ['minimatch', '>=11.0.0 <=11.0.11'],
   ['mongodb', '<7.9.1'], // CVE-2026-129929, CVE-2026-129930; includes GHSA-c5cf-gf4q-92vj.
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.5 || >=7.0.0 <7.1.6'], // GHSA-rj75-hqrm-r3gf
