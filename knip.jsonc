@@ -98,6 +98,8 @@
     // System tools invoked by package scripts and subprocesses.
     "act",
     "go",
+    // Operator-installed tool manager used by the Throng provider.
+    "mise",
     // POSIX utility used by workspace FIFO regression tests.
     "mkfifo",
     "modelaudit",
