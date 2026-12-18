@@ -77,9 +77,11 @@ const NON_SECRET_CREDENTIAL_NAME_PATTERNS = [
   /(?:^|_)api_key_envar$/,
   /(?:^|_)api_key_required$/,
   /(?:^|_)azure_token_scope$/,
+  /(?:^|_)budget_tokens$/,
   /(?:^|_)langfuse_public_key$/,
   /(?:^|_)key_alias$/,
   /(?:^|_)key_filename$/,
+  /(?:^|_)key_input_type$/,
   /(?:^|_)key_name$/,
   /(?:^|_)key_path$/,
   /(?:^|_)max(?:_[a-z0-9]+)*_tokens?(?:_[a-z0-9]+)*$/,
@@ -115,7 +117,7 @@ const normalizeCredentialName = (name: string): string =>
     .replace(/-/g, '_')
     .toLowerCase();
 
-const looksLikeCredential = (name: string): boolean => {
+export const looksLikeCredential = (name: string): boolean => {
   const normalized = normalizeCredentialName(name);
   if (NON_SECRET_CREDENTIAL_NAME_PATTERNS.some((pattern) => pattern.test(normalized))) {
     return false;
@@ -206,13 +208,21 @@ const stripSafeNunjucksReferences = (value: string): string =>
     getSafeNunjucksPath(reference) === undefined ? reference : '',
   );
 
-const recordCredentialTemplatePaths = (value: string, paths?: Set<string>): void => {
-  if (!paths) {
+export function* credentialTemplatePaths(value: unknown) {
+  if (typeof value !== 'string') {
     return;
   }
   for (const match of value.matchAll(NUNJUCKS_REFERENCE)) {
     const path = getNunjucksReferencePath(match[0]);
     if (path) {
+      yield path;
+    }
+  }
+}
+
+const recordCredentialTemplatePaths = (value: string, paths?: Set<string>): void => {
+  if (paths) {
+    for (const path of credentialTemplatePaths(value)) {
       paths.add(serializeCredentialTemplatePath(path));
     }
   }
@@ -1303,7 +1313,9 @@ const buildSanitizedConfig = (config: Partial<UnifiedConfig>): Partial<UnifiedCo
 // Fail closed: if redaction throws (e.g. on a pathological config) we must
 // never let zustand persist the raw state instead. Returning the defaults
 // loses unsaved UI work but never leaks credentials.
-const omitPersistedSensitiveValues = (config: Partial<UnifiedConfig>): Partial<UnifiedConfig> => {
+export const omitPersistedSensitiveValues = (
+  config: Partial<UnifiedConfig>,
+): Partial<UnifiedConfig> => {
   try {
     return buildSanitizedConfig(config);
   } catch (err) {

@@ -4,6 +4,7 @@ import {
   mockLocalStorageQuotaExceeded,
 } from '@app/tests/browserMocks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import { getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import { useRedTeamConfig } from './useRedTeamConfig';
 import {
@@ -210,6 +211,149 @@ describe('useRedTeamConfig', () => {
     useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
     useRedTeamTargetConfigValidation.setState(useRedTeamTargetConfigValidation.getInitialState());
     useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
+  });
+
+  it('keeps target and generator credentials in the live run and cleans legacy drafts', async () => {
+    const target = {
+      id: 'http',
+      config: {
+        url: 'https://example.test/api',
+        headers: { Authorization: 'Bearer target-secret', 'Content-Type': 'application/json' },
+        body: { message: '{{prompt}}' },
+      },
+    };
+    const provider = {
+      id: 'openai:chat:generator',
+      config: { apiKey: 'generator-secret', temperature: 0.4 },
+    };
+    const config = { ...useRedTeamConfig.getState().config, target, provider };
+    useRedTeamConfig.getState().setFullConfig(config);
+    expect(useRedTeamConfig.getState().config).toMatchObject({ target, provider });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toMatch(
+      /target-secret|generator-secret/,
+    );
+    expect(window.localStorage.getItem(markerKey)).toMatch(clearMarkerPattern);
+
+    window.localStorage.setItem('redTeamConfig', JSON.stringify({ state: { config }, version: 0 }));
+    const reloaded = (await reloadConfigStores()).config.getState();
+    expect(reloaded.config.target).toEqual({
+      ...target,
+      config: { ...target.config, headers: { 'Content-Type': 'application/json' } },
+    });
+    expect(reloaded.config.provider).toEqual({
+      ...provider,
+      config: { temperature: 0.4, apiKey: '[Re-enter API key]' },
+    });
+    expect(window.localStorage.getItem('redTeamConfig')).not.toMatch(
+      /target-secret|generator-secret/,
+    );
+  });
+
+  it.each([
+    [{ apiKey: 'inline-key' }, { apiKey: '[Re-enter API key]' }],
+    [
+      { headers: { Authorization: 'Bearer inline-key' } },
+      { headers: { Authorization: '[Re-enter API key]' } },
+    ],
+  ])(
+    'requires fresh keys instead of falling back to ambient credentials after stripping %j',
+    async (credentials, masked) => {
+      const gateway = {
+        id: 'openai:chat:example',
+        config: { apiBaseUrl: 'https://private.example.test/v1', ...credentials },
+      };
+      const config = { ...useRedTeamConfig.getState().config, target: gateway, provider: gateway };
+      useRedTeamConfig.getState().setFullConfig(config);
+      expect(getDraftCredentialError(config)).toBeNull();
+      const tab = (await reloadConfigStores()).config;
+      const restored = tab.getState().config;
+      expect(getDraftCredentialError(restored)).toMatch(/target API key/);
+      expect(getRuntimeRedteamConfig(restored).targets).toMatchObject([{ config: masked }]);
+      const reference = {
+        ...gateway,
+        config: { apiBaseUrl: gateway.config.apiBaseUrl, apiKey: '{{ env.GATEWAY_KEY }}' },
+      };
+      tab.getState().updateConfig('target', reference);
+      expect(getDraftCredentialError(tab.getState().config)).toMatch(/test generation API key/);
+      tab.getState().updateConfig('provider', reference);
+      expect(getDraftCredentialError(readStoredConfig())).toBeNull();
+      expect(readStoredConfig()).toMatchObject({ target: reference, provider: reference });
+      expect(window.localStorage.getItem('redTeamConfig')).not.toContain('inline-key');
+    },
+  );
+
+  const grader = {
+    id: 'openai:chat:grader',
+    config: { apiBaseUrl: 'https://gateway.example.test/v1' },
+    env: { OPENAI_API_KEY: 'scoped-secret' },
+  };
+  it.each([
+    { defaultTest: { provider: grader } },
+    { defaultTest: { options: { provider: { text: grader } } } },
+    { defaultTest: { options: { provider: { text: grader, env: {} } } } },
+    { defaultTest: { assert: [{ type: 'llm-rubric', provider: grader }] } },
+    { plugins: [{ id: 'policy', config: { provider: grader } }] },
+    { strategies: [{ id: 'jailbreak', config: { redteamProvider: grader } }] },
+  ] satisfies Partial<Config>[])('protects scoped provider credentials in %j', (fields) => {
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({ ...config, ...fields });
+    expect(useRedTeamConfig.getState().config).toMatchObject(fields);
+    expect(window.localStorage.getItem('redTeamConfig')).not.toContain('scoped-secret');
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/Load Config/);
+  });
+
+  it('ignores credential marker text in prompts, test variables and expected outputs', () => {
+    const marker = '[Re-enter API key]';
+    const value = { provider: { config: { apiKey: marker } } };
+    const { setFullConfig, config } = useRedTeamConfig.getState();
+    setFullConfig({
+      ...config,
+      prompts: [marker],
+      defaultTest: { vars: value, assert: [{ type: 'equals', value }] },
+    });
+    expect(getDraftCredentialError(readStoredConfig())).toBeNull();
+  });
+
+  it.each(['apiUrl', 'baseUrl', 'gatewayUrl', 'apiHost', 'apiEndpoint', 'endpoint', 'url'])(
+    'protects credentials for gateway endpoint %s',
+    (name) => {
+      const config = { [name]: 'https://gateway.example.test', apiKey: 'private-test-key' };
+      useRedTeamConfig.getState().updateConfig('target', { id: 'custom', config });
+      expect(getDraftCredentialError(readStoredConfig())).toMatch(/target API key/);
+    },
+  );
+
+  it('does not treat a metadata URL as a gateway endpoint', () => {
+    const metadata = { url: 'https://docs.example.test', callbackUrl: 'https://app.example.test' };
+    const config = { metadata, cookies: 'session=private' };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'custom', config });
+    expect(readStoredConfig().target.config).toEqual({ metadata });
+  });
+
+  it('protects keys inside a list of gateway configurations', () => {
+    const config = {
+      routes: [{ base_url: 'https://gateway.example.test', apiKey: 'private-key' }],
+    };
+    useRedTeamConfig.getState().updateConfig('target', { id: 'custom', config });
+    expect(getDraftCredentialError(readStoredConfig())).toMatch(/target API key/);
+    expect(useRedTeamConfig.getState().config.target.config).toEqual(config);
+  });
+
+  it.each([
+    [
+      'anthropic:messages:claude-example',
+      { max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 2048 } },
+    ],
+    ['vertex:gemini-example', { projectId: 'example', credentials: 'file://service-account.json' }],
+    ['http', { url: 'https://example.test/api', tls: { keyInputType: 'path', keyPath: '/key' } }],
+  ])('restores %s settings that hold no secret without asking for a key', async (id, config) => {
+    useRedTeamConfig.getState().updateConfig('target', { id, config });
+    const live = useRedTeamConfig.getState().config.target;
+    expect(live.config).toMatchObject(config);
+    expect(readStoredConfig().target).toEqual(live);
+    const restored = (await reloadConfigStores()).config.getState().config;
+    expect(restored.target).toEqual(live);
+    expect(getDraftCredentialError(restored)).toBeNull();
   });
 
   it.each([
@@ -1682,10 +1826,18 @@ describe('useRedTeamConfig', () => {
           runtimeTarget,
         ]);
         expect(useRedTeamConfig.getState().config.target).toEqual(expected);
-        expect(readStoredConfig().target).toEqual(expected);
+        const draft = {
+          ...expected,
+          env: { VISIBLE: 'ordinary' },
+          config: { ...expected.config, apiKey: '[Re-enter API key]' },
+        };
+        expect(readStoredConfig().target).toEqual(draft);
         const { config } = await reloadConfigStores();
-        expect(config.getState().config.target).toEqual(expected);
-        expect(getRuntimeRedteamConfig(config.getState().config).targets).toEqual([runtimeTarget]);
+        expect(config.getState().config.target).toEqual(draft);
+        expect(getDraftCredentialError(config.getState().config)).toMatch(/target API key/);
+        expect(getRuntimeRedteamConfig(config.getState().config).targets).toEqual([
+          { ...draft, config: { ...draft.config, useDefaultApiKey: false } },
+        ]);
         expect(target).toEqual(original);
       },
     );

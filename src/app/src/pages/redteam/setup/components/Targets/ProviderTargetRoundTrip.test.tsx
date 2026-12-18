@@ -120,6 +120,19 @@ it('advances with an arbitrary custom route', async () => {
   expect(target()).toEqual(provider);
 });
 
+it('lets a restored gateway key be replaced in the provider editor', async () => {
+  const config = { portkeyApiBaseUrl: endpoint, portkeyApiKey: 'private-test-key' };
+  importTarget({ id: 'portkey:example', label: 'Gateway', config });
+  await useRedTeamConfig.persist.rehydrate();
+  const { replace, user } = wizard('config');
+  expect(JSON.parse(editor().value).portkeyApiKey).toBe('[Re-enter API key]');
+  const corrected = { ...config, portkeyApiKey: '{{ env.GATEWAY_KEY }}' };
+  await replace(editor(), JSON.stringify(corrected));
+  await user.click(next());
+  expect(details()).toBeVisible();
+  expect(exported().config).toEqual(corrected);
+});
+
 it('retains the selected server and key isolation after complete JSON and ID replacement', async () => {
   const { user, replace } = await select('Text Generation WebUI');
   const type = 'text-generation-webui';
@@ -184,17 +197,22 @@ it('keeps a key selector editable and exports a boolean credential policy', asyn
     apiKey: '{{ env.KEY_SOURCE }}',
   };
   await replace(editor(), JSON.stringify(config));
-  const saved = { id: 'openai:chat', label: 'Deployment', config };
-  expect(settings().config).toMatchObject({ target: saved, env });
+  const live = { id: 'openai:chat', label: 'Deployment', config };
+  expect(settings().config).toMatchObject({ target: live, env });
+  const saved = { ...live, config: { ...config, apiKey: '[Re-enter API key]' } };
   const stored = localStorage.getItem('redTeamConfig')!;
-  expect(JSON.parse(stored).state.config).toMatchObject({ target: saved, env });
+  expect(JSON.parse(stored).state.config).toMatchObject({
+    target: saved,
+    env: { VISIBLE: 'ordinary' },
+  });
+  expect(stored).not.toMatch(/SHORT|OTHER/);
   await act(async () => {
     useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
     localStorage.setItem('redTeamConfig', stored);
     await useRedTeamConfig.persist.rehydrate();
   });
-  expect(settings().config).toMatchObject({ target: saved, env });
-  expect(exported()).toEqual({ ...saved, config: { ...config, useDefaultApiKey: false } });
+  expect(settings().config).toMatchObject({ target: saved, env: { VISIBLE: 'ordinary' } });
+  expect(exported()).toEqual({ ...saved, config: { ...saved.config, useDefaultApiKey: false } });
 });
 
 it('keeps native settings literal when switching the ID and config from vLLM to Ollama', async () => {

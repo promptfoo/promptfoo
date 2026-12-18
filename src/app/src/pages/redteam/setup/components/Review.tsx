@@ -42,6 +42,7 @@ import { BarChart2, ChevronDown, Eye, Info, Play, Save, Search, Sliders, X } fro
 import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import DefaultTestVariables from './DefaultTestVariables';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
@@ -164,7 +165,10 @@ export default function Review({
 }: ReviewProps) {
   const { config, updateConfig } = useRedTeamConfig();
   const { targetConfigError: targetDraftError } = useRedTeamTargetConfigValidation();
-  const targetConfigError = targetDraftError ?? getVertexResponsesModelIdError(config.target);
+  const targetConfigError =
+    targetDraftError ??
+    getDraftCredentialError(config) ??
+    getVertexResponsesModelIdError(config.target);
   const { recordEvent } = useTelemetry();
   const {
     data: { status: apiHealthStatus },
@@ -590,7 +594,9 @@ export default function Review({
     const { targetConfigError: latestTargetConfigError } =
       useRedTeamTargetConfigValidation.getState();
     const runTargetValidationError = getRunTargetValidationError(
-      latestTargetConfigError ?? getVertexResponsesModelIdError(latestConfig.target),
+      latestTargetConfigError ??
+        getDraftCredentialError(latestConfig) ??
+        getVertexResponsesModelIdError(latestConfig.target),
       confirmedTarget,
       latestConfig.target,
     );

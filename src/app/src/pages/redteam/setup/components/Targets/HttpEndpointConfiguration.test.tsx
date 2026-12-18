@@ -1,7 +1,7 @@
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 import { importTarget, resetWizard, wizard } from './wizardTestutils';
 import type { UserEvent } from '@testing-library/user-event';
 
@@ -61,7 +61,8 @@ it.each(['formdata', 'urlencoded'])(
     await user.click(submit);
 
     const sent = await testTarget(user);
-    expect(saved()).toEqual(sent);
+    expect(liveTargetConfig()).toEqual(sent);
+    expect(saved()).toEqual({ ...sent, body: JSON.stringify(JSON.parse(sent.body)) });
     expect(sent.request).toBeUndefined();
     expect(sent.url).toBe(url);
     expect(sent.method).toBe('PUT');
@@ -89,7 +90,7 @@ it('keeps the newly imported token when changing other headers and testing the t
   await replace(screen.getAllByPlaceholderText('Value')[2], '{{request_id}}');
   await user.click(screen.getByRole('button', { name: 'Remove header 2' }));
   const headers = { Authorization: token, 'X-Trace': '{{request_id}}' };
-  expect(saved().headers).toEqual(headers);
+  expect(saved().headers).toEqual({ 'X-Trace': '{{request_id}}' });
   expect(await testTarget(user)).toEqual({ url, headers });
 });
 
@@ -131,7 +132,8 @@ it('replaces signature credentials as the key format and auth type change', asyn
   await replace(screen.getByLabelText('Keystore Path'), './keys.jks');
   await replace(screen.getByLabelText('Keystore Password'), password);
   await replace(screen.getByLabelText('Key Alias'), 'signer');
-  expect(saved().signatureAuth).toEqual({
+  expect(saved().signatureAuth).not.toHaveProperty('keystorePassword');
+  expect(liveTargetConfig().signatureAuth).toEqual({
     ...jks,
     keystorePath: './keys.jks',
     keystorePassword: password,
@@ -142,7 +144,8 @@ it('replaces signature credentials as the key format and auth type change', asyn
   expect(saved().signatureAuth).toEqual(pfx);
   await replace(screen.getByLabelText('PFX File Path'), './next.pfx');
   await replace(screen.getByLabelText('PFX Password'), 'next-password');
-  expect(saved().signatureAuth).toEqual({
+  expect(saved().signatureAuth).not.toHaveProperty('pfxPassword');
+  expect(liveTargetConfig().signatureAuth).toEqual({
     ...pfx,
     pfxPath: './next.pfx',
     pfxPassword: 'next-password',
@@ -189,7 +192,8 @@ it.each([
     const signatureAuth = { enabled: true, certificatePassword: '', ...source };
     const { selectType } = await openEditor({ id: 'http', config: { signatureAuth } });
     await selectType(select);
-    expect(saved().signatureAuth.certificatePassword).toBe(expected);
+    expect(liveTargetConfig().signatureAuth.certificatePassword).toBe(expected);
+    expect(saved().signatureAuth).not.toHaveProperty('certificatePassword');
   },
 );
 
@@ -217,7 +221,7 @@ it.each([
   };
   const { user } = await openEditor(selectedTarget);
   await user.clear(screen.getByLabelText('PFX Password'));
-  expect(saved().signatureAuth).toEqual({
+  expect(liveTargetConfig().signatureAuth).toEqual({
     ...signatureAuth,
     certificatePassword: expected,
     pfxPassword: undefined,
@@ -246,7 +250,7 @@ it.each([
   await user.type(password, 'x');
   await user.clear(password);
   await selectType('JKS');
-  expect(saved().signatureAuth).toMatchObject({
+  expect(liveTargetConfig().signatureAuth).toMatchObject({
     type: 'jks',
     certificatePassword: 'legacy',
     ...(!tls && source),
@@ -315,7 +319,8 @@ it('saves PEM paths, a PFX bundle and a JKS alias in their respective TLS fields
   await select(type, /PFX/);
   await user.click(screen.getByRole('button', { name: 'Base64' }));
   await replace(screen.getByPlaceholderText('Base64-encoded PFX content'), 'cGZ4');
-  expect(saved().tls).toMatchObject({ certificateType: 'pfx', pfx: 'cGZ4' });
+  expect(liveTargetConfig().tls).toMatchObject({ certificateType: 'pfx', pfx: 'cGZ4' });
+  expect(saved().tls).not.toHaveProperty('pfx');
   expect(saved().tls.certPath).toBeUndefined();
   expect(saved().tls.keyPath).toBeUndefined();
 

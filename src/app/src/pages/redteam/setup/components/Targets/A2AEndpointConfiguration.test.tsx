@@ -1,11 +1,11 @@
 import { screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 
 const url = 'https://agent.test/a2a';
 const target = { id: 'a2a', config: { url } };
 const saved = () => savedConfig().target.config;
-const auth = () => saved().auth;
+const auth = () => liveTargetConfig().auth;
 const authType = () => screen.getByLabelText('Authentication Type');
 const format = () => screen.getByRole('button', { name: /Format/ });
 const editor = () => screen.getByPlaceholderText(/protocolVersion/);
@@ -98,6 +98,7 @@ it('isolates bearer, basic and API key credentials as the authentication type ch
   const password = field(/^Password/);
   await replace(password, 'basic-secret');
   expect(auth()).toEqual({ type: 'basic', username: 'agent-user', password: 'basic-secret' });
+  expect(saved().auth).not.toHaveProperty('password');
   expect(password).toHaveAttribute('type', 'password');
   await user.click(screen.getByRole('button', { name: /Show password/ }));
   expect(password).toHaveAttribute('type', 'text');

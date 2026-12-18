@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
 import CustomTargetConfiguration from './CustomTargetConfiguration';
 import { createDefaultProvider } from './providerCatalog';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 
 const targetId = () => screen.getByLabelText(/Target ID/);
 const editor = () => screen.getByPlaceholderText(/^\{/);
@@ -43,7 +43,12 @@ it.each([
   );
   expect(example).toBeVisible();
   expect(targetId()).toHaveValue(original.id);
-  expect(savedConfig().target).toEqual({ label: 'Target', ...original });
+  expect(liveTargetConfig()).toEqual(original.config);
+  expect(savedConfig().target).toEqual({
+    label: 'Target',
+    id: original.id,
+    config: { apiKey: '[Re-enter API key]' },
+  });
   if (type === 'llama.cpp') {
     expect(screen.getByText(/Set LLAMA_BASE_URL/)).toBeVisible();
     expect(example).not.toHaveTextContent('apiBaseUrl');
