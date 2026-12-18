@@ -25,3 +25,13 @@ export default function invariant(
 
   throw new Error(value);
 }
+
+/** Report the original diagnostic to users without the internal invariant prefix. */
+export function ensure(condition: unknown, message: string | (() => string)): asserts condition {
+  if (!condition) {
+    const error = new Error(typeof message === 'function' ? message() : message);
+    // Keep the caller as the first stack frame on Node.
+    Error.captureStackTrace?.(error, ensure);
+    throw error;
+  }
+}

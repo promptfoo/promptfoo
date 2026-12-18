@@ -15,22 +15,17 @@ describe('Python extension hooks', () => {
     const judge = createMockProvider({ id: 'shared' });
     const embedder = createMockProvider({ id: 'embedder' });
     const rubric = { type: 'llm-rubric', value: 'x', provider: judge } as const;
+    const provider = { embedding: embedder };
+    const type = 'assert-set';
     const original: TestCase = {
       provider: target,
       options: { provider: judge },
       assertScoringFunction: scorer,
-      assert: [
-        rubric,
-        {
-          type: 'assert-set',
-          assert: [{ type: 'similar', value: 'x', provider: { embedding: embedder } }, rubric],
-        },
-      ],
+      assert: [rubric, { type, assert: [{ type: 'similar', value: 'x', provider }, rubric] }],
     };
 
-    const { test } = await runExtensionHook([hooks + ':beforeEach'], 'beforeEach', {
-      test: original,
-    });
+    const context = { test: original };
+    const { test } = await runExtensionHook([hooks + ':beforeEach'], 'beforeEach', context);
 
     expect(test.vars).toEqual({
       target: { id: 'shared', __promptfoo_ref: expect.any(Number) },
@@ -68,24 +63,21 @@ describe('Python extension hooks', () => {
     const scenarioTarget = createMockProvider({ id: 'shared' });
     const shout = (text: string) => text.toUpperCase();
     const defaultTest = { assertScoringFunction: scorer, options: { provider: 'shared' } };
-    const { suite } = await runExtensionHook(
-      [hooks + ':reorder_tests', hooks + ':beforeAll'],
-      'beforeAll',
-      {
-        suite: {
-          providers: [],
-          prompts: [],
-          defaultTest,
-          tests: [
-            { provider: first },
-            { provider: createMockProvider({ id: 'other' }) },
-            { provider: third, vars: { value: 'third' } },
-          ],
-          scenarios: [{ config: [{}], tests: [{ provider: scenarioTarget }] }],
-          nunjucksFilters: { shout },
-        },
+    const input = [hooks + ':reorder_tests', hooks + ':beforeAll'];
+    const { suite } = await runExtensionHook(input, 'beforeAll', {
+      suite: {
+        providers: [],
+        prompts: [],
+        defaultTest,
+        tests: [
+          { provider: first },
+          { provider: createMockProvider({ id: 'other' }) },
+          { provider: third, vars: { value: 'third' } },
+        ],
+        scenarios: [{ config: [{}], tests: [{ provider: scenarioTarget }] }],
+        nunjucksFilters: { shout },
       },
-    );
+    });
 
     expect(suite.tests?.[0].provider).toBe(third);
     expect(suite.tests?.[0].vars?.value).toBe('third beforeAll');

@@ -29,9 +29,7 @@ export const TargetAttributes = {
   TARGET_LABEL: 'promptfoo.target.label',
 } as const;
 
-export const GraderAttributes = {
-  GRADER_ID: 'promptfoo.grader.id',
-} as const;
+export const GraderAttributes = { GRADER_ID: 'promptfoo.grader.id' } as const;
 
 const MAX_GRADING_EXPLANATION_LENGTH = 1024;
 
@@ -180,6 +178,8 @@ function getTargetType(providerId: string): TargetType {
   return providerId.startsWith('http') ? 'http' : 'provider';
 }
 
+type ModelAttributes = { deploymentName?: unknown; modelName?: unknown };
+
 /** Apply consistent provider spans and propagation without modifying provider implementations. */
 export async function withTracedProviderCall<T extends ProviderResponse>(
   {
@@ -216,10 +216,7 @@ export async function withTracedProviderCall<T extends ProviderResponse>(
         callContext ? invoke({ ...callContext, traceparent: childTraceparent }) : invoke(undefined);
 
       if (operationName === 'embeddings') {
-        const providerWithModel = provider as ApiProvider & {
-          deploymentName?: unknown;
-          modelName?: unknown;
-        };
+        const providerWithModel = provider as ApiProvider & ModelAttributes;
         const providerModel =
           typeof providerWithModel.modelName === 'string'
             ? providerWithModel.modelName

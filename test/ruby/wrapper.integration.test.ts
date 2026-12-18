@@ -8,6 +8,8 @@ import { usePermissiveUmask } from '../util/tempFiles';
 
 afterEach(() => vi.restoreAllMocks());
 
+type WrapperResult = { output: string; files: [string, number, number][] };
+
 it('keeps the script and request files private during execution and removes them afterwards', async () => {
   usePermissiveUmask();
   const debug = vi.spyOn(logger, 'debug');
@@ -21,10 +23,7 @@ class Chat
   end
 end
 `;
-  const result = await runRubyCode<{
-    output: string;
-    files: [string, number, number][];
-  }>(script, 'Chat.reply', ['secret-input']);
+  const result = await runRubyCode<WrapperResult>(script, 'Chat.reply', ['secret-input']);
 
   expect(result.output).toBe('secret-result');
   expect(result.files).toHaveLength(3);

@@ -4,11 +4,7 @@ import { sha256 } from '../util/createHash';
  * Minimal interface for prompt ID generation.
  * This is compatible with both the Prompt type and PromptSchema inference.
  */
-interface PromptForIdGeneration {
-  label?: string;
-  id?: string;
-  raw: string | object;
-}
+type PromptForIdGeneration = { label?: string; id?: string; raw: string | object };
 
 /**
  * Generates a unique identifier for a prompt based on its properties.

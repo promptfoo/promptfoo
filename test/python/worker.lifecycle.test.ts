@@ -19,8 +19,7 @@ function helperPids(): number[] {
   return existsSync(file) ? readFileSync(file, 'utf8').trim().split(/\s+/).map(Number) : [];
 }
 afterEach(async () => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  vi.useRealTimers().restoreAllMocks();
   try {
     for (const pid of helperPids()) {
       if (pid > 0) {
@@ -59,15 +58,14 @@ def call_api(item):
 def recent():
     return history
 `);
-  expect(
-    await Promise.all([
-      call('A'),
-      call('B'),
-      pool.execute('recent', []),
-      call('C'),
-      pool.execute('recent', []),
-    ]),
-  ).toEqual([1, 2, ['A', 'B'], 3, ['A', 'B', 'C']]);
+  const actual = await Promise.all([
+    call('A'),
+    call('B'),
+    pool.execute('recent', []),
+    call('C'),
+    pool.execute('recent', []),
+  ]);
+  expect(actual).toEqual([1, 2, ['A', 'B'], 3, ['A', 'B', 'C']]);
 });
 
 it('executes overlapping calls in distinct Python processes and drains the remaining work', async () => {

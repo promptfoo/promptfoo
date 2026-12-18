@@ -49,10 +49,7 @@ export interface AddSpansOptions {
 
 type StoredSpan = typeof spansTable.$inferSelect | SpanData;
 
-interface MemoryTrace {
-  trace: StoreTraceData;
-  spans: Map<string, SpanData>;
-}
+type MemoryTrace = { trace: StoreTraceData; spans: Map<string, SpanData> };
 
 function attributesForStorage({ attributes }: SpanData) {
   // Scrub URL credentials but retain untruncated assertion inputs.
@@ -66,10 +63,7 @@ function attributesForStorage({ attributes }: SpanData) {
 }
 
 function serializeMemoryTrace({ trace, spans }: MemoryTrace, sanitize: boolean): TraceData {
-  return {
-    ...trace,
-    spans: Array.from(spans.values(), (span) => serializeSpan(span, sanitize)),
-  };
+  return { ...trace, spans: Array.from(spans.values(), (span) => serializeSpan(span, sanitize)) };
 }
 
 function serializeSpan(
@@ -236,20 +230,18 @@ export class TraceStore {
         logger.debug(`[TraceStore] Trace ${traceId} found, proceeding with span insertion`);
       }
 
-      const spanRecords = spans.map((span) => {
-        return {
-          id: crypto.randomUUID(),
-          traceId,
-          spanId: span.spanId,
-          parentSpanId: span.parentSpanId,
-          name: span.name,
-          startTime: span.startTime,
-          endTime: span.endTime,
-          attributes: attributesForStorage(span),
-          statusCode: span.statusCode,
-          statusMessage: span.statusMessage,
-        };
-      });
+      const spanRecords = spans.map((span) => ({
+        id: crypto.randomUUID(),
+        traceId,
+        spanId: span.spanId,
+        parentSpanId: span.parentSpanId,
+        name: span.name,
+        startTime: span.startTime,
+        endTime: span.endTime,
+        attributes: attributesForStorage(span),
+        statusCode: span.statusCode,
+        statusMessage: span.statusMessage,
+      }));
 
       if (spanRecords.length === 0) {
         return { stored: true };

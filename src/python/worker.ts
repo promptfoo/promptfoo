@@ -9,11 +9,7 @@ import { getWrapperDir } from '../esm';
 import logger from '../logger';
 import { getRequestTimeoutMs } from '../providers/shared';
 import { safeJsonStringify } from '../util/json';
-import {
-  createSecureTempDirectory,
-  removeSecureTempDirectory,
-  writeSecureTempFile,
-} from '../util/secureTempFiles';
+import * as tempFiles from '../util/secureTempFiles';
 import { validatePythonPath } from './pythonUtils';
 import { PythonStderrLogger } from './stderr';
 
@@ -33,11 +29,10 @@ function hasExited(pythonProcess: PythonShell): boolean {
   return exitCode !== null || signalCode !== null;
 }
 
-function describeExit(pythonProcess: PythonShell): string {
-  return pythonProcess.exitSignal
+const describeExit = (pythonProcess: PythonShell): string =>
+  pythonProcess.exitSignal
     ? `signal ${pythonProcess.exitSignal}`
     : `exit code ${pythonProcess.exitCode ?? 'unknown'}`;
-}
 
 // Python closes the call file before sending DONE. Retry transient lookup failures at the reader.
 async function readCallFile(file: string, signal: AbortSignal): Promise<string> {
@@ -323,8 +318,8 @@ export class PythonWorker {
     let tempDirectory: string | undefined;
 
     try {
-      tempDirectory = await createSecureTempDirectory('promptfoo-worker-');
-      const responseFile = await writeSecureTempFile(
+      tempDirectory = await tempFiles.createSecureTempDirectory('promptfoo-worker-');
+      const responseFile = await tempFiles.writeSecureTempFile(
         tempDirectory,
         'call.json',
         safeJsonStringify({ functionName, args }) as string,
@@ -367,7 +362,7 @@ export class PythonWorker {
     } finally {
       if (tempDirectory) {
         try {
-          await removeSecureTempDirectory(tempDirectory);
+          await tempFiles.removeSecureTempDirectory(tempDirectory);
         } catch (error) {
           logger.error(`Error removing temporary Python worker directory: ${error}`);
         }
@@ -480,9 +475,8 @@ export class PythonWorker {
     // Either no request is in flight, or the path does not match the one we
     // dispatched. Do not record either path: the received marker is
     // provider-controlled and the pending path belongs to a private temp dir.
-    logger.debug('Python worker ignored DONE marker that did not match the in-flight request', {
-      hasPendingRequest: this.pendingRequest !== null,
-    });
+    const message = 'Python worker ignored DONE marker that did not match the in-flight request';
+    logger.debug(message, { hasPendingRequest: this.pendingRequest !== null });
   }
 
   private handleCrash(pythonProcess: PythonShell): void {

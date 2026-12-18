@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 import { createTransformResponse } from '../../src/providers/httpTransforms';
-import { generateConfig } from './openapi';
-
-import type { Skill } from './openapi';
+import { generateConfig, type Skill } from './openapi';
 
 function generate(kind: Skill, schema: unknown, inputs = ['question'], args: string[] = []) {
   const spec = {
@@ -36,6 +34,7 @@ async function transformFor(kind: Skill, schema: object) {
 }
 
 describe('generated OpenAPI response validation', () => {
+  const answerRef = '#/components/schemas/Answer';
   it.each([
     [{ type: 'string' }, 'ready', 'ready', 42],
     [{ type: 'object' }, { ready: true }, '{"ready":true}', []],
@@ -45,12 +44,7 @@ describe('generated OpenAPI response validation', () => {
     [{ type: 'boolean' }, false, 'false', 'false'],
     [{ type: 'string', nullable: true }, null, 'null', false],
     [{ type: ['string', 'null'] }, null, 'null', []],
-    [
-      { allOf: [{ type: ['number', 'string'] }, { $ref: '#/components/schemas/Answer' }] },
-      'ready',
-      'ready',
-      42,
-    ],
+    [{ allOf: [{ type: ['number', 'string'] }, { $ref: answerRef }] }, 'ready', 'ready', 42],
     [{ oneOf: [{ type: 'string' }, { type: 'boolean' }] }, false, 'false', 42],
     [{ anyOf: [{ type: 'string' }, { type: 'boolean' }] }, false, 'false', 42],
   ])('checks selected field types from %j', async (schema, good, output, bad) => {
@@ -77,20 +71,16 @@ describe('generated OpenAPI response validation', () => {
   );
 
   it('accepts an own property named __proto__ and rejects an inherited property', async () => {
-    const transform = await transformFor(
-      'provider',
-      responseField({ type: 'object' }, '__proto__'),
-    );
+    const type = 'object';
+    const transform = await transformFor('provider', responseField({ type }, '__proto__'));
     expect(() => transform({}, '{}')).toThrow('Expected');
     const text = '{"__proto__":{"ready":true}}';
     expect(transform(JSON.parse(text), text)).toEqual({ output: '{"ready":true}' });
   });
 
   it('passes selected field refs to the redteam transform', async () => {
-    const field = await transformFor(
-      'redteam',
-      responseField({ $ref: '#/components/schemas/Answer' }),
-    );
+    const schema = { $ref: '#/components/schemas/Answer' };
+    const field = await transformFor('redteam', responseField(schema));
     expect(field({ answer: 'ready' }, '{"answer":"ready"}')).toEqual({ output: 'ready' });
     expect(() => field({ answer: 0 }, '{"answer":0}')).toThrow('Expected');
     expect(() => field(null, 'null')).toThrow('Expected');
@@ -105,11 +95,8 @@ describe('generated smoke tests', () => {
       const test = generated.tests![0];
       expect(test.assert).toHaveLength(1);
       async function passes(output: string | null | undefined) {
-        const result = await runAssertion({
-          assertion: test.assert[0],
-          test,
-          providerResponse: { output },
-        });
+        const input = { assertion: test.assert[0], test, providerResponse: { output } };
+        const result = await runAssertion(input);
         return result.pass;
       }
       expect(await passes('unrelated')).toBe(true);
@@ -120,21 +107,19 @@ describe('generated smoke tests', () => {
   );
 
   it('uses the caller’s expected text in the provider smoke test', () => {
-    const config = generate(
-      'provider',
-      responseField({ type: 'string' }),
-      ['question'],
-      ['--smoke-assert', 'custom text'],
-    );
+    const inputs = ['question'];
+    const config = generate('provider', responseField({ type: 'string' }), inputs, [
+      '--smoke-assert',
+      'custom text',
+    ]);
     expect(config.tests![0].assert).toEqual([{ type: 'contains', value: 'custom text' }]);
   });
 });
 
 it.each([{ inputs: [] }, { inputs: ['api_key'] }])(
   'rejects a redteam operation with no controllable request inputs: %j',
-  ({ inputs }) => {
+  ({ inputs }) =>
     expect(() => generate('redteam', responseField({ type: 'string' }), inputs)).toThrow(
       'no controllable request inputs',
-    );
-  },
+    ),
 );

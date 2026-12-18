@@ -11,17 +11,18 @@ function config(env: Record<string, string>) {
   }
 }
 
-it('defaults to local export with tracing disabled', () => {
+it('defaults to local export with tracing disabled', () =>
   expect(config({})).toEqual({
     enabled: false,
     serviceName: 'promptfoo',
     endpoint: undefined,
     localExport: true,
     debug: false,
-  });
-});
+  }));
 
 it('prefers the promptfoo endpoint and allows external-only tracing', () => {
+  const serviceName = 'my-service';
+  const endpoint = 'http://custom:4318';
   expect(
     config({
       PROMPTFOO_OTEL_ENABLED: 'true',
@@ -30,22 +31,11 @@ it('prefers the promptfoo endpoint and allows external-only tracing', () => {
       PROMPTFOO_OTEL_ENDPOINT: 'http://custom:4318',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://standard:4318',
     }),
-  ).toEqual({
-    enabled: true,
-    serviceName: 'my-service',
-    endpoint: 'http://custom:4318',
-    localExport: false,
-    debug: false,
-  });
+  ).toEqual({ enabled: true, serviceName, endpoint, localExport: false, debug: false });
 });
 
 it('supports the standard endpoint and independent debug setting', () => {
-  expect(
-    config({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://standard:4318', PROMPTFOO_OTEL_DEBUG: '1' }),
-  ).toMatchObject({
-    enabled: false,
-    endpoint: 'http://standard:4318',
-    localExport: true,
-    debug: true,
-  });
+  const input = { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://standard:4318', PROMPTFOO_OTEL_DEBUG: '1' };
+  const endpoint = 'http://standard:4318';
+  expect(config(input)).toMatchObject({ enabled: false, endpoint, localExport: true, debug: true });
 });

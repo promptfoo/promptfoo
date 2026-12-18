@@ -24,10 +24,7 @@ export interface TraceSpan {
   endTime?: number;
   durationMs?: number;
   attributes: Record<string, any>;
-  status: {
-    code: 'unset' | 'ok' | 'error';
-    message?: string;
-  };
+  status: { code: 'unset' | 'ok' | 'error'; message?: string };
   depth: number;
   events: TraceEvent[];
 }
@@ -85,11 +82,9 @@ function resolveSpanKind(span: SpanData): string {
   }
 
   const numericKind = attributes['otel.span.kind_code'];
-  if (typeof numericKind === 'number' && numericKind in SPAN_KIND_MAP) {
-    return SPAN_KIND_MAP[numericKind];
-  }
-
-  return 'unspecified';
+  return typeof numericKind === 'number' && numericKind in SPAN_KIND_MAP
+    ? SPAN_KIND_MAP[numericKind]
+    : 'unspecified';
 }
 
 function mapStatusCode(span: SpanData): 'unset' | 'ok' | 'error' {
@@ -118,10 +113,7 @@ function createTraceSpans(spans: SpanData[]): TraceSpan[] {
       endTime: span.endTime,
       durationMs,
       attributes: span.attributes || {},
-      status: {
-        code: mapStatusCode(span),
-        message: span.statusMessage,
-      },
+      status: { code: mapStatusCode(span), message: span.statusMessage },
       depth: computeSpanDepth(span, spansById, depthMap) ?? 0,
       events: [],
     };
@@ -268,10 +260,7 @@ async function storeExternalSpans(traceId: string, spans: SpanData[]): Promise<b
       const result = await traceStore.addSpans(
         traceId,
         spans.slice(index, index + EXTERNAL_SPAN_BATCH_SIZE),
-        {
-          warnIfMissingTrace: false,
-          ...(index > 0 && { skipTraceCheck: true }),
-        },
+        { warnIfMissingTrace: false, ...(index > 0 && { skipTraceCheck: true }) },
       );
       if (!result.stored) {
         return false;
@@ -287,11 +276,8 @@ async function storeExternalSpans(traceId: string, spans: SpanData[]): Promise<b
 
 function redactExternalSpan(span: SpanData, redactAttributes: string[]): SpanData {
   const attributes = span.attributes ?? {};
-  const sanitizedAttributes = sanitizeTraceAttributes(attributes, {
-    redactAttributes,
-    sanitizeSensitiveAttributes: false,
-    truncateValues: false,
-  });
+  const options = { redactAttributes, sanitizeSensitiveAttributes: false, truncateValues: false };
+  const sanitizedAttributes = sanitizeTraceAttributes(attributes, options);
   const redactedValues = new Set<string>();
   const pendingValues: Array<{ original: unknown; sanitized: unknown }> = [
     { original: attributes, sanitized: sanitizedAttributes },
@@ -451,12 +437,7 @@ async function fetchFromExternalProvider(
         `[TraceContext] Resolved ${traceSpans.length} spans for trace ${traceId} from ${provider.id} with ${insights.length} insights`,
       );
 
-      return {
-        traceId,
-        spans: traceSpans,
-        insights,
-        fetchedAt: result.fetchedAt,
-      };
+      return { traceId, spans: traceSpans, insights, fetchedAt: result.fetchedAt };
     } catch (error) {
       if (abortSignal?.aborted) {
         throw createTraceAbortError(abortSignal);
@@ -551,12 +532,8 @@ async function fetchFromLocalStore(
       );
       const insights = deriveInsights(traceSpans);
 
-      const context: TraceContextData = {
-        traceId,
-        spans: traceSpans,
-        insights,
-        fetchedAt: Date.now(),
-      };
+      const fetchedAt = Date.now();
+      const context: TraceContextData = { traceId, spans: traceSpans, insights, fetchedAt };
 
       logger.debug(
         `[TraceContext] Resolved ${traceSpans.length} spans for trace ${traceId} with ${insights.length} insights`,
@@ -613,10 +590,7 @@ export async function fetchTraceContext(
   // If external provider is configured, use it
   if (isExternalTraceProvider(providerConfig)) {
     const externalConfig = providerConfig!;
-    const requestOptions = {
-      queryDelay,
-      ...fetchOptions,
-    };
+    const requestOptions = { queryDelay, ...fetchOptions };
     // Calls with an abort signal retain independent cancellation ownership.
     if (requestOptions.abortSignal) {
       return fetchFromExternalProvider(traceId, externalConfig, requestOptions);

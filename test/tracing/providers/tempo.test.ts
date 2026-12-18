@@ -51,11 +51,11 @@ it('requests the tenant trace using bearer credentials and normalizes OTLP value
   expect(headers.get('Authorization')).toBe('Bearer reader');
   expect(headers.get('X-Scope-OrgID')).toBe('west');
   expect(headers.get('Accept')).toBe('application/json');
+  const attributes = { 'otel.span.kind': 'internal' };
+  const spanInfo = { spanId: '0123456789abcdef', name: 'target.call', startTime: 1704067200000 };
   expect(result?.spans).toMatchObject([
     {
-      spanId: '0123456789abcdef',
-      name: 'target.call',
-      startTime: 1704067200000,
+      ...spanInfo,
       endTime: 1704067201000,
       statusCode: 1,
       attributes: {
@@ -67,12 +67,7 @@ it('requests the tenant trace using bearer credentials and normalizes OTLP value
         nested: { enabled: true },
       },
     },
-    {
-      spanId: '1123456789abcdef',
-      parentSpanId: '0123456789abcdef',
-      name: 'setup',
-      attributes: { 'otel.span.kind': 'internal' },
-    },
+    { spanId: '1123456789abcdef', parentSpanId: '0123456789abcdef', name: 'setup', attributes },
   ]);
 });
 
@@ -80,9 +75,8 @@ it('uses basic authentication and rejects a response without trace batches', asy
   const http = network({ unexpected: [] });
   const reader = createTraceProvider({ ...config, auth: { username: 'user', password: 'pass' } });
   await expect(reader.fetchTrace(traceId)).rejects.toThrow('invalid trace response');
-  expect(new Headers(http.mock.calls[0][1]?.headers).get('authorization')).toBe(
-    'Basic dXNlcjpwYXNz',
-  );
+  const actual = new Headers(http.mock.calls[0][1]?.headers).get('authorization');
+  expect(actual).toBe('Basic dXNlcjpwYXNz');
 });
 
 it('skips malformed batches, scopes, identifiers and unrelated traces while preserving valid siblings', async () => {
@@ -100,10 +94,8 @@ it('skips malformed batches, scopes, identifiers and unrelated traces while pres
       batch,
     ],
   });
-  const result = await createTraceProvider(config).fetchTrace(traceId);
-  expect(result?.spans).toMatchObject([
-    { name: 'target.call', attributes: { 'service.name': 'target-service' } },
-    { name: 'setup' },
-  ]);
+  const name = 'target.call';
+  const expected = [{ name, attributes: { 'service.name': 'target-service' } }, { name: 'setup' }];
+  expect((await createTraceProvider(config).fetchTrace(traceId))?.spans).toMatchObject(expected);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('7 malformed spans'));
 });

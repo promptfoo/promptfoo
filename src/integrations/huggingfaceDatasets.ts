@@ -101,16 +101,8 @@ class DatasetProgressBar {
 interface HuggingFaceResponse {
   num_rows_total: number;
   num_rows_per_page: number;
-  features: Array<{
-    name: string;
-    type: {
-      dtype: string;
-      _type: string;
-    };
-  }>;
-  rows: Array<{
-    row: Record<string, unknown>;
-  }>;
+  features: Array<{ name: string; type: { dtype: string; _type: string } }>;
+  rows: Array<{ row: Record<string, unknown> }>;
 }
 
 /**
@@ -123,20 +115,15 @@ interface ConcurrentFetchResult {
   error?: unknown;
 }
 
-export function parseDatasetPath(path: string): {
-  owner: string;
-  repo: string;
-  queryParams: URLSearchParams;
-} {
+type DatasetPath = { owner: string; repo: string; queryParams: URLSearchParams };
+
+export function parseDatasetPath(path: string): DatasetPath {
   // Remove the huggingface://datasets/ prefix and split into path and query
   const [pathPart, queryPart] = path.replace('huggingface://datasets/', '').split('?');
   const [owner, repo] = pathPart.split('/');
 
   // Start with default parameters
-  const queryParams = new URLSearchParams({
-    split: 'test',
-    config: 'default',
-  });
+  const queryParams = new URLSearchParams({ split: 'test', config: 'default' });
 
   // Parse user query parameters
   const userParams = new URLSearchParams(queryPart || '');
@@ -220,12 +207,7 @@ export async function fetchHuggingFaceDataset(
     // Convert HuggingFace rows to test cases
     const singleRequestTests: TestCase[] = [];
     for (const { row } of data.rows) {
-      const test: TestCase = {
-        vars: castRowToVars(row),
-        options: {
-          disableVarExpansion: true,
-        },
-      };
+      const test: TestCase = { vars: castRowToVars(row), options: { disableVarExpansion: true } };
       singleRequestTests.push(test);
     }
 
@@ -356,12 +338,7 @@ export async function fetchHuggingFaceDataset(
 
       // Convert HuggingFace rows to test cases
       for (const { row } of data.rows) {
-        const test: TestCase = {
-          vars: castRowToVars(row),
-          options: {
-            disableVarExpansion: true,
-          },
-        };
+        const test: TestCase = { vars: castRowToVars(row), options: { disableVarExpansion: true } };
 
         tests.push(test);
       }
@@ -385,10 +362,8 @@ export async function fetchHuggingFaceDataset(
       const remainingRows = totalNeeded - tests.length;
       const pagesRemaining = Math.ceil(remainingRows / pageSize);
 
-      if (
-        pagesRemaining > CONCURRENT_FETCH_PAGES_THRESHOLD &&
-        tests.length < totalNeeded * CONCURRENT_FETCH_PROGRESS_THRESHOLD
-      ) {
+      const manyPagesLeft = pagesRemaining > CONCURRENT_FETCH_PAGES_THRESHOLD;
+      if (manyPagesLeft && tests.length < totalNeeded * CONCURRENT_FETCH_PROGRESS_THRESHOLD) {
         // Still have significant work left
         const maxConcurrent = Math.min(MAX_CONCURRENT_REQUESTS, pagesRemaining);
         const concurrentPromises: Promise<ConcurrentFetchResult>[] = [];
@@ -407,12 +382,7 @@ export async function fetchHuggingFaceDataset(
               response: resp,
               success: resp.status >= 200 && resp.status < 300,
             }))
-            .catch((err) => ({
-              offset: futureOffset,
-              response: null,
-              success: false,
-              error: err,
-            }));
+            .catch((err) => ({ offset: futureOffset, response: null, success: false, error: err }));
           concurrentPromises.push(p);
         }
 
@@ -424,9 +394,8 @@ export async function fetchHuggingFaceDataset(
           let concurrentRowCount = 0;
           for (const result of concurrentResults) {
             if (result.status === 'rejected') {
-              logger.warn(`[HF Dataset] Concurrent fetch promise rejected`, {
-                reason: result.reason,
-              });
+              const message = `[HF Dataset] Concurrent fetch promise rejected`;
+              logger.warn(message, { reason: result.reason });
               continue;
             }
 
@@ -462,10 +431,7 @@ export async function fetchHuggingFaceDataset(
               if (tests.length >= totalNeeded) {
                 break;
               }
-              tests.push({
-                vars: castRowToVars(row),
-                options: { disableVarExpansion: true },
-              });
+              tests.push({ vars: castRowToVars(row), options: { disableVarExpansion: true } });
               concurrentRowCount++;
             }
           }

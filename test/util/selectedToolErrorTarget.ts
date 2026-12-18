@@ -1,13 +1,12 @@
 import { getEventListeners } from 'node:events';
 
-import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
-import { TracerProvider } from '@opentelemetry/sdk-trace';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { expect, onTestFinished, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
-import { createDeferred } from './utils';
-import type { SpanProcessor } from '@opentelemetry/sdk-trace';
+import { disableTracingGlobals } from '../tracing/disableTracing';
+import { createLookupTracer } from '../tracing/testTracer';
 
 import type { ProviderResponse } from '../../src/types/providers';
 
@@ -17,27 +16,16 @@ export function createSelectedToolErrorTarget(
   callbackOutcome: 'error' | 'success' | 'pending' = 'error',
 ) {
   const controller = new AbortController();
-  const finishCallback = createDeferred<void>();
+  const finishCallback = Promise.withResolvers<void>();
   const failure = Object.freeze(new Error('Completed lookup service returned 429 rate limit'));
-  const reason = Object.freeze(
-    Object.assign(new Error('caller observed completed tool'), {
-      name: 'AbortError',
-    }),
-  );
+  const source = { name: 'AbortError' };
+  const reason = Object.freeze(Object.assign(new Error('caller observed completed tool'), source));
   const spans: { aborted: boolean; status: unknown }[] = [];
-  const processor: SpanProcessor = {
-    onStart() {},
-    onEnd(span) {
-      if (span.name === 'execute_tool lookup') {
-        spans.push({ aborted: controller.signal.aborted, status: span.status });
-        // Abort just after the SDK records the outcome, before Chat returns it.
-        queueMicrotask(() => controller.abort(reason));
-      }
-    },
-    async forceFlush() {},
-    async shutdown() {},
-  };
-  const tracerProvider = new TracerProvider({ spanProcessors: [processor] });
+  const tracerProvider = createLookupTracer((span) => {
+    spans.push({ aborted: controller.signal.aborted, status: span.status });
+    // Abort just after the SDK records the outcome, before Chat returns it.
+    queueMicrotask(() => controller.abort(reason));
+  });
   registerTracerProvider(tracerProvider);
   const callback = vi.fn(async () => {
     expect(trace.getActiveSpan()?.isRecording()).toBe(true);
@@ -52,14 +40,13 @@ export function createSelectedToolErrorTarget(
     }
     throw failure;
   });
-  const target = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-    config: {
-      apiBaseUrl: 'https://completed-tool.fixture.test/v1',
-      apiKey: 'fixture-key',
-      maxRetries: 0,
-      functionToolCallbacks: { lookup: callback },
-    },
-  });
+  const config = {
+    apiBaseUrl: 'https://completed-tool.fixture.test/v1',
+    apiKey: 'fixture-key',
+    maxRetries: 0,
+    functionToolCallbacks: { lookup: callback },
+  };
+  const target = new OpenAiChatCompletionProvider('gpt-4o-mini', { config });
   const calls = vi.spyOn(target, 'callApi');
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -107,9 +94,7 @@ export function createSelectedToolErrorTarget(
     );
     await target.cleanup();
     await tracerProvider.shutdown();
-    trace.disable();
-    context.disable();
-    propagation.disable();
+    disableTracingGlobals();
     fetch.mockRestore();
     calls.mockRestore();
   });
@@ -147,12 +132,9 @@ export function createSelectedToolErrorTarget(
 export function createPredispatchAbortTarget(reason: Error | string, cancelOnEntry = true) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const controller = new AbortController();
+  const apiBaseUrl = 'https://predispatch-abort.fixture.test/v1';
   const target = new OpenAiChatCompletionProvider('gpt-4o-mini', {
-    config: {
-      apiBaseUrl: 'https://predispatch-abort.fixture.test/v1',
-      apiKey: 'fixture-key',
-      maxRetries: 0,
-    },
+    config: { apiBaseUrl, apiKey: 'fixture-key', maxRetries: 0 },
   });
   const originalCall = target.callApi.bind(target);
   const calls = vi.spyOn(target, 'callApi').mockImplementation((...args) => {

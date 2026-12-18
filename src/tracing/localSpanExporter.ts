@@ -1,7 +1,6 @@
-import { ExportResultCode } from '@opentelemetry/core';
+import { type ExportResult, ExportResultCode } from '@opentelemetry/core';
 import logger from '../logger';
 import { getTraceStore, type SpanData, type TraceStore } from './store';
-import type { ExportResult } from '@opentelemetry/core';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace';
 
 const MISSING_TRACE_RETRY_DELAY_MS = 50;
@@ -133,10 +132,7 @@ export class LocalSpanExporter implements SpanExporter {
       .then((error) => {
         if (error) {
           // An error occurred during export
-          resultCallback({
-            code: ExportResultCode.FAILED,
-            error,
-          });
+          resultCallback({ code: ExportResultCode.FAILED, error });
         } else {
           resultCallback({ code: ExportResultCode.SUCCESS });
         }

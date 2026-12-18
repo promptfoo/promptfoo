@@ -140,10 +140,9 @@ interface Long {
  * Convert a Uint8Array to a hex string
  */
 export function bytesToHex(bytes: Uint8Array | undefined, expectedLength: number): string {
-  if (!bytes || bytes.length === 0) {
-    return '0'.repeat(expectedLength);
-  }
-  return Buffer.from(bytes).toString('hex').padStart(expectedLength, '0');
+  return !bytes || bytes.length === 0
+    ? '0'.repeat(expectedLength)
+    : Buffer.from(bytes).toString('hex').padStart(expectedLength, '0');
 }
 
 /**

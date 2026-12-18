@@ -22,6 +22,7 @@ export {
   GenAIAttributes,
   type GenAISpanContext,
   getGenAITracer,
+  testSpanFields,
   withGenAISpan,
   withGenAIToolSpan,
 } from '../tracing/genaiTracer';
@@ -67,13 +68,8 @@ export function isActiveTracingExport(endpoint?: string, protocol?: string): boo
   const receiver = cliState.activeOtlpReceiver;
   const format =
     protocol === 'http/json' ? 'json' : protocol === 'http/protobuf' ? 'protobuf' : undefined;
-  if (
-    !cliState.requestTracingConfig?.otlp?.http?.enabled ||
-    !receiver ||
-    !endpoint ||
-    !format ||
-    !receiver.acceptFormats.includes(format)
-  ) {
+  const receiverUnavailable = !cliState.requestTracingConfig?.otlp?.http?.enabled || !receiver;
+  if (receiverUnavailable || !endpoint || !format || !receiver.acceptFormats.includes(format)) {
     return false;
   }
 

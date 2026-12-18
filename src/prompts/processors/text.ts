@@ -15,9 +15,7 @@ export function processTxtFile(
   { label, config }: Partial<Prompt>,
   labelPath: string = filePath,
 ): Prompt[] {
-  const fileContent = fs.readFileSync(filePath, 'utf-8');
-
-  const lines = fileContent.split(/\r?\n/);
+  const lines = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/);
   const prompts: Prompt[] = [];
   let buffer: string[] = [];
 
@@ -61,11 +59,6 @@ export function processTemplateFile(
   labelPath: string = filePath,
 ): Prompt[] {
   const content = fs.readFileSync(filePath, 'utf8');
-  return [
-    {
-      raw: content,
-      label: prompt.label || `${labelPath}: ${content.slice(0, 50)}...`,
-      config: prompt.config,
-    },
-  ];
+  const label = prompt.label || `${labelPath}: ${content.slice(0, 50)}...`;
+  return [{ raw: content, label, config: prompt.config }];
 }

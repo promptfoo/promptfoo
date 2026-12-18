@@ -42,30 +42,17 @@ interface OTLPSpan {
   startTimeUnixNano: string;
   endTimeUnixNano?: string;
   attributes?: OTLPAttribute[];
-  status?: {
-    code: number;
-    message?: string;
-  };
+  status?: { code: number; message?: string };
 }
 
-interface OTLPScopeSpan {
-  scope?: {
-    name: string;
-    version?: string;
-  };
-  spans: OTLPSpan[];
-}
+type OTLPScopeSpan = { scope?: { name: string; version?: string }; spans: OTLPSpan[] };
 
 interface OTLPResourceSpan {
-  resource?: {
-    attributes?: OTLPAttribute[];
-  };
+  resource?: { attributes?: OTLPAttribute[] };
   scopeSpans: OTLPScopeSpan[];
 }
 
-interface OTLPTraceRequest {
-  resourceSpans: OTLPResourceSpan[];
-}
+type OTLPTraceRequest = { resourceSpans: OTLPResourceSpan[] };
 
 // Minimal OTLP logs JSON shapes. Full OTEL log signal includes severity,
 // observedTimeUnixNano, and more — we only use the fields needed to synthesize
@@ -81,24 +68,11 @@ interface OTLPLogRecord {
   attributes?: OTLPAttribute[];
 }
 
-interface OTLPScopeLogs {
-  scope?: {
-    name: string;
-    version?: string;
-  };
-  logRecords: OTLPLogRecord[];
-}
+type OTLPScopeLogs = { scope?: { name: string; version?: string }; logRecords: OTLPLogRecord[] };
 
-interface OTLPResourceLogs {
-  resource?: {
-    attributes?: OTLPAttribute[];
-  };
-  scopeLogs: OTLPScopeLogs[];
-}
+type OTLPResourceLogs = { resource?: { attributes?: OTLPAttribute[] }; scopeLogs: OTLPScopeLogs[] };
 
-interface OTLPLogsRequest {
-  resourceLogs: OTLPResourceLogs[];
-}
+type OTLPLogsRequest = { resourceLogs: OTLPResourceLogs[] };
 
 // Log event names we don't want cluttering traces (internal, not actionable).
 const LOG_EVENT_NAME_DENYLIST: ReadonlySet<string> = new Set(['claude_code.tracing']);
@@ -115,33 +89,23 @@ const SEVERITY_NUMBER_ERROR = 17;
 const MAX_LOG_BODY_ATTR_LENGTH = 8192;
 
 function truncateLogBody(value: unknown): unknown {
-  if (typeof value !== 'string') {
-    return value;
-  }
-  if (value.length <= MAX_LOG_BODY_ATTR_LENGTH) {
-    return value;
-  }
-  return `${value.slice(0, MAX_LOG_BODY_ATTR_LENGTH - 15)}... [truncated]`;
+  return typeof value !== 'string' || value.length <= MAX_LOG_BODY_ATTR_LENGTH
+    ? value
+    : `${value.slice(0, MAX_LOG_BODY_ATTR_LENGTH - 15)}... [truncated]`;
 }
 
 // OTEL span_id is 16 hex chars / 8 bytes; base64 form is 11 chars + optional '='.
 // An all-zero 8-byte value encodes to "AAAAAAAAAAA=" (or "AAAAAAAAAAAA"), which
 // would otherwise pass a `[1-9a-f]` scan since 'A' is in the hex alphabet.
 const BASE64_ZERO_SPAN_ID = /^A{11,12}=?$/;
-function isZeroSpanId(id: string): boolean {
-  return /^0+$/.test(id) || BASE64_ZERO_SPAN_ID.test(id);
-}
+const isZeroSpanId = (id: string): boolean => /^0+$/.test(id) || BASE64_ZERO_SPAN_ID.test(id);
 
 // OTEL trace_id is 32 hex chars / 16 bytes. Its base64 representation is
 // 22 `A` characters followed by optional `==` padding.
 const BASE64_ZERO_TRACE_ID = /^A{22}(?:==)?$/;
-function isZeroTraceId(id: string): boolean {
-  return /^0+$/.test(id) || BASE64_ZERO_TRACE_ID.test(id);
-}
+const isZeroTraceId = (id: string): boolean => /^0+$/.test(id) || BASE64_ZERO_TRACE_ID.test(id);
 
-function randomSpanId(): string {
-  return crypto.randomBytes(8).toString('hex');
-}
+const randomSpanId = (): string => crypto.randomBytes(8).toString('hex');
 
 function getStringAttribute(attributes: Record<string, any>, key: string): string | undefined {
   const value = attributes[key];
@@ -155,14 +119,8 @@ function resolveLogSpanName(attributes: Record<string, any>, bodyValue: unknown)
   if (typeof eventName === 'string' && eventName.length > 0) {
     return eventName;
   }
-  if (
-    typeof bodyValue === 'string' &&
-    bodyValue.length > 0 &&
-    bodyValue.length <= MAX_BODY_AS_NAME_LENGTH
-  ) {
-    return bodyValue;
-  }
-  return 'otel.log';
+  const nonemptyBodyString = typeof bodyValue === 'string' && bodyValue.length > 0;
+  return nonemptyBodyString && bodyValue.length <= MAX_BODY_AS_NAME_LENGTH ? bodyValue : 'otel.log';
 }
 
 type OTLPFormat = 'json' | 'protobuf';
@@ -185,10 +143,7 @@ interface OTLPReceiverOptions {
   tracePolicy?: OTLPReceiverTracePolicy;
 }
 
-interface TraceInfo {
-  evaluationId?: string;
-  testCaseId?: string;
-}
+type TraceInfo = { evaluationId?: string; testCaseId?: string };
 
 type GroupedTraces = Map<string, { spans: SpanData[]; info: TraceInfo }>;
 
@@ -266,11 +221,7 @@ function getRequestFormat(contentType: string | string[] | undefined): OTLPForma
     return 'json';
   }
 
-  if (mimeType === OTLP_CONTENT_TYPES.protobuf) {
-    return 'protobuf';
-  }
-
-  return null;
+  return mimeType === OTLP_CONTENT_TYPES.protobuf ? 'protobuf' : null;
 }
 
 export class OTLPReceiver {
@@ -434,11 +385,8 @@ export class OTLPReceiver {
         next();
         return;
       }
-      const format = getRequestFormat(req.headers['content-type']);
-      if (format !== 'json') {
-        res.status(415).json({
-          error: 'Only application/json is supported for /v1/logs',
-        });
+      if (getRequestFormat(req.headers['content-type']) !== 'json') {
+        res.status(415).json({ error: 'Only application/json is supported for /v1/logs' });
         return;
       }
       next();
@@ -508,11 +456,8 @@ export class OTLPReceiver {
 
     // OTLP service info endpoint
     this.app.get('/v1/traces', (_req, res) => {
-      res.status(200).json({
-        service: 'promptfoo-otlp-receiver',
-        version: '1.0.0',
-        supported_formats: this.acceptFormats,
-      });
+      const service = 'promptfoo-otlp-receiver';
+      res.status(200).json({ service, version: '1.0.0', supported_formats: this.acceptFormats });
     });
 
     // Debug endpoint to check receiver status
@@ -607,16 +552,13 @@ export class OTLPReceiver {
   }
 
   private getFallbackTracePolicy(): RegisteredTracePolicy {
-    return {
-      commandToolNames: this.commandToolNames,
-      redactAttributePatterns: this.redactAttributePatterns,
-    };
+    const commandToolNames = this.commandToolNames;
+    return { commandToolNames, redactAttributePatterns: this.redactAttributePatterns };
   }
 
   private getTraceMetadata(info?: TraceInfo): Record<string, unknown> | undefined {
-    return metadataFromTracePolicy(
-      this.getRegisteredTracePolicy(info) ?? this.getFallbackTracePolicy(),
-    );
+    const policy = this.getRegisteredTracePolicy(info) ?? this.getFallbackTracePolicy();
+    return metadataFromTracePolicy(policy);
   }
 
   private async storeSpans(traces: GroupedTraces): Promise<void> {
@@ -627,10 +569,8 @@ export class OTLPReceiver {
         redactAttributePatterns.length > 0
           ? spans.map((span) => this.redactSpan(span, redactAttributePatterns))
           : spans;
-      await this.traceStore.addSpans(traceId, sanitized, {
-        skipTraceCheck: false,
-        warnIfMissingTrace: false,
-      });
+      const options = { skipTraceCheck: false, warnIfMissingTrace: false };
+      await this.traceStore.addSpans(traceId, sanitized, options);
     }
   }
 
@@ -1025,13 +965,8 @@ export class OTLPReceiver {
     return this.app;
   }
 
-  private toMilliseconds(
-    value: DecodedSpan['startTimeUnixNano'] | DecodedSpan['endTimeUnixNano'],
-  ): number | undefined {
-    if (value === undefined) {
-      return undefined;
-    }
-    return Number(value) / 1_000_000;
+  private toMilliseconds(value: DecodedSpan['startTimeUnixNano'] | DecodedSpan['endTimeUnixNano']) {
+    return value === undefined ? undefined : Number(value) / 1_000_000;
   }
 }
 
