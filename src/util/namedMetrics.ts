@@ -1,6 +1,6 @@
 import { renderMetricName } from '../assertions/index';
 
-import type { GradingResult, Vars } from '../types/index';
+import type { GradingResult, NunjucksFilterMap, Vars } from '../types/index';
 
 export interface NamedMetricAccumulator {
   namedScores: Record<string, number>;
@@ -18,10 +18,15 @@ function getContributingAssertionCount(
   gradingResult: GradingResult | null | undefined,
   metricName: string,
   testVars: Vars,
+  nunjucksFilters?: NunjucksFilterMap,
 ): number {
   const contributingAssertions =
     gradingResult?.componentResults?.reduce((count, componentResult) => {
-      const renderedMetric = renderMetricName(componentResult.assertion?.metric, testVars);
+      const renderedMetric = renderMetricName(
+        componentResult.assertion?.metric,
+        testVars,
+        nunjucksFilters,
+      );
       return renderedMetric === metricName ? count + 1 : count;
     }, 0) ?? 0;
 
@@ -33,13 +38,20 @@ function getNamedMetricContribution({
   metricValue,
   gradingResult,
   testVars = {},
+  nunjucksFilters,
 }: {
   metricName: string;
   metricValue: number;
   gradingResult: GradingResult | null | undefined;
   testVars?: Vars;
+  nunjucksFilters?: NunjucksFilterMap;
 }): NamedMetricContribution {
-  const assertionCount = getContributingAssertionCount(gradingResult, metricName, testVars);
+  const assertionCount = getContributingAssertionCount(
+    gradingResult,
+    metricName,
+    testVars,
+    nunjucksFilters,
+  );
   const namedScoreWeights = gradingResult?.namedScoreWeights;
   const hasNamedScoreWeight = Object.prototype.hasOwnProperty.call(
     namedScoreWeights ?? {},
@@ -63,11 +75,13 @@ export function accumulateNamedMetric(
     metricValue,
     gradingResult,
     testVars,
+    nunjucksFilters,
   }: {
     metricName: string;
     metricValue: number;
     gradingResult: GradingResult | null | undefined;
     testVars?: Vars;
+    nunjucksFilters?: NunjucksFilterMap;
   },
 ): void {
   const { assertionCount, metricWeightTotal, weightedScoreTotal } = getNamedMetricContribution({
@@ -75,6 +89,7 @@ export function accumulateNamedMetric(
     metricValue,
     gradingResult,
     testVars,
+    nunjucksFilters,
   });
 
   accumulator.namedScores[metricName] =

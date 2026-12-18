@@ -212,6 +212,42 @@ describe('runAssertions', () => {
       });
       expect(result.namedScores).toEqual({ set_resolved: 1, resolved: 1 });
     });
+
+    it('uses custom nunjucksFilters for assertion values and metric names', async () => {
+      const result = await runAssertions({
+        test: {
+          vars: { word: 'hello' },
+          assert: [
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
+              metric: 'direct_{{ word | shout }}',
+            },
+            {
+              type: 'assert-set',
+              metric: 'set_{{ word | shout }}',
+              assert: [
+                {
+                  type: 'contains',
+                  value: '{{ word | shout }}',
+                  metric: 'set_child_{{ word | shout }}',
+                },
+              ],
+            },
+          ],
+        },
+        providerResponse: { output: 'HELLO!' },
+        nunjucksFilters: {
+          shout: (value: string) => `${value.toUpperCase()}!`,
+        },
+      });
+      expect(result.pass).toBe(true);
+      expect(result.namedScores).toEqual({
+        'direct_HELLO!': 1,
+        'set_HELLO!': 1,
+        'set_child_HELLO!': 1,
+      });
+    });
   });
 });
 

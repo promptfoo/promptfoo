@@ -878,6 +878,30 @@ it('renders templated comparison criteria with test vars before grading', async 
   }
 });
 
+it('renders templated comparison criteria with custom Nunjucks filters', async () => {
+  const { grader, seenKeys, suite } = comparison();
+  suite.nunjucksFilters = { shout: (value: string) => `${value.toUpperCase()}!` };
+  suite.tests![0].vars = { audience: 'children' };
+  (suite.tests![0].assert![0] as Assertion).value = 'Choose for {{ audience | shout }}';
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+  await evaluate(suite, record, { maxConcurrency: 1 });
+
+  expect(grader.callApi).toHaveBeenCalledTimes(1);
+  expect(seenKeys).toEqual([secret]);
+  const gradingPrompt = vi.mocked(grader.callApi).mock.calls[0][0] as string;
+  expect(gradingPrompt).toContain('Choose for CHILDREN!');
+  expect(gradingPrompt).not.toContain('{{ audience');
+
+  const rows = await record.fetchResultsByTestIdx(0);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    const component = row.gradingResult?.componentResults?.[0];
+    expect(component?.assertion?.value).toBe('Choose for {{ audience | shout }}');
+    expect(component?.metadata?.renderedAssertionValue).toBe('Choose for CHILDREN!');
+  }
+});
+
 it('preserves literal Nunjucks delimiters in templated comparison criteria', async () => {
   const { grader, seenKeys, suite } = comparison();
   suite.tests![0].vars = { audience: 'children' };

@@ -2397,6 +2397,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         metricValue: value,
         gradingResult: row.gradingResult,
         testVars: row.testCase?.vars || {},
+        nunjucksFilters: evalStep.nunjucksFilters,
       });
     }
 
@@ -3564,6 +3565,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       repeatIndex: repeatCacheContext?.repeatIndex,
       testIdx: firstResult.testIdx,
       vars: firstResult.testCase.vars || {},
+      ...(this.testSuite.nunjucksFilters && { filters: this.testSuite.nunjucksFilters }),
     };
   }
 

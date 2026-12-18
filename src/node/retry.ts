@@ -23,7 +23,7 @@ import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
+import type { NunjucksFilterMap, PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -166,7 +166,10 @@ const RECALCULATE_BATCH_SIZE = 1000;
  * Recalculates prompt metrics based on current results after ERROR results have been deleted.
  * Uses streaming batched iteration to avoid OOM with large evaluations (40K+ results).
  */
-export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> {
+export async function recalculatePromptMetrics(
+  evalRecord: Eval,
+  nunjucksFilters?: NunjucksFilterMap,
+): Promise<void> {
   logger.debug('Recalculating prompt metrics after deleting ERROR results');
 
   const startTime = Date.now();
@@ -216,6 +219,7 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
             metricValue: value,
             gradingResult: result.gradingResult,
             testVars: result.testCase?.vars || {},
+            nunjucksFilters,
           });
         }
 
@@ -375,7 +379,7 @@ async function retryWithConfig(
     try {
       await deleteErrorResults(errorResultIds);
       errorRowsDeleted = true;
-      await recalculatePromptMetrics(retriedEval);
+      await recalculatePromptMetrics(retriedEval, testSuite.nunjucksFilters);
     } catch (cleanupError) {
       // Cleanup failure is non-fatal - retry itself succeeded
       logger.warn('Post-retry cleanup had issues. Retry results are saved.', {
