@@ -134,12 +134,35 @@ describe('TrueFoundry chat', () => {
     },
   );
 
+  it('uses only the gateway key, including on failure', async () => {
+    mockProcessEnv({ TRUEFOUNDRY_API_KEY: undefined });
+    await expect(new TrueFoundryProvider('openai/gpt-4').callApi('hello')).rejects.toThrow(
+      'TRUEFOUNDRY_API_KEY',
+    );
+    expect(http).not.toHaveBeenCalled();
+    reply({ error: { message: 'bad request' } }, 400);
+    const result = await new TrueFoundryProvider('openai/gpt-4', {
+      env: { TRUEFOUNDRY_API_KEY: 'gateway-key' },
+    }).callApi('hello');
+    expect(result.error).toBeTruthy();
+    expect(http).toHaveBeenCalledOnce();
+    expect(request().url).toBe(gateway + '/chat/completions');
+    expect(request().headers.get('authorization')).toBe('Bearer gateway-key');
+  });
+
   it('sends both gateway headers and keeps MCP options in the body', async () => {
     const mcp_servers = [{ integration_fqn: 'tenant/tools', tools: [{ name: 'read' }] }];
     reply(createChatCompletion());
     await new TrueFoundryProvider('openai/gpt-4', {
-      config: { metadata, loggingConfig, mcp_servers, iteration_limit: 0 },
-    }).callApi('hello');
+      config: { metadata: { team: 'provider' }, iteration_limit: 3 },
+    }).callApi('hello', {
+      vars: {},
+      prompt: {
+        raw: 'hello',
+        label: 'hello',
+        config: { metadata, loggingConfig, mcp_servers, iteration_limit: 0 },
+      },
+    });
     const { headers } = request();
     expect(headers.get('X-TFY-METADATA')).toBe(JSON.stringify(metadata));
     expect(headers.get('X-TFY-LOGGING-CONFIG')).toBe(JSON.stringify(loggingConfig));

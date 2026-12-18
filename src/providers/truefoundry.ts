@@ -270,7 +270,7 @@ export class TrueFoundryProvider extends OpenAiChatCompletionProvider {
       ...config.headers,
     };
 
-    const tfConfig = this.config as TrueFoundryCompletionOptions;
+    const tfConfig = config as TrueFoundryCompletionOptions;
 
     // Add metadata header if provided
     if (tfConfig.metadata) {
