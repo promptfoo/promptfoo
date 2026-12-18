@@ -428,10 +428,12 @@ export class OpenClawAgentProvider implements ApiProvider {
     }
     if (typeof payload?.data?.text === 'string') {
       state.lastText = payload.data.text;
-      state.lastError = '';
+      if (payload.data.text) {
+        state.lastError = '';
+      }
       return;
     }
-    if (typeof payload?.data?.delta === 'string') {
+    if (typeof payload?.data?.delta === 'string' && payload.data.delta) {
       state.lastText += payload.data.delta;
       state.lastError = '';
     }
@@ -466,12 +468,16 @@ export class OpenClawAgentProvider implements ApiProvider {
         : typeof payload?.text === 'string'
           ? payload.text
           : undefined;
-    if (state.lastText || finalText) {
-      state.finish({ output: state.lastText || finalText });
+    if (state.lastError) {
+      if (finalText) {
+        state.finish({ output: finalText });
+        return;
+      }
+      state.finish({ error: `OpenClaw agent error: ${state.lastError}` });
       return;
     }
-    if (state.lastError) {
-      state.finish({ error: `OpenClaw agent error: ${state.lastError}` });
+    if (state.lastText || finalText) {
+      state.finish({ output: state.lastText || finalText });
       return;
     }
     state.finish({ output: 'No output from agent' });
