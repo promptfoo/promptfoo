@@ -360,6 +360,38 @@ describe('createSarifLog', () => {
     },
   );
 
+  it.each([false, true])(
+    'distinguishes per-call model overrides (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      const calls = [
+        { model: 'private-first', temperature: 0 },
+        { model: 'private-second', temperature: 0 },
+        { temperature: 0, model: 'private-first' },
+      ];
+      for (const [testIdx, passthrough] of calls.entries()) {
+        const options = {
+          passthrough,
+          runSerially: testIdx === 2,
+          rubricPrompt: 'private-rubric-' + testIdx,
+        };
+        await add(
+          record,
+          failedAssertion('equals', {
+            testIdx,
+            testCase: { options },
+            prompt: { ...privateRow.prompt, config: options },
+          }),
+        );
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(JSON.stringify(log)).not.toContain('private-');
+    },
+  );
+
   it('omits webhook credentials from failures and evaluation errors', async () => {
     const record = new Eval({});
     const provider = {
@@ -523,6 +555,17 @@ describe('createSarifLog', () => {
     const id = 'https:bad host/api?api_key=sk-private-secret';
     await add(record, failedAssertion('contains', { provider: { id } }));
     expect(JSON.stringify(await createSarifLog(record))).not.toContain('sk-private-secret');
+  });
+
+  it.each(['query', 'fragment', 'path'])('hides encoded nested URLs in the %s', async (part) => {
+    const record = new Eval({});
+    const nested = encodeURIComponent(
+      'https://user:private-password@backend.example/api?api_key=private-key',
+    );
+    const separator = part === 'query' ? '?url=' : part === 'fragment' ? '#' : '/';
+    const id = 'https://gateway.example/proxy' + separator + nested;
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    expect(JSON.stringify(await createSarifLog(record))).not.toContain('private-');
   });
 
   it('hides credentials when a provider embeds adjacent URLs', async () => {

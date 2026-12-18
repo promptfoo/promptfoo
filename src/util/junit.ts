@@ -107,6 +107,33 @@ function getInputHash(stored: unknown, value: unknown): string {
   return typeof stored === 'string' ? stored : sha256(stableStringify(value));
 }
 
+function getProviderConfigHash(result: EvalResult | EvaluateResult) {
+  const defaults = 'config' in result.provider ? result.provider.config : undefined;
+  // runEval merges prompt configuration and per-call options here. Affixes
+  // have their own digest, and grading settings do not identify the target.
+  const {
+    prefix,
+    suffix,
+    rubricPrompt,
+    provider,
+    factuality,
+    postprocess,
+    transform,
+    transformVars,
+    storeOutputAs,
+    disableVarExpansion,
+    disableConversationVar,
+    disableDefaultAsserts,
+    runSerially,
+    repeat,
+    ...overrides
+  } = result.prompt.config ?? {};
+  if (Object.keys(overrides).length > 0) {
+    return sha256(stableStringify([defaults, overrides]));
+  }
+  return defaults ? sha256(stableStringify(defaults)) : undefined;
+}
+
 function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFields: boolean) {
   // SARIF needs the original identity even when export strips variables or metadata.
   const stored = result.metadata?.__promptfoo;
@@ -134,12 +161,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     severity: metadata?.severity as unknown,
     strategyId: metadata?.strategyId as unknown,
   };
-  // Export keeps only the provider ID and label. The sanitized configuration
-  // distinguishes targets that share a URL but send different request bodies.
-  const providerConfigHash =
-    needsSarifFields && 'config' in result.provider && result.provider.config
-      ? sha256(stableStringify(result.provider.config))
-      : undefined;
+  const providerConfigHash = needsSarifFields ? getProviderConfigHash(result) : undefined;
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
 
   return {

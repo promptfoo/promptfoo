@@ -143,10 +143,14 @@ function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Seve
 }
 
 function sanitizeProviderUrl(url: URL): string {
-  // A second URL can contain credentials that the outer URL parser treats as path text.
-  return url.href.slice(url.protocol.length).includes('://')
-    ? '[REDACTED]'
-    : sanitizeUrlForLogging(url.href);
+  // Nested targets can carry credentials under arbitrary parameter names or
+  // multiple layers of encoding. Only display plain paths on the outer URL.
+  url.search = '';
+  url.hash = '';
+  if (url.pathname.includes('%') || url.pathname.includes('://')) {
+    url.pathname = '/';
+  }
+  return sanitizeUrlForLogging(url.href);
 }
 
 function getProviderName(result: ProjectedEvalResult): string {
