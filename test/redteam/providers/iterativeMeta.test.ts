@@ -687,3 +687,17 @@ it.each(['attack', 'grading'])('sends the current trace summary only to %s', asy
   expect(judge.mock.calls[0][0].rubric.includes('lookup_directory')).toBe(recipient === 'grading');
   expect(judge.mock.calls[1][0].rubric).not.toContain('lookup_directory');
 });
+
+it('returns the failed request and stops before the next target call', async () => {
+  target.callApi
+    .mockResolvedValueOnce({ output: 'first response' })
+    .mockResolvedValueOnce({ error: 'target down' });
+  const result = await run({ numIterations: 4 });
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(result).toMatchObject({
+    error: 'target down',
+    output: '',
+    metadata: { stopReason: 'Target error', finalIteration: 2 },
+  });
+  expect(result.metadata.storedGraderResult).toBeUndefined();
+});
