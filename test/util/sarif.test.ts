@@ -8,7 +8,7 @@ import EvalResult from '../../src/models/evalResult';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
 import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
-import { createEvaluateResult } from '../factories/eval';
+import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
 
 async function add(record: Eval, result: Partial<EvaluateResult>) {
@@ -310,6 +310,32 @@ describe('createSarifLog', () => {
     expect(await fingerprint('second {{input}}', 1)).not.toBe(original);
   });
 
+  it.each([false, true])(
+    'uses original templates for shared labels (persisted: %s)',
+    async (persisted) => {
+      const prompts = ['X {{input}}', 'Y {{input}}', 'X {{input}}'].map((raw) =>
+        createCompletedPrompt(raw, { label: 'shared' }),
+      );
+      const record = persisted ? await Eval.create({}, prompts) : new Eval({});
+      await record.addPrompts(prompts);
+      for (const promptIdx of prompts.keys()) {
+        await add(
+          record,
+          failedAssertion('equals', {
+            promptIdx,
+            promptId: 'same-label-id',
+            prompt: { raw: `rendered-${promptIdx}`, label: 'shared' },
+          }),
+        );
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(JSON.stringify(log)).not.toMatch(/rendered-|{{input}}/);
+    },
+  );
+
   it('omits webhook credentials from failures and evaluation errors', async () => {
     const record = new Eval({});
     const provider = {
@@ -449,6 +475,8 @@ describe('createSarifLog', () => {
   });
 
   it.each([
+    ['HTTPS without slashes', 'https:agent.example/v1?api_key=sk-private-secret'],
+    ['HTTP with one slash', 'http:/user:secret-password@agent.example/api'],
     ['HTTP with spaces', 'https://user:before secret-password@agent.example/api'],
     ['A2A with spaces', 'a2a:https://user:before secret-password@agent.example/api'],
     ['HTTP with parentheses', 'https://user:before(secret-password)after@agent.example/api'],

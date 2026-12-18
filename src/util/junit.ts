@@ -144,6 +144,9 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
     promptId: projected.promptId,
+    promptHash: needsSarifFields
+      ? sha256(stableStringify(result.prompt.template ?? result.prompt.raw))
+      : undefined,
     testAssertionsHash,
     testVarsHash,
     testOptionsHash,

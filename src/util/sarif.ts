@@ -30,7 +30,8 @@ const REDTEAM_RULE_PREFIX = 'promptfoo/redteam/';
 const ASSERTION_RULE_PREFIX = 'promptfoo/assertion/';
 const EVAL_ERROR_RULE_ID = 'promptfoo/eval-error';
 const MAX_SARIF_TEXT_LENGTH = 512;
-const PROVIDER_URL_PATTERN = /^([a-z][a-z0-9+.-]*:)?([a-z][a-z0-9+.-]*:\/\/[\s\S]+)$/i;
+const PROVIDER_URL_PATTERN =
+  /^([a-z][a-z0-9+.-]*:)?((?:[a-z][a-z0-9+.-]*:\/\/|https?:|wss?:)([\s\S]*))$/i;
 
 type SarifLevel = 'error' | 'warning' | 'note';
 
@@ -154,12 +155,18 @@ function getProviderName(result: ProjectedEvalResult): string {
   }
   // Spaces can be part of URL credentials. Parse the complete target, including
   // provider prefixes such as a2a:, and hide ambiguous or multiple URLs.
-  if (name?.includes('://')) {
-    const match = PROVIDER_URL_PATTERN.exec(name.trim());
-    if (!match || name.indexOf('://') !== name.lastIndexOf('://') || !URL.canParse(match[2])) {
+  // HTTP and WebSocket targets also accept zero or one slash after the scheme.
+  const match = name && PROVIDER_URL_PATTERN.exec(name.trim());
+  if (match) {
+    const [, prefix, target, remainder] = match;
+    const url = URL.parse(target);
+    if (!url || remainder.includes('://')) {
       return '[REDACTED]';
     }
-    return (match[1] ?? '') + sanitizeUrlForLogging(match[2]);
+    return (prefix ?? '') + sanitizeUrlForLogging(url.href);
+  }
+  if (name?.includes('://')) {
+    return '[REDACTED]';
   }
   return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
 }
@@ -289,6 +296,10 @@ export async function createSarifLog(
 ): Promise<SarifLog> {
   const rules = new Map<string, SarifReportingDescriptor>();
   const results: SarifResult[] = [];
+  // Use the column to look up the original prompt, never as part of its identity.
+  const promptHashes = evalRecord
+    .getPrompts()
+    .map((prompt) => sha256(stableStringify(prompt.template ?? prompt.raw)));
   const configUri = options.configPath ? toArtifactUri(options.configPath) : undefined;
 
   for await (const result of iterateProjectedEvalResults(evalRecord, {
@@ -335,6 +346,7 @@ export async function createSarifLog(
             result.provider.id ?? '',
             result.provider.label ?? '',
             result.promptId || generateIdFromPrompt(result.prompt),
+            promptHashes[result.promptIdx] ?? result.promptHash,
             getTestIdentity(result),
             finding.rule.id,
           ]),
