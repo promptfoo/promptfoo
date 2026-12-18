@@ -43,25 +43,18 @@ interface CloudUser {
   updatedAt: Date;
 }
 
-interface CloudOrganization {
-  id: string;
-  name: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
+type CloudOrganization = { id: string; name: string; createdAt: Date; updatedAt: Date };
 
-interface CloudTeam {
+export type CloudTeam = {
   id: string;
   name: string;
   slug: string;
   organizationId: string;
   createdAt: string;
   updatedAt: string;
-}
+};
 
-interface CloudApp {
-  url: string;
-}
+type CloudApp = { url: string };
 
 interface CloudTokenValidation {
   user: CloudUser;
@@ -70,25 +63,8 @@ interface CloudTokenValidation {
   hasActiveLicense?: boolean;
 }
 
-interface CloudConfigState {
+interface CloudConfigState extends NonNullable<ReturnType<typeof readGlobalConfig>['cloud']> {
   appUrl: string;
-  apiHost?: string;
-  apiKey?: string;
-  authHeaderName?: string;
-  sharing?: boolean;
-  currentOrganizationId?: string;
-  currentTeamId?: string;
-  teams?: {
-    [organizationId: string]: {
-      currentTeamId?: string;
-      cache?: Array<{
-        id: string;
-        name: string;
-        slug: string;
-        lastFetched: string;
-      }>;
-    };
-  };
 }
 
 export class CloudConfig {
@@ -151,12 +127,8 @@ export class CloudConfig {
     // monkeyPatchFetch resolves the host on every request, including evals that
     // never touch Cloud, so only warn when a Cloud credential is actually in
     // play — that's the only case where the legacy variable ever had an effect.
-    if (
-      !this.config.apiHost &&
-      !process.env.PROMPTFOO_CLOUD_API_URL &&
-      process.env.API_HOST &&
-      this.resolveApiKey()
-    ) {
+    const noConfiguredHost = !this.config.apiHost && !process.env.PROMPTFOO_CLOUD_API_URL;
+    if (noConfiguredHost && process.env.API_HOST && this.resolveApiKey()) {
       warnOnceAboutLegacyApiHost();
     }
     return host.replace(/\/+$/, '');
@@ -216,10 +188,7 @@ export class CloudConfig {
    */
   getAuthHeaders(): Record<string, string> | undefined {
     const token = this.getApiKey();
-    if (!token) {
-      return undefined;
-    }
-    return { [this.getAuthHeaderName()]: `Bearer ${token}` };
+    return token ? { [this.getAuthHeaderName()]: `Bearer ${token}` } : undefined;
   }
 
   setAppUrl(appUrl: string): void {
@@ -296,9 +265,7 @@ export class CloudConfig {
     try {
       const { fetchWithProxy } = await import('../util/fetch/index');
       const response = await fetchWithProxy(`${apiHost}/api/v1/users/me`, {
-        headers: {
-          [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}`,
-        },
+        headers: { [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}` },
         skipCloudAuthInjection: true,
       });
 
@@ -359,10 +326,9 @@ export class CloudConfig {
   }
 
   getCurrentTeamId(organizationId?: string): string | undefined {
-    if (organizationId) {
-      return this.config.teams?.[organizationId]?.currentTeamId;
-    }
-    return this.config.currentTeamId;
+    return organizationId
+      ? this.config.teams?.[organizationId]?.currentTeamId
+      : this.config.currentTeamId;
   }
 
   setCurrentTeamId(teamId: string, organizationId?: string): void {
@@ -413,10 +379,7 @@ export class CloudConfig {
   getCachedTeams(
     organizationId?: string,
   ): Array<{ id: string; name: string; slug: string }> | undefined {
-    if (organizationId) {
-      return this.config.teams?.[organizationId]?.cache;
-    }
-    return undefined;
+    return organizationId ? this.config.teams?.[organizationId]?.cache : undefined;
   }
 }
 

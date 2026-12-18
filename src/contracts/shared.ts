@@ -74,12 +74,7 @@ const InputPlacementSchemas = {
 
 export const InputConfigSchema = z.object({
   benign: z.boolean().optional(),
-  inputPurpose: z
-    .string()
-    .min(1, {
-      error: 'Input purpose must be a non-empty string',
-    })
-    .optional(),
+  inputPurpose: z.string().min(1, { error: 'Input purpose must be a non-empty string' }).optional(),
   injectionPlacements: z
     .array(z.string().min(1, { error: 'Injection placement must be a non-empty string' }))
     .min(1, { error: 'Injection placements must contain at least one placement' })
@@ -89,9 +84,7 @@ export type InputConfig = z.infer<typeof InputConfigSchema>;
 
 const InputDefinitionFieldsSchema = z.object({
   config: InputConfigSchema.optional(),
-  description: z.string().min(1, {
-    error: 'Input descriptions must be non-empty strings',
-  }),
+  description: z.string().min(1, { error: 'Input descriptions must be non-empty strings' }),
   type: InputTypeSchema.optional(),
 });
 
@@ -119,9 +112,7 @@ export const InputDefinitionObjectSchema = InputDefinitionFieldsSchema.superRefi
 });
 
 export const InputDefinitionSchema = z.union([
-  z.string().min(1, {
-    error: 'Input descriptions must be non-empty strings',
-  }),
+  z.string().min(1, { error: 'Input descriptions must be non-empty strings' }),
   InputDefinitionObjectSchema,
 ]);
 
@@ -133,18 +124,9 @@ export type NormalizedInputDefinition = {
 };
 
 export function normalizeInputDefinition(input: InputDefinition): NormalizedInputDefinition {
-  if (typeof input === 'string') {
-    return {
-      description: input,
-      type: 'text',
-    };
-  }
-
-  return {
-    config: input.config,
-    description: input.description,
-    type: input.type ?? 'text',
-  };
+  return typeof input === 'string'
+    ? { description: input, type: 'text' }
+    : { config: input.config, description: input.description, type: input.type ?? 'text' };
 }
 
 export function normalizeInputs(
@@ -195,9 +177,7 @@ function documentInputSchema<T extends Exclude<InputType, 'text'>>(type: T) {
   return InputDefinitionFieldsSchema.strict().extend({
     type: z.literal(type),
     config: InputConfigSchema.strict()
-      .extend({
-        injectionPlacements: z.array(InputPlacementSchemas[type]).min(1).optional(),
-      })
+      .extend({ injectionPlacements: z.array(InputPlacementSchemas[type]).min(1).optional() })
       .optional(),
   });
 }

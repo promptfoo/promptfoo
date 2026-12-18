@@ -17,8 +17,6 @@ import { fetchWithTimeout } from '../util/fetch/index';
 import { cloudConfig } from './cloud';
 import { readGlobalConfig, writeGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
 
-import type { GlobalConfig } from '../configTypes';
-
 const CI_PLACEHOLDER_EMAIL = 'ci-placeholder@promptfoo.dev';
 
 export type AuthMethod = 'api-key' | 'email' | 'none';
@@ -53,11 +51,8 @@ export function getUserAuthInfo(): UserAuthInfo {
   const email = globalConfig?.account?.email || null;
   const isLoggedIntoCloud = !!(globalConfig?.cloud?.apiKey || process.env.PROMPTFOO_API_KEY);
 
-  return {
-    email,
-    isLoggedIntoCloud,
-    authMethod: isLoggedIntoCloud ? 'api-key' : email ? 'email' : 'none',
-  };
+  const authMethod = isLoggedIntoCloud ? 'api-key' : email ? 'email' : 'none';
+  return { email, isLoggedIntoCloud, authMethod };
 }
 
 export function getUserId(): string {
@@ -72,51 +67,42 @@ export function getUserId(): string {
   return globalConfig.id;
 }
 
+const readAccount = () => readGlobalConfig()?.account;
+
 export function getUserEmail(): string | null {
-  const globalConfig = readGlobalConfig();
-  return globalConfig?.account?.email || null;
+  return readAccount()?.email || null;
 }
 
 export function setUserEmail(email: string) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
+  const account = readAccount() ?? {};
   account.email = email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function clearUserEmail() {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
+  const account = readAccount() ?? {};
   delete account.email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function getUserEmailNeedsValidation(): boolean {
-  const globalConfig = readGlobalConfig();
-  return globalConfig?.account?.emailNeedsValidation || false;
+  return readAccount()?.emailNeedsValidation || false;
 }
 
 export function setUserEmailNeedsValidation(needsValidation: boolean) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
+  const account = readAccount() ?? {};
   account.emailNeedsValidation = needsValidation;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function getUserEmailValidated(): boolean {
-  const globalConfig = readGlobalConfig();
-  return globalConfig?.account?.emailValidated || false;
+  return readAccount()?.emailValidated || false;
 }
 
 export function setUserEmailValidated(validated: boolean) {
-  const globalConfig = readGlobalConfig();
-  const account = globalConfig?.account ?? {};
+  const account = readAccount() ?? {};
   account.emailValidated = validated;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function getAuthor(override?: string | null): string | null {
@@ -154,6 +140,8 @@ interface EmailStatusResult {
   hasEmail: boolean;
 }
 
+type EmailStatus = { status: EmailValidationStatus; message?: string; error?: string };
+
 /**
  * Shared function to check email status with the promptfoo API
  * Used by both CLI and server routes
@@ -176,11 +164,7 @@ export async function checkEmailStatus(options?: {
   if (ciMode) {
     // CI uses a synthetic placeholder to avoid interactive prompts. Treat it as
     // already validated so test runs do not depend on live account state.
-    return {
-      status: EmailValidationStatus.OK,
-      hasEmail: true,
-      email: userEmail,
-    };
+    return { status: EmailValidationStatus.OK, hasEmail: true, email: userEmail };
   }
 
   try {
@@ -202,11 +186,7 @@ export async function checkEmailStatus(options?: {
       undefined,
       timeout,
     );
-    const data = (await resp.json()) as {
-      status: EmailValidationStatus;
-      message?: string;
-      error?: string;
-    };
+    const data = (await resp.json()) as EmailStatus;
 
     if (options?.validate) {
       const invalidStatuses: Set<EmailValidationStatus> = new Set([
@@ -225,16 +205,12 @@ export async function checkEmailStatus(options?: {
           data.status === EmailValidationStatus.RISKY_EMAIL ||
           data.status === EmailValidationStatus.DISPOSABLE_EMAIL
         ) {
-          await telemetry.saveConsent(userEmail, {
-            source: 'filteredInvalidEmail',
-          });
+          await telemetry.saveConsent(userEmail, { source: 'filteredInvalidEmail' });
         }
       } else {
         setUserEmailValidated(true);
         // Track the validated email via telemetry
-        await telemetry.saveConsent(userEmail, {
-          source: 'promptForEmailValidated',
-        });
+        await telemetry.saveConsent(userEmail, { source: 'promptForEmailValidated' });
       }
     }
 
@@ -247,12 +223,8 @@ export async function checkEmailStatus(options?: {
   } catch (e) {
     logger.debug(`Failed to check user status: ${e}`);
     // If we can't check status, assume it's OK but log the issue
-    return {
-      status: EmailValidationStatus.OK,
-      message: 'Unable to verify email status, but proceeding',
-      email: userEmail,
-      hasEmail: true,
-    };
+    const message = 'Unable to verify email status, but proceeding';
+    return { status: EmailValidationStatus.OK, message, email: userEmail, hasEmail: true };
   }
 }
 
@@ -267,9 +239,7 @@ export async function promptForEmailUnverified(): Promise<{ emailNeedsValidation
   let emailNeedsValidation = existingEmailNeedsValidation && !existingEmailValidated;
 
   if (!email) {
-    await telemetry.record('feature_used', {
-      feature: 'promptForEmailUnverified',
-    });
+    await telemetry.record('feature_used', { feature: 'promptForEmailUnverified' });
 
     // Display a styled prompt box
     const border = '─'.repeat(TERMINAL_MAX_WIDTH);
@@ -303,9 +273,7 @@ export async function promptForEmailUnverified(): Promise<{ emailNeedsValidation
     setUserEmailNeedsValidation(true);
     setUserEmailValidated(false);
     emailNeedsValidation = true;
-    await telemetry.record('feature_used', {
-      feature: 'userCompletedPromptForEmailUnverified',
-    });
+    await telemetry.record('feature_used', { feature: 'userCompletedPromptForEmailUnverified' });
   }
 
   return { emailNeedsValidation };
@@ -324,10 +292,8 @@ export async function checkEmailStatusAndMaybeExit(options?: {
   if (isCI()) {
     return EMAIL_OK_STATUS;
   }
-  if (
-    result.status === EmailValidationStatus.RISKY_EMAIL ||
-    result.status === EmailValidationStatus.DISPOSABLE_EMAIL
-  ) {
+  const isRiskyEmail = result.status === EmailValidationStatus.RISKY_EMAIL;
+  if (isRiskyEmail || result.status === EmailValidationStatus.DISPOSABLE_EMAIL) {
     logger.error('Please use a valid work email.');
     setUserEmail('');
     return BAD_EMAIL_RESULT;
@@ -344,10 +310,7 @@ export async function checkEmailStatusAndMaybeExit(options?: {
     const message =
       result.message ||
       'Your email address is not verified. Check your inbox for a verification link, then rerun the command.';
-    logger.error(message, {
-      status: result.status,
-      hasEmail: result.hasEmail,
-    });
+    logger.error(message, { status: result.status, hasEmail: result.hasEmail });
     failEmailValidation('email_verification_required', message);
   } else if (result.status === EmailValidationStatus.SHOW_USAGE_WARNING && result.message) {
     const border = '='.repeat(TERMINAL_MAX_WIDTH);

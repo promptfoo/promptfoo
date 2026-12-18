@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ALL_PLUGINS, ALL_STRATEGIES } from '../../redteam/constants';
+import { ALL_PLUGINS, ALL_STRATEGIES, type Plugin, type Strategy } from '../../redteam/constants';
 import {
   ConversationMessageSchema,
   PluginConfigSchema,
@@ -8,8 +8,6 @@ import {
 import { BaseTokenUsageSchema } from '../shared';
 import { MessageResponseSchema } from './common';
 import { JsonProviderOptionsWithIdSchema } from './providers';
-
-import type { Plugin, Strategy } from '../../redteam/constants';
 
 // POST /api/redteam/generate-test
 
@@ -51,9 +49,7 @@ export const TestCaseGenerationSchema = z.object({
     config: StrategyConfigSchema.prefault({}),
   }),
   config: z.object({
-    applicationDefinition: z.object({
-      purpose: z.string().nullable().optional(),
-    }),
+    applicationDefinition: z.object({ purpose: z.string().nullable().optional() }),
   }),
   provider: PreviewGenerationProviderSchema.optional(),
   turn: z.int().min(0).prefault(0),
@@ -96,9 +92,7 @@ export const RedteamRunRequestSchema = z.object({
 
 export type RedteamRunRequest = z.infer<typeof RedteamRunRequestSchema>;
 
-export const RedteamRunResponseSchema = z.object({
-  id: z.string().uuid(),
-});
+export const RedteamRunResponseSchema = z.object({ id: z.string().uuid() });
 
 export type RedteamRunResponse = z.infer<typeof RedteamRunResponseSchema>;
 
@@ -110,9 +104,7 @@ export type RedteamCancelResponse = z.infer<typeof RedteamCancelResponseSchema>;
 
 // POST /api/redteam/:taskId
 
-export const RedteamTaskParamsSchema = z.object({
-  taskId: z.string().min(1).max(128),
-});
+export const RedteamTaskParamsSchema = z.object({ taskId: z.string().min(1).max(128) });
 
 export type RedteamTaskParams = z.infer<typeof RedteamTaskParamsSchema>;
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { inputJsonSchema } from './inputJsonSchema.js';
 import { McpClientConfigInputSchema } from './mcp.js';
 import {
   FileReferenceInputSchema,
@@ -171,10 +172,7 @@ export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSc
   inputCost: true,
   outputCost: true,
 })
-  .extend({
-    max_tokens_to_sample: z.number().optional(),
-    temperature: z.number().optional(),
-  })
+  .extend({ max_tokens_to_sample: z.number().optional(), temperature: z.number().optional() })
   .describe('Serializable legacy Anthropic Completions configuration');
 
 export const AnthropicProviderOptionsInputSchema = z.union([
@@ -191,19 +189,15 @@ export type AnthropicSharedConfigInput = z.input<typeof AnthropicSharedConfigInp
 export type AnthropicMessagesConfigInput = z.input<typeof AnthropicMessagesConfigInputSchema>;
 export type AnthropicCompletionConfigInput = z.input<typeof AnthropicCompletionConfigInputSchema>;
 export type AnthropicProviderOptionsInput = z.input<typeof AnthropicProviderOptionsInputSchema>;
-export const AnthropicSharedConfigInputJsonSchema = z.toJSONSchema(
+export const AnthropicSharedConfigInputJsonSchema = inputJsonSchema(
   AnthropicSharedConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const AnthropicMessagesConfigInputJsonSchema = z.toJSONSchema(
+export const AnthropicMessagesConfigInputJsonSchema = inputJsonSchema(
   AnthropicMessagesConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const AnthropicCompletionConfigInputJsonSchema = z.toJSONSchema(
+export const AnthropicCompletionConfigInputJsonSchema = inputJsonSchema(
   AnthropicCompletionConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const AnthropicProviderOptionsInputJsonSchema = z.toJSONSchema(
+export const AnthropicProviderOptionsInputJsonSchema = inputJsonSchema(
   AnthropicProviderOptionsInputSchema,
-  { target: 'draft-07', io: 'input' },
 );

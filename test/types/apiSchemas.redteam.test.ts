@@ -24,11 +24,8 @@ describe('API schema red-team coverage', () => {
 
   describe('generated tests', () => {
     const { Request, Response } = RedteamSchemas.GenerateTest;
-    const request = {
-      plugin: { id: 'aegis' },
-      strategy: { id: 'basic' },
-      config: { applicationDefinition: { purpose: null } },
-    };
+    const config = { applicationDefinition: { purpose: null } };
+    const request = { plugin: { id: 'aegis' }, strategy: { id: 'basic' }, config };
 
     it('starts generation at turn zero with one test and empty history', () => {
       const parsed = Request.parse(request);
@@ -52,37 +49,28 @@ describe('API schema red-team coverage', () => {
     });
 
     it('accepts optional usage on a batch and rejects negative counts', () => {
-      const batch = {
-        testCases: [{ prompt: 'one', context: 'Generated locally' }],
-        count: 1,
-        tokenUsage: { total: 3, prompt: 2, completion: 1, numRequests: 1 },
-      };
+      const testCases = [{ prompt: 'one', context: 'Generated locally' }];
+      const tokenUsage = { total: 3, prompt: 2, completion: 1, numRequests: 1 };
+      const batch = { testCases, count: 1, tokenUsage };
       expect(Response.parse(batch)).toEqual(batch);
       expectRejected(Response, { ...batch, count: -1 });
     });
 
-    it('requires a UUID for the returned job ID', () => {
-      expectRejected(RedteamSchemas.Run.Response, { id: 'not-a-uuid' });
-    });
+    it('requires a UUID for the returned job ID', () =>
+      expectRejected(RedteamSchemas.Run.Response, { id: 'not-a-uuid' }));
   });
 
   it('rejects unsupported file types and contradictory scan responses', () => {
-    expectRejected(ModelAuditSchemas.CheckPath.Response, {
-      exists: true,
-      type: 'symlink',
-      absolutePath: '/tmp/model.pkl',
-      name: 'model.pkl',
-    });
+    const schema = ModelAuditSchemas.CheckPath.Response;
+    const absolutePath = '/tmp/model.pkl';
+    expectRejected(schema, { exists: true, type: 'symlink', absolutePath, name: 'model.pkl' });
     expectRejected(ModelAuditSchemas.Scan.ErrorResponse, { error: 'boom', success: true });
     expectRejected(ModelAuditSchemas.DeleteScan.Response, { success: false, message: 'failed' });
   });
 
   it('requires results in saved v3 data and preserves additional fields', () => {
-    const data = {
-      results: { version: 3, results: [] },
-      config: { prompts: ['hi'] },
-      extra: 'kept',
-    };
+    const results = { version: 3, results: [] };
+    const data = { results, config: { prompts: ['hi'] }, extra: 'kept' };
     expect(EvalSchemas.Save.Request.parse({ data }).data).toEqual(data);
     expectRejected(EvalSchemas.Save.Request, { data: { ...data, results: null } });
   });

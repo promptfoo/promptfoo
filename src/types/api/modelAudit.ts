@@ -28,9 +28,7 @@ export const ScannerInfoSchema = z
   .passthrough();
 
 export const ListScannersResponseSchema = z
-  .object({
-    scanners: z.array(ScannerInfoSchema),
-  })
+  .object({ scanners: z.array(ScannerInfoSchema) })
   .passthrough();
 
 export type ScannerInfo = z.infer<typeof ScannerInfoSchema>;
@@ -65,9 +63,7 @@ export const ScanRequestSchema = z.object({
   paths: z
     .array(z.string())
     .min(1, 'No paths provided')
-    .refine((arr) => arr.some((p) => p.trim() !== ''), {
-      message: 'No valid paths to scan',
-    }),
+    .refine((arr) => arr.some((p) => p.trim() !== ''), { message: 'No valid paths to scan' }),
   options: z
     .object({
       blacklist: z.array(z.string()).optional(),
@@ -92,12 +88,9 @@ export const ScanRequestSchema = z.object({
     })
     .superRefine((options, ctx) => {
       if (options.maxTotalSize !== undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['maxTotalSize'],
-          message:
-            'options.maxTotalSize is no longer supported. Use options.maxSize for the scanner limit.',
-        });
+        const message =
+          'options.maxTotalSize is no longer supported. Use options.maxSize for the scanner limit.';
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['maxTotalSize'], message });
       }
     })
     .optional()
@@ -193,9 +186,7 @@ export type GetLatestScanResponse = z.infer<typeof GetLatestScanResponseSchema>;
 // GET /api/model-audit/scans/:id
 // ---------------------------------------------------------------------------
 
-export const GetScanParamsSchema = z.object({
-  id: z.string().min(1),
-});
+export const GetScanParamsSchema = z.object({ id: z.string().min(1) });
 
 export const GetScanResponseSchema = ModelAuditRecordSchema;
 
@@ -206,14 +197,9 @@ export type GetScanResponse = z.infer<typeof GetScanResponseSchema>;
 // DELETE /api/model-audit/scans/:id
 // ---------------------------------------------------------------------------
 
-export const DeleteScanParamsSchema = z.object({
-  id: z.string().min(1),
-});
+export const DeleteScanParamsSchema = z.object({ id: z.string().min(1) });
 
-export const DeleteScanResponseSchema = z.object({
-  success: z.literal(true),
-  message: z.string(),
-});
+export const DeleteScanResponseSchema = z.object({ success: z.literal(true), message: z.string() });
 
 export type DeleteScanParams = z.infer<typeof DeleteScanParamsSchema>;
 export type DeleteScanResponse = z.infer<typeof DeleteScanResponseSchema>;
@@ -223,34 +209,16 @@ export type DeleteScanResponse = z.infer<typeof DeleteScanResponseSchema>;
 // ---------------------------------------------------------------------------
 
 export const ModelAuditSchemas = {
-  CheckInstalled: {
-    Response: CheckInstalledResponseSchema,
-  },
-  ListScanners: {
-    Response: ListScannersResponseSchema,
-  },
-  CheckPath: {
-    Request: CheckPathRequestSchema,
-    Response: CheckPathResponseSchema,
-  },
+  CheckInstalled: { Response: CheckInstalledResponseSchema },
+  ListScanners: { Response: ListScannersResponseSchema },
+  CheckPath: { Request: CheckPathRequestSchema, Response: CheckPathResponseSchema },
   Scan: {
     Request: ScanRequestSchema,
     Response: ScanResponseSchema,
     ErrorResponse: ScanErrorResponseSchema,
   },
-  ListScans: {
-    Query: ListScansQuerySchema,
-    Response: ListScansResponseSchema,
-  },
-  GetLatestScan: {
-    Response: GetLatestScanResponseSchema,
-  },
-  GetScan: {
-    Params: GetScanParamsSchema,
-    Response: GetScanResponseSchema,
-  },
-  DeleteScan: {
-    Params: DeleteScanParamsSchema,
-    Response: DeleteScanResponseSchema,
-  },
+  ListScans: { Query: ListScansQuerySchema, Response: ListScansResponseSchema },
+  GetLatestScan: { Response: GetLatestScanResponseSchema },
+  GetScan: { Params: GetScanParamsSchema, Response: GetScanResponseSchema },
+  DeleteScan: { Params: DeleteScanParamsSchema, Response: DeleteScanResponseSchema },
 } as const;

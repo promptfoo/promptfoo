@@ -7,18 +7,13 @@ export const EmailSchema = z.string().email();
  * Response containing only a `message` field. Closed shape - extra properties are stripped.
  * For responses that may carry endpoint-specific metadata, use `SuccessResponseSchema` (passthrough).
  */
-export const MessageResponseSchema = z.object({
-  message: z.string(),
-});
+export const MessageResponseSchema = z.object({ message: z.string() });
 
 export type MessageResponse = z.infer<typeof MessageResponseSchema>;
 
 /** Response containing a success flag and optional message. */
 export const SuccessResponseSchema = z
-  .object({
-    success: z.boolean(),
-    message: z.string().optional(),
-  })
+  .object({ success: z.boolean(), message: z.string().optional() })
   .passthrough();
 
 export type SuccessResponse = z.infer<typeof SuccessResponseSchema>;

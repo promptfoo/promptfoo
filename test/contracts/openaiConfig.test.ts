@@ -1,47 +1,27 @@
 import Ajv from 'ajv';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
-import {
-  OpenAiChatConfigInputJsonSchema,
-  OpenAiChatConfigInputSchema,
-  OpenAiCompletionConfigInputJsonSchema,
-  OpenAiCompletionConfigInputSchema,
-  OpenAiEmbeddingConfigInputJsonSchema,
-  OpenAiEmbeddingConfigInputSchema,
-  OpenAiProviderOptionsInputJsonSchema,
-  OpenAiProviderOptionsInputSchema,
-  OpenAiResponsesConfigInputJsonSchema,
-  OpenAiResponsesConfigInputSchema,
-  OpenAiSharedConfigInputJsonSchema,
-  OpenAiSharedConfigInputSchema,
-} from '../../src/contracts';
+import * as contracts from '../../src/contracts';
 import {
   InputDefinitionObjectSchema,
   InputsInputSchema,
   InputsSchema,
 } from '../../src/contracts/shared';
 import { ProviderOptionsSchema } from '../../src/validators/providers';
+import * as parts from '../factories/parts';
 import type { z } from 'zod';
 
-import type {
-  OpenAiChatConfigInput,
-  OpenAiProviderOptionsInput,
-  OpenAiSharedConfigInput,
-} from '../../src/contracts';
 import type { OpenAiSharedOptions } from '../../src/providers/openai/types';
 import type { ProviderOptions } from '../../src/types/providers';
 
-const schemaDocument = {
-  type: 'object',
-  properties: { result: { type: 'string' } },
-  $defs: { item: { type: 'string' } },
-  additionalProperties: false,
-};
+const properties = { result: { type: 'string' } };
+const item = { type: 'string' };
+const schemaDocument = { type: 'object', properties, $defs: { item }, additionalProperties: false };
 const functionDefinition = { name: 'lookup', parameters: schemaDocument, strict: false };
 const format = { name: 'result', schema: schemaDocument };
 const flat = { type: 'json_schema', ...format };
-const nested = (strict: unknown) => ({ type: 'json_schema', json_schema: { ...format, strict } });
+const nested = (strict: unknown) => parts.jsonSchema({ ...format, strict });
 const lookup = { type: 'function', name: 'lookup' };
-const tool = { type: 'function', function: functionDefinition };
+const tool = parts.functionTool(functionDefinition);
 const hosted = { type: 'mcp', server_label: 'remote' };
 const hostedMcp = { ...hosted, server_url: 'https://mcp.example.test' };
 const localMcp = { mcp: { enabled: true, server: { command: 'fixture' }, tools: ['lookup'] } };
@@ -84,10 +64,10 @@ const invalidConversation = [
   invalidHeaders,
   invalidTemperature,
   { response_format: nested('false') },
-  { response_format: { type: 'json_schema', json_schema: { name: 'result' } } },
-  { response_format: { type: 'json_schema', json_schema: { name: 'result', schema: true } } },
-  { tools: [{ type: 'function', function: { name: 1 } }] },
-  { tools: [{ type: 'function', function: { name: 'lookup' } }, 'file://tools.yaml'] },
+  { response_format: parts.jsonSchema({ name: 'result' }) },
+  { response_format: parts.jsonSchema({ name: 'result', schema: true }) },
+  { tools: [parts.functionTool({ name: 1 })] },
+  { tools: [parts.functionTool({ name: 'lookup' }), 'file://tools.yaml'] },
   { tools: [{ type: 'custom' }] },
   { tools: [{ type: 'function' }] },
   { tool_choice: { type: 'function' } },
@@ -118,8 +98,8 @@ function checkContract(
 
 checkContract(
   'shared',
-  OpenAiSharedConfigInputSchema,
-  OpenAiSharedConfigInputJsonSchema,
+  contracts.OpenAiSharedConfigInputSchema,
+  contracts.OpenAiSharedConfigInputJsonSchema,
   [{}, shared],
   [
     null,
@@ -134,8 +114,8 @@ checkContract(
 
 checkContract(
   'chat',
-  OpenAiChatConfigInputSchema,
-  OpenAiChatConfigInputJsonSchema,
+  contracts.OpenAiChatConfigInputSchema,
+  contracts.OpenAiChatConfigInputJsonSchema,
   [
     {},
     shared,
@@ -164,7 +144,7 @@ checkContract(
       functions: [functionDefinition],
       function_call: { name: 'lookup' },
       tools: [tool],
-      tool_choice: { type: 'function', function: { name: 'lookup' } },
+      tool_choice: parts.functionTool({ name: 'lookup' }),
       tool_resources: { file_search: { vector_store_ids: ['id'] } },
     },
     {
@@ -175,10 +155,7 @@ checkContract(
     },
     { tools: 'file://tools.py:get_tools', response_format: nested(false) },
     {
-      response_format: {
-        type: 'json_schema',
-        json_schema: { name: 'result', schema: 'file://schema.json' },
-      },
+      response_format: parts.jsonSchema({ name: 'result', schema: 'file://schema.json' }),
     },
     { response_format: nested(null) },
     { response_format: { type: 'text' } },
@@ -240,8 +217,8 @@ const tunnel = { ...hosted, tunnel_id: 'tunnel' };
 const allowed = { type: 'allowed_tools', mode: 'auto', tools: [lookup] };
 checkContract(
   'responses',
-  OpenAiResponsesConfigInputSchema,
-  OpenAiResponsesConfigInputJsonSchema,
+  contracts.OpenAiResponsesConfigInputSchema,
+  contracts.OpenAiResponsesConfigInputJsonSchema,
   [
     {},
     shared,
@@ -392,15 +369,15 @@ checkContract(
 
 checkContract(
   'completion',
-  OpenAiCompletionConfigInputSchema,
-  OpenAiCompletionConfigInputJsonSchema,
+  contracts.OpenAiCompletionConfigInputSchema,
+  contracts.OpenAiCompletionConfigInputJsonSchema,
   [{}, shared, { max_tokens: 10, stop: 'end', passthrough: { suffix: 'tail' } }],
   [invalidHeaders, invalidTemperature, { tools: [] }],
 );
 checkContract(
   'embeddings',
-  OpenAiEmbeddingConfigInputSchema,
-  OpenAiEmbeddingConfigInputJsonSchema,
+  contracts.OpenAiEmbeddingConfigInputSchema,
+  contracts.OpenAiEmbeddingConfigInputJsonSchema,
   [{}, shared, { model: 'custom', passthrough: { dimensions: 256, encoding_format: 'float' } }],
   [invalidHeaders, { dimensions: 256 }, { temperature: 0 }],
 );
@@ -435,8 +412,8 @@ const badInputs = [
 ];
 checkContract(
   'provider options',
-  OpenAiProviderOptionsInputSchema,
-  OpenAiProviderOptionsInputJsonSchema,
+  contracts.OpenAiProviderOptionsInputSchema,
+  contracts.OpenAiProviderOptionsInputJsonSchema,
   [
     { id: 'openai:chat' },
     {
@@ -475,7 +452,7 @@ checkContract(
 );
 
 it('documents the runtime retry policy in the shared authoring schema', () => {
-  const retries = OpenAiSharedConfigInputJsonSchema.properties?.maxRetries;
+  const retries = contracts.OpenAiSharedConfigInputJsonSchema.properties?.maxRetries;
   expect(retries).toMatchObject({ description: expect.stringContaining('Defaults to 4') });
   expect(retries).not.toHaveProperty('default');
 });
@@ -486,16 +463,18 @@ it('keeps legacy runtime options compatible with functions and extensions', () =
   expect(callback).not.toHaveBeenCalled();
 });
 it('keeps config inference and the generic provider options typed', () => {
-  expectTypeOf<OpenAiSharedConfigInput>().toEqualTypeOf<OpenAiSharedOptions>();
-  expectTypeOf<OpenAiProviderOptionsInput>().not.toBeAny();
-  expectTypeOf<{ reasoning: { effort: 'unknown' } }>().not.toExtend<OpenAiChatConfigInput>();
+  expectTypeOf<contracts.OpenAiSharedConfigInput>().toEqualTypeOf<OpenAiSharedOptions>();
+  expectTypeOf<contracts.OpenAiProviderOptionsInput>().not.toBeAny();
+  expectTypeOf<{
+    reasoning: { effort: 'unknown' };
+  }>().not.toExtend<contracts.OpenAiChatConfigInput>();
   expectTypeOf<
-    NonNullable<ProviderOptions<OpenAiChatConfigInput>['config']>
-  >().toEqualTypeOf<OpenAiChatConfigInput>();
+    NonNullable<ProviderOptions<contracts.OpenAiChatConfigInput>['config']>
+  >().toEqualTypeOf<contracts.OpenAiChatConfigInput>();
   expectTypeOf<{
     id: 'openai:chat:model';
     config: { temperature: string };
-  }>().not.toExtend<OpenAiProviderOptionsInput>();
+  }>().not.toExtend<contracts.OpenAiProviderOptionsInput>();
 });
 
 describe('shared input definitions', () => {
@@ -508,28 +487,21 @@ describe('shared input definitions', () => {
       prompt: { description: string; type: 'pdf'; config: { injectionPlacements: ['comment'] } };
     }>().not.toExtend<PortableInputs>();
   });
-  it('preserves the same valid inputs at runtime', () => {
-    expect(InputsSchema.parse(inputs)).toEqual(inputs);
-  });
+  it('preserves the same valid inputs at runtime', () =>
+    expect(InputsSchema.parse(inputs)).toEqual(inputs));
   it.each(badInputs)('rejects malformed runtime input %j', (input) => {
     expect(InputsSchema.safeParse(input).success).toBe(false);
   });
   it('preserves runtime unknown-key stripping and placement diagnostics', () => {
     const input = { description: 'question', extra: true, config: { benign: true, extra: true } };
-    expect(InputDefinitionObjectSchema.parse(input)).toEqual({
-      description: 'question',
-      config: { benign: true },
-    });
+    const expected = { description: 'question', config: { benign: true } };
+    expect(InputDefinitionObjectSchema.parse(input)).toEqual(expected);
     expect(InputsInputSchema.safeParse({ prompt: input }).success).toBe(false);
-    const result = InputDefinitionObjectSchema.safeParse({
-      ...inputs.pdf,
-      config: { injectionPlacements: ['comment'] },
-    });
+    const config = { injectionPlacements: ['comment'] };
+    const result = InputDefinitionObjectSchema.safeParse({ ...inputs.pdf, config });
+    const path = ['config', 'injectionPlacements'];
     expect(result.error?.issues).toMatchObject([
-      {
-        path: ['config', 'injectionPlacements'],
-        message: expect.stringMatching(/PDF.*comment.*body.*header.*footer/i),
-      },
+      { path, message: expect.stringMatching(/PDF.*comment.*body.*header.*footer/i) },
     ]);
   });
 });
