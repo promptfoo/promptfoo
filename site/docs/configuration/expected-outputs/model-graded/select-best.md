@@ -30,6 +30,10 @@ The select-best checker:
 
 With `select-best` alone, the winner scores `1` by default. Other assertions or a custom scoring function determine the winner's score when configured. The winner must still meet the test's passing criteria. All other outputs score `0`.
 
+The grader should return a single zero-based output index. Surrounding text such as `Text 2` is accepted when it contains only one distinct valid index. If it mentions multiple valid indexes, all outputs fail with an ambiguous-verdict reason instead of guessing a winner. Signed numbers, decimals, and digits embedded in words are not output indexes.
+
+This check does not interpret prose: a lone index in the grader's reasoning can still be mistaken for its choice. Return only the final index in the grader output; keep any reasoning in a separate provider field.
+
 ### Using variables in criteria
 
 The `value` is rendered with the test case's resolved `vars` before it is sent to the grader. This lets the criteria adapt to each test case:
