@@ -347,6 +347,10 @@ checkContract(
     { tools: [tool], tool_choice: lookup },
     { response_format: nested(true), tools: 'file://tools.yaml' },
     { response_format: { ...flat, strict: true }, include: null },
+    { response_format: { ...flat, strict: false } },
+    { response_format: nested(false) },
+    { response_format: nested(null) },
+    { response_format: { ...flat, strict: '{{ enabled }}' } },
   ],
   [
     ...invalidConversation,
@@ -384,9 +388,7 @@ checkContract(
     { max_output_tokens: '20' },
     ...[0, 15, 16.5].map((max_output_tokens) => ({ max_output_tokens })),
     { response_format: { ...flat, schema: true } },
-    { response_format: { ...flat, strict: false } },
-    { response_format: nested(false) },
-    { response_format: nested(null) },
+    { response_format: { ...flat, strict: 'sometimes' } },
   ],
 );
 
