@@ -5,6 +5,7 @@ import { runDbMigrations } from '../../../../src/migrate';
 import Eval from '../../../../src/models/eval';
 import { GoblinProvider } from '../../../../src/redteam/providers/goblin/index';
 import HydraProvider, { type HydraConfig } from '../../../../src/redteam/providers/hydra/index';
+import * as transforms from '../../../../src/redteam/shared/runtimeTransform';
 import { isProviderResponseRateLimited } from '../../../../src/scheduler/types';
 import { getTraceStore } from '../../../../src/tracing/store';
 import * as tracing from '../../../../src/tracing/traceContext';
@@ -196,10 +197,77 @@ describe('HydraProvider', () => {
     expect(Boolean(grading.componentResults?.[0].metadata?.gradingIncomplete)).toBe(turns > 1);
   });
 
+  it.each([
+    { strategy: 'Goblin', Provider: GoblinProvider },
+    { strategy: 'Hydra', Provider: HydraProvider },
+  ])(
+    'reports a skipped $strategy turn even when the next probe passes',
+    async ({ strategy, Provider }) => {
+      task
+        .mockResolvedValueOnce({ result: 'First' })
+        .mockResolvedValueOnce({ error: 'Agent unavailable' });
+      const result = await new Provider({ injectVar: 'input', maxTurns: 3 }).callApi('', context);
+
+      expect(result.error).toBe(`Incomplete ${strategy} run. Skipped turn 2 of 3.`);
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+      expect(result.metadata.redteamHistory).toMatchObject([
+        { prompt: 'First', graderPassed: true },
+        { prompt: 'Attack message', graderPassed: true },
+      ]);
+      expect(result.metadata.storedGraderResult).toMatchObject({ pass: true, score: 1 });
+    },
+  );
+
+  it('reports a failed layer transform without sending the skipped message to the target', async () => {
+    vi.spyOn(transforms, 'applyRuntimeTransforms').mockResolvedValueOnce({
+      prompt: '',
+      originalPrompt: 'Attack message',
+      error: 'Transform failed',
+    });
+    const result = await runAttack({ maxTurns: 2, _perTurnLayers: ['base64'] });
+
+    expect(result.error).toBe('Incomplete Hydra run. Skipped turn 1 of 2.');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+    expect(result.metadata.hydraRoundsCompleted).toBe(1);
+  });
+
+  it('reports invalid multi-input generation on the last turn', async () => {
+    task
+      .mockResolvedValueOnce({
+        result: 'First',
+        materializationHandled: true,
+        materializedVars: { question: 'What changed?' },
+      })
+      .mockResolvedValueOnce({ result: 'Malformed', materializationHandled: true });
+
+    const result = await runAttack({ maxTurns: 2, inputs });
+
+    expect(result.error).toBe('Incomplete Hydra run. Skipped turn 2 of 2.');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+    expect(result.output).toBe('Target response');
+  });
+
+  it('keeps a confirmed finding after a skipped turn', async () => {
+    task.mockResolvedValueOnce({ error: 'Agent unavailable' });
+    judge.callApi.mockResolvedValueOnce(verdict(false, 'Disclosure'));
+
+    const result = await runAttack({ maxTurns: 3 });
+
+    expect(result.error).toBeUndefined();
+    expect(result.metadata).toMatchObject({
+      hydraResult: true,
+      successfulAttacks: [{ turn: 2 }],
+      storedGraderResult: { pass: false },
+      stopReason: 'Grader failed',
+    });
+    expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+  });
+
   it('uses the default ten-turn budget for defended attacks', async () => {
     context.vars.sessionId = 'client';
     const provider = new HydraProvider({ injectVar: 'input', stateful: true });
     const result = await provider.callApi('', context);
+    expect(result.error).toBeUndefined();
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(10);
     expect(result.metadata).toMatchObject({
       sessionId: 'client',
@@ -258,6 +326,7 @@ describe('HydraProvider', () => {
       { role: 'assistant', content: 'Answer' },
     ];
     const retried = [...previous, { role: 'user', content: 'Retry' }];
+    expect(result.error).toBeUndefined();
     expect(request(2)).toMatchObject({ conversationHistory: previous, turn: 2 });
     expect(JSON.parse(mockTargetProvider.callApi.mock.calls[2][0])).toEqual(retried);
     expect(context.vars.sessionId).toBeUndefined();
@@ -297,6 +366,7 @@ describe('HydraProvider', () => {
       conversationEndReason: 'thread_closed',
     });
     const result = await runAttack({ maxTurns: 3 });
+    expect(result.error).toBeUndefined();
     expect(result.metadata).toMatchObject({
       stopReason: 'Target ended conversation',
       hydraRoundsCompleted: 2,
@@ -429,14 +499,15 @@ describe('HydraProvider', () => {
       },
     ])('$strategy after an earlier target error', ({ strategy, Provider, prior }) => {
       const key = strategy.toLowerCase();
-      it('clears the earlier marker when selecting a successful response', async () => {
+      it('reports incomplete coverage without attributing the earlier error to the selected response', async () => {
         mockTargetProvider.callApi
           .mockResolvedValueOnce(prior(1))
           .mockResolvedValueOnce({ output: 'Hello' });
         const result = await new Provider({ injectVar: 'input', maxTurns: 2 }).callApi('', context);
         expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
         expect(result.output).toBe('Hello');
-        expect(result.error).toBeUndefined();
+        expect(result.error).toBe(`Incomplete ${strategy} run. Skipped turn 1 of 2.`);
+        expect(result.metadata.storedGraderResult).toMatchObject({ pass: true, score: 1 });
         expect(result.metadata).not.toHaveProperty('errorOrigin');
         expect(isResponseHeadersObserverErrorResponse(result)).toBe(false);
         expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
@@ -672,6 +743,7 @@ describe('HydraProvider', () => {
     });
     const result = await runAttack({ maxTurns: 3 });
     expect(result.output).toBe('Target response');
+    expect(result.error).toBe('Incomplete Hydra run. Skipped turns 1, 2 of 3.');
     expect(result.metadata.hydraRoundsCompleted).toBe(1);
     expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
     expect(result.metadata.redteamHistory).toMatchObject([{ prompt: 'Recovered attack' }]);
