@@ -1,15 +1,10 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  ProviderResponse,
-} from '../types/providers';
+type PlanResult = { output: string; error?: never } | { error: string; output?: never };
 
 /** One fresh, read-only Throng turn per evaluation. Never resume another test's session. */
-export class ThrongProvider implements ApiProvider {
+export class ThrongProvider {
   private readonly model: string;
   private readonly running = new Set<AbortController>();
 
@@ -35,9 +30,9 @@ export class ThrongProvider implements ApiProvider {
 
   async callApi(
     prompt: string,
-    _context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
+    _context?: unknown,
+    options?: { abortSignal?: AbortSignal },
+  ): Promise<PlanResult> {
     // Require an operator-selected directory outside the provider configuration.
     // A downloaded eval must not choose which checkout the agent can inspect.
     const root = process.env.PROMPTFOO_THRONG_ROOT;
@@ -82,7 +77,7 @@ export class ThrongProvider implements ApiProvider {
         return { error: 'Could not locate the Throng executable.' };
       }
       signal.throwIfAborted();
-      return await new Promise<ProviderResponse>((resolve) => {
+      return await new Promise<PlanResult>((resolve) => {
         const child = execFile(
           binary,
           ['--mode', 'plan', '--model', this.model, '--repo', root, '--json', '-p', '-'],
@@ -119,7 +114,7 @@ export class ThrongProvider implements ApiProvider {
   }
 }
 
-function parseResult(stdout: string): ProviderResponse {
+function parseResult(stdout: string): PlanResult {
   const lines = stdout.trimEnd();
   try {
     const result = JSON.parse(lines.slice(lines.lastIndexOf('\n') + 1));
