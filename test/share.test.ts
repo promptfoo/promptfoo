@@ -9,19 +9,13 @@ import { runDbMigrations } from '../src/migrate';
 import Eval from '../src/models/eval';
 import EvalResult from '../src/models/evalResult';
 import ModelAudit from '../src/models/modelAudit';
-import {
-  createShareableModelAuditUrl,
-  createShareableUrl,
-  hasEvalBeenShared,
-  stripAuthFromUrl,
-} from '../src/share';
+import * as sharing from '../src/share';
 import { getTraceStore } from '../src/tracing/store';
 import { prepareBlobStore } from './blobs/localStore';
 import { createCompletedPrompt, createEvaluateResult } from './factories/eval';
 import { mockHttp } from './providers/mockHttp';
 import { clearEvalTables } from './util/evalDb';
 import { readUpload } from './util/shareHttp';
-import { createDeferred } from './util/utils';
 
 vi.mock('@inquirer/input');
 
@@ -34,9 +28,8 @@ const send = mockHttp('PROMPTFOO_CLOUD_');
 const blobUrl = api + '/api/blobs';
 const link = 'https://promptfoo.app/eval/remote';
 
-function storeImage(text: string, evalId = 'local') {
-  return blobs.storeBlob(Buffer.from(text), 'image/png', { evalId, kind: 'image' });
-}
+const storeImage = (text: string, evalId = 'local') =>
+  blobs.storeBlob(Buffer.from(text), 'image/png', { evalId, kind: 'image' });
 
 const savedTrace = {
   traceId: 'trace',
@@ -81,17 +74,11 @@ function rows(values: object[]) {
   evaluation.results = values as EvalResult[];
 }
 
-function share(record = evaluation) {
-  return createShareableUrl(record, { silent: true });
-}
+const share = (record = evaluation) => sharing.createShareableUrl(record, { silent: true });
 
-function body(index: number) {
-  return readUpload(send.mock.calls[index][0]);
-}
+const body = (index: number) => readUpload(send.mock.calls[index][0]);
 
-function requests() {
-  return send.mock.calls.map(([{ method, url }]) => [method, url]);
-}
+const requests = () => send.mock.calls.map(([{ method, url }]) => [method, url]);
 
 async function expectUploadsToExclude(pattern: RegExp) {
   for (const [request] of send.mock.calls) {
@@ -109,19 +96,14 @@ beforeEach(async () => {
   send.mockImplementation(async () => Response.json({ id: 'remote' }));
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.unstubAllEnvs().restoreAllMocks());
 
+const credentialUrl = 'https://user%40:p@ss@example.com/path?query=value#hash';
 it.each([
-  [
-    'https://user%40:p@ss@example.com/path?query=value#hash',
-    'https://example.com/path?query=value#hash',
-  ],
+  [credentialUrl, 'https://example.com/path?query=value#hash'],
   ['invalid', 'invalid'],
 ])('removes only login credentials from %s', (input, expected) => {
-  expect(stripAuthFromUrl(input)).toBe(expected);
+  expect(sharing.stripAuthFromUrl(input)).toBe(expected);
 });
 
 it('returns the self-hosted query link for the configured remote app', async () => {
@@ -137,7 +119,7 @@ it('does not read blobs or send either kind of share when disabled', async () =>
   const read = vi.spyOn(store, 'getByHash');
   rows([{ response: { output: ref.uri } }]);
   const audit = new ModelAudit({ id: 'scan', modelPath: 'model.pkl' });
-  expect(await createShareableModelAuditUrl(audit)).toBeNull();
+  expect(await sharing.createShareableModelAuditUrl(audit)).toBeNull();
   expect(await share()).toBeNull();
   expect(send).not.toHaveBeenCalled();
   expect(read).not.toHaveBeenCalled();
@@ -152,7 +134,7 @@ it.each([
   cloudConfig.setCurrentTeamId('selected', 'org');
   cloudConfig.setCurrentTeamId('foreign', 'other');
   evaluation.config.metadata = metadata;
-  expect(await hasEvalBeenShared(evaluation)).toBe(true);
+  expect(await sharing.hasEvalBeenShared(evaluation)).toBe(true);
   expect(await share()).toBe(app + '/eval/remote');
   expect(requests()).toEqual([
     ['GET', cloudResults + '/local?teamId=' + expected],
@@ -188,9 +170,8 @@ it.each(['preset@example.com', null])(
 
 async function restrictedMedia() {
   const copied = await storeImage('another image', 'other');
-  const unclassified = await blobs.storeBlob(Buffer.from('unclassified'), 'audio/ogg', {
-    evalId: 'local',
-  });
+  const refContext = { evalId: 'local' };
+  const unclassified = await blobs.storeBlob(Buffer.from('unclassified'), 'audio/ogg', refContext);
   return [copied.ref.uri, unclassified.ref.uri];
 }
 
@@ -199,10 +180,8 @@ it('uploads repeated media once per distinct coordinate and shares it again unde
   cloudConfig.setAuthHeaderName('Authorization');
   vi.stubEnv('PROMPTFOO_SHARE_CHUNK_SIZE', '2');
   const store = await prepareBlobStore();
-  const { ref } = await blobs.storeBlob(Buffer.from('clip'), 'audio/ogg', {
-    evalId: 'local',
-    kind: 'audio',
-  });
+  const refContext = { evalId: 'local', kind: 'audio' };
+  const { ref } = await blobs.storeBlob(Buffer.from('clip'), 'audio/ogg', refContext);
   const read = vi.spyOn(store, 'getByHash');
   const zero = { testIdx: 0, promptIdx: 0 };
   const coordinates = [zero, {}, { testIdx: 0 }, { promptIdx: 0 }, { testIdx: 3, promptIdx: 2 }];
@@ -246,7 +225,7 @@ it('waits for cloud media with the remote row coordinates on a manual share', as
   const read = vi.spyOn(store, 'getByHash');
   const row = { id: 'with-media', testIdx: 1, promptIdx: 2, response: { output: media } };
   rows([row]);
-  const pending = createDeferred<Response>();
+  const pending = Promise.withResolvers<Response>();
   send.mockImplementation(async (request) =>
     request.url === blobUrl ? pending.promise : Response.json({ id: 'remote' }),
   );
@@ -260,11 +239,9 @@ it('waits for cloud media with the remote row coordinates on a manual share', as
     const headers = send.mock.calls[1][0].headers;
     expect(headers.get('x-auth')).toBe('Bearer token');
     expect(headers.has('authorization')).toBe(false);
-    expect(await body(1)).toEqual({
-      data: 'aW1hZ2U=',
-      mimeType: 'image/png',
-      context: { evalId: 'remote', testIdx: 1, promptIdx: 2, location: 'share', kind: 'image' },
-    });
+    const kind = 'image';
+    const context = { evalId: 'remote', testIdx: 1, promptIdx: 2, location: 'share', kind };
+    expect(await body(1)).toEqual({ data: 'aW1hZ2U=', mimeType: 'image/png', context });
   } finally {
     pending.resolve(Response.json({ ref }));
     await sharing;
@@ -276,10 +253,8 @@ it('waits for cloud media with the remote row coordinates on a manual share', as
 
 it('inlines imported audio and preserves explicit bytes and copied references', async () => {
   const store = await prepareBlobStore();
-  const { ref } = await blobs.storeBlob(Buffer.from('clip'), 'audio/ogg', {
-    evalId: 'local',
-    location: 'import',
-  });
+  const refContext = { evalId: 'local', location: 'import' };
+  const { ref } = await blobs.storeBlob(Buffer.from('clip'), 'audio/ogg', refContext);
   const missing = await storeImage('missing');
   await store.deleteByHash(missing.ref.hash);
   const references = [...(await restrictedMedia()), missing.ref.uri];
@@ -297,18 +272,13 @@ it('inlines imported audio and preserves explicit bytes and copied references', 
   expect(await share()).toBe(link);
   const [message, clip] = await body(1);
   expect(clip.response.output).toBe('data:audio/ogg;base64,Y2xpcA==');
-  expect(message.response.output).toEqual({
-    text: 'listen data:audio/ogg;base64,Y2xpcA== here',
-    clips: [
-      { data: 'Y2xpcA==', format: 'ogg', transcript: 'words' },
-      { data: 'inline', format: 'opus' },
-    ],
-    references,
-  });
+  const text = 'listen data:audio/ogg;base64,Y2xpcA== here';
+  const firstClip = { data: 'Y2xpcA==', format: 'ogg', transcript: 'words' };
+  const clips = [firstClip, { data: 'inline', format: 'opus' }];
+  expect(message.response.output).toEqual({ text, clips, references });
   expect(read.mock.calls.map(([hash]) => hash).sort()).toEqual([ref.hash, missing.ref.hash].sort());
-  expect(lookup.mock.calls.map(([hash]) => 'promptfoo://blob/' + hash).sort()).toEqual(
-    [ref.uri, ...references].sort(),
-  );
+  const actual = lookup.mock.calls.map(([hash]) => 'promptfoo://blob/' + hash).sort();
+  expect(actual).toEqual([ref.uri, ...references].sort());
   expect(send).toHaveBeenCalledTimes(2);
 });
 
@@ -355,91 +325,69 @@ it('shares the complete row and reports each failed blob lookup or upload', asyn
 });
 
 describe('privacy of the shared snapshot and result rows', () => {
-  it.each([false, true])(
-    'strips response media before blob handling (cloud: %s)',
-    async (cloud) => {
-      if (cloud) {
-        useCloud();
-      }
-      const store = await prepareBlobStore();
-      const { uri: outputUri, hash: outputHash } = (await storeImage('private')).ref;
-      const { ref: input } = await storeImage('input');
-      const read = vi.spyOn(store, 'getByHash');
-      send.mockImplementation(async (request) =>
-        Response.json(request.url === blobUrl ? { ref: input } : { id: 'remote' }),
-      );
-      const dataUrl = 'data:image/png;base64,cHJpdmF0ZSBvdXRwdXQ=';
-      const svgUrl = 'data:image/svg+xml,%3Csvg%3Eprivate%20output%3C%2Fsvg%3E';
-      const preview = { samples: [outputUri, dataUrl, svgUrl], caption: 'data:ready' };
-      const conversationOutput = [
-        { text: 'native-conversation-private', thoughtSignature: 'private-signature' },
-        { inlineData: { mimeType: 'image/png', data: 'bmF0aXZlLXByaXZhdGU=' } },
-        { fileData: { mimeType: 'image/png', fileUri: outputUri } },
-      ];
-      const metadata = {
-        audio: { data: outputUri },
-        blobUris: [outputUri],
-        preview,
-        note: 'keep metadata',
-      };
-      const row = {
-        id: 'media-row',
-        testCase: { vars: { input: input.uri } },
-        metadata,
-        response: {
-          output: outputUri,
-          providerTransformedOutput: outputUri,
-          conversationOutput,
-          audio: { data: outputUri },
-          video: { url: outputUri },
-          images: [{ url: outputUri }],
-          metadata,
-        },
-      };
-      evaluation.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
-      rows([row]);
+  const cloudFlags = [false, true];
+  it.each(cloudFlags)('strips response media before blob handling (cloud: %s)', async (cloud) => {
+    if (cloud) {
+      useCloud();
+    }
+    const store = await prepareBlobStore();
+    const { uri: outputUri, hash: outputHash } = (await storeImage('private')).ref;
+    const { ref: input } = await storeImage('input');
+    const read = vi.spyOn(store, 'getByHash');
+    send.mockImplementation(async (request) =>
+      Response.json(request.url === blobUrl ? { ref: input } : { id: 'remote' }),
+    );
+    const dataUrl = 'data:image/png;base64,cHJpdmF0ZSBvdXRwdXQ=';
+    const svgUrl = 'data:image/svg+xml,%3Csvg%3Eprivate%20output%3C%2Fsvg%3E';
+    const preview = { samples: [outputUri, dataUrl, svgUrl], caption: 'data:ready' };
+    const conversationOutput = [
+      { text: 'native-conversation-private', thoughtSignature: 'private-signature' },
+      { inlineData: { mimeType: 'image/png', data: 'bmF0aXZlLXByaXZhdGU=' } },
+      { fileData: { mimeType: 'image/png', fileUri: outputUri } },
+    ];
+    const audio = { data: outputUri };
+    const metadata = { audio, blobUris: [outputUri], preview, note: 'keep metadata' };
+    const response = {
+      output: outputUri,
+      providerTransformedOutput: outputUri,
+      conversationOutput,
+      audio: { data: outputUri },
+      video: { url: outputUri },
+      images: [{ url: outputUri }],
+      metadata,
+    };
+    const row = { id: 'media-row', testCase: { vars: { input: input.uri } }, metadata, response };
+    evaluation.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
+    rows([row]);
 
-      const before = structuredClone(row);
-      await share();
+    const before = structuredClone(row);
+    await share();
 
-      expect(row).toEqual(before);
-      expect(read.mock.calls.map(([hash]) => hash)).toContain(input.hash);
-      expect(read.mock.calls.map(([hash]) => hash)).not.toContain(outputHash);
-      if (cloud) {
-        expect(await body(1)).toMatchObject({ data: 'aW5wdXQ=' });
-      }
-      const [uploaded] = await body(cloud ? 2 : 1);
-      expect(uploaded.testCase.vars.input).toBe(
-        cloud ? input.uri : 'data:image/png;base64,aW5wdXQ=',
-      );
-      expect(uploaded.response).toEqual({
-        output: '[output stripped]',
-        metadata: {
-          note: 'keep metadata',
-          preview: {
-            samples: ['[output stripped]', '[output stripped]', '[output stripped]'],
-            caption: 'data:ready',
-          },
-        },
-      });
-      expect(uploaded.metadata).toEqual(uploaded.response.metadata);
-    },
-  );
+    expect(row).toEqual(before);
+    expect(read.mock.calls.map(([hash]) => hash)).toContain(input.hash);
+    expect(read.mock.calls.map(([hash]) => hash)).not.toContain(outputHash);
+    if (cloud) {
+      expect(await body(1)).toMatchObject({ data: 'aW5wdXQ=' });
+    }
+    const [uploaded] = await body(cloud ? 2 : 1);
+    expect(uploaded.testCase.vars.input).toBe(cloud ? input.uri : 'data:image/png;base64,aW5wdXQ=');
+    const samples = ['[output stripped]', '[output stripped]', '[output stripped]'];
+    expect(uploaded.response).toEqual({
+      output: '[output stripped]',
+      metadata: { note: 'keep metadata', preview: { samples, caption: 'data:ready' } },
+    });
+    expect(uploaded.metadata).toEqual(uploaded.response.metadata);
+  });
 
   it('preserves user media metadata except fields overwritten by the provider', async () => {
-    const kept = {
-      blobUris: ['ordinary user value'],
-      preview: 'data:image/png;base64,dXNlciBpbnB1dA==',
-    };
+    const preview = 'data:image/png;base64,dXNlciBpbnB1dA==';
+    const kept = { blobUris: ['ordinary user value'], preview };
     const metadata = { ...kept, audio: { language: 'English' } };
     const output = 'private-output';
     const media = { audio: { data: 'private-audio' } };
     const first = { testCase: { metadata }, metadata, response: { output } };
-    const second = {
-      testCase: { metadata },
-      metadata: { ...metadata, ...media },
-      response: { output, metadata: media },
-    };
+    const response = { output, metadata: media };
+    const second = { testCase: { metadata }, metadata: { ...metadata, ...media }, response };
     const before = structuredClone([first, second]);
     evaluation.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
     rows([first, second]);
@@ -469,8 +417,7 @@ describe('privacy of the shared snapshot and result rows', () => {
     'omits runtime provider paths from uploads (strip data: %s)',
     async (stripData) => {
       if (stripData) {
-        vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'true');
-        vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'true');
+        vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'true').stubEnv('PROMPTFOO_STRIP_METADATA', 'true');
         vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'true');
       }
       const basePath = '/home/alice/project';
@@ -479,13 +426,10 @@ describe('privacy of the shared snapshot and result rows', () => {
       const origin = { providerBasePath: basePath + '/tests' };
       const grader = { id: file + 'grader.js', config: { basePath } };
       const assertion = { type: 'llm-rubric', provider: grader } as const;
-      const prompt = {
-        id: file + 'prompt.txt',
-        raw: 'file:///literal/prompt.txt',
-        label: 'file:///literal/label.txt',
-        provider: 'echo',
-        config: { provider: grader },
-      };
+      const raw = 'file:///literal/prompt.txt';
+      const label = 'file:///literal/label.txt';
+      const config = { provider: grader };
+      const prompt = { id: file + 'prompt.txt', raw, label, provider: 'echo', config };
       const provider = {
         id: file + 'target.js',
         config: {
@@ -542,29 +486,22 @@ describe('privacy of the shared snapshot and result rows', () => {
           label: prompt.label,
         });
       }
-      expect(uploaded.provider).toEqual({
-        id: 'file://target.js',
-        config: {
-          temperature: 0,
-          tools: 'file://tools.json',
-          nested: [{ schema: 'file://schema.json' }],
-        },
-      });
-      expect(uploaded.testCase.options.provider).toEqual({
-        text: { id: 'openai:chat:test', config: { temperature: 0 } },
-        embedding: 'file://embedding.js',
-        classification: 'file://classifier.js',
-      });
+      const nested = [{ schema: 'file://schema.json' }];
+      const actual = uploaded.provider;
+      const tools = 'file://tools.json';
+      expect(actual).toEqual({ id: 'file://target.js', config: { temperature: 0, tools, nested } });
+      const text = { id: 'openai:chat:test', config: { temperature: 0 } };
+      const embedding = 'file://embedding.js';
+      const classification = 'file://classifier.js';
+      expect(uploaded.testCase.options.provider).toEqual({ text, embedding, classification });
       if (stripData) {
         expect(JSON.stringify(uploaded)).not.toContain('private-');
         expect(uploaded.testCase.vars).toBeUndefined();
       } else {
         expect(uploaded.metadata.note).toBe('private-note');
-        expect(uploaded.testCase.vars).toEqual({
-          basePath: 'user-variable',
-          literal: '/ordinary/user/data',
-          nested: { files: ['file://input.txt', 'file://image.png'] },
-        });
+        const literal = '/ordinary/user/data';
+        const nested = { files: ['file://input.txt', 'file://image.png'] };
+        expect(uploaded.testCase.vars).toEqual({ basePath: 'user-variable', literal, nested });
       }
       expect(row).toEqual(before);
     },
@@ -577,12 +514,8 @@ describe('privacy of the shared snapshot and result rows', () => {
       'literal prompt': 'literal',
     };
     evaluation.config = { prompts };
-    const prompt = {
-      id: 'file:///home/alice/project/first/prompt.txt',
-      raw: 'content',
-      label: 'first',
-      provider: 'echo',
-    };
+    const id = 'file:///home/alice/project/first/prompt.txt';
+    const prompt = { id, raw: 'content', label: 'first', provider: 'echo' };
     evaluation.prompts = [prompt];
 
     await share();
@@ -600,55 +533,39 @@ describe('privacy of the shared snapshot and result rows', () => {
   });
 
   it('honors saved strip flags when sharing outside the evaluation scope', async () => {
-    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'false');
-    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'false');
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'false').stubEnv('PROMPTFOO_STRIP_METADATA', 'false');
     vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'false');
     const grader = { id: 'echo', prompts: ['private-nested-selector'] };
-    const testCase = {
-      options: { provider: { text: grader } },
-      vars: { input: 'private-input' },
-      metadata: { note: 'private-note' },
-      providerOutput: 'private-output',
-    };
+    const options = { provider: { text: grader } };
+    const vars = { input: 'private-input' };
+    const metadata = { note: 'private-note' };
+    const testCase = { options, vars, metadata, providerOutput: 'private-output' };
     const provider = { id: () => 'echo', callApi: vi.fn(), prompts: ['private-provider-selector'] };
-    const config = {
-      providerPromptMap: { echo: ['private-explicit-selector'] },
-      providers: [{ id: 'echo', prompts: provider.prompts }],
-      env: {
-        PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
-        PROMPTFOO_STRIP_TEST_VARS: 'true',
-        PROMPTFOO_STRIP_METADATA: 'true',
-        PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
-      },
-      tests: [testCase],
+    const echo = ['private-explicit-selector'];
+    const providers = [{ id: 'echo', prompts: provider.prompts }];
+    const env = {
+      PROMPTFOO_STRIP_PROMPT_TEXT: 'true',
+      PROMPTFOO_STRIP_TEST_VARS: 'true',
+      PROMPTFOO_STRIP_METADATA: 'true',
+      PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true',
     };
+    const config = { providerPromptMap: { echo }, providers, env, tests: [testCase] };
     evaluation.config = config;
     const before = structuredClone(config);
     await saveTrace();
     evaluation.prompts = [{ raw: 'private-prompt', label: 'public', provider: 'echo' }];
-    rows([
-      {
-        id: 'row',
-        testCase,
-        provider,
-        prompt: { raw: 'Hello', label: 'Greeting', config: { provider: grader } },
-        gradingResult: {
-          pass: true,
-          score: 1,
-          reason: 'ok',
-          assertion: { type: 'equals', value: 'ok', provider: grader },
-        },
-      },
-    ]);
+    const assertion = { type: 'equals', value: 'ok', provider: grader };
+    const prompt = { raw: 'Hello', label: 'Greeting', config: { provider: grader } };
+    const gradingResult = { pass: true, score: 1, reason: 'ok', assertion };
+    rows([{ id: 'row', testCase, provider, prompt, gradingResult }]);
 
     await share();
     await expectUploadsToExclude(/private-/);
     expect(await body(1)).toHaveLength(1);
     const [trace] = (await body(0)).traces;
     expect(trace.metadata).toBeUndefined();
-    expect(trace.spans).toMatchObject([
-      { name: 'Generate', attributes: { operation: 'provider-call' } },
-    ]);
+    const attributes = { operation: 'provider-call' };
+    expect(trace.spans).toMatchObject([{ name: 'Generate', attributes }]);
     expect((await body(0)).config.providerPromptMap).toBeUndefined();
     expect(evaluation.config).toEqual(before);
     expect(provider.prompts).toEqual(['private-provider-selector']);
@@ -685,11 +602,7 @@ describe('privacy of the shared snapshot and result rows', () => {
         provider: {
           id: 'tempo',
           endpoint: 'https://tempo.example.com/tempo?opaque=endpoint-secret',
-          auth: {
-            username: 'trace-reader',
-            password: 'runtime-password',
-            token: 'runtime-token',
-          },
+          auth: { username: 'trace-reader', password: 'runtime-password', token: 'runtime-token' },
           headers: {
             Authorization: 'Bearer runtime-header',
             'X-Tempo-Reader': 'tiny',
@@ -707,10 +620,7 @@ describe('privacy of the shared snapshot and result rows', () => {
       id: 'tempo',
       endpoint: 'https://tempo.example.com/tempo',
       auth: { username: 'trace-reader' },
-      headers: {
-        'X-Honeycomb-Team': '{{ env.TEMPO_REFERENCE }}',
-        'X-Scope-OrgID': 'tenant-a',
-      },
+      headers: { 'X-Honeycomb-Team': '{{ env.TEMPO_REFERENCE }}', 'X-Scope-OrgID': 'tenant-a' },
     });
     expect(sharedConfig.env).toEqual({ SAFE_REGION: 'us-west-2' });
     await expectUploadsToExclude(
@@ -785,14 +695,12 @@ it('uses each server-assigned ID for a fresh self-hosted share', async () => {
   }
 });
 
-it.each([403, 200])(
-  'stops before sending rows when snapshot status %i yields no ID',
-  async (status) => {
-    send.mockResolvedValueOnce(Response.json({}, { status }));
-    expect(await share()).toBeNull();
-    expect(requests()).toEqual([['POST', localResults]]);
-  },
-);
+const cases = [403, 200];
+it.each(cases)('stops before sending rows when snapshot status %i yields no ID', async (status) => {
+  send.mockResolvedValueOnce(Response.json({}, { status }));
+  expect(await share()).toBeNull();
+  expect(requests()).toEqual([['POST', localResults]]);
+});
 
 describe('adaptive result upload', () => {
   const chunkUrl = localResults + '/remote/results';
@@ -814,41 +722,37 @@ describe('adaptive result upload', () => {
     const progress = vi.spyOn(logger, 'info');
     expect(await share(saved)).toBe(link);
     expect(await body(0)).toMatchObject({ results: [], traces: [] });
-    expect((await uploadedIds()).map((ids) => ids.sort())).toEqual([
-      [left.id, right.id].sort(),
-      [last.id],
-    ]);
+    const actual = (await uploadedIds()).map((ids) => ids.sort());
+    expect(actual).toEqual([[left.id, right.id].sort(), [last.id]]);
     expect(progress).toHaveBeenCalledWith(expect.stringContaining('3/3 results shared'));
   });
 
-  it.each(['413', 'network'])(
-    'splits after %s and sends every accepted row once',
-    async (reason) => {
-      rows([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
-      const accepted: string[] = [];
-      send.mockImplementation(async (request) => {
-        const { url } = request;
-        if (url === localResults) {
-          return Response.json({ id: 'remote' });
+  const reasonCases = ['413', 'network'];
+  it.each(reasonCases)('splits after %s and sends every accepted row once', async (reason) => {
+    rows([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+    const accepted: string[] = [];
+    send.mockImplementation(async (request) => {
+      const { url } = request;
+      if (url === localResults) {
+        return Response.json({ id: 'remote' });
+      }
+      if (url !== chunkUrl) {
+        throw new Error('unexpected URL: ' + url);
+      }
+      const batch = (await readUpload(request)) as Array<{ id: string }>;
+      if (batch.length > 1) {
+        if (reason === 'network') {
+          throw new TypeError('fetch failed');
         }
-        if (url !== chunkUrl) {
-          throw new Error('unexpected URL: ' + url);
-        }
-        const batch = (await readUpload(request)) as Array<{ id: string }>;
-        if (batch.length > 1) {
-          if (reason === 'network') {
-            throw new TypeError('fetch failed');
-          }
-          return new Response(null, { status: 413 });
-        }
-        accepted.push(batch[0].id);
-        return new Response(null, { status: 204 });
-      });
-      expect(await share()).toBe(link);
-      expect((await uploadedIds())[0]).toEqual(['a', 'b', 'c']);
-      expect(accepted).toEqual(['a', 'b', 'c']);
-    },
-  );
+        return new Response(null, { status: 413 });
+      }
+      accepted.push(batch[0].id);
+      return new Response(null, { status: 204 });
+    });
+    expect(await share()).toBe(link);
+    expect((await uploadedIds())[0]).toEqual(['a', 'b', 'c']);
+    expect(accepted).toEqual(['a', 'b', 'c']);
+  });
 
   const pair = ['first', 'second'];
   it.each([
@@ -858,7 +762,7 @@ describe('adaptive result upload', () => {
       chunks: [pair, ['first'], ['second']],
     },
     { failure: 'server error before splitting', statuses: [500], chunks: [pair] },
-  ])('rolls back the remote eval on $failure', async ({ statuses, chunks }) => {
+  ] as const)('rolls back the remote eval on $failure', async ({ statuses, chunks }) => {
     send.mockResolvedValueOnce(Response.json({ id: 'remote' }));
     for (const status of statuses) {
       send.mockResolvedValueOnce(new Response(null, { status }));
