@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare confidence on matching invoice cases
+
+prompts:
+  - 'Return the ISO currency for an invoice in {{city}}'
+
+providers:
+  - id: file://fixture.cjs
+
+defaultTest:
+  assert:
+    - type: perplexity
+      threshold: 3
+
+tests:
+  - vars:
+      case: invoice-us
+      city: Boston
+    assert:
+      - type: equals
+        value: USD
+  - vars:
+      case: invoice-jp
+      city: Tokyo
+    assert:
+      - type: equals
+        value: JPY
