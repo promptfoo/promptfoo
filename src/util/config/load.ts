@@ -923,13 +923,13 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
 }
 
 /**
- * @param type - The type of configuration file. Incrementally implemented; currently supports `DatasetGeneration`.
+ * @param type - Evaluation applies the configured scenario pattern. Generation modes relax provider requirements.
  *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
  */
 export async function resolveConfigs(
   cmdObj: Partial<CommandLineOptions>,
   _defaultConfig: Partial<UnifiedConfig>,
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: 'Evaluation' | 'DatasetGeneration' | 'AssertionGeneration',
 ): Promise<{
   testSuite: TestSuite;
   config: Partial<UnifiedConfig>;
@@ -998,7 +998,7 @@ async function resolveLoadedConfig(
   fileConfig: Partial<UnifiedConfig>,
   defaultConfig: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: 'Evaluation' | 'DatasetGeneration' | 'AssertionGeneration',
   testSources?: TestSource[],
   promptBasePaths?: string[],
 ) {
@@ -1264,7 +1264,9 @@ async function resolveLoadedConfig(
         },
         {
           firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
-          pattern: cmdObj.filterPattern,
+          pattern:
+            cmdObj.filterPattern ??
+            (type === 'Evaluation' ? commandLineOptions?.filterPattern : undefined),
           failing: cmdObj.filterFailing,
           sample: filterSample,
           sampleSeed:
