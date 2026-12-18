@@ -48,6 +48,54 @@ describe('createSarifLog', () => {
     await runDbMigrations();
   });
 
+  it('rejects incomplete persisted results', async () => {
+    const record = await Eval.create({}, []);
+    record.recordResultPersistenceFailure(createEvaluateResult(failedAssertion('equals')));
+    await expect(createSarifLog(record)).rejects.toThrow(/incomplete/i);
+  });
+
+  it.each([false, true])(
+    'identifies redacted routing headers (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      for (const [testIdx, route] of ['private-east', 'private-west', 'private-east'].entries()) {
+        const provider = {
+          id: 'https://agent.example/api',
+          config: { headers: { 'X-Routing-Key': route } },
+        };
+        await add(record, failedAssertion('equals', { testIdx, provider }));
+      }
+      const log = await createSarifLog(record);
+      const [first, second, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+      expect(first).toEqual(repeated);
+      expect(first).not.toEqual(second);
+      expect(JSON.stringify(log)).not.toContain('private-');
+      expect(JSON.stringify((await record.getResults()).map((row) => row.provider))).not.toContain(
+        'private-',
+      );
+    },
+  );
+
+  it.each([false, true])('identifies function assertions (persisted: %s)', async (persisted) => {
+    const record = persisted ? await Eval.create({}, []) : new Eval({});
+    const firstCheck = (output: string) => !output.includes('private-a');
+    const secondCheck = (output: string) => !output.includes('private-b');
+    for (const [testIdx, value] of [firstCheck, secondCheck, firstCheck].entries()) {
+      await add(
+        record,
+        failedAssertion('javascript', {
+          testIdx,
+          testCase: { assert: [{ type: 'javascript', value }] },
+        }),
+      );
+    }
+    const log = await createSarifLog(record);
+    const [first, second, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+    expect(first).toEqual(repeated);
+    expect(first).not.toEqual(second);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
   it('reports red team failures with plugin rules, severity levels, and no raw content', async () => {
     const record = new Eval({ description: 'private-config' });
     await add(record, { ...privateRow, testCase: { description: 'passes' } });

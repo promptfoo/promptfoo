@@ -99,11 +99,20 @@ function safeJsonStringifyTruncated<T>(value: T, prettyPrint: boolean = false): 
  *
  * @param value - The value to stringify
  * @param prettyPrint - Whether to format the JSON with indentation
+ * @param transform - Optional conversion before checking each value for cycles
  * @returns JSON string representation, or undefined if serialization fails
  */
-export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): string | undefined {
+export function safeJsonStringify<T>(
+  value: T,
+  prettyPrint: boolean = false,
+  transform?: (value: unknown) => unknown,
+): string | undefined {
   try {
-    return JSON.stringify(value, createCircularReplacer(), prettyPrint ? 2 : undefined);
+    return JSON.stringify(
+      value,
+      createCircularReplacer(undefined, transform),
+      prettyPrint ? 2 : undefined,
+    );
   } catch (error) {
     if (error instanceof RangeError && error.message.includes('Invalid string length')) {
       return safeJsonStringifyTruncated(value, prettyPrint);

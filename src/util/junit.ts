@@ -109,6 +109,7 @@ function getInputHash(stored: unknown, value: unknown): string {
 
 function getProviderConfigHash(result: EvalResult | EvaluateResult) {
   const defaults = 'config' in result.provider ? result.provider.config : undefined;
+  const storedHash = result.metadata?.__promptfoo?.providerConfigHash;
   // runEval merges prompt configuration and per-call options here. Affixes
   // have their own digest, and grading settings do not identify the target.
   const {
@@ -129,9 +130,11 @@ function getProviderConfigHash(result: EvalResult | EvaluateResult) {
     ...overrides
   } = result.prompt.config ?? {};
   if (Object.keys(overrides).length > 0) {
-    return sha256(stableStringify([defaults, overrides]));
+    return sha256(
+      stableStringify([typeof storedHash === 'string' ? storedHash : defaults, overrides]),
+    );
   }
-  return defaults ? sha256(stableStringify(defaults)) : undefined;
+  return defaults ? getInputHash(storedHash, defaults) : undefined;
 }
 
 function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFields: boolean) {

@@ -16,8 +16,7 @@ import {
   sanitizeForDb,
   sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
-  sanitizeProvider,
-  sanitizeResultTestCase,
+  sanitizeResultInputs,
   serializeResultProviderRefs,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
@@ -72,7 +71,7 @@ export default class EvalResult {
 
     // Persist trace and repeat linkage inside a private metadata namespace so they
     // survive EvalResult round-trips without a Drizzle schema migration.
-    const sanitized = sanitizeResultTestCase(testCase, metadata);
+    const sanitized = sanitizeResultInputs(provider, testCase, metadata);
     const persistedMetadata = persistTraceMetadata(
       persistRepeatMetadata(sanitized.metadata, repeatIndex, repeatGroupId),
       traceId,
@@ -106,7 +105,7 @@ export default class EvalResult {
       response: sanitizeForDb(processedResponse || null),
       gradingResult: sanitizeForDb(gradingResult || null),
       namedScores: sanitizeForDb(namedScores),
-      provider: sanitizeProvider(provider),
+      provider: sanitized.provider,
       latencyMs,
       cost,
       metadata: sanitizeForDb(persistedMetadata),
@@ -161,7 +160,7 @@ export default class EvalResult {
           repeatGroupId: _repeatGroupId,
           ...rest
         } = result;
-        const sanitized = sanitizeResultTestCase(result.testCase, result.metadata);
+        const sanitized = sanitizeResultInputs(result.provider, result.testCase, result.metadata);
         const sanitizedResult = {
           ...rest,
           testCase: sanitized.testCase,
@@ -178,7 +177,7 @@ export default class EvalResult {
             ),
           }),
           namedScores: sanitizeForDb(result.namedScores),
-          provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
+          provider: sanitized.provider,
         };
         const dbResult = await tx
           .insert(evalResultsTable)

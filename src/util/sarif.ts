@@ -307,6 +307,9 @@ export async function createSarifLog(
   evalRecord: Eval,
   options: SarifOutputOptions = {},
 ): Promise<SarifLog> {
+  if (evalRecord.resultPersistenceFailed) {
+    throw new Error('Cannot write SARIF because the evaluation results are incomplete.');
+  }
   const rules = new Map<string, SarifReportingDescriptor>();
   const results: SarifResult[] = [];
   // Use the column to look up the original prompt, never as part of its identity.
