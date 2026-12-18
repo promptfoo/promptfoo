@@ -48,6 +48,16 @@ describe('evaluator metrics and scoring', () => {
             {
               type: 'equals',
               value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'contains',
+              value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
               metric: 'direct_{{ word | shout }}',
             },
             {
@@ -69,22 +79,31 @@ describe('evaluator metrics and scoring', () => {
     expect(result).toMatchObject({
       success: true,
       namedScores: {
-        'direct_HELLO!': 1,
+        'shared_HELLO!': 1,
         'set_HELLO!': 1,
         'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
       },
     });
     const reloaded = (await Eval.findById(record.id))!;
     expect(reloaded.prompts[0].metrics).toMatchObject({
       namedScores: {
-        'direct_HELLO!': 1,
+        'shared_HELLO!': 2,
         'set_HELLO!': 1,
         'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
       },
       namedScoresCount: {
-        'direct_HELLO!': 1,
+        'shared_HELLO!': 2,
         'set_HELLO!': 1,
         'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
+      },
+      namedScoreWeights: {
+        'shared_HELLO!': 2,
+        'set_HELLO!': 1,
+        'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
       },
     });
   });

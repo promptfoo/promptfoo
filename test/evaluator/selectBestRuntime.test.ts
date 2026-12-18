@@ -902,6 +902,30 @@ it('renders templated comparison criteria with custom Nunjucks filters', async (
   }
 });
 
+it('uses filters returned by a beforeAll hook for comparison criteria', async () => {
+  const { grader, seenKeys, suite } = comparison();
+  suite.tests![0].vars = { audience: 'children' };
+  (suite.tests![0].assert![0] as Assertion).value = 'Choose for {{ audience | shout }}';
+  suite.extensions = ['file://hooks.js:beforeAll'];
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeAll: ({ suite: hookSuite }: { suite: TestSuite }) => ({
+      suite: {
+        ...hookSuite,
+        nunjucksFilters: { shout: (value: string) => `${value.toUpperCase()}!` },
+      },
+    }),
+  });
+  const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+
+  await evaluate(suite, record, { maxConcurrency: 1 });
+
+  expect(grader.callApi).toHaveBeenCalledTimes(1);
+  expect(seenKeys).toEqual([secret]);
+  const gradingPrompt = vi.mocked(grader.callApi).mock.calls[0][0] as string;
+  expect(gradingPrompt).toContain('Choose for CHILDREN!');
+  expect(gradingPrompt).not.toContain('{{ audience');
+});
+
 it('preserves literal Nunjucks delimiters in templated comparison criteria', async () => {
   const { grader, seenKeys, suite } = comparison();
   suite.tests![0].vars = { audience: 'children' };

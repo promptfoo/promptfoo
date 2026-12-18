@@ -3125,6 +3125,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     rowsWithMaxScoreAssertion,
     rowsWithSelectBestAssertion,
     runEvalOptions,
+    nunjucksFilters,
   }: {
     ciProgressReporter: CIProgressReporter | null;
     isEvalTimedOut: () => boolean;
@@ -3136,6 +3137,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     rowsWithMaxScoreAssertion: Set<number>;
     rowsWithSelectBestAssertion: Set<number>;
     runEvalOptions: RunEvalOptions[];
+    nunjucksFilters?: RunEvalOptions['nunjucksFilters'];
   }) {
     const compareRowsCount = rowsWithSelectBestAssertion.size + rowsWithMaxScoreAssertion.size;
     updateComparisonReporterTotals({
@@ -3158,6 +3160,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         repeatCacheContextByTestIdx,
         rowsWithSelectBestAssertion: pendingSelectBest,
         runEvalOptions,
+        nunjucksFilters,
       });
 
       await this.processMaxScoreAssertions({
@@ -3232,6 +3235,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     repeatCacheContextByTestIdx,
     rowsWithSelectBestAssertion,
     runEvalOptions,
+    nunjucksFilters,
   }: {
     ciProgressReporter: CIProgressReporter | null;
     compareRowsCount: number;
@@ -3242,6 +3246,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     repeatCacheContextByTestIdx: Map<number, RepeatCacheContext>;
     rowsWithSelectBestAssertion: Set<number>;
     runEvalOptions: RunEvalOptions[];
+    nunjucksFilters?: RunEvalOptions['nunjucksFilters'];
   }) {
     let compareCount = 0;
     for (const testIdx of rowsWithSelectBestAssertion) {
@@ -3258,6 +3263,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         repeatCacheContextByTestIdx,
         runEvalOptions,
         testIdx,
+        nunjucksFilters,
       });
       rowsWithSelectBestAssertion.delete(testIdx);
     }
@@ -3275,6 +3281,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     repeatCacheContextByTestIdx,
     runEvalOptions,
     testIdx,
+    nunjucksFilters,
   }: {
     ciProgressReporter: CIProgressReporter | null;
     compareCount: number;
@@ -3286,6 +3293,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     repeatCacheContextByTestIdx: Map<number, RepeatCacheContext>;
     runEvalOptions: RunEvalOptions[];
     testIdx: number;
+    nunjucksFilters?: RunEvalOptions['nunjucksFilters'];
   }) {
     if (isWebUI) {
       logger.info(`Running model-graded comparison ${compareCount} of ${compareRowsCount}...`);
@@ -3348,7 +3356,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
                 comparisonTestCase,
                 compareAssertion,
                 outputs,
-                this.getComparisonCallApiContext(resultsToCompare[0], repeatCacheContext),
+                this.getComparisonCallApiContext(
+                  resultsToCompare[0],
+                  repeatCacheContext,
+                  nunjucksFilters,
+                ),
               ),
           ),
       );
@@ -3554,6 +3566,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   private getComparisonCallApiContext(
     firstResult: TResult,
     repeatCacheContext?: RepeatCacheContext,
+    nunjucksFilters?: RunEvalOptions['nunjucksFilters'],
   ): CallApiContextParams {
     const providerId = firstResult.provider.id;
     const originalProvider = this.testSuite.providers.find((p) => p.id() === providerId);
@@ -3565,7 +3578,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       repeatIndex: repeatCacheContext?.repeatIndex,
       testIdx: firstResult.testIdx,
       vars: firstResult.testCase.vars || {},
-      ...(this.testSuite.nunjucksFilters && { filters: this.testSuite.nunjucksFilters }),
+      ...(nunjucksFilters && { filters: nunjucksFilters }),
     };
   }
 
@@ -4176,6 +4189,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         rowsWithMaxScoreAssertion,
         rowsWithSelectBestAssertion,
         runEvalOptions,
+        nunjucksFilters: testSuite.nunjucksFilters,
       }))
     ) {
       return this.saveInterruptedEval({

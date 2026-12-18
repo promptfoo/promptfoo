@@ -177,6 +177,39 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
   });
 });
 
+it('recalculates custom-filtered metric counts with the suite filters', async () => {
+  const shout = (value: string) => `${value.toUpperCase()}!`;
+  const record = await create({ tests: [{ vars: { label: 'hello' } }] });
+  const assertion = {
+    type: 'equals' as const,
+    value: 'HELLO!',
+    metric: 'shared_{{ label | shout }}',
+  };
+  const pass = { pass: true, score: 1, reason: 'passed', assertion };
+  await EvalResult.createFromEvaluateResult(
+    record.id,
+    createEvaluateResult({
+      prompt: record.prompts[0],
+      provider: { id: 'echo' },
+      testCase: { vars: { label: 'hello' } },
+      testIdx: 0,
+      promptIdx: 0,
+      namedScores: { 'shared_HELLO!': 1 },
+      gradingResult: {
+        ...pass,
+        componentResults: [pass, pass],
+      },
+    }),
+  );
+  await recalculatePromptMetrics(record, { shout });
+  const saved = (await Eval.findById(record.id))!;
+  expect(saved.prompts[0].metrics).toMatchObject({
+    namedScores: { 'shared_HELLO!': 1 },
+    namedScoresCount: { 'shared_HELLO!': 2 },
+    namedScoreWeights: { 'shared_HELLO!': 2 },
+  });
+});
+
 it('reports missing evaluations and skips config loading if only assertions failed', async () => {
   await expect(retryCommand('missing', flags)).rejects.toThrow(/missing.*not found/);
   const record = await create();
