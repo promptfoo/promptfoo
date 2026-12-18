@@ -29,6 +29,20 @@ export const DEFAULT_GRADING_PROMPT = JSON.stringify([
   },
 ]);
 
+export const BINARY_RUBRIC_INSTRUCTIONS =
+  'Return exactly one JSON object with a boolean "pass" and a nonblank string "reason". Do not include a score, Markdown, or other text.';
+
+export const DEFAULT_BINARY_GRADING_PROMPT = JSON.stringify([
+  {
+    role: 'system',
+    content: `Grade the output against the rubric. Set pass to true only when the rubric is satisfied. ${BINARY_RUBRIC_INSTRUCTIONS}`,
+  },
+  {
+    role: 'user',
+    content: '<Output>\n{{ output }}\n</Output>\n<Rubric>\n{{ rubric }}\n</Rubric>',
+  },
+]);
+
 export const DEFAULT_AGENT_GRADING_PROMPT = JSON.stringify([
   {
     role: 'system',

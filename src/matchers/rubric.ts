@@ -5,6 +5,7 @@ import { loadFromJavaScriptFile } from '../assertions/utils';
 import cliState from '../cliState';
 import { getEnvBool, getEnvInt } from '../envars';
 import logger from '../logger';
+import { BINARY_RUBRIC_INSTRUCTIONS } from '../prompts/grading';
 import { getDefaultProviders } from '../providers/defaults';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
@@ -870,8 +871,91 @@ function deriveVerdictFromGrader(
   return { pass, score };
 }
 
+function parseBinaryRubricVerdict(output: unknown): { pass: boolean; reason: string } | undefined {
+  if (typeof output === 'string') {
+    try {
+      output = JSON.parse(output);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!output || typeof output !== 'object' || Array.isArray(output)) {
+    return undefined;
+  }
+  const { pass, reason } = output as Record<string, unknown>;
+  if (typeof pass === 'boolean' && typeof reason === 'string' && reason.trim()) {
+    return { pass, reason };
+  }
+}
+
+function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): string {
+  const trimmedPrompt = prompt.trimStart();
+  if (trimmedPrompt.startsWith('[') || trimmedPrompt.startsWith('- role:')) {
+    const format = getMultimodalPromptFormat(provider);
+    return appendMediaToChatPrompt(
+      prompt,
+      [buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format)],
+      format,
+    );
+  }
+  return `${prompt}\n\n${BINARY_RUBRIC_INSTRUCTIONS}`;
+}
+
+type RubricVerdict =
+  | { failure: Omit<GradingResult, 'assertion'> }
+  | {
+      verdict: Pick<GradingResult, 'pass' | 'score' | 'reason'>;
+      completionDetails?: ReturnType<typeof normalizeMatcherTokenUsage>['completionDetails'];
+    };
+
+function readRubricVerdict(
+  response: ProviderResponse,
+  label: string,
+  binary: boolean,
+  configuredThreshold?: Assertion['threshold'],
+): RubricVerdict {
+  if (binary) {
+    const parsed = parseBinaryRubricVerdict(response.output);
+    if (!parsed) {
+      return {
+        failure: graderFailureFromResponse(
+          'Binary rubric requires one JSON object with a boolean pass and a nonblank reason',
+          response,
+        ),
+      };
+    }
+    return { verdict: { ...parsed, score: Number(parsed.pass) } };
+  }
+
+  const { parsed, failure } = parseJsonGradingResponse(label, response);
+  if (!parsed) {
+    return { failure: failure as Omit<GradingResult, 'assertion'> };
+  }
+  const threshold =
+    typeof configuredThreshold === 'string' ? Number(configuredThreshold) : configuredThreshold;
+  const verdict = deriveVerdictFromGrader(parsed, threshold);
+  if (!verdict) {
+    return {
+      failure: graderFailureFromResponse(
+        'Grader response contained neither a pass verdict nor a finite numeric score',
+        response,
+      ),
+    };
+  }
+  return {
+    verdict: {
+      ...verdict,
+      reason:
+        parsed.reason ||
+        (verdict.pass ? 'Grading passed' : `Score ${verdict.score} below threshold ${threshold}`),
+    },
+    completionDetails: parsed.tokensUsed?.completionDetails,
+  };
+}
+
 export async function runJsonGradingPrompt({
   assertion,
+  binary = false,
   checkName,
   defaultPrompt,
   grading,
@@ -884,6 +968,7 @@ export async function runJsonGradingPrompt({
   audio,
 }: {
   assertion?: Assertion;
+  binary?: boolean;
   checkName: string;
   defaultPrompt: string;
   grading: GradingConfig;
@@ -897,7 +982,7 @@ export async function runJsonGradingPrompt({
   audio?: ProviderResponse['audio'];
 }): Promise<GradingResult> {
   const rubricPrompt = await loadRubricPrompt(grading.rubricPrompt, defaultPrompt);
-  const renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
+  let renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
 
   const defaultProviders = await getDefaultProviders();
   const defaultProvider =
@@ -908,6 +993,9 @@ export async function runJsonGradingPrompt({
     defaultProvider,
     checkName,
   );
+  if (binary && rubricPrompt !== defaultPrompt) {
+    renderedPrompt = addBinaryRubricInstructions(renderedPrompt, finalProvider);
+  }
   const {
     prompt: providerPrompt,
     imageCount,
@@ -930,25 +1018,10 @@ export async function runJsonGradingPrompt({
     }
     return graderFailureFromResponse(resp.error || 'No output', resp);
   }
-  const { parsed, failure } = parseJsonGradingResponse(label, resp);
-  if (!parsed) {
-    return failure as Omit<GradingResult, 'assertion'>;
+  const graded = readRubricVerdict(resp, label, binary, assertion?.threshold);
+  if ('failure' in graded) {
+    return graded.failure;
   }
-
-  const threshold =
-    typeof assertion?.threshold === 'string' ? Number(assertion.threshold) : assertion?.threshold;
-
-  const verdict = deriveVerdictFromGrader(parsed, threshold);
-  if (!verdict) {
-    return graderFailureFromResponse(
-      'Grader response contained neither a pass verdict nor a finite numeric score',
-      resp,
-    );
-  }
-  const { pass, score } = verdict;
-
-  const reason =
-    parsed.reason || (pass ? 'Grading passed' : `Score ${score} below threshold ${threshold}`);
 
   let responseMetadata: Record<string, unknown> = {};
   if (resp.metadata && typeof resp.metadata === 'object' && !Array.isArray(resp.metadata)) {
@@ -961,12 +1034,10 @@ export async function runJsonGradingPrompt({
 
   return {
     assertion,
-    pass,
-    score,
-    reason,
+    ...graded.verdict,
     tokensUsed: normalizeMatcherTokenUsage({
       ...resp.tokenUsage,
-      completionDetails: resp.tokenUsage?.completionDetails || parsed.tokensUsed?.completionDetails,
+      completionDetails: resp.tokenUsage?.completionDetails || graded.completionDetails,
     }),
     metadata: {
       ...trustedResponseMetadata,
