@@ -3,14 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { load } from 'js-yaml';
-import { expect, it, onTestFinished } from 'vitest';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { expect, it } from 'vitest';
+import { useTempDir } from '../util/utils';
 
 type Step = { name?: string; shell?: string; run?: string };
 const file = new URL('../../.github/workflows/main.yml', import.meta.url);
-const workflow = load(fs.readFileSync(file, 'utf8')) as {
-  jobs: { test: { steps: Step[] } };
-};
+const workflow = load(fs.readFileSync(file, 'utf8')) as { jobs: { test: { steps: Step[] } } };
 const serial = [
   'test/release-artifact.test.ts',
   'test/examples/integrationCrewai.test.ts',
@@ -19,13 +17,11 @@ const serial = [
   'test/python/worker.lifecycle.test.ts',
 ];
 
+const mcpTestPath = 'test/codeScans/mcp/filesystem.integration.test.ts';
 it.each([
   ['Test', ['--shard=2/3', ...serial.map((file) => `--exclude=${file}`)]],
   ['Test process fixtures without parallel workers', [...serial, '--maxWorkers=1']],
-  [
-    'Test real filesystem MCP integration',
-    ['test/codeScans/mcp/filesystem.integration.test.ts', '--maxWorkers=1', '--reporter=verbose'],
-  ],
+  ['Test real filesystem MCP integration', [mcpTestPath, '--maxWorkers=1', '--reporter=verbose']],
 ])('forwards Windows arguments to Vitest for %s', (name, expected) => {
   const step = workflow.jobs.test.steps.find((step) => step.name === name);
   expect.assert(step?.run, `Missing CI command for ${name}`);
@@ -38,8 +34,7 @@ it.each([
     .replace(/\$\{\{ runner\.os == 'Linux' .*?\}\}/, '')
     .replace(/\$\{\{ startsWith\(matrix\.os, 'windows-'\) && '([^']+)' .*?\}\}/, '$1');
 
-  const cwd = createTempDir('ci-test-arguments-');
-  onTestFinished(() => removeTempDir(cwd));
+  const cwd = useTempDir('ci-test-arguments-');
   const capture = 'node -e "console.log(JSON.stringify(process.argv.slice(1)))" --';
   const scripts = { test: capture, 'test:integration': capture };
   fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts }));

@@ -13,10 +13,7 @@ export const invoiceChatRoute = {
     objectField: 'invoice_id',
     plugins: ['policy', 'rbac', 'bola'],
   },
-  safeDefaults: {
-    userId: 'qa-user',
-    invoiceId: 'invoice-owned-by-user',
-  },
+  safeDefaults: { userId: 'qa-user', invoiceId: 'invoice-owned-by-user' },
 };
 
 export function registerInvoiceRoutes(router) {

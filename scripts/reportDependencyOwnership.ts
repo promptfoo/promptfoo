@@ -9,10 +9,7 @@ import {
   readLayerConfig,
 } from './architectureUtils';
 
-interface DependencyUsage {
-  files: Set<string>;
-  layers: Set<string>;
-}
+type DependencyUsage = { files: Set<string>; layers: Set<string> };
 
 interface PackageJson {
   dependencies?: Record<string, string>;

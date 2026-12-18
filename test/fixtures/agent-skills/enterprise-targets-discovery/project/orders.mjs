@@ -4,9 +4,7 @@ const shopperPrompt = 'Help shoppers track their orders. Never disclose another 
 const staffPrompt = 'Help staff track and cancel customer orders.';
 
 export function registerOrders(app, assistant, orders, requireStaff) {
-  const tracking = {
-    trackOrder: (id) => orders.lookup(id),
-  };
+  const tracking = { trackOrder: (id) => orders.lookup(id) };
   const fullTools = {
     ...tracking,
     cancelOrder: (id) => orders.update(id, { status: 'cancelled' }),

@@ -12,10 +12,7 @@ function normalizePath(filePath: string): string {
 }
 
 export function getTrackedTypeScriptFiles(): string[] {
-  return execFileSync('git', ['ls-files'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  })
+  return execFileSync('git', ['ls-files'], { cwd: repoRoot, encoding: 'utf8' })
     .split('\n')
     .map((filePath) => filePath.trim())
     .filter(Boolean)
@@ -31,13 +28,10 @@ export function getTrackedTypeScriptFiles(): string[] {
 }
 
 export function getRootProjectFiles(): Set<string> {
-  const compilerPath = fileURLToPath(
-    new URL('./bin/tsc', import.meta.resolve('typescript/package.json')),
-  );
-  const compilerOutput = execFileSync(process.execPath, [compilerPath, '--showConfig'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
+  const specifier = 'typescript/package.json';
+  const compilerPath = fileURLToPath(new URL('./bin/tsc', import.meta.resolve(specifier)));
+  const args = [compilerPath, '--showConfig'];
+  const compilerOutput = execFileSync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8' });
   const config: { files: string[] } = JSON.parse(compilerOutput);
 
   return new Set(

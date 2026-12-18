@@ -5,8 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as yaml from 'js-yaml';
-import { describe, expect, it, onTestFinished } from 'vitest';
-import { createTempDir, removeTempDir } from './util/utils';
+import { describe, expect, it } from 'vitest';
+import { useTempDir } from './util/utils';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_PLEASE_ACTION = 'googleapis/release-please-action';
@@ -26,23 +26,18 @@ type WorkflowJob = {
   permissions?: Record<string, unknown>;
   steps?: WorkflowStep[];
 };
-type ReleasePleaseWorkflow = {
-  jobs?: Record<string, WorkflowJob>;
-};
+type ReleasePleaseWorkflow = { jobs?: Record<string, WorkflowJob> };
 
-function readRepoFile(relativePath: string) {
-  return fs.readFileSync(path.join(REPO_ROOT, relativePath), 'utf8');
-}
+const readRepoFile = (relativePath: string) =>
+  fs.readFileSync(path.join(REPO_ROOT, relativePath), 'utf8');
 
 const config = JSON.parse(readRepoFile('release-please-config.json'));
 const workflowYaml = readRepoFile('.github/workflows/release-please.yml');
 const workflow = yaml.load(workflowYaml) as ReleasePleaseWorkflow;
 
 function isShallowClone(): boolean {
-  const result = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-  });
+  const args = ['rev-parse', '--is-shallow-repository'];
+  const result = spawnSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' });
   return result.stdout.trim() === 'true';
 }
 
@@ -57,10 +52,8 @@ describe('release-please automation', () => {
     // CI uses fetch-depth: 2, so the pinned SHA isn't reachable there. Only enforce
     // reachability in full local clones, which catches typos before they ship.
     if (!isShallowClone()) {
-      const result = spawnSync('git', ['cat-file', '-t', sha], {
-        cwd: REPO_ROOT,
-        encoding: 'utf8',
-      });
+      const args = ['cat-file', '-t', sha];
+      const result = spawnSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8' });
       expect(result.stdout.trim(), result.stderr).toBe('commit');
     }
   });
@@ -68,9 +61,8 @@ describe('release-please automation', () => {
   it('bounds the history scan and keeps 100 commits of drift headroom', () => {
     expect(config['commit-batch-size']).toBe(25);
     expect(config['commit-search-depth']).toBe(500);
-    const drift = yaml.load(
-      readRepoFile('.github/workflows/release-please-sha-drift.yml'),
-    ) as ReleasePleaseWorkflow;
+    const relativePath = '.github/workflows/release-please-sha-drift.yml';
+    const drift = yaml.load(readRepoFile(relativePath)) as ReleasePleaseWorkflow;
     const check = drift.jobs?.['check-drift']?.steps?.find(
       (s) => s.name === 'Check last-release-sha drift',
     );
@@ -120,12 +112,11 @@ describe('release-please automation', () => {
     expect(buildJob.outputs?.['artifact-id']).toBe('${{ steps.upload.outputs.artifact-id }}');
     expect(uploadStep.with['if-no-files-found']).toBe('error');
     expect(uploadStep.with['include-hidden-files']).toBe(true);
-    expect(
-      String(uploadStep.with.path)
-        .trim()
-        .split('\n')
-        .map((entry) => entry.trim()),
-    ).toEqual([
+    const paths = String(uploadStep.with.path)
+      .trim()
+      .split('\n')
+      .map((entry) => entry.trim());
+    expect(paths).toEqual([
       '${{ runner.temp }}/code-scan-action-export/dist',
       '${{ runner.temp }}/code-scan-action-export/action.yml',
       '${{ runner.temp }}/code-scan-action-export/README.md',
@@ -137,11 +128,8 @@ describe('release-please automation', () => {
     expect(attestJob.if).toBe(
       "${{ always() && !cancelled() && needs.build-code-scan-action-release.result == 'success' }}",
     );
-    expect(attestJob.permissions).toEqual({
-      contents: 'read',
-      'id-token': 'write',
-      attestations: 'write',
-    });
+    const expectedPermissions = { contents: 'read', 'id-token': 'write', attestations: 'write' };
+    expect(attestJob.permissions).toEqual(expectedPermissions);
     const attestDownload = attestJob.steps?.find(
       (step) => step.name === 'Download release payload',
     );
@@ -152,9 +140,8 @@ describe('release-please automation', () => {
     expect(attestDownload?.with?.['artifact-ids']).toBe(
       "${{ needs.build-code-scan-action-release.outputs.artifact-id || 'missing' }}",
     );
-    expect(attestJob.outputs?.['artifact-id']).toBe(
-      '${{ needs.build-code-scan-action-release.outputs.artifact-id }}',
-    );
+    const expected = '${{ needs.build-code-scan-action-release.outputs.artifact-id }}';
+    expect(attestJob.outputs?.['artifact-id']).toBe(expected);
     expect(attestStep?.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
     expect(
       String(attestStep?.with?.['subject-path'])
@@ -179,12 +166,10 @@ describe('release-please automation', () => {
     );
     assert(publishDownloadIndex !== undefined && publishDownloadIndex >= 0);
     assert(tokenStepIndex !== undefined && tokenStepIndex > publishDownloadIndex);
-    expect(publishJob.steps?.[publishDownloadIndex]?.uses).toMatch(
-      /^actions\/download-artifact@[0-9a-f]{40}$/,
-    );
-    expect(publishJob.steps?.[publishDownloadIndex]?.with?.['artifact-ids']).toBe(
-      "${{ needs.attest-code-scan-action.outputs.artifact-id || 'missing' }}",
-    );
+    const actual = publishJob.steps?.[publishDownloadIndex]?.uses;
+    expect(actual).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
+    const expectedValue = "${{ needs.attest-code-scan-action.outputs.artifact-id || 'missing' }}";
+    expect(publishJob.steps?.[publishDownloadIndex]?.with?.['artifact-ids']).toBe(expectedValue);
   });
 
   it('prepares the mirror branch with checkout hooks disabled', () => {
@@ -193,8 +178,7 @@ describe('release-please automation', () => {
     )?.run;
     const switchCommand = publishScript?.split('\n').find((line) => /\bswitch -C\b/.test(line));
     assert(switchCommand, 'the release branch must be prepared');
-    const cwd = createTempDir();
-    onTestFinished(() => removeTempDir(cwd));
+    const cwd = useTempDir();
     const marker = path.join(cwd, 'hook-ran');
     for (const args of [
       ['init', '--initial-branch=main'],
@@ -215,21 +199,14 @@ describe('release-please automation', () => {
     ]) {
       expect(spawnSync('git', args, { cwd, encoding: 'utf8' }).status).toBe(0);
     }
-    fs.writeFileSync(
-      path.join(cwd, '.git/hooks/post-checkout'),
-      '#!/bin/sh\nprintf hook-ran > "$HOOK_MARKER"\n',
-      { mode: 0o755 },
-    );
+    const contents = '#!/bin/sh\nprintf hook-ran > "$HOOK_MARKER"\n';
+    fs.writeFileSync(path.join(cwd, '.git/hooks/post-checkout'), contents, { mode: 0o755 });
     const [command, ...args] = switchCommand.trim().split(/\s+/);
     expect(command).toBe('git');
     const checkout = spawnSync(
       command,
       args.map((arg) => (arg === '"$branch"' ? 'release/test' : arg)),
-      {
-        cwd,
-        encoding: 'utf8',
-        env: { ...process.env, HOOK_MARKER: marker },
-      },
+      { cwd, encoding: 'utf8', env: { ...process.env, HOOK_MARKER: marker } },
     );
     expect(checkout.status, checkout.stderr).toBe(0);
     expect(fs.existsSync(marker)).toBe(false);

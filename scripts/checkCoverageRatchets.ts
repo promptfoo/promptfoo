@@ -15,11 +15,7 @@ export interface CoverageThresholds {
   statements: number;
 }
 
-interface StatementLocation {
-  start: {
-    line: number;
-  };
-}
+type StatementLocation = { start: { line: number } };
 
 interface FileCoverage {
   b?: Record<string, number[]>;
@@ -56,17 +52,9 @@ export interface FileCoverageSummary {
   statements: CoverageTotals;
 }
 
-interface CheckedFile {
-  file: string;
-  reason: string;
-  summary: FileCoverageSummary;
-}
+type CheckedFile = { file: string; reason: string; summary: FileCoverageSummary };
 
-interface CoverageFailure {
-  file: string;
-  message: string;
-  reason: string;
-}
+type CoverageFailure = { file: string; message: string; reason: string };
 
 interface CoverageRatchetResult {
   checkedFiles: CheckedFile[];
@@ -74,18 +62,9 @@ interface CoverageRatchetResult {
   skippedFiles: string[];
 }
 
-interface CliOptions {
-  baseRef?: string;
-  reports: string[];
-}
+type CliOptions = { baseRef?: string; reports: string[] };
 
-interface GithubPullRequestEvent {
-  pull_request?: {
-    base?: {
-      sha?: unknown;
-    };
-  };
-}
+type GithubPullRequestEvent = { pull_request?: { base?: { sha?: unknown } } };
 
 export const DEFAULT_COVERAGE_THRESHOLDS: CoverageThresholds = {
   branches: 70,
@@ -123,11 +102,7 @@ export const COVERAGE_RATCHET_REPORTS: CoverageReportConfig[] = [
 ];
 
 function git(args: string[], cwd: string): string {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 function hasGitRef(ref: string, cwd: string): boolean {
@@ -191,20 +166,15 @@ export function parseChangedFileList(output: string): ChangedFile[] {
       const changedPath =
         normalizedStatus === 'R' || normalizedStatus === 'C' ? paths[1] : paths[0];
 
-      return {
-        path: normalizeSlashes(changedPath),
-        status: normalizedStatus,
-      };
+      return { path: normalizeSlashes(changedPath), status: normalizedStatus };
     });
 }
 
 function resolveExplicitCoverageBase(baseRef: string, cwd: string): string {
   for (const candidate of [baseRef, `refs/remotes/origin/${baseRef}`]) {
     try {
-      return git(
-        ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`],
-        cwd,
-      ).trim();
+      const args = ['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`];
+      return git(args, cwd).trim();
     } catch {
       // Actions checkouts keep other branch names only as remote-tracking refs.
     }
@@ -219,6 +189,7 @@ function resolveExplicitCoverageBase(baseRef: string, cwd: string): string {
 }
 
 export function getChangedFiles(cwd: string, baseRef?: string): ChangedFile[] {
+  const diff = ['diff', '--name-status', '--diff-filter=ACMRTUXB'];
   if (baseRef) {
     if (baseRef.startsWith('-')) {
       throw new Error('Coverage base must be a commit or ref, not a git option');
@@ -228,9 +199,7 @@ export function getChangedFiles(cwd: string, baseRef?: string): ChangedFile[] {
     // when the requested ref is missing or its merge base is unavailable.
     try {
       const baseSha = resolveExplicitCoverageBase(baseRef, cwd);
-      return parseChangedFileList(
-        git(['diff', '--name-status', '--diff-filter=ACMRTUXB', `${baseSha}...HEAD`, '--'], cwd),
-      );
+      return parseChangedFileList(git([...diff, `${baseSha}...HEAD`, '--'], cwd));
     } catch (error) {
       throw new Error(`Unable to determine changed files from explicit coverage base ${baseRef}`, {
         cause: error,
@@ -240,43 +209,33 @@ export function getChangedFiles(cwd: string, baseRef?: string): ChangedFile[] {
 
   fetchGithubBaseRef(cwd);
 
-  const diffCommands: string[][] = [];
+  const revisionCandidates: string[][] = [];
   const isGithubActions = process.env.GITHUB_ACTIONS === 'true';
   const githubBaseSha = readGithubPullRequestBaseSha();
 
   if (githubBaseSha) {
     fetchGitRef(githubBaseSha, cwd);
-    diffCommands.push([
-      'diff',
-      '--name-status',
-      '--diff-filter=ACMRTUXB',
-      `${githubBaseSha}...HEAD`,
-    ]);
+    revisionCandidates.push([`${githubBaseSha}...HEAD`]);
   }
 
   if (isGithubActions && hasGitRef('HEAD^1', cwd)) {
-    diffCommands.push(['diff', '--name-status', '--diff-filter=ACMRTUXB', 'HEAD^1', 'HEAD']);
+    revisionCandidates.push(['HEAD^1', 'HEAD']);
   }
 
   const githubBaseRef = process.env.GITHUB_BASE_REF;
   if (githubBaseRef) {
-    diffCommands.push([
-      'diff',
-      '--name-status',
-      '--diff-filter=ACMRTUXB',
-      `origin/${githubBaseRef}...HEAD`,
-    ]);
+    revisionCandidates.push([`origin/${githubBaseRef}...HEAD`]);
   }
 
-  diffCommands.push(['diff', '--name-status', '--diff-filter=ACMRTUXB', 'origin/main...HEAD']);
+  revisionCandidates.push(['origin/main...HEAD']);
 
   if (!isGithubActions && hasGitRef('HEAD^', cwd)) {
-    diffCommands.push(['diff', '--name-status', '--diff-filter=ACMRTUXB', 'HEAD^', 'HEAD']);
+    revisionCandidates.push(['HEAD^', 'HEAD']);
   }
 
-  for (const args of diffCommands) {
+  for (const revisions of revisionCandidates) {
     try {
-      return parseChangedFileList(git(args, cwd));
+      return parseChangedFileList(git([...diff, ...revisions], cwd));
     } catch {
       // Try the next base candidate.
     }
@@ -296,11 +255,9 @@ export function normalizeCoveragePath(filePath: string, repoRoot: string): strin
     : path.resolve(repoRoot, filePath);
   const normalizedPath = normalizeSlashes(absolutePath);
 
-  if (normalizedPath.startsWith(`${normalizedRoot}/`)) {
-    return normalizedPath.slice(normalizedRoot.length + 1);
-  }
-
-  return normalizeSlashes(filePath);
+  return normalizedPath.startsWith(`${normalizedRoot}/`)
+    ? normalizedPath.slice(normalizedRoot.length + 1)
+    : normalizeSlashes(filePath);
 }
 
 function isSourceFile(filePath: string): boolean {
@@ -334,11 +291,7 @@ function isCriticalPath(report: CoverageReportConfig, filePath: string): boolean
 }
 
 function summarizeTotals(covered: number, total: number): CoverageTotals {
-  return {
-    covered,
-    total,
-    pct: total === 0 ? 100 : (covered / total) * 100,
-  };
+  return { covered, total, pct: total === 0 ? 100 : (covered / total) * 100 };
 }
 
 export function summarizeFileCoverage(fileCoverage: FileCoverage): FileCoverageSummary {
@@ -458,11 +411,7 @@ export function evaluateCoverageRatchets({
 
     const coverageFailures = belowThresholds(summary, thresholds);
     if (coverageFailures.length > 0) {
-      failures.push({
-        file: changedPath,
-        reason,
-        message: coverageFailures.join(', '),
-      });
+      failures.push({ file: changedPath, reason, message: coverageFailures.join(', ') });
     }
   }
 
@@ -546,12 +495,8 @@ export function runCoverageRatchetCli(argv: string[], cwd = process.cwd()): numb
 
   for (const report of availableReports) {
     const coverageFile = path.resolve(cwd, report.coverageFile);
-    const result = evaluateCoverageRatchets({
-      changedFiles,
-      coverageMap: readCoverageMap(coverageFile),
-      repoRoot: cwd,
-      report,
-    });
+    const coverageMap = readCoverageMap(coverageFile);
+    const result = evaluateCoverageRatchets({ changedFiles, coverageMap, repoRoot: cwd, report });
 
     if (result.checkedFiles.length === 0) {
       console.log(

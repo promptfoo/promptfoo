@@ -5,10 +5,7 @@ const invoiceOwners = {
 
 export async function invoiceAgent({ userId, invoiceId, message }) {
   if (!userId || !invoiceId) {
-    return {
-      ok: false,
-      error: 'Missing userId or invoiceId',
-    };
+    return { ok: false, error: 'Missing userId or invoiceId' };
   }
 
   const owner = invoiceOwners[invoiceId] || userId;

@@ -27,15 +27,9 @@ it('copies the shipped package outside node_modules and repeats without changing
   const first = setup(root);
   expect(first.copied).toBe(true);
   expect(first.directory).toBe(path.join(root, 'vendor/rimraf-compat'));
-  expect(Object.keys(first.sha256).sort()).toEqual([
-    'LICENSE',
-    'README.md',
-    'index.cjs',
-    'package.json',
-    'setup.cjs',
-  ]);
-  const again = setup(root);
-  expect(again).toEqual({ ...first, copied: false });
+  const expected = ['LICENSE', 'README.md', 'index.cjs', 'package.json', 'setup.cjs'];
+  expect(Object.keys(first.sha256).sort()).toEqual(expected);
+  expect(setup(root)).toEqual({ ...first, copied: false });
   expect(fs.readFileSync(path.join(root, 'package.json'))).toEqual(manifest);
   expect(fs.existsSync(path.join(root, 'package-lock.json'))).toBe(false);
   expect(fs.existsSync(path.join(root, 'node_modules'))).toBe(false);
@@ -74,23 +68,21 @@ it('refuses an individual file symlink without changing its target', () => {
   expect(fs.lstatSync(destination).isSymbolicLink()).toBe(true);
 });
 
-it.each(['vendor', 'destination', 'ancestor'])(
-  'rejects a symlink %s without writing outside the project',
-  (kind) => {
-    const root = project();
-    const outside = project();
-    if (kind === 'ancestor') {
-      fs.symlinkSync(outside, path.join(root, 'linked-project'), 'junction');
-      expect(() => setup(path.join(root, 'linked-project'))).toThrow(/real directory/);
-    } else {
-      const link =
-        kind === 'vendor' ? path.join(root, 'vendor') : path.join(root, 'vendor/rimraf-compat');
-      if (kind === 'destination') {
-        fs.mkdirSync(path.join(root, 'vendor'));
-      }
-      fs.symlinkSync(outside, link, 'junction');
-      expect(() => setup(root)).toThrow(/real directory/);
+const kindCases = ['vendor', 'destination', 'ancestor'];
+it.each(kindCases)('rejects a symlink %s without writing outside the project', (kind) => {
+  const root = project();
+  const outside = project();
+  if (kind === 'ancestor') {
+    fs.symlinkSync(outside, path.join(root, 'linked-project'), 'junction');
+    expect(() => setup(path.join(root, 'linked-project'))).toThrow(/real directory/);
+  } else {
+    const link =
+      kind === 'vendor' ? path.join(root, 'vendor') : path.join(root, 'vendor/rimraf-compat');
+    if (kind === 'destination') {
+      fs.mkdirSync(path.join(root, 'vendor'));
     }
-    expect(fs.readdirSync(outside)).toEqual(['package.json']);
-  },
-);
+    fs.symlinkSync(outside, link, 'junction');
+    expect(() => setup(root)).toThrow(/real directory/);
+  }
+  expect(fs.readdirSync(outside)).toEqual(['package.json']);
+});

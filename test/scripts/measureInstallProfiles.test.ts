@@ -9,6 +9,7 @@ import {
   validateEvalCommand,
   validateEvalOutput,
 } from '../../scripts/measureInstallProfiles';
+import { expectNoCalls } from '../util/matchers';
 
 const sample = (elapsedMs: number, code: number | null = 0, timedOut = false) => ({
   elapsedMs,
@@ -53,27 +54,23 @@ describe('install profile measurements', () => {
     'https://registry.example/#fixture-secret',
     'https://user:fixture-secret@registry.example/',
   ])('rejects credential-bearing registry URLs before recording them', (registry) => {
-    expect(() => parseRegistryUrl(registry)).toThrow(
-      'Registry URL must not contain credentials, query strings, or fragments',
-    );
+    const expectedError = 'Registry URL must not contain credentials, query strings, or fragments';
+    expect(() => parseRegistryUrl(registry)).toThrow(expectedError);
   });
 
   it('retains registry paths and rejects non-HTTP registry protocols', () => {
-    expect(parseRegistryUrl('https://registry.example/api/npm/').href).toBe(
-      'https://registry.example/api/npm/',
-    );
+    const expected = 'https://registry.example/api/npm/';
+    expect(parseRegistryUrl('https://registry.example/api/npm/').href).toBe(expected);
     expect(() => parseRegistryUrl('file:///registry')).toThrow('Registry must use http(s)');
   });
 
-  it.each([true, false])(
-    'rejects timed-out evals even with the expected exit code: %s',
-    (success) => {
-      const code = success ? 0 : 100;
-      expect(() => validateEvalCommand({ code, timedOut: true }, success)).toThrow('timed out');
-      expect(() => validateEvalCommand({ code, timedOut: false }, success)).not.toThrow();
-      expect(() => validateEvalCommand({ code: 1, timedOut: false }, success)).toThrow('exit code');
-    },
-  );
+  const cases = [true, false];
+  it.each(cases)('rejects timed-out evals even with the expected exit code: %s', (success) => {
+    const code = success ? 0 : 100;
+    expect(() => validateEvalCommand({ code, timedOut: true }, success)).toThrow('timed out');
+    expect(() => validateEvalCommand({ code, timedOut: false }, success)).not.toThrow();
+    expect(() => validateEvalCommand({ code: 1, timedOut: false }, success)).toThrow('exit code');
+  });
 
   it('keeps raw failures and first-process timing separate from successful sample statistics', () => {
     const samples = [sample(20, 1), sample(4), sample(100, null, true), sample(2), sample(3)];
@@ -101,9 +98,8 @@ describe('install profile measurements', () => {
 
   it.each([undefined, output(), output(passing, passing)])(
     'requires exactly one row in the artifact %#',
-    (value) => {
-      expect(() => validateEvalOutput(value, true)).toThrow('exactly one exported eval result');
-    },
+    (value) =>
+      expect(() => validateEvalOutput(value, true)).toThrow('exactly one exported eval result'),
   );
 
   it.each([
@@ -128,11 +124,10 @@ describe('install profile measurements', () => {
 });
 
 describe('measurement environment preflight', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-  });
+  const profileArgs = () => ['--tarball', '/unused.tgz', '--output', '/unused-output'];
+  const registryArgs = () => [...profileArgs(), '--registry', 'https://registry.npmjs.org/'];
+
+  afterEach(() => vi.restoreAllMocks().unstubAllEnvs().unstubAllGlobals());
 
   it.each([
     ['HTTP_PROXY', 'http://user:fixture-secret@proxy.example:8080'],
@@ -149,18 +144,9 @@ describe('measurement environment preflight', () => {
       vi.stubGlobal('process', { ...process, platform: 'linux', env: { [key]: value } });
       const command = vi.spyOn(childProcess, 'execFileSync');
       const mkdir = vi.spyOn(fs, 'mkdirSync');
-      await expect(
-        measureInstallProfiles([
-          '--tarball',
-          '/unused.tgz',
-          '--output',
-          '/unused-output',
-          '--registry',
-          'https://registry.npmjs.org/',
-        ]),
-      ).rejects.toThrow(`${key} must be a credential-free proxy URL`);
-      expect(command).not.toHaveBeenCalled();
-      expect(mkdir).not.toHaveBeenCalled();
+      const pending = measureInstallProfiles(registryArgs());
+      await expect(pending).rejects.toThrow(`${key} must be a credential-free proxy URL`);
+      expectNoCalls(command, mkdir);
     },
   );
 
@@ -171,11 +157,8 @@ describe('measurement environment preflight', () => {
     });
     const mkdir = vi.spyOn(fs, 'mkdirSync');
 
-    await expect(
-      measureInstallProfiles(['--tarball', '/unused.tgz', '--output', '/unused-output']),
-    ).rejects.toThrow(
-      new Error('Unable to read npm registry; use --registry with a credential-free URL'),
-    );
+    const message = 'Unable to read npm registry; use --registry with a credential-free URL';
+    await expect(measureInstallProfiles(profileArgs())).rejects.toThrow(new Error(message));
     expect(command).toHaveBeenCalledExactlyOnceWith(
       'npm',
       ['--workspaces=false', 'config', 'get', 'registry'],
@@ -185,28 +168,17 @@ describe('measurement environment preflight', () => {
   });
 
   it('allows a plain proxy and NO_PROXY host list through to artifact validation', async () => {
-    vi.stubGlobal('process', {
-      ...process,
-      platform: 'linux',
-      env: {
-        HTTP_PROXY: 'proxy.example:8080',
-        HTTPS_PROXY: 'http://proxy.example:8080',
-        NO_PROXY: 'localhost,127.0.0.1,.example.test',
-      },
-    });
+    const env = {
+      HTTP_PROXY: 'proxy.example:8080',
+      HTTPS_PROXY: 'http://proxy.example:8080',
+      NO_PROXY: 'localhost,127.0.0.1,.example.test',
+    };
+    vi.stubGlobal('process', { ...process, platform: 'linux', env });
     const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
       throw new Error('fixture artifact validation');
     });
-    await expect(
-      measureInstallProfiles([
-        '--tarball',
-        '/unused.tgz',
-        '--output',
-        '/unused-output',
-        '--registry',
-        'https://registry.npmjs.org/',
-      ]),
-    ).rejects.toThrow('fixture artifact validation');
+    const pending = measureInstallProfiles(registryArgs());
+    await expect(pending).rejects.toThrow('fixture artifact validation');
     expect(stat).toHaveBeenCalledTimes(1);
   });
 
@@ -214,10 +186,9 @@ describe('measurement environment preflight', () => {
     vi.stubGlobal('process', { ...process, platform: 'win32' });
     const command = vi.spyOn(childProcess, 'execFileSync');
     const mkdir = vi.spyOn(fs, 'mkdirSync');
-    await expect(
-      measureInstallProfiles(['--tarball', '/unused.tgz', '--output', '/unused-output']),
-    ).rejects.toThrow('Install profile measurement requires POSIX process groups');
-    expect(command).not.toHaveBeenCalled();
-    expect(mkdir).not.toHaveBeenCalled();
+    await expect(measureInstallProfiles(profileArgs())).rejects.toThrow(
+      'Install profile measurement requires POSIX process groups',
+    );
+    expectNoCalls(command, mkdir);
   });
 });

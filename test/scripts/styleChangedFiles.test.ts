@@ -27,12 +27,8 @@ function stage(files: Record<string, string>) {
 beforeEach(() => {
   cwd = createTempDir();
   onTestFinished(() => removeTempDir(cwd));
-  onTestFinished(
-    mockProcessEnv(
-      { GIT_CONFIG_GLOBAL: path.join(cwd, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' },
-      { clearPrefixes: ['GIT_'] },
-    ),
-  );
+  const env = { GIT_CONFIG_GLOBAL: path.join(cwd, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  onTestFinished(mockProcessEnv(env, { clearPrefixes: ['GIT_'] }));
   git('init', '--quiet');
   stage({ [untouchedTs]: source, 'untouched.yml': yaml });
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-m', 'base');
@@ -82,10 +78,8 @@ it('rejects malformed Git filenames before editing any files', () => {
     cwd,
     input: Buffer.concat([Buffer.from(`100644 ${blob}\t`), filename]),
   });
-  execFileSync('git', ['update-index', '--skip-worktree', '-z', '--stdin'], {
-    cwd,
-    input: filename,
-  });
+  const args = ['update-index', '--skip-worktree', '-z', '--stdin'];
+  execFileSync('git', args, { cwd, input: filename });
 
   expect(run('format', 1)).toContain('UTF-8');
   expect(read('changed.ts')).toBe(source);
@@ -125,9 +119,7 @@ it('stops on a failed batch and formats the entire diff on retry', () => {
 
   write(files[0], source);
   run('format');
-  for (const file of files) {
-    expect(read(file), file).toContain('const value = 1');
-  }
+  files.forEach((file) => expect(read(file), file).toContain('const value = 1'));
 });
 
 it('returns Prettier’s syntax error status', () => {
