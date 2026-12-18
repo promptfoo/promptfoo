@@ -6,10 +6,11 @@ import { withCacheEnabled } from '../../../src/cache';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   calculateGoogleCost,
+  formatCandidateContents,
+  formatGeminiThinking,
   getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   loadGoogleTools,
-  mergeParts,
   resolveGoogleConfigFileReference,
 } from '../../../src/providers/google/util';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
@@ -628,8 +629,32 @@ it.each([
   expect(getGoogleApiBaseUrl(config, env)).toBe(expected);
 });
 
-it('appends streamed parts to the same accumulator without copying earlier chunks', () => {
-  const accumulator: Part[] = [{ text: 'first' }];
-  expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
-  expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
+describe('Gemini candidate formatting', () => {
+  it('labels streamed thought text once and preserves the final answer', () => {
+    const parts = [
+      { text: 'Add. ', thought: true },
+      { text: 'Done.\n', thought: true },
+      { text: '42' },
+    ];
+    expect(formatGeminiThinking(parts, undefined)).toBe('Thinking: Add. Done.\n\n42');
+    expect(formatGeminiThinking(parts, false)).toBe('42');
+    expect(formatGeminiThinking([{ text: '  ', thought: true }, { text: '42' }], true)).toBe('42');
+  });
+
+  it('preserves thought images and signed calls when filtering thought text', () => {
+    const thought = { text: 'Look it up.', thought: true };
+    const image = { thought: true, inlineData: { mimeType: 'image/png', data: 'AA==' } };
+    const call = { functionCall: { name: 'f', args: {} }, thoughtSignature: 'sig' };
+    const parts = [thought, image, call];
+    expect(formatGeminiThinking(parts, undefined)).toEqual(parts);
+    expect(formatGeminiThinking(parts, false)).toEqual([image, call]);
+    expect(formatCandidateContents({ content: { parts } } as any)).toEqual(parts);
+  });
+
+  it('detaches the multipart conversation output from the raw response', () => {
+    const parts = [{ functionCall: { name: 'look_up', args: { query: 'weather' } } }];
+    const output = formatCandidateContents({ content: { parts } } as any);
+    expect(output).toEqual(parts);
+    expect(output).not.toBe(parts);
+  });
 });

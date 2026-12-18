@@ -2425,3 +2425,55 @@ describe('Vertex Claude', () => {
     }
   });
 });
+
+describe('Gemini thought summaries', () => {
+  const provider = (showThinking?: boolean, streaming = true) => {
+    const config = {
+      showThinking,
+      streaming,
+      generationConfig: { thinkingConfig: { includeThoughts: true } },
+    };
+    return new VertexChatProvider('gemini-3.6-flash', { config: { region: 'global', ...config } });
+  };
+  const block = (parts: object[], finishReason?: string) => ({
+    candidates: [{ content: { role: 'model', parts }, finishReason }],
+  });
+  const thought = { text: 'Plan. ', thought: true };
+  const answer = { text: '42', thoughtSignature: 'answer-signature' };
+  const call = { functionCall: { name: 'f', args: {} }, thoughtSignature: 'sig' };
+
+  it.each([true, false])('formats summaries once with streaming=%s', async (streaming) => {
+    const parts = [thought, { text: 'Done.\n', thought: true }, answer];
+    const data = streaming
+      ? parts.map((part, i) => block([part], i === 2 ? 'STOP' : undefined))
+      : block(parts, 'STOP');
+    for (const showThinking of [undefined, false]) {
+      reply(data);
+      const result = await provider(showThinking, streaming).callApi('summary');
+      expect(result.output).toBe(showThinking === false ? '42' : 'Thinking: Plan. Done.\n\n42');
+      expect(result.metadata?.thoughtSignatures).toEqual(['answer-signature']);
+    }
+  });
+  it.each([true, false])('preserves signed calls in order with callFirst=%s', async (callFirst) => {
+    const parts = callFirst ? [call, thought, answer] : [thought, answer, call];
+    for (const showThinking of [undefined, false]) {
+      reply(parts.map((part, i) => block([part], i === 2 ? 'STOP' : undefined)));
+      const result = await provider(showThinking).callApi('signed');
+      expect(result.output).toEqual(
+        showThinking === false ? parts.filter((part) => part !== thought) : parts,
+      );
+    }
+  });
+  it('replays each summary mode from its own cache', async () => {
+    for (const show of [true, false]) {
+      reply([block([thought, answer], 'STOP')]);
+      const expected = show ? 'Thinking: Plan.\n\n42' : '42';
+      expect((await provider(show).callApi('replay summary')).output).toBe(expected);
+      expect(await provider(show).callApi('replay summary')).toMatchObject({
+        cached: true,
+        output: expected,
+      });
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+});
