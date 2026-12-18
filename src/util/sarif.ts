@@ -3,6 +3,7 @@ import * as path from 'path';
 
 import { globSync, hasMagic } from 'glob/raw';
 import { VERSION } from '../constants';
+import { generateIdFromPrompt } from '../prompts/id';
 import {
   displayNameOverrides,
   riskCategorySeverityMap,
@@ -12,6 +13,7 @@ import {
 } from '../redteam/constants/metadata';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
+import { stableStringify } from './json';
 import { iterateProjectedEvalResults, type ProjectedEvalResult } from './junit';
 import { sanitizeProviderIdForLog } from './provider';
 
@@ -150,21 +152,6 @@ function getProviderName(result: ProjectedEvalResult): string {
   return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
 }
 
-function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableStringify).join(',')}]`;
-  }
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record)
-      .filter((key) => record[key] !== undefined)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'null';
-}
-
 /**
  * Identifies a test by its content, not by its row index. `--filter-sample` shuffles the
  * tests and numbers the sample from zero, so the index of a test changes between runs.
@@ -172,7 +159,7 @@ function stableStringify(value: unknown): string {
 function getTestIdentity(result: ProjectedEvalResult): string {
   return stableStringify({
     description: result.description || result.testCase?.description || '',
-    vars: result.testCase?.vars ?? null,
+    vars: result.testVarsHash ?? sha256(stableStringify(result.testCase?.vars ?? null)),
     assert: result.testCase?.assert ?? null,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
     strategyId: getMetadataString(result, 'strategyId') ?? null,
@@ -331,7 +318,7 @@ export async function createSarifLog(
           JSON.stringify([
             result.provider.id ?? '',
             result.provider.label ?? '',
-            result.promptIdx,
+            result.promptId || generateIdFromPrompt(result.prompt),
             getTestIdentity(result),
             finding.rule.id,
           ]),

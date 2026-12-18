@@ -5,12 +5,13 @@ import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
 import { isApiProvider, isProviderOptions } from '../types/providers';
+import { sha256 } from '../util/createHash';
 import {
   GRADING_PROVIDER_TYPE_KEYS,
   isProviderTypeMap,
   providerDeclarations,
 } from '../util/gradingProvider';
-import { safeJsonStringify } from '../util/json';
+import { safeJsonStringify, stableStringify } from '../util/json';
 import {
   isSecretField,
   mapTestProviderRefs,
@@ -739,6 +740,34 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+// Keep the original input identity only when redaction would lose it. Never store
+// the original variables alongside the sanitized test case.
+export function sanitizeResultTestCase(
+  testCase: AtomicTestCase,
+  metadata: EvaluateResult['metadata'],
+) {
+  const sanitized = sanitizeForDbWithSecrets(testCase);
+  if (isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
+    return { testCase: sanitized, metadata };
+  }
+  const testVarsHash = sha256(stableStringify(sanitizeForDb(testCase.vars) ?? null));
+  return {
+    testCase: sanitized,
+    metadata: {
+      ...metadata,
+      [PROMPTFOO_METADATA_KEY]: {
+        ...asRecord(metadata?.[PROMPTFOO_METADATA_KEY]),
+        testVarsHash,
+      },
+    },
+  };
+}
+
+export function getTestVarsHash(metadata: EvaluateResult['metadata']): string | undefined {
+  const hash = asRecord(metadata?.[PROMPTFOO_METADATA_KEY])?.testVarsHash;
+  return typeof hash === 'string' ? hash : undefined;
 }
 
 export function persistTraceMetadata(

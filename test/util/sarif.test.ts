@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import EvalResult from '../../src/models/evalResult';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
 import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
@@ -206,6 +207,58 @@ describe('createSarifLog', () => {
     const sampled = await build(['attack b', 'attack a']);
     expect(sampled).toEqual(first);
     expect((await build(['attack c']))['attack c']).not.toBe(first['attack a']);
+  });
+
+  it.each(['single', 'batch'])(
+    'distinguishes base64 attacks after %s writes redact their inputs',
+    async (mode) => {
+      const record = await Eval.create({}, [privateRow.prompt]);
+      const attacks = ['a', 'b', 'a'].map((letter) =>
+        Buffer.from(letter.repeat(60)).toString('base64'),
+      );
+      const rows = attacks.map((attack, testIdx) =>
+        createEvaluateResult(
+          failedAssertion('promptfoo:redteam:pii', {
+            testIdx,
+            vars: { prompt: attack },
+            testCase: {
+              vars: { prompt: attack },
+              metadata: { pluginId: 'pii:direct', strategyId: 'base64' },
+            },
+          }),
+        ),
+      );
+      if (mode === 'batch') {
+        await EvalResult.createManyFromEvaluateResult(rows, record.id);
+      } else {
+        for (const row of rows) {
+          await record.addResult(row);
+        }
+      }
+      const stored = await record.getResults();
+      expect(stored.map((row) => row.testCase.vars?.prompt)).toEqual(Array(3).fill('[REDACTED]'));
+      const log = await createSarifLog(record);
+      for (const attack of attacks) {
+        expect(JSON.stringify(log)).not.toContain(attack);
+      }
+      const [first, second, repeated] = log.runs[0].results.map(
+        (result) => result.partialFingerprints.promptfooResultHash,
+      );
+      expect(first).toBe(repeated);
+      expect(first).not.toBe(second);
+    },
+  );
+
+  it('tracks the same prompt across columns and separates different prompts in one column', async () => {
+    const fingerprint = async (raw: string, promptIdx: number) => {
+      const record = new Eval({});
+      await add(record, failedAssertion('equals', { promptIdx, prompt: { raw, label: raw } }));
+      return (await createSarifLog(record)).runs[0].results[0].partialFingerprints
+        .promptfooResultHash;
+    };
+    const original = await fingerprint('first {{input}}', 1);
+    expect.soft(await fingerprint('first {{input}}', 0)).toBe(original);
+    expect(await fingerprint('second {{input}}', 1)).not.toBe(original);
   });
 
   it('redacts a credential in an unlabeled provider URL', async () => {

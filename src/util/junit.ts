@@ -1,6 +1,7 @@
 import * as fsPromises from 'fs/promises';
 
 import { XMLBuilder } from 'fast-xml-parser';
+import { getTestVarsHash } from '../evaluator/resultProcessing';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
 
@@ -112,6 +113,8 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
     gradingResult: projected.gradingResult,
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
+    promptId: projected.promptId,
+    testVarsHash: getTestVarsHash(projected.metadata),
     promptIdx: projected.promptIdx,
     provider: projected.provider,
     score: projected.score,
