@@ -31,6 +31,7 @@ const REDTEAM_RULE_PREFIX = 'promptfoo/redteam/';
 const ASSERTION_RULE_PREFIX = 'promptfoo/assertion/';
 const EVAL_ERROR_RULE_ID = 'promptfoo/eval-error';
 const MAX_SARIF_TEXT_LENGTH = 512;
+const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s()]+/gi;
 
 type SarifLevel = 'error' | 'warning' | 'note';
 
@@ -126,13 +127,16 @@ function toArtifactUri(filePath: string): string {
   return relativePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
 }
 
-function getMetadataString(result: ProjectedEvalResult, key: string): string | undefined {
-  const value = result.testCase?.metadata?.[key];
+function getMetadataString(
+  result: ProjectedEvalResult,
+  key: 'pluginId' | 'strategyId',
+): string | undefined {
+  const value = result.classification[key];
   return typeof value === 'string' && value ? value : undefined;
 }
 
 function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Severity {
-  const parsed = SeveritySchema.safeParse(result.testCase?.metadata?.severity);
+  const parsed = SeveritySchema.safeParse(result.classification.severity);
   if (parsed.success) {
     return parsed.data;
   }
@@ -149,10 +153,6 @@ function getFailedAssertionTypes(gradingResult: GradingResult | null | undefined
 
 function getProviderName(result: ProjectedEvalResult): string {
   const name = result.provider.label || result.provider.id;
-  // HTTP provider IDs can contain credentials in path segments as well as query parameters.
-  if (name && /^https?:\/\//i.test(name)) {
-    return sanitizeUrlForLogging(name);
-  }
   // Webhook URLs can contain credentials in the authority, path, or query.
   if (name?.startsWith('webhook:')) {
     return 'webhook';
@@ -160,6 +160,11 @@ function getProviderName(result: ProjectedEvalResult): string {
   // Executable IDs contain the full command, including any credentials in arguments.
   if (name?.startsWith('exec:')) {
     return 'exec';
+  }
+  // Any embedded URL (HTTP, WebSocket, or a prefixed one such as `a2a:https://...`) can
+  // contain credentials in the userinfo, path segments, or query parameters.
+  if (name?.includes('://')) {
+    return name.replace(EMBEDDED_URL_PATTERN, (url) => sanitizeUrlForLogging(url));
   }
   return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
 }

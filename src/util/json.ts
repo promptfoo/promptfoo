@@ -576,3 +576,10 @@ export function stableStringify(value: unknown): string {
   }
   return JSON.stringify(value) ?? 'null';
 }
+
+// Only the prompt affixes belong to the prompt identity. Grading options can
+// contain live provider instances and must not enter the fingerprint.
+export function getPromptAffixes(options: { prefix?: string; suffix?: string } | undefined) {
+  const { prefix, suffix } = options ?? {};
+  return prefix === undefined && suffix === undefined ? undefined : { prefix, suffix };
+}

@@ -11,7 +11,7 @@ import {
   isProviderTypeMap,
   providerDeclarations,
 } from '../util/gradingProvider';
-import { safeJsonStringify, stableStringify } from '../util/json';
+import { getPromptAffixes, safeJsonStringify, stableStringify } from '../util/json';
 import {
   isSecretField,
   mapTestProviderRefs,
@@ -760,11 +760,9 @@ export function sanitizeResultTestCase(
       stableStringify(sanitizeForDb(testCase.providerOutput) ?? null),
     );
   }
-  if (!isDeepStrictEqual(testCase?.options, sanitized?.options)) {
-    hashes.testOptionsHash = hash(
-      'sha256',
-      stableStringify(sanitizeForDb(testCase.options) ?? null),
-    );
+  const affixes = getPromptAffixes(testCase?.options);
+  if (affixes && !isDeepStrictEqual(affixes, getPromptAffixes(sanitized?.options))) {
+    hashes.testOptionsHash = hash('sha256', stableStringify(affixes));
   }
   if (Object.keys(hashes).length === 0) {
     return { testCase: sanitized, metadata };

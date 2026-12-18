@@ -3,7 +3,7 @@ import * as fsPromises from 'fs/promises';
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
-import { stableStringify } from './json';
+import { getPromptAffixes, stableStringify } from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
@@ -114,14 +114,19 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeTestHashe
   const testVarsHash = needsHashes
     ? getInputHash(stored?.testVarsHash, result.testCase?.vars ?? null)
     : undefined;
-  const testOptionsHash =
-    needsHashes && result.testCase?.options
-      ? getInputHash(stored?.testOptionsHash, result.testCase.options)
-      : undefined;
+  const affixes = needsHashes ? getPromptAffixes(result.testCase?.options) : undefined;
+  const testOptionsHash = affixes ? getInputHash(stored?.testOptionsHash, affixes) : undefined;
   const providerOutputHash =
     needsHashes && result.testCase?.providerOutput !== undefined
       ? getInputHash(stored?.providerOutputHash, result.testCase.providerOutput)
       : undefined;
+  // SARIF classifies findings by these fields, so read them before export strips metadata.
+  const metadata = needsHashes ? result.testCase?.metadata : undefined;
+  const classification = {
+    pluginId: metadata?.pluginId as unknown,
+    severity: metadata?.severity as unknown,
+    strategyId: metadata?.strategyId as unknown,
+  };
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
 
   return {
@@ -135,6 +140,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeTestHashe
     testVarsHash,
     testOptionsHash,
     providerOutputHash,
+    classification,
     promptIdx: projected.promptIdx,
     provider: projected.provider,
     score: projected.score,

@@ -389,6 +389,20 @@ describe('createSarifLog', () => {
     },
   );
 
+  it('keeps the same fingerprint when only grading or scheduling options change', async () => {
+    const record = new Eval({});
+    await add(record, failedAssertion('equals'));
+    await add(
+      record,
+      failedAssertion('equals', {
+        testIdx: 1,
+        testCase: { vars: {}, options: { rubricPrompt: 'grade this', runSerially: true } },
+      }),
+    );
+    const [first, second] = (await createSarifLog(record)).runs[0].results;
+    expect(first.partialFingerprints).toEqual(second.partialFingerprints);
+  });
+
   it('redacts a credential in an unlabeled provider URL', async () => {
     const record = new Eval({});
     await add(
@@ -403,6 +417,41 @@ describe('createSarifLog', () => {
     const [result] = sarif.runs[0].results;
     expect(result.properties.provider).toContain('https://api.example.com/v1/chat');
     expect(result.message.text).toContain('https://api.example.com/v1/chat');
+  });
+
+  it.each([
+    ['A2A', 'a2a:https://user:a2a-secret-password@agent.example/a2a/v1'],
+    ['WebSocket', 'wss://agent.example/ws/api_key/secret0123456789abc?api_key=ws-secret-query'],
+  ])('redacts credentials in an unlabeled %s provider URL', async (_transport, id) => {
+    const record = new Eval({});
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    const sarif = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(sarif)).not.toMatch(/secret/);
+    const [result] = sarif.runs[0].results;
+    expect(result.properties.provider).toContain('agent.example');
+    expect(result.locations?.[0].logicalLocations[0].fullyQualifiedName).toContain('agent.example');
+  });
+
+  it('keeps red team classification when export strips metadata', async ({ onTestFinished }) => {
+    const record = await Eval.create({}, [privateRow.prompt]);
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:pii', {
+        testCase: { metadata: { pluginId: 'pii:direct', severity: 'high', strategyId: 'base64' } },
+      }),
+    );
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'false');
+    const original = await createSarifLog(record);
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'true');
+    const stripped = await createSarifLog(record);
+    expect(stripped.runs[0].results[0]).toMatchObject({
+      ruleId: 'promptfoo/redteam/pii:direct',
+      properties: { severity: 'high', pluginId: 'pii:direct', strategyId: 'base64' },
+    });
+    expect(stripped).toEqual(original);
   });
 
   it('writes an empty run when every test passes', async () => {
