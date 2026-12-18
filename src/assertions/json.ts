@@ -16,6 +16,7 @@ function compileSchema(
   renderedValue: AssertionParams['renderedValue'],
   valueFromScript: AssertionParams['valueFromScript'],
   assertionType: 'is-json' | 'contains-json',
+  strictJsonSchema?: boolean,
 ): ValidateFunction | undefined {
   if (renderedValue === undefined) {
     return undefined;
@@ -46,7 +47,7 @@ function compileSchema(
     throw new Error(`${assertionType} assertion must have a string, object, or boolean value`);
   }
 
-  const ajv = getAjv();
+  const ajv = getAjv(strictJsonSchema);
   // Reading the same YAML or file schema in another row produces a new object.
   // Ajv caches by object identity and rejects a second registration of its $id.
   if (
@@ -73,9 +74,10 @@ export function handleIsJson({
   renderedValue,
   inverse,
   valueFromScript,
+  strictJsonSchema,
   assertion,
 }: AssertionParams): GradingResult {
-  const validate = compileSchema(renderedValue, valueFromScript, 'is-json');
+  const validate = compileSchema(renderedValue, valueFromScript, 'is-json', strictJsonSchema);
 
   let parsedJson;
   let pass;
@@ -95,9 +97,9 @@ export function handleIsJson({
         score: 0,
         reason: inverse
           ? 'Output is JSON that conforms to the provided schema'
-          : `JSON does not conform to the provided schema. Errors: ${getAjv().errorsText(
-              validate.errors,
-            )}`,
+          : `JSON does not conform to the provided schema. Errors: ${getAjv(
+              strictJsonSchema,
+            ).errorsText(validate.errors)}`,
         assertion,
       };
     }
@@ -117,8 +119,9 @@ export function handleContainsJson({
   outputString,
   inverse,
   valueFromScript,
+  strictJsonSchema,
 }: AssertionParams): GradingResult {
-  const validate = compileSchema(renderedValue, valueFromScript, 'contains-json');
+  const validate = compileSchema(renderedValue, valueFromScript, 'contains-json', strictJsonSchema);
 
   let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
   const jsonObjects = extractJsonObjects(outputString, { strict: true });
@@ -134,9 +137,9 @@ export function handleContainsJson({
         }
         break;
       } else {
-        errorMessage = `JSON does not conform to the provided schema. Errors: ${getAjv().errorsText(
-          validate.errors,
-        )}`;
+        errorMessage = `JSON does not conform to the provided schema. Errors: ${getAjv(
+          strictJsonSchema,
+        ).errorsText(validate.errors)}`;
       }
     }
   }
