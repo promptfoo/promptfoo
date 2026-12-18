@@ -249,6 +249,7 @@ export function hasHttp429Status(message = ''): boolean {
 export function isPaymentRequiredErrorMessage(message = ''): boolean {
   return (
     /\b(?:HTTP(?:\/[\d.]+)?|status(?:\s+code)?)\b[\s:(=]+402\b/i.test(message) ||
+    /^API call error: Status \w+, Code 402, Message:/i.test(message) ||
     /"(?:code|status(?:Code)?)"\s*:\s*(?:402|"402"|"payment_required")\s*[,}]/i.test(message) ||
     /\b402\s+payment required\b/i.test(message)
   );

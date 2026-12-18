@@ -203,6 +203,10 @@ it.each([
     'Gemini Interactions HTTP 402: {"error":{"message":"Your prepayment credits are depleted. Adding funds can also move you to a higher tier with higher rate limits.","code":"payment_required"}}',
     1,
   ],
+  [
+    'API call error: Status PAYMENT_REQUIRED, Code 402, Message:\n\nYour prepayment credits are depleted. Adding funds gives higher rate limits.',
+    1,
+  ],
   ['API call error: 402 Payment Required: add funds for higher rate limits', 1],
   ['API error: 402 tokens exceed the rate limit', 2],
 ] as const)('schedules returned and thrown %s errors (attempts=%i)', async (message, attempts) => {
