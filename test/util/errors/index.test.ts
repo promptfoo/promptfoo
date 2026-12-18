@@ -62,3 +62,14 @@ it('reports both paths for a nonempty error log', () => {
     expect.stringMatching(/Debug log: .*\/logs\/debug\.log/),
   );
 });
+
+it('preserves backslashes in both log paths', () => {
+  vi.spyOn(fs, 'statSync').mockReturnValue({ isFile: () => true, size: 1 } as fs.Stats);
+  const errorPath = String.raw`C:\new\temp\error.log`;
+  const debugPath = String.raw`C:\new\temp\debug.log`;
+
+  printErrorInformation(errorPath, debugPath);
+
+  expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(errorPath));
+  expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(debugPath));
+});

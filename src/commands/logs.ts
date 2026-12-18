@@ -247,6 +247,15 @@ async function followLogFile(logPath: string, noColor: boolean): Promise<void> {
   });
 }
 
+function noLogsMessage(): string {
+  return [
+    'No log files found.',
+    '',
+    `Log files are created when running commands like ${chalk.cyan('promptfoo eval')}.`,
+    `Log directory: ${chalk.gray(getLogDirectory())}`,
+  ].join('\n');
+}
+
 /**
  * Lists available log files in a table format
  */
@@ -254,13 +263,7 @@ async function listLogFiles(type: LogType): Promise<void> {
   const files = await getLogFiles(type);
 
   if (files.length === 0) {
-    const logDir = getLogDirectory();
-    logger.info(dedent`
-      No log files found.
-
-      Log files are created when running commands like ${chalk.cyan('promptfoo eval')}.
-      Log directory: ${chalk.gray(logDir)}
-    `);
+    logger.info(noLogsMessage());
     return;
   }
 
@@ -412,20 +415,12 @@ export function logsCommand(program: Command) {
           const logPath = await resolveLogPath(file, logType);
 
           if (!logPath) {
-            const logDir = getLogDirectory();
             if (file) {
-              logger.error(dedent`
-                Log file not found: ${chalk.bold(file)}
-
-                Run ${chalk.cyan('promptfoo logs --list')} to see available log files.
-              `);
+              logger.error(
+                `Log file not found: ${chalk.bold(file)}\n\nRun ${chalk.cyan('promptfoo logs --list')} to see available log files.`,
+              );
             } else {
-              logger.error(dedent`
-                No log files found.
-
-                Log files are created when running commands like ${chalk.cyan('promptfoo eval')}.
-                Log directory: ${chalk.gray(logDir)}
-              `);
+              logger.error(noLogsMessage());
             }
             process.exitCode = 1;
             return;
