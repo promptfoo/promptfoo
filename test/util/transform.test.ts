@@ -100,6 +100,11 @@ describe('file transforms', () => {
     return 'file://' + target;
   }
 
+  it.runIf(process.platform !== 'win32')('loads a POSIX filename containing a colon', async () => {
+    const ref = file('transform:backup.cjs', 'module.exports = value => value.toUpperCase()');
+    expect(await transform(ref, 'hello', context)).toBe('HELLO');
+  });
+
   it('loads a relative CommonJS function with spaces in its path and supplies the process shim', async () => {
     file(
       'my transform.cjs',
