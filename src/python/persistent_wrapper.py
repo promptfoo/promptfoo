@@ -178,8 +178,15 @@ def call_method(method_callable, args):
     """Call the method, handling both sync and async functions."""
     if inspect.iscoroutinefunction(method_callable):
         return asyncio.run(method_callable(*args))
-    else:
-        return method_callable(*args)
+    result = method_callable(*args)
+    if inspect.isawaitable(result):
+
+        async def resolve_result():
+            return await result
+
+        # Reuse the native async dispatch so adapters share its event-loop policy.
+        return call_method(resolve_result, [])
+    return result
 
 
 def _json_default(value):
@@ -225,6 +232,9 @@ def _traced_call(method_callable, args, function_name):
     if not traceparent:
         return call_method(method_callable, args)
 
+    provider_started = False
+    provider_completed = False
+    provider_error = None
     try:
         from opentelemetry.propagate import extract
         from opentelemetry.trace import SpanKind, Status, StatusCode
@@ -267,7 +277,9 @@ def _traced_call(method_callable, args, function_name):
 
             try:
                 # Execute the user's function
+                provider_started = True
                 result = call_method(method_callable, args)
+                provider_completed = True
 
                 # Set response attributes
                 if isinstance(result, dict):
@@ -321,18 +333,29 @@ def _traced_call(method_callable, args, function_name):
                 return result
 
             except Exception as e:
-                # Record exception and set error status
-                span.record_exception(e)
-                span.set_status(Status(StatusCode.ERROR, str(e)))
+                if not provider_completed:
+                    provider_error = e
+                # Diagnostics must not replace the provider's original error.
+                try:
+                    span.record_exception(e)
+                    span.set_status(Status(StatusCode.ERROR, str(e)))
+                except Exception:
+                    pass
                 raise
 
     except Exception as tracing_error:
-        # If tracing itself fails, log and fall back to untraced call
+        if provider_started and not provider_completed:
+            if provider_error is not None and tracing_error is not provider_error:
+                raise provider_error from None
+            raise
+        # Only setup failures can fall back to a first, untraced provider call.
         print(
             f"[PythonProvider] Tracing error (continuing without trace): {tracing_error}",
             file=sys.stderr,
             flush=True,
         )
+        if provider_completed:
+            return result
         return call_method(method_callable, args)
 
 
