@@ -43,7 +43,7 @@ function handleContainsValue(
       value = parseCommaSeparatedValues(value);
     }
     invariant(Array.isArray(value), `"${type}" assertion type must have an array value`);
-    const values = value;
+    const values = value.filter(isContainsValue);
     if (mode === 'any') {
       matches = values.some(includes);
       expectation = () => `one of "${values.join(', ')}"`;
