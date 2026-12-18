@@ -10,6 +10,9 @@ export const handleCost = ({ cost, assertion, inverse }: AssertionParams): Gradi
     }
     throw new Error('Cost assertion must have a threshold');
   }
+  if (!Number.isFinite(assertion.threshold) || assertion.threshold < 0) {
+    throw new Error('Cost assertion threshold must be a finite, non-negative number');
+  }
   if (typeof cost === 'undefined') {
     throw new Error('Cost assertion does not support providers that do not return cost');
   }
