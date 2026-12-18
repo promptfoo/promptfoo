@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import io
 import json
@@ -280,6 +281,26 @@ def numpy_values(a, b):
         self.assertIn("not JSON serializable", response["error"])
         self.assertIn(response["error"], response["traceback"])
         self.assertIn(response["error"], self.stderr.getvalue())
+
+    def test_nonfinite_result_returns_error_and_worker_accepts_next_call(self):
+        self.script.write_text(
+            "def grade(score): return {'metadata': {'scores': [float(score)]}}"
+        )
+        commands = []
+        for path, score in [(self.request, "nan"), (self.response, "0.5")]:
+            path.write_text(json.dumps({"functionName": "grade", "args": [score]}))
+            file_id = base64.b64encode(str(path).encode()).decode()
+            commands.append(f"CALL_FILE|{file_id}")
+
+        self.run_worker(*commands)
+
+        failed = json.loads(self.request.read_text(encoding="utf-8"))
+        self.assertEqual(failed["type"], "error")
+        self.assertIn("Out of range float values", failed["error"])
+        self.assertEqual(
+            json.loads(self.response.read_text(encoding="utf-8")),
+            {"type": "result", "data": {"metadata": {"scores": [0.5]}}},
+        )
 
     def test_writes_numpy_like_values_as_json(self):
         self.run_worker(f"CALL|numpy_like|{self.request}|{self.response}")
