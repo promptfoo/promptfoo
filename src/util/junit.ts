@@ -1,7 +1,6 @@
 import * as fsPromises from 'fs/promises';
 
 import { XMLBuilder } from 'fast-xml-parser';
-import { getTestVarsHash } from '../evaluator/resultProcessing';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
 
@@ -105,6 +104,7 @@ function getFailureDetails(result: ProjectedEvalResult): string {
 
 function projectEvalResult(result: EvalResult | EvaluateResult) {
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
+  const testVarsHash = projected.metadata?.__promptfoo?.testVarsHash;
 
   return {
     description: projected.description,
@@ -114,7 +114,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
     promptId: projected.promptId,
-    testVarsHash: getTestVarsHash(projected.metadata),
+    testVarsHash: typeof testVarsHash === 'string' ? testVarsHash : undefined,
     promptIdx: projected.promptIdx,
     provider: projected.provider,
     score: projected.score,

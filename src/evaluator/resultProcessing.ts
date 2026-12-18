@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { extractBlobHashesFromValue } from '../blobs/blobRefs';
@@ -5,7 +6,6 @@ import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
 import { isApiProvider, isProviderOptions } from '../types/providers';
-import { sha256 } from '../util/createHash';
 import {
   GRADING_PROVIDER_TYPE_KEYS,
   isProviderTypeMap,
@@ -752,7 +752,7 @@ export function sanitizeResultTestCase(
   if (isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
     return { testCase: sanitized, metadata };
   }
-  const testVarsHash = sha256(stableStringify(sanitizeForDb(testCase.vars) ?? null));
+  const testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
   return {
     testCase: sanitized,
     metadata: {
@@ -763,11 +763,6 @@ export function sanitizeResultTestCase(
       },
     },
   };
-}
-
-export function getTestVarsHash(metadata: EvaluateResult['metadata']): string | undefined {
-  const hash = asRecord(metadata?.[PROMPTFOO_METADATA_KEY])?.testVarsHash;
-  return typeof hash === 'string' ? hash : undefined;
 }
 
 export function persistTraceMetadata(
