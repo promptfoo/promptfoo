@@ -97,6 +97,26 @@ describe('CSV expectation syntax', () => {
     return testCaseFromCsvRow({ __expected }).assert?.[0];
   }
 
+  it.each(['Expected output', 'rouge-n(1e309):hello'])('treats %s as literal text', (expected) => {
+    expect(parseExpectation(expected)).toEqual({ type: 'equals', value: expected });
+  });
+
+  it.each([
+    ['similar:cosine(x)', { type: 'similar', value: 'cosine(x)' }],
+    ['not-similar:cosine(x)', { type: 'not-similar', value: 'cosine(x)' }],
+    ['similar(1e308):hello', { type: 'similar', value: 'hello', threshold: 1e308 }],
+    ['levenshtein(1e1):hello', { type: 'levenshtein', value: 'hello', threshold: 10 }],
+    ['rouge-n(.5):hello', { type: 'rouge-n', value: 'hello', threshold: 0.5 }],
+    ['not-similar(5e-1):hello', { type: 'not-similar', value: 'hello', threshold: 0.5 }],
+    ['similar( 0.5 ):hello', { type: 'similar', value: 'hello', threshold: 0.5 }],
+    [
+      'javascript(.5):output.length',
+      { type: 'javascript', value: 'output.length', threshold: 0.5 },
+    ],
+  ])('parses the assertion and threshold in %s', (expected, assertion) => {
+    expect(parseExpectation(expected)).toMatchObject(assertion);
+  });
+
   it.each([
     ['plain: text', 'equals', 'plain: text'],
     ['not-icontains:  Hello  ', 'not-icontains', 'Hello'],
