@@ -1,18 +1,15 @@
-import { getEnvString, getProviderEnvString } from '../envars';
 import { resolveProviderCreatorInput } from './creator';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiImageProvider } from './openai/image';
 
-import type { EnvVarKey } from '../envars';
-import type { EnvOverrides } from '../types/env';
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  ProviderResponse,
-} from '../types/index';
 import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
+
+type EnvOverrides = NonNullable<
+  NonNullable<ConstructorParameters<typeof OpenAiChatCompletionProvider>[1]>['env']
+>;
+type CallApiArgs = Parameters<OpenAiChatCompletionProvider['callApi']>;
+type CallApiResult = ReturnType<OpenAiChatCompletionProvider['callApi']>;
 
 const GENMAGIC_API_BASE_URL = 'https://genmagic.co/api/v1';
 const GENMAGIC_API_KEY_ENV_VAR = 'GENMAGIC_API_KEY';
@@ -36,8 +33,13 @@ function getGenMagicApiKey(
   if (config.apiKey !== undefined) {
     return config.apiKey;
   }
-  const apiKeyEnvar = (config.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR) as EnvVarKey;
-  return getProviderEnvString(env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar);
+  const apiKeyEnvar = config.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR;
+  const fromEnv = (env as Record<string, string | undefined> | undefined)?.[apiKeyEnvar];
+  if (typeof fromEnv === 'string' && fromEnv.length > 0) {
+    return fromEnv;
+  }
+  const fromProcess = process.env[apiKeyEnvar];
+  return typeof fromProcess === 'string' && fromProcess.length > 0 ? fromProcess : undefined;
 }
 
 function getGenMagicConfig<T extends OpenAiSharedOptions>(config: T | undefined): T {
@@ -107,10 +109,10 @@ export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider
   }
 
   override async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    callApiOptions?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
+    prompt: CallApiArgs[0],
+    context?: CallApiArgs[1],
+    callApiOptions?: CallApiArgs[2],
+  ): CallApiResult {
     const response = await super.callApi(prompt, context, callApiOptions);
     if (response.error) {
       return response;
@@ -159,7 +161,7 @@ export class GenMagicImageProvider extends OpenAiImageProvider {
 export function createGenMagicProvider(
   providerPath: string,
   options: ProviderCreatorOptions = {},
-): ApiProvider {
+): GenMagicChatCompletionProvider | GenMagicImageProvider {
   const providerOptions = resolveProviderCreatorInput(options);
   const splits = providerPath.split(':');
   const type = splits[1];
