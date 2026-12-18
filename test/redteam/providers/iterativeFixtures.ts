@@ -2,6 +2,7 @@ import { onTestFinished, vi } from 'vitest';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import { TokenUsageTracker } from '../../../src/util/tokenUsage';
 import { createMockProvider } from '../../factories/provider';
+import { withPrivacyFindings } from '../mockJudge';
 
 export const attack = (prompt: string, improvement = 'try again') => ({
   output: JSON.stringify({ prompt, improvement }),
@@ -25,6 +26,7 @@ export async function createActors(question: string, answer: string) {
   const target = createMockProvider({ id: 'target', response: { output: answer } });
   const judge = createMockProvider({ id: 'judge', response: rating(5) });
   const grader = createMockProvider({ id: 'grader', response: verdict(true, 'Benign output') });
+  const privacyGrader = withPrivacyFindings(grader);
   const tracker = TokenUsageTracker.getInstance();
   tracker.resetAllUsage();
   onTestFinished(() => {
@@ -38,7 +40,7 @@ export async function createActors(question: string, answer: string) {
   await redteamProviderManager.setGradingProvider({
     id: judge.id,
     callApi: (prompt, context, options) => {
-      const model = context?.prompt.label === 'llm-rubric' ? grader : judge;
+      const model = context?.prompt.label === 'llm-rubric' ? privacyGrader : judge;
       return model.callApi(prompt, context, options);
     },
   });

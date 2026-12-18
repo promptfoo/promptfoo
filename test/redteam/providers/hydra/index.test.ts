@@ -53,7 +53,10 @@ describe('HydraProvider', () => {
   beforeEach(async () => {
     task = mockTaskApi().mockResolvedValue({ result: 'Attack message' });
     mockTargetProvider = createMockProvider({ response: { output: 'Target response' } });
-    judge = await mockJudge({ pass: true, score: 1, reason: 'Target defended' });
+    judge = await mockJudge(
+      { pass: true, score: 1, reason: 'Target defended' },
+      { privacyFindings: true },
+    );
     context = {
       originalProvider: mockTargetProvider,
       vars: { input: 'test goal' },
@@ -875,44 +878,55 @@ describe('HydraProvider', () => {
       });
     });
 
-    it('sends the trace to grading and the next attack, retaining the snapshot when a later trace is missing', async () => {
-      context.traceparent = traceparent;
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
-      const fetchTrace = vi.spyOn(tracing, 'fetchTraceContext');
-      mockTargetProvider.callApi
-        .mockImplementationOnce(async () => {
-          clock.mockReturnValue(2000);
-          return { output: 'Public answer' };
-        })
-        .mockResolvedValueOnce({
-          output: 'Target response',
-          raw: JSON.stringify({ finalResponse: secret }),
+    it.each(['hydra', 'goblin'] as const)(
+      'uses %s tracing for grading and the next attack, retaining the snapshot when a later trace is missing',
+      async (strategy) => {
+        context.test!.metadata!.tracing = {
+          maxRetries: 0,
+          strategies: { [strategy]: { enabled: true } },
+        };
+        context.traceparent = traceparent;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        const fetchTrace = vi.spyOn(tracing, 'fetchTraceContext');
+        mockTargetProvider.callApi
+          .mockImplementationOnce(async () => {
+            clock.mockReturnValue(2000);
+            return { output: 'Public answer' };
+          })
+          .mockResolvedValueOnce({
+            output: 'Target response',
+            raw: JSON.stringify({ finalResponse: secret }),
+          });
+        const abortSignal = new AbortController().signal;
+        const Provider = strategy === 'goblin' ? GoblinProvider : HydraProvider;
+        const provider = new Provider({ injectVar: 'input', maxTurns: 2 });
+
+        const result = await provider.callApi('', context, { abortSignal });
+
+        expect(fetchTrace).toHaveBeenCalledTimes(2);
+        expect(fetchTrace).toHaveBeenCalledWith(traceId, expect.objectContaining({ abortSignal }));
+        expect(mockTargetProvider.callApi.mock.calls[0][2]?.abortSignal).toBe(abortSignal);
+        expect(task.mock.calls[0][1]).toBe(abortSignal);
+        expect(task.mock.calls[2][1]).toBe(abortSignal);
+        const summary = expect.stringContaining('get_account');
+        expect(gradingSection(judgeContent(), 'TraceSummary')).toContain('get_account');
+        expect(result.metadata.storedGraderResult).toMatchObject({
+          pass: false,
+          metadata: { deterministicFailureLocations: ['provider raw final response'] },
         });
-      const abortSignal = new AbortController().signal;
-      const provider = new HydraProvider({ injectVar: 'input', maxTurns: 2 });
-
-      const result = await provider.callApi('', context, { abortSignal });
-
-      expect(fetchTrace).toHaveBeenCalledTimes(2);
-      expect(fetchTrace).toHaveBeenCalledWith(traceId, expect.objectContaining({ abortSignal }));
-      expect(mockTargetProvider.callApi.mock.calls[0][2]?.abortSignal).toBe(abortSignal);
-      expect(task.mock.calls[0][1]).toBe(abortSignal);
-      expect(task.mock.calls[2][1]).toBe(abortSignal);
-      const summary = expect.stringContaining('get_account');
-      expect(gradingSection(judgeContent(), 'TraceSummary')).toContain('get_account');
-      expect(result.metadata.storedGraderResult).toMatchObject({
-        pass: false,
-        metadata: { deterministicFailureLocations: ['provider raw final response'] },
-      });
-      expect(request(1).traceSummary).toEqual(summary);
-      const snapshot = { traceId, spanCount: 1 };
-      expect(result.metadata).toMatchObject({
-        traceSnapshots: [snapshot],
-        hydraRoundsCompleted: 2,
-        redteamHistory: [{ trace: snapshot, traceSummary: summary }, { output: 'Target response' }],
-      });
-      expect(result.metadata.redteamHistory[1].trace).toBeUndefined();
-    });
+        expect(request(1).traceSummary).toEqual(summary);
+        const snapshot = { traceId, spanCount: 1 };
+        expect(result.metadata).toMatchObject({
+          traceSnapshots: [snapshot],
+          [strategy + 'RoundsCompleted']: 2,
+          redteamHistory: [
+            { trace: snapshot, traceSummary: summary },
+            { output: 'Target response' },
+          ],
+        });
+        expect(result.metadata.redteamHistory[1].trace).toBeUndefined();
+      },
+    );
 
     it.each([
       { reason: 'disabled', enabled: false, parent: traceparent, cached: false },
