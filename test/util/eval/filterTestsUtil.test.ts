@@ -156,6 +156,62 @@ it('selects no cases from a valid empty results file', async () => {
   expect(await filterTests(suite, { failing: resultsFile([]) })).toEqual([]);
 });
 
+it.each([
+  ['filterFailing', ['plain', 'east', 'west']],
+  ['filterFailingOnly', ['plain', 'east']],
+  ['filterErrorsOnly', ['west']],
+] as const)('applies %s once across plain tests and expanded scenarios', async (flag, expected) => {
+  const ids = ['east', 'west', 'west'];
+  const vars = { input: 'shared', lang: 'fr' };
+  const file = resultsFile([
+    { ...failed, testCase: failed, success: false, failureReason: ASSERT },
+    {
+      vars,
+      testCase: { vars, metadata: { conversationId: '__scenario_3__' } },
+      success: false,
+      failureReason: ERROR,
+    },
+    ...[ASSERT, ERROR, NONE].map((failureReason, index) => ({
+      vars,
+      testCase: {
+        vars,
+        metadata: { conversationId: ids[index], __promptfoo: { scenarioIndex: index } },
+      },
+      success: failureReason === NONE,
+      failureReason,
+    })),
+  ]);
+  const record = await doEval(
+    { [flag]: file, write: false, share: false, table: false },
+    {
+      providers: ['echo'],
+      prompts: ['{{input}}'],
+      tests: [passed, failed],
+      scenarios: [
+        {
+          config: ids.map((conversationId) => ({
+            vars: { lang: 'r' },
+            metadata: { conversationId },
+          })),
+          tests: [
+            {
+              description: 'current',
+              vars: { input: ['other', 'shared'] },
+              options: { transformVars: '({ lang: "f" + vars.lang })' },
+            },
+            passed,
+          ],
+        },
+      ],
+    },
+    undefined,
+    {},
+  );
+  const rows = (await record.getResults()).sort((a, b) => a.testIdx - b.testIdx);
+  expect(rows.map((row) => row.testCase.metadata?.conversationId ?? 'plain')).toEqual(expected);
+  expect(rows.at(-1)?.testCase).toMatchObject({ description: 'current', vars });
+});
+
 it('reruns current cases with their saved session, custom state or supplied history (#5770, #7071)', async () => {
   const states: Record<string, Vars> = {
     plain: {},
@@ -301,3 +357,28 @@ it.each([
     ]);
   },
 );
+
+it('uses the saved name for duplicate inputs and allows a uniquely matched CSV row to move', async () => {
+  const tests = [
+    { ...failed, description: 'first' },
+    { ...failed, description: 'second' },
+    { ...errored, description: 'Row #2' },
+  ];
+  const failing = resultsFile(
+    tests.map((test, index) => ({
+      vars: test.vars,
+      success: index === 0,
+      testCase: index === 2 ? { ...test, description: 'Row #4' } : test,
+    })),
+  );
+  expect(await filterTests({ ...suite, tests }, { failing })).toEqual(tests.slice(1));
+});
+
+it('rejects indistinguishable cases instead of rerunning a passing check', async () => {
+  const tests = ['failed', 'other'].map((value) => ({
+    ...failed,
+    assert: [{ type: 'equals' as const, value }],
+  }));
+  const failing = resultsFile([{ success: false, vars: failed.vars, testCase: tests[1] }]);
+  await expect(filterTests({ ...suite, tests }, { failing })).rejects.toThrow(/ambiguous/i);
+});

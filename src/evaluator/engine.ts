@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
 import chalk from 'chalk';
-import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
   getAssertionBaseType,
@@ -13,7 +12,12 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import {
+  applyInputTransform,
+  buildScenarioTests,
+  getTestVarCombinations,
+  runExtensionHook,
+} from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -108,7 +112,6 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
-import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
@@ -135,7 +138,6 @@ import type {
   ScoringFunction,
   TokenUsage,
   Vars,
-  VarValue,
 } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { CallApiContextParams } from '../types/providers';
@@ -314,56 +316,6 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
   return typeof httpStatus === 'number' && isNonTransientHttpStatus(httpStatus)
     ? httpStatus
     : undefined;
-}
-
-export function generateVarCombinations(
-  vars: Record<string, string | string[] | unknown>,
-): Record<string, VarValue>[] {
-  const keys = Object.keys(vars);
-  const combinations: Record<string, VarValue>[] = [{}];
-
-  for (const key of keys) {
-    let values: Array<string | object> = [];
-
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
-      const filePath = vars[key].slice('file://'.length);
-
-      // For glob patterns, we need to resolve the base directory and use relative patterns
-      const basePath = cliState.basePath || '';
-      const filePaths =
-        globSync(filePath, {
-          cwd: basePath || process.cwd(),
-          windowsPathsNoEscape: true,
-        }) || [];
-
-      values = filePaths.map((path: string) => `file://${path}`);
-      if (values.length === 0) {
-        throw new Error(
-          `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
-        );
-      }
-    } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
-    }
-
-    // Check if it's an array but not a string array
-    if (Array.isArray(vars[key]) && typeof vars[key][0] !== 'string') {
-      values = [vars[key]];
-    }
-
-    const newCombinations: Record<string, VarValue>[] = [];
-
-    for (const combination of combinations) {
-      for (const value of values) {
-        newCombinations.push({ ...combination, [key]: value });
-      }
-    }
-
-    combinations.length = 0;
-    combinations.push(...newCombinations);
-  }
-
-  return combinations;
 }
 
 function prepareDerivedMetrics(metrics: TestSuite['derivedMetrics']) {
@@ -1021,8 +973,20 @@ function buildTestsFromSuite(testSuite: TestSuite): AtomicTestCase[] {
   let scenarioIndex = 0;
   for (const scenario of testSuite.scenarios) {
     for (const data of scenario.config) {
-      tests.push(...buildScenarioTests(testSuite, scenario, data, scenarioIndex));
-      scenarioIndex++;
+      const index = scenarioIndex++;
+      // Report filters can select different tests for each row of one scenario.
+      // Wait until after beforeAll to apply that selection to the authored group.
+      const selected = scenario.tests?.filter(
+        (test) => (test.metadata?.__promptfoo?.scenarioIndex ?? index) === index,
+      );
+      tests.push(
+        ...buildScenarioTests(
+          { ...scenario, tests: selected },
+          data,
+          index,
+          getDefaultTest(testSuite),
+        ),
+      );
     }
   }
   return tests;
@@ -1033,49 +997,6 @@ function getInitialTests(testSuite: TestSuite): AtomicTestCase[] {
     return testSuite.tests as AtomicTestCase[];
   }
   return testSuite.scenarios ? [] : [{} as AtomicTestCase];
-}
-
-function buildScenarioTests(
-  testSuite: TestSuite,
-  scenario: NonNullable<TestSuite['scenarios']>[number],
-  data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
-  scenarioIndex: number,
-): AtomicTestCase[] {
-  const scenarioTests = scenario.tests || [{}];
-  return scenarioTests.map((test) => mergeScenarioTest(testSuite, data, test, scenarioIndex));
-}
-
-function mergeScenarioTest(
-  testSuite: TestSuite,
-  data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
-  test: NonNullable<TestSuite['scenarios']>[number]['tests'][number],
-  scenarioIndex: number,
-): AtomicTestCase {
-  const defaultTest = getDefaultTest(testSuite);
-  const mergedMetadata = {
-    ...(defaultTest?.metadata || {}),
-    ...data.metadata,
-    ...test.metadata,
-  };
-  mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
-
-  return {
-    ...(defaultTest || {}),
-    ...data,
-    ...test,
-    vars: {
-      ...(defaultTest?.vars || {}),
-      ...data.vars,
-      ...test.vars,
-    },
-    options: {
-      ...(defaultTest?.options || {}),
-      ...data.options,
-      ...test.options,
-    },
-    assert: [...(data.assert || []), ...(test.assert || [])],
-    metadata: mergedMetadata,
-  } as AtomicTestCase;
 }
 
 async function prepareTestVariables(
@@ -1101,32 +1022,6 @@ async function prepareTestVariables(
   }
 
   return varNames;
-}
-
-async function applyInputTransform(
-  testCase: AtomicTestCase,
-  inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
-) {
-  const inputTransform = testCase.options?.transformVars || inputTransformDefault;
-  if (!inputTransform) {
-    return;
-  }
-
-  const transformedVars = await transform(
-    inputTransform,
-    testCase.vars,
-    {
-      prompt: {},
-      uuid: crypto.randomUUID(),
-    },
-    true,
-    TransformInputType.VARS,
-  );
-  invariant(
-    typeof transformedVars === 'object',
-    'Transform function did not return a valid object',
-  );
-  testCase.vars = { ...testCase.vars, ...transformedVars };
 }
 
 async function buildRunEvalOptions({
@@ -1282,10 +1177,7 @@ function appendRunEvalOptionsForTestCase({
 }) {
   const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
   const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
-  const varCombinations =
-    getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-      ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+  const varCombinations = getTestVarCombinations(testCase);
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
