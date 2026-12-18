@@ -1,19 +1,16 @@
 import type { ReportedHookContext, Reporter, TestCase, TestModule, Vitest } from 'vitest/node';
 
 const LAUNCHER_MODULE = /^test\/providers\/opencodeLauncher(?:\.windows)?\.test\.ts$/;
-const PHASES = new Set([
-  'setup-start',
-  'setup-end',
-  'launch-call',
-  'launch-return',
-  'ready',
-  'fetch-start',
-  'headers',
-  'body-start',
-  'body-end',
-  'close-start',
-  'close-end',
-]);
+const PHASES = new Set(
+  [
+    ['setup-start', 'setup-end'],
+    ['launch-call', 'launch-return'],
+    ['ready'],
+    ['fetch-start', 'headers'],
+    ['body-start', 'body-end'],
+    ['close-start', 'close-end'],
+  ].flat(),
+);
 const JOURNAL_STAGES = new Set([
   ...PHASES,
   ...['fetch', 'body', 'close'].flatMap((phase) => [
@@ -22,23 +19,17 @@ const JOURNAL_STAGES = new Set([
     `${phase}:resolved`,
   ]),
 ]);
-const SNAPSHOT_STATUSES = new Set([
-  'invalid-system-root',
-  'spawn-error',
-  'command-error',
-  'output-limit',
-  'invalid-output',
-  'incomplete-output',
-  'timeout',
-  'stop-error',
-  'operation-error',
-  'observed-processes',
-  'observed-absence',
-]);
+const SNAPSHOT_STATUSES = new Set(
+  [
+    ['invalid-system-root', 'spawn-error', 'command-error'],
+    ['output-limit', 'invalid-output', 'incomplete-output'],
+    ['timeout', 'stop-error', 'operation-error'],
+    ['observed-processes', 'observed-absence'],
+  ].flat(),
+);
 
-function safeInteger(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
-}
+const safeInteger = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
 
 function journalEvidence(value: unknown) {
   if (!value || typeof value !== 'object') {

@@ -14,6 +14,7 @@ import {
   runCoverageRatchetCli,
   summarizeFileCoverage,
 } from '../../scripts/checkCoverageRatchets';
+import { expectContains } from '../util/matchers';
 import { mockProcessEnv } from '../util/utils';
 
 const incomplete = {
@@ -67,10 +68,8 @@ describe('coverage ratchets', () => {
       ...critical.map((file) => ({ file, reason: 'critical path' })),
     ]);
     for (const { message } of result.failures) {
-      expect(message).toContain('lines 33.33% < 80%');
-      expect(message).toContain('statements 25.00% < 80%');
-      expect(message).toContain('functions 50.00% < 80%');
-      expect(message).toContain('branches 66.67% < 70%');
+      expectContains(message, 'lines 33.33% < 80%', 'statements 25.00% < 80%');
+      expectContains(message, 'functions 50.00% < 80%', 'branches 66.67% < 70%');
     }
   });
 
@@ -118,16 +117,12 @@ describe('coverage ratchets', () => {
     });
 
     expect(result.failures).toEqual([
-      {
-        file: helper,
-        reason: 'new source file',
-        message: `No coverage entry found for ${helper}`,
-      },
+      { file: helper, reason: 'new source file', message: `No coverage entry found for ${helper}` },
     ]);
     expect(result.checkedFiles).toEqual([]);
   });
 
-  it('parses added, modified, and renamed files from git name-status output', () => {
+  it('parses added, modified, and renamed files from git name-status output', () =>
     expect(
       parseChangedFileList(
         'A\tsrc/new.ts\nM\tsrc/existing.ts\nR100\tsrc/old.ts\tsrc/new-name.ts\n',
@@ -136,8 +131,7 @@ describe('coverage ratchets', () => {
       { path: 'src/new.ts', status: 'A' },
       { path: 'src/existing.ts', status: 'M' },
       { path: 'src/new-name.ts', status: 'R' },
-    ]);
-  });
+    ]));
 
   it('counts a line once when its first statement misses and a later statement executes', () => {
     const summary = summarizeFileCoverage({ ...incomplete, s: { 0: 0, 1: 1, 2: 1, 3: 1 } });
@@ -147,9 +141,8 @@ describe('coverage ratchets', () => {
 
   it('reports missing CLI flag values before reading git state', () => {
     expect(() => runCoverageRatchetCli(['--report'])).toThrow('Missing value for --report');
-    expect(() => runCoverageRatchetCli(['--base', '--report', 'backend'])).toThrow(
-      'Missing value for --base',
-    );
+    const action = () => runCoverageRatchetCli(['--base', '--report', 'backend']);
+    expect(action).toThrow('Missing value for --base');
   });
 
   it('fails explicit report runs when the coverage artifact is missing', () => {
@@ -158,9 +151,8 @@ describe('coverage ratchets', () => {
 
     try {
       expect(runCoverageRatchetCli(['--report', 'backend'], tempDir)).toBe(1);
-      expect(errorSpy).toHaveBeenCalledWith(
-        '[coverage-ratchet] backend: missing coverage/coverage-final.json',
-      );
+      const expected = '[coverage-ratchet] backend: missing coverage/coverage-final.json';
+      expect(errorSpy).toHaveBeenCalledWith(expected);
     } finally {
       errorSpy.mockRestore();
       fs.rmSync(tempDir, { force: true, recursive: true });
@@ -173,8 +165,8 @@ describe('explicit coverage bases', () => {
   let baseSha: string;
   const featureDiff = [{ path: 'src/feature.ts', status: 'A' }];
 
-  function git(...args: string[]): string {
-    return execFileSync(
+  const git = (...args: string[]): string =>
+    execFileSync(
       'git',
       [
         '-c',
@@ -189,7 +181,6 @@ describe('explicit coverage bases', () => {
       ],
       { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     ).trim();
-  }
 
   beforeAll(() => {
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-ratchet-git-'));
@@ -247,9 +238,8 @@ describe('explicit coverage bases', () => {
     expect(getChangedFiles(repo)).toEqual(featureDiff);
   });
 
-  it('resolves a base branch that exists only as a remote-tracking ref', () => {
-    expect(getChangedFiles(repo, 'remote-foundation')).toEqual(featureDiff);
-  });
+  it('resolves a base branch that exists only as a remote-tracking ref', () =>
+    expect(getChangedFiles(repo, 'remote-foundation')).toEqual(featureDiff));
 
   it('uses a fetched base without reusing FETCH_HEAD after a later failed fetch', () => {
     expect(getChangedFiles(repo, 'fetch-only-foundation')).toEqual(featureDiff);
@@ -260,22 +250,19 @@ describe('explicit coverage bases', () => {
 
   it('rejects fetch refspecs without rewriting the checked out branch', () => {
     const head = git('rev-parse', 'HEAD');
-    expect(() => getChangedFiles(repo, 'foundation:refs/heads/feature')).toThrow(
-      'Unable to determine changed files from explicit coverage base',
-    );
+    const expectedError = 'Unable to determine changed files from explicit coverage base';
+    expect(() => getChangedFiles(repo, 'foundation:refs/heads/feature')).toThrow(expectedError);
     expect(git('rev-parse', 'HEAD')).toBe(head);
   });
 
   it('fails instead of falling back when the explicit base has unrelated history', () => {
     const unrelated = git('commit-tree', 'HEAD^{tree}', '-m', 'unrelated history');
-    expect(() => getChangedFiles(repo, unrelated)).toThrow(
-      'Unable to determine changed files from explicit coverage base',
-    );
+    const expectedError = 'Unable to determine changed files from explicit coverage base';
+    expect(() => getChangedFiles(repo, unrelated)).toThrow(expectedError);
   });
 
   it.each(['--output=coverage.txt', '-h'])('rejects git options as explicit bases: %s', (base) => {
-    expect(() => getChangedFiles(repo, base)).toThrow(
-      'Coverage base must be a commit or ref, not a git option',
-    );
+    const expectedError = 'Coverage base must be a commit or ref, not a git option';
+    expect(() => getChangedFiles(repo, base)).toThrow(expectedError);
   });
 });

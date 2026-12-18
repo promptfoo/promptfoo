@@ -41,10 +41,7 @@ export function annotateDiffWithLineRanges(patch: string): AnnotationResult {
     if (hunkHeader) {
       // Save the previous hunk's range if we have one
       if (hunkStartLine > 0 && currentNewLine > hunkStartLine) {
-        lineRanges.push({
-          start: hunkStartLine,
-          end: currentNewLine - 1,
-        });
+        lineRanges.push({ start: hunkStartLine, end: currentNewLine - 1 });
       }
 
       // Extract the starting line number for the new file (right side)
@@ -80,14 +77,8 @@ export function annotateDiffWithLineRanges(patch: string): AnnotationResult {
 
   // Save the last hunk's range
   if (hunkStartLine > 0 && currentNewLine > hunkStartLine) {
-    lineRanges.push({
-      start: hunkStartLine,
-      end: currentNewLine - 1,
-    });
+    lineRanges.push({ start: hunkStartLine, end: currentNewLine - 1 });
   }
 
-  return {
-    annotatedDiff: result.join('\n'),
-    lineRanges,
-  };
+  return { annotatedDiff: result.join('\n'), lineRanges };
 }

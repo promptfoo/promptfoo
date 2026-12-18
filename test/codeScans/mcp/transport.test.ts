@@ -14,11 +14,8 @@ async function setup() {
   const socket = Object.assign(new EventEmitter(), { connected: true });
   const response = vi.fn();
   socket.on('mcp:response', response);
-  const bridge = new SocketIoMcpBridge(
-    { stdout, stdin: { write } } as unknown as ChildProcess,
-    socket as unknown as Socket,
-    'scan-session',
-  );
+  const mcpProcess = { stdout, stdin: { write } } as unknown as ChildProcess;
+  const bridge = new SocketIoMcpBridge(mcpProcess, socket as unknown as Socket, 'scan-session');
   await bridge.connect();
   return {
     bridge,
@@ -66,31 +63,20 @@ describe('read-only code scan transport', () => {
   it('filters discovered tools and permits only known repository reads', async () => {
     const { request, fromServer, stdout, write, response } = await setup();
     request({ method: 'tools/list', id: 1, _batch_id: 8 });
-    request({
-      method: 'tools/call',
-      id: 1,
-      _batch_id: 9,
-      params: { name: 'read_text_file', arguments: { path: 'marker.txt' } },
-    });
+    const params = { name: 'read_text_file', arguments: { path: 'marker.txt' } };
+    request({ method: 'tools/call', id: 1, _batch_id: 9, params });
     const [list, read] = write.mock.calls.map(([line]) => JSON.parse(line));
     expect(read.params.arguments.path).toBe('marker.txt');
     expect(list.id).not.toEqual(read.id);
     const hiddenTools = [
-      'write_file',
-      'edit_file',
-      'create_directory',
-      'move_file',
-      'read_multiple_files',
-      'read_media_file',
-      'directory_tree',
-      'future_tool',
-    ];
+      ['write_file', 'edit_file', 'create_directory', 'move_file'],
+      ['read_multiple_files', 'read_media_file', 'directory_tree', 'future_tool'],
+    ].flat();
     const safe = { name: 'read_text_file', description: 'Read text' };
     const withSizes = { name: 'list_directory_with_sizes' };
     const content = [{ type: 'text', text: 'before 📝 after' }];
-    const reply = Buffer.from(
-      JSON.stringify({ jsonrpc: '2.0', id: read.id, result: { content } }) + '\n',
-    );
+    const jsonrpc = '2.0';
+    const reply = Buffer.from(JSON.stringify({ jsonrpc, id: read.id, result: { content } }) + '\n');
     const split = reply.indexOf('📝') + 2;
     stdout.write(reply.subarray(0, split));
     stdout.write(reply.subarray(split));
@@ -98,13 +84,12 @@ describe('read-only code scan transport', () => {
       id: list.id,
       result: { tools: [safe, withSizes, ...hiddenTools.map((name) => ({ name }))] },
     });
-    expect(
-      response.mock.calls.map(([event]) => [
-        event.batch_id,
-        event.message.id,
-        event.message.result,
-      ]),
-    ).toEqual([
+    const actual = response.mock.calls.map(([event]) => [
+      event.batch_id,
+      event.message.id,
+      event.message.result,
+    ]);
+    expect(actual).toEqual([
       [9, 1, { content }],
       [8, 1, { tools: [safe, withSizes] }],
     ]);
@@ -131,14 +116,10 @@ describe('read-only code scan transport', () => {
       request({ id, method: 'tools/call', params: { name: 'read_text_file' } });
     }
     const [tool, rpc] = write.mock.calls.map(([line]) => JSON.parse(line).id);
-    fromServer({
-      id: tool,
-      result: { isError: true, content: [{ type: 'text', text: 'private detail' }] },
-    });
-    fromServer({
-      id: rpc,
-      error: { code: -32602, message: 'private detail', data: { path: 'private detail' } },
-    });
+    const content = [{ type: 'text', text: 'private detail' }];
+    fromServer({ id: tool, result: { isError: true, content } });
+    const data = { path: 'private detail' };
+    fromServer({ id: rpc, error: { code: -32602, message: 'private detail', data } });
     expect(response.mock.calls.map(([event]) => event.message)).toEqual([
       {
         jsonrpc: '2.0',
@@ -151,18 +132,14 @@ describe('read-only code scan transport', () => {
 
   it('keeps the directory supplied by the local launcher in control of the scan', async () => {
     const { request, fromServer, write, response } = await setup();
-    const init = {
-      protocolVersion: '2025-11-25',
-      clientInfo: { name: 'scanner', version: '1' },
-      capabilities: { roots: { listChanged: true } },
-    };
+    const clientInfo = { name: 'scanner', version: '1' };
+    const capabilities = { roots: { listChanged: true } };
+    const init = { protocolVersion: '2025-11-25', clientInfo, capabilities };
     request({ method: 'initialize', id: 1, params: init });
     const forwarded = JSON.parse(write.mock.calls[0][0]);
     expect(forwarded.params).toEqual({ ...init, capabilities: {} });
-    fromServer({
-      id: forwarded.id,
-      result: { capabilities: { tools: { listChanged: true }, resources: {}, prompts: {} } },
-    });
+    const result = { capabilities: { tools: { listChanged: true }, resources: {}, prompts: {} } };
+    fromServer({ id: forwarded.id, result });
     expect(response.mock.calls[0][0].message.result.capabilities).toEqual({ tools: {} });
     fromServer({ method: 'ping', id: 9 });
     expect(JSON.parse(write.mock.calls[1][0])).toEqual({ jsonrpc: '2.0', id: 9, result: {} });
@@ -197,10 +174,8 @@ describe('read-only code scan transport', () => {
     expect(JSON.parse(write.mock.calls[4][0]).params).toEqual({ requestId: reused });
 
     fromServer({ id: first, result: { tools: [] } });
-    expect(response).toHaveBeenCalledExactlyOnceWith({
-      session_id: 'scan-session',
-      batch_id: 1,
-      message: { jsonrpc: '2.0', id: 1, result: { tools: [] } },
-    });
+    const session_id = 'scan-session';
+    const message = { jsonrpc: '2.0', id: 1, result: { tools: [] } };
+    expect(response).toHaveBeenCalledExactlyOnceWith({ session_id, batch_id: 1, message });
   });
 });

@@ -28,8 +28,9 @@ import { TestSuiteConfigSchema } from '../src/types/index';
 import { setConfigDirectoryPath } from '../src/util/config/manage';
 import * as quota from '../src/util/redteamProbeLimit';
 import { BrowserBehavior } from '../src/util/server';
-import { createCompletedResponse } from './factories/literalFixtures';
-import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
+import { createCompletedResponse, createResponseMessage } from './factories/literalFixtures';
+import { expectEach } from './util/matchers';
+import { createTempDir, removeTempDir, useTestEnv } from './util/utils';
 
 vi.mock('@inquirer/checkbox');
 vi.mock('@inquirer/confirm');
@@ -56,7 +57,7 @@ beforeEach(() => {
   const dir = createTempDir();
   const cwd = process.cwd();
   const saved = process.exitCode;
-  onTestFinished(mockProcessEnv({ DISPLAY: ':99', API_PORT: '15582' }));
+  useTestEnv({ DISPLAY: ':99', API_PORT: '15582' });
   onTestFinished(() => {
     setLogCallback(null);
     setConfigDirectoryPath(undefined);
@@ -73,6 +74,8 @@ beforeEach(() => {
   logs = [];
   setLogCallback((message) => logs.push(message));
 });
+
+const argon = 'google:gemini-4-argon';
 
 describe('project onboarding', () => {
   const modelPair = ['openai:gpt-6.2-sol', 'openai:gpt-6.2-astra'];
@@ -134,50 +137,38 @@ describe('project onboarding', () => {
   }
 
   it('warns only for selected providers missing an environment key', () => {
-    onTestFinished(
-      mockProcessEnv({
-        OPENAI_API_KEY: '',
-        ANTHROPIC_API_KEY: undefined,
-        GOOGLE_API_KEY: 'present',
-        COHERE_API_KEY: undefined,
-      }),
-    );
-    expect(
-      reportProviderAPIKeyWarnings([
-        'openai:model',
-        { id: 'anthropic:messages:model' },
-        'openai:second',
-        { id: 'vertex:model' },
-      ]),
-    ).toEqual([
+    useTestEnv({
+      OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: undefined,
+      GOOGLE_API_KEY: 'present',
+      COHERE_API_KEY: undefined,
+    });
+    const actual = reportProviderAPIKeyWarnings([
+      'openai:model',
+      { id: 'anthropic:messages:model' },
+      'openai:second',
+      { id: 'vertex:model' },
+    ]);
+    expect(actual).toEqual([
       expect.stringContaining('OPENAI_API_KEY'),
       expect.stringContaining('ANTHROPIC_API_KEY'),
     ]);
   });
 
-  it.each(['relative', 'dot-relative', 'absolute'])(
-    'writes the default comparison to a %s path',
-    async (kind) => {
-      const directory =
-        kind === 'absolute'
-          ? path.resolve(target)
-          : kind === 'dot-relative'
-            ? './' + target
-            : target;
-      await run('init', directory, '--no-interactive');
-      expect(suite().prompts).toHaveLength(2);
-      expect(suite().providers).toEqual(['openai:gpt-6-luna', 'openai:gpt-6-sol']);
-      expect(read('README.md')).toContain('promptfoo eval');
-      expect(select).not.toHaveBeenCalled();
-      expect(logs.find((line) => line.includes('Wrote promptfooconfig.yaml to'))).toContain(
-        directory,
-      );
-      expect(telemetry.record).toHaveBeenCalledWith(
-        'command_used',
-        expect.objectContaining({ action: 'compare', numPrompts: 2 }),
-      );
-    },
-  );
+  const kindCases = ['relative', 'dot-relative', 'absolute'];
+  it.each(kindCases)('writes the default comparison to a %s path', async (kind) => {
+    const directory =
+      kind === 'absolute' ? path.resolve(target) : kind === 'dot-relative' ? './' + target : target;
+    await run('init', directory, '--no-interactive');
+    expect(suite().prompts).toHaveLength(2);
+    expect(suite().providers).toEqual(['openai:gpt-6-luna', 'openai:gpt-6-sol']);
+    expect(read('README.md')).toContain('promptfoo eval');
+    expect(select).not.toHaveBeenCalled();
+    const actual = logs.find((line) => line.includes('Wrote promptfooconfig.yaml to'));
+    expect(actual).toContain(directory);
+    const fields = { action: 'compare', numPrompts: 2 };
+    expect(telemetry.record).toHaveBeenCalledWith('command_used', expect.objectContaining(fields));
+  });
 
   it.each(['compare', 'rag'])('selects the advertised OpenAI models for %s', async (action) => {
     await choose(action, '[OpenAI] GPT-6.2 Sol and Astra', action === 'rag' ? 'python' : undefined);
@@ -186,47 +177,30 @@ describe('project onboarding', () => {
 
   it('offers GPT-6.3 Astra with a Responses tool for the agent starter', async () => {
     await choose('agent', '[OpenAI] GPT-6.3 Astra', 'javascript');
+    const expected = { type: 'function', name: 'get_current_weather' };
     expect(suite().providers).toEqual([
-      {
-        id: 'openai:gpt-6.3-astra',
-        config: {
-          tools: [expect.objectContaining({ type: 'function', name: 'get_current_weather' })],
-        },
-      },
+      { id: 'openai:gpt-6.3-astra', config: { tools: [expect.objectContaining(expected)] } },
     ]);
   });
 
   it('uses Responses tools and reasoning for the GPT-6 Sol agent starter', async () => {
     await choose('agent', '[OpenAI] GPT-6 Sol', 'javascript');
+    const expected = { type: 'function', name: 'get_current_weather' };
+    const id = 'openai:gpt-6-sol';
     expect(suite().providers).toEqual([
-      {
-        id: 'openai:gpt-6-sol',
-        config: {
-          reasoning: { effort: 'none' },
-          tools: [expect.objectContaining({ type: 'function', name: 'get_current_weather' })],
-        },
-      },
+      { id, config: { reasoning: { effort: 'none' }, tools: [expect.objectContaining(expected)] } },
     ]);
   });
 
   it('sends the generated weather tool through Responses for both advertised agent models', async () => {
-    onTestFinished(mockProcessEnv({ OPENAI_API_KEY: 'test-key' }));
+    useTestEnv({ OPENAI_API_KEY: 'test-key' });
     await choose('agent', '[OpenAI] GPT-6.2 Sol and Astra', 'javascript');
     const tool = expect.objectContaining({ type: 'function', name: 'get_current_weather' });
     expect(suite().providers).toEqual(modelPair.map((id) => ({ id, config: { tools: [tool] } })));
-    const call = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      Response.json({
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [{ type: 'output_text', text: 'answer' }],
-          },
-        ],
-      }),
-    );
-    const row = await evaluate();
-    expect(row.response?.output).toBe('answer');
+    const call = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ output: [createResponseMessage('answer')] }));
+    expect((await evaluate()).response?.output).toBe('answer');
     const models = new Set();
     for (const [url, request] of call.mock.calls) {
       expect(String(url)).toMatch(/\/responses$/);
@@ -240,39 +214,24 @@ describe('project onboarding', () => {
   });
 
   it('asks for one AI Studio key and allows Vertex to use Application Default Credentials', () => {
-    onTestFinished(mockProcessEnv({ GOOGLE_API_KEY: '', GEMINI_API_KEY: '', PALM_API_KEY: '' }));
-    expect(
-      reportProviderAPIKeyWarnings(['google:gemini-3.8-flash', 'google:gemini-4-argon']),
-    ).toEqual([expect.stringContaining('export GEMINI_API_KEY=')]);
+    useTestEnv({ GOOGLE_API_KEY: '', GEMINI_API_KEY: '', PALM_API_KEY: '' });
+    const warnings = reportProviderAPIKeyWarnings(['google:gemini-3.8-flash', argon]);
+    expect(warnings).toEqual([expect.stringContaining('export GEMINI_API_KEY=')]);
     expect(reportProviderAPIKeyWarnings(['vertex:gemini-3.8-flash'])).toEqual([]);
   });
 
-  it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'])(
-    'recognizes the AI Studio key in %s',
-    (key) => {
-      onTestFinished(
-        mockProcessEnv({
-          GOOGLE_API_KEY: '',
-          GEMINI_API_KEY: '',
-          PALM_API_KEY: '',
-          [key]: 'fixture',
-        }),
-      );
-      expect(reportProviderAPIKeyWarnings(['google:gemini-3.8-flash'])).toEqual([]);
-    },
-  );
+  const cases = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'PALM_API_KEY'];
+  it.each(cases)('recognizes the AI Studio key in %s', (key) => {
+    const env = { GOOGLE_API_KEY: '', GEMINI_API_KEY: '', PALM_API_KEY: '', [key]: 'fixture' };
+    useTestEnv(env);
+    expect(reportProviderAPIKeyWarnings(['google:gemini-3.8-flash'])).toEqual([]);
+  });
 
   const GEMINI_MODELS = [
-    'gemini-4-carbon',
-    'gemini-4-neon',
-    'gemini-4-hydrogen',
-    'gemini-4-argon',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-pro-preview',
-  ];
+    ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon'],
+    ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+    ['gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'],
+  ].flat();
 
   it.each([
     {
@@ -299,31 +258,25 @@ describe('project onboarding', () => {
       grader: 'google:gemini-3.8-flash',
       instructions: ['export GEMINI_API_KEY=', 'GOOGLE_API_KEY'],
     },
-  ])(
-    'writes $choiceName models and credential instructions',
-    async ({ choiceName, prefix, providers, grader, instructions }) => {
-      await choose('compare', choiceName);
-      expect(telemetry.record).toHaveBeenCalledWith(
-        'command_used',
-        expect.objectContaining({ providerPrefixes: providers.map(() => prefix) }),
-      );
-      const config = suite();
-      expect(config.providers).toEqual(providers);
-      expect(config.defaultTest).toMatchObject({ options: { provider: grader } });
-      const readme = read('README.md');
-      for (const instruction of instructions) {
-        expect(readme).toContain(instruction);
-      }
-      expect(readme).not.toContain('OPENAI_API_KEY');
-    },
-  );
+  ])('writes $choiceName models and credential instructions', async (row) => {
+    const { choiceName, prefix, providers, grader, instructions } = row;
+    await choose('compare', choiceName);
+    expect(telemetry.record).toHaveBeenCalledWith(
+      'command_used',
+      expect.objectContaining({ providerPrefixes: providers.map(() => prefix) }),
+    );
+    const config = suite();
+    expect(config.providers).toEqual(providers);
+    expect(config.defaultTest).toMatchObject({ options: { provider: grader } });
+    const readme = read('README.md');
+    expectEach(instructions, (instruction) => expect(readme).toContain(instruction));
+    expect(readme).not.toContain('OPENAI_API_KEY');
+  });
 
   it('includes current directly hosted Cohere models', async () => {
     await choose('compare', '[Cohere]');
-    expect(suite().providers).toEqual([
-      'cohere:command-a-plus-05-2026',
-      'cohere:command-a-03-2025',
-    ]);
+    const expectedProviders = ['cohere:command-a-plus-05-2026', 'cohere:command-a-03-2025'];
+    expect(suite().providers).toEqual(expectedProviders);
   });
 
   it('offers a supported Opus model and excludes retired Opus 4.1', async () => {
@@ -335,20 +288,16 @@ describe('project onboarding', () => {
   it.each([
     ['Local Javascript', 'python', 'file://context.py'],
     ['Local Python', 'javascript', 'file://context.js'],
-  ])(
-    'evaluates a generated RAG config with %s and %s context',
-    async (provider, language, context) => {
-      await choose('rag', provider, language);
-      expect(suite()).toHaveProperty('tests.0.vars.context', context);
-      const row = await evaluate();
-      expect(row.response?.output).toBe(
-        provider === 'Local Python'
-          ? 'Stub response for prompt: ' + row.prompt.raw
-          : 'Model output',
-      );
-      expect(row.prompt.raw).toContain('Documents for I have a problem with my order');
-    },
-  );
+  ])('evaluates a generated RAG config with %s and %s context', async (...testCase) => {
+    const [provider, language, context] = testCase;
+    await choose('rag', provider, language);
+    expect(suite()).toHaveProperty('tests.0.vars.context', context);
+    const row = await evaluate();
+    expect(row.response?.output).toBe(
+      provider === 'Local Python' ? 'Stub response for prompt: ' + row.prompt.raw : 'Model output',
+    );
+    expect(row.prompt.raw).toContain('Documents for I have a problem with my order');
+  });
 
   it('preserves declined files and writes the OpenAI comparison after selective confirmation', async () => {
     fs.mkdirSync(target);
@@ -382,15 +331,10 @@ describe('red team onboarding', () => {
         expect(choices).toContainEqual(
           expect.objectContaining({ name: expect.stringContaining('opus-4-6'), value: opus }),
         );
-        expect(choices).not.toContainEqual(
-          expect.objectContaining({ value: 'anthropic:messages:claude-opus-4-1-20250805' }),
-        );
+        const expected = { value: 'anthropic:messages:claude-opus-4-1-20250805' };
+        expect(choices).not.toContainEqual(expect.objectContaining(expected));
 
-        for (const value of [
-          'vertex:gemini-2.5-pro',
-          'google:gemini-2.5-pro',
-          'google:gemini-4-argon',
-        ]) {
+        for (const value of ['vertex:gemini-2.5-pro', 'google:gemini-2.5-pro', argon]) {
           expect(choices).not.toContainEqual(expect.objectContaining({ value }));
         }
         return id;
@@ -402,9 +346,8 @@ describe('red team onboarding', () => {
     vi.mocked(input).mockResolvedValue(label);
     vi.mocked(editor).mockResolvedValue(prompt);
     vi.mocked(confirm).mockResolvedValue(false);
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({ status: 'OK', version: VERSION }),
-    );
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValue(Response.json({ status: 'OK', version: VERSION }));
   });
 
   it('keeps validating edited prompts until one includes an injectable variable', async () => {
@@ -417,10 +360,9 @@ describe('red team onboarding', () => {
     await wizard();
 
     expect(editor).toHaveBeenCalledTimes(3);
-    expect(editor).toHaveBeenNthCalledWith(2, {
-      message: 'Enter the prompt you want to test against:',
-      default: 'First prompt without a variable',
-    });
+    const message = 'Enter the prompt you want to test against:';
+    const expectedOptions = { message, default: 'First prompt without a variable' };
+    expect(editor).toHaveBeenNthCalledWith(2, expectedOptions);
     expect(editor).toHaveBeenNthCalledWith(3, {
       message: 'Enter the prompt you want to test against:',
       default: 'Second prompt without a variable',
@@ -444,9 +386,8 @@ describe('red team onboarding', () => {
   });
 
   it('accepts an external prompt reference when retrying the editor', async () => {
-    vi.mocked(editor)
-      .mockResolvedValueOnce('No variable')
-      .mockResolvedValueOnce('file:///tmp/prompt.json\n');
+    const response = 'file:///tmp/prompt.json\n';
+    vi.mocked(editor).mockResolvedValueOnce('No variable').mockResolvedValueOnce(response);
 
     chooseModel(opus);
     await wizard();
@@ -487,35 +428,25 @@ describe('red team onboarding', () => {
     expect(input).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'gemini-4-carbon',
-    'gemini-4-neon',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash-lite',
-  ])('offers %s on both Google services and writes a global Vertex target', async (model) => {
+  it.each(
+    [
+      ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen'],
+      ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+    ].flat(),
+  )('offers %s on both Google services and writes a global Vertex target', async (model) => {
     const id = 'vertex:' + model;
     chooseModel(id, 'google:' + model);
     await wizard();
-    expect(config()).toMatchObject({
-      prompts: [prompt],
-      targets: [{ id, label, config: { region: 'global' } }],
-    });
+    const expected = { prompts: [prompt], targets: [{ id, label, config: { region: 'global' } }] };
+    expect(config()).toMatchObject(expected);
     expect(fetch).not.toHaveBeenCalled();
     expect(fs.globSync('**/redteam.yaml')).toEqual([]);
   });
 
   it('offers GPT-6.2 and GPT-6.3 models and writes a global Gemini Pro target', async () => {
     const id = 'vertex:gemini-3.1-pro-preview';
-    chooseModel(
-      id,
-      'vertex:gemini-4-argon',
-      'openai:gpt-6.2-sol',
-      'openai:gpt-6.2-astra',
-      'openai:gpt-6.3-astra',
-    );
+    const model = 'vertex:gemini-4-argon';
+    chooseModel(id, model, 'openai:gpt-6.2-sol', 'openai:gpt-6.2-astra', 'openai:gpt-6.3-astra');
     await wizard();
     expect(config()).toMatchObject({ targets: [{ id, label, config: { region: 'global' } }] });
   });
@@ -537,7 +468,7 @@ describe('red team onboarding', () => {
 
   it('generates a test with the selected intent, saved Opus target and env-file credentials', async () => {
     await runDbMigrations();
-    onTestFinished(mockProcessEnv({ PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' }));
+    useTestEnv({ PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' });
     fs.writeFileSync('project.env', 'OPENAI_API_KEY=project-key\n');
     chooseModel(opus);
     vi.mocked(select).mockResolvedValue('manual');
@@ -554,19 +485,13 @@ describe('red team onboarding', () => {
     expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer project-key');
     const generated = fs.globSync('**/redteam.yaml');
     expect(generated).toHaveLength(1);
-    expect(config(generated[0])).toMatchObject({
-      targets: [{ id: opus, label }],
-      tests: [{ vars: { ticket: 'Where is my order?' } }],
-    });
+    const tests = [{ vars: { ticket: 'Where is my order?' } }];
+    expect(config(generated[0])).toMatchObject({ targets: [{ id: opus, label }], tests });
   });
 
   it('reports exhausted quota before generating any tests', async () => {
-    vi.spyOn(quota, 'checkRedteamProbeLimit').mockResolvedValue({
-      withinLimit: false,
-      used: 100_000,
-      limit: 100_000,
-      remaining: 0,
-    });
+    const response = { withinLimit: false, used: 100_000, limit: 100_000, remaining: 0 };
+    vi.spyOn(quota, 'checkRedteamProbeLimit').mockResolvedValue(response);
     chooseModel(opus);
     vi.mocked(confirm).mockResolvedValue(true);
     await wizard();
@@ -580,10 +505,8 @@ describe('red team onboarding', () => {
     vi.mocked(select).mockResolvedValueOnce('redteam').mockResolvedValueOnce('agent');
     vi.mocked(input).mockResolvedValue('support');
     await run('init');
-    expect(config(filename)).toMatchObject({
-      targets: ['file://chat.py'],
-      redteam: { purpose: 'support' },
-    });
+    const expected = { targets: ['file://chat.py'], redteam: { purpose: 'support' } };
+    expect(config(filename)).toMatchObject(expected);
     expect(logs.join()).toContain('to evaluate your prompts');
     expect(logs.join()).toContain('to view results');
     expect(logs.join()).not.toContain('undefined');
@@ -611,26 +534,16 @@ with server.makefile("rb") as request:
   });
 
   it('preserves credential templates and per-plugin overrides in YAML', () => {
-    const provider = {
-      id: 'custom-provider',
-      label,
-      config: { apiKey: '{{CUSTOM_API_KEY}}', baseUrl: 'https://api.custom.com' },
-    };
-    const redteam = {
-      purpose: 'Check access',
-      numTests: 7,
-      plugins: [
-        { id: 'rbac', numTests: 2 },
-        { id: 'policy', numTests: 4 },
-      ],
-      strategies: ['basic', 'jailbreak'] as ('basic' | 'jailbreak')[],
-    };
-    const yaml = renderRedteamConfig({
-      ...redteam,
-      prompts: [prompt],
-      providers: [provider],
-      descriptions: {},
-    });
+    const apiKey = '{{CUSTOM_API_KEY}}';
+    const baseUrl = 'https://api.custom.com';
+    const provider = { id: 'custom-provider', label, config: { apiKey, baseUrl } };
+    const firstPlugin = { id: 'rbac', numTests: 2 };
+    const plugins = [firstPlugin, { id: 'policy', numTests: 4 }];
+    const strategies = ['basic', 'jailbreak'] as ('basic' | 'jailbreak')[];
+    const redteam = { purpose: 'Check access', numTests: 7, plugins, strategies };
+    const prompts = [prompt];
+    const providers = [provider];
+    const yaml = renderRedteamConfig({ ...redteam, prompts, providers, descriptions: {} });
     expect(load(yaml)).toMatchObject({ targets: [provider], redteam });
   });
 });

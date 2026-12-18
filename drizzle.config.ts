@@ -5,7 +5,5 @@ export default defineConfig({
   dialect: 'turso',
   schema: './src/database/tables.ts',
   out: './drizzle',
-  dbCredentials: {
-    url: `file:${getDbPath()}`,
-  },
+  dbCredentials: { url: `file:${getDbPath()}` },
 });

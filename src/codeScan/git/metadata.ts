@@ -4,10 +4,8 @@
  * Extracts metadata about the current branch and commits.
  */
 
-import { GitMetadataError } from '../../types/codeScan';
+import { type GitMetadata, GitMetadataError } from '../../types/codeScan';
 import { runGit } from './command';
-
-import type { GitMetadata } from '../../types/codeScan';
 
 /**
  * Extract git metadata for the comparison

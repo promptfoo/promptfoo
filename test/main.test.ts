@@ -7,24 +7,13 @@ import { getGlobalDispatcher } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as database from '../src/database';
 import * as logs from '../src/logger';
-import {
-  addCommonOptionsRecursively,
-  isMainModule,
-  setupEnvFilesFromArgv,
-  shouldSkipDefaultConfigLoading,
-  shutdownGracefully,
-} from '../src/mainUtils';
+import * as cli from '../src/mainUtils';
 import { providerRegistry } from '../src/providers/providerRegistry';
 import telemetry from '../src/telemetry';
-import {
-  getConfigDirectoryPath,
-  refreshConfigDirectoryPathFromEnv,
-} from '../src/util/config/manage';
-import { createDeferred, createTempDir, removeTempDir } from './util/utils';
+import * as manage from '../src/util/config/manage';
+import { createTempDir, removeTempDir } from './util/utils';
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe('CLI startup', () => {
   let dir: string;
@@ -33,15 +22,14 @@ describe('CLI startup', () => {
   beforeEach(() => {
     vi.spyOn(telemetry, 'record').mockImplementation(() => {});
     dir = createTempDir();
-    vi.stubEnv('PF_ENV_SEQUENCE', undefined);
-    vi.stubEnv('PF_ENV_LAYER', undefined);
+    vi.stubEnv('PF_ENV_SEQUENCE', undefined).stubEnv('PF_ENV_LAYER', undefined);
     vi.stubEnv('PROMPTFOO_CONFIG_DIR', undefined);
     logs.setLogLevel('warn');
   });
   afterEach(() => {
     removeTempDir(dir);
     vi.unstubAllEnvs();
-    refreshConfigDirectoryPathFromEnv();
+    manage.refreshConfigDirectoryPathFromEnv();
     process.argv = oldArgv;
     logs.setLogLevel(oldLevel);
   });
@@ -59,12 +47,12 @@ describe('CLI startup', () => {
     const startup: unknown[] = [];
     vi.spyOn(telemetry, 'initialize').mockImplementation(() => {
       startup.push([
-        getConfigDirectoryPath(),
+        manage.getConfigDirectoryPath(),
         process.env.PF_ENV_LAYER,
         process.env.PF_ENV_SEQUENCE,
       ]);
     });
-    setupEnvFilesFromArgv(argv);
+    cli.setupEnvFilesFromArgv(argv);
     expect(startup).toEqual([[dir, 'middle', 'last']]);
     env('last', 'PF_ENV_SEQUENCE=changed');
     const program = new Command().name('promptfoo').exitOverride();
@@ -72,14 +60,14 @@ describe('CLI startup', () => {
     program.command('test').action(() => {
       selected = process.env.PF_ENV_SEQUENCE;
     });
-    addCommonOptionsRecursively(program);
+    cli.addCommonOptionsRecursively(program);
     await program.parseAsync(argv, { from: 'user' });
     expect(selected).toBe('last');
   });
 
   it('ignores empty paths, option tokens and everything after the separator', () => {
     const init = vi.spyOn(telemetry, 'initialize').mockImplementation(() => {});
-    setupEnvFilesFromArgv([
+    cli.setupEnvFilesFromArgv([
       '--env-file=',
       '--env-path',
       '--verbose',
@@ -102,17 +90,14 @@ describe('CLI startup', () => {
       .action((model) => {
         action(model, logs.getLogLevel(), process.env.PF_ENV_LAYER, process.env.PF_ENV_SEQUENCE);
       });
-    addCommonOptionsRecursively(program);
+    cli.addCommonOptionsRecursively(program);
     const a = env('a', 'PF_ENV_LAYER=base\nPF_ENV_SEQUENCE=initial');
     const b = env('b', 'PF_ENV_SEQUENCE=last');
-    await program.parseAsync(
-      ['models', '--verbose', 'scan-model', '--env-path', a, '--env-file', b, 'llama-3'],
-      { from: 'user' },
-    );
+    const argv = ['models', '--verbose', 'scan-model', '--env-path', a, '--env-file', b, 'llama-3'];
+    await program.parseAsync(argv, { from: 'user' });
     expect(action).toHaveBeenCalledExactlyOnceWith('llama-3', 'debug', 'base', 'last');
-    expect(telemetry.record).toHaveBeenCalledExactlyOnceWith('command_used', {
-      name: 'models scan-model',
-    });
+    const expected = { name: 'models scan-model' };
+    expect(telemetry.record).toHaveBeenCalledExactlyOnceWith('command_used', expected);
   });
 
   it('respects command-specific env options and keeps structured scans muted under verbose', async () => {
@@ -126,7 +111,7 @@ describe('CLI startup', () => {
       .action(() => {
         action(logs.getLogLevel(), process.env.PF_ENV_SEQUENCE);
       });
-    addCommonOptionsRecursively(program);
+    cli.addCommonOptionsRecursively(program);
     const file = env('scan', 'PF_ENV_SEQUENCE=scan');
     process.argv = ['node', 'pf', 'code-scans', 'run', '--env-path', file, '--json', '-v'];
     await program.parseAsync();
@@ -134,21 +119,12 @@ describe('CLI startup', () => {
   });
 
   it('skips default config discovery only for the leading code-scans command', () => {
+    const argv = ['-v', '--verbose', '--env-file', 'eval', '--env-path=.env', 'code-scans', 'run'];
+    expect(cli.shouldSkipDefaultConfigLoading(argv)).toBe(true);
     expect(
-      shouldSkipDefaultConfigLoading([
-        '-v',
-        '--verbose',
-        '--env-file',
-        'eval',
-        '--env-path=.env',
-        'code-scans',
-        'run',
-      ]),
-    ).toBe(true);
-    expect(shouldSkipDefaultConfigLoading(['--env-path', 'code-scans', 'eval', 'code-scans'])).toBe(
-      false,
-    );
-    expect(shouldSkipDefaultConfigLoading(['--', 'code-scans'])).toBe(false);
+      cli.shouldSkipDefaultConfigLoading(['--env-path', 'code-scans', 'eval', 'code-scans']),
+    ).toBe(false);
+    expect(cli.shouldSkipDefaultConfigLoading(['--', 'code-scans'])).toBe(false);
   });
 
   it('recognizes the executable through a relative chain of symlinks', () => {
@@ -159,13 +135,13 @@ describe('CLI startup', () => {
     fs.symlinkSync(module, link);
     const bin = path.join(dir, 'bin');
     fs.symlinkSync(link, bin);
-    expect(isMainModule(url, path.relative(process.cwd(), bin))).toBe(true);
+    expect(cli.isMainModule(url, path.relative(process.cwd(), bin))).toBe(true);
     const other = path.join(dir, 'importer');
     fs.writeFileSync(other, '');
-    expect(isMainModule(url, other)).toBe(false);
-    expect(isMainModule(url, undefined)).toBe(false);
+    expect(cli.isMainModule(url, other)).toBe(false);
+    expect(cli.isMainModule(url, undefined)).toBe(false);
     fs.unlinkSync(module);
-    expect(isMainModule(url, bin)).toBe(false);
+    expect(cli.isMainModule(url, bin)).toBe(false);
   });
 });
 
@@ -183,24 +159,22 @@ describe('CLI shutdown', () => {
 
   const pending = new Promise<never>(() => {});
 
-  function operations() {
-    return {
-      exit: vi.spyOn(process, 'exit').mockImplementation(() => undefined as never),
-      providers: vi.spyOn(providerRegistry, 'shutdownForProcess').mockResolvedValue(undefined),
-      events: vi.spyOn(telemetry, 'shutdown').mockResolvedValue(undefined),
-      db: vi.spyOn(database, 'closeDbIfOpen').mockResolvedValue(undefined),
-      http: vi.spyOn(getGlobalDispatcher(), 'destroy').mockImplementation(async () => {}),
-      logger: vi.spyOn(logs, 'closeLogger').mockResolvedValue(undefined),
-    };
-  }
+  const operations = () => ({
+    exit: vi.spyOn(process, 'exit').mockImplementation(() => undefined as never),
+    providers: vi.spyOn(providerRegistry, 'shutdownForProcess').mockResolvedValue(undefined),
+    events: vi.spyOn(telemetry, 'shutdown').mockResolvedValue(undefined),
+    db: vi.spyOn(database, 'closeDbIfOpen').mockResolvedValue(undefined),
+    http: vi.spyOn(getGlobalDispatcher(), 'destroy').mockImplementation(async () => {}),
+    logger: vi.spyOn(logs, 'closeLogger').mockResolvedValue(undefined),
+  });
 
   it('starts releasing providers alongside telemetry and keeps the log open until release', async () => {
     const calls = operations();
-    const providers = createDeferred<void>();
-    const events = createDeferred<void>();
+    const providers = Promise.withResolvers<void>();
+    const events = Promise.withResolvers<void>();
     calls.providers.mockReturnValue(providers.promise);
     calls.events.mockReturnValue(events.promise);
-    const done = shutdownGracefully();
+    const done = cli.shutdownGracefully();
     expect(calls.providers).toHaveBeenCalledOnce();
     expect(calls.events).toHaveBeenCalledOnce();
     events.resolve();
@@ -222,9 +196,9 @@ describe('CLI shutdown', () => {
 
   it('continues network cleanup at the database timeout and leaves logs open until the database settles', async () => {
     const calls = operations();
-    const db = createDeferred<void>();
+    const db = Promise.withResolvers<void>();
     calls.db.mockReturnValue(db.promise);
-    const done = shutdownGracefully();
+    const done = cli.shutdownGracefully();
     await vi.advanceTimersByTimeAsync(1000);
     expect(calls.http).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(200);
@@ -237,21 +211,19 @@ describe('CLI shutdown', () => {
     expect(calls.exit).toHaveBeenCalledWith(7);
   });
 
-  it.each(['providers', 'events', 'http', 'logger'] as const)(
-    'allows one second for %s then continues to exit',
-    async (operation) => {
-      const calls = operations();
-      calls[operation].mockImplementation(() => pending);
-      const result = shutdownGracefully();
-      await vi.advanceTimersByTimeAsync(1099);
-      expect(calls.exit).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(calls.exit).toHaveBeenCalledWith(7);
-      await result;
-      expect(calls.db).toHaveBeenCalledOnce();
-      expect(calls.logger).toHaveBeenCalledOnce();
-    },
-  );
+  const operationCases = ['providers', 'events', 'http', 'logger'] as const;
+  it.each(operationCases)('allows one second for %s then continues to exit', async (operation) => {
+    const calls = operations();
+    calls[operation].mockImplementation(() => pending);
+    const result = cli.shutdownGracefully();
+    await vi.advanceTimersByTimeAsync(1099);
+    expect(calls.exit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.exit).toHaveBeenCalledWith(7);
+    await result;
+    expect(calls.db).toHaveBeenCalledOnce();
+    expect(calls.logger).toHaveBeenCalledOnce();
+  });
 
   it.each([{ stall: ['db'] }, { stall: ['events', 'http', 'logger'] }] as const)(
     'enforces the overall three second deadline with $stall stalled',
@@ -260,7 +232,7 @@ describe('CLI shutdown', () => {
       for (const resource of stall) {
         calls[resource].mockImplementation(() => pending);
       }
-      void shutdownGracefully();
+      void cli.shutdownGracefully();
       await vi.advanceTimersByTimeAsync(2999);
       expect(calls.exit).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
@@ -276,7 +248,7 @@ describe('CLI shutdown', () => {
         throw new Error('offline');
       });
     }
-    await shutdownGracefully();
+    await cli.shutdownGracefully();
     expect(calls.http).toHaveBeenCalledOnce();
     expect(calls.logger).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(100);

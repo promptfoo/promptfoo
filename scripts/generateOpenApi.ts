@@ -19,10 +19,7 @@ const unformattedSpec = JSON.stringify(document);
 const renderedSpec = execFileSync(
   process.execPath,
   [biomePath, 'format', '--stdin-file-path', absoluteOutputPath],
-  {
-    encoding: 'utf8',
-    input: unformattedSpec,
-  },
+  { encoding: 'utf8', input: unformattedSpec },
 );
 
 if (checkOnly) {

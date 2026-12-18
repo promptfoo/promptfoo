@@ -32,10 +32,7 @@ const sharedBuildOptions = {
   outDir: 'dist/src',
   sourcemap: true,
   clean: false,
-  deps: {
-    neverBundle: /^[a-z@][^:]*/,
-    onlyBundle: false,
-  },
+  deps: { neverBundle: /^[a-z@][^:]*/, onlyBundle: false },
 } as const;
 
 function esmBuildOptions(
@@ -49,11 +46,7 @@ function esmBuildOptions(
     ...options,
     shims: true, // Provides __dirname, __filename shims automatically
     fixedExtension: false, // Use .js extension for ESM since package.json has type: module
-    define: {
-      ...versionDefines,
-      BUILD_FORMAT: '"esm"',
-      'process.env.BUILD_FORMAT': '"esm"',
-    },
+    define: { ...versionDefines, BUILD_FORMAT: '"esm"', 'process.env.BUILD_FORMAT': '"esm"' },
   };
 }
 
@@ -65,16 +58,11 @@ export default defineConfig([
   // CLI binary (ESM only)
   {
     ...esmBuildOptions(['./src/entrypoint.ts', './src/main.ts'], { dts: false }),
-    outputOptions: {
-      banner: '#!/usr/bin/env node',
-    },
+    outputOptions: { banner: '#!/usr/bin/env node' },
   },
   // Library ESM build
   esmBuildOptions(
-    {
-      contracts: './src/contracts.ts',
-      index: './src/index.ts',
-    },
+    { contracts: './src/contracts.ts', index: './src/index.ts' },
     { treeshake: true },
   ), // Ensure library ESM build has shims
   // Library CJS build for compatibility
@@ -88,16 +76,9 @@ export default defineConfig([
       neverBundle: /^(?!chalk(?:\/|$))[a-z@][^:]*/,
       alwaysBundle: ['chalk'],
     },
-    entry: {
-      contracts: './src/contracts.ts',
-      index: './src/index.ts',
-    },
+    entry: { contracts: './src/contracts.ts', index: './src/index.ts' },
     format: ['cjs'],
     fixedExtension: true, // Use .cjs extension for CJS output
-    define: {
-      ...versionDefines,
-      BUILD_FORMAT: '"cjs"',
-      'process.env.BUILD_FORMAT': '"cjs"',
-    },
+    define: { ...versionDefines, BUILD_FORMAT: '"cjs"', 'process.env.BUILD_FORMAT': '"cjs"' },
   },
 ]);

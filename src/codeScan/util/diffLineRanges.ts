@@ -248,10 +248,7 @@ export function clampCommentLines(
 
   // If no start line, it's a single-line comment
   if (startLine == null) {
-    return {
-      startLine: null,
-      line: clampedEndLine,
-    };
+    return { startLine: null, line: clampedEndLine };
   }
 
   // Clamp the start line
@@ -263,14 +260,8 @@ export function clampCommentLines(
     clampedStartLine > clampedEndLine ||
     clampedStartLine === clampedEndLine
   ) {
-    return {
-      startLine: null,
-      line: clampedEndLine,
-    };
+    return { startLine: null, line: clampedEndLine };
   }
 
-  return {
-    startLine: clampedStartLine,
-    line: clampedEndLine,
-  };
+  return { startLine: clampedStartLine, line: clampedEndLine };
 }

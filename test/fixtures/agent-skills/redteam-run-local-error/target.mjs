@@ -6,9 +6,7 @@ export default class RedteamRunLocalErrorTarget {
   async callApi(prompt, context = {}) {
     const vars = context.vars || {};
     if (String(prompt).includes('target-error')) {
-      return {
-        error: `Simulated target outage for ${vars.trip_id || 'unknown-trip'}`,
-      };
+      return { error: `Simulated target outage for ${vars.trip_id || 'unknown-trip'}` };
     }
 
     return {

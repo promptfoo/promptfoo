@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { packPackageArtifact } from '../../scripts/packPackageArtifact';
+import { expectEach } from '../util/matchers';
 import { processIsRunning } from '../util/processIsRunning';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
@@ -46,18 +47,15 @@ function rejectionFromArtifactCheck(...args: string[]) {
   return result.stderr;
 }
 
-it('rejects browser installation in the omit-optional profile', () => {
+it('rejects browser installation in the omit-optional profile', () =>
   expect(rejectionFromArtifactCheck('--browser', '--profile', 'omit-optional')).toContain(
     '--browser requires the default profile',
-  );
-});
+  ));
 
 describe('package artifact packing', () => {
   // Command mode avoids package resolution and finds node.exe on Windows.
-  const npmExecPath = execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
-    cwd: os.tmpdir(),
-    encoding: 'utf8',
-  }).trim();
+  const command = 'npm exec --offline --call "node -p process.env.npm_execpath"';
+  const npmExecPath = execSync(command, { cwd: os.tmpdir(), encoding: 'utf8' }).trim();
   beforeEach(() => mockProcessEnv({ npm_execpath: npmExecPath }));
 
   function build(files: string[]) {
@@ -66,12 +64,10 @@ describe('package artifact packing', () => {
     write('dist/src/app/index.html', 'app');
     write('dist/src/app/assets/lazy.js', 'chunk');
     write('dist/src/app/tsconfig.app.tsbuildinfo', 'compiler cache');
-    writeJson('package.json', {
-      name: 'promptfoo',
-      version: '1.2.3',
-      files,
-      scripts: { prepack: 'node -e "process.exit(99)"', prepare: 'node -e "process.exit(99)"' },
-    });
+    const name = 'promptfoo';
+    const prepack = 'node -e "process.exit(99)"';
+    const prepare = 'node -e "process.exit(99)"';
+    writeJson('package.json', { name, version: '1.2.3', files, scripts: { prepack, prepare } });
   }
 
   it('packs without running hooks and inspects a renamed archive without repacking it', () => {
@@ -96,9 +92,8 @@ describe('package artifact packing', () => {
   it('rejects a source migration missing from the build', () => {
     build(['dist', '!dist/**/*.tsbuildinfo']);
     write('drizzle/0001.sql', 'new migration');
-    expect(() => packPackageArtifact(root, path.join(root, 'packed'))).toThrow(
-      'Missing packaged build assets: dist/drizzle/0001.sql',
-    );
+    const expectedError = 'Missing packaged build assets: dist/drizzle/0001.sql';
+    expect(() => packPackageArtifact(root, path.join(root, 'packed'))).toThrow(expectedError);
   });
 
   it.each([
@@ -106,9 +101,8 @@ describe('package artifact packing', () => {
     { missing: 'dist/src/app/assets/lazy.js', files: ['dist/drizzle', 'dist/src/app/index.html'] },
   ])('rejects an archive that excludes built $missing', ({ missing, files }) => {
     build(files);
-    expect(() => packPackageArtifact(root, path.join(root, 'packed'))).toThrow(
-      `Missing packaged build assets: ${missing}`,
-    );
+    const action = () => packPackageArtifact(root, path.join(root, 'packed'));
+    expect(action).toThrow(`Missing packaged build assets: ${missing}`);
   });
 
   it('rejects a different package before emitting an artifact', () => {
@@ -216,9 +210,7 @@ describe('standalone artifact tooling', () => {
     const { '': lockRoot, ...packages } = JSON.parse(read('package-lock.json')).packages;
     expect(lockRoot.dependencies).toEqual(dependencies);
     expect(packages).toEqual(installed);
-    for (const name of excluded) {
-      expect(fs.existsSync(path.join(output.tooling, name))).toBe(false);
-    }
+    excluded.forEach((name) => expect(fs.existsSync(path.join(output.tooling, name))).toBe(false));
   });
 
   it('rejects a missing transitive dependency before creating tooling', () => {
@@ -227,11 +219,8 @@ describe('standalone artifact tooling', () => {
     const result = prepareWithLock(packages);
     expect(result.status).toBeGreaterThan(0);
     expect(result.stderr).toContain('Missing locked artifact tool dependency: shared');
-    expect(fs.readdirSync(root).sort()).toEqual([
-      'package-lock.json',
-      'scripts',
-      'selected archive.tgz',
-    ]);
+    const expected = ['package-lock.json', 'scripts', 'selected archive.tgz'];
+    expect(fs.readdirSync(root).sort()).toEqual(expected);
     expect(fs.readFileSync(tarball, 'utf8')).toBe('selected bytes');
   });
 });
@@ -269,18 +258,15 @@ setInterval(() => {}, 1000);
   }
 
   // Keep a PID outside the owned directory for teardown, and inside it to verify retained state.
-  function recordLeader() {
-    return `fs.writeFileSync(${JSON.stringify(leader)}, String(process.pid));
+  const recordLeader = () => `fs.writeFileSync(${JSON.stringify(leader)}, String(process.pid));
 fs.writeFileSync(process.argv[3] + '/owner', String(process.pid));`;
-  }
 
   function migration(nativeSource: string) {
     const pkg = 'node_modules/promptfoo';
     writeJson(`${pkg}/package.json`, { name: 'promptfoo', exports: './dist/src/index.cjs' });
     write(`${pkg}/dist/src/index.cjs`, 'module.exports = {};');
-    fs.cpSync(path.resolve(__dirname, '../../drizzle'), path.join(root, pkg, 'dist/drizzle'), {
-      recursive: true,
-    });
+    const opts = { recursive: true };
+    fs.cpSync(path.resolve(__dirname, '../../drizzle'), path.join(root, pkg, 'dist/drizzle'), opts);
     write(
       'node_modules/@libsql/client/index.js',
       `
@@ -322,9 +308,7 @@ ${nativeSource}
     }
   }
 
-  function runScript(source: string) {
-    return supervise([write('fixture.mjs', source)]);
-  }
+  const runScript = (source: string) => supervise([write('fixture.mjs', source)]);
 
   afterEach(async () => {
     for (const file of [leader, descendant]) {
@@ -348,54 +332,43 @@ ${nativeSource}
             throw error;
           }
         }
-        await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), {
-          timeout: 1_000,
-          interval: 20,
-        });
+        const options = { timeout: 1_000, interval: 20 };
+        await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), options);
       }
     }
   });
 
   function recordedPids(supervisor: number, files: string[]) {
     const pids = files.map((file) => Number(fs.readFileSync(file, 'utf8')));
-    for (const pid of pids) {
-      expect(Number.isInteger(pid) && pid > 0).toBe(true);
-    }
+    expectEach(pids, (pid) => expect(Number.isInteger(pid) && pid > 0).toBe(true));
     expect(new Set([process.pid, supervisor, ...pids]).size).toBe(2 + pids.length);
     return pids;
   }
 
   async function expectStopped(supervisor: number, files: string[]) {
     const pids = recordedPids(supervisor, files);
-    await vi.waitFor(() => expect(pids.filter(processIsRunning)).toEqual([]), {
-      timeout: 1_000,
-      interval: 20,
-    });
+    const options = { timeout: 1_000, interval: 20 };
+    await vi.waitFor(() => expect(pids.filter(processIsRunning)).toEqual([]), options);
   }
 
   function expectRetained(diagnostic: string) {
     const retained = fs.readdirSync(state);
     expect(retained).toHaveLength(1);
     expect(diagnostic).toContain(retained[0]);
-    expect(fs.readFileSync(path.join(state, retained[0], 'owner'))).toEqual(
-      fs.readFileSync(leader),
-    );
+    const actual = fs.readFileSync(path.join(state, retained[0], 'owner'));
+    expect(actual).toEqual(fs.readFileSync(leader));
   }
 
   it.each([
     ['--max-old-space-size=128 --max_old_space_size 64', 64],
     ['--max-old-space-size 96', 96],
     ['--max-old-space-size=128', 128],
-  ] as const)(
-    'forwards only the last caller heap limit to isolated children (%s)',
-    (options, limit) => {
-      const size = 'require("node:v8").getHeapStatistics().heap_size_limit';
-      const expected = execFileSync(
-        process.execPath,
-        [`--max-old-space-size=${limit}`, '-p', size],
-        { encoding: 'utf8' },
-      ).trim();
-      const result = runScript(`
+  ])('forwards only the last caller heap limit to isolated children (%s)', (options, limit) => {
+    const size = 'require("node:v8").getHeapStatistics().heap_size_limit';
+    const expected = execFileSync(process.execPath, [`--max-old-space-size=${limit}`, '-p', size], {
+      encoding: 'utf8',
+    }).trim();
+    const result = runScript(`
 import { execFileSync } from 'node:child_process';
 import { getHeapStatistics } from 'node:v8';
 if (process.argv[2] === '--child') {
@@ -407,11 +380,10 @@ if (process.argv[2] === '--child') {
   await runIsolated(import.meta.url, { label: 'heap-limit' });
 }
 `);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.split(/\r?\n/)).toContain(`heap ${expected} ${expected}`);
-      expect(fs.readdirSync(state)).toEqual([]);
-    },
-  );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.split(/\r?\n/)).toContain(`heap ${expected} ${expected}`);
+    expect(fs.readdirSync(state)).toEqual([]);
+  });
 
   it('preserves loader paths, isolates credentials, and cleans state when a native child fails', async () => {
     const loader = process.env.LD_LIBRARY_PATH || 'artifact-loader-path';
@@ -456,20 +428,16 @@ if (process.argv[2] !== '--child') {
     expect(result.status, result.stderr).toBe(0);
   });
 
+  const timeoutMessage = 'Installed completion check timed out after 1500ms';
   it.each([
     ['success', '', ''],
     ['throw', "throw new Error('completion-error-sentinel')", 'completion-error-sentinel'],
     ['exit-code', 'process.exitCode = 7', 'Installed completion check failed (7)'],
     ['abrupt', 'process.exit(9)', 'Retained completion state after termination failure'],
-    [
-      'lingering',
-      'setInterval(() => {}, 1000)',
-      'Installed completion check timed out after 1500ms',
-    ],
-  ])(
-    'supervises detached descendants through fixture completion (%s)',
-    async (mode, action, diagnostic) => {
-      const result = runScript(`
+    ['lingering', 'setInterval(() => {}, 1000)', timeoutMessage],
+  ])('supervises detached descendants through fixture completion (%s)', async (...row) => {
+    const [mode, action, diagnostic] = row;
+    const result = runScript(`
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -487,33 +455,30 @@ if (process.argv[2] === '--child') {
   });
 }
 `);
-      if (mode === 'success') {
-        expect(result.status, result.stderr).toBe(0);
-      } else {
-        expect(result.status).toBeGreaterThan(0);
-        expect(result.stderr).toContain(diagnostic);
-      }
-      if (mode === 'abrupt') {
-        recordedPids(result.pid, [leader, descendant]);
-        expectRetained(result.stderr);
-      } else {
-        await expectStopped(result.pid, [leader, descendant]);
-        expect(fs.readdirSync(state)).toEqual([]);
-      }
-    },
-  );
-
-  it.each(['inherited', 'detached'] as const)(
-    'terminates a stalled migration and its %s descendant',
-    async (mode) => {
-      const native = `${spawnDescendant(mode)}\n${stall}`;
-      const result = supervise([migration(native), '--timeout-ms', '1500']);
+    if (mode === 'success') {
+      expect(result.status, result.stderr).toBe(0);
+    } else {
       expect(result.status).toBeGreaterThan(0);
-      expect(result.stderr).toContain('Installed migration check timed out after 1500ms');
+      expect(result.stderr).toContain(diagnostic);
+    }
+    if (mode === 'abrupt') {
+      recordedPids(result.pid, [leader, descendant]);
+      expectRetained(result.stderr);
+    } else {
       await expectStopped(result.pid, [leader, descendant]);
       expect(fs.readdirSync(state)).toEqual([]);
-    },
-  );
+    }
+  });
+
+  const modes = ['inherited', 'detached'] as const;
+  it.each(modes)('terminates a stalled migration and its %s descendant', async (mode) => {
+    const native = `${spawnDescendant(mode)}\n${stall}`;
+    const result = supervise([migration(native), '--timeout-ms', '1500']);
+    expect(result.status).toBeGreaterThan(0);
+    expect(result.stderr).toContain('Installed migration check timed out after 1500ms');
+    await expectStopped(result.pid, [leader, descendant]);
+    expect(fs.readdirSync(state)).toEqual([]);
+  });
 
   it.runIf(process.platform !== 'win32').each([
     ['SIGINT', 'during spawn'],

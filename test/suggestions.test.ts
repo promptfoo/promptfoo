@@ -10,7 +10,6 @@ import { providerRegistry } from '../src/providers/providerRegistry';
 import { generatePrompts } from '../src/suggestions';
 import { promptYesNo } from '../src/util/readline';
 import { createMockProvider } from './factories/provider';
-import { createDeferred } from './util/utils';
 
 import type { InternalEvaluateOptions } from '../src/types/internal';
 
@@ -30,23 +29,19 @@ beforeEach(() => {
     synthesizeProvider: decoy,
   });
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.useRealTimers().restoreAllMocks());
 
 describe('generatePrompts', () => {
   it('skips provider resolution for an already-cancelled request', async () => {
     const reason = new Error('stop suggestions');
-    await expect(generatePrompts('Original prompt', 1, AbortSignal.abort(reason))).rejects.toBe(
-      reason,
-    );
+    const pending = generatePrompts('Original prompt', 1, AbortSignal.abort(reason));
+    await expect(pending).rejects.toBe(reason);
     expect(getDefaultProviders).not.toHaveBeenCalled();
   });
 
   it('keeps a standalone suggestions provider open when a concurrent evaluation finishes', async () => {
-    const started = createDeferred<void>();
-    const finish = createDeferred<void>();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
     const resource = Object.assign(provider, { shutdown: vi.fn(async () => {}) });
     provider.callApi.mockImplementation(async () => {
       started.resolve();
@@ -73,8 +68,8 @@ describe('generatePrompts', () => {
   });
 
   it('cancels a request waiting for a reused provider without dispatching after cleanup', async () => {
-    const cleanupStarted = createDeferred<void>();
-    const finish = createDeferred<void>();
+    const cleanupStarted = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
     provider.cleanupAfterEvaluation = async () => {
       cleanupStarted.resolve();
       await finish.promise;
@@ -104,19 +99,17 @@ describe('generatePrompts', () => {
     }
   });
 
-  it.each([0, 1.5, Number.NaN, 51])(
-    'rejects invalid count %s before requesting a provider',
-    async (num) => {
-      const result = await generatePrompts('seed', num);
-      expect(result.error).toContain('integer between 1 and 50');
-      expect(result.prompts).toBeUndefined();
-      expect(result.tokensUsed.total).toBe(0);
-      expect(getDefaultProviders).not.toHaveBeenCalled();
-    },
-  );
+  const counts = [0, 1.5, Number.NaN, 51];
+  it.each(counts)('rejects invalid count %s before requesting a provider', async (num) => {
+    const result = await generatePrompts('seed', num);
+    expect(result.error).toContain('integer between 1 and 50');
+    expect(result.prompts).toBeUndefined();
+    expect(result.tokensUsed.total).toBe(0);
+    expect(getDefaultProviders).not.toHaveBeenCalled();
+  });
 
   it('preserves request order and charges for partial failures', async () => {
-    const first = createDeferred<void>();
+    const first = Promise.withResolvers<void>();
     provider.callApi
       .mockImplementationOnce(async () => {
         await first.promise;
@@ -152,15 +145,12 @@ describe('evaluation with suggested prompts', () => {
   const target = new EchoProvider();
   const ask = vi.mocked(promptYesNo);
   function run(options: InternalEvaluateOptions = {}) {
+    const prompts = [
+      { raw: 'seed {{text}}', label: 'original' },
+      { raw: 'other', label: 'other' },
+    ];
     return evaluate(
-      {
-        providers: [target],
-        prompts: [
-          { raw: 'seed {{text}}', label: 'original' },
-          { raw: 'other', label: 'other' },
-        ],
-        tests: [{ vars: { text: 'green' } }],
-      },
+      { providers: [target], prompts, tests: [{ vars: { text: 'green' } }] },
       new Eval({}, { persisted: false }),
       { eventSource: 'library', maxConcurrency: 1, generateSuggestions: true, ...options },
     );
@@ -181,9 +171,8 @@ describe('evaluation with suggested prompts', () => {
   ] as const)(
     'preserves the host exit code after declining all suggestions (requested %s)',
     async (suggestionsCount, count) => {
-      await expect(run({ suggestionsCount })).rejects.toBeInstanceOf(
-        PromptSuggestionsRejectedError,
-      );
+      const pending = run({ suggestionsCount });
+      await expect(pending).rejects.toBeInstanceOf(PromptSuggestionsRejectedError);
       expect(provider.callApi).toHaveBeenCalledTimes(count);
       expect(ask).toHaveBeenCalledTimes(count);
       expect(target.callApi).not.toHaveBeenCalled();
@@ -203,8 +192,8 @@ describe('evaluation with suggested prompts', () => {
     'stops active and queued requests on %s before asking for approval',
     async (source) => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const started = createDeferred<void>();
-      const release = createDeferred<void>();
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
       const controller = new AbortController();
       const reason = new Error('stop active suggestions');
       provider.callApi.mockImplementation(async () => {

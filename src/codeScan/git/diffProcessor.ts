@@ -23,10 +23,7 @@ import { readGitBlob, runGit } from './command';
 import { annotateDiffWithLineRanges } from './diffAnnotator';
 import { parseRawDiff } from './rawDiffParser';
 
-interface NumstatEntry {
-  linesAdded: number;
-  linesRemoved: number;
-}
+type NumstatEntry = { linesAdded: number; linesRemoved: number };
 
 const PATCH_CONCURRENCY = 8;
 const TEXT_DETECTION_CONCURRENCY = 16;
@@ -120,14 +117,10 @@ async function discoverChangedFiles(
   });
 }
 
-function filterDenylist(files: FileRecord[]): FileRecord[] {
-  return files.map((file) => {
-    if (isInDenylist(file.path)) {
-      return { ...file, skipReason: 'denylist' };
-    }
-    return file;
+const filterDenylist = (files: FileRecord[]): FileRecord[] =>
+  files.map((file) => {
+    return isInDenylist(file.path) ? { ...file, skipReason: 'denylist' } : file;
   });
-}
 
 async function collectBlobSizes(
   repoPath: string,
@@ -162,9 +155,7 @@ async function collectBlobSizes(
       'cat-file',
       '--batch-check=%(objectname) %(objecttype) %(objectsize)',
     ],
-    {
-      input: shaList,
-    },
+    { input: shaList },
   );
 
   const sizeMap = new Map<string, number>();
@@ -230,11 +221,7 @@ function getExtensionType(filePath: string): 'text' | 'binary' | 'unknown' {
     return 'text';
   }
 
-  if (binaryExtensions.includes(ext)) {
-    return 'binary';
-  }
-
-  return 'unknown';
+  return binaryExtensions.includes(ext) ? 'binary' : 'unknown';
 }
 
 /**
@@ -268,22 +255,17 @@ async function determineTextStatusForFile(
     textStatus = checkSha ? await isBlobText(repoPath, checkSha) : false;
   }
 
-  return {
-    ...file,
-    isText: textStatus,
-    ...(!textStatus && { skipReason: 'binary' }),
-  };
+  return { ...file, isText: textStatus, ...(!textStatus && { skipReason: 'binary' }) };
 }
 
-async function determineTextStatus(
+const determineTextStatus = async (
   repoPath: string,
   files: FileRecord[],
   fullScan: boolean,
-): Promise<FileRecord[]> {
-  return async.mapLimit(files, TEXT_DETECTION_CONCURRENCY, async (file: FileRecord) =>
+): Promise<FileRecord[]> =>
+  async.mapLimit(files, TEXT_DETECTION_CONCURRENCY, async (file: FileRecord) =>
     determineTextStatusForFile(repoPath, file, fullScan),
   );
-}
 
 async function generatePatchForFile(
   repoPath: string,
@@ -324,9 +306,7 @@ async function generatePatchForFile(
         '--',
         ...paths,
       ],
-      {
-        maxBuffer: MAX_PATCH_SIZE_BYTES,
-      },
+      { maxBuffer: MAX_PATCH_SIZE_BYTES },
     );
 
     if (fullScan) {
@@ -348,8 +328,7 @@ async function generatePatchForFile(
     }
 
     // Double check patch size
-    const patchSize = Buffer.byteLength(patch, 'utf8');
-    if (patchSize > MAX_PATCH_SIZE_BYTES) {
+    if (Buffer.byteLength(patch, 'utf8') > MAX_PATCH_SIZE_BYTES) {
       return { ...file, skipReason: 'patch too large' };
     }
 
@@ -378,21 +357,16 @@ async function generatePatchForFile(
   }
 }
 
-async function generatePatches(
+const generatePatches = async (
   repoPath: string,
   base: string,
   compare: string,
   files: FileRecord[],
   fullScan: boolean,
-): Promise<FileRecord[]> {
-  return async.mapLimit(files, PATCH_CONCURRENCY, async (file: FileRecord) => {
-    if (file.skipReason) {
-      return file;
-    }
-
-    return await generatePatchForFile(repoPath, base, compare, file, fullScan);
-  });
-}
+): Promise<FileRecord[]> =>
+  async.mapLimit(files, PATCH_CONCURRENCY, async (file: FileRecord) =>
+    file.skipReason ? file : await generatePatchForFile(repoPath, base, compare, file, fullScan),
+  );
 
 export async function processDiff(
   repoPath: string,

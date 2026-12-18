@@ -1,11 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-interface FileTotals {
-  logicalBytes: number;
-  allocatedBytes: number;
-  files: number;
-}
+type FileTotals = { logicalBytes: number; allocatedBytes: number; files: number };
 
 interface InstalledPackage extends FileTotals {
   path: string;
@@ -32,9 +28,7 @@ type DirectoryKind = 'root' | 'ordinary' | 'node_modules' | 'scope' | 'package';
 
 const NATIVE_ASSET = /\.(?:node|wasm|dll|dylib|so(?:\.\d+)*)$/i;
 
-function emptyTotals(): FileTotals {
-  return { logicalBytes: 0, allocatedBytes: 0, files: 0 };
-}
+const emptyTotals = (): FileTotals => ({ logicalBytes: 0, allocatedBytes: 0, files: 0 });
 
 function childDirectoryKind(parent: DirectoryKind, name: string): DirectoryKind {
   if (name === 'node_modules' && (parent === 'root' || parent === 'package')) {
@@ -155,10 +149,8 @@ export function inventoryTree(root: string): TreeInventory {
     }
   }
 
-  visitDirectory(
-    absoluteRoot,
-    path.basename(absoluteRoot) === 'node_modules' ? 'node_modules' : 'root',
-  );
+  const kind = path.basename(absoluteRoot) === 'node_modules' ? 'node_modules' : 'root';
+  visitDirectory(absoluteRoot, kind);
   const byPath = (left: { path: string }, right: { path: string }) =>
     left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
   inventory.packages.sort(byPath);

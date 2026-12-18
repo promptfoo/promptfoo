@@ -16,13 +16,9 @@ type PackageManifest = {
   overrides?: PackageOverrides;
 };
 
-type PackageOverrides = {
-  [selector: string]: string | PackageOverrides;
-};
+type PackageOverrides = { [selector: string]: string | PackageOverrides };
 
-type PackageLockManifest<T> = {
-  packages: Record<string, T>;
-};
+type PackageLockManifest<T> = { packages: Record<string, T> };
 
 type LockedPackage = {
   name?: string;
@@ -34,9 +30,8 @@ type LockedPackage = {
   acceptDependencies?: Record<string, string>;
 };
 
-function readPackageJson<T>(relativePath: string): T {
-  return JSON.parse(fs.readFileSync(relativePath, 'utf8')) as T;
-}
+const readPackageJson = <T>(relativePath: string): T =>
+  JSON.parse(fs.readFileSync(relativePath, 'utf8')) as T;
 
 function findKnownBadRanges(
   manifest: PackageManifest,
@@ -128,9 +123,8 @@ function collectLockfileReleaseChecks(
     if (!badRange || !version) {
       return [];
     }
-    const affected = satisfies(version, badRange, {
-      includePrerelease: packageName === '@azure/msal-node',
-    });
+    const options = { includePrerelease: packageName === '@azure/msal-node' };
+    const affected = satisfies(version, badRange, options);
     return [{ id: `${installPath}@${version}`, name: packageName, affected }];
   });
 }
@@ -224,6 +218,7 @@ function sourceFiles(dir: string): string[] {
 }
 
 const TYPESCRIPT_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts']);
+const mcpSdk = '@modelcontextprotocol/sdk';
 // Advisory fixes and compromised publishes Promptfoo has already moved past. CI does not gate
 // on `npm audit`, so this keeps a nested install, lockfile refresh, or widened range from
 // reintroducing one. Add the affected range when shipping a fix; this is not an audit.
@@ -235,7 +230,7 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-jpvv-r467-5p4w, GHSA-7v5p-43qr-wch5, and GHSA-qv5m-9pm6-hqp3.
   // GHSA-fj57-4f93-cfw6, GHSA-8wcc-wqxr-28qp, and GHSA-qhm2-7mpr-ghjp.
   ['@hono/node-server', '<2.1.11'],
-  ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
+  [mcpSdk, '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
   // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
   // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
@@ -317,8 +312,8 @@ describe('package manifests', () => {
   });
 
   it.each([
-    ['examples/redteam-mcp-agent/package.json', '@modelcontextprotocol/sdk'],
-    ['examples/simple-mcp/package.json', '@modelcontextprotocol/sdk'],
+    ['examples/redteam-mcp-agent/package.json', mcpSdk],
+    ['examples/simple-mcp/package.json', mcpSdk],
     ['examples/config-websockets/basic/test-server/package.json', 'ws'],
     ['examples/config-websockets/streaming/server/package.json', 'ws'],
   ])('declares the standalone runtime dependency for %s', (manifest, dependency) => {
@@ -328,14 +323,8 @@ describe('package manifests', () => {
 
   it('publishes the lightweight contracts subpath', () => {
     expect(packageJson.exports?.['./contracts']).toEqual({
-      import: {
-        types: './dist/src/contracts.d.ts',
-        default: './dist/src/contracts.js',
-      },
-      require: {
-        types: './dist/src/contracts.d.cts',
-        default: './dist/src/contracts.cjs',
-      },
+      import: { types: './dist/src/contracts.d.ts', default: './dist/src/contracts.js' },
+      require: { types: './dist/src/contracts.d.cts', default: './dist/src/contracts.cjs' },
     });
     expect(packageJson.typesVersions?.['*']?.contracts).toEqual(['dist/src/contracts.d.ts']);
   });
@@ -355,9 +344,8 @@ describe('package manifests', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('pins root TypeScript compilation to noEmit', () => {
-    expect(readPackageJson('tsconfig.json')).toHaveProperty('compilerOptions.noEmit', true);
-  });
+  it('pins root TypeScript compilation to noEmit', () =>
+    expect(readPackageJson('tsconfig.json')).toHaveProperty('compilerOptions.noEmit', true));
 
   const renovateConfig = readPackageJson<{
     npmrc: string;
@@ -409,19 +397,17 @@ describe('package manifests', () => {
     );
   });
 
-  function protectedNodeRule(workflow: string) {
-    return renovateConfig.packageRules.find(
+  const protectedNodeRule = (workflow: string) =>
+    renovateConfig.packageRules.find(
       (rule) =>
         rule.enabled === false &&
         rule.matchManagers?.includes('github-actions') &&
         rule.matchFileNames?.includes(workflow) &&
         ['node', 'actions/node-versions'].every((name) => rule.matchPackageNames?.includes(name)),
     );
-  }
 
-  it('keeps Renovate from automatically changing the code-scan runtime', () => {
-    expect(protectedNodeRule('.github/workflows/promptfoo-code-scan.yml')).toBeDefined();
-  });
+  it('keeps Renovate from automatically changing the code-scan runtime', () =>
+    expect(protectedNodeRule('.github/workflows/promptfoo-code-scan.yml')).toBeDefined());
 
   it('keeps private npm registry endpoints out of the published lockfile', () => {
     const packageLock =
@@ -476,12 +462,11 @@ describe('package manifests', () => {
       'node_modules/leaf': { name: 'replacement', version: '1.0.0' },
     };
     const checks = collectLockfileReleaseChecks({ packages }, affected);
-    expect(
-      checks
-        .filter((check) => check.affected)
-        .map((check) => check.id)
-        .sort(),
-    ).toEqual([
+    const actual = checks
+      .filter((check) => check.affected)
+      .map((check) => check.id)
+      .sort();
+    expect(actual).toEqual([
       'node_modules/@fixture/leaf@1.0.0',
       'node_modules/alias@1.0.0',
       'node_modules/msal@1.1.0-beta.0',
@@ -518,16 +503,10 @@ describe('package manifests', () => {
   });
 
   it('checks the target of npm aliases in every installed dependency group', () => {
+    const alias = 'NPM:leaf@^1.0.0';
     const manifest = {
-      dependencies: {
-        alias: 'NPM:leaf@^1.0.0',
-        leaf: 'npm:replacement@1.0.0',
-        unrestricted: 'npm:@fixture/leaf',
-      },
-      devDependencies: {
-        '@fixture/leaf': 'NpM:@fixture/leaf@~1.0.0',
-        emptyRange: 'npm:leaf@',
-      },
+      dependencies: { alias, leaf: 'npm:replacement@1.0.0', unrestricted: 'npm:@fixture/leaf' },
+      devDependencies: { '@fixture/leaf': 'NpM:@fixture/leaf@~1.0.0', emptyRange: 'npm:leaf@' },
       optionalDependencies: {
         msal: 'npm:@azure/msal-node@1.0.0-beta.0 <2 || ^2.0.0',
         patchedMsal: 'npm:@azure/msal-node@2.x',
@@ -544,24 +523,19 @@ describe('package manifests', () => {
   });
 
   it('checks explicit and implicit replacements in nested overrides', () => {
-    const overrides = {
-      leaf: '1.0.0',
-      'leaf@3': '1.1.0',
-      parent: {
-        child: { leaf: '1.2.0' },
-        '@fixture/leaf@2': { '.': '1.3.0' },
-        '@fixture/leaf@1.4.0': { child: '2.0.0' },
-        alias: { '.': 'npm:@fixture/leaf@1.5.0' },
-      },
+    const parent = {
+      child: { leaf: '1.2.0' },
+      '@fixture/leaf@2': { '.': '1.3.0' },
+      '@fixture/leaf@1.4.0': { child: '2.0.0' },
+      alias: { '.': 'npm:@fixture/leaf@1.5.0' },
     };
-    expect(findKnownBadRanges({ overrides }, affected).sort()).toEqual([
-      '@fixture/leaf@1.3.0',
-      '@fixture/leaf@1.4.0',
-      '@fixture/leaf@1.5.0',
-      'leaf@1.0.0',
-      'leaf@1.1.0',
-      'leaf@1.2.0',
-    ]);
+    const overrides = { leaf: '1.0.0', 'leaf@3': '1.1.0', parent };
+    expect(findKnownBadRanges({ overrides }, affected).sort()).toEqual(
+      [
+        ['@fixture/leaf@1.3.0', '@fixture/leaf@1.4.0', '@fixture/leaf@1.5.0'],
+        ['leaf@1.0.0', 'leaf@1.1.0', 'leaf@1.2.0'],
+      ].flat(),
+    );
   });
 
   it('ignores unchanged ranges and safe replacements for affected selectors', () => {
@@ -577,34 +551,25 @@ describe('package manifests', () => {
   });
 
   it('resolves override references against the direct dependency groups', () => {
+    const parent = { leaf: { '.': '$dev' } };
     const manifest = {
       dependencies: { prod: '1.1' },
       devDependencies: { dev: '1.2' },
       optionalDependencies: { optional: '1.3' },
       peerDependencies: { '@fixture/peer': 'npm:@fixture/leaf@1.4' },
-      overrides: {
-        leaf: '$prod',
-        parent: { leaf: { '.': '$dev' } },
-        'leaf@2': '$optional',
-        replacement: '$@fixture/peer',
-      },
+      overrides: { leaf: '$prod', parent, 'leaf@2': '$optional', replacement: '$@fixture/peer' },
     };
-    expect(findKnownBadRanges(manifest, affected).sort()).toEqual([
-      '@fixture/leaf@1.4',
-      'leaf@1.1',
-      'leaf@1.2',
-      'leaf@1.3',
-    ]);
+    const expected = ['@fixture/leaf@1.4', 'leaf@1.1', 'leaf@1.2', 'leaf@1.3'];
+    expect(findKnownBadRanges(manifest, affected).sort()).toEqual(expected);
   });
 
-  it('reports unresolved override references instead of skipping their ranges', () => {
+  it('reports unresolved override references instead of skipping their ranges', () =>
     expect(() =>
       findKnownBadRanges(
         { overrides: { 'fixture-parent': { 'fixture-leaf': '$missing' } } },
         new Map([['fixture-leaf', '<2.0.0']]),
       ),
-    ).toThrow('Unable to resolve override reference $missing');
-  });
+    ).toThrow('Unable to resolve override reference $missing'));
 
   it('keeps the Docker runtime on the patched Node release', () => {
     const expectedVersion = fs.readFileSync(path.join(process.cwd(), '.nvmrc'), 'utf8').trim();
@@ -639,13 +604,12 @@ describe('package manifests', () => {
       'npm rebuild ./node_modules/*',
       'npm --silent install',
     ];
-    const commands = dockerNpmCommands(
-      [
-        'RUN npm ci --no-ignore-scripts --ignore-scripts',
-        'npm rebuild ./node_modules/esbuild',
-        ...rejected,
-      ].join(' && '),
-    );
+    const dockerfile = [
+      'RUN npm ci --no-ignore-scripts --ignore-scripts',
+      'npm rebuild ./node_modules/esbuild',
+      ...rejected,
+    ].join(' && ');
+    const commands = dockerNpmCommands(dockerfile);
     expect(rejectedDockerCommands(commands)).toEqual(rejected);
   });
 
@@ -659,13 +623,11 @@ describe('package manifests', () => {
       ].join('\n'),
     );
     expect(commands.map(([name]) => name)).toEqual(['run', 'ci', 'rebuild', 'ci', 'run', 'pkg']);
-    for (const line of [
+    [
       'RUN npm${IFS}ci',
       'RUN ["npm", "ci"]',
       'RUN node /usr/lib/node_modules/npm/bin/npm-cli.js ci',
-    ]) {
-      expect(dockerNpmCommands(line).length, line).toBeGreaterThan(0);
-    }
+    ].forEach((line) => expect(dockerNpmCommands(line).length, line).toBeGreaterThan(0));
   });
 
   it('declares static runtime imports as required for installs that omit optional packages', () => {
@@ -686,13 +648,7 @@ describe('package manifests', () => {
 
   it('lets consumers omit separately installed features', () => {
     const sitePackageJson = readPackageJson<PackageManifest>('site/package.json');
-    for (const dependency of [
-      '@azure/msal-node',
-      '@modelcontextprotocol/sdk',
-      'hono',
-      'read-excel-file',
-      'sharp',
-    ]) {
+    for (const dependency of ['@azure/msal-node', mcpSdk, 'hono', 'read-excel-file', 'sharp']) {
       expect(packageJson.optionalDependencies, dependency).toHaveProperty(dependency);
       expect(packageJson.dependencies, dependency).not.toHaveProperty(dependency);
     }
@@ -700,13 +656,11 @@ describe('package manifests', () => {
     // SharePoint imports MSAL by this name. Publish one stable registry pin, caret, or tilde.
     const msal = '@azure/msal-node';
     expect(packageJson.optionalDependencies?.[msal]).toMatch(/^[~^]?\d+\.\d+\.\d+$/);
-    for (const extra of [
+    [
       packageJson.devDependencies,
       packageJson.peerDependencies,
       (packageJson as PackageManifest).acceptDependencies,
-    ]) {
-      expect(extra ?? {}).not.toHaveProperty(msal);
-    }
+    ].forEach((extra) => expect(extra ?? {}).not.toHaveProperty(msal));
 
     expect(packageJson.devDependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
