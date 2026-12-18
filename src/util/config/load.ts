@@ -5,7 +5,7 @@ import process from 'process';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { globSync } from 'glob/raw';
+import { escape as escapeGlob, globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
@@ -493,16 +493,16 @@ export async function maybeReadConfig(configPath: string): Promise<UnifiedConfig
   }
 }
 
+function expandConfigPath(configPath: string): string[] {
+  // Only the selector can contain glob patterns. The working directory is literal.
+  const cwd = escapeGlob(process.cwd(), { windowsPathsNoEscape: true, magicalBraces: true });
+  return globSync(path.resolve(cwd, configPath), { windowsPathsNoEscape: true });
+}
+
 async function readPromptReferenceSources(configPaths: string[]): Promise<PromptReferenceSource[]> {
   const sources: PromptReferenceSource[] = [];
   for (const configPath of configPaths) {
-    const resolvedPath = path.resolve(process.cwd(), configPath);
-    const globPaths =
-      globSync(resolvedPath, {
-        windowsPathsNoEscape: true,
-      }) ?? [];
-
-    for (const globPath of globPaths) {
+    for (const globPath of expandConfigPath(configPath)) {
       const ext = path.parse(globPath).ext;
       if (ext !== '.yaml' && ext !== '.yml') {
         continue;
@@ -583,12 +583,7 @@ async function prepareCombinedConfig(
 ): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
   for (const configPath of configPaths) {
-    const resolvedPath = path.resolve(process.cwd(), configPath);
-
-    const globPaths = globSync(resolvedPath, {
-      windowsPathsNoEscape: true,
-    });
-
+    const globPaths = expandConfigPath(configPath);
     if (globPaths.length === 0) {
       throw new Error(
         `No configuration file found at ${configPath}. Run "${promptfooCommand('init')}" to create one or pass --config path/to/promptfooconfig.yaml.`,
