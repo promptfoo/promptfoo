@@ -149,6 +149,10 @@ function getFailedAssertionTypes(gradingResult: GradingResult | null | undefined
 function getProviderName(result: ProjectedEvalResult): string {
   // An unlabeled HTTP provider uses its URL as its ID, and that URL can carry a credential.
   const name = result.provider.label || result.provider.id;
+  // Executable IDs contain the full command, including any credentials in arguments.
+  if (name?.startsWith('exec:')) {
+    return 'exec';
+  }
   return name ? sanitizeProviderIdForLog(name) : 'unknown provider';
 }
 
@@ -159,7 +163,7 @@ function getProviderName(result: ProjectedEvalResult): string {
 function getTestIdentity(result: ProjectedEvalResult): string {
   return stableStringify({
     description: result.description || result.testCase?.description || '',
-    vars: result.testVarsHash ?? sha256(stableStringify(result.testCase?.vars ?? null)),
+    vars: result.testVarsHash,
     assert: result.testCase?.assert ?? null,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
     strategyId: getMetadataString(result, 'strategyId') ?? null,
@@ -277,7 +281,9 @@ export async function createSarifLog(
   const results: SarifResult[] = [];
   const configUri = options.configPath ? toArtifactUri(options.configPath) : undefined;
 
-  for await (const result of iterateProjectedEvalResults(evalRecord)) {
+  for await (const result of iterateProjectedEvalResults(evalRecord, {
+    includeTestVarsHash: true,
+  })) {
     if (result.success) {
       continue;
     }

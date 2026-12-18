@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
@@ -209,6 +209,26 @@ describe('createSarifLog', () => {
     expect((await build(['attack c']))['attack c']).not.toBe(first['attack a']);
   });
 
+  it('keeps distinct fingerprints when export strips test variables', async ({
+    onTestFinished,
+  }) => {
+    const record = await Eval.create({}, [privateRow.prompt]);
+    for (const [testIdx, input] of ['attack a', 'attack b'].entries()) {
+      await add(record, failedAssertion('equals', { testIdx, testCase: { vars: { input } } }));
+    }
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'false');
+    const original = await createSarifLog(record);
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'true');
+    const stripped = await createSarifLog(record);
+    const [first, second] = stripped.runs[0].results;
+    expect(first.partialFingerprints).not.toEqual(second.partialFingerprints);
+    expect(stripped.runs[0].results).toEqual(original.runs[0].results);
+    expect(JSON.stringify(stripped)).not.toMatch(/attack [ab]/);
+  });
+
   it.each(['single', 'batch'])(
     'distinguishes base64 attacks after %s writes redact their inputs',
     async (mode) => {
@@ -259,6 +279,19 @@ describe('createSarifLog', () => {
     const original = await fingerprint('first {{input}}', 1);
     expect.soft(await fingerprint('first {{input}}', 0)).toBe(original);
     expect(await fingerprint('second {{input}}', 1)).not.toBe(original);
+  });
+
+  it('omits executable provider commands from all SARIF fields', async () => {
+    const record = new Eval({});
+    await add(
+      record,
+      failedAssertion('contains', {
+        provider: { id: 'exec:python chain.py --api-key sk-private-credential' },
+      }),
+    );
+    const log = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(log)).not.toMatch(/chain\.py|sk-private-credential/);
+    expect(log.runs[0].results[0].properties.provider).toBe('exec');
   });
 
   it('redacts a credential in an unlabeled provider URL', async () => {

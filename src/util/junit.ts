@@ -3,6 +3,7 @@ import * as fsPromises from 'fs/promises';
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
+import { stableStringify } from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
@@ -102,9 +103,16 @@ function getFailureDetails(result: ProjectedEvalResult): string {
   );
 }
 
-function projectEvalResult(result: EvalResult | EvaluateResult) {
+function projectEvalResult(result: EvalResult | EvaluateResult, includeTestVarsHash: boolean) {
+  // SARIF needs the original identity even when export strips variables or metadata.
+  const storedHash = result.metadata?.__promptfoo?.testVarsHash;
+  const testVarsHash =
+    includeTestVarsHash && !result.success
+      ? typeof storedHash === 'string'
+        ? storedHash
+        : sha256(stableStringify(result.testCase?.vars ?? null))
+      : undefined;
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
-  const testVarsHash = projected.metadata?.__promptfoo?.testVarsHash;
 
   return {
     description: projected.description,
@@ -114,7 +122,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
     promptId: projected.promptId,
-    testVarsHash: typeof testVarsHash === 'string' ? testVarsHash : undefined,
+    testVarsHash,
     promptIdx: projected.promptIdx,
     provider: projected.provider,
     score: projected.score,
@@ -126,19 +134,20 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
 
 export async function* iterateProjectedEvalResults(
   evalRecord: Eval,
+  { includeTestVarsHash = false } = {},
 ): AsyncGenerator<ProjectedEvalResult> {
   const usesOldResults = evalRecord.useOldResults();
   if (usesOldResults || !evalRecord.persisted) {
     const results = usesOldResults ? await evalRecord.getResults() : evalRecord.results;
     for (const result of results) {
-      yield projectEvalResult(result);
+      yield projectEvalResult(result, includeTestVarsHash);
     }
     return;
   }
 
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
-      yield projectEvalResult(result);
+      yield projectEvalResult(result, includeTestVarsHash);
     }
   }
 }
