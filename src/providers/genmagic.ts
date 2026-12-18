@@ -5,7 +5,12 @@ import { OpenAiImageProvider } from './openai/image';
 
 import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
-import type { ApiProvider } from '../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../types/index';
 import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
 
@@ -47,6 +52,36 @@ function getGenMagicMissingApiKeyErrorMessage(config: OpenAiSharedOptions): stri
   return `GenMagic API key is not set. Set the ${config.apiKeyEnvar ?? GENMAGIC_API_KEY_ENV_VAR} environment variable or add \`apiKey\` to the provider config.`;
 }
 
+function parseGenMagicCostCents(headers: Record<string, string> | undefined): number | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'x-cost-cents') {
+      const trimmed = String(value).trim();
+      if (!trimmed) {
+        return undefined;
+      }
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return parsed;
+      }
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function hasExplicitCostConfig(config: {
+  cost?: number;
+  inputCost?: number;
+  outputCost?: number;
+}): boolean {
+  return (
+    config.cost !== undefined || config.inputCost !== undefined || config.outputCost !== undefined
+  );
+}
+
 export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider {
   constructor(modelName: string, options: GenMagicChatOptions = {}) {
     super(modelName, {
@@ -69,6 +104,34 @@ export class GenMagicChatCompletionProvider extends OpenAiChatCompletionProvider
 
   protected override getMissingApiKeyErrorMessage(): string {
     return getGenMagicMissingApiKeyErrorMessage(this.config);
+  }
+
+  override async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    callApiOptions?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const response = await super.callApi(prompt, context, callApiOptions);
+    if (response.error) {
+      return response;
+    }
+
+    const headers = response.metadata?.http?.headers as Record<string, string> | undefined;
+    const costCents = parseGenMagicCostCents(headers);
+    if (costCents === undefined) {
+      return response;
+    }
+
+    return {
+      ...response,
+      ...(hasExplicitCostConfig(this.config)
+        ? {}
+        : { cost: response.cached ? 0 : costCents / 100 }),
+      metadata: {
+        ...response.metadata,
+        genmagic: { costCents },
+      },
+    };
   }
 }
 
@@ -119,17 +182,13 @@ export function createGenMagicProvider(
     );
   }
 
+  const id = providerOptions.id;
+  const env = providerOptions.env;
   if (type === 'image') {
-    return new GenMagicImageProvider(modelName, {
-      config: providerOptions.config as GenMagicImageConfig | undefined,
-      id: providerOptions.id,
-      env: providerOptions.env,
-    });
+    const config = providerOptions.config as GenMagicImageConfig | undefined;
+    return new GenMagicImageProvider(modelName, { config, id, env });
   }
 
-  return new GenMagicChatCompletionProvider(modelName, {
-    config: providerOptions.config as OpenAiCompletionOptions | undefined,
-    id: providerOptions.id,
-    env: providerOptions.env,
-  });
+  const config = providerOptions.config as OpenAiCompletionOptions | undefined;
+  return new GenMagicChatCompletionProvider(modelName, { config, id, env });
 }
