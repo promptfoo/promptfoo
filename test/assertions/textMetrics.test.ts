@@ -162,6 +162,12 @@ describe('BLEU', () => {
 });
 
 describe('GLEU', () => {
+  it('clips repeated candidate n-grams independently for each reference', () => {
+    const references = ['a b', 'a b a b c', 'b a'];
+    expect(calculateGleuScore('a b a b', references, 2, 2)).toBe(3 / 4);
+    expect(calculateGleuScore('a b a b', references.reverse(), 2, 2)).toBe(3 / 4);
+  });
+
   it('takes the best normalized reference', async () => {
     const assertion = { type: 'gleu', value: ['bad', 'good dog', 'dog'] } as const;
     await expectPerfect(assertion, 'GOOD. dog.');
