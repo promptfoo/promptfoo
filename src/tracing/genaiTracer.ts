@@ -78,6 +78,14 @@ export const PromptfooAttributes = {
   USAGE_REJECTED_PREDICTION_TOKENS: 'promptfoo.usage.rejected_prediction_tokens',
 } as const;
 
+const COMPLETION_DETAIL_ATTRIBUTES = [
+  ['reasoning', GenAIAttributes.USAGE_REASONING_OUTPUT_TOKENS],
+  ['acceptedPrediction', PromptfooAttributes.USAGE_ACCEPTED_PREDICTION_TOKENS],
+  ['rejectedPrediction', PromptfooAttributes.USAGE_REJECTED_PREDICTION_TOKENS],
+  ['cacheReadInputTokens', GenAIAttributes.USAGE_CACHE_READ_INPUT_TOKENS],
+  ['cacheCreationInputTokens', GenAIAttributes.USAGE_CACHE_CREATION_INPUT_TOKENS],
+] as const;
+
 type GenAIOperationName = 'chat' | 'text_completion' | 'embeddings' | 'invoke_agent';
 
 const GEN_AI_PROVIDER_NAMES: Record<string, string> = {
@@ -604,14 +612,7 @@ export function setGenAIResponseAttributes(
 
     // Completion details (reasoning tokens, etc.)
     if (usage.completionDetails) {
-      const detailAttributes = [
-        ['reasoning', GenAIAttributes.USAGE_REASONING_OUTPUT_TOKENS],
-        ['acceptedPrediction', PromptfooAttributes.USAGE_ACCEPTED_PREDICTION_TOKENS],
-        ['rejectedPrediction', PromptfooAttributes.USAGE_REJECTED_PREDICTION_TOKENS],
-        ['cacheReadInputTokens', GenAIAttributes.USAGE_CACHE_READ_INPUT_TOKENS],
-        ['cacheCreationInputTokens', GenAIAttributes.USAGE_CACHE_CREATION_INPUT_TOKENS],
-      ] as const;
-      for (const [key, attribute] of detailAttributes) {
+      for (const [key, attribute] of COMPLETION_DETAIL_ATTRIBUTES) {
         if (usage.completionDetails[key] != null) {
           span.setAttribute(attribute, usage.completionDetails[key]);
         }
