@@ -69,6 +69,25 @@ async function chooseLarge() {
   await userEvent.click(button('Add to Cart'));
 }
 
+it('changes and removes an individual item without replacing the cart', async () => {
+  const { post } = renderStore({
+    products,
+    cart: standalone,
+    replies: [
+      { ...standalone, items: [{ ...independent, quantity: 2 }] },
+      { ...standalone, items: [] },
+    ],
+  });
+  await userEvent.click(await cartButton(1));
+  await userEvent.click(button('Increase quantity'));
+  await userEvent.click(button('Remove item'));
+  expect(post.mock.calls).toEqual([
+    ['/v1/carts/existing-cart/change', { items: [{ variantId: 'shirt-small', quantity: 2 }] }],
+    ['/v1/carts/existing-cart/remove', { items: [{ variantId: 'shirt-small' }] }],
+  ]);
+  expect(screen.getByText('Your cart is empty')).toBeVisible();
+});
+
 it('creates a cart with the selected bundle and clears it after removing its only group', async () => {
   const { post } = renderStore({
     products,

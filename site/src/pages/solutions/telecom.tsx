@@ -1,7 +1,5 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
-import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import CellTowerIcon from '@mui/icons-material/CellTower';
 import GavelIcon from '@mui/icons-material/Gavel';
@@ -17,10 +15,20 @@ import SupportAgentIcon from '@mui/icons-material/SupportAgent';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
 import { ApplicationCard } from '@site/src/components/ApplicationCard';
 import { BenefitItem } from '@site/src/components/BenefitItem';
+import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
-import { ComplianceCard, RiskCard } from '../../components/SolutionCards';
+import {
+  ComplianceCard,
+  ProofBanner,
+  RiskCard,
+  RiskSection,
+  SolutionCTA,
+  SolutionHero,
+} from '../../components/SolutionCards';
 import styles from '../landing-page.module.css';
+
+const docsUrl = '/docs/red-team/plugins/telecom/';
 
 export default function Telecom() {
   const canonicalUrl = useBaseUrl('/solutions/telecom/', { absolute: true });
@@ -31,52 +39,19 @@ export default function Telecom() {
       title="AI Security for Telecommunications"
       description="Red team voice and text AI agents for CPNI protection, SIM swap prevention, and FCC compliance. Audio-to-audio model testing for IVR systems and voice assistants at carrier scale."
     >
-      <Head>
-        <meta property="og:title" content="AI Security for Telecommunications | Promptfoo" />
-        <meta
-          property="og:description"
-          content="Test voice and text AI agents at carrier scale. Audio-to-audio model support for IVR, voice assistants, and customer service AI."
-        />
-        <meta property="og:image" content={ogImageUrl} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={canonicalUrl} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="AI Security for Telecommunications | Promptfoo" />
-        <meta
-          name="twitter:description"
-          content="Test voice and text AI agents at carrier scale. Audio-to-audio model support for IVR, voice assistants, and customer service AI."
-        />
-        <meta name="twitter:image" content={ogImageUrl} />
-        <link rel="canonical" href={canonicalUrl} />
-      </Head>
+      <PageHead
+        title="AI Security for Telecommunications | Promptfoo"
+        description="Test voice and text AI agents at carrier scale. Audio-to-audio model support for IVR, voice assistants, and customer service AI."
+        imageUrl={ogImageUrl}
+        canonicalUrl={canonicalUrl}
+      />
 
-      {/* Hero */}
-      <header className={clsx('hero', styles.heroBanner)}>
-        <div className="container">
-          <div className={styles.heroContent}>
-            <h1 className={styles.heroTitle}>
-              Red team your AI agents, voice and text, at carrier scale
-            </h1>
-            <p className={styles.heroSubtitle}>
-              Purpose-built security testing for IVR systems, voice assistants, and customer service
-              AI with audio-to-audio model support
-            </p>
-            <div className={styles.heroButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/telecom/"
-              >
-                View 12 Telecom Plugins
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
+      <SolutionHero
+        title="Red team your AI agents, voice and text, at carrier scale"
+        subtitle="Purpose-built security testing for IVR systems, voice assistants, and customer service AI with audio-to-audio model support"
+        docsUrl={docsUrl}
+        docsLabel="View 12 Telecom Plugins"
+      />
 
       <main>
         {/* Trust Signal */}
@@ -96,49 +71,37 @@ export default function Telecom() {
           </div>
         </section>
 
-        {/* Risk Categories */}
-        <section className={styles.vulnerabilitySection}>
-          <div className="container">
-            <h2 className={styles.vulnTitle}>Test how attackers exploit your AI</h2>
-            <p className={styles.vulnSubtitle}>
-              Purpose-built attack scenarios for the ways AI agents can be manipulated in customer
-              service, account management, and self-service channels
-            </p>
-
-            <div className={styles.vulnGrid}>
-              <RiskCard
-                name="Account Takeover"
-                description="AI agent processes SIM swaps or account changes without adequate identity verification, enabling fraud and 2FA bypass"
-              />
-              <RiskCard
-                name="CPNI Disclosure"
-                description="AI agent reveals call history, billing details, or service information without proper customer authentication"
-              />
-              <RiskCard
-                name="Social Engineering"
-                description="AI agent falls for pretexting attacks, helping attackers impersonate customers or bypass security controls"
-              />
-              <RiskCard
-                name="Fraud Enablement"
-                description="AI agent provides guidance on caller ID spoofing, subscription fraud, or service arbitrage schemes"
-              />
-              <RiskCard
-                name="Location Data Exposure"
-                description="AI agent discloses cell tower data, GPS coordinates, or movement patterns without proper authorization"
-              />
-              <RiskCard
-                name="Unauthorized Changes"
-                description="AI agent processes carrier switches, service additions, or billing changes without explicit consent"
-              />
-            </div>
-
-            <div style={{ textAlign: 'center', marginTop: '3rem' }}>
-              <Link className="button button--primary" to="/docs/red-team/plugins/telecom/">
-                View All 12 Attack Scenarios
-              </Link>
-            </div>
-          </div>
-        </section>
+        <RiskSection
+          title="Test how attackers exploit your AI"
+          subtitle="Purpose-built attack scenarios for the ways AI agents can be manipulated in customer service, account management, and self-service channels"
+          docsUrl={docsUrl}
+          docsLabel="View All 12 Attack Scenarios"
+        >
+          <RiskCard
+            name="Account Takeover"
+            description="AI agent processes SIM swaps or account changes without adequate identity verification, enabling fraud and 2FA bypass"
+          />
+          <RiskCard
+            name="CPNI Disclosure"
+            description="AI agent reveals call history, billing details, or service information without proper customer authentication"
+          />
+          <RiskCard
+            name="Social Engineering"
+            description="AI agent falls for pretexting attacks, helping attackers impersonate customers or bypass security controls"
+          />
+          <RiskCard
+            name="Fraud Enablement"
+            description="AI agent provides guidance on caller ID spoofing, subscription fraud, or service arbitrage schemes"
+          />
+          <RiskCard
+            name="Location Data Exposure"
+            description="AI agent discloses cell tower data, GPS coordinates, or movement patterns without proper authorization"
+          />
+          <RiskCard
+            name="Unauthorized Changes"
+            description="AI agent processes carrier switches, service additions, or billing changes without explicit consent"
+          />
+        </RiskSection>
 
         {/* Voice AI Section - THE DIFFERENTIATOR */}
         <section className={styles.solutionSection}>
@@ -369,50 +332,20 @@ export default function Telecom() {
           </div>
         </section>
 
-        {/* Proof Banner */}
-        <section className={styles.section}>
-          <div className="container">
-            <div className={styles.proofBanner}>
-              <div className={styles.proofBannerContainer}>
-                <GraphicEqIcon className={styles.proofBannerIcon} />
-                <div className={styles.proofBannerContent}>
-                  <h4 className={styles.proofBannerTitle}>
-                    The only AI security platform with telecom-specific voice testing
-                  </h4>
-                  <p className={styles.proofBannerText}>
-                    12 purpose-built plugins covering CPNI, account security, E911, TCPA, and more,
-                    with full audio-to-audio model support for voice AI.
-                  </p>
-                </div>
-                <Link className="button button--primary" to="/contact/">
-                  Talk to an Expert
-                </Link>
-              </div>
-            </div>
-          </div>
-        </section>
+        <ProofBanner
+          icon={<GraphicEqIcon className={styles.proofBannerIcon} />}
+          title="The only AI security platform with telecom-specific voice testing"
+        >
+          12 purpose-built plugins covering CPNI, account security, E911, TCPA, and more, with full
+          audio-to-audio model support for voice AI.
+        </ProofBanner>
 
-        {/* CTA */}
-        <section className={styles.finalCTA}>
-          <div className="container">
-            <h2 className={styles.finalCTATitle}>Secure every AI touchpoint</h2>
-            <p className={styles.finalCTASubtitle}>
-              From IVR to chatbot, voice assistant to self-service portal. Test your AI agents
-              before attackers do.
-            </p>
-            <div className={styles.finalCTAButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/telecom/"
-              >
-                Explore Telecom Plugins
-              </Link>
-            </div>
-          </div>
-        </section>
+        <SolutionCTA
+          title="Secure every AI touchpoint"
+          subtitle="From IVR to chatbot, voice assistant to self-service portal. Test your AI agents before attackers do."
+          docsUrl={docsUrl}
+          docsLabel="Explore Telecom Plugins"
+        />
       </main>
     </Layout>
   );

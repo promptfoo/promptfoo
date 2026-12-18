@@ -247,19 +247,6 @@
   transform: translateX(3px);
 }
 
-/* Past event muted state */
-.card[data-event-status='past'] {
-  opacity: 0.85;
-}
-
-.card[data-event-status='past']:hover {
-  opacity: 1;
-}
-
-.card[data-event-status='past'] .imageContainer::after {
-  background: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.05) 100%);
-}
-
 /* Dark mode adjustments */
 [data-theme='dark'] .content {
   background: var(--ifm-card-background-color);

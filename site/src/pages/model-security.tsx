@@ -9,57 +9,10 @@ import MonitorHeartIcon from '@mui/icons-material/MonitorHeart';
 import SecurityIcon from '@mui/icons-material/Security';
 import ShieldIcon from '@mui/icons-material/Shield';
 import Layout from '@theme/Layout';
-import clsx from 'clsx';
-import LogoContainer from '../components/LogoContainer';
+import { ProductCTA, ProductHeader } from '../components/ProductLanding';
 import styles from './landing-page.module.css';
 
-function HeroSection() {
-  return (
-    <section className={styles.heroSection}>
-      <div className="container">
-        <img
-          src="/img/model-ranking-framed.png"
-          alt="Model Security Reports"
-          className={styles.heroImage}
-        />
-        <div className={styles.logoSection}>
-          Promptfoo is trusted by teams at...
-          <LogoContainer className={styles.heroLogos} noBackground noBorder />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function ModelSecurityHeader() {
-  return (
-    <header className={clsx('hero', styles.heroBanner)}>
-      <div className="container">
-        <div className={styles.heroContent}>
-          <h1 className={styles.heroTitle}>Complete AI model security</h1>
-          <p className={styles.heroSubtitle}>
-            End-to-end protection from model files to deployed instances
-          </p>
-          <div className={styles.heroButtons}>
-            <Link
-              className={clsx('button button--primary button--lg', styles.buttonPrimary)}
-              to="/contact/"
-            >
-              Request Demo
-            </Link>
-            <Link
-              className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
-              to="/docs/model-audit/"
-            >
-              Try Model Scanner
-            </Link>
-          </div>
-        </div>
-      </div>
-      <HeroSection />
-    </header>
-  );
-}
+const docsUrl = '/docs/model-audit/';
 
 function ComprehensiveApproachSection() {
   return (
@@ -86,7 +39,7 @@ function ComprehensiveApproachSection() {
               <p>
                 <strong>Supported:</strong> PyTorch, TensorFlow, Keras, Pickle, JSON/YAML
               </p>
-              <Link to="/docs/model-audit/" className="button button--secondary button--sm">
+              <Link to={docsUrl} className="button button--secondary button--sm">
                 Learn More
               </Link>
             </div>
@@ -302,34 +255,6 @@ function ComparisonSection() {
   );
 }
 
-function CallToActionSection() {
-  return (
-    <section className={styles.finalCTA}>
-      <div className="container">
-        <h2 className={styles.finalCTATitle}>Get complete AI model security coverage</h2>
-        <p className={styles.finalCTASubtitle}>
-          Protect your entire AI pipeline with comprehensive security from model files to deployed
-          instances.
-        </p>
-        <div className={styles.finalCTAButtons}>
-          <Link className="button button--primary button--lg" to="/contact/">
-            Request Demo
-          </Link>
-          <Link
-            className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
-            to="/docs/model-audit/"
-          >
-            Try Model Scanner Free
-          </Link>
-        </div>
-        <div className={styles.finalCTATrust}>
-          <p>✓ File-level scanning • ✓ Behavioral testing • ✓ Framework compliance</p>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 export default function ModelSecurity(): React.ReactElement {
   return (
     <Layout
@@ -341,14 +266,24 @@ export default function ModelSecurity(): React.ReactElement {
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>
-        <ModelSecurityHeader />
+        <ProductHeader
+          title="Complete AI model security"
+          subtitle="End-to-end protection from model files to deployed instances"
+          docs={{ to: docsUrl, label: 'Try Model Scanner' }}
+          image={{ src: '/img/model-ranking-framed.png', alt: 'Model Security Reports' }}
+        />
         <main className={styles.mainContent}>
           <ComprehensiveApproachSection />
           <ComplianceFrameworksSection />
           <SecurityAssessmentSection />
           <ComparisonSection />
           <BenefitsSection />
-          <CallToActionSection />
+          <ProductCTA
+            title="Get complete AI model security coverage"
+            subtitle="Protect your entire AI pipeline with comprehensive security from model files to deployed instances."
+            trust="✓ File-level scanning • ✓ Behavioral testing • ✓ Framework compliance"
+            docs={{ to: docsUrl, label: 'Try Model Scanner Free' }}
+          />
         </main>
       </div>
     </Layout>

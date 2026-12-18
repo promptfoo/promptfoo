@@ -2,14 +2,10 @@
 /* Color Palette: Navy blue (#1e3a5f), gold (#d4a537), slate */
 
 .gartnerPage {
+  --event-footer-border: rgba(30, 58, 95, 0.2);
+  --event-footer-hover: #d4a537;
   background: linear-gradient(180deg, #0a1628 0%, #0f1e36 50%, #0f172a 100%);
   min-height: 100vh;
-}
-
-.container {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 0 1.5rem;
 }
 
 /* Hero Section */
@@ -240,11 +236,6 @@
   padding: 5rem 0;
 }
 
-.sectionHeader {
-  text-align: center;
-  margin-bottom: 3rem;
-}
-
 .sectionTitle {
   font-size: 2.5rem;
   font-weight: 700;
@@ -311,10 +302,6 @@
   text-align: center;
 }
 
-.stat {
-  padding: 1.5rem;
-}
-
 .statNumber {
   font-size: 2.5rem;
   font-weight: 800;
@@ -324,13 +311,6 @@
   background-clip: text;
   line-height: 1;
   margin-bottom: 0.5rem;
-}
-
-.statLabel {
-  font-size: 0.9rem;
-  color: #94a3b8;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 /* CTA Section */
@@ -360,38 +340,6 @@
   color: #94a3b8;
   margin-bottom: 2rem;
   line-height: 1.7;
-}
-
-.ctaButtons {
-  display: flex;
-  justify-content: center;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-
-/* Footer Navigation */
-.footerNav {
-  padding: 2rem 0 3rem;
-  border-top: 1px solid rgba(30, 58, 95, 0.2);
-}
-
-.backLink {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: #94a3b8;
-  text-decoration: none;
-  font-weight: 500;
-  transition: color 0.2s ease;
-}
-
-.backLink:hover {
-  color: #d4a537;
-}
-
-.backIcon {
-  width: 1.25rem;
-  height: 1.25rem;
 }
 
 /* Responsive */
@@ -432,11 +380,6 @@
 
   .ctaContent {
     padding: 2rem 1.5rem;
-  }
-
-  .ctaButtons {
-    flex-direction: column;
-    align-items: center;
   }
 }
 

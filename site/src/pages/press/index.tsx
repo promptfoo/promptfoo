@@ -1,6 +1,5 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
@@ -10,6 +9,7 @@ import Divider from '@mui/material/Divider';
 import Grid from '@mui/material/Grid';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import Typography from '@mui/material/Typography';
+import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
 import LogoPanda from '../../../static/img/logo-panda.svg';
 import { SITE_CONSTANTS } from '../../constants';
@@ -511,26 +511,12 @@ const PressPage = () => {
       title="Press | Promptfoo"
       description="Press resources and media information for Promptfoo - Leading the future of AI security testing."
     >
-      <Head>
-        <meta property="og:title" content="Press Center - Promptfoo" />
-        <meta
-          property="og:description"
-          content="Press resources and media information for Promptfoo - Leading the future of AI security testing."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/press-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/press`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Press Center - Promptfoo" />
-        <meta
-          name="twitter:description"
-          content="Press resources and media information for Promptfoo - Leading the future of AI security testing."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/press-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/press`} />
-      </Head>
+      <PageHead
+        title="Press Center - Promptfoo"
+        description="Press resources and media information for Promptfoo - Leading the future of AI security testing."
+        imageUrl={`${siteUrl}/img/og/press-og.png`}
+        canonicalUrl={`${siteUrl}/press`}
+      />
       <PressContent />
     </Layout>
   );

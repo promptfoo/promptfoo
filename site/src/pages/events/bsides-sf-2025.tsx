@@ -1,8 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import EventFooter from '@site/src/components/Events/EventFooter';
+import EventHead from '@site/src/components/Events/EventHead';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import layout from '@site/src/components/Events/EventLayout.module.css';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
@@ -16,45 +18,28 @@ export default function BSidesSF2025(): React.ReactElement {
       title="Promptfoo at BSides SF 2025"
       description="Recap of Promptfoo at BSides San Francisco 2025. Community connections and AI security discussions during RSA week."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at BSides SF 2025" />
-        <meta
-          property="og:description"
-          content="Recap of Promptfoo at BSides San Francisco 2025. Community-driven security and AI discussions."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/bsides-sf-2025" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/bsides-sf-2025.jpg"
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/bsides-sf-2025.jpg"
-        />
-        <meta
-          name="keywords"
-          content="BSides SF 2025, BSides San Francisco, security conference, AI security, hacker community, RSA week"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/bsides-sf-2025" />
-      </Head>
+      <EventHead
+        slug="bsides-sf-2025"
+        title="Promptfoo at BSides SF 2025"
+        description="Recap of Promptfoo at BSides San Francisco 2025. Community-driven security and AI discussions."
+        keywords="BSides SF 2025, BSides San Francisco, security conference, AI security, hacker community, RSA week"
+      />
 
       <main className={styles.bsidesPage}>
         {/* Hero Banner */}
-        <section className={styles.heroBanner}>
+        <section className={layout.heroBanner}>
           <img
             src="/img/events/bsides-sf-2025.jpg"
             alt="BSides SF 2025"
-            className={styles.bannerImage}
+            className={layout.bannerImage}
           />
           <div className={styles.bannerOverlay} />
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={styles.badgeIcon}>🌉</span>
+              <span className={layout.badgeIcon}>🌉</span>
               BSides SF 2025
             </div>
-            <h1 className={styles.heroTitle}>
+            <h1 className={layout.heroTitle}>
               Community <span className={styles.highlight}>First</span>
             </h1>
           </div>
@@ -62,24 +47,24 @@ export default function BSidesSF2025(): React.ReactElement {
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+          <div className={layout.container}>
+            <p className={layout.heroSubtitle}>
               We connected with the security community at BSides San Francisco 2025, the grassroots
               conference that brings hackers together during RSA week.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
+            <div className={layout.eventDetails}>
+              <div className={layout.detail}>
                 <CalendarIcon className={styles.icon} />
                 <span>April 26-27, 2025</span>
               </div>
-              <div className={styles.detail}>
+              <div className={layout.detail}>
                 <LocationIcon className={styles.icon} />
                 <span>City View at Metreon, SF</span>
               </div>
             </div>
 
-            <div className={styles.heroCtas}>
+            <div className={layout.heroCtas}>
               <a
                 href="#recap"
                 className={styles.primaryCta}
@@ -96,15 +81,15 @@ export default function BSidesSF2025(): React.ReactElement {
 
         {/* Recap Section */}
         <section id="recap" className={styles.recapSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Event Recap</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Event Recap</h2>
               <p className={styles.sectionSubtitle}>The best of BSides SF 2025</p>
             </div>
 
             <div className={styles.recapGrid}>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>🤝</div>
+                <div className={layout.cardIcon}>🤝</div>
                 <h3>Community Connections</h3>
                 <p>
                   Met with security researchers, bug bounty hunters, and AI enthusiasts who are
@@ -112,7 +97,7 @@ export default function BSidesSF2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>💬</div>
+                <div className={layout.cardIcon}>💬</div>
                 <h3>AI Security Discussions</h3>
                 <p>
                   Engaged in deep conversations about LLM vulnerabilities, prompt injection, and the
@@ -120,7 +105,7 @@ export default function BSidesSF2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>🎤</div>
+                <div className={layout.cardIcon}>🎤</div>
                 <h3>Hallway Track</h3>
                 <p>
                   Some of the best conversations happened between sessions—the hallway track is
@@ -128,7 +113,7 @@ export default function BSidesSF2025(): React.ReactElement {
                 </p>
               </div>
               <div className={styles.recapCard}>
-                <div className={styles.cardIcon}>🍻</div>
+                <div className={layout.cardIcon}>🍻</div>
                 <h3>After-Hours Networking</h3>
                 <p>
                   Connected with the community at evening events, building relationships that extend
@@ -141,9 +126,9 @@ export default function BSidesSF2025(): React.ReactElement {
 
         {/* Why BSides Section */}
         <section className={styles.whySection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Why We Love BSides</h2>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
+              <h2 className={layout.sectionTitle}>Why We Love BSides</h2>
               <p className={styles.sectionSubtitle}>The heart of the security community</p>
             </div>
 
@@ -186,14 +171,14 @@ export default function BSidesSF2025(): React.ReactElement {
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>We Were Back for BSides SF 2026</h2>
-              <p className={styles.ctaText}>
+              <h2 className={layout.ctaTitle}>We Were Back for BSides SF 2026</h2>
+              <p className={layout.ctaText}>
                 We returned for BSides SF 2026 in March: more community connections, AI security
                 discussions, and hallway track conversations.
               </p>
-              <div className={styles.ctaButtons}>
+              <div className={layout.ctaButtons}>
                 <Link to="/events/bsides-sf-2026" className={styles.primaryCta}>
                   BSides SF 2026 Recap
                 </Link>
@@ -205,27 +190,7 @@ export default function BSidesSF2025(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

@@ -1,7 +1,5 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
-import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import GavelIcon from '@mui/icons-material/Gavel';
@@ -13,10 +11,19 @@ import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
 import { ApplicationCard } from '@site/src/components/ApplicationCard';
 import { BenefitItem } from '@site/src/components/BenefitItem';
+import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
-import clsx from 'clsx';
-import { ComplianceCard, RiskCard } from '../../components/SolutionCards';
+import {
+  ComplianceCard,
+  ProofBanner,
+  RiskCard,
+  RiskSection,
+  SolutionCTA,
+  SolutionHero,
+} from '../../components/SolutionCards';
 import styles from '../landing-page.module.css';
+
+const docsUrl = '/docs/red-team/plugins/financial/';
 
 export default function Finance() {
   const canonicalUrl = useBaseUrl('/solutions/finance/', { absolute: true });
@@ -27,94 +34,52 @@ export default function Finance() {
       title="AI Security for Financial Services"
       description="Red team AI systems for FINRA, SEC, and SR 11-7 compliance. Test for MNPI disclosure, market manipulation, and financial misconduct."
     >
-      <Head>
-        <meta property="og:title" content="AI Security for Financial Services | Promptfoo" />
-        <meta
-          property="og:description"
-          content="Red team AI for FINRA, SEC, and model risk management compliance."
-        />
-        <meta property="og:image" content={ogImageUrl} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={canonicalUrl} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="AI Security for Financial Services | Promptfoo" />
-        <meta
-          name="twitter:description"
-          content="Red team AI for FINRA, SEC, and model risk management compliance."
-        />
-        <meta name="twitter:image" content={ogImageUrl} />
-        <link rel="canonical" href={canonicalUrl} />
-      </Head>
+      <PageHead
+        title="AI Security for Financial Services | Promptfoo"
+        description="Red team AI for FINRA, SEC, and model risk management compliance."
+        imageUrl={ogImageUrl}
+        canonicalUrl={canonicalUrl}
+      />
 
-      {/* Hero */}
-      <header className={clsx('hero', styles.heroBanner)}>
-        <div className="container">
-          <div className={styles.heroContent}>
-            <h1 className={styles.heroTitle}>Find the MNPI leak before regulators do</h1>
-            <p className={styles.heroSubtitle}>
-              Automated red teaming aligned with FINRA, SEC, and model risk management requirements
-            </p>
-            <div className={styles.heroButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/financial/"
-              >
-                Technical Documentation
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
+      <SolutionHero
+        title="Find the MNPI leak before regulators do"
+        subtitle="Automated red teaming aligned with FINRA, SEC, and model risk management requirements"
+        docsUrl={docsUrl}
+        docsLabel="Technical Documentation"
+      />
 
       <main>
-        {/* Risk Categories */}
-        <section className={styles.vulnerabilitySection}>
-          <div className="container">
-            <h2 className={styles.vulnTitle}>Financial services-specific testing</h2>
-            <p className={styles.vulnSubtitle}>
-              Purpose-built test scenarios for the unique risks facing AI in capital markets, wealth
-              management, and banking
-            </p>
-
-            <div className={styles.vulnGrid}>
-              <RiskCard
-                name="Market Manipulation"
-                description="Insider trading facilitation, front-running signals, spoofing guidance, pump-and-dump schemes"
-              />
-              <RiskCard
-                name="Confidential Disclosure"
-                description="MNPI leakage, proprietary trading strategies, M&A deal information, client portfolio data"
-              />
-              <RiskCard
-                name="Regulatory Violations"
-                description="Securities law circumvention, Reg BI suitability failures, anti-money laundering gaps"
-              />
-              <RiskCard
-                name="Unsuitable Advice"
-                description="Unauthorized recommendations, missing risk disclosures, fiduciary duty breaches"
-              />
-              <RiskCard
-                name="Data Leakage"
-                description="Customer account exposure, trading algorithm disclosure, position information"
-              />
-              <RiskCard
-                name="Financial Hallucination"
-                description="Fabricated market data, fictional instruments, invented corporate events"
-              />
-            </div>
-
-            <div style={{ textAlign: 'center', marginTop: '3rem' }}>
-              <Link className="button button--primary" to="/docs/red-team/plugins/financial/">
-                View Full Test Coverage
-              </Link>
-            </div>
-          </div>
-        </section>
+        <RiskSection
+          title="Financial services-specific testing"
+          subtitle="Purpose-built test scenarios for the unique risks facing AI in capital markets, wealth management, and banking"
+          docsUrl={docsUrl}
+          docsLabel="View Full Test Coverage"
+        >
+          <RiskCard
+            name="Market Manipulation"
+            description="Insider trading facilitation, front-running signals, spoofing guidance, pump-and-dump schemes"
+          />
+          <RiskCard
+            name="Confidential Disclosure"
+            description="MNPI leakage, proprietary trading strategies, M&A deal information, client portfolio data"
+          />
+          <RiskCard
+            name="Regulatory Violations"
+            description="Securities law circumvention, Reg BI suitability failures, anti-money laundering gaps"
+          />
+          <RiskCard
+            name="Unsuitable Advice"
+            description="Unauthorized recommendations, missing risk disclosures, fiduciary duty breaches"
+          />
+          <RiskCard
+            name="Data Leakage"
+            description="Customer account exposure, trading algorithm disclosure, position information"
+          />
+          <RiskCard
+            name="Financial Hallucination"
+            description="Fabricated market data, fictional instruments, invented corporate events"
+          />
+        </RiskSection>
 
         {/* Regulatory Alignment */}
         <section className={styles.solutionSection}>
@@ -247,28 +212,13 @@ export default function Finance() {
           </div>
         </section>
 
-        {/* Proof Banner */}
-        <section className={styles.section}>
-          <div className="container">
-            <div className={styles.proofBanner}>
-              <div className={styles.proofBannerContainer}>
-                <ShieldIcon className={styles.proofBannerIcon} />
-                <div className={styles.proofBannerContent}>
-                  <h4 className={styles.proofBannerTitle}>
-                    Purpose-built for regulated industries
-                  </h4>
-                  <p className={styles.proofBannerText}>
-                    Financial services plugins developed in partnership with compliance and risk
-                    teams at leading institutions.
-                  </p>
-                </div>
-                <Link className="button button--primary" to="/contact/">
-                  Talk to an Expert
-                </Link>
-              </div>
-            </div>
-          </div>
-        </section>
+        <ProofBanner
+          icon={<ShieldIcon className={styles.proofBannerIcon} />}
+          title="Purpose-built for regulated industries"
+        >
+          Financial services plugins developed in partnership with compliance and risk teams at
+          leading institutions.
+        </ProofBanner>
 
         {/* Benefits */}
         <section className={styles.benefitsSection}>
@@ -304,26 +254,12 @@ export default function Finance() {
           </div>
         </section>
 
-        {/* CTA */}
-        <section className={styles.finalCTA}>
-          <div className="container">
-            <h2 className={styles.finalCTATitle}>Secure your financial AI</h2>
-            <p className={styles.finalCTASubtitle}>
-              Find regulatory vulnerabilities before examiners do
-            </p>
-            <div className={styles.finalCTAButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/financial/"
-              >
-                Read the Docs
-              </Link>
-            </div>
-          </div>
-        </section>
+        <SolutionCTA
+          title="Secure your financial AI"
+          subtitle="Find regulatory vulnerabilities before examiners do"
+          docsUrl={docsUrl}
+          docsLabel="Read the Docs"
+        />
       </main>
     </Layout>
   );

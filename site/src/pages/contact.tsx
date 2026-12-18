@@ -1,6 +1,5 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
@@ -18,6 +17,7 @@ import Select from '@mui/material/Select';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
 import { Turnstile } from 'react-turnstile';
 import styles from './contact.module.css';
@@ -389,26 +389,12 @@ export default function Page(): React.ReactElement {
       title="Contact Enterprise Sales"
       description="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
     >
-      <Head>
-        <meta property="og:title" content="Contact Promptfoo" />
-        <meta
-          property="og:description"
-          content="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/contact-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/contact`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Contact Promptfoo" />
-        <meta
-          name="twitter:description"
-          content="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/contact-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/contact`} />
-      </Head>
+      <PageHead
+        title="Contact Promptfoo"
+        description="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
+        imageUrl={`${siteUrl}/img/og/contact-og.png`}
+        canonicalUrl={`${siteUrl}/contact`}
+      />
       <Contact />
     </Layout>
   );

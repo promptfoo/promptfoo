@@ -13,50 +13,8 @@ import Layout from '@theme/Layout';
 import clsx from 'clsx';
 import ProofBannerSection from '../components/CodeScanProofBanner';
 import VulnerabilityTypesSection from '../components/CodeScanVulnerabilities';
-import LogoContainer from '../components/LogoContainer';
+import { ProductCTA, ProductHeader } from '../components/ProductLanding';
 import styles from './landing-page.module.css';
-
-function HeroSection() {
-  return (
-    <section className={styles.heroSection}>
-      <div className="container">
-        <img
-          src="/img/code-scanning-hero.svg"
-          alt="LLM Security Code Scanning"
-          className={styles.heroImage}
-        />
-        <div className={styles.logoSection}>
-          Promptfoo is trusted by teams at...
-          <LogoContainer className={styles.heroLogos} noBackground noBorder />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function CodeScanningHeader() {
-  return (
-    <header className={clsx('hero', styles.heroBanner)}>
-      <div className="container">
-        <div className={styles.heroContent}>
-          <h1 className={styles.heroTitle}>Secure AI code in development</h1>
-          <p className={styles.heroSubtitle}>
-            Find LLM vulnerabilities in your IDE and CI/CD - before they reach production
-          </p>
-          <div className={styles.heroButtons}>
-            <Link
-              className={clsx('button button--primary button--lg', styles.buttonPrimary)}
-              to="/contact/"
-            >
-              Request Demo
-            </Link>
-          </div>
-        </div>
-      </div>
-      <HeroSection />
-    </header>
-  );
-}
 
 function IntegrationOptionsSection() {
   return (
@@ -236,24 +194,6 @@ function BenefitsSection() {
   );
 }
 
-function CallToActionSection() {
-  return (
-    <section className={styles.finalCTA}>
-      <div className="container">
-        <h2 className={styles.finalCTATitle}>Secure AI development from day one</h2>
-        <p className={styles.finalCTASubtitle}>
-          Get complete coverage across your development workflow—IDE, pull requests, and CI/CD.
-        </p>
-        <div className={styles.finalCTAButtons}>
-          <Link className="button button--primary button--lg" to="/contact/">
-            Request Demo
-          </Link>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 export default function CodeScanning(): React.ReactElement {
   return (
     <Layout
@@ -265,7 +205,11 @@ export default function CodeScanning(): React.ReactElement {
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>
-        <CodeScanningHeader />
+        <ProductHeader
+          title="Secure AI code in development"
+          subtitle="Find LLM vulnerabilities in your IDE and CI/CD - before they reach production"
+          image={{ src: '/img/code-scanning-hero.svg', alt: 'LLM Security Code Scanning' }}
+        />
         <main className={styles.mainContent}>
           <IntegrationOptionsSection />
           <SeeItInActionSection />
@@ -274,7 +218,10 @@ export default function CodeScanning(): React.ReactElement {
           </VulnerabilityTypesSection>
           <ProofBannerSection />
           <BenefitsSection />
-          <CallToActionSection />
+          <ProductCTA
+            title="Secure AI development from day one"
+            subtitle="Get complete coverage across your development workflow—IDE, pull requests, and CI/CD."
+          />
         </main>
       </div>
     </Layout>

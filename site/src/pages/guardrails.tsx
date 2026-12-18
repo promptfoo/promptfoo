@@ -1,60 +1,13 @@
 import React from 'react';
 
 import Head from '@docusaurus/Head';
-import Link from '@docusaurus/Link';
 import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import SecurityUpdateGoodIcon from '@mui/icons-material/SecurityUpdateGood';
 import ShieldIcon from '@mui/icons-material/Shield';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
 import Layout from '@theme/Layout';
-import clsx from 'clsx';
-import LogoContainer from '../components/LogoContainer';
+import { ProductCTA, ProductHeader } from '../components/ProductLanding';
 import styles from './landing-page.module.css';
-
-function HeroSection() {
-  return (
-    <section className={styles.heroSection}>
-      <div className="container">
-        <img src="/img/guardrails-framed.png" alt="AI Guardrails" className={styles.heroImage} />
-        <div className={styles.logoSection}>
-          Promptfoo is trusted by teams at...
-          <LogoContainer className={styles.heroLogos} noBackground noBorder />
-        </div>
-        {/*
-        <h2>Guardrails that evolve with emerging threats</h2>
-        <p>
-          Break free from static guardrails with our adaptive system that learns from red team
-          findings and real-world attacks.
-        </p>
-        */}
-      </div>
-    </section>
-  );
-}
-
-function GuardrailsHeader() {
-  return (
-    <header className={clsx('hero', styles.heroBanner)}>
-      <div className="container">
-        <div className={styles.heroContent}>
-          <h1 className={styles.heroTitle}>AI Guardrails that learn & adapt</h1>
-          <p className={styles.heroSubtitle}>
-            Self-improving protection powered by continuous red teaming feedback
-          </p>
-          <div className={styles.heroButtons}>
-            <Link
-              className={clsx('button button--primary button--lg', styles.buttonPrimary)}
-              to="/contact/"
-            >
-              Request a Demo
-            </Link>
-          </div>
-        </div>
-      </div>
-      <HeroSection />
-    </header>
-  );
-}
 
 function BenefitsSection() {
   return (
@@ -154,27 +107,6 @@ function ContinuousMonitoringSection() {
   );
 }
 
-function CallToActionSection() {
-  return (
-    <section className={styles.finalCTA}>
-      <div className="container">
-        <h2 className={styles.finalCTATitle}>Upgrade to guardrails that learn and adapt</h2>
-        <p className={styles.finalCTASubtitle}>
-          Join leading enterprises using adaptive AI guardrails to stay ahead of emerging threats.
-        </p>
-        <div className={styles.finalCTAButtons}>
-          <Link className="button button--primary button--lg" to="/contact/">
-            Request Demo
-          </Link>
-        </div>
-        <div className={styles.finalCTATrust}>
-          <p>✓ Self-improving • ✓ Third-party validation • ✓ Cloud or on-premise</p>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 export default function Guardrails(): React.ReactElement {
   return (
     <Layout
@@ -186,12 +118,21 @@ export default function Guardrails(): React.ReactElement {
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>
-        <GuardrailsHeader />
+        <ProductHeader
+          title="AI Guardrails that learn & adapt"
+          subtitle="Self-improving protection powered by continuous red teaming feedback"
+          contactLabel="Request a Demo"
+          image={{ src: '/img/guardrails-framed.png', alt: 'AI Guardrails' }}
+        />
         <main className={styles.mainContent}>
           <ActionOrientedSection />
           <ContinuousMonitoringSection />
           <BenefitsSection />
-          <CallToActionSection />
+          <ProductCTA
+            title="Upgrade to guardrails that learn and adapt"
+            subtitle="Join leading enterprises using adaptive AI guardrails to stay ahead of emerging threats."
+            trust="✓ Self-improving • ✓ Third-party validation • ✓ Cloud or on-premise"
+          />
         </main>
       </div>
     </Layout>

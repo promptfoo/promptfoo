@@ -1,77 +1,25 @@
 import React, { useEffect, useState } from 'react';
 
 import Head from '@docusaurus/Head';
-import Link from '@docusaurus/Link';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import CodeIcon from '@mui/icons-material/Code';
 import ReportIcon from '@mui/icons-material/Report';
 import SecurityIcon from '@mui/icons-material/Security';
 import Layout from '@theme/Layout';
-import clsx from 'clsx';
 // Import Swiper React components
 import { Swiper, SwiperSlide } from 'swiper/react';
 import 'swiper/css/navigation';
 import 'swiper/css/pagination';
 
 import { Navigation, Pagination } from 'swiper/modules';
-import LogoContainer from '../components/LogoContainer';
 import NewsletterForm from '../components/NewsletterForm';
+import { ProductCTA, ProductHeader } from '../components/ProductLanding';
 import { SITE_CONSTANTS } from '../constants';
 import styles from './landing-page.module.css';
 import 'swiper/css';
 
-function HeroSection() {
-  return (
-    <section className={styles.heroSection}>
-      <div className="container">
-        <img
-          srcSet="/img/redteam-vulnerability-report-hero.png 1x, /img/redteam-vulnerability-report-hero@2x.png 2x"
-          src="/img/redteam-vulnerability-report-hero.png"
-          alt="Red team vulnerability report"
-          className={styles.heroImage}
-        />
-        <div className={styles.logoSection}>
-          Promptfoo is trusted by teams at...
-          <LogoContainer noBackground noBorder className={styles.heroLogos} />
-        </div>
-        <h2>Move beyond fuzzing and canned attacks</h2>
-        <p>Our agentic red teamers specifically target your application use case.</p>
-      </div>
-    </section>
-  );
-}
-
-function RedTeamingHeader() {
-  return (
-    <header className={clsx('hero', styles.heroBanner)}>
-      <div className="container">
-        <div className={styles.heroContent}>
-          <h1 className={styles.heroTitle}>Red Teaming for AI Applications</h1>
-          <p className={styles.heroSubtitle}>
-            Dynamic security testing trusted by Fortune 500s and {SITE_CONSTANTS.USER_COUNT_DISPLAY}
-            + developers
-          </p>
-          <div className={styles.heroButtons}>
-            <Link
-              className={clsx('button button--primary button--lg', styles.buttonPrimary)}
-              to="/contact/"
-            >
-              Request a Demo
-            </Link>
-            <Link
-              className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
-              to="/docs/red-team/quickstart"
-            >
-              Explore Open Source
-            </Link>
-          </div>
-        </div>
-      </div>
-      <HeroSection />
-    </header>
-  );
-}
+const docsUrl = '/docs/red-team/quickstart';
 
 function FeaturesSection() {
   return (
@@ -344,38 +292,9 @@ function ComplianceSection() {
   );
 }
 
-function CallToActionSection() {
-  return (
-    <section className={styles.finalCTA}>
-      <div className="container">
-        <h2 className={styles.finalCTATitle}>Start securing your AI applications today</h2>
-        <p className={styles.finalCTASubtitle}>
-          Join Fortune 500 companies and {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers building
-          secure AI applications from day one.
-        </p>
-        <div className={styles.finalCTAButtons}>
-          <Link className="button button--primary button--lg" to="/contact/">
-            Request Demo
-          </Link>
-          <Link
-            className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
-            to="/docs/red-team/quickstart"
-          >
-            Try Open Source
-          </Link>
-        </div>
-        <div className={styles.finalCTATrust}>
-          <p>
-            ✓ {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ users • ✓ Enterprise trusted • ✓ Open source
-            foundation
-          </p>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 export default function RedTeaming(): React.ReactElement {
+  const userCount = SITE_CONSTANTS.USER_COUNT_DISPLAY;
+
   return (
     <Layout
       title="AI Red Teaming"
@@ -386,14 +305,40 @@ export default function RedTeaming(): React.ReactElement {
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>
-        <RedTeamingHeader />
+        <ProductHeader
+          title="Red Teaming for AI Applications"
+          subtitle={
+            <>Dynamic security testing trusted by Fortune 500s and {userCount}+ developers</>
+          }
+          contactLabel="Request a Demo"
+          docs={{ to: docsUrl, label: 'Explore Open Source' }}
+          image={{
+            srcSet:
+              '/img/redteam-vulnerability-report-hero.png 1x, /img/redteam-vulnerability-report-hero@2x.png 2x',
+            src: '/img/redteam-vulnerability-report-hero.png',
+            alt: 'Red team vulnerability report',
+          }}
+        >
+          <h2>Move beyond fuzzing and canned attacks</h2>
+          <p>Our agentic red teamers specifically target your application use case.</p>
+        </ProductHeader>
         <main className={styles.mainContent}>
           <FeaturesSection />
           <ActionOrientedSection />
           <ContinuousMonitoringSection />
           <ComplianceSection />
           <DifferentiatorsSection />
-          <CallToActionSection />
+          <ProductCTA
+            title="Start securing your AI applications today"
+            subtitle={
+              <>
+                Join Fortune 500 companies and {userCount}+ developers building secure AI
+                applications from day one.
+              </>
+            }
+            trust={<>✓ {userCount}+ users • ✓ Enterprise trusted • ✓ Open source foundation</>}
+            docs={{ to: docsUrl, label: 'Try Open Source' }}
+          />
           <NewsletterForm />
         </main>
       </div>

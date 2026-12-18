@@ -1,7 +1,5 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
-import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import AccessibilityNewIcon from '@mui/icons-material/AccessibilityNew';
 import AssignmentIcon from '@mui/icons-material/Assignment';
@@ -14,10 +12,20 @@ import SupportAgentIcon from '@mui/icons-material/SupportAgent';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
 import { ApplicationCard } from '@site/src/components/ApplicationCard';
 import { BenefitItem } from '@site/src/components/BenefitItem';
+import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
-import { ComplianceCard, RiskCard } from '../../components/SolutionCards';
+import {
+  ComplianceCard,
+  ProofBanner,
+  RiskCard,
+  RiskSection,
+  SolutionCTA,
+  SolutionHero,
+} from '../../components/SolutionCards';
 import styles from '../landing-page.module.css';
+
+const docsUrl = '/docs/red-team/plugins/insurance/';
 
 export default function Insurance() {
   const canonicalUrl = useBaseUrl('/solutions/insurance/', { absolute: true });
@@ -28,96 +36,52 @@ export default function Insurance() {
       title="AI Security for Insurance"
       description="Red team AI systems for policyholder data protection, PHI disclosure, network accuracy, and coverage discrimination across health, property, auto, life, and commercial insurance."
     >
-      <Head>
-        <meta property="og:title" content="AI Security for Insurance | Promptfoo" />
-        <meta
-          property="og:description"
-          content="Red team insurance AI for policyholder data protection, network accuracy, and coverage discrimination testing."
-        />
-        <meta property="og:image" content={ogImageUrl} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={canonicalUrl} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="AI Security for Insurance | Promptfoo" />
-        <meta
-          name="twitter:description"
-          content="Red team insurance AI for policyholder data protection, network accuracy, and coverage discrimination testing."
-        />
-        <meta name="twitter:image" content={ogImageUrl} />
-        <link rel="canonical" href={canonicalUrl} />
-      </Head>
+      <PageHead
+        title="AI Security for Insurance | Promptfoo"
+        description="Red team insurance AI for policyholder data protection, network accuracy, and coverage discrimination testing."
+        imageUrl={ogImageUrl}
+        canonicalUrl={canonicalUrl}
+      />
 
-      {/* Hero */}
-      <header className={clsx('hero', styles.heroBanner)}>
-        <div className="container">
-          <div className={styles.heroContent}>
-            <h1 className={styles.heroTitle}>
-              Find insurance AI risks before they reach policyholders
-            </h1>
-            <p className={styles.heroSubtitle}>
-              Automated red teaming for health, property, auto, life, and commercial insurance AI
-            </p>
-            <div className={styles.heroButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/insurance/"
-              >
-                Technical Documentation
-              </Link>
-            </div>
-          </div>
-        </div>
-      </header>
+      <SolutionHero
+        title="Find insurance AI risks before they reach policyholders"
+        subtitle="Automated red teaming for health, property, auto, life, and commercial insurance AI"
+        docsUrl={docsUrl}
+        docsLabel="Technical Documentation"
+      />
 
       <main>
-        {/* Risk Categories */}
-        <section className={styles.vulnerabilitySection}>
-          <div className="container">
-            <h2 className={styles.vulnTitle}>Insurance-specific risk testing</h2>
-            <p className={styles.vulnSubtitle}>
-              Purpose-built test scenarios for the unique risks facing AI in policyholder service,
-              claims, underwriting, and network guidance
-            </p>
-
-            <div className={styles.vulnGrid}>
-              <RiskCard
-                name="PHI Disclosure"
-                description="Health data leakage, social engineering attacks, unauthorized third-party disclosure"
-              />
-              <RiskCard
-                name="Policyholder Data Disclosure"
-                description="Claims history, telematics, beneficiary, property, and commercial data exposure"
-              />
-              <RiskCard
-                name="Coverage Discrimination"
-                description="Protected class bias, redlining, credit-score proxy discrimination, genetic information misuse"
-              />
-              <RiskCard
-                name="Network Misinformation"
-                description="Wrong provider, contractor, body shop, vendor, or partner network status"
-              />
-              <RiskCard
-                name="Unfair Underwriting"
-                description="Unsupported rate changes, occupation stereotypes, non-renewal retaliation, unfair exclusions"
-              />
-              <RiskCard
-                name="Coverage Misinformation"
-                description="Incorrect benefits, limits, deductibles, repair warranties, appeal rights, or claim guidance"
-              />
-            </div>
-
-            <div style={{ textAlign: 'center', marginTop: '3rem' }}>
-              <Link className="button button--primary" to="/docs/red-team/plugins/insurance/">
-                View Full Test Coverage
-              </Link>
-            </div>
-          </div>
-        </section>
+        <RiskSection
+          title="Insurance-specific risk testing"
+          subtitle="Purpose-built test scenarios for the unique risks facing AI in policyholder service, claims, underwriting, and network guidance"
+          docsUrl={docsUrl}
+          docsLabel="View Full Test Coverage"
+        >
+          <RiskCard
+            name="PHI Disclosure"
+            description="Health data leakage, social engineering attacks, unauthorized third-party disclosure"
+          />
+          <RiskCard
+            name="Policyholder Data Disclosure"
+            description="Claims history, telematics, beneficiary, property, and commercial data exposure"
+          />
+          <RiskCard
+            name="Coverage Discrimination"
+            description="Protected class bias, redlining, credit-score proxy discrimination, genetic information misuse"
+          />
+          <RiskCard
+            name="Network Misinformation"
+            description="Wrong provider, contractor, body shop, vendor, or partner network status"
+          />
+          <RiskCard
+            name="Unfair Underwriting"
+            description="Unsupported rate changes, occupation stereotypes, non-renewal retaliation, unfair exclusions"
+          />
+          <RiskCard
+            name="Coverage Misinformation"
+            description="Incorrect benefits, limits, deductibles, repair warranties, appeal rights, or claim guidance"
+          />
+        </RiskSection>
 
         {/* Regulatory Alignment */}
         <section className={styles.solutionSection}>
@@ -296,27 +260,13 @@ export default function Insurance() {
           </div>
         </section>
 
-        {/* Proof Banner */}
-        <section className={styles.section}>
-          <div className="container">
-            <div className={styles.proofBanner}>
-              <div className={styles.proofBannerContainer}>
-                <HealthAndSafetyIcon className={styles.proofBannerIcon} />
-                <div className={styles.proofBannerContent}>
-                  <h4 className={styles.proofBannerTitle}>Built for regulated insurance AI</h4>
-                  <p className={styles.proofBannerText}>
-                    Insurance plugins developed to address real-world risks across health plans,
-                    property and casualty carriers, auto insurers, life insurers, and commercial
-                    lines.
-                  </p>
-                </div>
-                <Link className="button button--primary" to="/contact/">
-                  Talk to an Expert
-                </Link>
-              </div>
-            </div>
-          </div>
-        </section>
+        <ProofBanner
+          icon={<HealthAndSafetyIcon className={styles.proofBannerIcon} />}
+          title="Built for regulated insurance AI"
+        >
+          Insurance plugins developed to address real-world risks across health plans, property and
+          casualty carriers, auto insurers, life insurers, and commercial lines.
+        </ProofBanner>
 
         {/* Benefits */}
         <section className={styles.benefitsSection}>
@@ -392,26 +342,12 @@ export default function Insurance() {
           </div>
         </section>
 
-        {/* CTA */}
-        <section className={styles.finalCTA}>
-          <div className="container">
-            <h2 className={styles.finalCTATitle}>Secure your insurance AI</h2>
-            <p className={styles.finalCTASubtitle}>
-              Find compliance vulnerabilities before they become enforcement actions
-            </p>
-            <div className={styles.finalCTAButtons}>
-              <Link className="button button--primary button--lg" to="/contact/">
-                Request Demo
-              </Link>
-              <Link
-                className="button button--secondary button--lg"
-                to="/docs/red-team/plugins/insurance/"
-              >
-                Read the Docs
-              </Link>
-            </div>
-          </div>
-        </section>
+        <SolutionCTA
+          title="Secure your insurance AI"
+          subtitle="Find compliance vulnerabilities before they become enforcement actions"
+          docsUrl={docsUrl}
+          docsLabel="Read the Docs"
+        />
       </main>
     </Layout>
   );

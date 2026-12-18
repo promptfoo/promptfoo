@@ -2,7 +2,9 @@ import React from 'react';
 
 import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import EventFooter from '@site/src/components/Events/EventFooter';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import layout from '@site/src/components/Events/EventLayout.module.css';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { SITE_CONSTANTS } from '../../constants';
@@ -110,8 +112,8 @@ export default function GartnerSecurity2026(): React.ReactElement {
 
         {/* What to Expect Section */}
         <section className={styles.offerSection} id="learn-more">
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
+          <div className={layout.container}>
+            <div className={layout.sectionHeader}>
               <h2 className={styles.sectionTitle}>What to Expect</h2>
               <p className={styles.sectionSubtitle}>
                 Tools and frameworks for security leaders building AI governance programs.
@@ -148,19 +150,19 @@ export default function GartnerSecurity2026(): React.ReactElement {
 
         {/* Stats Section */}
         <section className={styles.statsSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.statsGrid}>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</div>
-                <div className={styles.statLabel}>Developers</div>
+                <div className={layout.statLabel}>Developers</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>{SITE_CONSTANTS.FORTUNE_500_COUNT}</div>
-                <div className={styles.statLabel}>Fortune 500 Companies</div>
+                <div className={layout.statLabel}>Fortune 500 Companies</div>
               </div>
-              <div className={styles.stat}>
+              <div className={layout.stat}>
                 <div className={styles.statNumber}>Jun 1-3</div>
-                <div className={styles.statLabel}>National Harbor, MD</div>
+                <div className={layout.statLabel}>National Harbor, MD</div>
               </div>
             </div>
           </div>
@@ -168,13 +170,13 @@ export default function GartnerSecurity2026(): React.ReactElement {
 
         {/* Final CTA */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={layout.container}>
             <div className={styles.ctaContent}>
               <h2 className={styles.ctaTitle}>Missed us at the summit?</h2>
               <p className={styles.ctaText}>
                 Reach out to book a demo or an architecture review with our team.
               </p>
-              <div className={styles.ctaButtons}>
+              <div className={layout.ctaButtons}>
                 <Link to="/contact" className={styles.primaryButton}>
                   Schedule a Meeting
                 </Link>
@@ -186,27 +188,7 @@ export default function GartnerSecurity2026(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );
