@@ -41,6 +41,34 @@ class TestMissingCallable(unittest.TestCase):
 
 
 class TestTracing(unittest.TestCase):
+    def test_bounds_traceparent_before_extraction(self) -> None:
+        propagate = MagicMock()
+        modules = {
+            "opentelemetry.propagate": propagate,
+            "opentelemetry.trace": MagicMock(),
+        }
+        with (
+            patch.dict(sys.modules, modules),
+            patch.multiple(
+                persistent_wrapper, _tracer=MagicMock(), _tracing_enabled=True
+            ),
+        ):
+            for value, expected in (
+                ("x" * 512, {"traceparent": "x" * 512}),
+                ("x" * 513, {}),
+                (42, {}),
+            ):
+                with self.subTest(value=value):
+                    propagate.extract.reset_mock()
+                    args = ["prompt", {}, {"traceparent": value}]
+                    method = MagicMock(return_value={"output": "ok"})
+                    self.assertEqual(
+                        persistent_wrapper._traced_call(method, args, "call_api"),
+                        {"output": "ok"},
+                    )
+                    method.assert_called_once_with(*args)
+                    propagate.extract.assert_called_once_with(expected)
+
     def test_initializes_quietly_and_records_provider_and_usage_attributes(self):
         trace = MagicMock(
             SpanKind=SimpleNamespace(CLIENT="client"),
