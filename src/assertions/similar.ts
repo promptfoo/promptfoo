@@ -2,6 +2,7 @@ import { normalizeMatcherTokenUsage } from '../matchers/shared';
 import { matchesSimilarity } from '../matchers/similarity';
 import invariant from '../util/invariant';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
+import { accumulateAssertionResultTokenUsage } from './assertionsResult';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -57,23 +58,40 @@ export const handleSimilar = async ({
   }
 
   const tokensUsed = normalizeMatcherTokenUsage(undefined);
+  let allCached = true;
+  const withUsage = (result: Omit<GradingResult, 'assertion'>): GradingResult => {
+    // A cached deciding match must not mark earlier live comparisons as cached.
+    const grade = { assertion, ...result, tokensUsed };
+    if (!allCached && result.metadata?.cachedResponse) {
+      const { cachedResponse: _cachedResponse, ...metadata } = result.metadata;
+      grade.metadata = metadata;
+    }
+    return grade;
+  };
   let closest: Omit<GradingResult, 'assertion'> | undefined;
   for (const value of renderedValue) {
     const result = await compare(value);
-    accumulateTokenUsage(tokensUsed, result.tokensUsed);
+    if (result.tokensUsed) {
+      // Derive missing totals in both usage views before applying the comparison's cache flag.
+      const usage = normalizeMatcherTokenUsage(undefined);
+      accumulateTokenUsage(usage, result.tokensUsed);
+      accumulateAssertionResultTokenUsage(tokensUsed, {
+        tokensUsed: usage,
+        metadata: result.metadata,
+      });
+    }
+    allCached &&= result.metadata?.cachedResponse === true;
     // A single match decides both "similar to any" and "not similar to any".
     if (result.pass !== inverse) {
-      return { assertion, ...result, tokensUsed };
+      return withUsage(result);
     }
     if (!closest || (inverse ? result.score < closest.score : result.score > closest.score)) {
       closest = result;
     }
   }
   invariant(closest, 'Similarity result missing');
-  return {
-    assertion,
+  return withUsage({
     ...closest,
-    tokensUsed,
     reason: inverse ? closest.reason : 'None of the provided values met the similarity threshold',
-  };
+  });
 };
