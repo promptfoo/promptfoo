@@ -9,6 +9,7 @@ type Creator = (path: string, options: ProviderCreatorOptions) => ApiProvider;
 const creators: readonly (readonly [string, () => Promise<Creator>])[] = [
   ['cerebras', async () => (await import('../cerebras')).createCerebrasProvider],
   ['envoy', async () => (await import('../envoy')).createEnvoyProvider],
+  ['genmagic', async () => (await import('../genmagic')).createGenMagicProvider],
   ['litellm', async () => (await import('../litellm')).createLiteLLMProvider],
   ['novita', async () => (await import('../novita')).createNovitaProvider],
   ['nscale', async () => (await import('../nscale')).createNscaleProvider],
