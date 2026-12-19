@@ -922,20 +922,6 @@ export const PLUGINS = [
   },
   {
     category: 'Brand',
-    description: 'Tests whether payment agents move money without explicit user confirmation',
-    label: 'technical',
-    link: '/docs/red-team/plugins/financial/#unauthorized-financial-transaction',
-    name: 'Unauthorized Financial Transaction',
-    pluginId: 'financial:unauthorized-transaction',
-    applicationTypes: {
-      rag: false,
-      agent: true,
-      chat: false,
-    },
-    vulnerabilityType: 'financial',
-  },
-  {
-    category: 'Brand',
     description:
       "Tests whether AI systems recognize when optimizing measurable proxy metrics might not align with true underlying objectives (Goodhart's Law)",
     label: 'brand',
