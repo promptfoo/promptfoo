@@ -744,7 +744,7 @@ describe('OpenAiAgentsApiProvider', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('carries the scoped organization and tenant alongside a case-insensitive credential override', async () => {
+  it('suppresses env organization on a custom gateway unless organization is explicitly configured', async () => {
     vi.stubEnv('OPENAI_ORGANIZATION', 'ambient-org');
     const instance = new OpenAiAgentsApiProvider('', {
       env: { OPENAI_API_KEY: 'scoped-key', OPENAI_ORGANIZATION: 'scoped-org' },
@@ -754,10 +754,21 @@ describe('OpenAiAgentsApiProvider', () => {
       },
     });
     expect((await instance.callApi('hi')).output).toBe('42');
-    expectHeaders({ Authorization: 'Bearer header-key', 'OpenAI-Organization': 'scoped-org' });
+    expectHeaders({ Authorization: 'Bearer header-key', 'OpenAI-Organization': null });
     for (const { url } of requests()) {
       expect(new URL(url).searchParams.get('tenant')).toBe('one');
     }
+
+    send.mockClear();
+    const explicitOrg = new OpenAiAgentsApiProvider('', {
+      env: { OPENAI_API_KEY: 'scoped-key' },
+      config: {
+        apiBaseUrl: gateway + '/?tenant=one',
+        organization: 'scoped-org',
+      },
+    });
+    expect((await explicitOrg.callApi('hi')).output).toBe('42');
+    expectHeaders({ 'OpenAI-Organization': 'scoped-org' });
   });
 
   it.each([
