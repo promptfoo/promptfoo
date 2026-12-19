@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import {
   buildEvalOutputPromptHash,
-  buildEvalUrlWithSearchParams,
+  buildEvalResultsLocation,
   getHumanRating,
   getNamedMetricTotal,
   getNamedMetricTotals,
@@ -27,25 +27,24 @@ it('writes and reads one-based row and prompt links', () => {
   expect(parseEvalOutputPromptHash('#details-row-1-prompt-2-extra')).toBeNull();
 });
 
-it('uses the live details hash for search updates unless explicitly replaced or cleared', () => {
-  window.history.replaceState({}, '', '/eval/id#details-row-9-prompt-1');
-  const source = { pathname: '/eval/id', search: '?view=report' };
-  const update = (params: URLSearchParams) => params.set('search', 'prompt');
-  expect(buildEvalUrlWithSearchParams(source, update)).toEqual({
-    pathname: '/eval/id',
-    search: '?view=report&search=prompt',
-    hash: '#details-row-9-prompt-1',
-  });
-  expect(
-    buildEvalUrlWithSearchParams({ ...source, hash: '#details-row-3-prompt-1' }, update).hash,
-  ).toBe('#details-row-3-prompt-1');
-  expect(
-    buildEvalUrlWithSearchParams({ ...source, hash: '' }, (params) => params.delete('view')),
-  ).toEqual({
-    pathname: '/eval/id',
-    search: '',
+it('drops stale row hints without reordering or losing unrelated query parameters', () => {
+  window.history.replaceState({}, '', '/eval/id?rowId=2#details-row-9-prompt-1');
+  const search = '?rowId=7&keep=1&search=old&rowId=8&keep=2&search=older';
+  expect(buildEvalResultsLocation('/eval/next', search)).toEqual({
+    pathname: '/eval/next',
+    search: '?keep=1&search=old&keep=2&search=older',
     hash: '',
   });
+  expect(buildEvalResultsLocation('/eval/id', search, { key: 'search', value: 'a & b' })).toEqual({
+    pathname: '/eval/id',
+    search: '?keep=1&search=a+%26+b&keep=2',
+    hash: '',
+  });
+  expect(
+    buildEvalResultsLocation('/eval/id', '?view=report&rowId=1', { key: 'view', value: null })
+      .search,
+  ).toBe('');
+  expect(window.location.href).toContain('/eval/id?rowId=2#details-row-9-prompt-1');
 });
 
 it('keeps cells synchronized while adding and removing the stable row hint', () => {

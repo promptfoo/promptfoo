@@ -105,10 +105,8 @@ afterEach(() => {
 
 const defaults: ComponentProps<typeof ResultsTable> = {
   columnVisibility: {},
-  failureFilter: {},
   filterMode: 'all',
   maxTextLength: 100,
-  onFailureFilterToggle: () => {},
   showStats: true,
   wordBreak: 'break-word',
   zoom: 1,
@@ -175,6 +173,8 @@ describe('prompt summaries', () => {
     expect(within(summary!).getByLabelText('200 ms')).toBeInTheDocument();
     expect(summary).not.toHaveTextContent('filtered');
     expect(screen.getByText('echo').closest('th')).not.toHaveTextContent(/Cost:|Tokens:/);
+    expect(screen.getByText('echo').closest('th')).toHaveTextContent('0.00% passing (0/0 cases)');
+    expect(screen.getByText('errors').closest('th')).toHaveTextContent('0.00% passing (0/0 cases)');
     for (const id of ['echo', 'zero', 'errors']) {
       expect(screen.getByText(id).closest('th')).not.toHaveTextContent('Asserts:');
     }
@@ -286,11 +286,19 @@ describe('prompt summaries', () => {
     expect(empty.closest('th')).toHaveTextContent('0/0 filtered, 5/10 total');
     expect(failed.closest('th')).toHaveTextContent('0/2 filtered, 3/3 total');
     expect(failed.closest('.success-0')).toBeInTheDocument();
-    const partial: Partial<PromptMetrics>[] = [{ testPassCount: 2 }, { testFailCount: 1 }];
+    const partial: Partial<PromptMetrics>[] = [
+      { testPassCount: 2 },
+      { testFailCount: 2, testErrorCount: 9, totalLatencyMs: 300, tokenUsage: { total: 60 } },
+    ];
     act(() => store.setState({ filteredMetrics: partial as PromptMetrics[] }));
     const headings = screen.getAllByText(/% passing/).map((rate) => rate.closest('th'));
     expect(headings[0]).toHaveTextContent('100.00% passing (2/2 filtered, 5/8 total)');
     expect(headings[1]).toHaveTextContent('50.00% passing (5/10 cases)');
+    expect(headings[1]).toHaveTextContent('Avg Latency: 200ms(150ms filtered)');
+    expect(headings[1]).toHaveTextContent('Avg Tokens: 100(30 filtered)');
+    expect(headings[2]).toHaveTextContent('100.00% passing (3/3 cases)');
+    act(() => store.setState({ filteredMetrics: null }));
+    expect(screen.getByText('62.50% passing').closest('th')).toHaveTextContent('5/8 cases');
   });
 
   it('uses each prompt’s graded count or weight despite provider errors and ungraded columns', () => {
@@ -394,8 +402,14 @@ describe('row navigation', () => {
     await userEvent.click(dialog.getByRole('button', { name: 'llm-rubric - Full Grading Prompt' }));
     expect(dialog.getByText('Does the answer mention Lima?')).toBeVisible();
     await userEvent.keyboard('{Escape}');
-    const cell = within(screen.getByText('Fresh answer').closest('td')!);
-    await userEvent.click(cell.getByRole('button', { name: details }));
+    const cell = () => within(screen.getByText('Fresh answer').closest('td')!);
+    await userEvent.click(cell().getByRole('button', { name: 'Edit comment' }));
+    await userEvent.type(screen.getByRole('textbox'), 'Review');
+    await userEvent.click(button('Save'));
+    const page = store.getState().table!.body;
+    expect(page[0]).toEqual(before);
+    expect(page[1].outputs[1].gradingResult?.comment).toBe('Review');
+    await userEvent.click(cell().getByRole('button', { name: details }));
     expect(location.hash).toBe('#details-row-108-prompt-2');
     expect(location.search).toBe('?rowId=52');
   });
@@ -441,7 +455,7 @@ describe('row navigation', () => {
     const view = renderTable(table, { filterMode: 'failures' });
     await waitFor(() => expect(offsets().pop()).toBe('50'));
     view.rerender(ui());
-    await waitFor(() => expect(offsets().pop()).toBe('0'));
+    await waitFor(() => expect(offsets()).toEqual(['50', '0']));
     expect(location.search).toBe('?keep=yes');
     visit('/?rowId=1&keep=yes');
     await next();
@@ -890,6 +904,44 @@ describe('variable cells', () => {
     const cell = screen.getAllByRole('cell')[0];
     expect(within(cell).getByRole('img')).toHaveAttribute('src', image);
     expect(cell).toHaveTextContent('Original (image text): Read the map');
+  });
+
+  it('finds an image in later transform data without adding injection OCR to a transform column', () => {
+    const transformed = (prompt: string) => ({
+      ...output,
+      metadata: { transformDisplayVars: { prompt } },
+    });
+    const data = variables([], [], [transformed(''), transformed(image)], {
+      originalText: 'Injection OCR',
+    });
+    renderTable(data);
+    const cell = screen.getAllByRole('cell')[0];
+    expect(within(cell).getByRole('img')).toHaveAttribute('src', image);
+    expect(cell).not.toHaveTextContent('Injection OCR');
+  });
+
+  it('opens only the clicked copy of an image and closes it when its source changes', async () => {
+    const files = { photo: { path: 'input.png', type: 'image', format: 'png' } };
+    const data = (photo: string) =>
+      variables(
+        ['raw', 'photo'],
+        [image, photo],
+        [{ ...output, metadata: { [FILE_METADATA_KEY]: files } }],
+      );
+    renderTable(data(image));
+    const open = () => userEvent.click(screen.getByAltText('Input image'));
+    await open();
+    const preview = screen.getByAltText('Lightbox');
+    expect(preview.closest('td')).toHaveTextContent('input.png');
+    act(() => store.setState({ table: data(image) }));
+    expect(screen.getByAltText('Lightbox')).toBe(preview);
+    await userEvent.click(preview);
+    expect(screen.queryByAltText('Lightbox')).toBeNull();
+    await open();
+    act(() => store.setState({ table: data('YWJj') }));
+    expect(screen.queryByAltText('Lightbox')).toBeNull();
+    await open();
+    expect(screen.getByAltText('Lightbox')).toHaveAttribute('src', 'data:image/png;base64,YWJj');
   });
 
   it('renders input files with their paths, keeping unplayable local audio as text', async () => {

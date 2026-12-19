@@ -2,7 +2,11 @@ import { ShiftKeyProvider } from '@app/contexts/ShiftKeyContext';
 import EvalCreatorPage from '@app/pages/eval-creator/page';
 import { useStore as useEditorStore } from '@app/stores/evalConfig';
 import { deferred } from '@app/tests/apiMocks';
-import { mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
+import {
+  mockBrowserProperty,
+  mockDocumentExecCommand,
+  mockWindowOpen,
+} from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -482,24 +486,26 @@ it('preserves the deep link and history until a search changes the visible rows'
   await waitFor(() => expect(router.state.location.search).toBe('?mode=failures'));
 });
 
+it('keeps the current page until the selected filter mode changes', async () => {
+  mockBrowserProperty(window, 'scrollTo', vi.fn());
+  const fetchEvalData = vi.fn();
+  useTableStore.setState({ totalResultsCount: 51, filteredResultsCount: 51, fetchEvalData });
+  const router = renderView([], '/eval/current?mode=failures&keep=yes');
+  await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+  expect(fetchEvalData.mock.lastCall?.[1]).toMatchObject({ filterMode: 'failures', pageIndex: 1 });
+  await userEvent.click(screen.getByRole('button', { name: 'Failures', pressed: true }));
+  expect(fetchEvalData).toHaveBeenCalledOnce();
+  await userEvent.click(screen.getByRole('button', { name: 'Passes' }));
+  expect(router.state.location.search).toBe('?mode=passes&keep=yes');
+  expect(fetchEvalData).toHaveBeenCalledTimes(2);
+  expect(fetchEvalData.mock.lastCall?.[1]).toMatchObject({ filterMode: 'passes', pageIndex: 0 });
+});
+
 it('omits an incomplete plugin badge and labels an exclusion', () => {
-  const { filters } = useTableStore.getState();
-  const plugin = {
-    type: 'plugin',
-    operator: 'not_equals',
-    logicOperator: 'and',
-    sortIndex: 0,
-  } as const;
-  useTableStore.setState({
-    filters: {
-      ...filters,
-      appliedCount: 1,
-      values: {
-        draft: { ...plugin, id: 'draft', value: null as unknown as string },
-        active: { ...plugin, id: 'active', value: 'Custom' },
-      },
-    },
-  });
+  const { addFilter } = useTableStore.getState();
+  const plugin = { type: 'plugin', operator: 'not_equals' } as const;
+  addFilter({ ...plugin, value: null as unknown as string });
+  addFilter({ ...plugin, value: 'Custom' });
   renderView();
   expect(screen.getByText(/^Plugin !=/)).toHaveTextContent('Plugin != Custom');
 });

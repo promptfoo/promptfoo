@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import CustomMetrics from './CustomMetrics';
 import { useTableStore as store } from './store';
 
-const filters = () => Object.values(store.getState().filters.values);
+const filters = () => store.getState().filters.values;
 const button = (name: string) => screen.getByRole('button', { name });
 beforeEach(() => {
   store.setState(store.getInitialState(), true);

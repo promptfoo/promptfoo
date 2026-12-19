@@ -13,14 +13,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { cn } from '@app/lib/utils';
 import { Columns3, Eye, EyeOff } from 'lucide-react';
 
-interface ColumnData {
+export interface ColumnData {
+  varName?: string;
   value: string;
   label: string;
   group?: string;
   description?: string;
 }
 
-interface ColumnSelectorProps {
+export interface ColumnSelectorProps {
   columnData: ColumnData[];
   selectedColumns: string[];
   onChange: (selectedColumns: string[]) => void;
@@ -45,7 +46,7 @@ export const ColumnSelector = ({ columnData, selectedColumns, onChange }: Column
 
   // Get all variable columns
   const variableColumns = columnData
-    .filter((col) => col.value.startsWith('Variable'))
+    .filter((col) => col.varName !== undefined)
     .map((col) => col.value);
 
   // Check if all variables are currently visible
@@ -53,20 +54,11 @@ export const ColumnSelector = ({ columnData, selectedColumns, onChange }: Column
     variableColumns.length > 0 && variableColumns.every((col) => selectedColumns.includes(col));
 
   const handleToggleVariables = () => {
-    if (variablesVisible) {
-      // Hide all variables - keep non-variable columns
-      const newSelected = selectedColumns.filter((col) => !col.startsWith('Variable'));
-      onChange(newSelected);
-    } else {
-      // Show all variables - add all variable columns that aren't already selected
-      const newSelected = [...selectedColumns];
-      variableColumns.forEach((col) => {
-        if (!newSelected.includes(col)) {
-          newSelected.push(col);
-        }
-      });
-      onChange(newSelected);
-    }
+    onChange(
+      variablesVisible
+        ? selectedColumns.filter((value) => !variableColumns.includes(value))
+        : [...new Set([...selectedColumns, ...variableColumns])],
+    );
   };
 
   // Group columns by their group property

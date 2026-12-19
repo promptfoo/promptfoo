@@ -47,22 +47,6 @@ function indexedRowsEqual<TData>(indexedRows: Map<number, TData>, rows: TData[] 
   return true;
 }
 
-function findFirstChangedIndex<TData>(previousRows: TData[] = [], nextRows: TData[] = []) {
-  const sharedLength = Math.min(previousRows.length, nextRows.length);
-
-  for (let index = 0; index < sharedLength; index += 1) {
-    if (previousRows[index] !== nextRows[index]) {
-      return index;
-    }
-  }
-
-  if (previousRows.length !== nextRows.length) {
-    return sharedLength;
-  }
-
-  return -1;
-}
-
 export function useServerVirtualizedRows<TData>({
   initialRows = EMPTY_INITIAL_ROWS,
   rowCount,
@@ -80,7 +64,6 @@ export function useServerVirtualizedRows<TData>({
   rowsByIndexRef.current = rowsByIndex;
   const loadingIndexesRef = React.useRef(loadingIndexes);
   loadingIndexesRef.current = loadingIndexes;
-  const hasMountedRef = React.useRef(false);
   const initialRowsRef = React.useRef(initialRows);
   const rowCountRef = React.useRef(rowCount);
   const resetKeyRef = React.useRef(resetKey);
@@ -88,12 +71,6 @@ export function useServerVirtualizedRows<TData>({
   const resetGenerationRef = React.useRef(0);
 
   React.useEffect(() => {
-    if (!hasMountedRef.current) {
-      hasMountedRef.current = true;
-      resetKeyRef.current = resetKey;
-      return;
-    }
-
     if (Object.is(resetKeyRef.current, resetKey)) {
       return;
     }
@@ -117,12 +94,21 @@ export function useServerVirtualizedRows<TData>({
       return;
     }
 
-    const firstChangedIndex = findFirstChangedIndex(previousInitialRows, initialRows);
-    const rowCountChanged = previousRowCount !== rowCount;
-    if (firstChangedIndex === -1 && !rowCountChanged) {
+    const sharedLength = Math.min(previousInitialRows.length, initialRows.length);
+    let invalidationIndex = 0;
+    while (
+      invalidationIndex < sharedLength &&
+      previousInitialRows[invalidationIndex] === initialRows[invalidationIndex]
+    ) {
+      invalidationIndex++;
+    }
+    if (
+      invalidationIndex === initialRows.length &&
+      previousInitialRows.length === initialRows.length &&
+      previousRowCount === rowCount
+    ) {
       return;
     }
-    const invalidationIndex = firstChangedIndex === -1 ? initialRows.length : firstChangedIndex;
 
     resetGenerationRef.current += 1;
     setLoadingIndexes((prev) => {
@@ -139,22 +125,10 @@ export function useServerVirtualizedRows<TData>({
       return next.size === prev.size ? prev : next;
     });
 
-    setRowsByIndex((prev) => {
-      if (prev.size === 0) {
-        return indexedRowsEqual(prev, initialRows) ? prev : indexRows(initialRows);
-      }
-
-      const next = new Map<number, TData>();
-      for (const [index, row] of prev) {
-        if (index < invalidationIndex) {
-          next.set(index, row);
-        }
-      }
-      initialRows.forEach((row, index) => {
-        next.set(index, row);
-      });
-      return next;
-    });
+    // The seed replaces the entire retained prefix. Later pages are stale.
+    setRowsByIndex((prev) =>
+      prev.size === 0 && initialRows.length === 0 ? prev : indexRows(initialRows),
+    );
   }, [initialRows, rowCount]);
 
   const loadRows = React.useCallback(

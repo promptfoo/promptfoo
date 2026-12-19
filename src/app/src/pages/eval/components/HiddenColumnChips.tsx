@@ -2,15 +2,9 @@ import { Badge } from '@app/components/ui/badge';
 import { cn } from '@app/lib/utils';
 import { EyeOff } from 'lucide-react';
 
-interface ColumnData {
-  value: string;
-  label: string;
-}
+import type { ColumnSelectorProps } from './ColumnSelector';
 
-interface HiddenColumnChipsProps {
-  columnData: ColumnData[];
-  selectedColumns: string[];
-  onChange: (selectedColumns: string[]) => void;
+interface HiddenColumnChipsProps extends ColumnSelectorProps {
   className?: string;
 }
 

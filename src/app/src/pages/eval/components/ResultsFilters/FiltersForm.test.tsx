@@ -7,7 +7,7 @@ import FiltersForm from './FiltersForm';
 
 const get = useTableStore.getState;
 const options = () => screen.getAllByRole('option').map((option) => option.textContent);
-const filters = () => Object.values(get().filters.values);
+const filters = () => get().filters.values;
 const request = vi.fn<typeof fetch>();
 
 beforeEach(() => {
@@ -53,9 +53,15 @@ it('applies a free metadata key, clears its value for exists and removes the las
   expect(get().filters.appliedCount).toBe(0);
   await userEvent.type(screen.getByPlaceholderText('Enter plugin value...'), 'me');
   expect(filters()).toMatchObject([{ type: 'metadata', field: 'plugin', value: 'me' }]);
+  await userEvent.clear(key);
+  expect(get().filters.appliedCount).toBe(0);
+  expect(screen.getByPlaceholderText('Select a key first')).toHaveValue('');
+  await userEvent.type(key, 'owner');
+  expect(get().filters.appliedCount).toBe(1);
+  expect(screen.getByPlaceholderText('Enter owner value...')).toHaveValue('me');
   await choose('equals', 'exists');
-  expect(screen.queryByPlaceholderText('Enter plugin value...')).not.toBeInTheDocument();
-  expect(filters()).toMatchObject([{ field: 'plugin', operator: 'exists', value: '' }]);
+  expect(screen.queryByPlaceholderText('Enter owner value...')).not.toBeInTheDocument();
+  expect(filters()).toMatchObject([{ field: 'owner', operator: 'exists', value: '' }]);
   expect(screen.getByRole('button', { name: /Filters\s*1/ })).toBeVisible();
   await userEvent.clear(key);
   expect(get().filters.appliedCount).toBe(0);
@@ -89,6 +95,34 @@ it('fetches keys when switching to metadata and suggests values for the selected
   expect(Array.from(input.list!.options, (o) => o.value)).toEqual(['billing', 'payments']);
 });
 
+it('keeps current suggestions when a previous evaluation responds late', async () => {
+  const { promise, resolve } = deferred<Response>();
+  request.mockReturnValueOnce(promise);
+  const previous = get().fetchMetadataValues('previous', 'owner');
+  await loadFilters();
+  request.mockResolvedValueOnce(Response.json({ values: ['current'] }));
+  get().addFilter({ type: 'metadata', field: 'owner', operator: 'equals', value: '' });
+  await open();
+  await act(async () => {
+    resolve(Response.json({ values: ['stale'] }));
+    await previous;
+  });
+  const input = screen.getByPlaceholderText<HTMLInputElement>('Enter owner value...');
+  expect(Array.from(input.list!.options, (o) => o.value)).toEqual(['current']);
+});
+
+it('retries a failed suggestion lookup on focus even for prototype keys', async () => {
+  request.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  get().addFilter({ type: 'metadata', field: 'constructor', operator: 'equals', value: '' });
+  await open();
+  const input = screen.getByPlaceholderText<HTMLInputElement>('Enter constructor value...');
+  expect(input).toHaveClass('border-destructive');
+  request.mockResolvedValueOnce(Response.json({ values: ['bob'] }));
+  await userEvent.click(input);
+  expect(Array.from(input.list!.options, (o) => o.value)).toEqual(['bob']);
+  expect(input).not.toHaveClass('border-destructive');
+});
+
 it('keeps manual key entry available on a failed lookup', async () => {
   request.mockResolvedValueOnce(Response.json({}, { status: 503 }));
   await get().fetchMetadataKeys('current');
@@ -105,9 +139,16 @@ it('starts with a metric when available and applies decimal comparisons', async 
   ]);
   await open();
   expect(filters()).toMatchObject([{ type: 'metric', value: '' }]);
+  request.mockClear();
   await openSelection('Choose metric...');
   expect(options()).toEqual(['bleu.score', 'precision']);
   await userEvent.click(screen.getByRole('option', { name: 'precision' }));
+  const defaultInput = screen.getByPlaceholderText('0.0');
+  await userEvent.type(defaultInput, '0.5');
+  expect(filters()).toMatchObject([
+    { type: 'metric', field: 'precision', operator: 'eq', value: '0.5' },
+  ]);
+  await userEvent.clear(defaultInput);
   await userEvent.click(screen.getAllByRole('combobox')[2]);
   await userEvent.click(screen.getByRole('option', { name: '≥' }));
   const input = screen.getByPlaceholderText('0.0');
@@ -120,7 +161,24 @@ it('starts with a metric when available and applies decimal comparisons', async 
   await choose('≥', 'is defined');
   expect(screen.queryByPlaceholderText('0.0')).not.toBeInTheDocument();
   expect(filters()).toMatchObject([{ field: 'precision', operator: 'is_defined', value: '' }]);
+  expect(request).not.toHaveBeenCalled();
   expect(get().filters.appliedCount).toBe(1);
+});
+
+it('does not carry a field or unsupported operator between metadata and metric filters', async () => {
+  await loadFilters(undefined, [{ metrics: { namedScores: { precision: 1 } } }]);
+  useTableStore.setState({ metadataKeys: ['owner'] });
+  get().addFilter({ type: 'metadata', field: 'owner', operator: 'exists', value: '' });
+  await open();
+  request.mockClear();
+  await choose('Metadata', 'Metric');
+  expect(filters()).toMatchObject([{ operator: 'is_defined', field: undefined, value: '' }]);
+  expect(get().filters.appliedCount).toBe(0);
+  await choose('Choose metric...', 'precision');
+  await choose('Metric', 'Metadata');
+  expect(filters()).toMatchObject([{ operator: 'equals', field: undefined, value: '' }]);
+  expect(screen.getByPlaceholderText('Select a key first')).toBeDisabled();
+  expect(request).not.toHaveBeenCalled();
 });
 
 it('maps red-team option labels to IDs, resets incompatible values and disables a selected policy', async () => {
@@ -175,6 +233,9 @@ it('changes logic for all filters and removes only the selected row before clear
   await choose('and', 'or');
   await userEvent.click(screen.getByRole('button', { name: 'Add filter' }));
   expect(filters().map((f) => f.logicOperator)).toEqual(['or', 'or', 'or']);
+  const operators = screen.getAllByRole('combobox').filter((el) => el.textContent === 'or');
+  expect(operators[0]).toBeEnabled();
+  expect(operators[1]).toBeDisabled();
   expect(screen.getByRole('button', { name: /Filters\s*2/ })).toBeVisible();
   // Each row ends in an unlabelled remove button.
   await userEvent.click(screen.getAllByRole('button', { name: '' })[1]);
