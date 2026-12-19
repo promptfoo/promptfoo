@@ -748,9 +748,9 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-// Preserve predicate source only in the hash input, including nested assertion sets.
-function serializeAssertionsForHash(assertions: AtomicTestCase['assert']) {
-  const serialized = safeJsonStringify(assertions, false, (value) =>
+// Preserve nested callbacks only in the hash input, never in stored configuration.
+function serializeForHash(input: unknown) {
+  const serialized = safeJsonStringify(input, false, (value) =>
     typeof value === 'function'
       ? { functionSource: Function.prototype.toString.call(value) }
       : value,
@@ -774,7 +774,9 @@ export function rememberConversationTurn(turn: object, inputHash: string) {
 // Some adapters keep settings private. Retain only their digest on the result.
 export function hashPrivateProviderConfig(provider: ApiProvider) {
   const config = getTargetDefaults(provider.getFingerprintConfig?.());
-  return config === undefined ? undefined : hash('sha256', stableStringify(sanitizeForDb(config)));
+  return config === undefined
+    ? undefined
+    : hash('sha256', stableStringify(serializeForHash(config)));
 }
 
 // A row can call a different target from the suite column. Snapshot only its
@@ -789,7 +791,7 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
     label: target.label,
     config: getTargetDefaults(target.getFingerprintConfig?.() ?? target.config),
   };
-  const rowProviderHash = hash('sha256', stableStringify(sanitizeForDb(identity)));
+  const rowProviderHash = hash('sha256', stableStringify(serializeForHash(identity)));
   return {
     ...serializeResultProviderRefs(result),
     metadata: {
@@ -802,8 +804,7 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
   };
 }
 
-// Keep the original input identity only when redaction would lose it. Never store
-// the original values alongside the sanitized test case.
+// Keep digests for inputs that redaction or export can remove.
 export function sanitizeResultInputs({
   provider,
   testCase,
@@ -827,7 +828,7 @@ export function sanitizeResultInputs({
   } = {};
   const overrides = getTargetOverrides(prompt.config);
   if (!isDeepStrictEqual(overrides, getTargetOverrides(sanitizedPrompt.config))) {
-    hashes.targetOverridesHash = hash('sha256', stableStringify(sanitizeForDb(overrides)));
+    hashes.targetOverridesHash = hash('sha256', stableStringify(serializeForHash(overrides)));
   }
   // Runtime history is absent from the stored test case. Keep turn order and
   // repeated inputs, but exclude generated responses and provider metadata.
@@ -840,21 +841,15 @@ export function sanitizeResultInputs({
     hashes.conversationInputsHash = hash('sha256', stableStringify(sanitizeForDb(inputs)));
   }
   // The adapter snapshot can include resolved settings absent from the public config.
-  if (
-    typeof metadata?.__promptfoo?.providerConfigHash !== 'string' &&
-    provider?.config &&
-    !isDeepStrictEqual(provider.config, sanitizedProvider.config)
-  ) {
+  // JSON export omits even unredacted provider configs.
+  if (typeof metadata?.__promptfoo?.providerConfigHash !== 'string' && provider?.config) {
     hashes.providerConfigHash = hash(
       'sha256',
-      stableStringify(sanitizeForDb(getTargetDefaults(provider.config))),
+      stableStringify(serializeForHash(getTargetDefaults(provider.config))),
     );
   }
   if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
-    hashes.testAssertionsHash = hash(
-      'sha256',
-      stableStringify(serializeAssertionsForHash(testCase.assert)),
-    );
+    hashes.testAssertionsHash = hash('sha256', stableStringify(serializeForHash(testCase.assert)));
   }
   if (!isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
     hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));

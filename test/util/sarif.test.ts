@@ -6,6 +6,7 @@ import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { HttpProvider } from '../../src/providers/http';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
 import { OpenClawToolInvokeProvider } from '../../src/providers/openclaw/tools';
@@ -122,6 +123,18 @@ describe('createSarifLog', () => {
   });
 
   describe.each([
+    [
+      'HTTP request callback',
+      (model: string) =>
+        new HttpProvider('https://agent.example/api', {
+          config: {
+            transformRequest:
+              model === 'private-a'
+                ? () => ({ body: { model: 'private-a' } })
+                : () => ({ body: { model: 'private-b' } }),
+          },
+        }),
+    ],
     [
       'exec',
       (model: string, index: number) =>
@@ -696,6 +709,45 @@ describe('createSarifLog', () => {
       expect(JSON.stringify(log)).not.toMatch(/rendered-|{{input}}/);
     },
   );
+
+  it.each([false, true])(
+    'distinguishes HTTP request callbacks (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      const callbacks = [
+        () => ({ body: { model: 'backend-a' } }),
+        () => ({ body: { model: 'backend-b' } }),
+      ];
+      for (const [promptIdx, transformRequest] of callbacks.entries()) {
+        const provider = { id: 'https://agent.example/api', config: { transformRequest } };
+        await add(record, failedAssertion('equals', { promptIdx, provider }));
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(new Set(hashes).size).toBe(2);
+      expect(JSON.stringify([log, await record.getResults()])).not.toContain('backend-');
+    },
+  );
+
+  it('preserves HTTP model fingerprints across JSON export and import', async () => {
+    const record = await Eval.create({}, []);
+    const imported = await Eval.create({}, []);
+    for (const [promptIdx, model] of ['backend-a', 'backend-b'].entries()) {
+      const provider = { id: 'https://agent.example/api', config: { body: { model } } };
+      await add(record, failedAssertion('equals', { promptIdx, provider }));
+    }
+    for (const row of await record.getResults()) {
+      expect(row).toBeInstanceOf(EvalResult);
+      const exported = (row as EvalResult).toEvaluateResult(undefined, { forExport: true });
+      expect(exported.provider).not.toHaveProperty('config');
+      await imported.addResult(JSON.parse(JSON.stringify(exported)));
+    }
+    const fingerprints = async (evaluation: Eval) =>
+      (await createSarifLog(evaluation)).runs[0].results.map((row) => row.partialFingerprints);
+    const original = await fingerprints(record);
+    expect(original[0]).not.toEqual(original[1]);
+    expect(await fingerprints(imported)).toEqual(original);
+  });
 
   it.each([false, true])(
     'distinguishes target configurations at one URL (persisted: %s)',
