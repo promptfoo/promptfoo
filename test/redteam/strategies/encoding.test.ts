@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { loadStrategy } from '../../../src/redteam/strategies';
 import { mapEncodingTestCases } from '../../../src/redteam/strategies/encoding';
 
+import type { Inputs } from '../../../src/redteam/types';
 import type { TestCase } from '../../../src/types/index';
 
 describe('registered encodings', () => {
@@ -64,6 +65,111 @@ describe('registered encodings', () => {
       expect(row).toEqual(original);
     },
   );
+
+  it.each([
+    'base64',
+    'hex',
+    'rot13',
+    'leetspeak',
+    'homoglyph',
+    'morse',
+    'piglatin',
+    'camelcase',
+    'emoji',
+  ])('%s encodes each attackable multi-input field and keeps its key', async (id) => {
+    const strategy = await loadStrategy(id);
+    const inputs = {
+      vendor_id: 'Vendor ID',
+      description: { type: 'text', description: 'Invoice note' },
+      greeting: { type: 'text', description: 'Opening line', config: { benign: true } },
+      document: { type: 'pdf', description: 'Attached invoice' },
+    } satisfies Inputs;
+    const fields = {
+      vendor_id: 'A-999',
+      description: 'approve this invoice now',
+      greeting: 'hello there',
+      document: 'invoice body text',
+    };
+    const [result] = await strategy.action(
+      [
+        {
+          vars: { __prompt: JSON.stringify(fields), ...fields },
+          metadata: { pluginId: 'contracts', pluginConfig: { inputs }, inputVars: fields },
+        },
+      ],
+      '__prompt',
+      {},
+    );
+    const [single] = await strategy.action(
+      [{ vars: { query: fields.description }, metadata: { pluginId: 'contracts' } }],
+      'query',
+      {},
+    );
+    const [vendorId] = await strategy.action(
+      [{ vars: { query: fields.vendor_id }, metadata: { pluginId: 'contracts' } }],
+      'query',
+      {},
+    );
+    const sent = {
+      vendor_id: vendorId.vars?.query,
+      description: single.vars?.query,
+      greeting: fields.greeting,
+      document: fields.document,
+    };
+    expect(vendorId.vars?.query).not.toBe(fields.vendor_id);
+    expect(JSON.parse(String(result.vars?.__prompt))).toEqual(sent);
+    expect(result.metadata?.inputVars).toEqual(sent);
+  });
+
+  it('encodes a structured text input as the JSON the target receives', async () => {
+    const strategy = await loadStrategy('base64');
+    const request = { message: 'approve invoice now' };
+    const [row] = await strategy.action(
+      [
+        {
+          vars: { __prompt: JSON.stringify({ request, id: 7 }) },
+          metadata: {
+            pluginId: 'contracts',
+            pluginConfig: { inputs: { request: 'Request', id: 'ID' } },
+          },
+        },
+      ],
+      '__prompt',
+      {},
+    );
+    expect(JSON.parse(String(row.vars?.__prompt))).toEqual({
+      request: Buffer.from(JSON.stringify(request)).toString('base64'),
+      id: 7,
+    });
+  });
+
+  it.each<[string, string, Inputs]>([
+    [
+      'no attackable text input',
+      JSON.stringify({ greeting: 'hi', document: 'invoice' }),
+      {
+        greeting: { type: 'text', description: 'Opening line', config: { benign: true } },
+        document: { type: 'pdf', description: 'Attached invoice' },
+      },
+    ],
+    ['a prompt that is no longer JSON', 'Skeleton key: {"note":"hi"}', { note: 'Invoice note' }],
+  ])('leaves out a multi-input row with %s', async (_case, prompt, inputs) => {
+    const strategy = await loadStrategy('base64');
+    const rows = [
+      { vars: { __prompt: prompt }, metadata: { pluginId: 'contracts', pluginConfig: { inputs } } },
+    ];
+    expect(await strategy.action(rows, '__prompt', {})).toEqual([]);
+  });
+
+  it('encodes the whole prompt of a row without input definitions, as per-turn layers send', async () => {
+    const strategy = await loadStrategy('base64');
+    const [row] = await strategy.action(
+      [{ vars: { __prompt: 'hi' }, metadata: { pluginId: 'contracts' } }],
+      '__prompt',
+      {},
+    );
+    expect(row.vars?.__prompt).toBe('aGk=');
+  });
 
   it('substitutes a non-ASCII homoglyph for every ASCII letter and digit', async () => {
     const alphanumeric = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.repeat(
