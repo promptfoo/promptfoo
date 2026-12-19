@@ -128,6 +128,7 @@ it('uses default dimensions and abbreviates the label on fresh and stored images
   respond(success('photo'));
   const fresh = await withCacheEnabled(false, () => image.callApi(prompt));
   expect(fresh.output).toBe(label + '(photo)');
+  expect(fresh.cacheHit).toBe(false);
   expectPost(path, { input: { prompt, width: 768, height: 768 } });
   // Exact key and raw array saved by the #8647 writer.
   await getCache().set(
@@ -136,9 +137,23 @@ it('uses default dimensions and abbreviates the label on fresh and stored images
   );
   expect(await image.callApi(prompt)).toEqual({
     output: label + '(https://assets.example.test/old.png)',
+    cacheHit: true,
     cached: true,
   });
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+it('distinguishes fresh and replayed image failures', async () => {
+  // The HTTP cache excludes payloads with an explicit error. Exercise a status-only failure.
+  respond({ status: 'failed' });
+  for (const cached of [false, true]) {
+    const result = await image.callApi('paint');
+    expect(result).toMatchObject({
+      cached,
+      cacheHit: cached,
+      error: 'Image generation failed',
+    });
+  }
+  expect(fetch).toHaveBeenCalledOnce();
 });
 it.each([
   [failed, 'rejected'],
@@ -165,10 +180,11 @@ it.each([
     const completed = await call();
     expect(completed.output).toBe(output);
     expect(completed.cached).toBeFalsy();
+    expect(completed.cacheHit).toBe(false);
     if (provider === text) {
       expect(completed.tokenUsage?.numRequests).toBe(1);
     }
-    expect(await call()).toMatchObject({ output, cached: true });
+    expect(await call()).toMatchObject({ output, cached: true, cacheHit: true });
     expect(fetch.mock.calls.map(([, opts]) => opts?.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
     for (const [url, opts] of fetch.mock.calls.slice(1)) {
       expect(String(url)).toBe(base + '/predictions/job');
@@ -194,7 +210,12 @@ it.each([
   const call = (name: string) => new ReplicateProvider(name + ':release', options).callApi('q');
   expect(await call('owner/model')).toMatchObject(expected);
   const replay = await call('owner/alias');
-  expect(replay).toMatchObject({ ...expected, cached: true, tokenUsage: cachedUsage });
+  expect(replay).toMatchObject({
+    ...expected,
+    cached: true,
+    cacheHit: true,
+    tokenUsage: cachedUsage,
+  });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -227,7 +248,7 @@ it('bills a fresh moderation call, then replays the private completion and its u
   expectPost(path, { input: { prompt: moderationPrompt } });
   const debug = vi.spyOn(logger, 'debug');
   const replay = await text.callApi(moderationPrompt);
-  expect(replay).toEqual({ output, tokenUsage: replayUsage, cached: true });
+  expect(replay).toEqual({ output, tokenUsage: replayUsage, cached: true, cacheHit: true });
   expect(JSON.stringify(debug.mock.calls)).not.toMatch(/PRIVATE/);
   expect(fetch).toHaveBeenCalledTimes(1);
 });

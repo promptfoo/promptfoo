@@ -55,7 +55,7 @@ module.exports = class OpenAIProvider {
       return { error: 'OPENAI_API_KEY is required' };
     }
 
-    const { data } = await promptfoo.cache.fetchWithCache(
+    const { data, cached } = await promptfoo.cache.fetchWithCache(
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
@@ -75,6 +75,7 @@ module.exports = class OpenAIProvider {
     return {
       output: data.choices[0].message.content,
       tokenUsage: data.usage,
+      cached,
     };
   }
 };
@@ -108,6 +109,8 @@ This provider uses `config.apiKey` first, then the provider and suite overrides 
   ...
 }
 ```
+
+Set `cached: true` when returning a stored response. If a live request is shared between callers and marked `cached` for billing, also set `cacheHit: false` so latency assertions can grade its current elapsed time. Stored replays must set `cacheHit: true` or omit it. Latency assertions reject stored replays.
 
 Return an `error` for failed requests. Omitting `output` or returning `output: null` or `output: undefined` also produces an error, including in red team scans. The literal strings `"null"` and `"undefined"` are response content and are graded normally.
 
