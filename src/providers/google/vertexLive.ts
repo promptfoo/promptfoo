@@ -2,6 +2,7 @@ import { resolveProviderEnv } from '../env';
 import { GoogleAuthManager } from './auth';
 import { GoogleLiveProvider } from './live';
 import { getVertexApiHostForRegion, getVertexModelDefaultRegion } from './shared';
+import { getTranscriptionRegionError } from './transcription';
 
 import type { CompletionOptions } from './types';
 
@@ -30,6 +31,10 @@ export class VertexLiveProvider extends GoogleLiveProvider {
     }
     if (!/^[a-z0-9-]+$/.test(region)) {
       throw new Error('Vertex Live region must be a Google Cloud location ID.');
+    }
+    const regionError = getTranscriptionRegionError(this.modelName, region);
+    if (regionError) {
+      throw new Error(regionError);
     }
 
     let client;

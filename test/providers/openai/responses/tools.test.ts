@@ -119,18 +119,21 @@ describe('Responses tool billing', () => {
     expect((await provider.callApi('Search')).cost).toBe(fee);
   });
 
-  it('charges the effective search tool fee when passthrough replaces preview', async () => {
-    reply({
-      model: 'gpt-4o',
-      output: [search],
-      usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
-    });
-    const provider = responses({
-      tools: [{ type: 'web_search_preview' }],
-      passthrough: { tools: [{ type: 'web_search' }] },
-    });
-    expect((await provider.callApi('Search')).cost).toBeCloseTo(0.01, 10);
-  });
+  it.each(['web_search', 'web_search_2025_08_26'] as const)(
+    'charges the effective search tool fee when %s replaces preview',
+    async (type) => {
+      reply({
+        model: 'gpt-4o',
+        output: [search],
+        usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+      });
+      const provider = responses({
+        tools: [{ type: 'web_search_preview' }],
+        passthrough: { tools: [{ type }] },
+      });
+      expect((await provider.callApi('Search')).cost).toBeCloseTo(0.01, 10);
+    },
+  );
 
   it('bills the served priority tier after requesting flex', async () => {
     reply({

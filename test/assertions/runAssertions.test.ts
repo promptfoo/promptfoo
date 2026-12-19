@@ -5,6 +5,8 @@ import { runAssertions } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
 import { DefaultGradingJsonProvider } from '../../src/providers/openai/defaults';
 import { ReplicateModerationProvider } from '../../src/providers/replicate';
+import * as generation from '../../src/redteam/remoteGeneration';
+import * as remoteGrading from '../../src/remoteGrading';
 import { createMockProvider } from '../factories/provider';
 
 import type { AssertionOrSet, AtomicTestCase, ProviderResponse } from '../../src/types/index';
@@ -266,9 +268,6 @@ describe('runAssertions with PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY', () => {
     expect(await peakConcurrency()).toBe(1);
   });
 });
-
-import * as generation from '../../src/redteam/remoteGeneration';
-import * as remoteGrading from '../../src/remoteGrading';
 
 it.each([
   { type: 'similar', refs: ['far', 'near', 'unused'], pass: true, score: 1 },
