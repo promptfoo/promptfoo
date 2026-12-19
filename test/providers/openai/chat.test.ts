@@ -144,6 +144,7 @@ describe('Chat requests', () => {
     ['gpt-live-transcribe', /Realtime.*session/],
     ['gpt-live-transcribe-2026-09-01', /Realtime.*session/],
     ['gpt-live-1', /openai:live:/],
+    ['gpt-live-1-9999-99-99', /openai:live:/],
     ['gpt-5.3-codex-spark', /only available through openai:codex-sdk/],
   ] as const)('rejects a prompt override to %s before dispatch', async (model, diagnostic) => {
     await expect(chat().callApi('Ready?', context({ passthrough: { model } }))).rejects.toThrow(
