@@ -102,4 +102,39 @@ describe('trace-span-count', () => {
       );
     },
   );
+
+  it.each([1, 2])(
+    'negates the count verdict without changing the measured reason (max %s)',
+    async (max) => {
+      const value = { pattern: 'llm.*', max };
+      const result = await runTraceAssertion({ type: 'not-trace-span-count', value }, trace);
+      expect(result).toMatchObject({ pass: max === 1, score: max === 1 ? 1 : 0 });
+      expect(result.reason).toContain('Found 2 spans');
+      expect(result.reason).toContain('at most ' + max);
+    },
+  );
+
+  it.each([type, 'not-trace-span-count'] as const)(
+    'rejects invalid %s bounds before grading',
+    async (type) => {
+      for (const bounds of [
+        { min: -1 },
+        { max: -1 },
+        { min: 0.5 },
+        { max: 1.5 },
+        { min: NaN },
+        { max: Infinity },
+      ]) {
+        await expect(
+          runTraceAssertion({ type, value: { pattern: '*', ...bounds } }, trace),
+        ).rejects.toThrow('non-negative integer');
+      }
+      await expect(
+        runTraceAssertion({ type, value: { pattern: '*', min: 3, max: 2 } }, trace),
+      ).rejects.toThrow('minimum must not exceed maximum');
+      await expect(runTraceAssertion({ type, value: { pattern: '*', max: 1 } })).rejects.toThrow(
+        'No trace data available',
+      );
+    },
+  );
 });
