@@ -183,13 +183,16 @@ function getProviderName(result: ProjectedEvalResult): string {
  * tests and numbers the sample from zero, so the index of a test changes between runs.
  */
 function getTestIdentity(result: ProjectedEvalResult): string {
+  const description = result.description || result.testCase?.description || '';
   return stableStringify({
-    description: result.description || result.testCase?.description || '',
+    // File readers use these positional labels for otherwise unnamed tests.
+    description: /^Row #[1-9]\d*$/.test(description) ? '' : description,
     vars: result.testVarsHash,
     conversationId: result.conversationId,
     conversationInputs: result.conversationInputsHash,
     options: result.testOptionsHash,
     providerOutput: result.providerOutputHash,
+    rowProvider: result.rowProviderHash,
     assert: result.testAssertionsHash ?? null,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
     strategyId: getMetadataString(result, 'strategyId') ?? null,

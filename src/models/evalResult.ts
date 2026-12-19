@@ -16,6 +16,7 @@ import {
   sanitizeForDb,
   sanitizeGradingResultForDb,
   sanitizeResultInputs,
+  serializeResultForStorage,
   serializeResultProviderRefs,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
@@ -49,7 +50,7 @@ export default class EvalResult {
     opts?: { persist: boolean },
   ) {
     const persist = opts?.persist == null ? true : opts.persist;
-    const serialized = serializeResultProviderRefs(result);
+    const serialized = serializeResultForStorage(result);
     const {
       prompt,
       error,
@@ -139,7 +140,7 @@ export default class EvalResult {
           })
         : result.response;
       processedResults.push({
-        ...serializeResultProviderRefs(result),
+        ...serializeResultForStorage(result),
         response: processedResponse ?? undefined,
       });
     }

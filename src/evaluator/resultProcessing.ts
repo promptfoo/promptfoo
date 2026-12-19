@@ -770,6 +770,27 @@ export function rememberConversationTurn(turn: object, inputHash: string) {
   authoredTurnHashes.set(turn, inputHash);
 }
 
+// A row can call a different target from the suite column. Snapshot only its
+// declared identity before provider serialization removes credentials and methods.
+export function serializeResultForStorage(result: EvaluateResult): EvaluateResult {
+  const target = result.testCase?.provider;
+  if (!isApiProvider(target)) {
+    return serializeResultProviderRefs(result);
+  }
+  const identity = { id: target.id(), label: target.label, config: target.config };
+  const rowProviderHash = hash('sha256', stableStringify(sanitizeForDb(identity)));
+  return {
+    ...serializeResultProviderRefs(result),
+    metadata: {
+      ...result.metadata,
+      [PROMPTFOO_METADATA_KEY]: {
+        ...asRecord(result.metadata?.[PROMPTFOO_METADATA_KEY]),
+        rowProviderHash,
+      },
+    },
+  };
+}
+
 // Keep the original input identity only when redaction would lose it. Never store
 // the original values alongside the sanitized test case.
 export function sanitizeResultInputs({

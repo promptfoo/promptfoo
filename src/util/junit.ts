@@ -175,6 +175,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     promptIdx: projected.promptIdx,
     provider: projected.provider,
     providerConfigHash,
+    rowProviderHash: needsSarifFields ? stored?.rowProviderHash : undefined,
     score: projected.score,
     success: projected.success,
     testCase: projected.testCase,

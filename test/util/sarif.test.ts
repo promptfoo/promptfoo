@@ -9,6 +9,7 @@ import EvalResult from '../../src/models/evalResult';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
 import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
+import { readStandaloneTestsFile } from '../../src/util/testCaseReader';
 import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
 
@@ -53,6 +54,67 @@ describe('createSarifLog', () => {
     const record = await Eval.create({}, []);
     record.recordResultPersistenceFailure(createEvaluateResult(failedAssertion('equals')));
     await expect(createSarifLog(record)).rejects.toThrow(/incomplete/i);
+  });
+
+  it.each([false, true])('identifies row provider overrides (persisted: %s)', async (persisted) => {
+    const record = persisted ? await Eval.create({}, []) : new Eval({});
+    const suite = { id: () => 'echo', callApi: vi.fn() };
+    for (const [testIdx, [id, key]] of [
+      ['private-a', 'first'],
+      ['private-b', 'first'],
+      ['private-a', 'second'],
+      ['private-a', 'first'],
+    ].entries()) {
+      const provider = {
+        id: () => id,
+        config: { apiKey: key },
+        callApi: async () => ({ output: id }),
+      };
+      const [row] = await runEval({
+        provider: suite,
+        prompt: privateRow.prompt,
+        testIdx,
+        promptIdx: 0,
+        repeatIndex: 0,
+        delay: 0,
+        isRedteam: false,
+        test: { provider, assert: [{ type: 'equals', value: 'expected' }] },
+      });
+      expect(row.response?.output).toBe(id);
+      await record.addResult(row);
+    }
+    expect(suite.callApi).not.toHaveBeenCalled();
+    const log = await createSarifLog(record);
+    const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+    expect(hashes[0]).toBe(hashes[3]);
+    expect(new Set(hashes).size).toBe(3);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
+  it.each(['csv', 'json'])('ignores generated row descriptions from %s files', async (ext) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'tests.' + ext);
+    fs.writeFileSync(
+      file,
+      ext === 'csv'
+        ? 'input\na\na\n'
+        : JSON.stringify([{ vars: { input: 'a' } }, { vars: { input: 'a' } }]),
+    );
+    const tests = await readStandaloneTestsFile(file);
+    expect(tests.map((test) => test.description)).toEqual(['Row #1', 'Row #2']);
+    const record = new Eval({});
+    for (const [testIdx, { description }] of [...tests, { description: 'authored' }].entries()) {
+      await add(
+        record,
+        failedAssertion('equals', { testIdx, testCase: { description, vars: { input: 'a' } } }),
+      );
+    }
+    const hashes = (await createSarifLog(record)).runs[0].results.map(
+      (row) => row.partialFingerprints,
+    );
+    expect(hashes[0]).toEqual(hashes[1]);
+    expect(hashes[0]).not.toEqual(hashes[2]);
   });
 
   it.each([false, true])(
