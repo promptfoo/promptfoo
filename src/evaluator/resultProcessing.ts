@@ -19,6 +19,7 @@ import {
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
 } from '../util/sanitizer';
+import { isCachedRepeatResult, type RepeatCacheEvidence } from './repeatCache';
 
 import type { ProviderConfig } from '../providers/shared';
 import type {
@@ -797,6 +798,7 @@ export function persistRepeatMetadata(
   metadata: EvaluateResult['metadata'],
   repeatIndex: EvaluateResult['repeatIndex'],
   repeatGroupId: EvaluateResult['repeatGroupId'],
+  repeatCached?: EvaluateResult['repeatCached'],
 ): EvaluateResult['metadata'] {
   if (repeatIndex === undefined || !repeatGroupId) {
     return stripRepeatLinkageFromMetadata(metadata);
@@ -819,7 +821,11 @@ export function persistRepeatMetadata(
     ...metadataRecord,
     [PROMPTFOO_METADATA_KEY]: {
       ...(promptfooMetadata ?? {}),
-      [REPEAT_LINKAGE_KEY]: { repeatIndex, repeatGroupId },
+      [REPEAT_LINKAGE_KEY]: {
+        repeatIndex,
+        repeatGroupId,
+        ...(repeatCached === true && { repeatCached }),
+      },
     },
   };
 }
@@ -843,9 +849,23 @@ export function stripRepeatLinkageFromMetadata<
   return strippedMetadata as T;
 }
 
+/** JSON and JSONL must preserve positive evidence without recreating stripped grades. */
+export function projectRepeatCache(
+  result: RepeatCacheEvidence & Pick<EvaluateResult, 'repeatGroupId' | 'repeatIndex'>,
+  stripGrading: boolean,
+): { repeatCached: true } | undefined {
+  if (typeof result.repeatGroupId !== 'string' || typeof result.repeatIndex !== 'number') {
+    return undefined;
+  }
+  return result.repeatCached === true || (stripGrading && isCachedRepeatResult(result))
+    ? { repeatCached: true }
+    : undefined;
+}
+
 export function surfaceRepeatMetadata(metadata: Record<string, unknown> | null | undefined): {
   repeatIndex?: number;
   repeatGroupId?: string;
+  repeatCached?: true;
   metadata: Record<string, unknown>;
 } {
   const metadataRecord = metadata ?? {};
@@ -867,6 +887,7 @@ export function surfaceRepeatMetadata(metadata: Record<string, unknown> | null |
   return {
     repeatIndex,
     repeatGroupId,
+    ...(repeatLinkage?.repeatCached === true && { repeatCached: true }),
     metadata: hasRepeatLinkage ? stripRepeatLinkageFromMetadata(metadataRecord) : metadataRecord,
   };
 }
@@ -978,6 +999,7 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
 
   return {
     ...result,
+    ...projectRepeatCache(artifactResult as Partial<EvaluateResult>, shouldStripGradingResult),
     ...(artifactResult.testCase
       ? {
           testCase: projectTestCase(
