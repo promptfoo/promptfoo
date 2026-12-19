@@ -110,3 +110,25 @@ it('strips the BOM from headerless single-column prompts', async () => {
     { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
   ]);
 });
+
+it.each([
+  ['no header', ''],
+  ['a prompt header', 'prompt\n'],
+  ['a capitalized prompt header', 'Prompt\n'],
+])('keeps quoted single-column prompts with %s', async (_, header) => {
+  const firstPrompt = 'Compare red, green, and blue\nInclude examples';
+  expect(await csv(`${header}"${firstPrompt}"\nExplain gravity`)).toEqual([
+    { raw: firstPrompt, label: `Prompt 1 - ${firstPrompt}` },
+    { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
+  ]);
+});
+
+it('reports no prompts for multi-column CSV without a prompt column', async () => {
+  await expect(csv('query,label\nExplain gravity,Science')).rejects.toThrow('There are no prompts');
+});
+
+it('decodes a quoted field without a delimiter and preserves plain lines', async () => {
+  const rows = await csv('prompt\n"Say ""yes""\nand explain"');
+  expect(rows[0].raw).toBe('Say "yes"\nand explain');
+  expect((await csv('plain text'))[0].raw).toBe('plain text');
+});
