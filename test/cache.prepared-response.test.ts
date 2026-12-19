@@ -61,6 +61,23 @@ function expectObservation(
 }
 
 describe('fresh response observations', () => {
+  it('keeps parsed live bodies out of the raw JSON and cache paths', async () => {
+    transport
+      .mockResolvedValueOnce(new Response('first'))
+      .mockResolvedValueOnce(new Response('next'));
+    const write = vi.spyOn(getCache(), 'set');
+    const readBody = async (response: Response) => ({ text: await response.text() });
+    await withCacheEnabled(true, async () => {
+      for (const text of ['first', 'next']) {
+        const result = await fetchWithCache(url, { readBody });
+        expect(result.data).toEqual({ text });
+        expect(result.cached).toBe(false);
+      }
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('notifies both coalesced consumers before cancellation and observes a later publication failure', async () => {
     const publication = createDeferred<string>();
     const write = vi.spyOn(getCache(), 'set').mockReturnValueOnce(publication.promise);

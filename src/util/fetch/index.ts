@@ -613,11 +613,9 @@ export async function readBoundedText(
       total += bounded.byteLength;
     }
   } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // Reader cancellation can fail if the stream is already closed; safe to ignore.
-    }
+    // Cancelling a cloned stream waits for its sibling, which may still be unread.
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
   const merged = new Uint8Array(total);
   let offset = 0;
@@ -707,6 +705,7 @@ async function handleRateLimitedResponse(
   attempt: number,
   maxRetries: number,
   logEnabled: boolean,
+  liveBody: boolean,
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
@@ -717,6 +716,11 @@ async function handleRateLimitedResponse(
   if (response.status === 429) {
     const body = await peekRateLimitBody(response, logEnabled, signal);
     rateLimitError = buildHttpRateLimitError(response, body);
+  }
+  // Leave ordinary client errors readable. A live parser never receives a
+  // throttled response, and discarded server errors also need releasing.
+  if (liveBody || response.status >= 500) {
+    void response.body?.cancel().catch(() => undefined);
   }
 
   // Quota errors won't recover by retrying this request.
@@ -801,6 +805,7 @@ export async function fetchWithRetries(
       );
 
       if (getEnvBool('PROMPTFOO_RETRY_5XX') && response.status >= 500 && response.status < 600) {
+        void response.body?.cancel().catch(() => undefined);
         throw new Error(`Internal Server Error: ${response.status} ${response.statusText}`);
       }
 
@@ -811,6 +816,7 @@ export async function fetchWithRetries(
           i,
           maxRetries,
           logEnabled,
+          Boolean(options.readBody),
           signal,
           onRateLimitBackoff,
         );
