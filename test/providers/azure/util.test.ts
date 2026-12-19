@@ -11,6 +11,19 @@ function expectRate(cost: number | undefined, rate: number, tokens = 1000) {
 const priority = { passthrough: { service_tier: 'priority' } };
 
 describe('calculateAzureCost', () => {
+  it('uses the canonical model id for rates and cache discounts regardless of casing', () => {
+    expect(calculateAzureCost('deepseek-r1', {}, 1000, 500)).toBeCloseTo(
+      (1000 * 0.55 + 500 * 2.19) / 1e6,
+      12,
+    );
+    for (const model of ['gpt-4o', 'GPT-4O']) {
+      expect(calculateAzureCost(model, {}, 1000, 500, 1000)).toBeCloseTo(
+        (1000 * 1.25 + 500 * 10) / 1e6,
+        12,
+      );
+    }
+  });
+
   it.each([
     ['AI21-Jamba-1.5-Large', 0.2, 0.8],
     ['Cohere-command-a-plus-05-2026', 0.8, 3.2],
@@ -306,7 +319,7 @@ describe('calculateAzureCost', () => {
   });
 });
 
-it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol-2026-11-17'])(
+it.each(['gpt-6.3-astra', 'GPT-6.3-Astra', 'gpt-6.2-astra', 'gpt-6.2-sol-2026-11-17'])(
   'uses only explicitly configured per-token rates for %s',
   (model) => {
     expect(calculateAzureCost(model, {}, 100, 50)).toBeUndefined();
