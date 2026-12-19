@@ -13,6 +13,7 @@ import {
 } from '../util/gradingProvider';
 import {
   getPromptAffixes,
+  getTargetDefaults,
   getTargetOverrides,
   safeJsonStringify,
   stableStringify,
@@ -770,6 +771,12 @@ export function rememberConversationTurn(turn: object, inputHash: string) {
   authoredTurnHashes.set(turn, inputHash);
 }
 
+// Some adapters keep settings private. Retain only their digest on the result.
+export function hashPrivateProviderConfig(provider: ApiProvider) {
+  const config = getTargetDefaults(provider.getFingerprintConfig?.());
+  return config === undefined ? undefined : hash('sha256', stableStringify(sanitizeForDb(config)));
+}
+
 // A row can call a different target from the suite column. Snapshot only its
 // declared identity before provider serialization removes credentials and methods.
 export function serializeResultForStorage(result: EvaluateResult): EvaluateResult {
@@ -780,7 +787,7 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
   const identity = {
     id: target.id(),
     label: target.label,
-    config: target.getFingerprintConfig?.() ?? target.config,
+    config: getTargetDefaults(target.getFingerprintConfig?.() ?? target.config),
   };
   const rowProviderHash = hash('sha256', stableStringify(sanitizeForDb(identity)));
   return {
@@ -833,7 +840,10 @@ export function sanitizeResultInputs({
     hashes.conversationInputsHash = hash('sha256', stableStringify(sanitizeForDb(inputs)));
   }
   if (provider?.config && !isDeepStrictEqual(provider.config, sanitizedProvider.config)) {
-    hashes.providerConfigHash = hash('sha256', stableStringify(sanitizeForDb(provider.config)));
+    hashes.providerConfigHash = hash(
+      'sha256',
+      stableStringify(sanitizeForDb(getTargetDefaults(provider.config))),
+    );
   }
   if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
     hashes.testAssertionsHash = hash(

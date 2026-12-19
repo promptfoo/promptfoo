@@ -6,6 +6,7 @@ import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { SequenceProvider } from '../../src/providers/sequence';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
@@ -115,6 +116,59 @@ describe('createSarifLog', () => {
     expect(hashes[0]).toBe(hashes[2]);
     expect(hashes[0]).not.toBe(hashes[1]);
     expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
+  it.each([false, true])('identifies exec targets (persisted: %s)', async (persisted) => {
+    const record = persisted ? await Eval.create({}, []) : new Eval({});
+    for (const [promptIdx, model] of ['private-a', 'private-b', 'private-a'].entries()) {
+      const provider = new ScriptCompletionProvider('node script.js', {
+        config: { model, basePath: `/checkout/${promptIdx}` },
+      });
+      provider.callApi = async () => ({ output: 'actual' });
+      const [row] = await runEval({
+        provider,
+        prompt: privateRow.prompt,
+        testIdx: 0,
+        promptIdx,
+        repeatIndex: 0,
+        delay: 0,
+        isRedteam: false,
+        test: { assert: [{ type: 'equals', value: 'expected' }] },
+      });
+      expect(JSON.stringify(row)).not.toContain(model);
+      await record.addResult(row);
+    }
+    const log = await createSarifLog(record);
+    const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+    expect(hashes[0]).toBe(hashes[2]);
+    expect(hashes[0]).not.toBe(hashes[1]);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
+  it.each([false, true])('ignores checkout paths (persisted: %s)', async (persisted) => {
+    for (const extra of [{}, { apiKey: 'private-key' }]) {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      for (const [promptIdx, basePath] of ['/runner/a', '/runner/b'].entries()) {
+        const provider = { id: 'openai:gpt-4.1', config: { ...extra, basePath, temperature: 0 } };
+        await add(record, failedAssertion('equals', { promptIdx, provider }));
+      }
+      const [a, b] = (await createSarifLog(record)).runs[0].results;
+      expect.soft(a.partialFingerprints).toEqual(b.partialFingerprints);
+    }
+  });
+
+  it('ignores generated scenario ordinals and preserves authored conversation IDs', async () => {
+    const record = new Eval({});
+    const ids = ['__scenario_0__', '__scenario_1__', 'first', 'second'];
+    for (const [testIdx, conversationId] of ids.entries()) {
+      const testCase = { metadata: { conversationId } };
+      await add(record, failedAssertion('equals', { testIdx, testCase }));
+    }
+    const hashes = (await createSarifLog(record)).runs[0].results.map(
+      (row) => row.partialFingerprints,
+    );
+    expect(hashes[0]).toEqual(hashes[1]);
+    expect(hashes[2]).not.toEqual(hashes[3]);
   });
 
   it.each(['csv', 'json'])('ignores generated row descriptions from %s files', async (ext) => {

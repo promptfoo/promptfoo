@@ -188,7 +188,10 @@ function getTestIdentity(result: ProjectedEvalResult): string {
     // File readers use these positional labels for otherwise unnamed tests.
     description: /^Row #[1-9]\d*$/.test(description) ? '' : description,
     vars: result.testVarsHash,
-    conversationId: result.conversationId,
+    // mergeScenarioTest assigns unnamed scenarios an ID based on their position.
+    conversationId: /^__scenario_\d+__$/.test(result.conversationId ?? '')
+      ? undefined
+      : result.conversationId,
     conversationInputs: result.conversationInputsHash,
     options: result.testOptionsHash,
     providerOutput: result.providerOutputHash,

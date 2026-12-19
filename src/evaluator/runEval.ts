@@ -48,7 +48,11 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
-import { hashConversationTurn, rememberConversationTurn } from './resultProcessing';
+import {
+  hashConversationTurn,
+  hashPrivateProviderConfig,
+  rememberConversationTurn,
+} from './resultProcessing';
 import type winston from 'winston';
 
 import type {
@@ -1483,6 +1487,13 @@ export async function runEvalInternal(
     }),
   );
 
+  const providerConfigHash = hashPrivateProviderConfig(provider);
+  function withProviderIdentity(metadata: EvaluateResult['metadata']) {
+    return providerConfigHash
+      ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, providerConfigHash } }
+      : metadata;
+  }
+
   let setup = state.setup;
   let latencyMs = 0;
   let providerCallCompleted = false;
@@ -1680,6 +1691,11 @@ export async function runEvalInternal(
       deferredGradingPromises.set(rows[0], deferredGrading.finally(workspace.remove));
       workspace = undefined;
     }
+    if (providerConfigHash) {
+      for (const row of rows) {
+        row.metadata = withProviderIdentity(row.metadata);
+      }
+    }
     return rows;
   } catch (err) {
     if (
@@ -1719,7 +1735,7 @@ export async function runEvalInternal(
         testIdx: testIndex,
         testCase: test,
         promptId: prompt.id || '',
-        metadata,
+        metadata: withProviderIdentity(metadata),
         ...providerAccounting,
         ...getTraceLinkage(traceContext, evalId),
       },

@@ -3,7 +3,7 @@ import * as fsPromises from 'fs/promises';
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
-import { getPromptAffixes, getTargetOverrides, stableStringify } from './json';
+import { getPromptAffixes, getTargetDefaults, getTargetOverrides, stableStringify } from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
@@ -108,7 +108,8 @@ function getInputHash(stored: unknown, value: unknown): string {
 }
 
 function getProviderConfigHash(result: EvalResult | EvaluateResult) {
-  const defaults = 'config' in result.provider ? result.provider.config : undefined;
+  const defaults =
+    'config' in result.provider ? getTargetDefaults(result.provider.config) : undefined;
   const storedHash = result.metadata?.__promptfoo?.providerConfigHash;
   const overrides = getTargetOverrides(result.prompt.config);
   const storedOverrides = result.metadata?.__promptfoo?.targetOverridesHash;
@@ -120,7 +121,9 @@ function getProviderConfigHash(result: EvalResult | EvaluateResult) {
       ]),
     );
   }
-  return defaults ? getInputHash(storedHash, defaults) : undefined;
+  return typeof storedHash === 'string' || defaults
+    ? getInputHash(storedHash, defaults)
+    : undefined;
 }
 
 function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFields: boolean) {

@@ -593,6 +593,16 @@ export function getPromptAffixes(options: { prefix?: string; suffix?: string } |
   return prefix === undefined && suffix === undefined ? undefined : { prefix, suffix };
 }
 
+// Provider loading injects the checkout directory into the top-level config.
+// Preserve nested fields with the same name, which can be part of a request body.
+export function getTargetDefaults(config: unknown) {
+  if (config && typeof config === 'object' && 'basePath' in config) {
+    const { basePath, ...settings } = config;
+    return settings;
+  }
+  return config;
+}
+
 export function getTargetOverrides(config: EvaluateResult['prompt']['config']) {
   // runEval merges prompt configuration and per-call options here. Affixes
   // have their own digest, and grading settings do not identify the target.
