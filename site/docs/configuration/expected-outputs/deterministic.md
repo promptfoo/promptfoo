@@ -964,6 +964,18 @@ tests:
 
 `mode: in_order` is the default and allows extra tool steps in between the expected ones. `mode: exact` requires the traced tool sequence to match exactly.
 
+When a tool runs twice, use `args` (or `arguments`) on each step to check which inputs it received first. Separate [argument assertions](#trajectorytool-args-match) can match the calls in either order.
+
+```yaml
+- type: trajectory:tool-sequence
+  value:
+    steps:
+      - { name: save_order, args: { status: draft } }
+      - { name: save_order, args: { status: final } }
+```
+
+A step with `args` requires recorded arguments. It uses the same partial matching, `defaults`, and `ignore` options as `trajectory:tool-args-match`. Set `mode: exact` on a step to require exact arguments. Setting it on the sequence controls only the order and number of calls.
+
 #### Asserting batched vs sequential tool calls {#trajectorytool-sequence-batching}
 
 `tool-sequence` checks _which_ tools ran in _which_ order. For providers that expose internal model-generation spans, you can also assert that the agent issued multiple tool calls in a single LLM round-trip (batched/parallel) rather than across separate rounds (sequential). Assert this via the `gen_ai.turn.index` tag on the tool spans — both tool calls must carry the **same** index. See [Turn marker spans](/docs/tracing#per-llm-turn-spans) for the per-provider details.
