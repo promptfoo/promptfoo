@@ -6,6 +6,9 @@ import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
+import { OpenClawToolInvokeProvider } from '../../src/providers/openclaw/tools';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { SequenceProvider } from '../../src/providers/sequence';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
@@ -118,31 +121,72 @@ describe('createSarifLog', () => {
     expect(JSON.stringify(log)).not.toContain('private-');
   });
 
-  it.each([false, true])('identifies exec targets (persisted: %s)', async (persisted) => {
-    const record = persisted ? await Eval.create({}, []) : new Eval({});
-    for (const [promptIdx, model] of ['private-a', 'private-b', 'private-a'].entries()) {
-      const provider = new ScriptCompletionProvider('node script.js', {
-        config: { model, basePath: `/checkout/${promptIdx}` },
-      });
-      provider.callApi = async () => ({ output: 'actual' });
-      const [row] = await runEval({
-        provider,
-        prompt: privateRow.prompt,
-        testIdx: 0,
-        promptIdx,
-        repeatIndex: 0,
-        delay: 0,
-        isRedteam: false,
-        test: { assert: [{ type: 'equals', value: 'expected' }] },
-      });
-      expect(JSON.stringify(row)).not.toContain(model);
-      await record.addResult(row);
-    }
-    const log = await createSarifLog(record);
-    const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
-    expect(hashes[0]).toBe(hashes[2]);
-    expect(hashes[0]).not.toBe(hashes[1]);
-    expect(JSON.stringify(log)).not.toContain('private-');
+  describe.each([
+    [
+      'exec',
+      (model: string, index: number) =>
+        new ScriptCompletionProvider('node script.js', {
+          config: { model, basePath: `/checkout/${index}` },
+        }),
+    ],
+    [
+      'OpenAI endpoint',
+      (model: string) =>
+        new OpenAiChatCompletionProvider('gpt-4.1', {
+          env: { OPENAI_BASE_URL: `https://${model}.example/v1` },
+        }),
+    ],
+    [
+      'OpenAI endpoint with redacted config',
+      (model: string, index: number) =>
+        new OpenAiChatCompletionProvider('gpt-4.1', {
+          env: { OPENAI_BASE_URL: `https://${model}.example/v1`, OPENAI_API_KEY: `key-${index}` },
+          config: { apiKey: 'private-key' },
+        }),
+    ],
+    [
+      'OpenClaw tool',
+      (model: string) =>
+        new OpenClawToolInvokeProvider('sessions_list', {
+          config: {
+            backend_model: model,
+            gateway_url: 'http://localhost:18789',
+            auth_token: 'token',
+          },
+        }),
+    ],
+    [
+      'OpenClaw agent',
+      (model: string) =>
+        new OpenClawAgentProvider('main', {
+          config: { account_id: model, gateway_url: 'ws://localhost:18789', auth_token: 'token' },
+        }),
+    ],
+  ] as const)('%s', (_, createProvider) => {
+    it.each([false, true])('identifies targets (persisted: %s)', async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      for (const [promptIdx, model] of ['private-a', 'private-b', 'private-a'].entries()) {
+        const provider = createProvider(model, promptIdx);
+        provider.callApi = async () => ({ output: 'actual' });
+        const [row] = await runEval({
+          provider,
+          prompt: privateRow.prompt,
+          testIdx: 0,
+          promptIdx,
+          repeatIndex: 0,
+          delay: 0,
+          isRedteam: false,
+          test: { assert: [{ type: 'equals', value: 'expected' }] },
+        });
+        expect(JSON.stringify(row)).not.toContain(model);
+        await record.addResult(row);
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(JSON.stringify(log)).not.toContain('private-');
+    });
   });
 
   it.each([false, true])('ignores checkout paths (persisted: %s)', async (persisted) => {

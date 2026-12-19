@@ -839,7 +839,12 @@ export function sanitizeResultInputs({
     });
     hashes.conversationInputsHash = hash('sha256', stableStringify(sanitizeForDb(inputs)));
   }
-  if (provider?.config && !isDeepStrictEqual(provider.config, sanitizedProvider.config)) {
+  // The adapter snapshot can include resolved settings absent from the public config.
+  if (
+    typeof metadata?.__promptfoo?.providerConfigHash !== 'string' &&
+    provider?.config &&
+    !isDeepStrictEqual(provider.config, sanitizedProvider.config)
+  ) {
     hashes.providerConfigHash = hash(
       'sha256',
       stableStringify(sanitizeForDb(getTargetDefaults(provider.config))),

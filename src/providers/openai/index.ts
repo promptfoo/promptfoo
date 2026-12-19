@@ -81,6 +81,19 @@ export class OpenAiGenericProvider implements ApiProvider {
     return {};
   }
 
+  getFingerprintConfig() {
+    // Resolve target settings with request precedence. Never include the environment itself.
+    const apiBaseUrl = this.getApiUrl();
+    const organization = hasHeaderOverride(this.config.headers, OPENAI_ORGANIZATION_HEADER)
+      ? undefined
+      : this.getOrganization();
+    return {
+      ...this.config,
+      ...(apiBaseUrl !== this.getApiUrlDefault() && { apiBaseUrl }),
+      ...(organization && { organization }),
+    };
+  }
+
   id(): string {
     return this.config.apiHost || this.config.apiBaseUrl
       ? this.modelName
