@@ -10,9 +10,13 @@ import {
   createEvaluateSummaryV2,
 } from './factories/eval';
 
+const terminal = vi.hoisted(() => ({ columns: 130 }));
+
 vi.mock(import('../src/constants'), async (importOriginal) => ({
   ...(await importOriginal()),
-  TERMINAL_MAX_WIDTH: 120,
+  get TERMINAL_MAX_WIDTH() {
+    return terminal.columns - 10;
+  },
 }));
 
 const { NONE, ASSERT, ERROR } = ResultFailureReason;
@@ -70,4 +74,26 @@ it('wraps a narrow column at word boundaries while using the default width for i
   expect(text).toMatch(/alpha.*unbroken phrase.*\n.*bravo/);
   expect(text).toMatch(/later.*42/);
   expect(wrapTable([])).toBe('No data to display');
+});
+
+it.each([80, 100])('keeps a copyable eval ID within %i terminal columns', (columns) => {
+  terminal.columns = columns;
+  try {
+    const id = 'eval-abc-2026-01-01T00:00:00';
+    const row = {
+      'Eval ID': id,
+      'Prompt ID': 'abc123',
+      'Raw score': '1.00',
+      'Pass rate': '100.00%',
+      'Pass count': '7',
+      'Fail count': '0',
+    };
+    const text = stripVTControlCharacters(wrapTable([row], { 'Eval ID': 32 }));
+    expect(text).toContain(id);
+    for (const line of text.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(columns);
+    }
+  } finally {
+    terminal.columns = 130;
+  }
 });
