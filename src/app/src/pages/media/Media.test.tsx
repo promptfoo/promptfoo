@@ -264,9 +264,16 @@ it('offers storage setup after clearing filters from an empty disabled library',
   expect(screen.getByText('No media found')).toBeInTheDocument();
   await user.click(button('Clear Filters'));
   await screen.findByRole('heading', { name: 'Media unavailable' });
-  expect(screen.getByText('PROMPTFOO_ENABLE_BLOB_STORAGE')).toBeVisible();
+  expect(screen.getByText('PROMPTFOO_INLINE_MEDIA')).toBeVisible();
+  expect(screen.getByText(/To save media from evaluations/)).toHaveTextContent(
+    'unset PROMPTFOO_INLINE_MEDIA or set it to false, then restart the server and re-run your evaluations.',
+  );
   expect(params()).toEqual({});
   const link = screen.getByRole('link', { name: /Learn more about blob storage/ });
+  expect(link).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/usage/self-hosting/#eval-storage-path',
+  );
   expect(link).toHaveAttribute('target', '_blank');
   expect(link).toHaveAttribute('rel', 'noopener noreferrer');
 });

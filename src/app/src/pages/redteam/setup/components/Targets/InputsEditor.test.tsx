@@ -112,6 +112,10 @@ it('opens the standalone editor with the configured count', async () => {
   renderWithProviders(
     <InputsEditor inputs={{ question: 'describe the issue' }} onChange={vi.fn()} />,
   );
+  expect(screen.getByRole('link', { name: 'documentation' })).toHaveAttribute(
+    'href',
+    'https://www.promptfoo.dev/docs/red-team/multi-input/',
+  );
   const section = button(/Multi-Variable Inputs/);
   expect(section).toHaveTextContent('1 configured');
   expect(screen.getByDisplayValue('question')).toBeVisible();
