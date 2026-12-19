@@ -187,6 +187,7 @@ const redTeamSidebar = [
     doc('guides/testing-guardrails', 'Testing Guardrails'),
     doc('red-team/rag', 'RAG Red Teaming'),
     doc('red-team/llm-agents', 'Agent Red Teaming'),
+    doc('guides/agentdojo-security-benchmark', 'AgentDojo Benchmark'),
     doc('red-team/mcp-security-testing', 'MCP Security'),
     doc('guides/chatbase-redteam', 'Red Teaming a Chatbase Chatbot'),
     doc('red-team/multi-input', 'Multi-Input Testing'),
