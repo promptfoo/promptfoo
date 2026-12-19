@@ -58,6 +58,8 @@ describe('model lifecycle', () => {
     'gpt-4o-audio-preview-2025-06-03',
     'gpt-4o-mini-audio-preview',
     'gpt-5-chat-latest',
+    'gpt-5',
+    'gpt-5-2025-08-07',
     'codex-mini-latest',
     'gpt-5.1-chat-latest',
     'gpt-audio-mini-2025-10-06',
@@ -131,7 +133,6 @@ describe('model lifecycle', () => {
   it('keeps current and announced models in the Chat catalog until shutdown', () => {
     expect(chat).toEqual(
       expect.arrayContaining([
-        'gpt-5-2025-08-07',
         'gpt-5.5',
         'gpt-5.5-2026-04-23',
         'gpt-5.6',

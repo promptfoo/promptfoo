@@ -817,11 +817,11 @@ tests:
         provider: openai:responses:gpt-5.4
 
       - type: llm-rubric
-        metric: judge_gpt5
+        metric: judge_gpt5_6_sol
         value: |
           Article: {{article}}
           Summary is accurate. Return pass=true or pass=false.
-        provider: openai:responses:gpt-5
+        provider: openai:responses:gpt-5.6-sol
 
       - type: llm-rubric
         metric: judge_gpt5_mini

@@ -333,6 +333,9 @@ const RETIRED_OPENAI_FINE_TUNE_BASES = new Set([
 export const RETIRED_OPENAI_MODEL_IDS: ReadonlySet<string> = new Set([
   // https://developers.openai.com/api/docs/deprecations#past-deprecations
   ...RETIRED_OPENAI_FINE_TUNE_BASES,
+  // December 11, 2026 shutdown.
+  'gpt-5',
+  'gpt-5-2025-08-07',
   'gpt-5.4-cyber',
   'gpt-3.5-turbo-1106',
   'gpt-3.5-turbo-instruct',
@@ -571,7 +574,8 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 1.1 / 1e6,
     output: 4.4 / 1e6,
   }),
-  // GPT-5 models
+  // GPT-5 models (the gpt-5 alias and its August 2025 snapshot shutdown on December 11, 2026;
+  // the prices stay for historical eval results)
   ...modelsWithCost(['gpt-5', 'gpt-5-2025-08-07', 'gpt-5-chat', 'gpt-5-chat-latest'], {
     input: 1.25 / 1e6,
     output: 10 / 1e6,
