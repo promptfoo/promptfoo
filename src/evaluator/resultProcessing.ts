@@ -851,7 +851,12 @@ export function sanitizeResultInputs({
   if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
     hashes.testAssertionsHash = hash('sha256', stableStringify(serializeForHash(testCase.assert)));
   }
-  if (!isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
+  // JSON export can strip variables even when sanitization leaves them unchanged.
+  if (
+    typeof metadata?.__promptfoo?.testVarsHash !== 'string' &&
+    testCase?.vars &&
+    Object.keys(testCase.vars).length > 0
+  ) {
     hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
   }
   if (!isDeepStrictEqual(testCase?.providerOutput, sanitized?.providerOutput)) {

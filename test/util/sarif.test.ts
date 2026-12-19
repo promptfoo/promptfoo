@@ -601,6 +601,19 @@ describe('createSarifLog', () => {
     expect(first.partialFingerprints).not.toEqual(second.partialFingerprints);
     expect(stripped.runs[0].results).toEqual(original.runs[0].results);
     expect(JSON.stringify(stripped)).not.toMatch(/attack [ab]/);
+
+    const imported = await Eval.create({}, [privateRow.prompt]);
+    for (const row of await record.getResults()) {
+      const exported = (row as EvalResult).toEvaluateResult(undefined, { forExport: true });
+      expect(exported.vars).toEqual({});
+      expect(JSON.stringify(exported)).not.toMatch(/attack [ab]/);
+      await imported.addResult(JSON.parse(JSON.stringify(exported)));
+    }
+    const restored = await createSarifLog(imported);
+    expect(restored.runs[0].results.map((row) => row.partialFingerprints)).toEqual([
+      first.partialFingerprints,
+      second.partialFingerprints,
+    ]);
   });
 
   it('preserves assertion identity when storage redacts expected values', async () => {
