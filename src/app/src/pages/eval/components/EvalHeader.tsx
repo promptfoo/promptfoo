@@ -37,6 +37,7 @@ interface EvalHeaderProps {
   recentEvals: ResultLightweightWithLabel[];
   onRecentEvalSelected: (evalId: string) => void;
   defaultEvalId?: string;
+  evalPickerRef?: React.Ref<HTMLButtonElement>;
   activeView: ActiveView;
   onActiveViewChange: (view: ActiveView) => void;
   actions?: React.ReactNode;
@@ -49,6 +50,7 @@ export default function EvalHeader({
   recentEvals,
   onRecentEvalSelected,
   defaultEvalId,
+  evalPickerRef,
   activeView,
   onActiveViewChange,
   actions,
@@ -142,6 +144,7 @@ export default function EvalHeader({
                 <BreadcrumbItem className="min-w-0">
                   <button
                     type="button"
+                    ref={evalPickerRef}
                     aria-current="page"
                     aria-haspopup="dialog"
                     aria-expanded={evalSelectorDialogOpen}
