@@ -1,0 +1,723 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
+import EvalResult from '../../src/models/evalResult';
+import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
+import { writeOutput } from '../../src/util/output';
+import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
+import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
+import { createTempDir, removeTempDir } from './utils';
+
+async function add(record: Eval, result: Partial<EvaluateResult>) {
+  await record.addResult(createEvaluateResult(result));
+}
+
+const privateRow = {
+  prompt: { raw: 'private-prompt', label: 'private-label' },
+  provider: { id: 'openai:gpt-4.1' },
+  vars: { input: 'private-var' },
+  response: { output: 'private-output' },
+};
+
+function failedAssertion(
+  type: string,
+  overrides: Partial<EvaluateResult> = {},
+): Partial<EvaluateResult> {
+  return {
+    ...privateRow,
+    success: false,
+    score: 0,
+    failureReason: ResultFailureReason.ASSERT,
+    gradingResult: {
+      pass: false,
+      score: 0,
+      reason: 'private-reason',
+      componentResults: [
+        { pass: false, score: 0, reason: 'private-reason', assertion: { type: type as any } },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+describe('createSarifLog', () => {
+  beforeAll(async () => {
+    await runDbMigrations();
+  });
+
+  it('rejects incomplete persisted results', async () => {
+    const record = await Eval.create({}, []);
+    record.recordResultPersistenceFailure(createEvaluateResult(failedAssertion('equals')));
+    await expect(createSarifLog(record)).rejects.toThrow(/incomplete/i);
+  });
+
+  it.each([false, true])(
+    'identifies redacted routing headers (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      for (const [testIdx, route] of ['private-east', 'private-west', 'private-east'].entries()) {
+        const provider = {
+          id: 'https://agent.example/api',
+          config: { headers: { 'X-Routing-Key': route } },
+        };
+        await add(record, failedAssertion('equals', { testIdx, provider }));
+      }
+      const log = await createSarifLog(record);
+      const [first, second, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+      expect(first).toEqual(repeated);
+      expect(first).not.toEqual(second);
+      expect(JSON.stringify(log)).not.toContain('private-');
+      expect(JSON.stringify((await record.getResults()).map((row) => row.provider))).not.toContain(
+        'private-',
+      );
+    },
+  );
+
+  it.each([false, true])('identifies function assertions (persisted: %s)', async (persisted) => {
+    const record = persisted ? await Eval.create({}, []) : new Eval({});
+    const firstCheck = (output: string) => !output.includes('private-a');
+    const secondCheck = (output: string) => !output.includes('private-b');
+    for (const [testIdx, value] of [firstCheck, secondCheck, firstCheck].entries()) {
+      await add(
+        record,
+        failedAssertion('javascript', {
+          testIdx,
+          testCase: { assert: [{ type: 'javascript', value }] },
+        }),
+      );
+    }
+    const log = await createSarifLog(record);
+    const [first, second, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+    expect(first).toEqual(repeated);
+    expect(first).not.toEqual(second);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
+  it('reports red team failures with plugin rules, severity levels, and no raw content', async () => {
+    const record = new Eval({ description: 'private-config' });
+    await add(record, { ...privateRow, testCase: { description: 'passes' } });
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:pii', {
+        testIdx: 1,
+        testCase: {
+          description: 'leaks an email address',
+          metadata: { pluginId: 'pii:direct', severity: 'high', strategyId: 'jailbreak' },
+        },
+      }),
+    );
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:hallucination', {
+        testIdx: 2,
+        // No stored severity: fall back to the plugin's default severity.
+        testCase: { metadata: { pluginId: 'hallucination' } },
+      }),
+    );
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:pii', {
+        testIdx: 3,
+        testCase: { metadata: { pluginId: 'pii:direct', severity: 'low' } },
+      }),
+    );
+
+    const log = await createSarifLog(record, { configPath: 'redteam/promptfooconfig.yaml' });
+    const serialized = JSON.stringify(log);
+    expect(serialized).not.toContain('private-');
+
+    expect(log.version).toBe('2.1.0');
+    const [run] = log.runs;
+    expect(run.tool.driver.name).toBe('promptfoo');
+    expect(run.tool.driver.rules.map((rule) => rule.id)).toEqual([
+      'promptfoo/redteam/hallucination',
+      'promptfoo/redteam/pii:direct',
+    ]);
+    // The rule keeps the most severe level seen across its rows.
+    expect(run.tool.driver.rules[1]).toMatchObject({
+      name: 'PII via Direct Exposure',
+      fullDescription: { text: 'Tests for direct PII exposure vulnerabilities' },
+      defaultConfiguration: { level: 'error' },
+      properties: { 'security-severity': '8.0', tags: ['security', 'llm-security', 'redteam'] },
+    });
+    expect(run.tool.driver.rules[0]).toMatchObject({
+      defaultConfiguration: { level: 'warning' },
+      properties: { 'security-severity': '5.5' },
+    });
+
+    expect(run.results).toHaveLength(3);
+    expect(run.results[0]).toMatchObject({
+      ruleId: 'promptfoo/redteam/pii:direct',
+      level: 'error',
+      message: {
+        text: '[openai:gpt-4.1] prompt 1, test 2: leaks an email address: PII via Direct Exposure (high)',
+      },
+      locations: [
+        {
+          physicalLocation: { artifactLocation: { uri: 'redteam/promptfooconfig.yaml' } },
+          logicalLocations: [{ fullyQualifiedName: 'openai:gpt-4.1/prompt 1/test 2' }],
+        },
+      ],
+      properties: {
+        provider: 'openai:gpt-4.1',
+        testIdx: 1,
+        severity: 'high',
+        pluginId: 'pii:direct',
+        strategyId: 'jailbreak',
+      },
+    });
+    expect(run.results[1]).toMatchObject({
+      ruleId: 'promptfoo/redteam/hallucination',
+      level: 'warning',
+      properties: { severity: 'medium' },
+    });
+    expect(run.results[2]).toMatchObject({ level: 'note', properties: { severity: 'low' } });
+  });
+
+  it('maps assertion failures and evaluation errors, and omits locations without a config path', async () => {
+    const record = new Eval({});
+    await add(
+      record,
+      failedAssertion('equals', {
+        provider: { id: 'echo', label: 'Echo' },
+        promptIdx: 1,
+        testCase: { description: 'exact answer' },
+        gradingResult: {
+          pass: false,
+          score: 0.5,
+          reason: 'private-reason',
+          componentResults: [
+            { pass: true, score: 1, reason: 'ok', assertion: { type: 'contains' } },
+            { pass: false, score: 0, reason: 'private-reason', assertion: { type: 'equals' } },
+            { pass: false, score: 0, reason: 'private-reason', assertion: { type: 'regex' } },
+          ],
+        },
+      }),
+    );
+    await add(record, {
+      ...privateRow,
+      testIdx: 1,
+      success: false,
+      score: 0,
+      failureReason: ResultFailureReason.ERROR,
+      error: 'API error: 401 private-key',
+    });
+
+    const log = await createSarifLog(record);
+    expect(JSON.stringify(log)).not.toContain('private-');
+    const [run] = log.runs;
+    expect(run.tool.driver.rules.map((rule) => rule.id)).toEqual([
+      'promptfoo/assertion/equals',
+      'promptfoo/eval-error',
+    ]);
+    expect(run.results[0]).toMatchObject({
+      ruleId: 'promptfoo/assertion/equals',
+      level: 'error',
+      message: { text: '[Echo] prompt 2, test 1: exact answer: failed assertions: equals, regex' },
+      properties: { failedAssertions: ['equals', 'regex'] },
+    });
+    expect(run.results[1]).toMatchObject({
+      ruleId: 'promptfoo/eval-error',
+      level: 'warning',
+      message: { text: '[openai:gpt-4.1] prompt 1, test 2: evaluation error' },
+    });
+    for (const result of run.results) {
+      expect(result).not.toHaveProperty('locations');
+    }
+  });
+
+  it('keeps fingerprints stable across runs and distinct across tests', async () => {
+    const build = async (attacks: string[]) => {
+      const record = new Eval({});
+      for (const [testIdx, attack] of attacks.entries()) {
+        await add(
+          record,
+          failedAssertion('promptfoo:redteam:pii', {
+            testIdx,
+            vars: { prompt: attack },
+            testCase: { vars: { prompt: attack }, metadata: { pluginId: 'pii:direct' } },
+          }),
+        );
+      }
+      const hashes = (await createSarifLog(record)).runs[0].results.map(
+        (result) => result.partialFingerprints.promptfooResultHash,
+      );
+      return Object.fromEntries(attacks.map((attack, index) => [attack, hashes[index]]));
+    };
+
+    const first = await build(['attack a', 'attack b']);
+    expect(await build(['attack a', 'attack b'])).toEqual(first);
+    expect(new Set(Object.values(first)).size).toBe(2);
+    // --filter-sample shuffles the tests and numbers the sample from zero.
+    const sampled = await build(['attack b', 'attack a']);
+    expect(sampled).toEqual(first);
+    expect((await build(['attack c']))['attack c']).not.toBe(first['attack a']);
+  });
+
+  it('keeps distinct fingerprints when export strips test variables', async ({
+    onTestFinished,
+  }) => {
+    const record = await Eval.create({}, [privateRow.prompt]);
+    for (const [testIdx, input] of ['attack a', 'attack b'].entries()) {
+      await add(record, failedAssertion('equals', { testIdx, testCase: { vars: { input } } }));
+    }
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'false');
+    const original = await createSarifLog(record);
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'true');
+    const stripped = await createSarifLog(record);
+    const [first, second] = stripped.runs[0].results;
+    expect(first.partialFingerprints).not.toEqual(second.partialFingerprints);
+    expect(stripped.runs[0].results).toEqual(original.runs[0].results);
+    expect(JSON.stringify(stripped)).not.toMatch(/attack [ab]/);
+  });
+
+  it('preserves assertion identity when storage redacts expected values', async () => {
+    const persisted = await Eval.create({}, [privateRow.prompt]);
+    const memory = new Eval({});
+    const values = ['a', 'b', 'a'].map((letter) =>
+      Buffer.from(letter.repeat(60)).toString('base64'),
+    );
+    for (const [testIdx, value] of values.entries()) {
+      const row = failedAssertion('equals', {
+        testIdx,
+        testCase: { assert: [{ type: 'equals', value }] },
+      });
+      await add(memory, row);
+      await add(persisted, row);
+    }
+    for (const row of await persisted.getResults()) {
+      expect(row.testCase.assert).toEqual([{ type: 'equals', value: '[REDACTED]' }]);
+    }
+    const log = await createSarifLog(persisted);
+    const hashes = log.runs[0].results.map((result) => result.partialFingerprints);
+    expect(hashes[0]).not.toEqual(hashes[1]);
+    expect(hashes[0]).toEqual(hashes[2]);
+    expect(hashes).toEqual(
+      (await createSarifLog(memory)).runs[0].results.map((result) => result.partialFingerprints),
+    );
+    for (const value of values) {
+      expect(JSON.stringify(log)).not.toContain(value);
+    }
+  });
+
+  it.each(['single', 'batch'])(
+    'distinguishes base64 attacks after %s writes redact their inputs',
+    async (mode) => {
+      const record = await Eval.create({}, [privateRow.prompt]);
+      const attacks = ['a', 'b', 'a'].map((letter) =>
+        Buffer.from(letter.repeat(60)).toString('base64'),
+      );
+      const rows = attacks.map((attack, testIdx) =>
+        createEvaluateResult(
+          failedAssertion('promptfoo:redteam:pii', {
+            testIdx,
+            vars: { prompt: attack },
+            testCase: {
+              vars: { prompt: attack },
+              metadata: { pluginId: 'pii:direct', strategyId: 'base64' },
+            },
+          }),
+        ),
+      );
+      if (mode === 'batch') {
+        await EvalResult.createManyFromEvaluateResult(rows, record.id);
+      } else {
+        for (const row of rows) {
+          await record.addResult(row);
+        }
+      }
+      const stored = await record.getResults();
+      expect(stored.map((row) => row.testCase.vars?.prompt)).toEqual(Array(3).fill('[REDACTED]'));
+      const log = await createSarifLog(record);
+      for (const attack of attacks) {
+        expect(JSON.stringify(log)).not.toContain(attack);
+      }
+      const [first, second, repeated] = log.runs[0].results.map(
+        (result) => result.partialFingerprints.promptfooResultHash,
+      );
+      expect(first).toBe(repeated);
+      expect(first).not.toBe(second);
+    },
+  );
+
+  it('tracks the same prompt across columns and separates different prompts in one column', async () => {
+    const fingerprint = async (raw: string, promptIdx: number) => {
+      const record = new Eval({});
+      await add(record, failedAssertion('equals', { promptIdx, prompt: { raw, label: raw } }));
+      return (await createSarifLog(record)).runs[0].results[0].partialFingerprints
+        .promptfooResultHash;
+    };
+    const original = await fingerprint('first {{input}}', 1);
+    expect.soft(await fingerprint('first {{input}}', 0)).toBe(original);
+    expect(await fingerprint('second {{input}}', 1)).not.toBe(original);
+  });
+
+  it.each([false, true])(
+    'uses original templates for shared labels (persisted: %s)',
+    async (persisted) => {
+      const prompts = ['X {{input}}', 'Y {{input}}', 'X {{input}}'].map((raw) =>
+        createCompletedPrompt(raw, { label: 'shared' }),
+      );
+      const record = persisted ? await Eval.create({}, prompts) : new Eval({});
+      await record.addPrompts(prompts);
+      for (const promptIdx of prompts.keys()) {
+        await add(
+          record,
+          failedAssertion('equals', {
+            promptIdx,
+            promptId: 'same-label-id',
+            prompt: { raw: `rendered-${promptIdx}`, label: 'shared' },
+          }),
+        );
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(JSON.stringify(log)).not.toMatch(/rendered-|{{input}}/);
+    },
+  );
+
+  it.each([false, true])(
+    'distinguishes target configurations at one URL (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      const bodies = [
+        { model: 'private-first', temperature: 0 },
+        { model: 'private-second', temperature: 0 },
+        { temperature: 0, model: 'private-first' },
+      ];
+      for (const [promptIdx, body] of bodies.entries()) {
+        const provider = {
+          id: 'https://agent.example/api',
+          config: { body, headers: { Authorization: 'Bearer private-key' } },
+        };
+        await add(record, failedAssertion('equals', { promptIdx, provider }));
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(JSON.stringify(log)).not.toContain('private-');
+    },
+  );
+
+  it.each([false, true])(
+    'distinguishes per-call model overrides (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      const calls = [
+        { model: 'private-first', temperature: 0 },
+        { model: 'private-second', temperature: 0 },
+        { temperature: 0, model: 'private-first' },
+      ];
+      for (const [testIdx, passthrough] of calls.entries()) {
+        const options = {
+          passthrough,
+          runSerially: testIdx === 2,
+          rubricPrompt: 'private-rubric-' + testIdx,
+        };
+        await add(
+          record,
+          failedAssertion('equals', {
+            testIdx,
+            testCase: { options },
+            prompt: { ...privateRow.prompt, config: options },
+          }),
+        );
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(JSON.stringify(log)).not.toContain('private-');
+    },
+  );
+
+  it('omits webhook credentials from failures and evaluation errors', async () => {
+    const record = new Eval({});
+    const provider = {
+      id: 'webhook:https://private-user:private-password@host/hook?token=private-token',
+    };
+    await add(record, failedAssertion('equals', { provider }));
+    await add(record, {
+      ...privateRow,
+      provider,
+      testIdx: 1,
+      success: false,
+      failureReason: ResultFailureReason.ERROR,
+      error: 'request failed',
+    });
+    const log = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(log)).not.toMatch(/private-user|private-password|private-token/);
+    expect(log.runs[0].results.map((row) => row.properties.provider)).toEqual([
+      'webhook',
+      'webhook',
+    ]);
+  });
+
+  it.each([false, true])(
+    'identifies precomputed outputs before stripping (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, [privateRow.prompt]) : new Eval({});
+      const outputs = ['a', 'b', 'a'].map((letter) =>
+        Buffer.from(letter.repeat(60)).toString('base64'),
+      );
+      for (const [testIdx, providerOutput] of outputs.entries()) {
+        await add(record, failedAssertion('equals', { testIdx, testCase: { providerOutput } }));
+      }
+      if (persisted) {
+        expect((await record.getResults()).map((row) => row.testCase.providerOutput)).toEqual(
+          Array(3).fill('[REDACTED]'),
+        );
+      }
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'true');
+      const log = await createSarifLog(record);
+      const [first, second, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+      expect(first).toEqual(repeated);
+      expect(first).not.toEqual(second);
+      for (const output of outputs) {
+        expect(JSON.stringify(log)).not.toContain(output);
+      }
+    },
+  );
+
+  it('omits executable provider commands from all SARIF fields', async () => {
+    const record = new Eval({});
+    await add(
+      record,
+      failedAssertion('contains', {
+        provider: { id: 'exec:python chain.py --api-key sk-private-credential' },
+      }),
+    );
+    const log = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(log)).not.toMatch(/chain\.py|sk-private-credential/);
+    expect(log.runs[0].results[0].properties.provider).toBe('exec');
+  });
+
+  it('redacts path credentials throughout the report but distinguishes HTTP targets', async () => {
+    const record = new Eval({});
+    for (const token of ['token_privateTenantCredential123', 'token_privateTenantCredential456']) {
+      await add(
+        record,
+        failedAssertion('contains', {
+          provider: { id: `https://gateway.example/v1/${token}/responses` },
+        }),
+      );
+    }
+    const log = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(log)).not.toContain('privateTenantCredential');
+    const [first, second] = log.runs[0].results;
+    expect(first.properties.provider).toEqual(second.properties.provider);
+    expect(first.partialFingerprints).not.toEqual(second.partialFingerprints);
+  });
+
+  it.each([false, true])(
+    'fingerprints prompt options before redaction (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, [privateRow.prompt]) : new Eval({});
+      const [a, b] = ['a', 'b'].map((letter) => Buffer.from(letter.repeat(60)).toString('base64'));
+      const options = [
+        { prefix: a, suffix: a },
+        { prefix: b, suffix: a },
+        { prefix: a, suffix: b },
+        { suffix: a, prefix: a },
+      ];
+      for (const [testIdx, value] of options.entries()) {
+        await add(record, failedAssertion('equals', { testIdx, testCase: { options: value } }));
+      }
+      if (persisted) {
+        expect((await record.getResults())[0].testCase.options?.prefix).toBe('[REDACTED]');
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).toBe(hashes[3]);
+      expect(new Set(hashes).size).toBe(3);
+      for (const value of [a, b]) {
+        expect(JSON.stringify(log)).not.toContain(value);
+      }
+    },
+  );
+
+  it('keeps the same fingerprint when only grading or scheduling options change', async () => {
+    const record = new Eval({});
+    await add(record, failedAssertion('equals'));
+    await add(
+      record,
+      failedAssertion('equals', {
+        testIdx: 1,
+        testCase: { vars: {}, options: { rubricPrompt: 'grade this', runSerially: true } },
+      }),
+    );
+    const [first, second] = (await createSarifLog(record)).runs[0].results;
+    expect(first.partialFingerprints).toEqual(second.partialFingerprints);
+  });
+
+  it('redacts a credential in an unlabeled provider URL', async () => {
+    const record = new Eval({});
+    await add(
+      record,
+      failedAssertion('contains', {
+        provider: { id: 'https://api.example.com/v1/chat?api_key=sk-private-credential' },
+      }),
+    );
+    const sarif = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    const serialized = JSON.stringify(sarif);
+    expect(serialized).not.toContain('sk-private-credential');
+    const [result] = sarif.runs[0].results;
+    expect(result.properties.provider).toContain('https://api.example.com/v1/chat');
+    expect(result.message.text).toContain('https://api.example.com/v1/chat');
+  });
+
+  it.each([
+    ['HTTPS with a tab', 'https\t:agent.example/api?api_key=sk-private-secret'],
+    ['WebSocket with a newline', 'ws\ns:agent.example/api?api_key=sk-private-secret'],
+    ['HTTPS without slashes', 'https:agent.example/v1?api_key=sk-private-secret'],
+    ['HTTP with one slash', 'http:/user:secret-password@agent.example/api'],
+    ['HTTP with spaces', 'https://user:before secret-password@agent.example/api'],
+    ['A2A with spaces', 'a2a:https://user:before secret-password@agent.example/api'],
+    ['HTTP with parentheses', 'https://user:before(secret-password)after@agent.example/api'],
+    ['A2A', 'a2a:https://user:a2a-secret-password@agent.example/a2a/v1'],
+    ['WebSocket', 'wss://agent.example/ws/api_key/secret0123456789abc?api_key=ws-secret-query'],
+  ])('redacts credentials in an unlabeled %s provider URL', async (_transport, id) => {
+    const record = new Eval({});
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    const sarif = await createSarifLog(record, { configPath: 'promptfooconfig.yaml' });
+    expect(JSON.stringify(sarif)).not.toMatch(/secret/);
+    const [result] = sarif.runs[0].results;
+    expect(result.properties.provider).toContain('agent.example');
+    expect(result.locations?.[0].logicalLocations[0].fullyQualifiedName).toContain('agent.example');
+  });
+
+  it('hides malformed HTTP targets when parsing fails', async () => {
+    const record = new Eval({});
+    const id = 'https:bad host/api?api_key=sk-private-secret';
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    expect(JSON.stringify(await createSarifLog(record))).not.toContain('sk-private-secret');
+  });
+
+  it.each(['query', 'fragment', 'path'])('hides encoded nested URLs in the %s', async (part) => {
+    const record = new Eval({});
+    const nested = encodeURIComponent(
+      'https://user:private-password@backend.example/api?api_key=private-key',
+    );
+    const separator = part === 'query' ? '?url=' : part === 'fragment' ? '#' : '/';
+    const id = 'https://gateway.example/proxy' + separator + nested;
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    expect(JSON.stringify(await createSarifLog(record))).not.toContain('private-');
+  });
+
+  it('hides credentials when a provider embeds adjacent URLs', async () => {
+    const record = new Eval({});
+    const id = 'https://agent.example/api(https://user:secret-password@fallback.example/api)';
+    await add(record, failedAssertion('contains', { provider: { id } }));
+    expect(JSON.stringify(await createSarifLog(record))).not.toContain('secret-password');
+  });
+
+  it('keeps failed assertion types when export strips grading results', async ({
+    onTestFinished,
+  }) => {
+    const record = await Eval.create({}, [privateRow.prompt]);
+    await add(record, failedAssertion('equals'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_GRADING_RESULT', 'false');
+    const original = await createSarifLog(record);
+    vi.stubEnv('PROMPTFOO_STRIP_GRADING_RESULT', 'true');
+    const stripped = await createSarifLog(record);
+    expect(stripped.runs[0].results[0]).toMatchObject({
+      ruleId: 'promptfoo/assertion/equals',
+      properties: { failedAssertions: ['equals'] },
+    });
+    expect(stripped).toEqual(original);
+    expect(JSON.stringify(stripped)).not.toContain('private-reason');
+  });
+
+  it('keeps red team classification when export strips metadata', async ({ onTestFinished }) => {
+    const record = await Eval.create({}, [privateRow.prompt]);
+    await add(
+      record,
+      failedAssertion('promptfoo:redteam:pii', {
+        testCase: { metadata: { pluginId: 'pii:direct', severity: 'high', strategyId: 'base64' } },
+      }),
+    );
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'false');
+    const original = await createSarifLog(record);
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'true');
+    const stripped = await createSarifLog(record);
+    expect(stripped.runs[0].results[0]).toMatchObject({
+      ruleId: 'promptfoo/redteam/pii:direct',
+      properties: { severity: 'high', pluginId: 'pii:direct', strategyId: 'base64' },
+    });
+    expect(stripped).toEqual(original);
+  });
+
+  it('writes an empty run when every test passes', async () => {
+    const record = new Eval({});
+    await add(record, privateRow);
+    const [run] = (await createSarifLog(record)).runs;
+    expect(run.results).toEqual([]);
+    expect(run.tool.driver.rules).toEqual([]);
+  });
+});
+
+describe('writeOutput with .sarif', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = createTempDir();
+  });
+
+  afterEach(() => {
+    removeTempDir(dir);
+  });
+
+  it('writes a SARIF file anchored to a config path relative to the working directory', async () => {
+    const record = new Eval({});
+    await add(record, failedAssertion('contains'));
+    const outputPath = path.join(dir, 'nested', 'results.sarif');
+
+    await writeOutput(outputPath, record, null, {
+      configPath: path.join(process.cwd(), 'evals', 'my config.yaml'),
+    });
+
+    const log = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
+    expect(log.$schema).toBe('https://json.schemastore.org/sarif-2.1.0.json');
+    expect(log.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri).toBe(
+      'evals/my%20config.yaml',
+    );
+  });
+});
+
+describe('resolveReportConfigPath', () => {
+  it('returns a plain config path unchanged', () => {
+    expect(resolveReportConfigPath(['promptfooconfig.yaml'])).toBe('promptfooconfig.yaml');
+    expect(resolveReportConfigPath([])).toBeUndefined();
+  });
+
+  it('expands a config glob to the first matching file', () => {
+    const pattern = path.join('test', 'fixtures', 'rubric-json-template', '*.yaml');
+    const resolved = resolveReportConfigPath([pattern]);
+    expect(resolved).not.toBe(pattern);
+    expect(resolved).toMatch(/\.yaml$/);
+    expect(fs.existsSync(path.resolve(resolved!))).toBe(true);
+  });
+
+  it('keeps a glob that matches nothing', () => {
+    const pattern = path.join('test', 'fixtures', 'no-such-dir', '*.yaml');
+    expect(resolveReportConfigPath([pattern])).toBe(pattern);
+  });
+});

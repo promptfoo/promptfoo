@@ -4,13 +4,20 @@ import { OutputFileExtension } from '../types';
 
 export const JUNIT_XML_OUTPUT_SUFFIX = '.junit.xml';
 
-export type OutputFileFormat = OutputFileExtension | 'junit.xml';
+export type OutputFileFormat = OutputFileExtension | 'junit.xml' | 'sarif';
 
-export const SUPPORTED_OUTPUT_FILE_FORMATS = [...OutputFileExtension.options, 'junit.xml'] as const;
+export const SUPPORTED_OUTPUT_FILE_FORMATS = [
+  ...OutputFileExtension.options,
+  'junit.xml',
+  'sarif',
+] as const;
 
 export function getOutputFileFormat(outputPath: string): OutputFileFormat | undefined {
   if (outputPath.toLowerCase().endsWith(JUNIT_XML_OUTPUT_SUFFIX)) {
     return 'junit.xml';
+  }
+  if (path.extname(outputPath).toLowerCase() === '.sarif') {
+    return 'sarif';
   }
 
   return OutputFileExtension.safeParse(path.extname(outputPath).slice(1).toLowerCase()).data;

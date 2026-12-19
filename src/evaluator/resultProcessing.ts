@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { extractBlobHashesFromValue } from '../blobs/blobRefs';
@@ -10,7 +11,7 @@ import {
   isProviderTypeMap,
   providerDeclarations,
 } from '../util/gradingProvider';
-import { safeJsonStringify } from '../util/json';
+import { getPromptAffixes, safeJsonStringify, stableStringify } from '../util/json';
 import {
   isSecretField,
   mapTestProviderRefs,
@@ -739,6 +740,70 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+// Preserve predicate source only in the hash input, including nested assertion sets.
+function serializeAssertionsForHash(assertions: AtomicTestCase['assert']) {
+  const serialized = safeJsonStringify(assertions, false, (value) =>
+    typeof value === 'function'
+      ? { functionSource: Function.prototype.toString.call(value) }
+      : value,
+  );
+  return serialized === undefined ? null : JSON.parse(serialized);
+}
+
+// Keep the original input identity only when redaction would lose it. Never store
+// the original values alongside the sanitized test case.
+export function sanitizeResultInputs(
+  provider: ProviderOptions,
+  testCase: AtomicTestCase,
+  metadata: EvaluateResult['metadata'],
+) {
+  const sanitizedProvider = provider ? sanitizeProvider(provider) : provider;
+  const sanitized = sanitizeForDbWithSecrets(testCase);
+  const hashes: {
+    providerConfigHash?: string;
+    testAssertionsHash?: string;
+    testVarsHash?: string;
+    testOptionsHash?: string;
+    providerOutputHash?: string;
+  } = {};
+  if (provider?.config && !isDeepStrictEqual(provider.config, sanitizedProvider.config)) {
+    hashes.providerConfigHash = hash('sha256', stableStringify(sanitizeForDb(provider.config)));
+  }
+  if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
+    hashes.testAssertionsHash = hash(
+      'sha256',
+      stableStringify(serializeAssertionsForHash(testCase.assert)),
+    );
+  }
+  if (!isDeepStrictEqual(testCase?.vars, sanitized?.vars)) {
+    hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
+  }
+  if (!isDeepStrictEqual(testCase?.providerOutput, sanitized?.providerOutput)) {
+    hashes.providerOutputHash = hash(
+      'sha256',
+      stableStringify(sanitizeForDb(testCase.providerOutput) ?? null),
+    );
+  }
+  const affixes = getPromptAffixes(testCase?.options);
+  if (affixes && !isDeepStrictEqual(affixes, getPromptAffixes(sanitized?.options))) {
+    hashes.testOptionsHash = hash('sha256', stableStringify(affixes));
+  }
+  if (Object.keys(hashes).length === 0) {
+    return { provider: sanitizedProvider, testCase: sanitized, metadata };
+  }
+  return {
+    provider: sanitizedProvider,
+    testCase: sanitized,
+    metadata: {
+      ...metadata,
+      [PROMPTFOO_METADATA_KEY]: {
+        ...asRecord(metadata?.[PROMPTFOO_METADATA_KEY]),
+        ...hashes,
+      },
+    },
+  };
 }
 
 export function persistTraceMetadata(

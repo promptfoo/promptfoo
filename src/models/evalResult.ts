@@ -16,7 +16,7 @@ import {
   sanitizeForDb,
   sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
-  sanitizeProvider,
+  sanitizeResultInputs,
   serializeResultProviderRefs,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
@@ -71,8 +71,9 @@ export default class EvalResult {
 
     // Persist trace and repeat linkage inside a private metadata namespace so they
     // survive EvalResult round-trips without a Drizzle schema migration.
+    const sanitized = sanitizeResultInputs(provider, testCase, metadata);
     const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
+      persistRepeatMetadata(sanitized.metadata, repeatIndex, repeatGroupId),
       traceId,
       evaluationId,
     );
@@ -93,7 +94,7 @@ export default class EvalResult {
     const args = {
       id: crypto.randomUUID(),
       evalId,
-      testCase: sanitizeForDbWithSecrets(testCase),
+      testCase: sanitized.testCase,
       promptIdx: result.promptIdx,
       testIdx: result.testIdx,
       prompt: sanitizeForDbWithSecrets(prompt),
@@ -104,7 +105,7 @@ export default class EvalResult {
       response: sanitizeForDb(processedResponse || null),
       gradingResult: sanitizeForDb(gradingResult || null),
       namedScores: sanitizeForDb(namedScores),
-      provider: sanitizeProvider(provider),
+      provider: sanitized.provider,
       latencyMs,
       cost,
       metadata: sanitizeForDb(persistedMetadata),
@@ -159,23 +160,24 @@ export default class EvalResult {
           repeatGroupId: _repeatGroupId,
           ...rest
         } = result;
+        const sanitized = sanitizeResultInputs(result.provider, result.testCase, result.metadata);
         const sanitizedResult = {
           ...rest,
-          testCase: sanitizeForDbWithSecrets(result.testCase),
+          testCase: sanitized.testCase,
           prompt: sanitizeForDbWithSecrets(result.prompt),
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),
             metadata: sanitizeForDb(
               persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
+                persistRepeatMetadata(sanitized.metadata, result.repeatIndex, result.repeatGroupId),
                 result.traceId,
                 result.evaluationId,
               ),
             ),
           }),
           namedScores: sanitizeForDb(result.namedScores),
-          provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
+          provider: sanitized.provider,
         };
         const dbResult = await tx
           .insert(evalResultsTable)

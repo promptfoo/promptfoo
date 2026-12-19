@@ -3,6 +3,7 @@ import * as fsPromises from 'fs/promises';
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
+import { getPromptAffixes, stableStringify } from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
@@ -14,7 +15,7 @@ const JUNIT_ASSERTION_FAILURE_MESSAGE = 'Assertion failed';
 const JUNIT_EVALUATION_ERROR_MESSAGE = 'Evaluation error';
 const INVALID_XML_CHARACTERS = /[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu;
 
-type JunitProjectedResult = ReturnType<typeof projectEvalResult>;
+export type ProjectedEvalResult = ReturnType<typeof projectEvalResult>;
 
 type JunitSuite = {
   displayName: string;
@@ -61,7 +62,7 @@ function getEvaluationTimestamp(evalRecord: Eval): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-function getTestCaseName(result: JunitProjectedResult): string {
+function getTestCaseName(result: ProjectedEvalResult): string {
   const prefix = `test ${result.testIdx + 1}`;
   const description = normalizeInlineText(result.description || result.testCase.description, '');
   return description ? `${prefix}: ${description}` : prefix;
@@ -85,7 +86,7 @@ function getFailedAssertionLabels(gradingResult: GradingResult | null | undefine
   return gradingResult ? [getAssertionLabel(gradingResult)] : [];
 }
 
-function getFailureDetails(result: JunitProjectedResult): string {
+function getFailureDetails(result: ProjectedEvalResult): string {
   const lines = [`Score: ${result.score}`, `Reason: ${JUNIT_ASSERTION_FAILURE_MESSAGE}`];
   const failedAssertionLabels = getFailedAssertionLabels(result.gradingResult);
 
@@ -102,7 +103,68 @@ function getFailureDetails(result: JunitProjectedResult): string {
   );
 }
 
-function projectEvalResult(result: EvalResult | EvaluateResult) {
+function getInputHash(stored: unknown, value: unknown): string {
+  return typeof stored === 'string' ? stored : sha256(stableStringify(value));
+}
+
+function getProviderConfigHash(result: EvalResult | EvaluateResult) {
+  const defaults = 'config' in result.provider ? result.provider.config : undefined;
+  const storedHash = result.metadata?.__promptfoo?.providerConfigHash;
+  // runEval merges prompt configuration and per-call options here. Affixes
+  // have their own digest, and grading settings do not identify the target.
+  const {
+    prefix,
+    suffix,
+    rubricPrompt,
+    provider,
+    factuality,
+    postprocess,
+    transform,
+    transformVars,
+    storeOutputAs,
+    disableVarExpansion,
+    disableConversationVar,
+    disableDefaultAsserts,
+    runSerially,
+    repeat,
+    ...overrides
+  } = result.prompt.config ?? {};
+  if (Object.keys(overrides).length > 0) {
+    return sha256(
+      stableStringify([typeof storedHash === 'string' ? storedHash : defaults, overrides]),
+    );
+  }
+  return defaults ? getInputHash(storedHash, defaults) : undefined;
+}
+
+function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFields: boolean) {
+  // SARIF needs the original identity even when export strips variables or metadata.
+  const stored = result.metadata?.__promptfoo;
+  const needsSarifFields = includeSarifFields && !result.success;
+  const testAssertionsHash =
+    needsSarifFields && result.testCase?.assert
+      ? getInputHash(stored?.testAssertionsHash, result.testCase.assert)
+      : undefined;
+  const testVarsHash = needsSarifFields
+    ? getInputHash(stored?.testVarsHash, result.testCase?.vars ?? null)
+    : undefined;
+  const affixes = needsSarifFields ? getPromptAffixes(result.testCase?.options) : undefined;
+  const testOptionsHash = affixes ? getInputHash(stored?.testOptionsHash, affixes) : undefined;
+  const providerOutputHash =
+    needsSarifFields && result.testCase?.providerOutput !== undefined
+      ? getInputHash(stored?.providerOutputHash, result.testCase.providerOutput)
+      : undefined;
+  // SARIF classifies findings by these fields, so read them before export strips metadata or grading results.
+  const metadata = needsSarifFields ? result.testCase?.metadata : undefined;
+  const classification = {
+    failedAssertions: needsSarifFields
+      ? [...new Set(getFailedAssertionLabels(result.gradingResult))]
+      : [],
+    pluginId: metadata?.pluginId as unknown,
+    severity: metadata?.severity as unknown,
+    strategyId: metadata?.strategyId as unknown,
+  };
+  const providerConfigHash = needsSarifFields ? getProviderConfigHash(result) : undefined;
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
 
   return {
@@ -112,8 +174,18 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
     gradingResult: projected.gradingResult,
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
+    promptId: projected.promptId,
+    promptHash: needsSarifFields
+      ? sha256(stableStringify(result.prompt.template ?? result.prompt.raw))
+      : undefined,
+    testAssertionsHash,
+    testVarsHash,
+    testOptionsHash,
+    providerOutputHash,
+    classification,
     promptIdx: projected.promptIdx,
     provider: projected.provider,
+    providerConfigHash,
     score: projected.score,
     success: projected.success,
     testCase: projected.testCase,
@@ -121,21 +193,22 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
   };
 }
 
-async function* iterateJunitProjectedResults(
+export async function* iterateProjectedEvalResults(
   evalRecord: Eval,
-): AsyncGenerator<JunitProjectedResult> {
+  { includeSarifFields = false } = {},
+): AsyncGenerator<ProjectedEvalResult> {
   const usesOldResults = evalRecord.useOldResults();
   if (usesOldResults || !evalRecord.persisted) {
     const results = usesOldResults ? await evalRecord.getResults() : evalRecord.results;
     for (const result of results) {
-      yield projectEvalResult(result);
+      yield projectEvalResult(result, includeSarifFields);
     }
     return;
   }
 
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
-      yield projectEvalResult(result);
+      yield projectEvalResult(result, includeSarifFields);
     }
   }
 }
@@ -147,7 +220,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
   >();
   const providersByDisplayName = new Map<string, Set<string>>();
 
-  for await (const result of iterateJunitProjectedResults(evalRecord)) {
+  for await (const result of iterateProjectedEvalResults(evalRecord)) {
     const { provider } = result;
     const providerKey = JSON.stringify([provider.id ?? '', provider.label ?? '']);
     const key = JSON.stringify([providerKey, result.promptIdx]);
@@ -208,7 +281,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
   return orderedSuites;
 }
 
-function buildJunitTestCase(result: JunitProjectedResult) {
+function buildJunitTestCase(result: ProjectedEvalResult) {
   const testcase: Record<string, unknown> = {
     '@_name': getTestCaseName(result),
     '@_time': formatDurationSeconds(result.latencyMs),

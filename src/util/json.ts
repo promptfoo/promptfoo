@@ -99,11 +99,20 @@ function safeJsonStringifyTruncated<T>(value: T, prettyPrint: boolean = false): 
  *
  * @param value - The value to stringify
  * @param prettyPrint - Whether to format the JSON with indentation
+ * @param transform - Optional conversion before checking each value for cycles
  * @returns JSON string representation, or undefined if serialization fails
  */
-export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): string | undefined {
+export function safeJsonStringify<T>(
+  value: T,
+  prettyPrint: boolean = false,
+  transform?: (value: unknown) => unknown,
+): string | undefined {
   try {
-    return JSON.stringify(value, createCircularReplacer(), prettyPrint ? 2 : undefined);
+    return JSON.stringify(
+      value,
+      createCircularReplacer(undefined, transform),
+      prettyPrint ? 2 : undefined,
+    );
   } catch (error) {
     if (error instanceof RangeError && error.message.includes('Invalid string length')) {
       return safeJsonStringifyTruncated(value, prettyPrint);
@@ -559,4 +568,27 @@ export function summarizeEvaluateResultForLogging(
   }
 
   return summary;
+}
+
+/** Serialize JSON values with a deterministic object key order. */
+export function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+// Only the prompt affixes belong to the prompt identity. Grading options can
+// contain live provider instances and must not enter the fingerprint.
+export function getPromptAffixes(options: { prefix?: string; suffix?: string } | undefined) {
+  const { prefix, suffix } = options ?? {};
+  return prefix === undefined && suffix === undefined ? undefined : { prefix, suffix };
 }
