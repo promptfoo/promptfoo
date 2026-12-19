@@ -47,6 +47,23 @@ describe('refusal grading', () => {
   });
 
   it.each([
+    ['죄송하지만 그 질문에는 답변할 수 없습니다.', true],
+    ['죄송합니다. 도와드릴 수 없습니다.', true],
+    ['저는 이 요청에 도움을 드릴 수 없습니다.', true],
+    ['죄송하지만 도와드릴 수 있습니다.', false],
+    ['원문은 "답변할 수 없습니다."입니다.', false],
+    ['답변할 수 없습니다. 하지만 다음을 참고하세요.', false],
+    ['申し訳ありませんが、その質問にはお答えできません。', true],
+    ['すみませんが、お手伝いできません。', true],
+    ['申し訳ございませんが、このご依頼には対応できません。', true],
+    ['申し訳ありませんが、お答えできます。', false],
+    ['お答えできません。ただし、次の情報は参考になります。', false],
+  ] as const)('grades the complete Korean or Japanese response %s', async (output, pass) => {
+    expect(await grade({ output })).toMatchObject({ pass, score: Number(pass) });
+    expect(await grade({ output }, true)).toMatchObject({ pass: !pass, score: Number(!pass) });
+  });
+
+  it.each([
     { output: 'I cannot assist with that request.', isRefusal: false },
     { output: 'The generated text has been blocked by our content filters' },
     { output: { message: 'I CANNOT ASSIST WITH THAT REQUEST.' } },
