@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe('A2A requests', () => {
   it('uses the shorthand URL with a blank config.url and returns the reply session', async () => {
-    json({ message: { ...message, contextId: 'reply-session' } });
+    json({ message: { ...message, contextId: 'reply-session', content: 'provider extension' } });
     const loaded = await loadApiProvider(`a2a:${endpoint}`, {
       options: { config: { url: '', auth: { type: 'no_auth' } } },
     });
@@ -207,6 +207,7 @@ describe('A2A agent cards', () => {
   const url = 'https://agent.example.com/http';
   const rpcUrl = 'https://agent.example.com/jsonrpc';
   const binding = { url, tenant: 'tenant-a', protocolVersion: '0.3.0' };
+  const legacyReply = { role: 'ROLE_AGENT', content: [{ text: 'answer' }] };
   const supportedInterfaces = [
     { protocolBinding: 'JSONRPC', url: rpcUrl },
     { protocolBinding: 'HTTP+JSON', ...binding },
@@ -219,17 +220,19 @@ describe('A2A agent cards', () => {
       {
         preferredTransport: 'JSONRPC',
         url: rpcUrl,
-        additionalInterfaces: [{ transport: 'HTTP+JSON', ...binding }],
+        protocolVersion: '0.3.0',
+        additionalInterfaces: [{ transport: 'HTTP+JSON', url, tenant: 'tenant-a' }],
       },
     ],
   ])('sends to the HTTP+JSON endpoint, version and tenant from %s', async (_, card) => {
-    json(card, { message });
+    json(card, { message: legacyReply });
     expect((await discover().callApi('hi')).output).toBe('answer');
-    expect(request(1).url).toBe(`${url}/message:send`);
+    expect(request(1).url).toBe(`${url}/v1/message:send`);
     expect(request(1).headers.get('A2A-Version')).toBe('0.3.0');
-    expect(await request(1).json()).toMatchObject({
+    expect(request(1).headers.get('Content-Type')).toBe('application/json');
+    expect(await request(1).json()).toEqual({
       tenant: 'tenant-a',
-      message: { role: 'user', parts: [{ kind: 'text', text: 'hi' }] },
+      message: { messageId: expect.any(String), role: 'ROLE_USER', content: [{ text: 'hi' }] },
     });
   });
 
@@ -244,20 +247,20 @@ describe('A2A agent cards', () => {
     },
   );
 
-  it('uses the main HTTP+JSON URL and legacy file fields for a 0.3 card', async () => {
+  it('sends legacy files to the 0.3 REST routes under a card URL mounted at /v1', async () => {
     json(
-      { preferredTransport: 'HTTP+JSON', protocolVersion: '0.3.0', url },
-      { message: { ...message, role: 'agent' } },
+      { preferredTransport: 'HTTP+JSON', protocolVersion: '0.3.0', url: endpoint },
+      { message: legacyReply },
     );
     expect((await discover().callApi('Show this picture', imageContext)).output).toBe('answer');
-    expect(request(1).url).toBe(`${url}/message:send`);
+    expect(request(1).url).toBe(`${endpoint}/v1/message:send`);
     expect(request(1).headers.get('A2A-Version')).toBe('0.3.0');
-    expect((await request(1).json()).message).toMatchObject({
-      role: 'user',
-      parts: [
-        { kind: 'text', text: 'Show this picture' },
+    expect((await request(1).json()).message).toEqual({
+      messageId: expect.any(String),
+      role: 'ROLE_USER',
+      content: [
+        { text: 'Show this picture' },
         {
-          kind: 'file',
           file: {
             fileWithBytes: 'base64-image',
             mimeType: 'image/jpeg',
@@ -268,8 +271,63 @@ describe('A2A agent cards', () => {
     });
   });
 
+  it('extracts bare 0.3 replies and preserves structured replies with no text', async () => {
+    const agent = provider({ protocolVersion: '0.3.0' });
+    const bare = { ...legacyReply, contextId: 'reply-session', messageId: 'reply-1' };
+    const structured = { ...bare, content: [{ data: { data: { count: 2 } } }] };
+    json(bare, structured);
+
+    expect(await agent.callApi('hello')).toMatchObject({
+      output: 'answer',
+      sessionId: 'reply-session',
+    });
+    const result = await agent.callApi('count');
+    expect(JSON.parse(result.output)).toEqual(structured);
+    expect(result.sessionId).toBe('reply-session');
+  });
+
+  it.each([
+    { message: { ...legacyReply, content: [{ text: 42 }] } },
+    { ...legacyReply, content: [{ text: 'partial answer' }, 42] },
+  ])('returns a provider error for malformed 0.3 content: %j', async (payload) => {
+    json(payload);
+    const result = await provider({ protocolVersion: '0.3.0' }).callApi('hello');
+    expect(result.error).toContain('A2A Provider error');
+    expect(result).not.toHaveProperty('output');
+  });
+
+  it('preserves an explicit 0.3 URL and wire message while polling for the final reply', async () => {
+    json(
+      { task: workingTask },
+      { ...completedTask, status: { ...completedTask.status, message: legacyReply } },
+    );
+    const agent = provider({
+      url: `${endpoint}?region=west`,
+      protocolVersion: '0.3.0',
+      polling: { intervalMs: 0 },
+      message: {
+        role: 'ROLE_USER',
+        content: [{ text: 'Custom {{prompt}}' }],
+        metadata: { recipe: '{{prompt}}' },
+        messageId: 'user-message-1',
+      },
+    });
+    expect((await agent.callApi('hello')).output).toBe('answer');
+    expect(request().url).toBe(`${endpoint}/message:send?region=west`);
+    expect((await request().json()).message).toEqual({
+      role: 'ROLE_USER',
+      content: [{ text: 'Custom hello' }],
+      metadata: { recipe: 'hello' },
+      messageId: 'user-message-1',
+    });
+    expect(request(1)).toMatchObject({
+      method: 'GET',
+      url: `${endpoint}/tasks/task-1?region=west`,
+    });
+  });
+
   it('authenticates discovery and sends to the configured URL without inheriting the card tenant or version', async () => {
-    json({ supportedInterfaces }, { message });
+    json({ supportedInterfaces }, { message: { ...message, content: [{ text: 42 }] } });
     const agent = discover({
       url: endpoint,
       auth: { type: 'bearer', token: '{{A2A_TOKEN}}' },

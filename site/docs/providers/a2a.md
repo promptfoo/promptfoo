@@ -44,6 +44,11 @@ providers:
 The `a2a:<url>` shorthand sets `config.url`. Promptfoo appends the operation paths, such as
 `/message:send`, `/message:stream`, and `/tasks/{id}`, to this base URL.
 
+For A2A 0.3 HTTP+JSON, set `protocolVersion: '0.3.0'` when configuring the URL directly,
+or use Agent Card discovery. Promptfoo adds the 0.3 `/v1` operation prefix to the advertised
+service root. A manually configured URL may already include `/v1`. In a custom 0.3 REST
+message template, use `role: ROLE_USER` and put the message parts in `content`.
+
 ## Agent Card Discovery
 
 If your agent publishes an Agent Card, you can configure `agentCardUrl` instead of hardcoding the
