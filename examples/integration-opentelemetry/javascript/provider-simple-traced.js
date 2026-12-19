@@ -2,10 +2,21 @@
 // Local retrieval simulation for site/docs/guides/trace-based-agent-evals.md.
 
 const { BlockList } = require('node:net');
-const { trace, ROOT_CONTEXT, defaultTextMapGetter, SpanStatusCode } = require('@opentelemetry/api');
+const {
+  trace,
+  context,
+  createContextKey,
+  ROOT_CONTEXT,
+  defaultTextMapGetter,
+  SpanStatusCode,
+} = require('@opentelemetry/api');
 const { BatchSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
 const { AsyncLocalStorageContextManager } = require('@opentelemetry/context-async-hooks');
-const { W3CTraceContextPropagator } = require('@opentelemetry/core');
+const {
+  ExportResultCode,
+  suppressTracing,
+  W3CTraceContextPropagator,
+} = require('@opentelemetry/core');
 const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
 const { resourceFromAttributes } = require('@opentelemetry/resources');
 const { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } = require('@opentelemetry/semantic-conventions');
@@ -49,6 +60,44 @@ function traceUrl() {
   return url.href;
 }
 
+const workflowSpans = createContextKey('workflow spans');
+
+// Keep each row's export result separate. Spans outside a call still use SDK batching.
+class WorkflowSpanProcessor extends BatchSpanProcessor {
+  constructor(exporter, contextManager) {
+    super({ exporter });
+    this.contextManager = contextManager;
+  }
+
+  onEnd(span) {
+    const spans = this.contextManager.active().getValue(workflowSpans);
+    if (spans) {
+      spans.push(span);
+    } else {
+      super.onEnd(span);
+    }
+  }
+}
+
+async function exportSpans(exporter, spans) {
+  if (spans.length === 0) {
+    return;
+  }
+  await context.with(
+    suppressTracing(context.active()),
+    () =>
+      new Promise((resolve, reject) => {
+        exporter.export(spans, (result) => {
+          if (result.code === ExportResultCode.SUCCESS) {
+            resolve();
+          } else {
+            reject(result.error ?? new Error('Failed to export workflow spans'));
+          }
+        });
+      }),
+  );
+}
+
 class SimpleTracedProvider {
   constructor() {
     // Leave Promptfoo's global OpenTelemetry setup intact.
@@ -63,7 +112,7 @@ class SimpleTracedProvider {
         [ATTR_SERVICE_NAME]: 'simple-traced-provider',
         [ATTR_SERVICE_VERSION]: '1.0.0',
       }),
-      spanProcessors: [new BatchSpanProcessor({ exporter: this.exporter })],
+      spanProcessors: [new WorkflowSpanProcessor(this.exporter, this.context)],
     });
     this.tracer = this.tracerProvider.getTracer('simple-traced-provider', '1.0.0');
   }
@@ -82,24 +131,22 @@ class SimpleTracedProvider {
     if (!trace.getSpanContext(parent)) {
       return this._untracedCallApi(prompt);
     }
+    const spans = [];
+    let result;
     try {
-      return await this.context.with(parent, () => this._tracedCallApi(prompt, promptfooContext));
-    } finally {
-      // Export the ended workflow span on success and failure.
-      try {
-        await this.tracerProvider.forceFlush();
-        // Another call may already be exporting this row's earlier spans.
-        await this.exporter.forceFlush();
-      } catch {
-        console.error('[Provider] Could not export spans. Check the OTLP receiver and endpoint.');
-      }
+      result = await this.context.with(parent.setValue(workflowSpans, spans), () =>
+        this._tracedCallApi(prompt, promptfooContext),
+      );
+    } catch (error) {
+      // A failed export must not replace the original workflow error.
+      await exportSpans(this.exporter, spans).catch(() => {});
+      throw error;
     }
+    await exportSpans(this.exporter, spans);
+    return result;
   }
 
   async _tracedCallApi(prompt, promptfooContext) {
-    const topic = prompt.toLowerCase().includes('quantum')
-      ? 'quantum computing'
-      : 'machine learning';
     const { context, tracer } = this;
 
     async function runInSpan(name, attributes, fn) {
@@ -131,6 +178,7 @@ class SimpleTracedProvider {
         const startTime = Date.now();
         let totalTokens = 0;
         let userIntent;
+        let topic;
         const documents = [];
 
         // Step 1: Query Analysis
@@ -143,8 +191,10 @@ class SimpleTracedProvider {
           async () => {
             const span = trace.getSpan(context.active());
             span.addEvent('analyzing_user_intent');
-            const analysisDelay = 250 + Math.random() * 100;
-            await new Promise((resolve) => setTimeout(resolve, analysisDelay));
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            topic = prompt.toLowerCase().includes('quantum')
+              ? 'quantum computing'
+              : 'machine learning';
 
             userIntent = {
               type: prompt.toLowerCase().includes('compare')
@@ -186,7 +236,7 @@ class SimpleTracedProvider {
                 },
                 async () => {
                   const docSpan = trace.getSpan(context.active());
-                  const retrievalDelay = 100 + i * 25;
+                  const retrievalDelay = 50 + i * 20;
                   await new Promise((resolve) => setTimeout(resolve, retrievalDelay));
 
                   const doc = {
@@ -229,8 +279,7 @@ class SimpleTracedProvider {
           },
           async () => {
             const span = trace.getSpan(context.active());
-            const augmentationDelay = 180 + Math.random() * 70;
-            await new Promise((resolve) => setTimeout(resolve, augmentationDelay));
+            await new Promise((resolve) => setTimeout(resolve, 60));
 
             span.addEvent('reranking_documents', {
               original_count: documents.length,
@@ -306,8 +355,7 @@ class SimpleTracedProvider {
           },
           async () => {
             const span = trace.getSpan(context.active());
-            const generationDelay = 750 + Math.random() * 200;
-            await new Promise((resolve) => setTimeout(resolve, generationDelay));
+            await new Promise((resolve) => setTimeout(resolve, 160));
 
             response = {
               text:

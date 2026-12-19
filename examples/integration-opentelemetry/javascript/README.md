@@ -16,7 +16,7 @@ Expect one passing row. To see a failure, run `npx promptfoo@latest eval -c prom
 
 ## How It Works
 
-[The simulated provider](./provider-simple-traced.js) extracts each row’s W3C `traceparent`, records child spans, and flushes them to the local receiver before returning. In the **Traces** tab, look for three retrievals followed by response generation.
+[The simulated provider](./provider-simple-traced.js) extracts each row’s W3C `traceparent`, records child spans, and waits for the local receiver to accept the completed workflow before returning. An export failure rejects only the affected call. If the workflow also fails, the provider preserves the workflow error. In the **Traces** tab, look for three retrievals followed by response generation.
 
 - [Trajectory checks](./promptfooconfig.trajectory.yaml) verify the answer, tool order, and span counts and durations.
 - [The failure demo](./promptfooconfig.yaml) applies the same checks to both topics through `defaultTest`, including a [custom workflow check](./trace-assertions.js).
