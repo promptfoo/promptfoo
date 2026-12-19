@@ -504,8 +504,21 @@ describe('persistent turns', () => {
     ]);
     await acknowledge(ws, 'u2');
     expect(ws.events('response.create')).toHaveLength(2);
+    ws.receive('conversation.item.added', { item: { role: 'assistant', id: 'assistant-2' } });
     finish(ws, 'two');
     await expect(second).resolves.toMatchObject({ output: 'two', metadata: { messageId: 'u2' } });
+
+    const third = p.callApi('third', context(0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+    expect(ws.events('conversation.item.create').at(-1)).toMatchObject({
+      previous_item_id: 'assistant-2',
+      item: { content: [{ text: 'third' }] },
+    });
+    await acknowledge(ws, 'u3');
+    finish(ws, 'three');
+    await expect(third).resolves.toMatchObject({ output: 'three', metadata: { messageId: 'u3' } });
+
     p.cleanup();
     expect(ws.readyState).not.toBe(Socket.OPEN);
     const next = await turn(p, context(0));
