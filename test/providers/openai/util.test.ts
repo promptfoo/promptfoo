@@ -5,6 +5,7 @@ import {
   assertOpenAiApiModel,
   calculateOpenAICost,
   failApiCall,
+  isGptLiveConversationalModel,
   OPENAI_CHAT_MODELS,
   OPENAI_DEEP_RESEARCH_MODELS,
   OPENAI_REALTIME_MODELS,
@@ -265,6 +266,27 @@ it.each([
     new Headers(),
   );
   expect(isProviderResponseRateLimited(failApiCall(error), undefined)).toBe(retryable);
+});
+
+describe('isGptLiveConversationalModel', () => {
+  it.each(['gpt-live-1', 'gpt-live-1.1', 'gpt-live-1-2026-09-01', 'gpt-live-1.1-2026-11-20'])(
+    'matches %s',
+    (model) => {
+      expect(isGptLiveConversationalModel(model)).toBe(true);
+    },
+  );
+
+  it.each([
+    'gpt-live-transcribe',
+    'gpt-live-1-preview',
+    'gpt-live-1.10',
+    'gpt-live-1x1',
+    'gpt-live-11',
+    'gpt-live-9.99-fakemodel',
+    'vendor/gpt-live-1.1',
+  ])('does not match %s', (model) => {
+    expect(isGptLiveConversationalModel(model)).toBe(false);
+  });
 });
 
 it('keeps chat-latest at its catalog rates for normal and long prompts', () => {
