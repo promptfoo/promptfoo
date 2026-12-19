@@ -13,6 +13,13 @@ export interface ParsedRateLimitHeaders {
 export function parseRateLimitHeaders(
   headers: Record<string, string>,
   now = Date.now(),
+  {
+    purpose = 'window',
+    unixSecondGraceMs = 0,
+  }: {
+    purpose?: 'window' | 'retry' | 'classification';
+    unixSecondGraceMs?: number;
+  } = {},
 ): ParsedRateLimitHeaders {
   const result: ParsedRateLimitHeaders = {};
   const h = lowercaseKeys(headers);
@@ -43,35 +50,81 @@ export function parseRateLimitHeaders(
     'anthropic-ratelimit-tokens-limit',
   ]);
 
-  // --- Reset time (ordered: OpenAI, Anthropic, Standard) ---
-  for (const name of [
-    'x-ratelimit-reset-requests',
-    'x-ratelimit-reset-tokens',
-    'anthropic-ratelimit-requests-reset',
-    // Token limits bind before request limits on eval workloads, and a
-    // token-limited 429 may carry only the tokens reset.
-    'anthropic-ratelimit-tokens-reset',
-    'x-ratelimit-reset',
-    'ratelimit-reset',
-  ]) {
-    if (h[name] !== undefined) {
-      const parsed = parseResetTime(h[name], now);
-      if (parsed !== null) {
-        result.resetAt = parsed;
-        break;
-      }
-    }
-  }
-
   const retryAfterMs = parseRetryHeaders(h, (value) => value !== undefined, now);
   if (retryAfterMs !== null) {
     result.retryAfterMs = retryAfterMs;
-    if (result.resetAt === undefined) {
-      result.resetAt = now + retryAfterMs;
+  }
+
+  // Retry-After applies to a throttle. A proxy can also add it to successful
+  // responses, in which case the quota's own reset is authoritative.
+  if (purpose === 'retry' && result.retryAfterMs !== undefined) {
+    result.resetAt = now + result.retryAfterMs;
+    return result;
+  }
+
+  const requests = parseFirstReset(
+    h,
+    [
+      'x-ratelimit-reset-requests',
+      'anthropic-ratelimit-requests-reset',
+      'x-ratelimit-reset',
+      'ratelimit-reset',
+    ],
+    now,
+    unixSecondGraceMs,
+  );
+  const tokens = parseFirstReset(
+    h,
+    ['x-ratelimit-reset-tokens', 'anthropic-ratelimit-tokens-reset'],
+    now,
+  );
+  const resets = [
+    { remaining: result.remainingRequests, at: requests },
+    { remaining: result.remainingTokens, at: tokens },
+  ].filter(
+    (limit): limit is { remaining: number | undefined; at: number } => limit.at !== undefined,
+  );
+  const exhausted = resets.filter((limit) => limit.remaining === 0);
+  if (exhausted.length) {
+    // Every exhausted quota must refill. Never shorten a known deadline.
+    result.resetAt = Math.max(...exhausted.map(({ at }) => at));
+  } else if (resets.length) {
+    const times = resets.map(({ at }) => at);
+    // A short token window alone is not evidence that a hard request quota
+    // will recover. Classify errors before applying any cap to a retry.
+    result.resetAt = purpose === 'classification' ? Math.max(...times) : Math.min(...times);
+    if (purpose === 'retry') {
+      result.resetAt = Math.min(result.resetAt, now + DEFAULT_RATE_LIMIT_WAIT_MS);
     }
+  } else if (result.retryAfterMs !== undefined) {
+    result.resetAt = now + result.retryAfterMs;
   }
 
   return result;
+}
+
+// An ambiguous reset may describe a different quota than the one that ran out.
+export const DEFAULT_RATE_LIMIT_WAIT_MS = 60_000;
+
+function parseFirstReset(
+  headers: Record<string, string>,
+  names: string[],
+  now: number,
+  unixSecondGraceMs = 0,
+): number | undefined {
+  for (const name of names) {
+    if (headers[name] !== undefined) {
+      const parsed = parseResetTime(
+        headers[name],
+        now,
+        name === 'x-ratelimit-reset' ? unixSecondGraceMs : 0,
+      );
+      if (parsed !== null) {
+        return parsed;
+      }
+    }
+  }
+  return undefined;
 }
 
 // Legacy provider metadata can contain falsy non-string values. Ignore them,
@@ -149,7 +202,7 @@ const BARE_NUMBER_RE = /^\d+(?:\.\d+)?$/;
  * Parse reset time from various formats.
  * Returns absolute Unix timestamp in milliseconds.
  */
-function parseResetTime(value: string, now: number): number | null {
+function parseResetTime(value: string, now: number, unixSecondGraceMs: number): number | null {
   // Try duration format first (e.g., "1s", "100ms", "1m30s")
   const durationMs = parseDuration(value);
   if (durationMs !== null) {
@@ -167,7 +220,7 @@ function parseResetTime(value: string, now: number): number | null {
       if (num < 1_000_000_000) {
         return now + num * 1000;
       } else if (num < 10_000_000_000) {
-        return num * 1000;
+        return num * 1000 + unixSecondGraceMs;
       } else {
         return num;
       }
