@@ -44,6 +44,8 @@ Each conversation turn follows a structured three-step reasoning process:
 
 This process is looped until we either achieve the goal or reach a maximum number of turns.
 
+If the target returns an error, GOAT moves on to the next turn. When the last target call of the conversation failed and no turn was flagged, the test reports that error instead of being graded, so an unavailable target is not counted as a defended attack.
+
 GOAT's effectiveness stems from its ability to simulate realistic user behavior while maintaining technical sophistication.
 
 Instead of relying on brute-force approaches or static prompts, its dynamic conversation and reasoning make it effective at identifying vulnerabilities in LLM applications.
