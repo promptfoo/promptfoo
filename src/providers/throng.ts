@@ -13,6 +13,7 @@ export class ThrongProvider {
   constructor(
     private readonly providerId: string,
     private readonly approvedRoot: string | undefined,
+    private readonly getProcessEnv: () => NodeJS.ProcessEnv,
   ) {
     const match = /^throng:plan:(ollama\/[\w][\w./:-]*)$/.exec(providerId);
     if (!match || /cloud$/i.test(providerId)) {
@@ -67,9 +68,11 @@ export class ThrongProvider {
     providerRegistry.register(this);
     let failure = 'Could not resolve Throng. Check the mise installation and network access.';
     try {
+      // Resolve invocation-local tool settings per call, independently of checkout consent.
+      const env = this.getProcessEnv();
       // Resolve the binary so cancelling on Windows stops the agent, not just a wrapper.
       const release = 'aqua:Mattbusel/throng@0.5.20';
-      const mise = (args: string[]) => run('mise', ['--no-config', ...args], signal);
+      const mise = (args: string[]) => run('mise', ['--no-config', ...args], signal, env);
       await mise(['install', release]);
       const binary = (await mise(['which', '--tool', release, 'throng'])).trim();
       if (!path.isAbsolute(binary)) {
@@ -81,6 +84,7 @@ export class ThrongProvider {
         binary,
         ['--mode', 'plan', '--model', this.model, '--repo', root, '--json', '-p', '-'],
         signal,
+        env,
         prompt,
       );
       signal.throwIfAborted();
@@ -111,6 +115,7 @@ function run(
   command: string,
   args: string[],
   signal: AbortSignal,
+  env: NodeJS.ProcessEnv,
   prompt?: string,
 ): Promise<string> {
   signal.throwIfAborted();
@@ -123,6 +128,7 @@ function run(
       command,
       args,
       {
+        env,
         encoding: 'utf8',
         timeout: prompt === undefined ? 120_000 : 300_000,
         killSignal: 'SIGKILL',

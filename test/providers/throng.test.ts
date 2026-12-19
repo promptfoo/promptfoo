@@ -41,8 +41,14 @@ function freshInvocation(initial: string | undefined) {
 
 beforeEach(async () => {
   vi.resetModules();
+  // Each test has its own shutdown lifecycle, without installing process-wide listeners.
+  vi.doMock('../../src/providers/providerRegistry', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../src/providers/providerRegistry')>();
+    return { ...actual, providerRegistry: new actual.ProviderRegistry(false) };
+  });
   const { ThrongProvider } = await import('../../src/providers/throng');
-  provider = new ThrongProvider(id, root);
+  const { getProcessEnv } = await import('../../src/envars');
+  provider = new ThrongProvider(id, root, getProcessEnv);
   registry = (await import('../../src/providers/providerRegistry')).providerRegistry;
   mise.mockImplementation((_cmd, args, _options, callback) => {
     queueMicrotask(() => callback(null, args.includes('which') ? binary : ''));
@@ -53,6 +59,7 @@ afterEach(() => {
   mise.mockReset();
   vi.unstubAllEnvs();
   vi.doUnmock('../../src/util/envFile');
+  vi.doUnmock('../../src/providers/providerRegistry');
   execute.mockReset();
 });
 
@@ -90,6 +97,26 @@ describe('Throng plan evaluation', () => {
       }
     },
   );
+
+  it('forwards invocation-local variables to mise and Throng without changing checkout approval', async () => {
+    const { default: cliState } = await import('../../src/cliState');
+    const endpoint = 'http://invocation.invalid';
+    execute.mockImplementation((_cmd, _args, _opts, callback) => {
+      callback(null, '{"type":"result","exit_code":0,"outcome":{"text":"plan"}}');
+      return {};
+    });
+    await cliState.withEnvFileOverrides(
+      { OLLAMA_HOST: endpoint, PROMPTFOO_THRONG_ROOT: path.join(root, 'other') },
+      () => provider.callApi('test'),
+    );
+    expect(mise.mock.calls).toHaveLength(2);
+    expect(execute.mock.calls).toHaveLength(1);
+    for (const call of [...mise.mock.calls, ...execute.mock.calls]) {
+      expect(call[2].env?.OLLAMA_HOST).toBe(endpoint);
+    }
+    expect(execute.mock.calls[0][1]).toContain(root);
+    expect(process.env.OLLAMA_HOST).not.toBe(endpoint);
+  });
 
   it('does not start an agent when release installation fails', async () => {
     mise.mockImplementationOnce((_cmd, _args, _options, callback) => callback(new Error('secret')));
