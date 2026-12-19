@@ -8,7 +8,8 @@ export default defineConfig({
     // Preserve standard output and annotations while locating incomplete Windows launcher suites.
     reporters: [
       ...configDefaults.reporters,
-      ...((process.platform === 'win32' && process.env.CI) || process.env.OPENCODE_LAUNCHER_CHILD === '1'
+      ...((process.platform === 'win32' && process.env.CI) ||
+      process.env.OPENCODE_LAUNCHER_CHILD === '1'
         ? [new OpenCodeLauncherReporter()]
         : []),
       ...(process.env.PROMPTFOO_TEST_REPORT ? (['json'] as const) : []),
