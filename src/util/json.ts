@@ -592,3 +592,26 @@ export function getPromptAffixes(options: { prefix?: string; suffix?: string } |
   const { prefix, suffix } = options ?? {};
   return prefix === undefined && suffix === undefined ? undefined : { prefix, suffix };
 }
+
+export function getTargetOverrides(config: EvaluateResult['prompt']['config']) {
+  // runEval merges prompt configuration and per-call options here. Affixes
+  // have their own digest, and grading settings do not identify the target.
+  const {
+    prefix,
+    suffix,
+    rubricPrompt,
+    provider,
+    factuality,
+    postprocess,
+    transform,
+    transformVars,
+    storeOutputAs,
+    disableVarExpansion,
+    disableConversationVar,
+    disableDefaultAsserts,
+    runSerially,
+    repeat,
+    ...overrides
+  } = config ?? {};
+  return overrides;
+}

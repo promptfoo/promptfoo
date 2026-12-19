@@ -11,7 +11,12 @@ import {
   isProviderTypeMap,
   providerDeclarations,
 } from '../util/gradingProvider';
-import { getPromptAffixes, safeJsonStringify, stableStringify } from '../util/json';
+import {
+  getPromptAffixes,
+  getTargetOverrides,
+  safeJsonStringify,
+  stableStringify,
+} from '../util/json';
 import {
   isSecretField,
   mapTestProviderRefs,
@@ -754,20 +759,40 @@ function serializeAssertionsForHash(assertions: AtomicTestCase['assert']) {
 
 // Keep the original input identity only when redaction would lose it. Never store
 // the original values alongside the sanitized test case.
-export function sanitizeResultInputs(
-  provider: ProviderOptions,
-  testCase: AtomicTestCase,
-  metadata: EvaluateResult['metadata'],
-) {
+export function sanitizeResultInputs({
+  provider,
+  testCase,
+  metadata,
+  prompt,
+  vars,
+}: Pick<EvaluateResult, 'testCase' | 'metadata' | 'prompt' | 'vars'> & {
+  provider: ProviderOptions;
+}) {
+  const sanitizedPrompt = sanitizeForDbWithSecrets(prompt);
   const sanitizedProvider = provider ? sanitizeProvider(provider) : provider;
   const sanitized = sanitizeForDbWithSecrets(testCase);
   const hashes: {
     providerConfigHash?: string;
+    targetOverridesHash?: string;
+    conversationInputsHash?: string;
     testAssertionsHash?: string;
     testVarsHash?: string;
     testOptionsHash?: string;
     providerOutputHash?: string;
   } = {};
+  const overrides = getTargetOverrides(prompt.config);
+  if (!isDeepStrictEqual(overrides, getTargetOverrides(sanitizedPrompt.config))) {
+    hashes.targetOverridesHash = hash('sha256', stableStringify(sanitizeForDb(overrides)));
+  }
+  // Runtime history is absent from the stored test case. Keep turn order and
+  // repeated inputs, but exclude generated responses and provider metadata.
+  if (Array.isArray(vars?._conversation)) {
+    const inputs = vars._conversation.map((turn) => {
+      const entry = asRecord(turn);
+      return entry ? (entry.input ?? entry.prompt) : turn;
+    });
+    hashes.conversationInputsHash = hash('sha256', stableStringify(sanitizeForDb(inputs)));
+  }
   if (provider?.config && !isDeepStrictEqual(provider.config, sanitizedProvider.config)) {
     hashes.providerConfigHash = hash('sha256', stableStringify(sanitizeForDb(provider.config)));
   }
@@ -791,9 +816,10 @@ export function sanitizeResultInputs(
     hashes.testOptionsHash = hash('sha256', stableStringify(affixes));
   }
   if (Object.keys(hashes).length === 0) {
-    return { provider: sanitizedProvider, testCase: sanitized, metadata };
+    return { prompt: sanitizedPrompt, provider: sanitizedProvider, testCase: sanitized, metadata };
   }
   return {
+    prompt: sanitizedPrompt,
     provider: sanitizedProvider,
     testCase: sanitized,
     metadata: {

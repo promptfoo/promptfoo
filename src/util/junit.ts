@@ -3,7 +3,7 @@ import * as fsPromises from 'fs/promises';
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
-import { getPromptAffixes, stableStringify } from './json';
+import { getPromptAffixes, getTargetOverrides, stableStringify } from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
@@ -110,28 +110,14 @@ function getInputHash(stored: unknown, value: unknown): string {
 function getProviderConfigHash(result: EvalResult | EvaluateResult) {
   const defaults = 'config' in result.provider ? result.provider.config : undefined;
   const storedHash = result.metadata?.__promptfoo?.providerConfigHash;
-  // runEval merges prompt configuration and per-call options here. Affixes
-  // have their own digest, and grading settings do not identify the target.
-  const {
-    prefix,
-    suffix,
-    rubricPrompt,
-    provider,
-    factuality,
-    postprocess,
-    transform,
-    transformVars,
-    storeOutputAs,
-    disableVarExpansion,
-    disableConversationVar,
-    disableDefaultAsserts,
-    runSerially,
-    repeat,
-    ...overrides
-  } = result.prompt.config ?? {};
-  if (Object.keys(overrides).length > 0) {
+  const overrides = getTargetOverrides(result.prompt.config);
+  const storedOverrides = result.metadata?.__promptfoo?.targetOverridesHash;
+  if (typeof storedOverrides === 'string' || Object.keys(overrides).length > 0) {
     return sha256(
-      stableStringify([typeof storedHash === 'string' ? storedHash : defaults, overrides]),
+      stableStringify([
+        typeof storedHash === 'string' ? storedHash : defaults,
+        typeof storedOverrides === 'string' ? storedOverrides : overrides,
+      ]),
     );
   }
   return defaults ? getInputHash(storedHash, defaults) : undefined;
@@ -157,6 +143,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
   // SARIF classifies findings by these fields, so read them before export strips metadata or grading results.
   const metadata = needsSarifFields ? result.testCase?.metadata : undefined;
   const classification = {
+    failedGrade: needsSarifFields && result.gradingResult?.pass === false,
     failedAssertions: needsSarifFields
       ? [...new Set(getFailedAssertionLabels(result.gradingResult))]
       : [],
@@ -180,6 +167,8 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
       : undefined,
     testAssertionsHash,
     testVarsHash,
+    conversationId: metadata?.conversationId,
+    conversationInputsHash: needsSarifFields ? stored?.conversationInputsHash : undefined,
     testOptionsHash,
     providerOutputHash,
     classification,

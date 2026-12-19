@@ -14,7 +14,6 @@ import {
   projectTestCase,
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
-  sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
   sanitizeResultInputs,
   serializeResultProviderRefs,
@@ -50,28 +49,26 @@ export default class EvalResult {
     opts?: { persist: boolean },
   ) {
     const persist = opts?.persist == null ? true : opts.persist;
+    const serialized = serializeResultProviderRefs(result);
     const {
       prompt,
       error,
       score,
       latencyMs,
       success,
-      provider,
       gradingResult,
       namedScores,
       cost,
-      metadata,
       failureReason,
-      testCase,
       traceId,
       evaluationId,
       repeatIndex,
       repeatGroupId,
-    } = serializeResultProviderRefs(result);
+    } = serialized;
 
     // Persist trace and repeat linkage inside a private metadata namespace so they
     // survive EvalResult round-trips without a Drizzle schema migration.
-    const sanitized = sanitizeResultInputs(provider, testCase, metadata);
+    const sanitized = sanitizeResultInputs(serialized);
     const persistedMetadata = persistTraceMetadata(
       persistRepeatMetadata(sanitized.metadata, repeatIndex, repeatGroupId),
       traceId,
@@ -97,7 +94,7 @@ export default class EvalResult {
       testCase: sanitized.testCase,
       promptIdx: result.promptIdx,
       testIdx: result.testIdx,
-      prompt: sanitizeForDbWithSecrets(prompt),
+      prompt: sanitized.prompt,
       promptId: hashPrompt(prompt),
       error: error?.toString(),
       success,
@@ -160,11 +157,11 @@ export default class EvalResult {
           repeatGroupId: _repeatGroupId,
           ...rest
         } = result;
-        const sanitized = sanitizeResultInputs(result.provider, result.testCase, result.metadata);
+        const sanitized = sanitizeResultInputs(result);
         const sanitizedResult = {
           ...rest,
           testCase: sanitized.testCase,
-          prompt: sanitizeForDbWithSecrets(result.prompt),
+          prompt: sanitized.prompt,
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),

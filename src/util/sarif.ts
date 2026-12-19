@@ -192,6 +192,8 @@ function getTestIdentity(result: ProjectedEvalResult): string {
   return stableStringify({
     description: result.description || result.testCase?.description || '',
     vars: result.testVarsHash,
+    conversationId: result.conversationId,
+    conversationInputs: result.conversationInputsHash,
     options: result.testOptionsHash,
     providerOutput: result.providerOutputHash,
     assert: result.testAssertionsHash ?? null,
@@ -277,7 +279,10 @@ const EVAL_ERROR_RULE: SarifReportingDescriptor = {
 };
 
 function describeFinding(result: ProjectedEvalResult): Finding {
-  if (result.failureReason !== ResultFailureReason.ASSERT) {
+  if (
+    result.failureReason === ResultFailureReason.ERROR ||
+    (result.failureReason !== ResultFailureReason.ASSERT && !result.classification.failedGrade)
+  ) {
     return { rule: EVAL_ERROR_RULE, level: 'warning', summary: 'evaluation error' };
   }
   const pluginId = getMetadataString(result, 'pluginId');

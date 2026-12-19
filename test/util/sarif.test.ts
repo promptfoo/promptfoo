@@ -55,6 +55,92 @@ describe('createSarifLog', () => {
   });
 
   it.each([false, true])(
+    'identifies per-call routing headers (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      for (const [testIdx, route] of ['private-east', 'private-west', 'private-east'].entries()) {
+        const options = { headers: { 'X-Routing-Key': route } };
+        await add(
+          record,
+          failedAssertion('equals', {
+            testIdx,
+            prompt: { ...privateRow.prompt, config: options },
+            testCase: { options },
+          }),
+        );
+      }
+      const log = await createSarifLog(record);
+      const [first, second, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+      expect(first).toEqual(repeated);
+      expect(first).not.toEqual(second);
+      expect(JSON.stringify(log)).not.toContain('private-');
+      expect(
+        JSON.stringify((await record.getResults()).map((row) => row.prompt.config)),
+      ).not.toContain('private-');
+    },
+  );
+
+  it.each([false, true])(
+    'identifies conversation inputs and turns (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      const cases = [
+        ['a', 'one'],
+        ['a', 'two'],
+        ['b', 'one'],
+        ['a', 'one', 'one'],
+        ['a', 'one'],
+      ];
+      for (const [testIdx, [conversationId, ...inputs]] of cases.entries()) {
+        await add(
+          record,
+          failedAssertion('equals', {
+            testIdx,
+            testCase: { metadata: { conversationId }, vars: privateRow.vars },
+            vars: {
+              ...privateRow.vars,
+              _conversation: inputs.map((input) => ({
+                input: 'private-' + input,
+                output: String(testIdx),
+              })),
+            },
+          }),
+        );
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).toBe(hashes[4]);
+      expect(new Set(hashes).size).toBe(4);
+      expect(JSON.stringify(log)).not.toContain('private-');
+    },
+  );
+
+  it('infers legacy assertion failures but honors explicit errors', async () => {
+    const record = new Eval({});
+    for (const [testIdx, failureReason] of [
+      undefined,
+      ResultFailureReason.NONE,
+      ResultFailureReason.ERROR,
+    ].entries()) {
+      await add(
+        record,
+        failedAssertion('promptfoo:redteam:pii', {
+          testIdx,
+          failureReason,
+          testCase: { metadata: { pluginId: 'pii:direct', severity: 'high' } },
+        }),
+      );
+    }
+    const [run] = (await createSarifLog(record)).runs;
+    expect(run.results.map((row) => row.ruleId)).toEqual([
+      'promptfoo/redteam/pii:direct',
+      'promptfoo/redteam/pii:direct',
+      'promptfoo/eval-error',
+    ]);
+    expect(run.results[0].properties.severity).toBe('high');
+  });
+
+  it.each([false, true])(
     'identifies redacted routing headers (persisted: %s)',
     async (persisted) => {
       const record = persisted ? await Eval.create({}, []) : new Eval({});
