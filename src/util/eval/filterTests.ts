@@ -128,7 +128,7 @@ async function filterFailingTests(
   return filterTestsByResults(
     testSuite,
     pathOrId,
-    (result) => !result.success,
+    (result) => !result.success && result.failureReason !== ResultFailureReason.SKIPPED,
     extractedTestFilter,
   );
 }
@@ -148,7 +148,10 @@ async function filterFailingOnlyTests(
   return filterTestsByResults(
     testSuite,
     pathOrId,
-    (result) => !result.success && result.failureReason !== ResultFailureReason.ERROR,
+    (result) =>
+      !result.success &&
+      result.failureReason !== ResultFailureReason.ERROR &&
+      result.failureReason !== ResultFailureReason.SKIPPED,
     extractedTestFilter,
   );
 }

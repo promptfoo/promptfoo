@@ -6,6 +6,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { EvaluationPanel } from './EvaluationPanel';
 import type { GradingResult } from '@promptfoo/types';
 
+it('distinguishes a skipped assertion from a real zero score', () => {
+  render(
+    <EvaluationPanel
+      gradingResults={[
+        { skipped: true, pass: false, score: 0, reason: 'No reference' },
+        { pass: false, score: 0, reason: 'Wrong answer' },
+      ]}
+    />,
+  );
+  const skippedRow = screen.getByText('No reference').closest('tr')!;
+  expect(skippedRow).toHaveTextContent('Skipped');
+  expect(skippedRow).not.toHaveTextContent('0.00');
+  expect(skippedRow.querySelector('.lucide-circle-x')).toBeNull();
+  expect(screen.getByText('Wrong answer').closest('tr')).toHaveTextContent('0.00');
+});
+
 describe('copy feedback', () => {
   const gradingResults: GradingResult[] = [
     {

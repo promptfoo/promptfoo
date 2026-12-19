@@ -33,6 +33,14 @@ function summary(options: Partial<EvalSummaryParams> = {}) {
   return stripAnsi(lines.join('\n'));
 }
 
+it('excludes skipped rows from the pass rate but counts them for cache hits', () => {
+  const text = summary({ successes: 1, failures: 1, skipped: 2, cacheHits: 1 });
+  expect(text).toContain('1 passed (50.00%)');
+  expect(text).toContain('2 skipped');
+  expect(text).toContain('1 cache hits (25.00%)');
+  expect(summary({ successes: 0, skipped: 1 })).not.toContain('NaN');
+});
+
 it('explains an aborted scan after an authentication failure', () => {
   const output = summary({
     writeToDatabase: true,

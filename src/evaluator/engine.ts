@@ -1579,6 +1579,10 @@ function hasCompletedComparison(
   result: EvaluationStoreResult,
   type: 'select-best' | 'max-score',
 ): boolean {
+  // A skipped candidate has no scores to compare and will never get a max-score verdict.
+  if (type === 'max-score' && result.failureReason === ResultFailureReason.SKIPPED) {
+    return true;
+  }
   // Target failures have no comparison component and cannot be regraded by resume.
   if (result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result)) {
     return true;
@@ -2007,7 +2011,12 @@ function trackComparisonRowsForEvalStep(
 function createPromptEvalCounts(prompts: CompletedPrompt[]) {
   return prompts.map((prompt) => {
     const metrics = prompt.metrics;
-    return metrics ? metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount : 0;
+    return metrics
+      ? metrics.testPassCount +
+          metrics.testFailCount +
+          metrics.testErrorCount +
+          (metrics.testSkipCount ?? 0)
+      : 0;
   });
 }
 
@@ -2310,7 +2319,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }
 
   private trackRowStats(row: EvaluateResult): void {
-    if (row.success) {
+    if (row.failureReason === ResultFailureReason.SKIPPED) {
+      this.stats.skipped = (this.stats.skipped ?? 0) + 1;
+    } else if (row.success) {
       this.stats.successes++;
     } else if (row.failureReason === ResultFailureReason.ERROR) {
       this.stats.errors++;
@@ -2405,10 +2416,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     updatePromptResultCounts(metrics, row);
-    metrics.assertPassCount +=
-      row.gradingResult?.componentResults?.filter((r) => r.pass).length || 0;
-    metrics.assertFailCount +=
-      row.gradingResult?.componentResults?.filter((r) => !r.pass).length || 0;
     metrics.totalLatencyMs += row.latencyMs || 0;
     accumulateResponseTokenUsage(metrics.tokenUsage, row.response, {
       countCachedAsRequest: (row.tokenUsage?.numRequests ?? 0) > 0,
@@ -3197,7 +3204,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     for (const testIdx of testIndexes) {
       const results = await this.getResultsToCompare(testIdx);
       for (const result of results) {
-        if (result.failureReason === ResultFailureReason.ERROR) {
+        // Completed skips have no pending verdict to cancel or restore on resume.
+        if (
+          result.failureReason === ResultFailureReason.ERROR ||
+          result.failureReason === ResultFailureReason.SKIPPED
+        ) {
           continue;
         }
         const metrics = prompts[result.promptIdx]?.metrics;
@@ -3676,6 +3687,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     metrics: CompletedPrompt['metrics'] | undefined;
     result: TResult;
   }) {
+    // No score to compare. Preserve the original skip or independent selector verdict.
+    if (gradingResult.skipped) {
+      return;
+    }
     // A failed select-best grader must remain an error until that grader succeeds.
     if (
       result.failureReason === ResultFailureReason.ERROR &&
@@ -3848,7 +3863,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     telemetry.record('eval_ran', {
       numPrompts: prompts.length,
-      numTests: this.stats.successes + this.stats.failures + this.stats.errors,
+      numTests:
+        this.stats.successes + this.stats.failures + this.stats.errors + (this.stats.skipped ?? 0),
       numRequests: this.stats.tokenUsage.numRequests || 0,
       numResults: this.store.results.length,
       numVars: varNames.size,

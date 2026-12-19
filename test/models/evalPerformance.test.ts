@@ -7,8 +7,10 @@ import {
   getCachedResultsCount,
   getCachedResultsCounts,
   getTotalResultRowCount,
+  queryTestIndicesOptimized,
 } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
+import { ResultFailureReason } from '../../src/types/results';
 import { createEvaluateResult } from '../factories/eval';
 import { createDeferred } from '../util/utils';
 
@@ -214,5 +216,20 @@ describe('getCachedResultsCounts', () => {
     clock.mockReturnValue(now + 5 * 60 * 1000);
     expect(await getCachedResultsCounts(ids)).toEqual(counts);
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('excludes skipped cases from both the optimized failures page and its count', async () => {
+  const record = await Eval.create({}, []);
+  for (const [testIdx, failureReason] of [
+    ResultFailureReason.SKIPPED,
+    ResultFailureReason.ASSERT,
+    ResultFailureReason.ERROR,
+  ].entries()) {
+    await record.addResult(createEvaluateResult({ testIdx, success: false, failureReason }));
+  }
+  expect(await queryTestIndicesOptimized(record.id, { filterMode: 'failures' })).toEqual({
+    testIndices: [1],
+    filteredCount: 1,
   });
 });

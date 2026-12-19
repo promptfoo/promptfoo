@@ -20,6 +20,7 @@ type JunitSuite = {
   displayName: string;
   errors: number;
   failures: number;
+  skipped: number;
   testcases: { testIdx: number; testcase: Record<string, unknown> }[];
   timeMs: number;
 };
@@ -70,7 +71,10 @@ function getTestCaseName(result: JunitProjectedResult): string {
 function getFailedComponentResults(
   gradingResult: GradingResult | null | undefined,
 ): GradingResult[] {
-  return gradingResult?.componentResults?.filter((component) => !component.pass) ?? [];
+  return (
+    gradingResult?.componentResults?.filter((component) => !component.skipped && !component.pass) ??
+    []
+  );
 }
 
 function getAssertionLabel(gradingResult: GradingResult): string {
@@ -166,6 +170,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
         displayName,
         errors: 0,
         failures: 0,
+        skipped: 0,
         testcases: [],
         timeMs: 0,
       };
@@ -177,7 +182,9 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
       testIdx: result.testIdx,
     });
     suite.timeMs += nonnegativeDurationMs(result.latencyMs);
-    if (!result.success) {
+    if (result.failureReason === ResultFailureReason.SKIPPED) {
+      suite.skipped += 1;
+    } else if (!result.success) {
       if (result.failureReason === ResultFailureReason.ASSERT) {
         suite.failures += 1;
       } else {
@@ -214,7 +221,9 @@ function buildJunitTestCase(result: JunitProjectedResult) {
     '@_time': formatDurationSeconds(result.latencyMs),
   };
 
-  if (!result.success) {
+  if (result.failureReason === ResultFailureReason.SKIPPED) {
+    testcase.skipped = {};
+  } else if (!result.success) {
     if (result.failureReason === ResultFailureReason.ASSERT) {
       testcase.failure = {
         '#text': getFailureDetails(result),
@@ -256,14 +265,14 @@ export async function createJunitXml(evalRecord: Eval): Promise<string> {
       '@_errors': errors,
       '@_failures': failures,
       '@_name': 'promptfoo',
-      '@_skipped': 0,
+      '@_skipped': suites.reduce((sum, suite) => sum + suite.skipped, 0),
       '@_tests': tests,
       '@_time': formatDurationSeconds(totalTimeMs),
       testsuite: suites.map((suite) => ({
         '@_errors': suite.errors,
         '@_failures': suite.failures,
         '@_name': suite.displayName,
-        '@_skipped': 0,
+        '@_skipped': suite.skipped,
         '@_tests': suite.testcases.length,
         '@_time': formatDurationSeconds(suite.timeMs),
         ...(timestamp ? { '@_timestamp': timestamp } : {}),

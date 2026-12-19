@@ -287,6 +287,9 @@ async function removeTemporaryJsonlOutput(tempOutputPath: string): Promise<void>
 }
 
 const outputToSimpleString = (output: EvaluateTableOutput) => {
+  if (output.failureReason === ResultFailureReason.SKIPPED) {
+    return ['[SKIPPED]', output.text, output.gradingResult?.reason].filter(Boolean).join('\n\n');
+  }
   const passFailText = output.pass
     ? '[PASS]'
     : output.failureReason === ResultFailureReason.ASSERT
@@ -312,11 +315,14 @@ const outputToSimpleString = (output: EvaluateTableOutput) => {
 };
 
 const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
-  const status = output.pass
-    ? 'pass'
-    : output.failureReason === ResultFailureReason.ERROR
-      ? 'error'
-      : 'fail';
+  const status =
+    output.failureReason === ResultFailureReason.SKIPPED
+      ? 'skipped'
+      : output.pass
+        ? 'pass'
+        : output.failureReason === ResultFailureReason.ERROR
+          ? 'error'
+          : 'fail';
   const namedScores = Object.entries(output.namedScores).map(([name, value]) => ({
     name,
     value: value?.toFixed(2),
@@ -325,7 +331,7 @@ const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
   return {
     status,
     statusLabel: status.toUpperCase(),
-    score: output.score?.toFixed(2),
+    score: status === 'skipped' ? undefined : output.score?.toFixed(2),
     namedScores,
     text: output.text,
     reason: output.gradingResult?.reason || '',
@@ -644,8 +650,11 @@ async function writeReport(
     const errors = reportOutputs.filter(
       (output) => !output.pass && output.failureReason === ResultFailureReason.ERROR,
     ).length;
-    const failures = totalResults - successes - errors;
-    const passRate = totalResults > 0 ? (successes / totalResults) * 100 : 0;
+    const graded = reportOutputs.filter(
+      (output) => output.failureReason !== ResultFailureReason.SKIPPED,
+    ).length;
+    const failures = graded - successes - errors;
+    const passRate = graded > 0 ? (successes / graded) * 100 : 0;
     const htmlOutput = getNunjucksEngine().renderString(template, {
       config: redactedConfig,
       table: htmlTable,

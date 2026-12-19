@@ -33,6 +33,7 @@ export interface EvaluationDetailsSummary {
   totalTests: number;
   passedTests: number;
   failedTests: number;
+  skippedTests?: number;
   providers: unknown[];
   prompts: number;
 }

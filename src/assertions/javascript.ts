@@ -7,6 +7,7 @@ import {
   appendToReason,
   asGradingResult,
   normalizeScriptAssertionResult,
+  skippedScriptResult,
 } from './scriptResultNormalization';
 
 import type { AssertionParams } from '../types/index';
@@ -168,7 +169,7 @@ const validateResult = async (result: unknown): Promise<boolean | number | Gradi
   if (typeof result === 'boolean' || (typeof result === 'number' && Number.isFinite(result))) {
     return result;
   }
-  const gradingResult = asGradingResult(result);
+  const gradingResult = skippedScriptResult(result) ?? asGradingResult(result);
   if (gradingResult) {
     return gradingResult;
   }
