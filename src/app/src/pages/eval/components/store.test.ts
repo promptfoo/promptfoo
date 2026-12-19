@@ -113,6 +113,29 @@ describe('filter editing', () => {
 });
 
 describe('fetchEvalData', () => {
+  it('shares widths between pages until the query, count or live rows change', async () => {
+    const { fetchEvalData, setTable } = state();
+    let count = 100;
+    const load = async (options: Parameters<typeof fetchEvalData>[1]) => {
+      respondWithTable({ totalCount: count, filteredCount: count });
+      await fetchEvalData('eval', options);
+      return state().tableResultSet;
+    };
+    const first = await load({});
+    expect(first).not.toBeNull();
+    expect(await load({ pageIndex: 1 })).toBe(first);
+    const pending = load({ searchText: 'second' });
+    expect(state().tableResultSet).toBe(first);
+    const second = await pending;
+    expect(second).not.toBe(first);
+    count++;
+    const larger = await load({ searchText: 'second' });
+    expect(larger).not.toBe(second);
+    expect(await load({ searchText: 'second', skipLoadingState: true })).not.toBe(larger);
+    setTable(null);
+    expect(state().tableResultSet).toBeNull();
+  });
+
   it('sends the selected mode and filter value intact without eagerly fetching metadata', async () => {
     state().addFilter({
       type: 'metadata',
@@ -190,8 +213,10 @@ describe('fetchEvalData', () => {
     const refresh = state().fetchEvalData('eval', { pageIndex: 1, skipLoadingState: true });
     reply(withPage('third'));
     await state().fetchEvalData('eval', { pageIndex: 2 });
+    const currentSet = state().tableResultSet;
     late(Response.json(withPage('second')));
     await refresh;
+    expect(state().tableResultSet).toBe(currentSet);
     expect(state().table?.body[0].vars).toEqual(['third']);
     expect(state().activeEvalQuery?.options.pageIndex).toBe(2);
     expect(state().isFetching).toBe(false);
