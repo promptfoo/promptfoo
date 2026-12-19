@@ -50,6 +50,51 @@ it.each([
   expect(result.metadata?.graderError).toBeUndefined();
 });
 
+it.each([
+  {
+    name: 'pretty-printed steps and result JSON',
+    plan: '```json\n{\n  "steps": [\n    "Check the reply answers the question",\n    "Check the tone is polite"\n  ]\n}\n```',
+    result: '{\n  "score": 9,\n  "reason": "The response is clear and polite"\n}',
+    step: 'Check the reply answers the question',
+    score: 0.9,
+    reason: 'The response is clear and polite',
+  },
+  {
+    name: 'spaced steps and a markdown-fenced result with commentary',
+    plan: '{ "steps": ["Check clarity", "Check tone"] }',
+    result:
+      'Here is the evaluation result:\n```json\n{\n  "score": 8,\n  "reason": "Well structured"\n}\n```\nHope that helps!',
+    step: 'Check clarity',
+    score: 0.8,
+    reason: 'Well structured',
+  },
+  {
+    name: 'the final complete candidates after example JSON',
+    plan: 'Example schema: {"steps":["example"]}. Actual steps:\n{"steps":["Check accuracy","Check completeness"]}',
+    result:
+      'Example: {"score":0,"reason":"example zero"}. Actual evaluation:\n```json\n{"score":9,"reason":"High quality answer"}\n```',
+    step: 'Check accuracy',
+    score: 0.9,
+    reason: 'High quality answer',
+  },
+  {
+    name: 'usable candidates followed by invalid candidates',
+    plan: '{"steps":["Check accuracy"]}\n{"steps":[""]}',
+    result: '{"score":8,"reason":"Clear"}\n{"score":15,"reason":"Malformed"}',
+    step: 'Check accuracy',
+    score: 0.8,
+    reason: 'Clear',
+  },
+])(
+  'grades $name and preserves usage from both phases',
+  async ({ plan, result, step, score, reason }) => {
+    const { grade, calls } = judge({ output: plan }, { output: result });
+    expect(await grade()).toMatchObject({ pass: true, score, reason, tokensUsed: both });
+    expect(calls).toHaveLength(2);
+    expect(calls[1][1]).toMatchObject({ vars: { steps: expect.stringContaining(step) } });
+  },
+);
+
 it('renders the criterion and generated steps in their respective custom prompts', async () => {
   const { grade, calls } = judge(steps, evaluation(8));
   const rubricPrompt = {
