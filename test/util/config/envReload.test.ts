@@ -111,6 +111,72 @@ describe('suite environment loading', () => {
     return resolveConfigs({ config }, {});
   }
 
+  it.each(['inline', 'reference'])(
+    'rejects %s fallback file sources before external test rows can expand them',
+    async (location) => {
+      const configPath = writeConfig('external-fallback', { tests: 'cases.yaml' });
+      const dir = path.dirname(configPath);
+      fs.writeFileSync(path.join(dir, 'script.cjs'), 'fixture text');
+      const source = { type: 'not-equals', value: 'file://script.cjs', fallback: 'next' };
+      const isReference = location === 'reference';
+      fs.writeFileSync(
+        path.join(dir, 'cases.yaml'),
+        JSON.stringify([
+          {
+            assert: [
+              isReference ? { $ref: '#/0/metadata/source' } : source,
+              { type: 'equals', value: 'expected' },
+            ],
+            ...(isReference && { metadata: { source } }),
+          },
+        ]),
+      );
+      await expect(resolveConfigs({ config: [configPath] }, {})).rejects.toThrow(
+        'fallback sources require literal',
+      );
+    },
+  );
+
+  it.each(['yaml', 'json', 'jsonl'])(
+    'resolves local assertion references introduced by a file in a %s test',
+    async (extension) => {
+      const source = { type: 'equals', value: 'Hello', fallback: 'next' };
+      const testCase = {
+        metadata: { source },
+        assert: ['file://assertion.yaml', { type: 'contains', value: 'ell' }],
+      };
+      const file = 'cases.' + extension;
+      const configPath = writeConfig(
+        'assertion-reference',
+        { tests: [file] },
+        {
+          [file]: JSON.stringify(extension === 'jsonl' ? testCase : [testCase]),
+          'assertion.yaml': JSON.stringify({ $ref: '#/0/metadata/source' }),
+        },
+      );
+      const { testSuite } = await load(configPath);
+      expect(testSuite.tests?.[0].assert).toEqual([source, { type: 'contains', value: 'ell' }]);
+    },
+  );
+
+  it('keeps referenced fallback values literal when an assertion comes from a file', async () => {
+    const configPath = writeConfig(
+      'assertion-fallback',
+      { tests: 'cases.yaml' },
+      {
+        'cases.yaml': JSON.stringify([
+          {
+            metadata: { source: { type: 'equals', value: 'file://value.txt', fallback: 'next' } },
+            assert: ['file://assertion.yaml', { type: 'equals', value: 'Hello' }],
+          },
+        ]),
+        'assertion.yaml': JSON.stringify({ $ref: '#/0/metadata/source' }),
+        'value.txt': 'Hello',
+      },
+    );
+    await expect(load(configPath)).rejects.toThrow('fallback sources require literal');
+  });
+
   it('combines prompt lists larger than the JavaScript function argument limit', async () => {
     const prompts = Array.from({ length: 140_000 }, (_, index) => `prompt ${index}`);
     const file = writeConfig('many-prompts', { prompts });

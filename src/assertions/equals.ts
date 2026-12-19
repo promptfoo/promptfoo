@@ -32,12 +32,14 @@ export const handleEquals = async ({
       inverse;
   }
 
+  // Recovered fallback chains retain this reason alongside the original output.
+  const subject = assertion.fallback === 'next' ? 'output' : `output "${outputString}"`;
   return {
     pass,
     score: pass ? 1 : 0,
     reason: pass
       ? 'Assertion passed'
-      : `Expected output "${outputString}" to ${inverse ? 'not ' : ''}equal "${renderedValue}"`,
+      : `Expected ${subject} to ${inverse ? 'not ' : ''}equal "${renderedValue}"`,
     assertion,
   };
 };
