@@ -78,6 +78,16 @@ async function processPromptFile(
   return [];
 }
 
+/** Gives prompts read from one source its authored ID, numbered when there are several. */
+function applyAuthoredId(prompts: Prompt[], id: string | undefined): Prompt[] {
+  if (!id) {
+    return prompts;
+  }
+  return prompts.map((prompt, index) =>
+    prompt.id ? prompt : { ...prompt, id: prompts.length > 1 ? `${id}:${index + 1}` : id },
+  );
+}
+
 /**
  * Processes a raw prompt based on its content type and path.
  * @param prompt - The raw prompt data.
@@ -116,7 +126,10 @@ async function processPrompt(
     labelPath = filePath,
   } = parsePathOrGlob(basePath, reference, labelBasePath);
   if (executable) {
-    return processExecutableFile(filePath, prompt, functionName, labelPath);
+    return applyAuthoredId(
+      await processExecutableFile(filePath, prompt, functionName, labelPath),
+      prompt.id,
+    );
   }
 
   if (isPathPattern && maxRecursionDepth > 0) {
@@ -148,15 +161,9 @@ async function processPrompt(
         maxRecursionDepth - 1,
         labelBasePath,
       );
-      const expandedId = prompt.id && `${prompt.id}:${relativePath}`;
-      processedPrompts.forEach((processedPrompt, index) => {
-        prompts.push({
-          ...processedPrompt,
-          ...(expandedId && !processedPrompt.id
-            ? { id: processedPrompts.length > 1 ? `${expandedId}:${index + 1}` : expandedId }
-            : {}),
-        });
-      });
+      for (const processedPrompt of processedPrompts) {
+        prompts.push(processedPrompt);
+      }
     }
     if (prompts.length > 0) {
       return prompts;
@@ -165,7 +172,10 @@ async function processPrompt(
     return processString(prompt);
   }
 
-  return processPromptFile(filePath, prompt, extension, functionName, labelPath);
+  return applyAuthoredId(
+    await processPromptFile(filePath, prompt, extension, functionName, labelPath),
+    prompt.id,
+  );
 }
 
 /**

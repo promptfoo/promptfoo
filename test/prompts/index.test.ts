@@ -149,6 +149,43 @@ describe('prompt files', () => {
     ]);
   });
 
+  it.each([
+    ['prompt.txt', 'Hello'],
+    ['prompt.md', 'Hello'],
+    ['prompt.j2', 'Hello'],
+    ['prompt.json', '["Hello"]'],
+    ['prompt.jsonl', '["Hello"]'],
+    ['prompt.yaml', '- Hello'],
+    ['prompt.csv', 'prompt\nHello'],
+    ['prompt.cjs', 'module.exports = () => "Hello";'],
+    ['prompt.py', 'print("Hello")'],
+    ['prompt.sh', 'echo Hello'],
+  ])('keeps the authored ID of a prompt read from %s', async (file, content) => {
+    write(file, content);
+    expect(
+      (await load([{ id: 'greeting', label: 'Greeting', raw: `file://${file}` }])).map((p) => p.id),
+    ).toEqual(['greeting']);
+    expect((await load([`file://${file}`])).map((p) => p.id)).toEqual([undefined]);
+  });
+
+  it('keeps the authored ID of an exec prompt', async () => {
+    write('prompt.sh', 'echo Hello');
+    expect(
+      await load([{ id: 'greeting', label: 'Greeting', raw: 'exec:prompt.sh' }]),
+    ).toMatchObject([{ id: 'greeting', label: 'Greeting' }]);
+  });
+
+  it.each([
+    ['prompts.txt', 'First\n---\nSecond'],
+    ['prompts.jsonl', '["First"]\n["Second"]'],
+    ['prompts.csv', 'prompt\nFirst\nSecond'],
+  ])('numbers the authored ID of each prompt in %s', async (file, content) => {
+    write(file, content);
+    expect(
+      (await load([{ id: 'greeting', label: 'Greeting', raw: `file://${file}` }])).map((p) => p.id),
+    ).toEqual(['greeting:1', 'greeting:2']);
+  });
+
   it('resolves same-named files from their respective config directories in input order', async () => {
     const nested = path.join(directory, 'nested');
     mkdirSync(nested);
