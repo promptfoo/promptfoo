@@ -7,6 +7,7 @@ import { fetchWithTimeout } from '../util/fetch/index';
 import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { sanitizeUrl } from '../util/sanitizer';
 import { getNunjucksEngine } from '../util/templates';
 import { CHROMIUM_INSTALL_HINT, loadBrowserProviderDependencies } from './browserDependencies';
 import { normalizeResponseTransformResult } from './transformResult';
@@ -298,7 +299,8 @@ export class BrowserProvider implements ApiProvider {
       let browser;
 
       if (connectOptions.mode === 'websocket' && connectOptions.wsEndpoint) {
-        logger.debug(`Connecting via WebSocket: ${connectOptions.wsEndpoint}`);
+        // Hosted browsers often put an API token in the endpoint's query string.
+        logger.debug(`Connecting via WebSocket: ${sanitizeUrl(connectOptions.wsEndpoint)}`);
         browser = await chromium.connect({
           wsEndpoint: connectOptions.wsEndpoint,
         });
