@@ -147,10 +147,35 @@ describe('OpenAI embeddings', () => {
     },
   );
 
-  it.each([undefined, null, ''])('reports a missing vector (%s)', async (value) => {
-    reply(value);
-    expect((await embeddings().callEmbeddingApi('Document')).error).toContain('No embedding');
-  });
+  it.each([
+    [undefined, 'No embedding'],
+    [null, 'No embedding'],
+    ['', 'No embedding'],
+    [[], 'Invalid embedding'],
+    [[0.5, null], 'Invalid embedding'],
+    [[1, '2'], 'Invalid embedding'],
+    [{ value: 1 }, 'Invalid embedding'],
+  ] as const)(
+    'evicts an unusable vector (%j) and caches the next valid response',
+    async (value, error) => {
+      const provider = embeddings();
+      reply(value);
+      reply([0.5, -1]);
+
+      const result = await provider.callEmbeddingApi('Document');
+      expect(result.error).toContain(error);
+      expect(result.embedding).toBeUndefined();
+      expect(await provider.callEmbeddingApi('Document')).toMatchObject({
+        embedding: [0.5, -1],
+        cached: false,
+      });
+      expect(await provider.callEmbeddingApi('Document')).toMatchObject({
+        embedding: [0.5, -1],
+        cached: true,
+      });
+      expect(http).toHaveBeenCalledTimes(2);
+    },
+  );
 
   const lookalike = 'https://api.openai.com.example/openai';
   it.each([

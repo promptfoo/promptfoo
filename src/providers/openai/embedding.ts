@@ -134,9 +134,16 @@ export class OpenAiEmbeddingProvider extends OpenAiGenericProvider {
     try {
       const embedding = data?.data?.[0]?.embedding;
       if (!embedding) {
+        await deleteFromCache?.();
         return {
           error: 'No embedding found in OpenAI embeddings API response',
         };
+      }
+      if (
+        typeof embedding !== 'string' &&
+        (!Array.isArray(embedding) || embedding.length === 0 || !embedding.every(Number.isFinite))
+      ) {
+        throw new Error('Invalid embedding in OpenAI embeddings API response');
       }
       const billingModelName = this.getBillingModelName(this.config);
       const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
