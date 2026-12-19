@@ -3,7 +3,12 @@ import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { normalizeFinishReason } from '../../util/finishReason';
 import invariant from '../../util/invariant';
-import { getRequestTimeoutMs } from '../shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';
@@ -18,9 +23,11 @@ export class AzureCompletionProvider extends AzureGenericProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    await this.ensureInitialized();
+    const signal = callApiOptions?.abortSignal;
+    throwIfAborted(signal);
+    await waitForPromiseWithAbort(this.ensureInitialized(), signal);
     invariant(this.authHeaders, 'auth headers are not initialized');
 
     if (!this.getApiBaseUrl()) {
@@ -63,16 +70,19 @@ export class AzureCompletionProvider extends AzureGenericProvider {
             ...this.config.headers,
           },
           body: JSON.stringify(body),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
         context?.bustCache ?? context?.debug,
       )) as any);
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}`,
       };
     }
+    throwIfAborted(signal);
 
     try {
       // Handle content filter errors (HTTP 400 with content_filter code)
