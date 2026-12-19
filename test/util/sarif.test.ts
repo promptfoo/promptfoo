@@ -503,6 +503,53 @@ describe('createSarifLog', () => {
     expect(run.results[2]).toMatchObject({ level: 'note', properties: { severity: 'low' } });
   });
 
+  it.each(['__proto__', 'constructor'])(
+    'ignores inherited plugin catalog entry %s',
+    async (pluginId) => {
+      const record = new Eval({});
+      await add(record, failedAssertion('equals', { testCase: { metadata: { pluginId } } }));
+
+      const [run] = (await createSarifLog(record)).runs;
+      expect(run.tool.driver.rules[0]).toMatchObject({
+        name: pluginId,
+        properties: { 'security-severity': '5.5' },
+      });
+      expect(run.tool.driver.rules[0]).not.toHaveProperty('fullDescription');
+      expect(run.results[0]).toMatchObject({
+        level: 'warning',
+        properties: { severity: 'medium' },
+      });
+    },
+  );
+
+  it('uses the failed leaf as the rule for an assertion set', async () => {
+    const record = new Eval({});
+    const failure = { pass: false, score: 0, reason: 'failed' };
+    const leaf = { ...failure, assertion: { type: 'equals' as const } };
+    await add(
+      record,
+      failedAssertion('equals', {
+        gradingResult: {
+          ...failure,
+          componentResults: [
+            {
+              ...failure,
+              metadata: { assertionSet: { type: 'assert-set', assertionCount: 1 } },
+              componentResults: [leaf],
+            },
+            leaf,
+          ],
+        },
+      }),
+    );
+
+    const [run] = (await createSarifLog(record)).runs;
+    expect(run.results[0]).toMatchObject({
+      ruleId: 'promptfoo/assertion/equals',
+      properties: { failedAssertions: ['equals'] },
+    });
+  });
+
   it('maps assertion failures and evaluation errors, and omits locations without a config path', async () => {
     const record = new Eval({});
     await add(

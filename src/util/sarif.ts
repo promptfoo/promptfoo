@@ -18,9 +18,6 @@ import { sanitizeProviderIdForLog } from './provider';
 
 import type Eval from '../models/eval';
 
-/** Plugin ids known to the red team metadata maps. */
-type Plugin = keyof typeof riskCategorySeverityMap;
-
 const SARIF_SCHEMA_URL = 'https://json.schemastore.org/sarif-2.1.0.json';
 const SARIF_VERSION = '2.1.0';
 const TOOL_INFORMATION_URI = 'https://www.promptfoo.dev/docs/configuration/outputs/';
@@ -132,12 +129,16 @@ function getMetadataString(
   return typeof value === 'string' && value ? value : undefined;
 }
 
+function getPluginEntry<T>(catalog: Readonly<Record<string, T>>, pluginId: string): T | undefined {
+  return Object.hasOwn(catalog, pluginId) ? catalog[pluginId] : undefined;
+}
+
 function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Severity {
   const parsed = SeveritySchema.safeParse(result.classification.severity);
   if (parsed.success) {
     return parsed.data;
   }
-  return riskCategorySeverityMap[pluginId as Plugin] ?? Severity.Medium;
+  return getPluginEntry(riskCategorySeverityMap, pluginId) ?? Severity.Medium;
 }
 
 function sanitizeProviderUrl(url: URL): string {
@@ -218,8 +219,8 @@ type Finding = {
 
 function describeRedteamFinding(result: ProjectedEvalResult, pluginId: string): Finding {
   const severity = getRedteamSeverity(result, pluginId);
-  const displayName = displayNameOverrides[pluginId as Plugin] ?? pluginId;
-  const description = subCategoryDescriptions[pluginId as Plugin];
+  const displayName = getPluginEntry(displayNameOverrides, pluginId) ?? pluginId;
+  const description = getPluginEntry(subCategoryDescriptions, pluginId);
   const securitySeverity = SECURITY_SEVERITY_SCORES[severity];
   return {
     rule: {
@@ -244,7 +245,10 @@ function describeRedteamFinding(result: ProjectedEvalResult, pluginId: string): 
 }
 
 function describeAssertionFinding(result: ProjectedEvalResult): Finding {
-  const failedAssertions = result.classification.failedAssertions;
+  // Flattened assertion sets can put an unlabeled aggregate before the failed checks.
+  const labels = result.classification.failedAssertions;
+  const concrete = labels.filter((label) => label !== 'assertion');
+  const failedAssertions = concrete.length > 0 ? concrete : labels;
   const primary = failedAssertions[0] ?? 'assertion';
   return {
     rule: {
