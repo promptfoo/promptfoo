@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { createClient } from '@libsql/client/node';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { getDb } from '../../src/database/index';
+import { closeDb, getDb } from '../../src/database/index';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -71,6 +71,20 @@ describe('TraceStore span persistence', () => {
     await db.delete(spansTable).run();
     await db.delete(tracesTable).run();
     await create(traceId);
+  });
+
+  it('uses the replacement database after closing an existing trace store connection', async () => {
+    await insert([{ name: 'before close' }]);
+    expect(await select()).toEqual(['before close']);
+
+    await closeDb();
+    await runDbMigrations();
+    evaluationId = (await Eval.create({}, [])).id;
+    expect(await select()).toEqual([]);
+
+    await create(traceId);
+    await insert([{ name: 'after close' }]);
+    expect(await select()).toEqual(['after close']);
   });
 
   function makeSpans(length: number) {
