@@ -1875,3 +1875,19 @@ describe('OpenAI text API routing', () => {
     },
   );
 });
+
+describe('Throng agent routing', () => {
+  it('preserves tagged Ollama model names', async () => {
+    const id = 'throng:plan:ollama/qwen3.5:9b';
+    expect((await loadApiProvider(id)).id()).toBe(id);
+  });
+
+  it.each([
+    'throng',
+    'throng:apply:ollama/model',
+    'throng:plan:other/model',
+    'throng:plan:ollama/model:cloud',
+  ])('rejects %s', async (id) => {
+    await expect(loadApiProvider(id)).rejects.toThrow('throng:plan:ollama');
+  });
+});

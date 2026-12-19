@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// Capture operator consent before any implicit or eval-selected dotenv file is applied.
+// Providers are lazy-loaded and may first run long after process.env has changed.
+export const throngRootAtStartup = process.env.PROMPTFOO_THRONG_ROOT;
+
 /*!
  * The .env parser below is adapted from dotenv (BSD-2-Clause).
  * Copyright (c) 2015, Scott Motte

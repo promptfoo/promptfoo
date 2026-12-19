@@ -1,0 +1,11 @@
+description: Check that a repository plan cites the actual npm manifest
+providers:
+  - throng:plan:ollama/qwen3.5:9b
+prompts:
+  - 'Inspect this npm project. {{task}} Cite the manifest path.'
+tests:
+  - vars:
+      task: Plan how to run its tests without executing commands.
+    assert:
+      - type: contains
+        value: package.json
