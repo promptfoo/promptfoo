@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import logger, * as logging from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
-import { createN8nProvider } from '../../src/providers/n8n';
+import { createN8nProvider, type N8nProviderConfig } from '../../src/providers/n8n';
 import { createProviderRateLimitOptions } from '../../src/scheduler/providerWrapper';
 
 const url = 'https://workflow.example/private-token?key=secret-value';
@@ -88,25 +88,40 @@ it('distinguishes workflow configuration while ignoring key order and credential
   }
 });
 
-it('sends mixed-case GET fields in a query and HEAD without a body', async () => {
+it.each(['get', 'HeAd'])('sends rendered %s fields in the query without a body', async (method) => {
   const prompt = 'hello & +?';
   await provider({
-    method: 'get',
+    method,
     body: { query: '{{prompt}}', details: { user: '{{user}}' } },
   }).callApi(prompt, context('turn'));
-  const get = request();
-  expect(get.method).toBe('GET');
-  expect(get.body).toBeNull();
-  const params = new URL(get.url).searchParams;
+  expect(fetch).toHaveBeenCalledOnce();
+  const sent = request();
+  expect(sent.method).toBe(method.toUpperCase());
+  expect(sent.body).toBeNull();
+  const params = new URL(sent.url).searchParams;
   expect(params.get('query')).toBe(prompt);
   expect(params.get('key')).toBe('secret-value');
   expect(params.get('sessionId')).toBe('turn');
   expect(JSON.parse(params.get('details')!)).toEqual({ user: 'alice' });
-  await provider({ method: 'HeAd' }).callApi(prompt);
-  const head = request(1);
-  expect(head.method).toBe('HEAD');
-  expect(head.body).toBeNull();
-  expect(head.url).toBe(url);
+});
+
+it.each([{ method: 'HEAD' } satisfies N8nProviderConfig, { method: 'head' }])(
+  'includes the default prompt in the $method query',
+  async (config) => {
+    expect((await provider(config).callApi('Hello')).error).toBeUndefined();
+    const sent = request();
+    expect(sent.method).toBe('HEAD');
+    expect(sent.body).toBeNull();
+    expect(sent.url).toBe(url + '&prompt=Hello');
+  },
+);
+
+it.each(['GET', 'HEAD'])('returns an error for a malformed %s URL', async (method) => {
+  const target = provider({ method, url: 'relative/webhook' });
+  await expect(target.callApi('Hello')).resolves.toMatchObject({
+    error: 'n8n webhook call error: Invalid URL',
+  });
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('renders quoted prompts, body and header variables and a configured session field', async () => {
