@@ -13,7 +13,11 @@ import userEvent from '@testing-library/user-event';
 import { BrowserRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ResultsTable from './ResultsTable';
-import { useResultsViewSettingsStore as settings, useTableStore as store } from './store';
+import {
+  type ResultsFilter,
+  useResultsViewSettingsStore as settings,
+  useTableStore as store,
+} from './store';
 import type {
   EvaluateTable,
   EvaluateTableOutput,
@@ -332,6 +336,112 @@ describe('prompt summaries', () => {
     expect(values()).toEqual(['80.00', '60.00% (60.00/100.00)', '80.00']);
     act(() => store.setState({ table: { ...header(legacy), body: [pageRow, pageRow] } }));
     expect(values()).toEqual(['80.00']);
+  });
+});
+
+describe('the first fetch after the page loaded the eval', () => {
+  const metricFilter: ResultsFilter = {
+    id: 'filter-1',
+    type: 'metric',
+    operator: 'is_defined',
+    value: '',
+    field: 'accuracy',
+    logicOperator: 'and',
+    sortIndex: 0,
+  };
+  type FilterMode = ComponentProps<typeof ResultsTable>['filterMode'];
+  type LoadedView = {
+    evalId: string;
+    filterMode: FilterMode;
+    searchText: string;
+    filters: ResultsFilter[];
+  };
+  type FirstFetchCase = {
+    name: string;
+    loaded: LoadedView;
+    filterMode?: FilterMode;
+    searchText?: string;
+    filters?: Record<string, ResultsFilter>;
+    fetches: boolean;
+  };
+  // What the page asked for before this table was mounted.
+  const loadedAll: LoadedView = {
+    evalId: 'sample',
+    filterMode: 'all',
+    searchText: '',
+    filters: [],
+  };
+
+  it.each<FirstFetchCase>([
+    {
+      name: 'is skipped when the page asked for what the table shows',
+      loaded: loadedAll,
+      fetches: false,
+    },
+    {
+      name: 'is skipped when the page asked with the same search text and filters',
+      loaded: { ...loadedAll, searchText: 'four', filters: [metricFilter] },
+      searchText: 'four',
+      filters: { [metricFilter.id]: metricFilter },
+      fetches: false,
+    },
+    {
+      name: 'is made when the display mode changed while the page was loading the eval',
+      loaded: loadedAll,
+      filterMode: 'failures',
+      fetches: true,
+    },
+    {
+      name: 'is made when the search text changed while the page was loading the eval',
+      loaded: { ...loadedAll, searchText: 'three' },
+      searchText: 'four',
+      fetches: true,
+    },
+    {
+      name: 'is made when the search text was cleared while the page was loading the eval',
+      loaded: { ...loadedAll, searchText: 'three' },
+      fetches: true,
+    },
+    {
+      name: 'is made when the filters changed while the page was loading the eval',
+      loaded: loadedAll,
+      filters: { [metricFilter.id]: metricFilter },
+      fetches: true,
+    },
+    {
+      name: 'is skipped when the page loaded another eval, which it then replaces',
+      loaded: { ...loadedAll, evalId: 'another-eval', searchText: 'three' },
+      searchText: 'four',
+      fetches: false,
+    },
+  ])('$name', async ({ loaded, filterMode = 'all', searchText, filters = {}, fetches }) => {
+    store.setState({
+      activeEvalQuery: {
+        evalId: loaded.evalId,
+        options: {
+          pageIndex: 0,
+          pageSize: 50,
+          filterMode: loaded.filterMode,
+          searchText: loaded.searchText,
+          filters: loaded.filters,
+        },
+      },
+      filters: {
+        ...store.getState().filters,
+        values: filters,
+        appliedCount: Object.keys(filters).length,
+      },
+    });
+    renderTable(table, { filterMode, debouncedSearchText: searchText });
+    await act(async () => {});
+    expect(pages()).toHaveLength(fetches ? 1 : 0);
+    if (fetches) {
+      const params = pages()[0];
+      expect(params.get('offset')).toBe('0');
+      expect(params.get('filterMode')).toBe(filterMode);
+      expect(params.get('search')).toBe(searchText ?? null);
+      expect(params.getAll('filter')).toHaveLength(Object.keys(filters).length);
+    }
   });
 });
 
