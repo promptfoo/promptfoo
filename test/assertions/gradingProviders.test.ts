@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 import { withCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
+import logger from '../../src/logger';
 import { createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
@@ -156,4 +157,25 @@ it('uses implicit alternatives for moderation and similarity but diagnoses an un
       '/v1/embeddings',
     ]);
   });
+});
+
+it('warns only once per run when the target is selected as an implicit text grader', async () => {
+  const judge = createMockProvider({ response: { output: verdict } });
+  const warning = vi.spyOn(logger, 'warn');
+  const count = () =>
+    warning.mock.calls.filter(([message]) => String(message).includes('Using defaultTest.provider'))
+      .length;
+  try {
+    for (const run of [1, 2]) {
+      await cliState.withConfig({ defaultTest: { provider: judge } }, async () => {
+        await grade({ provider: judge });
+        expect(count()).toBe(run - 1);
+        await grade();
+        await grade();
+        expect(count()).toBe(run);
+      });
+    }
+  } finally {
+    warning.mockRestore();
+  }
 });
