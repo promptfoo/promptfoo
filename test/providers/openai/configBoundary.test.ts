@@ -248,6 +248,17 @@ it.each(endpoints)('loads %s tool reference arrays returned by a callback', asyn
   );
 });
 
+it.each(endpoints)('does not resolve file paths in substituted %s tool lists', async (endpoint) => {
+  const reference = fixture('tools.json', [{ type: 'function', function: { name: 'ping' } }]);
+  const provider = await loadOpenAiProvider(endpoint, { tools: ['{{ supplied }}'] });
+  await expect(
+    provider.callApi('fixture', context({ supplied: [reference] })),
+  ).rejects.toMatchObject({
+    issues: [{ code: 'invalid_type', expected: 'object', path: [0] }],
+  });
+  expect(http).not.toHaveBeenCalled();
+});
+
 it.each(endpoints)('omits %s tools when their file contains null', async (endpoint) => {
   const provider = configuredProvider(endpoint, { tools: fixture('empty-tools.json', null) });
   reply(endpoint);

@@ -381,7 +381,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   }
 
   validateFunctionToolCall(output: string | object, vars?: CallApiContextParams['vars']): void {
-    validateFunctionCall(output, this.config.functions, vars);
+    validateFunctionCall(output, this.config.functions, vars ?? {});
   }
 
   private startMCPInitialization(): void {
@@ -568,7 +568,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     const mcpTools = this.mcpClient ? transformMCPToolsToOpenAi(this.mcpClient.getAllTools()) : [];
     const loadedTools =
       (await prepareOpenAiTools(config.tools, context?.vars, callApiOptions?.abortSignal)) ?? [];
-    const functions = prepareOpenAiFunctions(config.functions, context?.vars);
+    const functions = prepareOpenAiFunctions(config.functions, context?.vars ?? {});
     const responseFormat = prepareOpenAiResponseFormat(config.response_format, context?.vars);
     // Transform tools to OpenAI format if needed
     const fileTools = loadedTools;

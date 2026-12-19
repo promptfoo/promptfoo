@@ -139,6 +139,32 @@ describe('function-call assertions', () => {
 });
 
 describe('OpenAI tools calls', () => {
+  it.each(['inline', 'file'])(
+    'grades a %s tool with literal text in the supplied schema',
+    async (source) => {
+      const definitions = [
+        { type: 'function', function: { name: 'lookup', parameters: '{{ schema }}' } },
+      ];
+      let configured: unknown = definitions;
+      if (source === 'file') {
+        const file = path.join(schemaDirectory(), 'tools.json');
+        writeFileSync(file, JSON.stringify(definitions));
+        configured = 'file://' + file;
+      }
+      const check = (city: string) =>
+        runAssertion({
+          assertion: { type: tools },
+          test: { vars: { schema: lookup.parameters, city: 'Paris' } },
+          provider: openai({ tools: configured }),
+          providerResponse: {
+            output: [{ ...toolCall, function: { ...call, arguments: JSON.stringify({ city }) } }],
+          },
+        });
+      expect(await check('{{city}}')).toMatchObject(passed);
+      expect(await check('Paris')).toMatchObject(schemaMismatch);
+    },
+  );
+
   it('loads the requested tools file and enforces the rendered argument schema', async () => {
     const dir = schemaDirectory();
     writeFileSync(path.join(dir, 'Paris.json'), JSON.stringify([lookupTool]));
