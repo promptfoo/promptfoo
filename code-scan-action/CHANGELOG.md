@@ -2,6 +2,17 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.3.0](https://github.com/promptfoo/promptfoo/compare/code-scan-action-0.2.3...code-scan-action-0.3.0) (2026-12-19)
+
+### ⚠ BREAKING CHANGES
+
+- **deps:** make OpenCode and Docker npm opt-in and harden builds ([#13102](https://github.com/promptfoo/promptfoo/issues/13102))
+
+### Bug Fixes
+
+- **code-scanning:** serialize action config without handwritten YAML ([#11206](https://github.com/promptfoo/promptfoo/issues/11206)) ([db90912](https://github.com/promptfoo/promptfoo/commit/db909120e30763937324cdb6ba2d28367f057281))
+- **deps:** make OpenCode and Docker npm opt-in and harden builds ([#13102](https://github.com/promptfoo/promptfoo/issues/13102)) ([72a051d](https://github.com/promptfoo/promptfoo/commit/72a051da4c54e1eef1f77397805b53fe4b471150))
+
 ## [0.2.3](https://github.com/promptfoo/promptfoo/compare/code-scan-action-0.2.2...code-scan-action-0.2.3) (2026-11-18)
 
 ### Bug Fixes
