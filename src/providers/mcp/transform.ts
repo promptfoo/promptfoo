@@ -55,6 +55,9 @@ export function transformMCPToolsToOpenAi(tools: MCPTool[]): OpenAiTool[] {
           properties,
           ...(required && required.length > 0 ? { required } : {}),
           ...(additionalProperties === undefined ? {} : { additionalProperties }),
+          // Local $refs in nested tool arguments resolve against the root schema.
+          ...(schema?.$defs ? { $defs: schema.$defs } : {}),
+          ...(schema?.definitions ? { definitions: schema.definitions } : {}),
         },
       },
     };
