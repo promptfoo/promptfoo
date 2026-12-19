@@ -575,7 +575,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           if (block.type !== 'tool_use') {
             return { block };
           }
-          const { input, result } = await this.callMcpToolForAnthropic(block);
+          const { input, result } = await this.callMcpToolForAnthropic(
+            block,
+            requestOptions.signal ?? undefined,
+          );
           return {
             block: { ...block, input: input ?? {} },
             result,
@@ -627,7 +630,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     };
   }
 
-  private async callMcpToolForAnthropic(toolUse: Anthropic.Messages.ToolUseBlock): Promise<{
+  private async callMcpToolForAnthropic(
+    toolUse: Anthropic.Messages.ToolUseBlock,
+    signal?: AbortSignal,
+  ): Promise<{
     input?: Record<string, unknown>;
     result: Anthropic.Messages.ToolResultBlockParam;
   }> {
@@ -636,13 +642,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     let errorMessage: string | undefined;
     try {
       input = coerceMcpToolInput(toolUse.input);
-      const result = await this.mcpClient!.callTool(toolUse.name, input);
+      const result = await this.mcpClient!.callTool(toolUse.name, input, signal);
       if (isMcpErrorResult(result)) {
         errorMessage = getMcpErrorMessage(result);
       } else {
         content = normalizeMcpToolContent(result.content);
       }
     } catch (error) {
+      signal?.throwIfAborted();
       errorMessage = error instanceof Error ? error.message : String(error);
     }
 
