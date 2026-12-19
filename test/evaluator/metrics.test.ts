@@ -36,6 +36,78 @@ describe('evaluator metrics and scoring', () => {
     expect(provider.callApi).not.toHaveBeenCalled();
   });
 
+  it('applies suite nunjucksFilters to assertion values and named metrics', async () => {
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ response: { output: 'HELLO!' } })],
+      prompts: [toPrompt('prompt')],
+      nunjucksFilters: { shout: (value: string) => `${value.toUpperCase()}!` },
+      tests: [
+        {
+          vars: { word: 'hello' },
+          assert: [
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'contains',
+              value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
+              metric: 'direct_{{ word | shout }}',
+            },
+            {
+              type: 'assert-set',
+              metric: 'set_{{ word | shout }}',
+              assert: [
+                {
+                  type: 'equals',
+                  value: '{{ word | shout }}',
+                  metric: 'inner_{{ word | shout }}',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const [result] = await record.fetchResultsByTestIdx(0);
+    expect(result).toMatchObject({
+      success: true,
+      namedScores: {
+        'shared_HELLO!': 1,
+        'set_HELLO!': 1,
+        'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
+      },
+    });
+    const reloaded = (await Eval.findById(record.id))!;
+    expect(reloaded.prompts[0].metrics).toMatchObject({
+      namedScores: {
+        'shared_HELLO!': 2,
+        'set_HELLO!': 1,
+        'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
+      },
+      namedScoresCount: {
+        'shared_HELLO!': 2,
+        'set_HELLO!': 1,
+        'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
+      },
+      namedScoreWeights: {
+        'shared_HELLO!': 2,
+        'set_HELLO!': 1,
+        'inner_HELLO!': 1,
+        'direct_HELLO!': 1,
+      },
+    });
+  });
+
   it('aggregates weighted scores and counts each assertion under its rendered metric name', async () => {
     const record = await evaluateSuite({
       providers: [createMockProvider()],
