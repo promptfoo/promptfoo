@@ -100,6 +100,32 @@ async function timeAsyncPhase<T>(name: string, operation: () => Promise<T>): Pro
   }
 }
 
+function commandOptions(cwd: string, envOverrides: NodeJS.ProcessEnv) {
+  return {
+    cwd,
+    encoding: 'utf8' as const,
+    env: {
+      ...process.env,
+      NODE_PATH: '',
+      npm_config_audit: 'false',
+      npm_config_fund: 'false',
+      ...envOverrides,
+    },
+    maxBuffer: 128 * 1024 * 1024,
+  };
+}
+
+function commandError(error: Error, stdout: unknown, stderr: unknown): Error {
+  const details = [error.message];
+  if (typeof stdout === 'string' && stdout.length > 0) {
+    details.push(`stdout:\n${stdout}`);
+  }
+  if (typeof stderr === 'string' && stderr.length > 0 && !error.message.includes(stderr)) {
+    details.push(`stderr:\n${stderr}`);
+  }
+  return new Error(details.join('\n'), { cause: error });
+}
+
 function run(
   command: string,
   args: string[],
@@ -108,75 +134,33 @@ function run(
 ): string {
   try {
     return execFileSync(command, args, {
-      cwd,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        NODE_PATH: '',
-        npm_config_audit: 'false',
-        npm_config_fund: 'false',
-        ...envOverrides,
-      },
-      maxBuffer: 128 * 1024 * 1024,
+      ...commandOptions(cwd, envOverrides),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
-    if (error instanceof Error) {
-      const details = [error.message];
-      if ('stdout' in error && typeof error.stdout === 'string' && error.stdout.length > 0) {
-        details.push(`stdout:\n${error.stdout}`);
-      }
-      if (
-        'stderr' in error &&
-        typeof error.stderr === 'string' &&
-        error.stderr.length > 0 &&
-        !error.message.includes(error.stderr)
-      ) {
-        details.push(`stderr:\n${error.stderr}`);
-      }
-      throw new Error(details.join('\n'), { cause: error });
+    if (!(error instanceof Error)) {
+      throw error;
     }
-    throw error;
+    throw commandError(error, 'stdout' in error && error.stdout, 'stderr' in error && error.stderr);
   }
 }
 
-async function runAsync(
-  command: string,
+async function runNode(
   args: string[],
   cwd: string,
   envOverrides: NodeJS.ProcessEnv = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
-      command,
+      process.execPath,
       args,
-      {
-        cwd,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          NODE_PATH: '',
-          npm_config_audit: 'false',
-          npm_config_fund: 'false',
-          ...envOverrides,
-        },
-        maxBuffer: 128 * 1024 * 1024,
-        timeout: 60_000,
-      },
+      { ...commandOptions(cwd, envOverrides), timeout: 60_000 },
       (error, stdout, stderr) => {
-        if (!error) {
+        if (error) {
+          reject(commandError(error, stdout, stderr));
+        } else {
           resolve(stdout);
-          return;
         }
-
-        const details = [error.message];
-        if (stdout.length > 0) {
-          details.push(`stdout:\n${stdout}`);
-        }
-        if (stderr.length > 0 && !error.message.includes(stderr)) {
-          details.push(`stderr:\n${stderr}`);
-        }
-        reject(new Error(details.join('\n'), { cause: error }));
       },
     );
   });
@@ -571,6 +555,10 @@ function writeConsumerScripts(consumerDir: string): void {
     '  const summary = await record.toEvaluateSummary();',
     '  const successes: number = summary.stats.successes;',
     '  const id: string = record.id;',
+    '  type Filters = Parameters<typeof record.getFilteredMetrics>[0];',
+    '  type Page = Parameters<typeof record.getTablePage>[0];',
+    '  const toQuery = (options: Filters | Page): Record<string, unknown> => options;',
+    '  void toQuery;',
     '  void successes; void id;',
     '  // @ts-expect-error Eval keeps its typed result surface',
     '  await record.nonexistentMethod();',
@@ -631,6 +619,20 @@ function writeConsumerScripts(consumerDir: string): void {
       '',
     ].join('\n'),
   );
+}
+
+function writeSdkStub(
+  directory: string,
+  name: string,
+  version = '0.0.0',
+  source = `throw new Error("Unsupported ${name} SDK code must not execute");`,
+): void {
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, 'package.json'),
+    JSON.stringify({ name, version, main: './index.js' }),
+  );
+  fs.writeFileSync(path.join(directory, 'index.js'), source);
 }
 
 async function runInstalledCodexSecurityEval(
@@ -715,22 +717,8 @@ ${script}
   for (const mode of ['missing', 'incompatible', 'installed']) {
     const sdkPath = path.join(consumerDir, 'node_modules', '@openai', 'codex-security');
     if (mode === 'incompatible') {
-      // Simulate an existing outdated optional SDK without bypassing the package's peer range.
-      const staleSdkDir = path.join(consumerDir, 'stale-codex-sdk');
-      fs.mkdirSync(staleSdkDir);
-      fs.writeFileSync(path.join(staleSdkDir, 'package.json'), JSON.stringify({ private: true }));
-      installConsumerPackages(
-        'install isolated incompatible Codex Security SDK',
-        ['@openai/codex-security@0.1.31'],
-        staleSdkDir,
-        npmEnv,
-      );
-      fs.mkdirSync(path.dirname(sdkPath), { recursive: true });
-      fs.symlinkSync(
-        path.join(staleSdkDir, 'node_modules', '@openai', 'codex-security'),
-        sdkPath,
-        'junction',
-      );
+      // The version guard reads only the SDK's exported VERSION.
+      writeSdkStub(sdkPath, '@openai/codex-security', '0.1.31', "exports.VERSION = '0.1.31';");
     } else if (mode === 'installed') {
       installConsumerPackages(
         'install supported Codex Security SDK',
@@ -741,11 +729,11 @@ ${script}
     }
     try {
       for (const scriptPath of scriptPaths) {
-        await runAsync(process.execPath, [scriptPath, mode], consumerDir, env);
+        await runNode([scriptPath, mode], consumerDir, env);
       }
     } finally {
       if (mode === 'incompatible') {
-        fs.rmSync(sdkPath);
+        fs.rmSync(sdkPath, { recursive: true });
       }
     }
   }
@@ -825,8 +813,7 @@ async function runInstalledCompressionEval(consumerDir: string, configDir: strin
       `Missing installed promptfoo entrypoint: ${entrypointPath}`,
     );
 
-    await runAsync(
-      process.execPath,
+    await runNode(
       [
         entrypointPath,
         'eval',
@@ -888,12 +875,34 @@ async function runInstalledCompressionEval(consumerDir: string, configDir: strin
   }
 }
 
-async function runInstalledCodingSdkEval(
-  consumerDir: string,
-  configDir: string,
-  npmEnv: NodeJS.ProcessEnv,
-  withOptionalDependencies: boolean,
+interface InstalledConsumer {
+  consumerDir: string;
+  configDir: string;
+  npmEnv: NodeJS.ProcessEnv;
+  withOptionalDependencies: boolean;
+}
+
+async function checkSdkFormats(
+  { consumerDir, configDir }: InstalledConsumer,
+  script: string,
+  state: string,
+  env: NodeJS.ProcessEnv,
 ): Promise<void> {
+  for (const format of ['esm', 'cjs']) {
+    console.log(
+      await runNode([script, format, state], consumerDir, {
+        NODE_PATH: '',
+        ...env,
+        PROMPTFOO_CONFIG_DIR: configDir,
+        PROMPTFOO_DISABLE_TELEMETRY: '1',
+        PROMPTFOO_DISABLE_UPDATE: 'true',
+      }),
+    );
+  }
+}
+
+async function runInstalledCodingSdkEval(consumer: InstalledConsumer): Promise<void> {
+  const { consumerDir, configDir, npmEnv, withOptionalDependencies } = consumer;
   const fixturesDir = path.join(consumerDir, 'coding-sdks');
   const openCodeBin = path.join(fixturesDir, 'bin');
   fs.mkdirSync(openCodeBin, { recursive: true });
@@ -1019,7 +1028,7 @@ for (const result of results) {
   );
   const runChecks = async (mode: string) => {
     for (const format of ['esm', 'cjs']) {
-      await runAsync(process.execPath, [scriptPath, mode, format], consumerDir, {
+      await runNode([scriptPath, mode, format], consumerDir, {
         NODE_PATH: '',
         PROMPTFOO_CONFIG_DIR: configDir,
         PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
@@ -1059,12 +1068,8 @@ for (const result of results) {
   }
 }
 
-async function runOptionalOpenAiAgentsChecks(
-  consumerDir: string,
-  configDir: string,
-  npmEnv: NodeJS.ProcessEnv,
-  withOptionalDependencies: boolean,
-): Promise<void> {
+async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promise<void> {
+  const { consumerDir, configDir, npmEnv, withOptionalDependencies } = consumer;
   const sdkDir = path.join(consumerDir, 'node_modules', '@openai', 'agents');
   assert(!fs.existsSync(sdkDir), 'Default consumers should not install the optional Agents SDK');
   const checks = `
@@ -1129,7 +1134,7 @@ async function runOptionalOpenAiAgentsChecks(
   );
   const runChecks = async (mode: string) => {
     for (const script of ['optional-agents.mjs', 'optional-agents.cjs']) {
-      await runAsync(process.execPath, [script, mode], consumerDir, {
+      await runNode([script, mode], consumerDir, {
         PROMPTFOO_CONFIG_DIR: configDir,
         PROMPTFOO_DISABLE_TELEMETRY: '1',
         PROMPTFOO_DISABLE_UPDATE: 'true',
@@ -1141,16 +1146,8 @@ async function runOptionalOpenAiAgentsChecks(
   // An unrelated application's SDK must not block ordinary providers. Reject an
   // unsupported SDK before executing its code when the Agents feature is used.
   const loaderPackages = path.join(consumerDir, 'loader-packages');
-  fs.mkdirSync(sdkDir, { recursive: true });
   try {
-    fs.writeFileSync(
-      path.join(sdkDir, 'package.json'),
-      JSON.stringify({ name: '@openai/agents', version: '0.0.0', main: './index.js' }),
-    );
-    fs.writeFileSync(
-      path.join(sdkDir, 'index.js'),
-      'throw new Error("Unsupported SDK code must not execute");',
-    );
+    writeSdkStub(sdkDir, '@openai/agents');
     await runChecks('incompatible');
 
     // CommonJS supports SDK installations provided through NODE_PATH. The
@@ -1158,7 +1155,7 @@ async function runOptionalOpenAiAgentsChecks(
     const loaderSdk = path.join(loaderPackages, '@openai', 'agents');
     fs.mkdirSync(path.dirname(loaderSdk), { recursive: true });
     fs.renameSync(sdkDir, loaderSdk);
-    await runAsync(process.execPath, ['optional-agents.cjs', 'incompatible'], consumerDir, {
+    await runNode(['optional-agents.cjs', 'incompatible'], consumerDir, {
       NODE_PATH: loaderPackages,
       PROMPTFOO_CONFIG_DIR: configDir,
       PROMPTFOO_DISABLE_TELEMETRY: '1',
@@ -1180,41 +1177,19 @@ async function runOptionalOpenAiAgentsChecks(
 }
 
 async function runOptionalSdkChecks(
-  consumerDir: string,
-  configDir: string,
-  npmEnv: NodeJS.ProcessEnv,
-  withOptionalDependencies: boolean,
+  consumer: InstalledConsumer,
   sdk: { name: string; package: string; version: string; script: string; env: NodeJS.ProcessEnv },
 ): Promise<void> {
+  const { consumerDir, npmEnv, withOptionalDependencies } = consumer;
   const sdkDir = path.join(consumerDir, 'node_modules', sdk.package);
   assert(
     !fs.existsSync(sdkDir),
     `Default consumers should not install the optional ${sdk.name} SDK`,
   );
-  const runChecks = async (state: string) => {
-    for (const format of ['esm', 'cjs']) {
-      console.log(
-        await runAsync(process.execPath, [sdk.script, format, state], consumerDir, {
-          NODE_PATH: '',
-          ...sdk.env,
-          PROMPTFOO_CONFIG_DIR: configDir,
-          PROMPTFOO_DISABLE_TELEMETRY: '1',
-          PROMPTFOO_DISABLE_UPDATE: 'true',
-        }),
-      );
-    }
-  };
+  const runChecks = (state: string) => checkSdkFormats(consumer, sdk.script, state, sdk.env);
   await runChecks('missing');
-  fs.mkdirSync(sdkDir, { recursive: true });
   try {
-    fs.writeFileSync(
-      path.join(sdkDir, 'package.json'),
-      JSON.stringify({ name: sdk.package, version: '0.0.0', main: './index.js' }),
-    );
-    fs.writeFileSync(
-      path.join(sdkDir, 'index.js'),
-      `throw new Error("Unsupported ${sdk.name} SDK code must not execute");`,
-    );
+    writeSdkStub(sdkDir, sdk.package);
     await runChecks('incompatible');
   } finally {
     fs.rmSync(sdkDir, { recursive: true, force: true });
@@ -1232,27 +1207,14 @@ async function runOptionalSdkChecks(
   }
 }
 
-async function runOptionalJksChecks(
-  consumerDir: string,
-  configDir: string,
-  npmEnv: NodeJS.ProcessEnv,
-  withOptionalDependencies: boolean,
-): Promise<void> {
-  const runChecks = async (state: string) => {
-    for (const format of ['esm', 'cjs']) {
-      console.log(
-        await runAsync(process.execPath, ['optional-jks.mjs', format, state], consumerDir, {
-          NODE_PATH: '',
-          NO_PROXY: '127.0.0.1,localhost',
-          no_proxy: '127.0.0.1,localhost',
-          PROMPTFOO_CONFIG_DIR: configDir,
-          PROMPTFOO_CACHE_ENABLED: 'false',
-          PROMPTFOO_DISABLE_TELEMETRY: '1',
-          PROMPTFOO_DISABLE_UPDATE: 'true',
-        }),
-      );
-    }
-  };
+async function runOptionalJksChecks(consumer: InstalledConsumer): Promise<void> {
+  const { consumerDir, npmEnv, withOptionalDependencies } = consumer;
+  const runChecks = (state: string) =>
+    checkSdkFormats(consumer, 'optional-jks.mjs', state, {
+      NO_PROXY: '127.0.0.1,localhost',
+      no_proxy: '127.0.0.1,localhost',
+      PROMPTFOO_CACHE_ENABLED: 'false',
+    });
   await runChecks('missing');
   if (withOptionalDependencies) {
     installConsumerPackages('install JKS support', ['jks-js@^1.1.5'], consumerDir, npmEnv);
@@ -1260,58 +1222,36 @@ async function runOptionalJksChecks(
   }
 }
 
-async function runOptionalWatsonXChecks(
-  consumerDir: string,
-  configDir: string,
-  npmEnv: NodeJS.ProcessEnv,
-  withOptionalDependencies: boolean,
-): Promise<void> {
+async function runOptionalWatsonXChecks(consumer: InstalledConsumer): Promise<void> {
+  const { consumerDir, npmEnv, withOptionalDependencies } = consumer;
   const packages = ['@ibm-cloud/watsonx-ai', 'ibm-cloud-sdk-core'];
   const [aiDir, coreDir] = packages.map((name) => path.join(consumerDir, 'node_modules', name));
   for (const directory of [aiDir, coreDir]) {
     assert(!fs.existsSync(directory), 'Default consumers should not install the WatsonX SDKs');
   }
-  const runChecks = async (state: string) => {
-    for (const format of ['esm', 'cjs']) {
-      console.log(
-        await runAsync(process.execPath, ['optional-watsonx.mjs', format, state], consumerDir, {
-          NODE_PATH: '',
-          WATSONX_AI_APIKEY: '',
-          WATSONX_AI_BEARER_TOKEN: '',
-          WATSONX_AI_AUTH_TYPE: '',
-          WATSONX_AI_PROJECT_ID: '',
-          PROMPTFOO_CONFIG_DIR: configDir,
-          PROMPTFOO_CACHE_ENABLED: 'false',
-          PROMPTFOO_DISABLE_TELEMETRY: '1',
-          PROMPTFOO_DISABLE_UPDATE: 'true',
-        }),
-      );
-    }
-  };
-  const writeStub = (directory: string, name: string, version: string, source: string) => {
-    fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(
-      path.join(directory, 'package.json'),
-      JSON.stringify({ name, version, main: './index.js' }),
-    );
-    fs.writeFileSync(path.join(directory, 'index.js'), source);
-  };
-  const unsupported = 'throw new Error("Unsupported WatsonX SDK code must not execute");';
+  const runChecks = (state: string) =>
+    checkSdkFormats(consumer, 'optional-watsonx.mjs', state, {
+      WATSONX_AI_APIKEY: '',
+      WATSONX_AI_BEARER_TOKEN: '',
+      WATSONX_AI_AUTH_TYPE: '',
+      WATSONX_AI_PROJECT_ID: '',
+      PROMPTFOO_CACHE_ENABLED: 'false',
+    });
   try {
     await runChecks('missing-both');
-    writeStub(aiDir, packages[0], '1.7.16', unsupported);
+    writeSdkStub(aiDir, packages[0], '1.7.16');
     await runChecks('missing-core');
-    writeStub(coreDir, packages[1], '0.0.0', unsupported);
+    writeSdkStub(coreDir, packages[1]);
     await runChecks('incompatible-core');
     fs.rmSync(aiDir, { recursive: true, force: true });
-    writeStub(
+    writeSdkStub(
       coreDir,
       packages[1],
       '5.6.2',
       'exports.IamAuthenticator = class {}; exports.BearerTokenAuthenticator = class {};',
     );
     await runChecks('missing-ai');
-    writeStub(aiDir, packages[0], '0.0.0', unsupported);
+    writeSdkStub(aiDir, packages[0]);
     await runChecks('incompatible-ai');
   } finally {
     fs.rmSync(aiDir, { recursive: true, force: true });
@@ -1324,12 +1264,7 @@ async function runOptionalWatsonXChecks(
       ['@ibm-cloud/watsonx-ai@^1.7.16', 'ibm-cloud-sdk-core@5.6.2'],
       ['--save-exact', 'ibm-cloud-sdk-core@5.6.2'],
     ]) {
-      runNpm(
-        'install WatsonX SDKs',
-        ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', ...args],
-        consumerDir,
-        npmEnv,
-      );
+      installConsumerPackages('install WatsonX SDKs', args, consumerDir, npmEnv);
     }
     await runChecks('installed');
   }
@@ -1389,7 +1324,7 @@ async function assertOptionalBrowserDependencies(
       );
     }
     for (const format of ['mjs', 'cjs']) {
-      await runAsync(process.execPath, [`optional-browser.${format}`, state], consumerDir, {
+      await runNode([`optional-browser.${format}`, state], consumerDir, {
         PROMPTFOO_CONFIG_DIR: configDir,
         PROMPTFOO_CACHE_ENABLED: 'false',
         PROMPTFOO_DISABLE_TELEMETRY: '1',
@@ -1485,7 +1420,7 @@ ${script}
   };
   const runMode = async (mode: string) => {
     for (const scriptPath of scriptPaths) {
-      await runAsync(process.execPath, [scriptPath, mode], consumerDir, env);
+      await runNode([scriptPath, mode], consumerDir, env);
     }
   };
   await runMode('absent');
@@ -1668,11 +1603,7 @@ async function main(): Promise<void> {
       ['evaluate ESM root API', 'import-api.mjs'],
       ['evaluate CommonJS root API', 'require-api.cjs'],
     ]) {
-      console.log(
-        await timeAsyncPhase(phase, () =>
-          runAsync(process.execPath, [script], consumerDir, consumerEnv),
-        ),
-      );
+      console.log(await timeAsyncPhase(phase, () => runNode([script], consumerDir, consumerEnv)));
     }
     assertInstalledWebApp(installedPackageDir);
     const installedMigrations = path.join(installedPackageDir, 'dist', 'drizzle');
@@ -1709,31 +1640,23 @@ async function main(): Promise<void> {
     if (values.profile === 'default') {
       console.log(
         await timeAsyncPhase('check installed HTTP quickstart', () =>
-          runAsync(process.execPath, ['http-quickstart.mjs'], consumerDir, consumerEnv),
+          runNode(['http-quickstart.mjs'], consumerDir, consumerEnv),
         ),
       );
     }
-    await timeAsyncPhase('check optional JKS support', () =>
-      runOptionalJksChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default'),
-    );
-    await timeAsyncPhase('optional coding SDKs', () =>
-      runInstalledCodingSdkEval(
-        consumerDir,
-        configDir,
-        consumerNpmEnv,
-        values.profile === 'default',
-      ),
-    );
+    const consumer = {
+      consumerDir,
+      configDir,
+      npmEnv: consumerNpmEnv,
+      withOptionalDependencies: values.profile === 'default',
+    };
+    await timeAsyncPhase('check optional JKS support', () => runOptionalJksChecks(consumer));
+    await timeAsyncPhase('optional coding SDKs', () => runInstalledCodingSdkEval(consumer));
     await timeAsyncPhase('check optional OpenAI Agents SDK', () =>
-      runOptionalOpenAiAgentsChecks(
-        consumerDir,
-        configDir,
-        consumerNpmEnv,
-        values.profile === 'default',
-      ),
+      runOptionalOpenAiAgentsChecks(consumer),
     );
     await timeAsyncPhase('check optional Slack SDK', () =>
-      runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+      runOptionalSdkChecks(consumer, {
         name: 'Slack',
         package: '@slack/web-api',
         version: '^8.1.1',
@@ -1742,7 +1665,7 @@ async function main(): Promise<void> {
       }),
     );
     await timeAsyncPhase('check optional Langfuse SDK', () =>
-      runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+      runOptionalSdkChecks(consumer, {
         name: 'Langfuse',
         package: '@langfuse/client',
         version: '^6.0.0',
@@ -1755,18 +1678,11 @@ async function main(): Promise<void> {
         },
       }),
     );
-    await timeAsyncPhase('check optional WatsonX SDKs', () =>
-      runOptionalWatsonXChecks(
-        consumerDir,
-        configDir,
-        consumerNpmEnv,
-        values.profile === 'default',
-      ),
-    );
+    await timeAsyncPhase('check optional WatsonX SDKs', () => runOptionalWatsonXChecks(consumer));
     if (values.profile === 'default') {
       console.log(
         await timeAsyncPhase('check installed migrations', () =>
-          runAsync(process.execPath, ['migrations.mjs'], consumerDir, consumerEnv),
+          runNode(['migrations.mjs'], consumerDir, consumerEnv),
         ),
       );
       await timeAsyncPhase('check optional Codex Security SDK', () =>
@@ -1797,8 +1713,7 @@ async function main(): Promise<void> {
 
     if (values['runtime-assets'] !== 'none') {
       console.log(
-        await runAsync(
-          process.execPath,
+        await runNode(
           ['runtime-assets.mjs', ...(values['runtime-assets'] === 'all' ? ['--ruby'] : [])],
           consumerDir,
           consumerEnv,
@@ -1863,12 +1778,7 @@ async function main(): Promise<void> {
         ),
       );
       console.log(
-        await runAsync(
-          process.execPath,
-          ['browser.mjs', '--browsers-path', browsersPath],
-          consumerDir,
-          consumerEnv,
-        ),
+        await runNode(['browser.mjs', '--browsers-path', browsersPath], consumerDir, consumerEnv),
       );
     }
 

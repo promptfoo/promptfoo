@@ -11,127 +11,45 @@
  * Uses the echo provider for deterministic, zero-cost testing.
  * Uses --delay to create a window for SIGINT interruption.
  */
-import { spawn, spawnSync } from 'child_process';
+import { spawn } from 'node:child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CLI_PATH, CONFIGS_DIR, checkBuiltCli, ROOT_DIR, runCli as runBuiltCli } from './runCli';
 
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
-const ROOT_DIR = path.resolve(__dirname, '../..');
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
-const CONFIGS_DIR = path.resolve(FIXTURES_DIR, 'configs');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-resume');
-// Use a dedicated absolute config dir for resume tests so DB persists between runs.
-// The vitest setup sets PROMPTFOO_CONFIG_DIR to a relative path which can cause issues.
-const RESUME_CONFIG_DIR = path.resolve(OUTPUT_DIR, '.promptfoo-resume-test');
+// Override Vitest's in-memory database so separate CLI invocations share one file.
+const resumeEnv = {
+  PROMPTFOO_CONFIG_DIR: path.resolve(OUTPUT_DIR, '.promptfoo-resume-test'),
+  IS_TESTING: '',
+};
+const runCli = (args: string[]) => runBuiltCli(args, { env: resumeEnv });
 
-/**
- * Helper to run the CLI synchronously and capture output
- */
-function runCli(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync('node', [CLI_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: {
-      ...process.env,
-      ...options.env,
-      NO_COLOR: '1',
-      PROMPTFOO_CONFIG_DIR: RESUME_CONFIG_DIR,
-      // Override IS_TESTING from vitest.setup.ts — we need file-based DB for resume persistence
-      IS_TESTING: '',
-    },
-    timeout: options.timeout || 60000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
-}
-
-/**
- * Helper to run CLI asynchronously (for SIGINT testing).
- * Spawns a child process and returns control functions.
- */
-function spawnCli(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
-): {
-  sendSignal: (signal: NodeJS.Signals) => void;
-  waitForOutput: (pattern: string | RegExp, timeoutMs?: number) => Promise<string>;
-  waitForExit: (
-    timeoutMs?: number,
-  ) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
-  kill: () => void;
-} {
+function spawnCli(args: string[]) {
   let stdout = '';
   let stderr = '';
 
   const child = spawn('node', [CLI_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    env: {
-      ...process.env,
-      ...options.env,
-      NO_COLOR: '1',
-      PROMPTFOO_CONFIG_DIR: RESUME_CONFIG_DIR,
-      // Override IS_TESTING from vitest.setup.ts — we need file-based DB for resume persistence
-      IS_TESTING: '',
-    },
+    cwd: ROOT_DIR,
+    env: { ...process.env, ...resumeEnv, NO_COLOR: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
-  const outputWaiters: Array<{
-    pattern: string | RegExp;
-    resolve: (output: string) => void;
-    reject: (error: Error) => void;
-  }> = [];
-
-  let closedCode: number | null | undefined;
-  const exitBeforeMatchError = () =>
-    new Error(
-      `Process exited (code ${closedCode}) before matching pattern.\nSTDOUT: ${stdout}\nSTDERR: ${stderr}`,
-    );
+  child.stdout.on('data', (data) => {
+    stdout += data.toString();
+  });
+  child.stderr.on('data', (data) => {
+    stderr += data.toString();
+  });
 
   // Attach before the caller can miss a fast exit. At close, all output has drained.
+  let closedCode: number | null | undefined;
   const exitPromise = new Promise<number>((resolve) => {
     child.once('close', (code) => {
       closedCode = code;
       resolve(code ?? 1);
-      for (const waiter of outputWaiters) {
-        waiter.reject(exitBeforeMatchError());
-      }
-      outputWaiters.length = 0;
     });
-  });
-
-  const checkWaiters = () => {
-    const combined = stdout + stderr;
-    for (let i = outputWaiters.length - 1; i >= 0; i--) {
-      const waiter = outputWaiters[i];
-      const match =
-        typeof waiter.pattern === 'string'
-          ? combined.includes(waiter.pattern)
-          : waiter.pattern.test(combined);
-      if (match) {
-        outputWaiters.splice(i, 1);
-        waiter.resolve(combined);
-      }
-    }
-  };
-
-  child.stdout?.on('data', (data) => {
-    stdout += data.toString();
-    checkWaiters();
-  });
-
-  child.stderr?.on('data', (data) => {
-    stderr += data.toString();
-    checkWaiters();
   });
 
   const sendSignal = (signal: NodeJS.Signals) => {
@@ -140,45 +58,38 @@ function spawnCli(
     }
   };
 
-  const waitForOutput = (pattern: string | RegExp, timeoutMs = 30000): Promise<string> => {
-    const combined = stdout + stderr;
-    const alreadyMatches =
-      typeof pattern === 'string' ? combined.includes(pattern) : pattern.test(combined);
-    if (alreadyMatches) {
-      return Promise.resolve(combined);
-    }
-    if (closedCode !== undefined) {
-      return Promise.reject(exitBeforeMatchError());
-    }
-
-    return new Promise((resolveWait, rejectWait) => {
-      const timer = setTimeout(() => {
-        const idx = outputWaiters.findIndex((w) => w.resolve === wrappedResolve);
-        if (idx >= 0) {
-          outputWaiters.splice(idx, 1);
-        }
-        rejectWait(
-          new Error(
-            `Timeout waiting for output matching "${pattern}".\nSTDOUT: ${stdout}\nSTDERR: ${stderr}`,
-          ),
-        );
-      }, timeoutMs);
-
-      const wrappedResolve = (output: string) => {
+  const waitForOutput = (pattern: string | RegExp, timeoutMs = 30000) =>
+    new Promise<string>((resolve, reject) => {
+      const cleanup = () => {
         clearTimeout(timer);
-        resolveWait(output);
+        child.stdout.off('data', check);
+        child.stderr.off('data', check);
+        child.off('close', onClose);
+      };
+      const fail = (message: string) => {
+        cleanup();
+        reject(new Error(`${message}\nSTDOUT: ${stdout}\nSTDERR: ${stderr}`));
+      };
+      const onClose = () => fail(`Process exited (code ${closedCode}) before matching pattern.`);
+      const check = () => {
+        const combined = stdout + stderr;
+        if (typeof pattern === 'string' ? combined.includes(pattern) : pattern.test(combined)) {
+          cleanup();
+          resolve(combined);
+        } else if (closedCode !== undefined) {
+          onClose();
+        }
       };
 
-      outputWaiters.push({
-        pattern,
-        resolve: wrappedResolve,
-        reject: (error) => {
-          clearTimeout(timer);
-          rejectWait(error);
-        },
-      });
+      const timer = setTimeout(
+        () => fail(`Timeout waiting for output matching "${pattern}".`),
+        timeoutMs,
+      );
+      child.stdout.on('data', check);
+      child.stderr.on('data', check);
+      child.once('close', onClose);
+      check();
     });
-  };
 
   const waitForExit = async (
     timeoutMs = 30000,
@@ -221,11 +132,8 @@ function extractEvalId(output: string): string | null {
 
 describe('Resume E2E Tests', () => {
   beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-    fs.mkdirSync(RESUME_CONFIG_DIR, { recursive: true });
+    checkBuiltCli();
+    fs.mkdirSync(resumeEnv.PROMPTFOO_CONFIG_DIR, { recursive: true });
   });
 
   afterAll(() => {

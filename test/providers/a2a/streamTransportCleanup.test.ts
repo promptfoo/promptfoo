@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { A2AProvider } from '../../../src/providers/a2a';
 import { clearAgentCache } from '../../../src/util/fetch/index';
-import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
+import { createDeferred, mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 
 vi.mock('../../../src/util/index', async () => import('../../../src/util/render'));
 
@@ -77,10 +77,7 @@ describe('A2A cleanup through the production fetch and logging wrappers', () => 
   });
 
   it('still forwards caller cancellation to a pending streamed request', async () => {
-    let onStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      onStarted = resolve;
-    });
+    const { promise: started, resolve: onStarted } = createDeferred<void>();
     let closed = false;
     server = createServer((request, response) => {
       request.resume();

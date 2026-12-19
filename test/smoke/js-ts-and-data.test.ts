@@ -9,53 +9,34 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLI_PATH, runCli } from './runCli';
+import { beforeAll, describe, expect, it } from 'vitest';
+import {
+  CONFIGS_DIR,
+  checkBuiltCli,
+  FIXTURES_DIR,
+  runCli,
+  runEvalFixture,
+  setupOutputDir,
+} from './runCli';
 
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
-const CONFIGS_DIR = path.resolve(FIXTURES_DIR, 'configs');
 const FRONTEND_TS_PROJECT_DIR = path.resolve(FIXTURES_DIR, 'frontend-ts-provider');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-jsts');
 
 describe('JavaScript/TypeScript Config Smoke Tests', () => {
-  beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  beforeAll(checkBuiltCli);
+  setupOutputDir(OUTPUT_DIR);
 
   describe('2.3 JavaScript Configs', () => {
     it('2.3.1 - CJS config with module.exports object', () => {
-      const configPath = path.join(CONFIGS_DIR, 'config-cjs.cjs');
       const outputPath = path.join(OUTPUT_DIR, 'cjs-config-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('config-cjs.cjs', outputPath);
       expect(parsed.results.results[0].success).toBe(true);
       expect(parsed.results.results[0].response.output).toContain('CJS');
     });
 
     it('2.3.5 - ESM config with export default', () => {
-      const configPath = path.join(CONFIGS_DIR, 'config-esm.mjs');
       const outputPath = path.join(OUTPUT_DIR, 'esm-config-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('config-esm.mjs', outputPath);
       expect(parsed.results.results[0].success).toBe(true);
       expect(parsed.results.results[0].response.output).toContain('ESM');
     });
@@ -63,15 +44,8 @@ describe('JavaScript/TypeScript Config Smoke Tests', () => {
 
   describe('2.4 TypeScript Configs', () => {
     it('2.4.1 - TypeScript config with export default', () => {
-      const configPath = path.join(CONFIGS_DIR, 'config-ts.ts');
       const outputPath = path.join(OUTPUT_DIR, 'ts-config-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('config-ts.ts', outputPath);
       expect(parsed.results.results[0].success).toBe(true);
       expect(parsed.results.results[0].response.output).toContain('TypeScript');
     });
@@ -79,45 +53,19 @@ describe('JavaScript/TypeScript Config Smoke Tests', () => {
 });
 
 describe('JavaScript/TypeScript Provider Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  setupOutputDir(OUTPUT_DIR);
 
   describe('3.2 JavaScript Providers', () => {
     it('3.2.1 - CJS provider class with module.exports', () => {
-      const configPath = path.join(CONFIGS_DIR, 'provider-cjs.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'cjs-provider-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('provider-cjs.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
       expect(parsed.results.results[0].response.output).toContain('CJS Echo:');
     });
 
     it('3.2.4 - ESM provider class with export default', () => {
-      const configPath = path.join(CONFIGS_DIR, 'provider-esm.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'esm-provider-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('provider-esm.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
       expect(parsed.results.results[0].response.output).toContain('ESM Echo:');
     });
@@ -150,17 +98,10 @@ describe('JavaScript/TypeScript Provider Smoke Tests', () => {
     });
 
     it('3.2.5 - skill-used assertion passes with local ESM provider metadata', () => {
-      const configPath = path.join(CONFIGS_DIR, 'skill-used-provider-esm.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'skill-used-provider-esm-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
+      const parsed = runEvalFixture('skill-used-provider-esm.yaml', outputPath, {
         cwd: CONFIGS_DIR,
       });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
       const result = parsed.results.results[0];
 
       expect(result.success).toBe(true);
@@ -188,17 +129,8 @@ describe('JavaScript/TypeScript Provider Smoke Tests', () => {
 
   describe('3.3 TypeScript Providers', () => {
     it('3.3.1 - TypeScript provider class with export default', () => {
-      const configPath = path.join(CONFIGS_DIR, 'provider-ts.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'ts-provider-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('provider-ts.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
       expect(parsed.results.results[0].response.output).toContain('TypeScript Echo:');
     });
@@ -248,29 +180,12 @@ describe('JavaScript/TypeScript Provider Smoke Tests', () => {
 });
 
 describe('Data Loading Format Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  setupOutputDir(OUTPUT_DIR);
 
   describe('4.2 Tests Loading', () => {
     it('4.2.4 - loads tests from JSONL file', () => {
-      const configPath = path.join(CONFIGS_DIR, 'jsonl-tests.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'jsonl-tests-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('jsonl-tests.yaml', outputPath, { cwd: CONFIGS_DIR });
 
       // Should have 3 test results (Eve, Frank, Grace from JSONL)
       expect(parsed.results.results.length).toBe(3);
@@ -284,17 +199,8 @@ describe('Data Loading Format Smoke Tests', () => {
     });
 
     it('4.2.5 - loads tests from external YAML file', () => {
-      const configPath = path.join(CONFIGS_DIR, 'yaml-tests.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'yaml-tests-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('yaml-tests.yaml', outputPath, { cwd: CONFIGS_DIR });
 
       // Should have 2 test results (Henry, Ivy from YAML)
       expect(parsed.results.results.length).toBe(2);
@@ -309,29 +215,12 @@ describe('Data Loading Format Smoke Tests', () => {
 });
 
 describe('Script Assertion Smoke Tests', () => {
-  beforeAll(() => {
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
+  setupOutputDir(OUTPUT_DIR);
 
   describe('5.2 Script Assertions', () => {
     it('5.2.2 - JavaScript file assertion', () => {
-      const configPath = path.join(CONFIGS_DIR, 'js-assertion.yaml');
       const outputPath = path.join(OUTPUT_DIR, 'js-assertion-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
-        cwd: CONFIGS_DIR,
-      });
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = runEvalFixture('js-assertion.yaml', outputPath, { cwd: CONFIGS_DIR });
       expect(parsed.results.results[0].success).toBe(true);
     });
 
