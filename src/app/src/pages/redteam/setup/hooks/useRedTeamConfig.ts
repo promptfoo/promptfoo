@@ -4,6 +4,7 @@ import {
   looksLikeRequestCredentialParameter,
 } from '@app/stores/evalConfig';
 import { isPlainObject } from '@app/utils/isPlainObject';
+import { HttpAuthInputSchema } from '@promptfoo/contracts';
 import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -267,7 +268,10 @@ const isValidHttpAuth = (auth: unknown): boolean => {
     return typeof auth.username === 'string' && typeof auth.password === 'string';
   }
   if (auth.type === 'bearer') {
-    return isValidHeaderValue(auth.token);
+    return (
+      isValidHeaderValue(auth.token) &&
+      (auth.refresh === undefined || HttpAuthInputSchema.safeParse(auth).success)
+    );
   }
   if (auth.type === 'api_key') {
     return (
