@@ -17,6 +17,7 @@ import {
   readLayerConfig,
   scanArchitectureSources,
 } from '../../scripts/architectureUtils';
+import { expectContains, expectEqualFields, expectSubstrings } from '../util/matchers';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 it('reports literal dependencies, reference kinds and locations while excluding text and comments', () => {
@@ -60,9 +61,8 @@ it('uses UTF-16 offsets after long Unicode prefixes and across every line termin
   const source =
     `${prefix} import 'same-line';\r\nimport 'crlf';\rimport 'cr';` +
     "\u2028import 'line-separator';\u2029import 'paragraph-separator';\nimport 'lf';";
-  expect(extractModuleReferences(source, 'fixture.ts').map(({ line }) => line)).toEqual([
-    1, 2, 3, 4, 5, 6,
-  ]);
+  const actual = extractModuleReferences(source, 'fixture.ts').map(({ line }) => line);
+  expect(actual).toEqual([1, 2, 3, 4, 5, 6]);
 });
 
 const index = 'src/index.ts';
@@ -137,12 +137,12 @@ it('rejects a partial graph after a syntax error, an incomplete facade scan or a
   expect(() => buildArchitectureReport(root, base, ordinary)).toThrow('includeFacade: true');
   const full = scanArchitectureSources(root, base, { includeFacade: true });
   for (const missing of ['src/missing.ts', '../outside.ts']) {
-    expect(() => buildArchitectureReport(root, base, full, [missing])).toThrow(
-      'not in the checked source tree',
-    );
+    const expectedError = 'not in the checked source tree';
+    expect(() => buildArchitectureReport(root, base, full, [missing])).toThrow(expectedError);
   }
 });
 
+const invalidList = 'forbiddenDependencies must be an array';
 it.each([
   [{ layers: undefined }, 'must define a layers array'],
   [{ tierOrder: ['core', 'ghost'] }, 'tierOrder contains unknown layer "ghost"'],
@@ -157,10 +157,7 @@ it.each([
     },
     'both allows and forbids',
   ],
-  [
-    { layers: [{ ...core, forbiddenDependencies: 'core' }] },
-    'forbiddenDependencies must be an array',
-  ],
+  [{ layers: [{ ...core, forbiddenDependencies: 'core' }] }, invalidList],
   [{ publicFacade: undefined }, 'existing publicFacade file'],
   [{ publicFacade: 'src' }, 'existing publicFacade file'],
   [{ leafLayers: ['core', 'core'] }, 'must be unique, known layer names'],
@@ -189,27 +186,20 @@ it('locks the public contracts leaf and classifies the evaluator port and Node a
   const contracts = config.layers.find((layer) => layer.name === 'contracts');
   expect(contracts?.allowedExternal).toEqual(['zod']);
   for (const name of ['core', 'legacy-runtime']) {
-    expect(config.layers.find((layer) => layer.name === name)?.allowedDependencies).toContain(
-      'contracts',
-    );
+    const actual = config.layers.find((layer) => layer.name === name)?.allowedDependencies;
+    expect(actual).toContain('contracts');
   }
   expect(getLayerForFile('src/evaluator/runtime.ts', config)).toBe('legacy-runtime');
   expect(getLayerForFile('src/node/evaluatorRuntime.ts', config)).toBe('node');
 });
 
 it('checks external package roots, builtin subpaths, internal imports and facade access from a leaf', () => {
+  const allowedExternal = ['zod', 'fs', '@scoped/pkg'];
+  const roots = ['src/leaf'];
   const policy = {
     ...base,
     leafLayers: ['leaf'],
-    layers: [
-      ...base.layers,
-      {
-        name: 'leaf',
-        roots: ['src/leaf'],
-        allowedDependencies: [],
-        allowedExternal: ['zod', 'fs', '@scoped/pkg'],
-      },
-    ],
+    layers: [...base.layers, { name: 'leaf', roots, allowedDependencies: [], allowedExternal }],
   };
   write(index, "export * from './core/a';");
   const importer = 'src/leaf/a.ts';
@@ -223,8 +213,7 @@ it('checks external package roots, builtin subpaths, internal imports and facade
     import 'node:crypto'; import 'lodash'; import '@scoped/other/sub';
     import '../index'; import 'src/core/a';`,
   );
-  const violations = findViolations(root, policy);
-  const descriptions = violations.map(
+  const descriptions = findViolations(root, policy).map(
     ({ kind, importer, importerLayer, imported, importedLayer }) =>
       [kind, `${importerLayer} ${importer}`, `${importedLayer} ${imported}`].join(': '),
   );
@@ -269,9 +258,8 @@ it('checks exact allowed paths for imports, types, re-exports and deferred loads
   expect(violations(a)).toEqual([]);
   expect(violations(restricted)).toEqual(paths.map((path) => 'path: ' + path));
   const all = [...paths, '@pkg/b/types -> src/b/types.ts'].sort();
-  expect(violations({ ...restricted, allowedDependencies: [] })).toEqual(
-    all.map((path) => 'layer: ' + path),
-  );
+  const actual = violations({ ...restricted, allowedDependencies: [] });
+  expect(actual).toEqual(all.map((path) => 'layer: ' + path));
 });
 
 const a = { name: 'a', roots: ['src/a'], allowedDependencies: ['b'] };
@@ -354,8 +342,7 @@ import(target); import 'external'; import './ignored/load'; import type { A } fr
   expect(Object.keys(entrypoints).sort()).toEqual([later, index]);
   expect(entrypoints[later].value.files).toEqual([later]);
   const { combined, value, valueAndDeferred } = entrypoints[index];
-  expect(value.files).toEqual([entry, ignored, index]);
-  expect(value.externalSpecifiers).toEqual(['external']);
+  expectEqualFields(value, { files: [entry, ignored, index], externalSpecifiers: ['external'] });
   expect(valueAndDeferred.files).toEqual([entry, ignored, later, index]);
   expect(combined.files).toEqual([entry, ignored, later, resolved, declaration, types, index]);
   const missing = ['./missing', 'packages/missing', 'internal/shared/missing'].map((specifier) => ({
@@ -365,10 +352,8 @@ import(target); import 'external'; import './ignored/load'; import type { A } fr
   }));
   expect(unresolvedInternal).toMatchObject(missing);
   expect(value.unresolvedReferences).toMatchObject(missing);
-  expect(unscannedInternal).toMatchObject([
-    { resolvedImport: ignored },
-    { resolvedImport: declaration },
-  ]);
+  const expected = [{ resolvedImport: ignored }, { resolvedImport: declaration }];
+  expect(unscannedInternal).toMatchObject(expected);
   expect(value.unscannedInternal).toMatchObject([{ resolvedImport: ignored }]);
   expect(computedReferences).toMatchObject([{ importer: entry, kind: 'deferred', line: 4 }]);
   expect(value.computedReferences).toEqual([]);
@@ -377,11 +362,9 @@ import(target); import 'external'; import './ignored/load'; import type { A } fr
 
 it('writes the live counts, reports improvements and fails the checker when one edge grows', () => {
   const c = { name: 'c', roots: ['src/c'], allowedDependencies: ['b', 'a'] };
-  project({
-    ...graph,
-    layers: [facade, { ...a, allowedDependencies: ['b', 'c'] }, b, c],
-    tierOrder: ['facade', 'c', 'a', 'b'],
-  });
+  const allowedDependencies = ['b', 'c'];
+  const tierOrder = ['facade', 'c', 'a', 'b'];
+  project({ ...graph, layers: [facade, { ...a, allowedDependencies }, b, c], tierOrder });
   const next = 'src/a/second.ts';
   const third = 'src/c/main.ts';
   write(index, "export * from './a/entry';");
@@ -390,19 +373,13 @@ it('writes the live counts, reports improvements and fails the checker when one 
   write(types, "import '../a/entry'; import '../a/second';");
   write(third, "import '../a/entry'; import '../b/types';");
   run(generate, 0);
-  expect(JSON.parse(fs.readFileSync(path.join(root, baselineFile), 'utf8'))).toEqual({
-    'a -> b': 3,
-    'b -> a': 2,
-    'c -> a': 1,
-    'c -> b': 1,
-  });
+  const expected = { 'a -> b': 3, 'b -> a': 2, 'c -> a': 1, 'c -> b': 1 };
+  expect(JSON.parse(fs.readFileSync(path.join(root, baselineFile), 'utf8'))).toEqual(expected);
   write(types, "import '../a/entry';");
   write(third, "import '../a/entry';");
   const passing = run(checker, 0);
   expect(passing.stdout).toContain('2 cross-layer edge(s) shrank');
-  expect(passing.stdout).toContain('2 edges / 4 references');
-  expect(passing.stdout).toContain('a -> b: 3');
-  expect(passing.stdout).toContain('c -> a: 1');
+  expectSubstrings(() => passing.stdout, '2 edges / 4 references', 'a -> b: 3', 'c -> a: 1');
   write(next, "import '../b/types.js'; import('../b/types.js');");
   const { stderr, stdout } = run(checker, 1, '--json');
   expect(stderr).toContain('a -> b: 4 imports (was 3)');
@@ -420,29 +397,23 @@ it('fails on a layer cycle even when each import fits its baseline', () => {
 });
 
 it('fails for a transitive dependency lock and identifies a direct route when one appears', () => {
-  project(
-    {
-      ...graph,
-      layers: [
-        facade,
-        { ...a, allowedDependencies: ['core'], forbiddenDependencies: ['b'] },
-        { ...core, allowedDependencies: ['b'] },
-        b,
-      ],
-    },
-    { 'a -> core': 1, 'core -> b': 1 },
-  );
+  const config = {
+    ...graph,
+    layers: [
+      facade,
+      { ...a, allowedDependencies: ['core'], forbiddenDependencies: ['b'] },
+      { ...core, allowedDependencies: ['b'] },
+      b,
+    ],
+  };
+  project(config, { 'a -> core': 1, 'core -> b': 1 });
   write(entry, "import '../core/intermediate';");
   write('src/core/intermediate.ts', "import '../b/types';");
   write(types);
   const transitive = run(checker, 1).stderr;
-  expect(transitive).toContain('a -> core -> b (forbidden)');
-  expect(transitive).toContain(entry);
-  expect(transitive).toContain('src/core/intermediate.ts');
+  expectContains(transitive, 'a -> core -> b (forbidden)', entry, 'src/core/intermediate.ts');
   write(entry, "import '../b/types'; import '../core/intermediate';");
-  const direct = run(checker, 1).stderr;
-  expect(direct).toContain('a -> b (forbidden)');
-  expect(direct).toContain('a -> b: 1 imports (new edge)');
+  expectContains(run(checker, 1).stderr, 'a -> b (forbidden)', 'a -> b: 1 imports (new edge)');
 });
 
 it('rejects unclassified source while excluding nested dependencies, declarations and ignored roots', () => {
@@ -472,18 +443,16 @@ it.each([
   expect(() => readEdgeBaseline(root, graph)).toThrow(error);
 });
 
-it.each(['a -> unclassified', 'unclassified -> a'])(
-  'refuses to record %s in a baseline',
-  (direction) => {
-    write(entry, direction.startsWith('a ') ? "import '../other';" : '');
-    write('src/other.ts', direction.startsWith('a ') ? '' : "import './a/entry';");
-    const edges = computeCrossLayerEdges(root, graph);
-    expect(findBackEdges(edges, ['a', 'b', 'facade'])).toEqual([]);
-    expect(() => buildEdgeBaseline(edges, graph)).toThrow(
-      `"${direction}" references an unknown layer`,
-    );
-  },
-);
+const directions = ['a -> unclassified', 'unclassified -> a'];
+it.each(directions)('refuses to record %s in a baseline', (direction) => {
+  write(entry, direction.startsWith('a ') ? "import '../other';" : '');
+  write('src/other.ts', direction.startsWith('a ') ? '' : "import './a/entry';");
+  const edges = computeCrossLayerEdges(root, graph);
+  expect(findBackEdges(edges, ['a', 'b', 'facade'])).toEqual([]);
+  expect(() => buildEdgeBaseline(edges, graph)).toThrow(
+    `"${direction}" references an unknown layer`,
+  );
+});
 
 it('refuses to record an edge whose destination layer was deleted after the scan', () => {
   const ghost = { name: 'ghost', roots: ['src/ghost'], allowedDependencies: [] };
@@ -493,18 +462,15 @@ it('refuses to record an edge whose destination layer was deleted after the scan
   expect(() => buildEdgeBaseline(edges, graph)).toThrow('"a -> ghost" references an unknown layer');
 });
 
-it.each(['1 as N', '1 satisfies N', '1 as typeof value'])(
-  'finds a dependency inside a relational expression after %s',
-  (expression) => {
-    const source = `type N = number;
+const expressions = ['1 as N', '1 satisfies N', '1 as typeof value'];
+it.each(expressions)('finds a dependency inside a relational expression after %s', (expression) => {
+  const source = `type N = number;
 const value = 1;
 const comparison = ${expression} <= require('threshold');`;
 
-    expect(extractModuleReferences(source, 'fixture.ts')).toEqual([
-      { specifier: 'threshold', kind: 'value', syntax: 'require', line: 3 },
-    ]);
-  },
-);
+  const actual = extractModuleReferences(source, 'fixture.ts');
+  expect(actual).toEqual([{ specifier: 'threshold', kind: 'value', syntax: 'require', line: 3 }]);
+});
 
 it('finds dependencies in TSX generic arrows and extends attributes', () => {
   const source = `const load = <T extends U>(value: T) => import('generic-target');

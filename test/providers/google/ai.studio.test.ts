@@ -11,6 +11,8 @@ import {
   getGoogleAiStudioProviders,
 } from '../../../src/providers/google/ai.studio';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
+import { createGeminiUsage } from '../../factories/literalFixtures';
+import { expectEqualFields, expectMissingKeys, expectSubstrings } from '../../util/matchers';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
@@ -36,9 +38,8 @@ function textChunk(text: string, fields: Record<string, unknown> = {}) {
   return { candidates: [{ content: { parts: [{ text }] }, ...fields }] };
 }
 
-function chat(config: GoogleProviderConfig = {}, model = 'gemini-pro') {
-  return new AIStudioChatProvider(model, { config: { apiKey: 'test-key', ...config } });
-}
+const chat = (config: GoogleProviderConfig = {}, model = 'gemini-pro') =>
+  new AIStudioChatProvider(model, { config: { apiKey: 'test-key', ...config } });
 
 const request = () => http.mock.lastCall![0];
 const body = () => request().clone().json();
@@ -58,26 +59,19 @@ afterEach(() => vi.useRealTimers());
 
 describe('AI Studio chat requests', () => {
   it('posts the prompt with a rendered key in the headers and returns the priced answer', async () => {
-    const data = {
-      ...textChunk('answer'),
-      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-    };
+    const usageMetadata = { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 };
+    const data = { ...textChunk('answer'), usageMetadata };
     reply(data);
+    const category = 'HARM_CATEGORY_HATE_SPEECH';
+    const generationOptions = { temperature: 0, topP: 0.9, topK: 40, maxOutputTokens: 100 };
     const provider = chat({
       apiKey: '{{ "key" | upper }}',
       headers: { 'X-Gateway': 'proxy' },
-      temperature: 0,
-      topP: 0.9,
-      topK: 40,
-      maxOutputTokens: 100,
+      ...generationOptions,
       generationConfig: { maxOutputTokens: 200, stopSequences: ['END'] },
       safetySettings: [
         { category: 'HARM_CATEGORY_HARASSMENT', probability: 'BLOCK_MEDIUM_AND_ABOVE' },
-        {
-          category: 'HARM_CATEGORY_HATE_SPEECH',
-          threshold: 'BLOCK_ONLY_HIGH',
-          probability: 'BLOCK_LOW_AND_ABOVE',
-        },
+        { category, threshold: 'BLOCK_ONLY_HIGH', probability: 'BLOCK_LOW_AND_ABOVE' },
       ],
     });
     const result = await provider.callApi('question');
@@ -89,16 +83,15 @@ describe('AI Studio chat requests', () => {
       'x-goog-api-key': 'KEY',
     });
     const sent = await body();
-    expect(sent).toMatchObject({
-      contents: [{ role: 'user', parts: [{ text: 'question' }] }],
-      generationConfig: {
-        temperature: 0,
-        topP: 0.9,
-        topK: 40,
-        maxOutputTokens: 200,
-        stopSequences: ['END'],
-      },
-    });
+    const parts = [{ text: 'question' }];
+    const generationConfig = {
+      temperature: 0,
+      topP: 0.9,
+      topK: 40,
+      maxOutputTokens: 200,
+      stopSequences: ['END'],
+    };
+    expect(sent).toMatchObject({ contents: [{ role: 'user', parts }], generationConfig });
     expect(sent.safetySettings).toEqual([
       { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_MEDIUM_AND_ABOVE' },
       { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
@@ -118,25 +111,18 @@ describe('AI Studio chat requests', () => {
   });
 
   it('requires credentials before sending a request', async () => {
-    await expect(new AIStudioChatProvider('gemini-pro').callApi('hi')).rejects.toThrow(
-      'Google API key is not set',
-    );
+    const pending = new AIStudioChatProvider('gemini-pro').callApi('hi');
+    await expect(pending).rejects.toThrow('Google API key is not set');
     expect(http).not.toHaveBeenCalled();
   });
 
+  const templateHost = { apiHost: '{{ "host" }}.test', apiBaseUrl: 'https://ignored.test' };
+  const proxyConfig = { apiVersion: 'v1', apiBaseUrl: 'https://proxy.test/path' };
   it.each([
     ['gemini-2.0-flash-thinking-exp', {}, `${host}/v1alpha`],
     ['gemini-3-flash-preview', {}, `${host}/v1beta`],
-    [
-      'gemini-pro',
-      { apiVersion: 'v1', apiBaseUrl: 'https://proxy.test/path' },
-      'https://proxy.test/path/v1',
-    ],
-    [
-      'gemini-pro',
-      { apiHost: '{{ "host" }}.test', apiBaseUrl: 'https://ignored.test' },
-      'https://host.test/v1beta',
-    ],
+    ['gemini-pro', proxyConfig, 'https://proxy.test/path/v1'],
+    ['gemini-pro', templateHost, 'https://host.test/v1beta'],
   ] as const)('routes %s with %j to %s', async (model, config, base) => {
     await chat(config, model).callApi('hi');
     expect(request().url).toBe(`${base}/models/${model}:generateContent`);
@@ -157,10 +143,8 @@ describe('AI Studio chat requests', () => {
   });
 
   it('uses the PaLM message format and preserves legacy usage on replay', async () => {
-    reply({
-      candidates: [{ content: 'legacy' }],
-      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-    });
+    const usageMetadata = { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 };
+    reply({ candidates: [{ content: 'legacy' }], usageMetadata });
     const result = await replay(() => chat({}, 'chat-bison').callApi('hi'));
     expect(request().url).toBe(`${host}/v1beta3/models/chat-bison:generateMessage`);
     expect(request().method).toBe('POST');
@@ -178,12 +162,9 @@ describe('AI Studio chat requests', () => {
     expect((await chat({}, 'palm2').callApi('hi')).error).toContain('Model not found');
   });
 
+  const generationOptions = { temperature: 0.6, top_p: 0.8, topP: 0.9, topK: 40, top_k: 30 };
   const sampling = {
-    temperature: 0.6,
-    top_p: 0.8,
-    topP: 0.9,
-    topK: 40,
-    top_k: 30,
+    ...generationOptions,
     candidateCount: 2,
     candidate_count: 3,
     frequencyPenalty: 0.5,
@@ -192,26 +173,19 @@ describe('AI Studio chat requests', () => {
     presence_penalty: 1,
   };
   const supported = { maxOutputTokens: 200, thinkingConfig: { thinkingLevel: 'HIGH' } };
-  it.each([
-    'gemini-4-carbon',
-    'gemini-4-neon',
-    'gemini-4-carbon-cyber-permissive',
-    'gemini-4-neon-cyber-permissive',
-    'gemini-4-argon',
-    'gemini-4-argon-cyber-permissive',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-flash-latest',
-    'gemini-flash-lite-latest',
-  ])('omits unsupported sampling controls from the final %s request', async (model) => {
+  it.each(
+    [
+      ['gemini-4-carbon', 'gemini-4-neon'],
+      ['gemini-4-carbon-cyber-permissive', 'gemini-4-neon-cyber-permissive'],
+      ['gemini-4-argon', 'gemini-4-argon-cyber-permissive'],
+      ['gemini-4-hydrogen'],
+      ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+      ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'],
+    ].flat(),
+  )('omits unsupported sampling controls from the final %s request', async (model) => {
     const generationConfig = { ...sampling, ...supported };
-    const provider = chat(
-      { temperature: 0.2, generationConfig: { topK: 20 }, passthrough: { generationConfig } },
-      model,
-    );
+    const passthrough = { generationConfig };
+    const provider = chat({ temperature: 0.2, generationConfig: { topK: 20 }, passthrough }, model);
     await provider.callApi('hi');
     expect(request().url).toBe(`${host}/v1beta/models/${model}:generateContent`);
     expect((await body()).generationConfig).toEqual(supported);
@@ -241,15 +215,10 @@ describe('AI Studio chat requests', () => {
   );
 
   it('rejects the old thinking budget at the Gemini 2.5 Pro cutover before sending', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(Date.UTC(2026, 11, 1));
-    const provider = chat(
-      { generationConfig: { thinkingConfig: { thinkingBudget: 1024 } } },
-      'gemini-2.5-pro',
-    );
-    await expect(provider.callApi('hi')).rejects.toThrow(
-      'gemini-2.5-pro does not support thinkingBudget',
-    );
+    vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(Date.UTC(2026, 11, 1));
+    const generationConfig = { thinkingConfig: { thinkingBudget: 1024 } };
+    const pending = chat({ generationConfig }, 'gemini-2.5-pro').callApi('hi');
+    await expect(pending).rejects.toThrow('gemini-2.5-pro does not support thinkingBudget');
     expect(http).not.toHaveBeenCalled();
   });
 
@@ -257,10 +226,8 @@ describe('AI Studio chat requests', () => {
     { thinkingConfig: { thinkingLevel: 'XHIGH' } },
     { thinking_config: { thinking_level: 'xhigh' } },
   ])('sends Hydrogen thinking settings %j', async (generationConfig) => {
-    await chat(
-      { passthrough: { generationConfig: { temperature: 0.2, ...generationConfig } } },
-      'gemini-4-hydrogen',
-    ).callApi('hi');
+    const passthrough = { generationConfig: { temperature: 0.2, ...generationConfig } };
+    await chat({ passthrough }, 'gemini-4-hydrogen').callApi('hi');
     expect((await body()).generationConfig).toEqual(generationConfig);
   });
 
@@ -274,9 +241,8 @@ describe('AI Studio chat requests', () => {
       { thinkingConfig: { thinkingLevel: 'XHIGH' } },
       { thinking_config: { thinking_level: 'xhigh' } },
     ]) {
-      await expect(
-        chat({ passthrough: { generationConfig } }, model).callApi('hi'),
-      ).rejects.toThrow('does not support XHIGH thinking');
+      const pending = chat({ passthrough: { generationConfig } }, model).callApi('hi');
+      await expect(pending).rejects.toThrow('does not support XHIGH thinking');
     }
     expect(http).not.toHaveBeenCalled();
   });
@@ -285,6 +251,7 @@ describe('AI Studio chat requests', () => {
   const budget = { thinkingConfig: { thinkingBudget: 1024 } };
   const snakeMinimal = { thinking_config: { thinking_level: 'minimal' } };
   const snakeBudget = { thinking_config: { thinking_budget: 1024 } };
+  const zeroBudget = { thinkingConfig: { thinking_budget: 0 } };
   it.each([
     ['gemini-4-carbon', minimal, budget],
     ['gemini-4-neon', snakeMinimal, snakeBudget],
@@ -292,11 +259,7 @@ describe('AI Studio chat requests', () => {
     ['gemini-4-argon-cyber-permissive', snakeMinimal, snakeBudget],
     ['gemini-4-hydrogen', snakeMinimal, { thinkingConfig: { thinkingBudget: 0 } }],
     ['gemini-3.8-flash', minimal, budget],
-    [
-      'gemini-3.7-flash',
-      { ...supported, ...snakeMinimal },
-      { thinkingConfig: { thinking_budget: 0 } },
-    ],
+    ['gemini-3.7-flash', { ...supported, ...snakeMinimal }, zeroBudget],
     ['gemini-flash-latest', snakeMinimal, { ...supported, ...snakeBudget }],
   ] as const)(
     'rejects unsupported thinking settings on %s before sending a request',
@@ -321,17 +284,14 @@ describe('AI Studio chat requests', () => {
   it('renders an inline schema once and requests JSON', async () => {
     const provider = chat({ responseSchema: '{"type":"string","enum":["{{label}}"]}' });
     await provider.callApi('hi', context({}, { label: '{{name}}', name: 'wrong' }));
-    expect((await body()).generationConfig).toMatchObject({
-      response_schema: { type: 'string', enum: ['{{name}}'] },
-      response_mime_type: 'application/json',
-    });
+    const actual = (await body()).generationConfig;
+    const response_schema = { type: 'string', enum: ['{{name}}'] };
+    expect(actual).toMatchObject({ response_schema, response_mime_type: 'application/json' });
   });
 
   it('forwards a schema supplied directly in generationConfig', async () => {
-    const generationConfig = {
-      response_schema: '{"type":"string"}',
-      response_mime_type: 'application/json',
-    };
+    const response_schema = '{"type":"string"}';
+    const generationConfig = { response_schema, response_mime_type: 'application/json' };
     await chat({ generationConfig }).callApi('hi');
     expect((await body()).generationConfig).toMatchObject(generationConfig);
   });
@@ -363,16 +323,12 @@ describe('AI Studio responses', () => {
   });
 
   it('retains prompt safety, streamed text, and terminal usage across separate chunks (#9409)', async () => {
+    const safetyRatings = [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH' }];
+    const category = 'HARM_CATEGORY_HARASSMENT';
     reply([
-      {
-        promptFeedback: {
-          safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH' }],
-        },
-      },
+      { promptFeedback: { safetyRatings } },
       textChunk('hello '),
-      textChunk('world', {
-        safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' }],
-      }),
+      textChunk('world', { safetyRatings: [{ category, probability: 'NEGLIGIBLE' }] }),
       { usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 } },
     ]);
     const result = await chat({ streaming: true }).callApi('hi');
@@ -382,34 +338,27 @@ describe('AI Studio responses', () => {
   });
 
   it('accepts a final STOP with usage and no content after signed text', async () => {
+    const usageMetadata = { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 };
     reply([
       { candidates: [{ content: { parts: [{ text: 'hello ', thoughtSignature: 'first' }] } }] },
       { candidates: [{ content: { parts: [{ text: 'world', thoughtSignature: 'second' }] } }] },
-      {
-        candidates: [{ finishReason: 'STOP' }],
-        usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 },
-      },
+      { candidates: [{ finishReason: 'STOP' }], usageMetadata },
     ]);
     const result = await chat({ streaming: true }).callApi('hi');
-    expect(result).toMatchObject({
-      output: 'hello world',
-      metadata: { thoughtSignatures: ['first', 'second'] },
-      tokenUsage: { prompt: 4, completion: 2, total: 6, numRequests: 1 },
-    });
+    const metadata = { thoughtSignatures: ['first', 'second'] };
+    const tokenUsage = { prompt: 4, completion: 2, total: 6, numRequests: 1 };
+    expect(result).toMatchObject({ output: 'hello world', metadata, tokenUsage });
   });
 
   it('merges nested grounding arrays and keeps the latest refinement through an ungrounded final chunk (#9436)', async () => {
     const first = { web: { uri: 'https://a.test' } };
     const second = { web: { uri: 'https://b.test' } };
     const support = { segment: { startIndex: 0, endIndex: 5 } };
+    const webSearchQueries = ['query A'];
+    const searchEntryPoint = { renderedContent: 'old' };
+    const groundingMetadata = { webSearchQueries, groundingChunks: [first], searchEntryPoint };
     reply([
-      textChunk('one ', {
-        groundingMetadata: {
-          webSearchQueries: ['query A'],
-          groundingChunks: [first],
-          searchEntryPoint: { renderedContent: 'old' },
-        },
-      }),
+      textChunk('one ', { groundingMetadata }),
       textChunk('two ', {
         groundingMetadata: {
           webSearchQueries: ['query B'],
@@ -437,13 +386,10 @@ describe('AI Studio responses', () => {
     const first = { web: { uri: 'https://a.test' } };
     const second = { web: { uri: 'https://b.test' } };
     const support = { segment: { startIndex: 0, endIndex: 1 } };
+    const groundingChunks = [second];
     reply([
       textChunk('a', { webSearchQueries: ['q1'], groundingChunks: [first] }),
-      textChunk('b', {
-        webSearchQueries: ['q2'],
-        groundingChunks: [second],
-        groundingSupports: [support],
-      }),
+      textChunk('b', { webSearchQueries: ['q2'], groundingChunks, groundingSupports: [support] }),
     ]);
     const result = await chat().callApi('hi');
     expect(result.metadata?.groundingMetadata).toBeUndefined();
@@ -455,42 +401,27 @@ describe('AI Studio responses', () => {
   });
 
   it('flags unsafe output independently from the input', async () => {
-    reply({
-      ...textChunk('answer', {
-        safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'HIGH' }],
-      }),
-      promptFeedback: { safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'NEGLIGIBLE' }] },
-    });
-    expect((await chat().callApi('hi')).guardrails).toEqual({
-      flaggedInput: false,
-      flaggedOutput: true,
-      flagged: true,
-    });
+    const fields = { safetyRatings: [{ category: 'HARM_CATEGORY', probability: 'HIGH' }] };
+    const safetyRatings = [{ category: 'HARM_CATEGORY', probability: 'NEGLIGIBLE' }];
+    reply({ ...textChunk('answer', fields), promptFeedback: { safetyRatings } });
+    const expectedGuardrails = { flaggedInput: false, flaggedOutput: true, flagged: true };
+    expect((await chat().callApi('hi')).guardrails).toEqual(expectedGuardrails);
   });
 
   it('summarizes significant safety ratings when a prompt is blocked', async () => {
-    reply({
-      candidates: [],
-      promptFeedback: {
-        blockReason: 'PROHIBITED_CONTENT',
-        safetyRatings: [
-          { category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'HIGH' },
-          { category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' },
-        ],
-      },
-    });
+    const safetyRatings = [
+      { category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'HIGH' },
+      { category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' },
+    ];
+    reply({ candidates: [], promptFeedback: { blockReason: 'PROHIBITED_CONTENT', safetyRatings } });
     const result = await chat().callApi('hi');
     expect(result.error).toContain('Response blocked: PROHIBITED_CONTENT');
     expect(result.error).toContain('Safety ratings: HARM_CATEGORY_HATE_SPEECH: HIGH)');
   });
 
   it('explains a RECITATION block with the candidate safety ratings', async () => {
-    reply(
-      textChunk('', {
-        finishReason: 'RECITATION',
-        safetyRatings: [{ category: 'HARM_CATEGORY_DANGEROUS_CONTENT', probability: 'MEDIUM' }],
-      }),
-    );
+    const safetyRatings = [{ category: 'HARM_CATEGORY_DANGEROUS_CONTENT', probability: 'MEDIUM' }];
+    reply(textChunk('', { finishReason: 'RECITATION', safetyRatings }));
     const result = await chat().callApi('hi');
     expect(result.error).toContain('Response was blocked with finish reason: RECITATION');
     expect(result.error).toContain('HARM_CATEGORY_DANGEROUS_CONTENT: MEDIUM');
@@ -501,15 +432,12 @@ describe('AI Studio responses', () => {
     const pcm = Buffer.from([1, 2, 3, 4]);
     const inlineData = { mimeType: 'audio/L16;codec=pcm;rate=24000', data: pcm.toString('base64') };
     reply({ candidates: [{ content: { parts: [{ inlineData }] } }] });
-    const provider = chat(
-      { generationConfig: { response_modalities: ['audio'] } },
-      'gemini-2.5-flash-preview-tts',
-    );
+    const generationConfig = { response_modalities: ['audio'] };
+    const provider = chat({ generationConfig }, 'gemini-2.5-flash-preview-tts');
     const { audio } = await provider.callApi('say hi');
-    expect((await body()).generationConfig).toEqual({
-      responseModalities: ['AUDIO'],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
-    });
+    const responseModalities = ['AUDIO'];
+    const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } };
+    expect((await body()).generationConfig).toEqual({ responseModalities, speechConfig });
     expect(audio).toMatchObject({ format: 'wav', sampleRate: 24000, channels: 1 });
     const wav = Buffer.from(audio!.data!, 'base64');
     expect(wav.subarray(0, 4).toString()).toBe('RIFF');
@@ -519,61 +447,47 @@ describe('AI Studio responses', () => {
 });
 
 describe('AI Studio tools', () => {
-  const declaration = {
-    name: 'weather',
-    description: 'Get weather',
-    parameters: {
-      type: 'OBJECT' as const,
-      properties: { city: { type: 'STRING' as const, description: 'City name' } },
-      required: ['city'],
-    },
-  };
+  const city = { type: 'STRING' as const, description: 'City name' };
+  const parameters = { type: 'OBJECT' as const, properties: { city }, required: ['city'] };
+  const declaration = { name: 'weather', description: 'Get weather', parameters };
   const tool = { functionDeclarations: [declaration] };
   const snakeTool = { function_declarations: [{ name: 'weather' }] };
 
-  it.each(['canonical', 'alias'])(
-    'merges declaration spellings with %s first (#10982)',
-    async (first) => {
-      const canonical = { ...declaration, behavior: 'NON_BLOCKING' as const };
-      const alias = { name: 'weather', behavior: 'BLOCKING' as const };
-      const legacy = { name: 'legacy' };
-      const provided = {
-        ...canonical,
-        parameters: { ...canonical.parameters, additionalProperties: false },
-      };
-      const merged = { functionDeclarations: [provided], function_declarations: [alias, legacy] };
-      const other = { function_declarations: [alias], googleSearch: {} };
-      const tools = first === 'canonical' ? [merged, other] : [other, merged];
-      const original = structuredClone(tools);
-      await chat({ tools }).callApi('hi');
-      const expected = { functionDeclarations: [canonical, legacy] };
-      const search = { googleSearch: {} };
-      expect((await body()).tools).toEqual(
-        first === 'canonical' ? [expected, search] : [search, expected],
-      );
-      expect(tools).toEqual(original);
-    },
-  );
+  const firstCases = ['canonical', 'alias'];
+  it.each(firstCases)('merges declaration spellings with %s first (#10982)', async (first) => {
+    const canonical = { ...declaration, behavior: 'NON_BLOCKING' as const };
+    const alias = { name: 'weather', behavior: 'BLOCKING' as const };
+    const legacy = { name: 'legacy' };
+    const provided = {
+      ...canonical,
+      parameters: { ...canonical.parameters, additionalProperties: false },
+    };
+    const merged = { functionDeclarations: [provided], function_declarations: [alias, legacy] };
+    const other = { function_declarations: [alias], googleSearch: {} };
+    const tools = first === 'canonical' ? [merged, other] : [other, merged];
+    const original = structuredClone(tools);
+    await chat({ tools }).callApi('hi');
+    const expected = { functionDeclarations: [canonical, legacy] };
+    const search = { googleSearch: {} };
+    const actual = (await body()).tools;
+    expect(actual).toEqual(first === 'canonical' ? [expected, search] : [search, expected]);
+    expect(tools).toEqual(original);
+  });
 
-  it.each(['functionDeclarations', 'function_declarations'] as const)(
-    'keeps the first %s entry of each name',
-    async (key) => {
-      const later = { name: 'weather', description: 'Duplicate' };
-      const distinct = { name: 'dinner' };
-      const tools = [
-        { [key]: [declaration, later] },
-        { [key]: [later] },
-        { [key]: [later], codeExecution: {} },
-        { [key]: [distinct] },
-      ];
-      await chat({ tools }).callApi('hi');
-      expect((await body()).tools).toEqual([
-        tool,
-        { codeExecution: {} },
-        { functionDeclarations: [distinct] },
-      ]);
-    },
-  );
+  const cases = ['functionDeclarations', 'function_declarations'] as const;
+  it.each(cases)('keeps the first %s entry of each name', async (key) => {
+    const later = { name: 'weather', description: 'Duplicate' };
+    const distinct = { name: 'dinner' };
+    const tools = [
+      { [key]: [declaration, later] },
+      { [key]: [later] },
+      { [key]: [later], codeExecution: {} },
+      { [key]: [distinct] },
+    ];
+    await chat({ tools }).callApi('hi');
+    const functionDeclarations = [distinct];
+    expect((await body()).tools).toEqual([tool, { codeExecution: {} }, { functionDeclarations }]);
+  });
 
   it('sends a supported Gemini schema for a legacy declaration', async () => {
     const date = { type: 'STRING', format: 'date-time', nullable: true };
@@ -598,34 +512,28 @@ describe('AI Studio tools', () => {
     const fn = { name: 'save', behavior: 'NON_BLOCKING' };
     const tools = [{ function_declarations: [{ ...fn, parameters }] }];
     await chat({ tools: tools as unknown as GoogleProviderConfig['tools'] }).callApi('hi');
-    const expected = {
-      type: 'OBJECT',
-      required: ['labels'],
-      properties: {
-        labels: { type: 'ARRAY', ...limits, items: { type: 'STRING', ...label } },
-        date,
-        temperature: { type: 'NUMBER' },
-        count: { type: 'INTEGER' },
-        enabled: { type: 'BOOLEAN' },
-        value: { type: 'STRING' },
-      },
+    const properties = {
+      labels: { type: 'ARRAY', ...limits, items: { type: 'STRING', ...label } },
+      date,
+      temperature: { type: 'NUMBER' },
+      count: { type: 'INTEGER' },
+      enabled: { type: 'BOOLEAN' },
+      value: { type: 'STRING' },
     };
-    expect((await body()).tools).toEqual([
-      { functionDeclarations: [{ ...fn, parameters: expected }] },
-    ]);
+    const expected = { type: 'OBJECT', required: ['labels'], properties };
+    const actual = (await body()).tools;
+    expect(actual).toEqual([{ functionDeclarations: [{ ...fn, parameters: expected }] }]);
   });
 
   it('returns a streamed call and text for manual execution along with the original chunks', async () => {
     const call = { functionCall: { name: 'weather', args: { city: 'Boston' } } };
     const chunks = [{ candidates: [{ content: { parts: [call] } }] }, textChunk('done')];
     reply(chunks);
-    const toolConfig = {
-      functionCallingConfig: { mode: 'AUTO' as const, allowedFunctionNames: ['weather'] },
-    };
+    const allowedFunctionNames = ['weather'];
+    const toolConfig = { functionCallingConfig: { mode: 'AUTO' as const, allowedFunctionNames } };
     const result = await chat({ streaming: true, toolConfig, tools: [tool] }).callApi('hi');
     expect(await body()).toMatchObject({ toolConfig, tools: [tool] });
-    expect(result.output).toEqual([call, { text: 'done' }]);
-    expect(result.raw).toEqual(chunks);
+    expectEqualFields(result, { output: [call, { text: 'done' }], raw: chunks });
   });
 
   it.each([false, true])(
@@ -634,23 +542,14 @@ describe('AI Studio tools', () => {
       const succeed = vi.fn(async () => 'completed');
       const fail = vi.fn().mockRejectedValue(new Error('callback failed'));
       const later = vi.fn();
-      const data = {
-        candidates: [
-          {
-            content: {
-              parts: [
-                {
-                  functionCall: { name: 'succeed', args: { city: 'Boston' } },
-                  thoughtSignature: 'signature',
-                },
-                { functionCall: { name: 'fail', args: { city: 'Seattle' } } },
-                { functionCall: { name: 'later', args: {} } },
-              ],
-            },
-          },
-        ],
-        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 },
-      };
+      const functionCall = { name: 'succeed', args: { city: 'Boston' } };
+      const parts = [
+        { functionCall, thoughtSignature: 'signature' },
+        { functionCall: { name: 'fail', args: { city: 'Seattle' } } },
+        { functionCall: { name: 'later', args: {} } },
+      ];
+      const usageMetadata = { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 };
+      const data = { candidates: [{ content: { parts } }], usageMetadata };
       reply(data);
       const run = () => chat({ functionToolCallbacks: { succeed, fail, later } }).callApi('hi');
       const result = cached ? await replay(run) : await run();
@@ -659,22 +558,16 @@ describe('AI Studio tools', () => {
       expect(fail).toHaveBeenCalledTimes(cached ? 2 : 1);
       expect(fail).toHaveBeenLastCalledWith('{"city":"Seattle"}');
       expect(later).not.toHaveBeenCalled();
-      expect(result.error).toContain(
-        "Function callback 'fail' failed after 1 completed callback(s)",
-      );
-      expect(result.error).toContain('Check for side effects before retrying');
+      const expectedText = "Function callback 'fail' failed after 1 completed callback(s)";
+      expectSubstrings(() => result.error, expectedText, 'Check for side effects before retrying');
       expect(result.error).toContain('callback failed');
       expect(result.output).toBeUndefined();
-      expect(result).toMatchObject({
-        cached,
-        raw: data,
-        metadata: { thoughtSignatures: ['signature'] },
-      });
+      const metadata = { thoughtSignatures: ['signature'] };
+      expect(result).toMatchObject({ cached, raw: data, metadata });
       expect(result.cost).toBeCloseTo(0.0000125, 10);
+      const tokenCounts = { prompt: 10, completion: 5, total: 15 };
       expect(result.tokenUsage).toEqual({
-        prompt: 10,
-        completion: 5,
-        total: 15,
+        ...tokenCounts,
         ...(cached ? { cached: 15, numRequests: 0, incurredTokenUsage: {} } : { numRequests: 1 }),
       });
     },
@@ -682,10 +575,8 @@ describe('AI Studio tools', () => {
 
   it('retains Maps widget and location settings', async () => {
     const tools = [{ googleMaps: { enableWidget: true } }];
-    const toolConfig = {
-      retrievalConfig: { latLng: { latitude: 42.36, longitude: -71.06 } },
-      includeServerSideToolInvocations: true,
-    };
+    const retrievalConfig = { latLng: { latitude: 42.36, longitude: -71.06 } };
+    const toolConfig = { retrievalConfig, includeServerSideToolInvocations: true };
     await chat({ tools, toolConfig }, 'gemini-3.5-flash-lite').callApi('hi');
     expect(await body()).toMatchObject({ tools, toolConfig });
   });
@@ -699,15 +590,11 @@ describe('AI Studio tools', () => {
       { google_search: {}, ...tool },
       { google_search: {}, googleSearch: options },
     ];
-    const groundingMetadata = {
-      webSearchQueries: ['query'],
-      groundingChunks: [{ web: { uri: 'https://a.test', title: 'source' } }],
-    };
+    const groundingChunks = [{ web: { uri: 'https://a.test', title: 'source' } }];
+    const groundingMetadata = { webSearchQueries: ['query'], groundingChunks };
     reply(textChunk('result', { groundingMetadata }));
-    const result = await chat(
-      { tools: tools as GoogleProviderConfig['tools'] },
-      'gemini-2.5-flash',
-    ).callApi('hi');
+    const provider = chat({ tools: tools as GoogleProviderConfig['tools'] }, 'gemini-2.5-flash');
+    const result = await provider.callApi('hi');
     expect((await body()).tools).toEqual([
       { googleSearchRetrieval: retrieval },
       { codeExecution: {} },
@@ -740,10 +627,8 @@ describe('AI Studio tools', () => {
   });
 
   it('appends a single enabled passthrough tool to configured tools', async () => {
-    await chat({
-      tools: [{ googleSearch: {} }],
-      passthrough: { tools: { codeExecution: {} } },
-    }).callApi('hi');
+    const passthrough = { tools: { codeExecution: {} } };
+    await chat({ tools: [{ googleSearch: {} }], passthrough }).callApi('hi');
     expect((await body()).tools).toEqual([{ googleSearch: {} }, { codeExecution: {} }]);
   });
 
@@ -755,26 +640,18 @@ describe('AI Studio tools', () => {
   const auto = { functionCallingConfig: { mode: 'AUTO' as const } };
   const off = { functionCallingConfig: { mode: 'NONE' as const } };
   const required = { functionCallingConfig: { mode: 'ANY' as const } };
-  const named = {
-    functionCallingConfig: { mode: 'ANY' as const, allowedFunctionNames: ['weather'] },
-  };
+  const allowedFunctionNames = ['weather'];
+  const named = { functionCallingConfig: { mode: 'ANY' as const, allowedFunctionNames } };
   const location = { latitude: 42.36, longitude: -71.06 };
-  const maps = {
-    retrievalConfig: { languageCode: 'en', latLng: location },
-    includeServerSideToolInvocations: true,
-  };
-  const snakeMaps = {
-    retrieval_config: { language_code: 'en', lat_lng: location },
-    include_server_side_tool_invocations: true,
-  };
+  const retrievalConfig = { languageCode: 'en', latLng: location };
+  const maps = { retrievalConfig, includeServerSideToolInvocations: true };
+  const retrieval_config = { language_code: 'en', lat_lng: location };
+  const snakeMaps = { retrieval_config, include_server_side_tool_invocations: true };
 
+  const overriddenTools = { toolConfig: off, passthrough: { toolConfig: named } } as const;
   it.each([
     ['explicit auto over tool_choice', { tool_choice: 'none', toolConfig: auto }, auto],
-    [
-      'passthrough over explicit mode',
-      { toolConfig: off, passthrough: { toolConfig: named } },
-      named,
-    ],
+    ['passthrough over explicit mode', overriddenTools, named],
     [
       'camel alias over snake mode',
       {
@@ -808,25 +685,18 @@ describe('AI Studio tools', () => {
         },
       },
     ],
-  ] as const)(
-    'sends declarations with the resolved policy for %s',
-    async (_label, config, toolConfig) => {
-      await chat({ tools: [tool], ...config }).callApi('hi');
-      const actual = await body();
-      expect(actual.toolConfig).toEqual(toolConfig);
-      expect(actual.tools).toEqual([tool]);
-      expect(actual).not.toHaveProperty('tool_config');
-    },
-  );
+  ] as const)('sends declarations with the resolved policy for %s', async (...row) => {
+    const [_label, config, toolConfig] = row;
+    await chat({ tools: [tool], ...config }).callApi('hi');
+    const actual = await body();
+    expectEqualFields(actual, { toolConfig, tools: [tool] });
+    expect(actual).not.toHaveProperty('tool_config');
+  });
 
-  const camelFlags = {
-    ...maps,
-    functionCallingConfig: { mode: 'ANY' as const, streamFunctionCallArguments: true },
-  };
-  const snakeFlags = {
-    ...snakeMaps,
-    function_calling_config: { mode: 'ANY' as const, stream_function_call_arguments: true },
-  };
+  const functionCallingConfig = { mode: 'ANY' as const, streamFunctionCallArguments: true };
+  const camelFlags = { ...maps, functionCallingConfig };
+  const function_calling_config = { mode: 'ANY' as const, stream_function_call_arguments: true };
+  const snakeFlags = { ...snakeMaps, function_calling_config };
   const spellings = [
     ['camel case', { toolConfig: camelFlags }],
     ['snake case', { tool_config: snakeFlags }],
@@ -834,12 +704,8 @@ describe('AI Studio tools', () => {
   it.each(spellings)(
     'merges explicit names with %s passthrough policy',
     async (_label, passthrough) => {
-      await chat({
-        tools: [tool],
-        tool_choice: 'auto',
-        toolConfig: { functionCallingConfig: { allowedFunctionNames: ['weather'] } },
-        passthrough,
-      }).callApi('hi');
+      const toolConfig = { functionCallingConfig: { allowedFunctionNames: ['weather'] } };
+      await chat({ tools: [tool], tool_choice: 'auto', toolConfig, passthrough }).callApi('hi');
       const sent = await body();
       expect(sent.toolConfig).toEqual({
         ...maps,
@@ -860,13 +726,11 @@ describe('AI Studio tools', () => {
       streamFunctionCallArguments: true,
     },
   };
+  const mode = 'NONE' as const;
+  const allowed_function_names = ['old'];
   const legacyPolicy = {
     ...snakeMaps,
-    function_calling_config: {
-      mode: 'NONE' as const,
-      allowed_function_names: ['old'],
-      stream_function_call_arguments: true,
-    },
+    function_calling_config: { mode, allowed_function_names, stream_function_call_arguments: true },
   };
   const search = { googleSearch: {} };
   it.each([
@@ -890,10 +754,8 @@ describe('AI Studio tools', () => {
   ] satisfies [string, GoogleProviderConfig['passthrough'], GoogleProviderConfig, object][])(
     'replaces inherited passthrough policy for one prompt using %s',
     async (_label, policy, prompt, expected) => {
-      const provider = chat({
-        tools: [tool],
-        passthrough: { ...policy, tools: [search], customField: 'retained' },
-      });
+      const passthrough = { ...policy, tools: [search], customField: 'retained' };
+      const provider = chat({ tools: [tool], passthrough });
       await provider.callApi('first', context(prompt));
       const first = await body();
       expect(first.toolConfig).toEqual({ ...maps, ...expected });
@@ -901,44 +763,30 @@ describe('AI Studio tools', () => {
       expect(first.customField).toBe('retained');
 
       await provider.callApi('next', context({ tool_choice: undefined }));
-      const next = await body();
-      expect(next.toolConfig).toEqual(providerPolicy);
-      expect(next.tools).toEqual([search]);
+      expectEqualFields(await body(), { toolConfig: providerPolicy, tools: [search] });
     },
   );
 
   it('replaces provider passthrough fields with the prompt passthrough object', async () => {
-    const provider = chat({
-      tools: [tool],
-      passthrough: { toolConfig: auto, customField: 'provider' },
-    });
+    const customField = 'provider';
+    const provider = chat({ tools: [tool], passthrough: { toolConfig: auto, customField } });
     await provider.callApi('empty', context({ tool_choice: 'none', passthrough: {} }));
     const empty = await body();
     expect(empty.toolConfig).toEqual(off);
-    expect(empty).not.toHaveProperty('tools');
-    expect(empty).not.toHaveProperty('customField');
+    expectMissingKeys(empty, 'tools', 'customField');
 
-    await provider.callApi(
-      'named',
-      context({ tool_choice: 'none', passthrough: { toolConfig: named } }),
-    );
+    const passthrough = { toolConfig: named };
+    await provider.callApi('named', context({ tool_choice: 'none', passthrough }));
     const explicit = await body();
-    expect(explicit.toolConfig).toEqual(named);
-    expect(explicit.tools).toEqual([tool]);
+    expectEqualFields(explicit, { toolConfig: named, tools: [tool] });
     expect(explicit).not.toHaveProperty('customField');
   });
 
   it('lets a prompt disable inherited declarations and tool modes (#10890)', async () => {
-    const provider = chat({
-      tools: [tool],
-      toolConfig: auto,
-      tool_config: snakeFlags,
-      passthrough: {
-        toolConfig: camelFlags,
-        tools: [{ functionDeclarations: [{ name: 'other' }] }, { googleSearch: {} }],
-      },
-    });
-    await provider.callApi('hi', context({ tool_choice: 'none' }));
+    const tools = [{ functionDeclarations: [{ name: 'other' }] }, { googleSearch: {} }];
+    const passthrough = { toolConfig: camelFlags, tools };
+    const options = { tools: [tool], toolConfig: auto, tool_config: snakeFlags, passthrough };
+    await chat(options).callApi('hi', context({ tool_choice: 'none' }));
     const sent = await body();
     expect(sent.toolConfig).toEqual({ ...maps, ...off });
     expect(sent.tools).toEqual([{ googleSearch: {} }]);
@@ -947,8 +795,7 @@ describe('AI Studio tools', () => {
   it.each(spellings)(
     'keeps %s provider Maps settings under a prompt override',
     async (_label, config) => {
-      const provider = chat({ tools: [tool], ...config });
-      await provider.callApi('hi', context({ tool_choice: 'none' }));
+      await chat({ tools: [tool], ...config }).callApi('hi', context({ tool_choice: 'none' }));
       const sent = await body();
       expect(sent.toolConfig).toEqual({ ...maps, ...off });
       expect(sent).not.toHaveProperty('tools');
@@ -968,10 +815,9 @@ describe('AI Studio file inputs', () => {
   it('skips a single executable tools file when passthrough disables functions', async () => {
     const file = path.join(root, 'tools.mjs');
     await writeFile(file, 'throw new Error("loaded an executable");');
-    const provider = chat({
-      tools: `file://${file}:load` as unknown as GoogleProviderConfig['tools'],
-      passthrough: { toolConfig: { functionCallingConfig: { mode: 'NONE' } } },
-    });
+    const tools = `file://${file}:load` as unknown as GoogleProviderConfig['tools'];
+    const toolConfig = { functionCallingConfig: { mode: 'NONE' } };
+    const provider = chat({ tools, passthrough: { toolConfig } });
     expect((await provider.callApi('hi')).output).toBe('answer');
     expect(await body()).not.toHaveProperty('tools');
   });
@@ -990,11 +836,8 @@ describe('AI Studio file inputs', () => {
     ];
     const provider = chat({ tools: tools as GoogleProviderConfig['tools'], tool_choice: 'none' });
     expect((await provider.callApi('hi', context({}, { root }))).output).toBe('answer');
-    expect((await body()).tools).toEqual([
-      { googleMaps: {} },
-      { googleSearch: {} },
-      { codeExecution: {} },
-    ]);
+    const expected = [{ googleMaps: {} }, { googleSearch: {} }, { codeExecution: {} }];
+    expect((await body()).tools).toEqual(expected);
   });
 
   it('loads a variable-selected tools file and keeps data-only tools with functions disabled', async () => {
@@ -1022,23 +865,19 @@ describe('AI Studio file inputs', () => {
       schemaOwner: 'provider',
       override: { systemInstruction: 'file://system.txt' },
     },
-  ])(
+  ] as const)(
     'resolves the $instructionOwner instruction and $schemaOwner schema alongside explicit audio',
     async ({ instructionOwner, schemaOwner, override }) => {
       for (const name of ['provider', 'prompt']) {
         const dir = path.join(root, name);
         await mkdir(dir);
         await writeFile(path.join(dir, 'system.txt'), name);
-        await writeFile(
-          path.join(dir, 'schema.json'),
-          JSON.stringify({ type: 'string', enum: [name] }),
-        );
+        const payload = { type: 'string', enum: [name] };
+        await writeFile(path.join(dir, 'schema.json'), JSON.stringify(payload));
       }
-      const provider = chat({
-        basePath: path.join(root, 'provider'),
-        systemInstruction: 'file://system.txt',
-        responseSchema: 'file://schema.json',
-      });
+      const basePath = path.join(root, 'provider');
+      const responseSchema = 'file://schema.json';
+      const provider = chat({ basePath, systemInstruction: 'file://system.txt', responseSchema });
       const data = Buffer.from('....ftypisom........').toString('base64');
       const audio = `data:audio/mp4;base64,${data}`;
       await provider.callApi(audio, {
@@ -1053,32 +892,22 @@ describe('AI Studio file inputs', () => {
       const sent = await body();
       expect(sent.contents[0].parts).toEqual([{ inlineData: { mimeType: 'audio/mp4', data } }]);
       expect(sent.system_instruction).toEqual({ parts: [{ text: instructionOwner }] });
-      expect(sent.generationConfig.response_schema).toEqual({
-        type: 'string',
-        enum: [schemaOwner],
-      });
+      const actual = sent.generationConfig.response_schema;
+      expect(actual).toEqual({ type: 'string', enum: [schemaOwner] });
     },
   );
 });
 
 describe('AI Studio usage and pricing', () => {
-  const usageMetadata = {
-    promptTokenCount: 1000,
-    candidatesTokenCount: 500,
-    totalTokenCount: 1500,
-  };
+  const usageMetadata = createGeminiUsage();
 
   it('preserves a replay with only a total and no itemized usage', async () => {
     const data = { ...textChunk('cached'), usageMetadata: { totalTokenCount: 15 } };
     reply(data);
     const result = await replay(() => chat().callApi('hi'));
     expect(result).toMatchObject({ cached: true, raw: data, output: 'cached' });
-    expect(result.tokenUsage).toEqual({
-      cached: 15,
-      total: 15,
-      numRequests: 0,
-      incurredTokenUsage: {},
-    });
+    const expectedUsage = { cached: 15, total: 15, numRequests: 0, incurredTokenUsage: {} };
+    expect(result.tokenUsage).toEqual(expectedUsage);
   });
 
   it.each([false, true])(
@@ -1096,10 +925,9 @@ describe('AI Studio usage and pricing', () => {
       const run = () => chat({}, 'gemini-2.5-flash').callApi('hi');
       const result = cached ? await replay(run) : await run();
       expect(result.cost).toBeCloseTo(0.0007655, 10);
+      const tokenCounts = { prompt: 10, completion: 5, total: 310 };
       expect(result.tokenUsage).toEqual({
-        prompt: 10,
-        completion: 5,
-        total: 310,
+        ...tokenCounts,
         completionDetails: { reasoning: 300, acceptedPrediction: 0, rejectedPrediction: 0 },
         ...(cached ? { cached: 310, numRequests: 0, incurredTokenUsage: {} } : { numRequests: 1 }),
       });
@@ -1119,17 +947,12 @@ describe('AI Studio usage and pricing', () => {
     ['Fri, 01 Jan 2027 00:00:00 GMT', 0.00525],
     [undefined, 0.00525],
     ['invalid date', 0.00525],
-  ] as const)(
-    'prices a redirected 3.5 response replayed in 2027 with HTTP date %s',
-    async (date, cost) => {
-      vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2027, 0, 2) });
-      reply({ ...textChunk('answer'), usageMetadata }, date ? { date } : {});
-      expect((await replay(() => chat({}, 'gemini-3.5-flash').callApi('hi'))).cost).toBeCloseTo(
-        cost,
-        10,
-      );
-    },
-  );
+  ])('prices a redirected 3.5 response replayed in 2027 with HTTP date %s', async (date, cost) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2027, 0, 2) });
+    reply({ ...textChunk('answer'), usageMetadata }, date ? { date } : {});
+    const actual = (await replay(() => chat({}, 'gemini-3.5-flash').callApi('hi'))).cost;
+    expect(actual).toBeCloseTo(cost, 10);
+  });
 
   it.each([
     ['2026-10-07T23:59:59.999Z', 0.006],
@@ -1142,12 +965,7 @@ describe('AI Studio usage and pricing', () => {
 
   it('gives explicit rates precedence over historical catalog prices', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2027, 0, 2) });
-    reply(
-      { ...textChunk('answer'), usageMetadata },
-      {
-        date: 'Wed, 07 Oct 2026 12:00:00 GMT',
-      },
-    );
+    reply({ ...textChunk('answer'), usageMetadata }, { date: 'Wed, 07 Oct 2026 12:00:00 GMT' });
     const provider = chat({ inputCost: 0.00001, outputCost: 0.00002 }, 'gemini-3.5-flash');
     expect((await replay(() => provider.callApi('hi'))).cost).toBeCloseTo(0.02, 10);
   });
@@ -1155,50 +973,38 @@ describe('AI Studio usage and pricing', () => {
   it.each([
     ['gemini-3.8-flash-tts', 0.00275, 0.0055],
     ['gemini-3.8-flash-lite-tts', 0.002, 0.004],
-  ] as const)(
-    'prices %s on replay and refresh across the introductory cutoff',
-    async (model, introductory, standard) => {
-      const audio = {
-        format: 'wav',
-        data: 'UklGRiwAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQgAAAABAAIAAwAEAA==',
-      };
-      const parts = [{ inlineData: { mimeType: 'audio/wav', data: audio.data } }];
-      const speech = {
-        candidates: [{ content: { parts } }],
-        usageMetadata: {
-          promptTokenCount: 1000,
-          candidatesTokenCount: 250,
-          totalTokenCount: 1250,
-          candidatesTokensDetails: [{ modality: 'AUDIO', tokenCount: 250 }],
-        },
-      };
-      const cutoff = Date.UTC(2027, 0, 1);
-      vi.useFakeTimers({ toFake: ['Date'], now: cutoff - 1 });
-      const provider = chat({}, model);
-      await withCacheEnabled(true, async () => {
-        reply(speech, { date: new Date().toUTCString() });
-        expect((await provider.callApi('hi')).cost).toBeCloseTo(introductory, 12);
-        vi.setSystemTime(cutoff);
-        expect(await provider.callApi('hi')).toMatchObject({
-          cached: true,
-          audio,
-          cost: expect.closeTo(introductory, 12),
-        });
-        const custom = chat({ inputCost: 0.000003, audioOutputCost: 0.000007 }, model);
-        expect(await custom.callApi('hi')).toMatchObject({
-          cached: true,
-          cost: expect.closeTo(0.00475, 12),
-        });
-        reply(speech, { date: new Date().toUTCString() });
-        expect(await provider.callApi('hi', { ...context(), bustCache: true })).toMatchObject({
-          cached: false,
-          audio,
-          cost: expect.closeTo(standard, 12),
-        });
-        expect(http).toHaveBeenCalledTimes(2);
-      });
-    },
-  );
+  ] as const)('prices %s on replay and refresh across the introductory cutoff', async (...row) => {
+    const [model, introductory, standard] = row;
+    const data = 'UklGRiwAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQgAAAABAAIAAwAEAA==';
+    const audio = { format: 'wav', data };
+    const parts = [{ inlineData: { mimeType: 'audio/wav', data: audio.data } }];
+    const speech = {
+      candidates: [{ content: { parts } }],
+      usageMetadata: {
+        promptTokenCount: 1000,
+        candidatesTokenCount: 250,
+        totalTokenCount: 1250,
+        candidatesTokensDetails: [{ modality: 'AUDIO', tokenCount: 250 }],
+      },
+    };
+    const cutoff = Date.UTC(2027, 0, 1);
+    vi.useFakeTimers({ toFake: ['Date'], now: cutoff - 1 });
+    const provider = chat({}, model);
+    await withCacheEnabled(true, async () => {
+      reply(speech, { date: new Date().toUTCString() });
+      expect((await provider.callApi('hi')).cost).toBeCloseTo(introductory, 12);
+      vi.setSystemTime(cutoff);
+      const result = await provider.callApi('hi');
+      expect(result).toMatchObject({ cached: true, audio, cost: expect.closeTo(introductory, 12) });
+      const custom = chat({ inputCost: 0.000003, audioOutputCost: 0.000007 }, model);
+      const response = await custom.callApi('hi');
+      expect(response).toMatchObject({ cached: true, cost: expect.closeTo(0.00475, 12) });
+      reply(speech, { date: new Date().toUTCString() });
+      const actual = await provider.callApi('hi', { ...context(), bustCache: true });
+      expect(actual).toMatchObject({ cached: false, audio, cost: expect.closeTo(standard, 12) });
+      expect(http).toHaveBeenCalledTimes(2);
+    });
+  });
 
   it('counts tool-use prompt tokens once', async () => {
     reply({
@@ -1227,10 +1033,8 @@ describe('AI Studio usage and pricing', () => {
         ],
       },
     });
-    const result = await chat(
-      { passthrough: { service_tier: 'priority' } },
-      'gemini-3.5-flash',
-    ).callApi('hi');
+    const passthrough = { service_tier: 'priority' };
+    const result = await chat({ passthrough }, 'gemini-3.5-flash').callApi('hi');
     const sent = await body();
     expect(sent.service_tier).toBe('priority');
     expect(sent).not.toHaveProperty('serviceTier');
@@ -1254,39 +1058,30 @@ describe('AI Studio embeddings', () => {
 
   it('posts the document to embedContent with its task, dimensionality and title', async () => {
     reply({ embedding: { values }, usageMetadata: { promptTokenCount: 7 } });
-    const config = {
-      apiKey: 'doc-key',
-      taskType: 'RETRIEVAL_DOCUMENT',
-      outputDimensionality: 256,
-      title: 'My Doc',
-    };
+    const taskType = 'RETRIEVAL_DOCUMENT';
+    const config = { apiKey: 'doc-key', taskType, outputDimensionality: 256, title: 'My Doc' };
     const result = await new AIStudioEmbeddingProvider(model, { config }).callEmbeddingApi('hello');
     expect(http).toHaveBeenCalledOnce();
     const { url, headers, method } = request();
     expect(url).toBe(`${host}/v1beta/models/gemini-embedding-001:embedContent`);
     expect(method).toBe('POST');
     expect(headers.get('x-goog-api-key')).toBe('doc-key');
-    expect(await body()).toEqual({
-      content: { parts: [{ text: 'hello' }] },
-      taskType: 'RETRIEVAL_DOCUMENT',
-      outputDimensionality: 256,
-      title: 'My Doc',
-    });
-    expect(result.embedding).toEqual(values);
-    expect(result.tokenUsage).toEqual({ total: 7, numRequests: 1 });
+    const content = { parts: [{ text: 'hello' }] };
+    const title = 'My Doc';
+    const expected = { content, taskType: 'RETRIEVAL_DOCUMENT', outputDimensionality: 256, title };
+    expect(await body()).toEqual(expected);
+    expectEqualFields(result, { embedding: values, tokenUsage: { total: 7, numRequests: 1 } });
     expect(result.cost).toBeCloseTo(0.00000105, 12);
   });
 
-  it.each(['gemini-embedding-2', 'gemini-embedding-2-preview', 'embedding-2-preview'])(
-    'charges the published input rate for %s',
-    async (model) => {
-      reply({ embedding: { values }, usageMetadata: { promptTokenCount: 10_000 } });
-      const result = await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hello');
-      expect(result.cached).toBe(false);
-      expect(result.cost).toBeCloseTo(0.002, 10);
-      expect(result.tokenUsage).toEqual({ total: 10_000, numRequests: 1 });
-    },
-  );
+  const modelCases = ['gemini-embedding-2', 'gemini-embedding-2-preview', 'embedding-2-preview'];
+  it.each(modelCases)('charges the published input rate for %s', async (model) => {
+    reply({ embedding: { values }, usageMetadata: { promptTokenCount: 10_000 } });
+    const result = await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hello');
+    expect(result.cached).toBe(false);
+    expect(result.cost).toBeCloseTo(0.002, 10);
+    expect(result.tokenUsage).toEqual({ total: 10_000, numRequests: 1 });
+  });
 
   it('replays an embedding estimate without incurring the tokens again', async () => {
     reply({ embedding: { values }, usageMetadata: { promptTokenCount: 10_000 } });
@@ -1294,19 +1089,14 @@ describe('AI Studio embeddings', () => {
     const result = await replay(() => provider.callEmbeddingApi('hello'));
     expect(result.cached).toBe(true);
     expect(result.cost).toBeCloseTo(0.002, 10);
-    expect(result.tokenUsage).toEqual({
-      cached: 10_000,
-      total: 10_000,
-      numRequests: 0,
-      incurredTokenUsage: {},
-    });
+    const expectedUsage = { cached: 10_000, total: 10_000, numRequests: 0, incurredTokenUsage: {} };
+    expect(result.tokenUsage).toEqual(expectedUsage);
   });
 
   it('omits optional parameters and keeps cost unknown without usage', async () => {
     reply({ embedding: { values } });
-    const result = await new AIStudioEmbeddingProvider('embedding-2-preview').callEmbeddingApi(
-      'hello',
-    );
+    const provider = new AIStudioEmbeddingProvider('embedding-2-preview');
+    const result = await provider.callEmbeddingApi('hello');
     expect(await body()).toEqual({ content: { parts: [{ text: 'hello' }] } });
     expect(result.cost).toBeUndefined();
     expect(result.tokenUsage).toEqual({ numRequests: 1 });
@@ -1328,67 +1118,54 @@ describe('AI Studio embeddings', () => {
 
   it('reports embedding transport errors', async () => {
     http.mockRejectedValueOnce(new DOMException('offline', 'AbortError'));
-    expect(await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi')).toEqual({
-      error: expect.stringContaining('offline'),
-    });
+    const actual = await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi');
+    expect(actual).toEqual({ error: expect.stringContaining('offline') });
   });
 
   it('sends instructions as text and dimensions as a top-level field for Embedding 2', async () => {
     reply({ embedding: { values: [0.1, 0.2] } });
-    const provider = new AIStudioEmbeddingProvider('gemini-embedding-2', {
-      config: { outputDimensionality: 256 },
-    });
+    const options = { config: { outputDimensionality: 256 } };
+    const provider = new AIStudioEmbeddingProvider('gemini-embedding-2', options);
     const input = 'task: search result | query: electric cars';
     expect((await provider.callEmbeddingApi(input)).embedding).toEqual([0.1, 0.2]);
     expect(request().url).toMatch(/models\/gemini-embedding-2:embedContent$/);
-    expect(await body()).toEqual({
-      content: { parts: [{ text: input }] },
-      outputDimensionality: 256,
-    });
+    const expected = { content: { parts: [{ text: input }] }, outputDimensionality: 256 };
+    expect(await body()).toEqual(expected);
   });
 
+  const taskWarning = 'taskType. Include the task or title in the input text instead.';
   it.each([
-    [
-      { taskType: 'RETRIEVAL_QUERY' },
-      'taskType. Include the task or title in the input text instead.',
-    ],
+    [{ taskType: 'RETRIEVAL_QUERY' }, taskWarning],
     [{ title: 'Manual' }, 'title. Include the task or title in the input text instead.'],
     [{ autoTruncate: false }, 'autoTruncate. Omit this option when using embedContent.'],
   ] as const)(
     'rejects unsupported Embedding 2 options before sending a request: %j',
     async (config, message) => {
       const provider = new AIStudioEmbeddingProvider('gemini-embedding-2', { config });
-      expect(await provider.callEmbeddingApi('text')).toEqual({
-        error: `gemini-embedding-2 does not support ${message}`,
-      });
+      const actual = await provider.callEmbeddingApi('text');
+      expect(actual).toEqual({ error: `gemini-embedding-2 does not support ${message}` });
       expect(http).not.toHaveBeenCalled();
     },
   );
 
-  it.each([{ values: [] }, { values: [null] }, { values: ['0.1'] }, { values: 'string' }])(
-    'rejects malformed embedding values: %j',
-    async ({ values }) => {
-      const data = { embedding: { values } };
-      reply(data);
-      const provider = new AIStudioEmbeddingProvider('gemini-embedding-2');
-      expect(await provider.callEmbeddingApi('text')).toEqual({
-        error: 'No valid embedding vector in Google AI Studio response.',
-      });
-    },
-  );
+  const cases = [{ values: [] }, { values: [null] }, { values: ['0.1'] }, { values: 'string' }];
+  it.each(cases)('rejects malformed embedding values: %j', async ({ values }) => {
+    reply({ embedding: { values } });
+    const provider = new AIStudioEmbeddingProvider('gemini-embedding-2');
+    const actual = await provider.callEmbeddingApi('text');
+    expect(actual).toEqual({ error: 'No valid embedding vector in Google AI Studio response.' });
+  });
 
   it('preserves the service diagnostic on an embedding response without a vector', async () => {
     reply({ error: { message: 'bad' } });
-    expect(await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi')).toEqual({
-      error: 'Google AI Studio embedding API error: bad',
-    });
+    const actual = await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi');
+    expect(actual).toEqual({ error: 'Google AI Studio embedding API error: bad' });
   });
 
   it('reports missing embedding values', async () => {
     reply({ embedding: {} });
-    expect(await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi')).toEqual({
-      error: expect.stringContaining('No valid embedding vector'),
-    });
+    const actual = await new AIStudioEmbeddingProvider(model).callEmbeddingApi('hi');
+    expect(actual).toEqual({ error: expect.stringContaining('No valid embedding vector') });
   });
 
   it('rejects chat calls without fetching', async () => {

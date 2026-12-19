@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../../src/util/apiHealth';
-import { mockHttp } from '../providers/mockHttp';
+import { mockHttp, queueJson } from '../providers/mockHttp';
+import { expectContains, expectContent, expectSubstrings } from './matchers';
 import { mockProcessEnv } from './utils';
 
 vi.mock('../../src/globalConfig/globalConfig');
@@ -20,8 +21,8 @@ it('shares checks per URL only within a synthesis', async () => {
 
 it('retries failed and disabled endpoints in the same synthesis', async () => {
   http.mockResolvedValueOnce(new Response(null, { status: 503 }));
-  http.mockResolvedValueOnce(Response.json({ status: 'DISABLED' }));
-  http.mockResolvedValueOnce(Response.json({ status: 'OK' }));
+  queueJson(http, { status: 'DISABLED' });
+  queueJson(http, { status: 'OK' });
   await withRemoteHealthCheckCache(async () => {
     for (const status of ['ERROR', 'DISABLED', 'OK']) {
       await expect(checkRemoteHealth(url)).resolves.toMatchObject({ status });
@@ -35,7 +36,7 @@ it.each([
   [{ status: 'UNKNOWN' }, 'ERROR', 'Unknown error'],
   [{ status: 'MAINTENANCE', message: 'Down for maintenance' }, 'ERROR', 'Down for maintenance'],
 ])('reports the API health from %j', async (response, status, message) => {
-  http.mockResolvedValueOnce(Response.json(response));
+  queueJson(http, response);
   await expect(checkRemoteHealth(url)).resolves.toEqual({ status, message });
 });
 
@@ -44,7 +45,7 @@ it('queries the supplied URL and identifies a configured cloud endpoint', async 
     PROMPTFOO_API_KEY: 'fixture',
     PROMPTFOO_CLOUD_API_URL: 'https://custom.example.test',
   });
-  http.mockResolvedValueOnce(Response.json({ status: 'OK' }));
+  queueJson(http, { status: 'OK' });
   await expect(checkRemoteHealth(url)).resolves.toMatchObject({
     status: 'OK',
     message: expect.stringContaining('custom endpoint'),
@@ -53,9 +54,7 @@ it('queries the supplied URL and identifies a configured cloud endpoint', async 
 });
 
 it('rejects an unhealthy HTTP status even when the body claims success', async () => {
-  http.mockResolvedValueOnce(
-    Response.json({ status: 'OK' }, { status: 404, statusText: 'Not Found' }),
-  );
+  queueJson(http, { status: 'OK' }, { status: 404, statusText: 'Not Found' });
   await expect(checkRemoteHealth(url)).resolves.toMatchObject({
     status: 'ERROR',
     message: expect.stringContaining('404 Not Found'),
@@ -64,10 +63,9 @@ it('rejects an unhealthy HTTP status even when the body claims success', async (
 
 it('reports malformed JSON as a failed health check', async () => {
   http.mockResolvedValueOnce(new Response('<html>'));
-  await expect(checkRemoteHealth(url)).resolves.toMatchObject({
-    status: 'ERROR',
-    message: expect.stringMatching(/JSON/i),
-  });
+  const actual = checkRemoteHealth(url);
+  const status = 'ERROR';
+  await expect(actual).resolves.toMatchObject({ status, message: expect.stringMatching(/JSON/i) });
 });
 
 it('allows generation to proceed if the health request times out', async () => {
@@ -87,10 +85,8 @@ it('allows generation to proceed if the health request times out', async () => {
 
 it('reports a refused connection from the nested transport error', async () => {
   http.mockRejectedValueOnce(new Error('fetch failed', { cause: { code: 'ECONNREFUSED' } }));
-  await expect(checkRemoteHealth(url)).resolves.toEqual({
-    status: 'ERROR',
-    message: 'API is not reachable',
-  });
+  const pending = checkRemoteHealth(url);
+  await expect(pending).resolves.toEqual({ status: 'ERROR', message: 'API is not reachable' });
 });
 
 it.each(['unable to verify the first certificate', 'self signed certificate in certificate chain'])(
@@ -99,28 +95,23 @@ it.each(['unable to verify the first certificate', 'self signed certificate in c
     http.mockRejectedValueOnce(new Error(message));
     const result = await checkRemoteHealth(url);
     expect(result.status).toBe('ERROR');
-    expect(result.message).toContain('SSL/Certificate issue');
-    expect(result.message).toContain(message);
+    expectSubstrings(() => result.message, 'SSL/Certificate issue', message);
   },
 );
 
 it('includes the endpoint, code and underlying reason for other network failures', async () => {
   const cause = Object.assign(new Error('socket closed'), { code: 'ECONNRESET' });
-  http.mockRejectedValueOnce(
-    Object.assign(new Error('fetch failed', { cause }), { code: 'ERR_NETWORK' }),
-  );
+  const code = 'ERR_NETWORK';
+  http.mockRejectedValueOnce(Object.assign(new Error('fetch failed', { cause }), { code }));
   const { status, message } = await checkRemoteHealth(url);
   expect(status).toBe('ERROR');
   expect(message).toContain(url);
-  expect(message).toContain('ERR_NETWORK');
-  expect(message).toContain('fetch failed');
-  expect(message).toContain('socket closed');
+  expectContains(message, 'ERR_NETWORK', 'fetch failed', 'socket closed');
 });
 
 it('handles a rejection without an Error or cause', async () => {
   http.mockRejectedValueOnce('connection lost');
   const { status, message } = await checkRemoteHealth(url);
   expect(status).toBe('ERROR');
-  expect(message).toContain('connection lost');
-  expect(message).not.toContain('Cause:');
+  expectContent(message, { includes: ['connection lost'], excludes: ['Cause:'] });
 });

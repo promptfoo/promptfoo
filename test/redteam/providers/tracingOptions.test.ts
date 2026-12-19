@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import cliState from '../../../src/cliState';
 import { resolveTracingOptions } from '../../../src/redteam/providers/tracingOptions';
+import { tempoTracing } from '../../factories/literalFixtures';
 
 import type { UnifiedConfig } from '../../../src/types/index';
 
@@ -12,13 +13,8 @@ afterEach(() => {
 
 describe('resolveTracingOptions', () => {
   it('prefers request-scoped tracing configuration to stale process-global configuration', async () => {
-    cliState.config = {
-      tracing: {
-        enabled: true,
-        provider: { id: 'tempo', endpoint: 'http://stale-tempo:3200' },
-        queryDelay: 9000,
-      },
-    } as UnifiedConfig;
+    const provider = { id: 'tempo', endpoint: 'http://stale-tempo:3200' };
+    cliState.config = { tracing: { enabled: true, provider, queryDelay: 9000 } } as UnifiedConfig;
 
     const requestTracingConfig = {
       enabled: true,
@@ -39,22 +35,8 @@ describe('resolveTracingOptions', () => {
   });
 
   it('isolates simultaneous evaluations without passing credentials through provider context', async () => {
-    const firstTracingConfig = {
-      enabled: true,
-      provider: {
-        id: 'tempo' as const,
-        endpoint: 'http://first-tempo:3200',
-        auth: { token: 'first-secret' },
-      },
-    };
-    const secondTracingConfig = {
-      enabled: true,
-      provider: {
-        id: 'tempo' as const,
-        endpoint: 'http://second-tempo:3200',
-        auth: { token: 'second-secret' },
-      },
-    };
+    const firstTracingConfig = tempoTracing('http://first-tempo:3200', 'first-secret');
+    const secondTracingConfig = tempoTracing('http://second-tempo:3200', 'second-secret');
 
     const [first, second] = await Promise.all([
       cliState.withRequestTracingConfig(firstTracingConfig, async () => {
