@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import dedent from 'dedent';
+import ora from 'ora';
 import { getDefaultShareViewBaseUrl } from '../constants';
 import logger from '../logger';
 
@@ -20,4 +21,32 @@ export function notCloudEnabledShareInstructions(): void {
     2. Follow the instructions at ${chalk.greenBright.bold(welcomeUrl)} to login to the command line.
     3. Run ${chalk.greenBright.bold('promptfoo share')}
   `);
+}
+
+export async function finishShare(
+  upload: Promise<string | null>,
+  text: string | undefined,
+  onShared?: () => void,
+): Promise<string | null> {
+  const spinner = text
+    ? ora({ text, prefixText: chalk.dim('»'), spinner: 'dots' }).start()
+    : undefined;
+  let url: string | null = null;
+  try {
+    url = await upload;
+    if (url) {
+      onShared?.();
+      if (spinner) {
+        spinner.succeed(url);
+      } else {
+        logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${url}`);
+      }
+    } else {
+      spinner?.fail(chalk.red('Share failed'));
+    }
+  } catch (error) {
+    spinner?.fail(chalk.red('Share failed'));
+    logger.debug(`Share error: ${error}`);
+  }
+  return url;
 }

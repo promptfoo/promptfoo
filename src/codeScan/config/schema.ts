@@ -38,8 +38,3 @@ export const ConfigSchema = z
   });
 
 export type Config = z.infer<typeof ConfigSchema>;
-
-export const DEFAULT_CONFIG: Config = {
-  minimumSeverity: CodeScanSeverity.MEDIUM,
-  diffsOnly: false,
-};

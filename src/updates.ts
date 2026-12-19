@@ -97,17 +97,13 @@ export async function getModelAuditCurrentVersion(): Promise<string | null> {
   }
 }
 
-export async function checkModelAuditUpdates(): Promise<boolean> {
+export async function checkModelAuditUpdates(currentVersion: string): Promise<boolean> {
   if (getEnvBool('PROMPTFOO_DISABLE_UPDATE')) {
     return false;
   }
 
-  const [currentVersion, latestVersion] = await Promise.all([
-    getModelAuditCurrentVersion(),
-    getModelAuditLatestVersion(),
-  ]);
-
-  if (!currentVersion || !latestVersion) {
+  const latestVersion = await getModelAuditLatestVersion();
+  if (!latestVersion) {
     return false;
   }
 

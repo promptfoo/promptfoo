@@ -9,7 +9,7 @@ import path from 'path';
 
 import { ConfigLoadError, validateSeverity } from '../../types/codeScan';
 import { loadYaml } from '../../util/yamlLoad';
-import { type Config, ConfigSchema, DEFAULT_CONFIG } from './schema';
+import { type Config, ConfigSchema } from './schema';
 
 /**
  * Load configuration from a YAML file
@@ -72,67 +72,35 @@ export function loadConfig(configPath: string): Config {
   return config;
 }
 
-/**
- * Load configuration with defaults
- * If no config path provided, returns default configuration
- * Returns a clone to prevent mutation of the singleton default
- */
-export function loadConfigOrDefault(configPath?: string): Config {
-  if (!configPath) {
-    return { ...DEFAULT_CONFIG }; // Return clone to prevent singleton mutation
-  }
-
-  return loadConfig(configPath);
-}
-
-/**
- * Options that can be passed to merge with config
- */
-export interface ConfigMergeOptions {
+export interface ScanConfigOptions {
+  config?: string;
   diffsOnly?: boolean;
   minSeverity?: string;
   minimumSeverity?: string;
   apiHost?: string;
-}
-
-/**
- * Merge CLI options with configuration
- *
- * CLI options take precedence over config file settings
- *
- * @param config - Base configuration
- * @param options - CLI options to merge
- * @returns Merged configuration
- */
-export function mergeConfigWithOptions(config: Config, options: ConfigMergeOptions): Config {
-  const merged = { ...config };
-
-  // Allow options to override config file settings
-  if (options.diffsOnly !== undefined) {
-    merged.diffsOnly = options.diffsOnly;
-  }
-
-  // Allow CLI flags to override config severity (minSeverity takes precedence over minimumSeverity)
-  if (options.minSeverity || options.minimumSeverity) {
-    const cliSeverity = (options.minSeverity || options.minimumSeverity) as string;
-    // Validate severity input (throws ZodError if invalid)
-    merged.minimumSeverity = validateSeverity(cliSeverity);
-  }
-
-  // Override API host if provided
-  if (options.apiHost) {
-    merged.apiHost = options.apiHost;
-  }
-
-  return merged;
-}
-
-/**
- * Options for resolving guidance
- */
-export interface GuidanceOptions {
   guidance?: string;
   guidanceFile?: string;
+}
+
+/** Validate the entire file before applying CLI overrides. */
+export function loadScanConfig(options: ScanConfigOptions): Config {
+  const configPath = options.config;
+  const config = configPath ? loadConfig(configPath) : ConfigSchema.parse({});
+
+  if (options.diffsOnly !== undefined) {
+    config.diffsOnly = options.diffsOnly;
+  }
+
+  if (options.minSeverity || options.minimumSeverity) {
+    const cliSeverity = (options.minSeverity || options.minimumSeverity) as string;
+    config.minimumSeverity = validateSeverity(cliSeverity);
+  }
+
+  if (options.apiHost) {
+    config.apiHost = options.apiHost;
+  }
+
+  return config;
 }
 
 /**
@@ -145,7 +113,7 @@ export interface GuidanceOptions {
  * @returns Guidance string or undefined
  * @throws Error if both guidance and guidanceFile are specified
  */
-export function resolveGuidance(options: GuidanceOptions, config: Config): string | undefined {
+export function resolveGuidance(options: ScanConfigOptions, config: Config): string | undefined {
   // Handle guidance options (mutually exclusive)
   if (options.guidance && options.guidanceFile) {
     throw new Error('Cannot specify both --guidance and --guidance-file options');

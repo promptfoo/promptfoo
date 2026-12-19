@@ -662,7 +662,7 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `--scanners <scanner>`          | Only run selected ModelAudit scanners; comma-separated or repeated   |         |
 | `--exclude-scanner <scanner>`   | Exclude a ModelAudit scanner; comma-separated or repeated            |         |
 | `--list-scanners`               | List registered ModelAudit scanners and exit                         |         |
-| `--force`                       | Force scan even if the model was already scanned                     |         |
+| `--force`                       | Kept for compatibility. Scans always run.                            |         |
 | `--share` / `--no-share`        | Share or suppress sharing for model audit results                    |         |
 
 By default, Promptfoo saves scans to its database and writes JSON to `--output`, even with `--format sarif`. Use `--no-write --format sarif --output results.sarif` to save a SARIF report.

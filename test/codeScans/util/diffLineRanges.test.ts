@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
-import { extractValidLineRanges } from '../../../src/codeScan/util/diffLineRanges';
+import {
+  clampCommentLines,
+  extractValidLineRanges,
+} from '../../../src/codeScan/util/diffLineRanges';
 
 it.each([
   '"b/missing-quote.ts',
@@ -11,4 +14,18 @@ it.each([
   const diff = `diff --git a/example b/example\n--- a/example\n+++ ${header}\n@@ -1 +1 @@\n-old\n+new\n`;
 
   expect(extractValidLineRanges(diff)).toEqual(new Map());
+});
+
+it('keeps overlapping lines visible and uses the last hunk with the preceding start for gaps', () => {
+  const hunks = [
+    { start: 30, end: 32 },
+    { start: 12, end: 18 },
+    { start: 10, end: 19 },
+    { start: 12, end: 15 },
+  ];
+  Object.freeze(hunks);
+  const ranges = new Map([['file.ts', hunks]]);
+
+  expect(clampCommentLines('file.ts', 8, 19, ranges)).toEqual({ startLine: 10, line: 19 });
+  expect(clampCommentLines('file.ts', 24, 31, ranges)).toEqual({ startLine: 15, line: 31 });
 });
