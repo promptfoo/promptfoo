@@ -47,7 +47,7 @@ Before starting, make sure you have:
 
 - Python 3.10-3.12 tested
 - A [supported Node.js version](/docs/installation#nodejs-runtime-support)
-- OpenAI API access (for GPT-5-mini and other OpenAI models)
+- OpenAI API access (for GPT-4o and other OpenAI models)
 - An OpenAI API key
 
 ## Step 1: Initial Setup

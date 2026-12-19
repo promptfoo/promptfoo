@@ -117,7 +117,7 @@ prompts:
   - 'Act as {{act}}. {{prompt}}'
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests: huggingface://datasets/fka/awesome-chatgpt-prompts?split=train
 ```
@@ -131,7 +131,7 @@ prompts:
   - 'Question: {{question}}\nContext: {{context}}\nAnswer:'
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests: huggingface://datasets/rajpurkar/squad?split=validation&limit=100
 

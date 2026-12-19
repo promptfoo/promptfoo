@@ -1414,11 +1414,11 @@ export const providerMap: ProviderFactory[] = [
       if (OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES.includes(modelType)) {
         return new OpenAiResponsesProvider(modelType, providerOptions);
       }
-      // assertOpenAiApiModel above rejects retired IDs for api.openai.com. Preserve the
-      // historical endpoint family for custom OpenAI-compatible gateways that still serve them.
+      // The guard checks the effective model. A retired ID can still name a gateway
+      // model or be replaced by a current model via passthrough on a native endpoint.
       switch (getRetiredOpenAiModelRoute(modelType)) {
         case 'chat':
-          return new OpenAiChatCompletionProvider(modelType, providerOptions);
+          return createOpenAiTextProvider(modelType, providerOptions);
         case 'completion':
           return new OpenAiCompletionProvider(modelType, providerOptions);
         case 'tts':

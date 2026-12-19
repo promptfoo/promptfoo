@@ -357,7 +357,7 @@ prompts:
   - 'Tell me about {{topic}}'
 
 providers:
-  - openai:o4-mini
+  - openai:gpt-5.4-mini
 # ... rest of config ...
 ```
 

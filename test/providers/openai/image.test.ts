@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled } from '../../../src/cache';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiImageProvider } from '../../../src/providers/openai/image';
+import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { mockHttp } from '../mockHttp';
 
@@ -16,7 +17,15 @@ const usage = {
   total_tokens: 46,
   input_tokens_details: { text_tokens: 12, image_tokens: 0 },
 };
-const retired = ['dall-e-2', 'dall-e-3', 'gpt-image-1'];
+const retired = [
+  'dall-e-2',
+  'dall-e-3',
+  'gpt-image-1',
+  'gpt-image-1-mini',
+  'gpt-image-1.5',
+  'gpt-image-1.5-2025-12-16',
+  'chatgpt-image-latest',
+];
 function create(model: string, config: Config = {}) {
   const apiBaseUrl = retired.includes(model) ? 'https://gateway.example/v1' : undefined;
   return new OpenAiImageProvider(model, { config: { apiKey: 'test-key', apiBaseUrl, ...config } });
@@ -28,13 +37,76 @@ afterEach(async () => {
   await getCache().clear();
 });
 
-describe('DALL-E requests and results', () => {
+describe('image model lifecycle', () => {
   it.each(retired)('rejects retired native image model %s before dispatch', async (model) => {
     const image = new OpenAiImageProvider(model, { config: { apiKey: 'test-key' } });
     await expect(image.callApi(prompt)).rejects.toThrow('has been retired');
     expect(fetchImage).not.toHaveBeenCalled();
   });
 
+  it('uses the configured active model when the provider ID names a retired model', async () => {
+    fetchImage.mockResolvedValueOnce(Response.json(pixels));
+    const model = 'gpt-image-2.6-flare';
+    const image = await loadApiProvider('openai:image:gpt-image-1.5', {
+      options: { config: { apiKey: 'test-key', model } },
+    });
+    await image.callApi(prompt);
+    expect(request().url).toBe('https://api.openai.com/v1/images/generations');
+    expect(await request().json()).toMatchObject({ model });
+  });
+});
+
+describe('Responses image generation tools', () => {
+  const retiredTool = { type: 'image_generation', model: 'gpt-image-1.5' } as const;
+  const activeTool = { type: 'image_generation', model: 'gpt-image-2.6-flare' } as const;
+
+  it.each([
+    { type: 'additional_tools', role: 'developer', tools: [retiredTool] },
+    { type: 'tool_search_output', tools: [retiredTool] },
+  ])('rejects a retired image model in $type input', async (item) => {
+    const provider = new OpenAiResponsesProvider('gpt-5.5');
+    await expect(provider.getOpenAiBody(JSON.stringify([item]))).rejects.toThrow(
+      'gpt-image-1.5 has been retired',
+    );
+  });
+
+  it('checks the SVG author model independently of the image model', async () => {
+    const tools = [{ ...activeTool, output_format: 'svg', svg: { model: 'gpt-5' } }];
+    const provider = new OpenAiResponsesProvider('gpt-5.5', { config: { passthrough: { tools } } });
+    await expect(provider.getOpenAiBody(prompt)).rejects.toThrow('gpt-5 has been retired');
+  });
+
+  it.each([{ tools: [retiredTool] }, { passthrough: { tools: [retiredTool] } }])(
+    'rejects a retired image model in prompt overrides %j before dispatch',
+    async (config) => {
+      const provider = new OpenAiResponsesProvider('gpt-5.5', {
+        config: { apiKey: 'test-key', tools: [activeTool] },
+      });
+      await expect(
+        provider.callApi(prompt, { prompt: { raw: prompt, label: 'mug', config }, vars: {} }),
+      ).rejects.toThrow('gpt-image-1.5 has been retired');
+      expect(fetchImage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts a current image model that replaces a retired tool through passthrough', async () => {
+    const provider = new OpenAiResponsesProvider('gpt-5.5', {
+      config: { tools: [retiredTool], passthrough: { tools: [activeTool] } },
+    });
+    const { body } = await provider.getOpenAiBody(prompt);
+    expect(body.tools).toEqual([activeTool]);
+  });
+
+  it('preserves a retired image model on a compatible gateway', async () => {
+    const provider = new OpenAiResponsesProvider('gpt-5.5', {
+      config: { apiBaseUrl: 'https://gateway.example/v1', tools: [retiredTool] },
+    });
+    const { body } = await provider.getOpenAiBody(prompt);
+    expect(body.tools).toEqual([retiredTool]);
+  });
+});
+
+describe('DALL-E requests and results', () => {
   it('submits the DALL-E 3 style, quality and headers and returns a markdown image', async () => {
     fetchImage.mockResolvedValue(Response.json({ data: [{ url }] }));
     const result = await create('dall-e-3', {
@@ -224,7 +296,7 @@ describe('generated images, dimensions and prices', () => {
     },
   );
 
-  it('uses the latest alias token rates and returns JPEG assets', async () => {
+  it('uses historical chatgpt-image-latest rates and returns JPEG assets on a gateway', async () => {
     fetchImage.mockResolvedValue(
       Response.json({
         data: [{ b64_json: 'AA==' }, { b64_json: 'AQI=' }],
@@ -237,6 +309,7 @@ describe('generated images, dimensions and prices', () => {
       output_format: 'jpeg',
       size: 'auto',
     }).callApi(prompt);
+    expect(request().url).toBe('https://gateway.example/v1/images/generations');
     expect(await request().json()).toEqual({
       model: 'chatgpt-image-latest',
       quality: 'high',
@@ -463,14 +536,16 @@ describe('image request failures', () => {
       expect(fetchImage).not.toHaveBeenCalled();
     },
   );
-  it('rejects a per-prompt Codex-only model before dispatch', async () => {
-    const config = { model: 'gpt-5.3-codex-spark' };
+  it.each([
+    ['gpt-5.3-codex-spark', 'only available through openai:codex-sdk'],
+    ['gpt-image-1.5', 'has been retired'],
+  ])('rejects the per-prompt model %s before dispatch', async (model, error) => {
     await expect(
-      create('gpt-image-1.5').callApi(prompt, {
-        prompt: { raw: prompt, label: 'mug', config },
+      create('gpt-image-2.6-flare').callApi(prompt, {
+        prompt: { raw: prompt, label: 'mug', config: { model } },
         vars: {},
       }),
-    ).rejects.toThrow('only available through openai:codex-sdk');
+    ).rejects.toThrow(error);
     expect(fetchImage).not.toHaveBeenCalled();
   });
   it.each([

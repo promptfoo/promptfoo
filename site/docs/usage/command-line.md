@@ -634,7 +634,7 @@ Examples:
 promptfoo validate target -c promptfooconfig.yaml
 
 # Test one provider by ID or cloud UUID
-promptfoo validate target -t openai:gpt-5-mini
+promptfoo validate target -t openai:gpt-5.4-mini
 ```
 
 ## `promptfoo scan-model`
@@ -1000,8 +1000,8 @@ prompts:
   - 'Act as a trip planner and help the user plan their trip'
 
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
 ```
 
 This command will generate adversarial test cases and write them to `redteam.yaml`.
@@ -1067,7 +1067,7 @@ Example:
 prompts:
   - Write a funny tweet about {{topic}}
 providers:
-  - openai:o3-mini
+  - openai:gpt-5.4-mini
 tests:
   - file://test_cases.csv
 

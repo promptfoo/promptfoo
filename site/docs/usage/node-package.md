@@ -55,7 +55,7 @@ You can load providers using the `loadApiProvider` function:
 import { loadApiProvider } from 'promptfoo';
 
 // Load a provider with default options
-const provider = await loadApiProvider('openai:o3-mini');
+const provider = await loadApiProvider('openai:gpt-5.4-mini');
 
 // Set AZURE_OPENAI_API_KEY and use your Azure resource and deployment names.
 const providerWithOptions = await loadApiProvider('azure:responses:my-deployment', {
@@ -155,7 +155,7 @@ import promptfoo from 'promptfoo';
 
 const evalRecord = await promptfoo.evaluate({
   prompts: ['What tools did you use to answer: {{question}}'],
-  providers: ['openai:gpt-5-mini'],
+  providers: ['openai:gpt-5.4-mini'],
   tests: [
     {
       vars: { question: 'What is 2+2?' },
@@ -205,7 +205,7 @@ import promptfoo from 'promptfoo';
 const evalRecord = await promptfoo.evaluate(
   {
     prompts: ['Rephrase this in French: {{body}}', 'Rephrase this like a pirate: {{body}}'],
-    providers: ['openai:gpt-5-mini'],
+    providers: ['openai:gpt-5.4-mini'],
     tests: [
       {
         vars: {
@@ -245,7 +245,7 @@ import promptfoo from 'promptfoo';
       },
     ],
     providers: [
-      'openai:gpt-5-mini',
+      'openai:gpt-5.4-mini',
       (prompt, context) => {
         // Call LLM here...
         console.log(`Prompt: ${prompt}, vars: ${JSON.stringify(context.vars)}`);
@@ -341,7 +341,7 @@ To get a shareable URL, set `sharing: true` along with `writeLatestResults: true
 ```js
 const evalRecord = await promptfoo.evaluate({
   prompts: ['Your prompt here'],
-  providers: ['openai:gpt-5-mini'],
+  providers: ['openai:gpt-5.4-mini'],
   tests: [{ vars: { input: 'test' } }],
   writeLatestResults: true,
   sharing: true,

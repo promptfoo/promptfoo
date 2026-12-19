@@ -223,6 +223,7 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
             'GPT-Live Responses delegation requires a nonempty backend model of at most 256 UTF-8 bytes.',
           );
         }
+        assertOpenAiApiModel(model, this.getApiUrl(config));
       }
       const delegationHandler = await resolveHandler(config.delegationHandler);
       const functionCallHandler = await resolveHandler(config.functionCallHandler);

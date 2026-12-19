@@ -9,7 +9,7 @@ func GetDefaultReasoningEffort() string {
 }
 
 // GetModel returns the model identifier to use for API calls.
-// Uses GPT-5 mini with configurable reasoning effort.
+// Uses GPT-5.4 mini with configurable reasoning effort.
 func GetModel() string {
-	return "gpt-5-mini"
+	return "gpt-5.4-mini"
 }

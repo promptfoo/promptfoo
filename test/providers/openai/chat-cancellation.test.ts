@@ -38,7 +38,7 @@ afterEach(() => {
 describe('OpenAI-compatible Chat transport cancellation', () => {
   it('rejects a pre-aborted caller before preparation or dispatch', async () => {
     const signal = AbortSignal.abort();
-    const target = await load('openai:chat:o3');
+    const target = await load('openai:chat:gpt-5.5');
     const prepare = vi.fn(() => 'low');
     await expect(
       target.callApi('fixture', withEffort(prepare), { abortSignal: signal }),

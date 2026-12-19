@@ -216,7 +216,7 @@ Here's a simple example:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
 prompts:
   - Translate "{{input}}" to {{language}}
 tests:

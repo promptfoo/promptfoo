@@ -1,17 +1,17 @@
 ---
 sidebar_label: DeepSeek Benchmark
-description: Compare DeepSeek V3.2 vs GPT-5 vs Llama 4 Maverick performance with custom benchmarks to evaluate code tasks and choose the optimal model for your needs
+description: Compare DeepSeek V3.2 vs GPT-5.5 vs Llama 4 Maverick performance with custom benchmarks to evaluate code tasks and choose the optimal model for your needs
 ---
 
-# DeepSeek vs GPT vs O3 vs Llama: Run a Custom Benchmark
+# DeepSeek vs GPT vs Llama: Run a Custom Benchmark {#deepseek-vs-gpt-vs-o3-vs-llama-run-a-custom-benchmark}
 
-Compare DeepSeek V3.2, OpenAI's GPT-5 and o3-mini, and Llama 4 Maverick on your own test cases. Promptfoo displays their outputs and assertion results side by side.
+Compare DeepSeek V3.2, OpenAI's GPT-5.5 and GPT-5.4 mini, and Llama 4 Maverick on your own test cases. Promptfoo displays their outputs and assertion results side by side.
 
 ## Requirements
 
 - A [supported Node.js version](/docs/installation#nodejs-runtime-support)
 - OpenRouter API access for DeepSeek and Llama (set `OPENROUTER_API_KEY`)
-- OpenAI API access for GPT-5 and o3-mini (set `OPENAI_API_KEY`)
+- OpenAI API access for GPT-5.5 and GPT-5.4 mini (set `OPENAI_API_KEY`)
 
 ## Step 1: Project Setup
 
@@ -27,21 +27,15 @@ cd deepseek-benchmark
 Edit your `promptfooconfig.yaml` to include the four models:
 
 ```yaml title="promptfooconfig.yaml"
+prompts:
+  - '{{input}}'
 providers:
-  - 'openai:gpt-5'
-  - 'openai:o3-mini'
-  - 'openrouter:meta-llama/llama-4-maverick'
-  - 'openrouter:deepseek/deepseek-v3.2'
-
-# Optional: Configure model parameters
-providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
     config:
-      temperature: 0.7
-      max_tokens: 1000
-  - id: openai:o3-mini
+      max_output_tokens: 1000
+  - id: openai:gpt-5.4-mini
     config:
-      max_tokens: 1000
+      max_output_tokens: 1000
   - id: openrouter:meta-llama/llama-4-maverick
     config:
       temperature: 0.7
@@ -133,8 +127,8 @@ Here's how these models compare based on public benchmarks:
 | Model            | Architecture | Parameters | Key Strengths                              |
 | ---------------- | ------------ | ---------- | ------------------------------------------ |
 | DeepSeek-V3.2    | Sparse/MoE   | Unknown    | Strong reasoning, tool use, and code tasks |
-| GPT-5            | Unknown      | Unknown    | Consistent performance across tasks        |
-| o3-mini          | Unknown      | Unknown    | Reasoning and code tasks                   |
+| GPT-5.5          | Unknown      | Unknown    | Consistent performance across tasks        |
+| GPT-5.4 mini     | Unknown      | Unknown    | Reasoning and code tasks                   |
 | Llama 4 Maverick | MoE          | Unknown    | Strong open-weight general model           |
 
 However, your custom benchmark results may differ significantly based on your specific use case.
@@ -149,7 +143,5 @@ When choosing between these models, consider:
 4. **Cost Structure**: Model pricing will vary by providers, and providers are constantly driving down costs.
 
 ## Conclusion
-
-While public benchmarks show DeepSeek V3.2 performing strongly in reasoning-heavy tasks, GPT-5 maintaining strong general performance, o3 with strong reasoning performance, and Llama 4 Maverick offering a balanced open-weight option, your specific use case may yield different results.
 
 Remember that the best model for your application depends on your specific requirements, constraints, and use cases. Use this guide as a starting point to create a benchmark that truly matters for your application.
