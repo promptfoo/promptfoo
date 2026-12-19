@@ -60,7 +60,7 @@ When reviewing an eval, there are also multiple ways that you can export the res
 - **Export to JSON**: Export the eval results as a JSON file.
 - **Download Burp Suite Payloads**: Download the adversarial probes as payloads that can be imported into Burp Suite.
 - **Download DPO JSON**: Download the eval results as a DPO JSON file.
-- **Download Human Eval Test YAML**: Evaluate the eval results for performance in code-related tasks.
+- **Download Human Eval Test YAML**: Export outputs and pass/fail labels as [test cases for checking a judge](/docs/usage/web-ui#human-eval-yaml).
 - **Download the failed test config**: Download a configuration file containing only the failed tests to focus on fixing just the tests that need attention.
 
 ![Export options demonstration](/img/enterprise-docs/export-results.gif)
