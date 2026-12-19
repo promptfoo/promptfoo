@@ -1,11 +1,16 @@
-import { type categoryAliases, categoryAliasesReverse } from '@promptfoo/redteam/constants';
+import {
+  type categoryAliases,
+  categoryAliasesReverse,
+  displayNameOverrides,
+  subCategoryDescriptions,
+} from '@promptfoo/redteam/constants';
 import {
   deserializePolicyIdFromMetric,
   isPolicyMetric,
 } from '@promptfoo/redteam/plugins/policy/utils';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
 
-// TODO(ian): Need a much easier way to get the pluginId (and strategyId) from a result
+export { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
 
 /**
  * Represents a test with metadata used in red team report components.
@@ -22,19 +27,28 @@ export interface TestWithMetadata {
   };
 }
 
-export function getStrategyIdFromTest(test: TestWithMetadata): string {
-  // Check metadata directly on test
-  if (test.metadata?.strategyId) {
-    return test.metadata.strategyId as string;
+export function getPromptDisplayString(prompt: string): string {
+  try {
+    const messages = JSON.parse(prompt);
+    if (Array.isArray(messages)) {
+      return messages[messages.length - 1]?.content || prompt;
+    }
+  } catch {
+    // Raw prompt strings are valid display input.
   }
+  return prompt;
+}
 
-  // Check metadata from test.result.testCase
-  if (test.result?.testCase?.metadata?.strategyId) {
-    return test.result.testCase.metadata.strategyId as string;
-  }
+export function getDisplayName(id: string): string {
+  return Object.prototype.hasOwnProperty.call(displayNameOverrides, id)
+    ? displayNameOverrides[id as keyof typeof displayNameOverrides] || id
+    : id;
+}
 
-  // Default fallback
-  return 'basic';
+export function getStrategyDescription(id: string): string {
+  return Object.prototype.hasOwnProperty.call(subCategoryDescriptions, id)
+    ? subCategoryDescriptions[id as keyof typeof subCategoryDescriptions] || ''
+    : '';
 }
 
 export function getPluginIdFromResult(result: EvaluateResult): string | null {

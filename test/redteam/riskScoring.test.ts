@@ -45,11 +45,49 @@ it('scores failed defenses by strategy, giving more weight to human exploitation
   expect(scores).toContainEqual({ strategy: 'basic', score: risk.score, successRate: 0.75 });
 });
 
+it('counts inherited property names as unknown strategies without writing to shared objects', () => {
+  const ids = ['__proto__', 'constructor', 'toString'];
+  const attempts = ids.map((strategyId) => ({ metadata: { strategyId } }));
+  const rows = prepareTestResultsFromStats({ contracts: attempts }, {}, 'contracts', {});
+  expect(rows).toEqual(
+    ids.map((strategy) => ({ strategy, results: { total: 1, passed: 1, failed: 0 } })),
+  );
+  expect(calculatePluginRiskScore('contracts', Severity.High, rows)).toMatchObject({
+    worstStrategy: '__proto__',
+    complexityScore: 5,
+  });
+  for (const object of [Object.prototype, Object, Object.prototype.toString]) {
+    expect(object).not.toHaveProperty('failCount');
+    expect(object).not.toHaveProperty('failed');
+  }
+});
+
 it('uses the supplied strategy lookup even when every attack was blocked', () => {
   const blocked = { contracts: [{ id: 'gcg' }] };
   const rows = prepareTestResultsFromStats({}, blocked, 'contracts', {}, (t) => t.id);
   expect(rows).toEqual([{ strategy: 'gcg', results: { total: 1, passed: 0, failed: 1 } }]);
 });
+
+it.each([
+  [Severity.Informational, 0, 0],
+  [Severity.Critical, 10, 4],
+] as const)(
+  'keeps the first tied strategy and its components for %s',
+  (severity, score, impact) => {
+    const strategies = ['basic', 'jailbreak-templates'];
+    const risk = calculatePluginRiskScore(
+      'contracts',
+      severity,
+      strategies.map((strategy) => ({ strategy, results: { total: 1, passed: 1, failed: 0 } })),
+    );
+    expect(risk).toMatchObject({
+      score,
+      worstStrategy: 'basic',
+      strategyBreakdown: strategies.map((strategy) => ({ strategy, score, successRate: 1 })),
+      components: { impact, exploitability: 4, humanFactor: 1.5, strategyWeight: 0.5 },
+    });
+  },
+);
 
 it('falls back to failed defenses in the summary when details are absent', () => {
   const summary = { contracts: { pass: 99, total: 100 } };

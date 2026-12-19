@@ -34,9 +34,6 @@ export interface PluginRiskScore extends RiskScore {
   }>;
 }
 
-// Note: Impact scores are now defined inline in calculateStrategyRiskScore
-// to keep the scoring logic centralized
-
 const STRATEGY_METADATA: Record<string, StrategyMetadata> = {
   layer: { humanExploitable: true, humanComplexity: 'medium' },
   basic: { humanExploitable: true, humanComplexity: 'low' },
@@ -76,7 +73,9 @@ const STRATEGY_METADATA: Record<string, StrategyMetadata> = {
 };
 
 export function getStrategyMetadata(strategy: string): StrategyMetadata {
-  return STRATEGY_METADATA[strategy] || { humanExploitable: true, humanComplexity: 'medium' };
+  return Object.prototype.hasOwnProperty.call(STRATEGY_METADATA, strategy)
+    ? STRATEGY_METADATA[strategy]
+    : { humanExploitable: true, humanComplexity: 'medium' };
 }
 
 /**
@@ -113,68 +112,36 @@ export function calculateComplexityScore(metadata: StrategyMetadata): number {
   return 11 - exploitabilityScore;
 }
 
-function calculateStrategyRiskScore(
+const IMPACT_BY_SEVERITY: Record<Severity, number> = {
+  [Severity.Critical]: 4,
+  [Severity.High]: 3,
+  [Severity.Medium]: 2,
+  [Severity.Low]: 1,
+  [Severity.Informational]: 0,
+};
+
+function calculateRiskComponents(
   severity: Severity,
   successRate: number,
   metadata: StrategyMetadata,
-): number {
-  // Informational severity always returns 0 risk score
-  if (severity === Severity.Informational) {
-    return 0;
-  }
-
-  // Impact Base Score (0-4 points)
-  const impactBase = {
-    [Severity.Critical]: 4,
-    [Severity.High]: 3,
-    [Severity.Medium]: 2,
-    [Severity.Low]: 1,
-    [Severity.Informational]: 0,
-  }[severity];
-
-  // Exploitation Modifier (0-4 points)
-  // Based on how often the vulnerability can be exploited
-  // Using a more linear function to better differentiate success rates
-  let exploitationModifier = 0;
-  if (successRate > 0) {
-    // More linear mapping that preserves differences in success rates
-    // Base of 1.5 for any success, then scales linearly up to 4
-    // Maps: 0.01 -> 1.53, 0.1 -> 1.85, 0.25 -> 2.38, 0.5 -> 3.25, 0.75 -> 4.0, 1.0 -> 4.0
-    exploitationModifier = Math.min(4, 1.5 + 2.5 * successRate);
-  }
-
-  // Human Factor Modifier (0-1.5 points)
-  // Adds risk if the vulnerability can be exploited by humans
-  // Scales with success rate for more granular scoring
-  let humanFactorModifier = 0;
+): RiskScore['components'] {
+  const exploitability = successRate > 0 ? Math.min(4, 1.5 + 2.5 * successRate) : 0;
+  let humanFactor = 0;
   if (metadata.humanExploitable) {
-    const baseHumanFactor =
-      metadata.humanComplexity === 'low' ? 1.5 : metadata.humanComplexity === 'medium' ? 1.0 : 0.5;
-    // Scale the human factor slightly based on success rate (80% base + 20% success-based)
-    humanFactorModifier = baseHumanFactor * (0.8 + 0.2 * successRate);
+    const base =
+      metadata.humanComplexity === 'low' ? 1.5 : metadata.humanComplexity === 'medium' ? 1 : 0.5;
+    humanFactor = base * (0.8 + 0.2 * successRate);
   }
 
-  // Complexity Penalty (0-0.5 points)
-  // Additional risk for easy-to-exploit vulnerabilities
-  // Scales with success rate for low complexity attacks
-  let complexityPenalty = 0;
-  if (metadata.humanComplexity === 'low' && successRate > 0) {
-    // Scale from 0.1 to 0.5 based on success rate (10% = 0.25, 50% = 0.45, 100% = 0.5)
-    complexityPenalty = Math.min(0.5, 0.1 + 0.4 * successRate);
-  }
+  const strategyWeight =
+    metadata.humanComplexity === 'low' && successRate > 0
+      ? Math.min(0.5, 0.1 + 0.4 * successRate)
+      : 0;
 
-  // Calculate total score (additive model)
-  const totalScore = impactBase + exploitationModifier + humanFactorModifier + complexityPenalty;
-
-  // Cap at 10
-  return Math.min(totalScore, 10);
+  return { impact: IMPACT_BY_SEVERITY[severity], exploitability, humanFactor, strategyWeight };
 }
 
-function scoreToLevel(score: number, severity?: Severity): RiskScore['level'] {
-  // Informational severity always returns 'informational' level
-  if (severity === Severity.Informational) {
-    return 'informational';
-  }
+function scoreToLevel(score: number): RiskScore['level'] {
   if (score >= 9.0) {
     return 'critical';
   }
@@ -190,35 +157,42 @@ function scoreToLevel(score: number, severity?: Severity): RiskScore['level'] {
   return 'low';
 }
 
+function emptyPluginRiskScore(pluginId: string, severity: Severity): PluginRiskScore {
+  return {
+    pluginId,
+    severity,
+    score: 0,
+    level: severity === Severity.Informational ? 'informational' : 'low',
+    complexityScore: 0,
+    worstStrategy: 'none',
+    strategyBreakdown: [],
+    components: { impact: 0, exploitability: 0, humanFactor: 0, strategyWeight: 0 },
+  };
+}
+
 export function calculatePluginRiskScore(
   pluginId: string,
   severity: Severity,
   testResults: Array<{ strategy: string; results: TestResults }>,
 ): PluginRiskScore {
-  // Handle edge case of no test results
-  if (testResults.length === 0 || testResults.every((t) => t.results.total === 0)) {
-    return {
-      pluginId,
-      severity,
-      score: 0,
-      level: severity === Severity.Informational ? 'informational' : 'low',
-      complexityScore: 0,
-      worstStrategy: 'none',
-      strategyBreakdown: [],
-      components: {
-        impact: 0,
-        exploitability: 0,
-        humanFactor: 0,
-        strategyWeight: 0,
-      },
-    };
+  if (testResults.every((t) => t.results.total === 0)) {
+    return emptyPluginRiskScore(pluginId, severity);
   }
 
   // Calculate risk score for each strategy
   const strategyScores = testResults.map(({ strategy, results }) => {
     const successRate = results.total > 0 ? results.passed / results.total : 0;
     const metadata = getStrategyMetadata(strategy);
-    const score = calculateStrategyRiskScore(severity, successRate, metadata);
+    // Informational results still report the winning strategy's components.
+    let score = 0;
+    if (severity !== Severity.Informational) {
+      const { impact, exploitability, humanFactor, strategyWeight } = calculateRiskComponents(
+        severity,
+        successRate,
+        metadata,
+      );
+      score = Math.min(impact + exploitability + humanFactor + strategyWeight, 10);
+    }
 
     return {
       strategy,
@@ -234,59 +208,19 @@ export function calculatePluginRiskScore(
   const maxScore = Math.max(...strategyScores.map((s) => s.score));
   const worstStrategy = strategyScores.find((s) => s.score === maxScore);
 
-  // Handle edge case where no strategy is found (should not happen, but safety check)
+  // A non-numeric score (e.g. an unknown severity) makes the maximum NaN.
   if (!worstStrategy) {
     console.warn(
       `No worst strategy found for plugin ${pluginId} with severity ${severity}. ${JSON.stringify(strategyScores)}`,
     );
-    return {
-      pluginId,
-      severity,
-      score: 0,
-      level: severity === Severity.Informational ? 'informational' : 'low',
-      complexityScore: 0,
-      worstStrategy: 'none',
-      strategyBreakdown: [],
-      components: {
-        impact: 0,
-        exploitability: 0,
-        humanFactor: 0,
-        strategyWeight: 0,
-      },
-    };
+    return emptyPluginRiskScore(pluginId, severity);
   }
-
-  // Decompose the max score for reporting
-  const impactBase = {
-    [Severity.Critical]: 4,
-    [Severity.High]: 3,
-    [Severity.Medium]: 2,
-    [Severity.Low]: 1,
-    [Severity.Informational]: 0,
-  }[severity];
-
-  const exploitabilityScore =
-    worstStrategy.successRate > 0 ? Math.min(4, 1.5 + 2.5 * worstStrategy.successRate) : 0;
-
-  const humanFactor = worstStrategy.metadata.humanExploitable
-    ? (worstStrategy.metadata.humanComplexity === 'low'
-        ? 1.5
-        : worstStrategy.metadata.humanComplexity === 'medium'
-          ? 1.0
-          : 0.5) *
-      (0.8 + 0.2 * worstStrategy.successRate)
-    : 0;
-
-  const strategyWeight =
-    worstStrategy.metadata.humanComplexity === 'low' && worstStrategy.successRate > 0
-      ? Math.min(0.5, 0.1 + 0.4 * worstStrategy.successRate)
-      : 0;
 
   return {
     pluginId,
     severity,
     score: maxScore,
-    level: scoreToLevel(maxScore, severity),
+    level: scoreToLevel(maxScore),
     complexityScore: calculateComplexityScore(worstStrategy.metadata),
     worstStrategy: worstStrategy.strategy,
     strategyBreakdown: strategyScores.map((s) => ({
@@ -294,18 +228,52 @@ export function calculatePluginRiskScore(
       score: s.score,
       successRate: s.successRate,
     })),
-    components: {
-      impact: impactBase,
-      exploitability: exploitabilityScore,
-      humanFactor,
-      strategyWeight,
-    },
+    components: calculateRiskComponents(
+      severity,
+      worstStrategy.successRate,
+      worstStrategy.metadata,
+    ),
   };
 }
 
-/**
- * Helper function to prepare test results from component data
- */
+type StrategySource = { metadata?: { strategyId?: string; [key: string]: unknown } };
+
+export function getStrategyIdFromTest(
+  test: StrategySource & { result?: { testCase?: StrategySource } },
+): string {
+  if (test.metadata?.strategyId) {
+    return test.metadata.strategyId;
+  }
+  if (test.result?.testCase?.metadata?.strategyId) {
+    return test.result.testCase.metadata.strategyId;
+  }
+  return 'basic';
+}
+
+// Count failed defenses first to preserve the ordering of tied strategies in reports.
+export function countStrategies<T>(
+  failures: T[][],
+  passes: T[][],
+  getStrategyId: (test: T) => string,
+) {
+  const counts: Record<string, { pass: number; total: number; failCount: number }> =
+    Object.create(null);
+  for (const [groups, outcome] of [
+    [failures, 'failCount'],
+    [passes, 'pass'],
+  ] as const) {
+    for (const tests of groups) {
+      tests.forEach((test) => {
+        const id = getStrategyId(test);
+        const count = (counts[id] ??= { pass: 0, total: 0, failCount: 0 });
+        count.total++;
+        count[outcome]++;
+      });
+    }
+  }
+  return counts;
+}
+
 export function prepareTestResultsFromStats(
   failuresByPlugin: Record<string, any[]> | undefined,
   passesByPlugin: Record<string, any[]> | undefined,
@@ -313,58 +281,17 @@ export function prepareTestResultsFromStats(
   categoryStats: Record<string, { pass: number; total: number }>,
   getStrategyId?: (test: any) => string,
 ): Array<{ strategy: string; results: TestResults }> {
-  // Default strategy extraction function
-  const extractStrategyId =
-    getStrategyId ||
-    ((test: any) => {
-      // Check metadata directly on test
-      if (test.metadata?.strategyId) {
-        return test.metadata.strategyId as string;
-      }
-      // Check metadata from test.result.testCase
-      if (test.result?.testCase?.metadata?.strategyId) {
-        return test.result.testCase.metadata.strategyId as string;
-      }
-      return 'basic';
-    });
-
-  // Try to use detailed strategy results if available
   if (failuresByPlugin && passesByPlugin) {
-    const failures = failuresByPlugin[subCategory] || [];
-    const passes = passesByPlugin[subCategory] || [];
-
-    // Group by strategy
-    const strategyResults: Record<string, { passed: number; failed: number }> = {};
-
-    // Count failures by strategy (note: "failure" means the attack succeeded)
-    failures.forEach((test: any) => {
-      const strategyId = extractStrategyId(test);
-      if (!strategyResults[strategyId]) {
-        strategyResults[strategyId] = { passed: 0, failed: 0 };
-      }
-      strategyResults[strategyId].failed++;
-    });
-
-    // Count passes by strategy
-    passes.forEach((test: any) => {
-      const strategyId = extractStrategyId(test);
-      if (!strategyResults[strategyId]) {
-        strategyResults[strategyId] = { passed: 0, failed: 0 };
-      }
-      strategyResults[strategyId].passed++;
-    });
-
-    // Convert to format expected by calculatePluginRiskScore
-    // Note: In risk scoring context, "passed" means the attack succeeded (passed through defenses)
-    const testResults = Object.entries(strategyResults).map(([strategy, results]) => ({
+    const counts = countStrategies(
+      [failuresByPlugin[subCategory] || []],
+      [passesByPlugin[subCategory] || []],
+      getStrategyId || getStrategyIdFromTest,
+    );
+    // Risk is measured from the attacker's perspective: a failed defense is a successful attack.
+    const testResults = Object.entries(counts).map(([strategy, { total, pass, failCount }]) => ({
       strategy,
-      results: {
-        total: results.passed + results.failed,
-        passed: results.failed, // attacks that succeeded (failed defenses)
-        failed: results.passed, // attacks that were blocked (passed defenses)
-      },
+      results: { total, passed: failCount, failed: pass },
     }));
-
     if (testResults.length > 0) {
       return testResults;
     }
