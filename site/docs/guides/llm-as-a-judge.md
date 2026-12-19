@@ -795,6 +795,48 @@ If holdout agreement is significantly lower than development agreement, your rub
 - Alert if mean score shifts by more than 0.1
 - Review 10 samples when drift is detected
 
+#### How many judge passes could be wrong?
+
+Suppose the judge passed 20 answers. Reviewers checked 10 and found one error. The other 10 could contain zero to 10 more errors, so **5% to 55%** of the 20 passes could be wrong. A 10% error limit is still unresolved.
+
+Use one result per test and one rubric per result. Before running the eval, give each test a unique string in `metadata.case_id`. Save human verdicts for reviewed passes in `reviews.json`, for example `{"case-1": "fail", "case-2": "pass"}`. Omit pending IDs. Run this alongside the JSON export from [Step 4](#step-4-run-and-measure-agreement):
+
+```python
+import json
+from pathlib import Path
+
+rows = json.loads(Path("results.json").read_text())["results"]["results"]
+reviews = json.loads(Path("reviews.json").read_text())
+case_ids = set()
+passes = set()
+unjudged = 0
+for row in rows:
+    case_id = (row.get("metadata") or {}).get("case_id")
+    if not isinstance(case_id, str) or not case_id.strip() or case_id in case_ids:
+        raise ValueError("Each test needs a unique, nonempty string case_id")
+    case_ids.add(case_id)
+    grade = row.get("gradingResult") or {}
+    parts = [grade, *(grade.get("componentResults") or [])]
+    if (
+        row.get("failureReason") == 2
+        or not isinstance(grade.get("pass"), bool)
+        or any((part.get("metadata") or {}).get("graderError") for part in parts)
+    ):
+        unjudged += 1
+    elif grade["pass"]:
+        passes.add(case_id)
+
+if reviews.keys() - passes or set(reviews.values()) - {"pass", "fail"}:
+    raise ValueError("Expected pass/fail reviews for judge passes in this run")
+errors = list(reviews.values()).count("fail")
+pending = len(passes) - len(reviews)
+print(f"{unjudged} unjudged, {len(passes)} passes, {pending} pending")
+if passes:
+    print(f"Error range: {errors / len(passes):.1%} to {(errors + pending) / len(passes):.1%}")
+```
+
+These bounds cover this batch only. Each additional review narrows the range by one answer.
+
 ## Multi-judge voting
 
 Single judges have variance. Use multiple judges to reduce it.
