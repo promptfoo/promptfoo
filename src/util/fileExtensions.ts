@@ -3,6 +3,10 @@ export {
   isAudioFile,
   isImageFile,
   isJavascriptFile,
+  isPythonFile,
   isVideoFile,
   JAVASCRIPT_EXTENSIONS,
+  normalizeWindowsFileUrlPath,
+  parseExecutableFileReference,
+  parsePythonFileReference,
 } from '../validation/fileExtensions';

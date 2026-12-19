@@ -15,13 +15,15 @@ import {
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
-import { isJavascriptFile } from './fileExtensions';
+import { isJavascriptFile, isPythonFile, parseExecutableFileReference } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+
+export { isPythonFile } from './fileExtensions';
 
 export { localFilePath };
 
@@ -84,6 +86,30 @@ export async function pathExists(filePath: string): Promise<boolean> {
     }
     throw err;
   }
+}
+
+/** Checks a path against the active configuration directory. */
+function fileExistsAtBasePath(filePath: string): boolean {
+  return fs.existsSync(path.resolve(cliState.basePath || process.cwd(), filePath));
+}
+
+/** Matches a provider script extension after resolving its optional selector. */
+export function matchesScriptFileExtension(reference: string, fileExtension: string): boolean {
+  // Go has priority even when the suffix is also a Ruby or Python selector.
+  if (fileExtension === 'go') {
+    return reference.endsWith('.go') || reference.includes('.go:');
+  }
+  const { filePath } = parseExecutableFileReference(reference, {
+    fileExists: fileExistsAtBasePath,
+  });
+  if (fileExtension === 'py') {
+    // Only a literal lowercase .py selector has legacy precedence over Ruby.
+    return (
+      isPythonFile(filePath, { reference: true }) ||
+      (filePath.endsWith('.rb') && reference.endsWith('.py'))
+    );
+  }
+  return filePath.endsWith(`.${fileExtension}`);
 }
 
 /**
@@ -195,11 +221,13 @@ export function maybeLoadFromExternalFile(
   // Parse the file URL to extract file path and function name using existing utility
   // This handles colon splitting correctly, including Windows drive letters (C:\path)
   const { filePath: cleanPath, functionName } = parseFileUrl(renderedFilePath);
+  const isExecutableFile =
+    isPythonFile(cleanPath, { reference: true }) || isJavascriptFile(cleanPath);
 
   // In assertion contexts, always preserve Python/JS file references
   // This prevents premature dereferencing of assertion files that should be
   // handled by the assertion system, not the generic config loader
-  if (context === 'assertion' && (cleanPath.endsWith('.py') || isJavascriptFile(cleanPath))) {
+  if (context === 'assertion' && isExecutableFile) {
     logger.debug(`Preserving Python/JS file reference in assertion context: ${renderedFilePath}`);
     return renderedFilePath;
   }
@@ -216,7 +244,7 @@ export function maybeLoadFromExternalFile(
   // For Python/JS files with function names, return the original string unchanged
   // to allow the assertion system to handle function loading at execution time.
   // This prevents premature file existence checks that would fail for function references.
-  if (functionName && (cleanPath.endsWith('.py') || isJavascriptFile(cleanPath))) {
+  if (functionName && isExecutableFile) {
     return renderedFilePath;
   }
 
@@ -298,7 +326,7 @@ export function maybeLoadConfigFromExternalFile(
         key === 'value' &&
         'type' in config &&
         typeof config.type === 'string' &&
-        (config.type === 'python' || config.type === 'javascript');
+        ['python', 'not-python', 'javascript', 'not-javascript'].includes(config.type);
 
       // Detect vars contexts: if we're processing a 'vars' key, switch to vars context
       // This preserves file:// glob patterns for test case expansion
@@ -335,12 +363,25 @@ export function maybeLoadConfigFromExternalFile(
 export function parsePathOrGlob(basePath: string, promptPath: string, labelBasePath?: string) {
   const sourcePath = localFilePath(promptPath);
   const resolved = path.resolve(basePath, sourcePath);
-  const { filePath: filename, functionName } = parsePromptScriptPath(
+  const { filePath: parsedFilename, functionName } = parsePromptScriptPath(
     relativeFilePath(basePath, resolved),
+    basePath,
   );
   // Across Windows drives, path.relative returns the absolute target.
-  const filePath = safeJoin(basePath, filename);
+  let filename = parsedFilename;
 
+  if (isPythonFile(filename) && path.extname(filename) !== '.py') {
+    const extension = path.extname(filename);
+    const lowercaseFilename = `${filename.slice(0, -extension.length)}.py`;
+    if (
+      !fs.lstatSync(safeJoin(basePath, filename), { throwIfNoEntry: false }) &&
+      fs.existsSync(safeJoin(basePath, lowercaseFilename))
+    ) {
+      filename = lowercaseFilename;
+    }
+  }
+
+  const filePath = safeJoin(basePath, filename);
   // verify that filename without function exists
   let stats;
   try {
@@ -502,7 +543,9 @@ export async function maybeLoadToolsFromExternalFile(
   // Check if this is a Python/JS file reference with function name
   // These need special handling to execute the function and get the result
   if (typeof rendered === 'string' && rendered.startsWith('file://')) {
-    const { filePath, functionName } = parseFileUrl(rendered);
+    const { filePath, functionName } = parseFileUrl(rendered, {
+      basePath: cliState.basePath || process.cwd(),
+    });
 
     if (functionName && (filePath.endsWith('.py') || isJavascriptFile(filePath))) {
       // Execute the function to get tool definitions

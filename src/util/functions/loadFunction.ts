@@ -5,7 +5,13 @@ import cliState from '../../cliState';
 import { importModule } from '../../esm';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
-import { isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../fileExtensions';
+import {
+  isJavascriptFile,
+  isPythonFile,
+  JAVASCRIPT_EXTENSIONS,
+  normalizeWindowsFileUrlPath,
+  parseExecutableFileReference,
+} from '../fileExtensions';
 
 export const functionCache: Record<string, Function> = {};
 
@@ -38,7 +44,7 @@ export async function loadFunction<T extends Function>({
     return functionCache[cacheKey] as T;
   }
 
-  if (!isJavascriptFile(resolvedPath) && !resolvedPath.endsWith('.py')) {
+  if (!isJavascriptFile(resolvedPath) && !isPythonFile(resolvedPath)) {
     throw new Error(
       `File must be a JavaScript (${JAVASCRIPT_EXTENSIONS.join(', ')}) or Python (.py) file`,
     );
@@ -87,34 +93,21 @@ export async function loadFunction<T extends Function>({
   }
 }
 
-// Matches the leading slash + Windows drive prefix from canonical `file:///C:/...`
-// URLs (e.g. `/C:/` or `/C:\`). Only stripped on Windows so POSIX paths that
-// legitimately start with `/X:` (a directory literally named `X:`) are preserved.
-const WIN32_DRIVE_PREFIX = /^\/[A-Za-z]:[\\/]/;
-
-function normalizeFilePath(filePath: string): string {
-  if (process.platform === 'win32' && WIN32_DRIVE_PREFIX.test(filePath)) {
-    return filePath.slice(1);
-  }
-  return filePath;
-}
-
 /** Gets the local path, preserving any export selector for the caller. */
 export function localFilePath(reference: string): string {
   return reference.startsWith('file://')
-    ? normalizeFilePath(reference.slice('file://'.length))
+    ? normalizeWindowsFileUrlPath(reference.slice('file://'.length), process.platform)
     : reference;
 }
 
 /**
  * Extracts the file path and optional function name from a `file://` URL.
  *
- * Splits at the **last** `:` rather than the first so Windows drive-letter
- * prefixes (`C:`, `D:`, ...) are preserved in `filePath`. The `lastColonIndex
- * > 1` guard prevents splitting at a leading drive-letter colon (`file://C:`
- * with no function name) or at the empty-path edge case (`file://:fn`). Only
- * JavaScript and Python callback files support the named-export suffix, so
- * colons in other valid POSIX paths remain part of the path.
+ * Uses the shared script-reference parser to preserve Windows drive letters
+ * and colons in filenames. For JavaScript, the rightmost supported file boundary
+ * separates the path from the export key, whose remaining colons are preserved.
+ * Only JavaScript and Python callback files support the named-export suffix,
+ * so colons in other valid POSIX paths remain part of the path.
  *
  * Examples:
  *   `file://callbacks.js`             → `{ filePath: 'callbacks.js' }`
@@ -127,31 +120,38 @@ export function localFilePath(reference: string): string {
  * @returns The file path and optional function name.
  * @throws If `fileUrl` does not start with `file://`.
  */
-export function parseFileUrl(fileUrl: string): { filePath: string; functionName?: string } {
+export function parseFileUrl(
+  fileUrl: string,
+  options: { basePath?: string } = {},
+): { filePath: string; functionName?: string } {
   if (!fileUrl.startsWith('file://')) {
     throw new Error('URL must start with file://');
   }
-  return splitScriptReference(localFilePath(fileUrl), ['.py']);
+  return parseExecutableFileReference(localFilePath(fileUrl), {
+    includeRuby: false,
+    fileExists:
+      options.basePath === undefined
+        ? undefined
+        : (candidate) => fs.existsSync(path.resolve(options.basePath!, candidate)),
+  });
 }
 
 /** Prompts and script providers can also select functions in Go and Ruby files. */
-export function parsePromptScriptPath(filePath: string) {
-  return splitScriptReference(filePath, ['.py', '.go', '.rb']);
-}
-
-function splitScriptReference(reference: string, extensions: readonly string[]) {
-  const separator = reference.lastIndexOf(':');
-  if (separator > 1) {
-    // Colons can be part of a POSIX path. Split only after a supported script extension.
+export function parsePromptScriptPath(reference: string, basePath?: string) {
+  const parsed = parseExecutableFileReference(reference, {
+    fileExists:
+      basePath === undefined
+        ? undefined
+        : (candidate) => fs.existsSync(path.resolve(basePath, candidate)),
+  });
+  if (!parsed.functionName) {
+    const separator = reference.lastIndexOf(':');
     const filePath = reference.slice(0, separator);
-    if (
-      isJavascriptFile(filePath) ||
-      extensions.some((extension) => filePath.endsWith(extension))
-    ) {
+    if (separator > 1 && filePath.endsWith('.go')) {
       return { filePath, functionName: reference.slice(separator + 1) };
     }
   }
-  return { filePath: reference };
+  return parsed;
 }
 
 /**

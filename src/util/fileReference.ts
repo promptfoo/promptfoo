@@ -5,7 +5,7 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isCallerAbortError, waitForPromiseWithAbort } from './fetch/requestSignal';
-import { isJavascriptFile } from './fileExtensions';
+import { isJavascriptFile, isPythonFile } from './fileExtensions';
 import { parseFileUrl } from './functions/loadFunction';
 import { loadYaml } from './yamlLoad';
 
@@ -22,7 +22,7 @@ export async function loadFileReference(
 ): Promise<any> {
   abortSignal?.throwIfAborted();
   // Parse file:// URL with Windows-aware path handling
-  const { filePath, functionName } = parseFileUrl(fileRef);
+  const { filePath, functionName } = parseFileUrl(fileRef, { basePath });
 
   // Resolve the absolute path
   const resolvedPath = path.resolve(basePath, filePath);
@@ -49,7 +49,7 @@ export async function loadFileReference(
         return typeof mod === 'function' ? mod() : mod;
       });
       return await waitForPromiseWithAbort(loading, abortSignal);
-    } else if (extension === '.py') {
+    } else if (isPythonFile(filePath, { reference: true })) {
       logger.debug(
         `Loading Python file: ${resolvedPath}, function: ${functionName || 'get_config'}`,
       );

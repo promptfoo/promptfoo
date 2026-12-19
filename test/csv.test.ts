@@ -1,7 +1,7 @@
 import { parse as parseBrowserCsv } from 'csv-parse/browser/esm/sync';
 import { parse as parseCsv } from 'csv-parse/sync';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { serializeObjectArrayAsCSV, testCaseFromCsvRow } from '../src/csv';
+import { assertionFromString, serializeObjectArrayAsCSV, testCaseFromCsvRow } from '../src/csv';
 import logger from '../src/logger';
 
 import type { CsvRow } from '../src/types/index';
@@ -212,4 +212,73 @@ it('round-trips generated variables containing commas, quotes, newlines and form
   expect(parseCsv(csv, { columns: true })).toEqual(vars);
   expect(csv.endsWith('\n')).toBe(true);
   expect(() => serializeObjectArrayAsCSV([])).toThrow('No variables to serialize');
+});
+
+it('should preserve a Python file reference from a CSV row', () => {
+  const result = testCaseFromCsvRow({
+    __expected: 'file://nested/grader.PY:check_output',
+  });
+
+  expect(result.assert?.[0]).toMatchObject({
+    type: 'python',
+    value: 'file://nested/grader.PY:check_output',
+  });
+});
+
+it.each([
+  'file://script.py',
+  'file://script.PY',
+  'file://nested.dir/script.Py',
+  'file:///tmp/script.pY',
+  'file://C:/path/script.PY',
+  String.raw`file://C:\path\script.PY`,
+  'file://path:with:colons/script.py',
+  'file://dir.py:segment/script.PY',
+  'file://fixtures#1/script.PY',
+  'file://C#/script.PY:fn',
+  'file://script.py:fn',
+  'file://script.PY:get_assert',
+  'file://script.PY:Check.run',
+  'file://script.PY:Class.py',
+  'file://script.PY:Class.js',
+  'file://script.PY:评分',
+])('should preserve a Python file reference case-insensitively: %s', (expected) => {
+  expect(assertionFromString(expected)).toEqual({
+    type: 'python',
+    value: expected,
+  });
+});
+
+it.each([
+  'file://script.pyi',
+  'file://script.PYTHON',
+  'file://script.py.bak',
+  'file://dir.py/readme.txt',
+  'file://dir.py:segment/readme.txt',
+  'file://script.py?raw=1',
+  'file://script.py#fragment',
+  'file://note.txt?handler=script.PY:fn',
+  'file://note.txt?handler=script.PY',
+  'file://note.txt#handler.PY',
+  'file://script.js:Class.py',
+  'file://script.rb:Validator.py',
+  'file://script.py:',
+  'file://script.py:fn:extra',
+  'http://script.py',
+  'ftp://script.py',
+])('should preserve a non-Python lookalike as an equality assertion: %s', (expected) => {
+  expect(assertionFromString(expected)).toEqual({
+    type: 'equals',
+    value: expected,
+  });
+});
+
+it.each([
+  ['python:file://script.PY:check', 'python'],
+  ['not-python:file://script.PY:check', 'not-python'],
+])('should preserve an explicit %s file reference', (expected, type) => {
+  expect(assertionFromString(expected)).toEqual({
+    type,
+    value: 'file://script.PY:check',
+  });
 });

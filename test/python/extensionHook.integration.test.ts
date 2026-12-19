@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { runExtensionHook } from '../../src/evaluatorHelpers';
 import { createMockProvider } from '../factories/provider';
 
@@ -48,6 +50,19 @@ describe('Python extension hooks', () => {
     expect(nestedRubric.provider).toBe(judge);
     expect(original.provider).toBe(target);
     expect(original.assert?.[0]).toBe(rubric);
+  });
+
+  it('retains the provider and scorer through a mixed-case Python hook', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-hook-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'hooks.Py');
+    fs.writeFileSync(file, 'def beforeEach(context, opts):\n    return context\n');
+    const provider = createMockProvider({ id: 'target' });
+    const { test } = await runExtensionHook([`file://${file}:beforeEach`], 'beforeEach', {
+      test: { provider, assertScoringFunction: scorer },
+    });
+    expect(test.provider).toBe(provider);
+    expect(test.assertScoringFunction).toBe(scorer);
   });
 
   it('keeps an edited target, a replacement grader and a deleted scorer', async () => {

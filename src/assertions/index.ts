@@ -34,7 +34,7 @@ import {
   type TraceData,
   type VarValue,
 } from '../types/index';
-import { isJavascriptFile } from '../util/fileExtensions';
+import { isJavascriptFile, isPythonFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
@@ -513,9 +513,9 @@ async function runAssertionInternal({
           );
         }
         logger.debug(`Javascript script ${filePath} output: ${valueFromScript}`);
-      } else if (filePath.endsWith('.py') || filePath.endsWith('.rb')) {
+      } else if (isPythonFile(filePath, { reference: true }) || filePath.endsWith('.rb')) {
         try {
-          const runScript = filePath.endsWith('.py')
+          const runScript = isPythonFile(filePath, { reference: true })
             ? runPython
             : (await import('../ruby/rubyUtils.js')).runRuby;
           valueFromScript = await runScript<ValueFromScriptType>(

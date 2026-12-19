@@ -23,6 +23,7 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
 import {
+  isPythonFile,
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
   pathExists,
@@ -2037,7 +2038,7 @@ export class HttpProvider implements ApiProvider {
     invariant(cacheKey, 'File auth cache key should be defined');
 
     const { filePath, functionName } = parseFileAuthReference(this.config.auth.path);
-    const defaultFunctionName = filePath.endsWith('.py') ? 'get_auth' : 'default';
+    const defaultFunctionName = isPythonFile(filePath) ? 'get_auth' : 'default';
 
     try {
       logger.debug(

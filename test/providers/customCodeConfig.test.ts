@@ -36,6 +36,11 @@ describe('portable custom code provider routing', () => {
     expect(CustomCodeProviderOptionsInputSchema.safeParse({ id }).success).toBe(false);
   });
 
+  it.each(['PY', 'Py', 'pY'])('keeps a Ruby method ending in .%s on Ruby', async (suffix) => {
+    const [loaded] = await loadApiProviders([{ id: `file://agent.rb:Agent.${suffix}` }]);
+    expect(loaded).toBeInstanceOf(RubyProvider);
+  });
+
   it('excludes file IDs interpreted as provider config files before script dispatch', async () => {
     const id = 'file://missing.py:Agent.json';
     await expect(loadApiProviders([{ id }])).rejects.toThrow('Failed to load provider config');
