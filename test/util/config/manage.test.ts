@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { load } from 'js-yaml';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import cliState from '../../../src/cliState';
 import {
@@ -11,6 +10,7 @@ import {
   setConfigDirectoryPath,
 } from '../../../src/util/config/manage';
 import { writePromptfooConfig } from '../../../src/util/config/writer';
+import { loadYaml } from '../../../src/util/yamlLoad';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
 let directory: string;
@@ -80,7 +80,8 @@ it('writes an ordered, annotated config with serializable fields and returns the
     '# generated',
     '# plugins: two',
   ]);
-  const saved = load(yaml) as object;
+  const saved = loadYaml(yaml);
+  expect.assert(saved !== null && typeof saved === 'object');
   const keys = ['description', 'prompts', 'providers', 'defaultTest', 'tests', 'outputPath'];
   expect(Object.keys(saved)).toEqual(keys);
   expect(saved).toEqual({ ...config, providers: ['echo'] });
@@ -95,5 +96,21 @@ it('writes a schema even for an empty document without optional headers', () => 
   expect(yaml.split('\n')[0]).toBe(
     '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json',
   );
-  expect(load(yaml)).toEqual({});
+  expect(loadYaml(yaml)).toEqual({});
+});
+
+it('preserves marker-like keys and date-looking or multiline strings when saving YAML', () => {
+  const file = path.join(directory, 'text-values.yaml');
+  const vars = {
+    '---': 'document start',
+    '...': 'document end',
+    name: '2026-02-30',
+    anotherDate: '2026-13-01',
+    markers: ['---', '...'],
+    multiline: ' first line\n \nlast line  \n',
+    whitespace: ' \n  \n',
+  };
+  const config = { tests: [{ vars }] };
+  writePromptfooConfig(config, file);
+  expect(loadYaml(fs.readFileSync(file, 'utf8'))).toEqual(config);
 });
