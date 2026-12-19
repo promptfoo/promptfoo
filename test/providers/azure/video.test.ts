@@ -154,6 +154,30 @@ describe('Azure video generation', () => {
     }
   });
 
+  it('keeps prompt-level API version and headers through polling and download', async () => {
+    const p = provider({ apiVersion: 'default', headers: { 'X-Route': 'default' } });
+    create();
+    complete();
+    download('video bytes');
+
+    const result = await p.callApi('Clouds', {
+      prompt: {
+        raw: 'Clouds',
+        label: 'Clouds',
+        config: { apiVersion: 'override', headers: { 'X-Route': 'studio' } },
+      },
+      vars: {},
+    });
+
+    expect(result.video?.id).toBe('render-42');
+    expect(http).toHaveBeenCalledTimes(3);
+    for (const [request] of http.mock.calls) {
+      expect(new URL(request.url).searchParams.get('api-version')).toBe('override');
+      expect(request.headers.get('X-Route')).toBe('studio');
+      expect(request.headers.get('api-key')).toBe('key');
+    }
+  });
+
   it('supports the Azure sizes and durations', () => {
     for (const [width, height] of [
       [480, 480],
