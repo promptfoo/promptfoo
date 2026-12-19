@@ -11,6 +11,7 @@ import {
 } from '../../database/tables';
 import logger from '../../logger';
 import { BlobsSchemas } from '../../types/api/blobs';
+import { sendMediaBytes } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
@@ -499,8 +500,6 @@ blobsRouter.get('/:hash', async (req: Request, res: Response): Promise<void> => 
     res.setHeader('Content-Disposition', 'attachment');
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Length', (blob.metadata.sizeBytes ?? asset.sizeBytes).toString());
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-  res.setHeader('Accept-Ranges', 'none');
-  res.send(dataResult.data);
+  sendMediaBytes(req, res, dataResult.data);
 });
