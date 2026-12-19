@@ -151,6 +151,34 @@ function parseExternalFileContents(contents: string, filePath: string) {
   return contents;
 }
 
+function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
+  // Only the reference is a pattern. Even brace sets in the base directory are literal.
+  const pattern = path.resolve(
+    escapeGlob(basePath, { windowsPathsNoEscape: true, magicalBraces: true }),
+    relativeFilePath(basePath, resolvedPath),
+  );
+  const matches = globSync(pattern, { windowsPathsNoEscape: true });
+  if (matches.length === 0) {
+    throw new Error(`No files found matching pattern: ${resolvedPath}`);
+  }
+
+  return matches.flatMap((file): unknown => {
+    let contents: string;
+    try {
+      contents = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        logger.debug(`File disappeared during glob expansion: ${file}`);
+        return [];
+      }
+      throw error;
+    }
+    const parsed = parseExternalFileContents(contents, file);
+    // Empty YAML contributes no rows. JSON null is a value.
+    return (file.endsWith('.yaml') || file.endsWith('.yml')) && parsed == null ? [] : parsed;
+  });
+}
+
 interface ExternalFileLoadOptions {
   /** The caller already rendered the path; do not evaluate templates introduced by its values. */
   skipPathRendering?: boolean;
@@ -177,16 +205,10 @@ export function maybeLoadFromExternalFile(
   options?: ExternalFileLoadOptions,
 ) {
   if (Array.isArray(filePath)) {
-    return filePath.map((path) => {
-      const content: any = maybeLoadFromExternalFile(path, context, options);
-      return content;
-    });
+    return filePath.map((item): unknown => maybeLoadFromExternalFile(item, context, options));
   }
 
-  if (typeof filePath !== 'string') {
-    return filePath;
-  }
-  if (!filePath.startsWith('file://')) {
+  if (typeof filePath !== 'string' || !filePath.startsWith('file://')) {
     return filePath;
   }
 
@@ -229,75 +251,30 @@ export function maybeLoadFromExternalFile(
   // Named scripts returned above. For other files a colon belongs to the path.
   const pathToUse = functionName ? renderedFilePath.slice('file://'.length) : cleanPath;
 
-  const resolvedPath = path.resolve(cliState.basePath || '', pathToUse);
+  const basePath = path.resolve(cliState.basePath || '');
+  const resolvedPath = path.resolve(basePath, pathToUse);
 
-  // Check if the path contains glob patterns
   if (!fs.existsSync(resolvedPath) && hasMagic(pathToUse, { windowsPathsNoEscape: true })) {
-    // Use globSync to expand the pattern
-    const basePath = path.resolve(cliState.basePath || '');
-    const pattern = path.resolve(
-      escapeGlob(basePath, { windowsPathsNoEscape: true }),
-      path.relative(basePath, resolvedPath),
-    );
-    const matchedFiles = globSync(pattern, {
-      windowsPathsNoEscape: true,
-    });
-
-    if (matchedFiles.length === 0) {
-      throw new Error(`No files found matching pattern: ${resolvedPath}`);
-    }
-
-    // Load all matched files and combine their contents
-    const allContents: any[] = [];
-    for (const matchedFile of matchedFiles) {
-      let contents: string;
-      try {
-        contents = fs.readFileSync(matchedFile, 'utf8');
-      } catch (error) {
-        // File may have been deleted between glob and read (race condition)
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          logger.debug(`File disappeared during glob expansion: ${matchedFile}`);
-          continue;
-        }
-        throw error;
-      }
-      const parsed = parseExternalFileContents(contents, matchedFile);
-      if (
-        (matchedFile.endsWith('.yaml') || matchedFile.endsWith('.yml')) &&
-        (parsed === null || parsed === undefined)
-      ) {
-        continue; // Empty YAML contributes no glob rows.
-      }
-      if (Array.isArray(parsed)) {
-        allContents.push(...parsed);
-      } else {
-        allContents.push(parsed);
-      }
-    }
-
-    return allContents;
+    return readExternalGlob(basePath, resolvedPath);
   }
-
-  // Original single file logic
-  const finalPath = resolvedPath;
 
   let contents: string;
   try {
-    contents = fs.readFileSync(finalPath, 'utf8');
+    contents = fs.readFileSync(resolvedPath, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error(`File does not exist: ${finalPath}`);
+      throw new Error(`File does not exist: ${resolvedPath}`);
     }
-    throw new Error(`Failed to read file ${finalPath}: ${error}`);
+    throw new Error(`Failed to read file ${resolvedPath}: ${error}`);
   }
   try {
-    return parseExternalFileContents(contents, finalPath);
+    return parseExternalFileContents(contents, resolvedPath);
   } catch (error) {
-    if (finalPath.endsWith('.json')) {
-      throw new Error(`Failed to parse JSON file ${finalPath}: ${error}`);
+    if (resolvedPath.endsWith('.json')) {
+      throw new Error(`Failed to parse JSON file ${resolvedPath}: ${error}`);
     }
-    if (finalPath.endsWith('.yaml') || finalPath.endsWith('.yml')) {
-      throw new Error(`Failed to parse YAML file ${finalPath}: ${error}`);
+    if (resolvedPath.endsWith('.yaml') || resolvedPath.endsWith('.yml')) {
+      throw new Error(`Failed to parse YAML file ${resolvedPath}: ${error}`);
     }
     throw error;
   }
