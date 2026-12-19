@@ -437,6 +437,70 @@ throw new Error('artifact-native-binding-sentinel');
     ).toEqual([]);
   });
 
+  it.each(['seed', 'evaluate'] as const)(
+    'continues to the original %s failure when journal setup is unavailable',
+    async (stage) => {
+      const sentinel = `artifact-${stage}-without-journal-sentinel`;
+      const fixture = migration(
+        stage === 'seed'
+          ? `throw new Error(${JSON.stringify(sentinel)});`
+          : `module.exports.createClient = () => ({
+  execute: async () => ({ rows: [{ count: 1 }] }),
+  close() {},
+});`,
+      );
+      const argvFile = path.join(root, 'evaluation-argv.json');
+      if (stage === 'evaluate') {
+        // Reach the first real evaluation subprocess without simulating the later
+        // migration/readback assertions. Its original error must still escape.
+        write('node_modules/drizzle-orm/libsql.js', 'exports.drizzle = (client) => client;');
+        write('node_modules/drizzle-orm/libsql/migrator.js', 'exports.migrate = async () => {};');
+        write(
+          'node_modules/promptfoo/dist/src/index.cjs',
+          `exports.evaluate = async () => {
+  const fs = require('node:fs');
+  fs.writeFileSync(${JSON.stringify(descendant)}, String(process.pid));
+  fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
+  require('node:assert/strict').equal(process.argv.length, 5);
+  throw new Error(${JSON.stringify(sentinel)});
+};`,
+        );
+      }
+      const sibling = write('preserve.txt', 'preserve');
+      const result = runScript(`
+import fs from 'node:fs';
+import path from 'node:path';
+const open = fs.openSync;
+fs.openSync = (...args) => {
+  if (path.basename(String(args[0])) === 'events.jsonl' && args[1] === 'wx') {
+    throw Object.assign(new Error('private journal setup failure'), { code: 'EACCES' });
+  }
+  return open(...args);
+};
+await import(${JSON.stringify(pathToFileURL(fixture).href)});
+`);
+      expect(result.status).toBeGreaterThan(0);
+      expect(result.stderr).toContain(sentinel);
+      expect(result.stderr).toContain('journal setup unavailable (EACCES)');
+      expect(result.stderr).not.toContain('private journal setup failure');
+      expect(result.stderr).not.toContain('replay unavailable');
+      expect(result.stderr).not.toContain('"phase":');
+      if (stage === 'evaluate') {
+        expect(JSON.parse(fs.readFileSync(argvFile, 'utf8'))).toEqual([
+          '--evaluate',
+          expect.any(String),
+          expect.any(String),
+        ]);
+      }
+      await expectStopped(result.pid, stage === 'evaluate' ? [leader, descendant] : [leader]);
+      expect(fs.readdirSync(state)).toEqual([]);
+      expect(fs.readFileSync(sibling, 'utf8')).toBe('preserve');
+      expect(
+        fs.readdirSync(root).filter((name) => name.startsWith('.migration-diagnostics-')),
+      ).toEqual([]);
+    },
+  );
+
   it('restores existing signal handlers and removes state after completion and startup failures', () => {
     const result = runScript(`
 import assert from 'node:assert/strict';

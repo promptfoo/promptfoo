@@ -199,7 +199,13 @@ async function checkMigrations(tempDir, journalPath) {
       }
     };
     const runEvaluation = () =>
-      runNode([fileURLToPath(import.meta.url), '--evaluate', outputPath, summaryPath, journalPath]);
+      runNode([
+        fileURLToPath(import.meta.url),
+        '--evaluate',
+        outputPath,
+        summaryPath,
+        ...(journalPath ? [journalPath] : []),
+      ]);
     runEvaluation();
     recordMigrationPhase(journalPath, 'first-evaluation-complete');
     const firstId = JSON.parse(fs.readFileSync(summaryPath, 'utf8')).id;
@@ -307,10 +313,9 @@ async function checkMigrations(tempDir, journalPath) {
 if (process.argv[2] === '--evaluate') {
   await runPersistedEvaluation();
 } else if (process.argv[2] === '--child') {
-  assert.equal(
-    process.argv.length,
-    5,
-    'Expected the owned migration directory and diagnostic journal',
+  assert(
+    process.argv.length === 4 || process.argv.length === 5,
+    'Expected the owned migration directory and optional diagnostic journal',
   );
   await checkMigrations(process.argv[3], process.argv[4]);
 } else {
@@ -325,13 +330,19 @@ if (process.argv[2] === '--evaluate') {
   // Native connections must exit before their database directory can be removed.
   const journal = createMigrationJournal(path.dirname(fileURLToPath(import.meta.url)));
   try {
-    await runIsolated(import.meta.url, { label: 'migration', timeoutMs, args: [journal] });
+    await runIsolated(import.meta.url, {
+      label: 'migration',
+      timeoutMs,
+      args: journal ? [journal] : [],
+    });
     recordMigrationPhase(journal, 'supervisor-complete');
   } finally {
     // Replay before the installed-consumer harness removes its directory, including on failure.
     // The installed-artifact harness caps this process at 60s. Leave 5s for
     // launch overhead, returning the original failure, and forwarding output.
-    replayMigrationJournal(journal, { remainingMs: 55_000 - process.uptime() * 1000 });
+    if (journal) {
+      replayMigrationJournal(journal, { remainingMs: 55_000 - process.uptime() * 1000 });
+    }
   }
   console.log('Verified installed migration cleanup after child exit');
 }

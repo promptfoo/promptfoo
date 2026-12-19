@@ -40,6 +40,9 @@ function emit(message) {
 
 // Diagnostic failures must never replace the original migration or cleanup failure.
 function append(journal, record) {
+  if (!journal) {
+    return;
+  }
   try {
     const line = `${JSON.stringify({ ...record, pid: process.pid, at: new Date().toISOString() })}\n`;
     if (
@@ -56,16 +59,42 @@ function append(journal, record) {
 }
 
 export function createMigrationJournal(consumerDir) {
-  const directory = fs.mkdtempSync(path.join(consumerDir, '.migration-diagnostics-'));
-  const journal = path.join(directory, 'events.jsonl');
-  fs.closeSync(fs.openSync(journal, 'wx', 0o600));
-  return journal;
+  let directory;
+  let descriptor;
+  try {
+    directory = fs.mkdtempSync(path.join(consumerDir, '.migration-diagnostics-'));
+    const journal = path.join(directory, 'events.jsonl');
+    descriptor = fs.openSync(journal, 'wx', 0o600);
+    fs.closeSync(descriptor);
+    descriptor = undefined;
+    return journal;
+  } catch (error) {
+    if (descriptor !== undefined) {
+      try {
+        fs.closeSync(descriptor);
+      } catch (closeError) {
+        emit(`[migration-diagnostic] journal close unavailable (${errorCode(closeError)})\n`);
+      }
+    }
+    if (directory) {
+      try {
+        fs.rmSync(directory, { recursive: true, force: true });
+      } catch (cleanupError) {
+        emit(`[migration-diagnostic] journal cleanup unavailable (${errorCode(cleanupError)})\n`);
+      }
+    }
+    emit(`[migration-diagnostic] journal setup unavailable (${errorCode(error)})\n`);
+    return undefined;
+  }
 }
 
 export function replayMigrationJournal(
   journal,
   { readCrashEvents = collectCrashEvents, remainingMs = MAX_QUERY_MS } = {},
 ) {
+  if (!journal) {
+    return;
+  }
   try {
     const size = fs.statSync(journal).size;
     if (size > MAX_JOURNAL_BYTES) {
@@ -196,6 +225,9 @@ function nativeIdentity(root, filename) {
 }
 
 export function recordMigrationProvenance(journal, consumerDir, packageEntry) {
+  if (!journal) {
+    return;
+  }
   try {
     const root = fs.realpathSync(consumerDir);
     const requirePackage = createRequire(packageEntry);

@@ -336,6 +336,88 @@ console.log(JSON.stringify(result));
     expect(content).not.toContain('secret-canary');
   });
 
+  it.each(['mkdir', 'open', 'close'] as const)(
+    'keeps journal %s failure optional and cleans only its partial setup',
+    (stage) => {
+      const root = temporary();
+      const sibling = path.join(root, 'preserve.txt');
+      fs.writeFileSync(sibling, 'preserve');
+      const output: string[] = [];
+      vi.spyOn(fs, 'writeSync').mockImplementation((_fd, message) => {
+        output.push(String(message));
+        return String(message).length;
+      });
+      const cleanup = vi.spyOn(fs, 'rmSync');
+      const close = vi.spyOn(fs, 'closeSync');
+      const fail = () => {
+        throw Object.assign(new Error('private setup failure'), { code: 'EACCES' });
+      };
+      if (stage === 'mkdir') {
+        vi.spyOn(fs, 'mkdtempSync').mockImplementationOnce(fail);
+      } else if (stage === 'open') {
+        vi.spyOn(fs, 'openSync').mockImplementationOnce(fail);
+      } else {
+        close.mockImplementationOnce(fail);
+      }
+
+      expect(diagnostics.createMigrationJournal(root)).toBeUndefined();
+      if (stage === 'close') {
+        // The first close failed before releasing the descriptor; cleanup closes it.
+        expect(close).toHaveBeenCalledTimes(2);
+      }
+      expect(fs.readdirSync(root)).toEqual(['preserve.txt']);
+      expect(fs.readFileSync(sibling, 'utf8')).toBe('preserve');
+      expect(output.join('')).toBe('[migration-diagnostic] journal setup unavailable (EACCES)\n');
+      if (stage === 'mkdir') {
+        expect(cleanup).not.toHaveBeenCalled();
+      } else {
+        expect(cleanup).toHaveBeenCalledOnce();
+        const directory = String(cleanup.mock.calls[0][0]);
+        expect(path.dirname(directory)).toBe(root);
+        expect(path.basename(directory)).toMatch(/^\.migration-diagnostics-/);
+      }
+    },
+  );
+
+  it('does not let failed setup cleanup or a closed diagnostic pipe stop migrations', () => {
+    const root = temporary();
+    const sibling = path.join(root, 'preserve.txt');
+    fs.writeFileSync(sibling, 'preserve');
+    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('private journal failure'), { code: 'EACCES' });
+    });
+    vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('private cleanup failure'), { code: 'EACCES' });
+    });
+    vi.spyOn(fs, 'writeSync').mockImplementation(() => {
+      throw new Error('closed diagnostic pipe');
+    });
+    expect(diagnostics.createMigrationJournal(root)).toBeUndefined();
+    expect(fs.readFileSync(sibling, 'utf8')).toBe('preserve');
+    expect(
+      fs.readdirSync(root).filter((name) => name.startsWith('.migration-diagnostics-')),
+    ).toHaveLength(1);
+  });
+
+  it('skips filesystem, provenance and crash lookup work when there is no journal', () => {
+    const stat = vi.spyOn(fs, 'statSync');
+    const realpath = vi.spyOn(fs, 'realpathSync');
+    const cleanup = vi.spyOn(fs, 'rmSync');
+    const output = vi.spyOn(fs, 'writeSync');
+    const readCrashEvents = vi.fn();
+    expect(() => {
+      diagnostics.recordMigrationPhase(undefined, 'seed-start');
+      diagnostics.recordMigrationFailure(undefined, { status: 0xc0000005 }, request.startedAt);
+      diagnostics.recordMigrationProvenance(undefined, 'absent-consumer', 'absent-entry');
+      diagnostics.replayMigrationJournal(undefined, { readCrashEvents });
+    }).not.toThrow();
+    expect(stat).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(output).not.toHaveBeenCalled();
+    expect(readCrashEvents).not.toHaveBeenCalled();
+  });
+
   it('bounds journals, replays failure evidence and removes only its owned diagnostic directory', () => {
     const root = temporary();
     const journal = diagnostics.createMigrationJournal(root);

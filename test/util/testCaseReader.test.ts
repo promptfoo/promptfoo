@@ -179,7 +179,7 @@ describe('local tabular test files', () => {
     });
   });
 
-  it('expands workbook globs and decodes escaped dates and XML entities in the resulting rows', async () => {
+  it('expands workbook globs and decodes Excel dates, times and XML entities', async () => {
     const rows = await readTests(
       'file://xlsx-{date-formats,xml-entities}.xlsx',
       path.join(__dirname, '../fixtures'),
@@ -189,11 +189,27 @@ describe('local tabular test files', () => {
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.vars)).toEqual(
       expect.arrayContaining([
-        { escaped_date: date, plain_date: date, number: '45293' },
+        {
+          escaped_date: date,
+          plain_date: date,
+          number: '45293',
+          iso_date: date,
+          // In Excel's 1900 date system, serial 1 is January 1. A time alone is on day zero.
+          time_only: String(new Date(Date.UTC(1899, 11, 31, 6))),
+          first_day: String(new Date(Date.UTC(1900, 0, 1))),
+        },
         // #10249 left entities escaped in both the header and cell values.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
       ]),
     );
+  });
+
+  it('keeps variables and assertions paired when Excel omits row and cell addresses', async () => {
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-implicit-cells.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: 'red' }, assert: [{ type: 'equals', value: 'red' }] },
+      { vars: { word: 'blue' }, assert: [{ type: 'equals', value: 'blue' }] },
+    ]);
   });
 
   it('explains how to install the optional workbook reader', async () => {
@@ -332,6 +348,19 @@ describe('structured test files', () => {
       description: 'merged',
       vars: { topic: 'café', version: 'new', code: 'en' },
     });
+  });
+
+  it('keeps variable precedence within globs and across explicit paths', async () => {
+    write('vars/alpha.yaml', 'target: alpha');
+    write('vars/omega.yaml', 'target: omega');
+    const first = fs.readdirSync(path.join(base, 'vars'), { withFileTypes: true })[0].name;
+    write('case.yaml', 'vars: "vars/*.yaml"');
+    expect((await readTest('case.yaml', base)).vars).toEqual({
+      target: path.parse(first).name,
+    });
+
+    write('case.yaml', 'vars: ["vars/*.yaml", "vars/omega.yaml"]');
+    expect((await readTest('case.yaml', base)).vars).toEqual({ target: 'omega' });
   });
 
   it('loads row-relative vars before instantiating a provider with its authored options', async () => {
