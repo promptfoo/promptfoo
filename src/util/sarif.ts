@@ -315,9 +315,11 @@ export async function createSarifLog(
   const rules = new Map<string, SarifReportingDescriptor>();
   const results: SarifResult[] = [];
   // Use the column to look up the original prompt, never as part of its identity.
-  const promptHashes = evalRecord
-    .getPrompts()
-    .map((prompt) => sha256(stableStringify(prompt.template ?? prompt.raw)));
+  const promptIdentities = evalRecord.getPrompts().map((prompt) => {
+    const raw = prompt.template ?? prompt.raw;
+    // The result ID can depend on rendered conversation history for unlabeled prompts.
+    return { id: generateIdFromPrompt({ ...prompt, raw }), hash: sha256(stableStringify(raw)) };
+  });
   const configUri = options.configPath ? toArtifactUri(options.configPath) : undefined;
 
   for await (const result of iterateProjectedEvalResults(evalRecord, {
@@ -326,6 +328,7 @@ export async function createSarifLog(
     if (result.success) {
       continue;
     }
+    const authoredPrompt = promptIdentities[result.promptIdx];
     const finding = describeFinding(result);
     mergeRule(rules, finding);
 
@@ -364,8 +367,8 @@ export async function createSarifLog(
             result.provider.id ?? '',
             result.provider.label ?? '',
             ...(result.providerConfigHash ? [result.providerConfigHash] : []),
-            result.promptId || generateIdFromPrompt(result.prompt),
-            promptHashes[result.promptIdx] ?? result.promptHash,
+            authoredPrompt?.id ?? (result.promptId || generateIdFromPrompt(result.prompt)),
+            authoredPrompt?.hash ?? result.promptHash,
             getTestIdentity(result),
             finding.rule.id,
           ]),
@@ -422,7 +425,7 @@ export async function writeSarifOutput(
  */
 export function resolveReportConfigPath(configPaths: string[]): string | undefined {
   const [configPath] = configPaths.filter(Boolean);
-  if (!configPath || !hasMagic(configPath, { windowsPathsNoEscape: true })) {
+  if (!configPath || !hasMagic(configPath, { windowsPathsNoEscape: true, magicalBraces: true })) {
     return configPath;
   }
   const [firstMatch] = globSync(path.resolve(process.cwd(), configPath), {

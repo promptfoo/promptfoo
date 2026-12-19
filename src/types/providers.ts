@@ -150,6 +150,8 @@ export interface ApiProvider extends MinimalApiProvider {
   /** Opt in to receiving evaluation cancellation through CancellableEmbeddingProvider. */
   supportsEmbeddingCancellation?: boolean;
   config?: any;
+  /** Effective configuration for hashing when the adapter keeps it out of serialized results. */
+  getFingerprintConfig?(): unknown;
   delay?: number;
   /** True when callApi applies delay itself and the evaluator should not wait again. */
   handlesOwnDelay?: boolean;

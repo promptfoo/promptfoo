@@ -37,6 +37,10 @@ export class SequenceProvider implements ApiProvider {
     return this.identifier;
   }
 
+  getFingerprintConfig(): SequenceProviderConfig {
+    return { inputs: this.sequenceInputs, separator: this.separator };
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,

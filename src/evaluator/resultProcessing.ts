@@ -777,7 +777,11 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
   if (!isApiProvider(target)) {
     return serializeResultProviderRefs(result);
   }
-  const identity = { id: target.id(), label: target.label, config: target.config };
+  const identity = {
+    id: target.id(),
+    label: target.label,
+    config: target.getFingerprintConfig?.() ?? target.config,
+  };
   const rowProviderHash = hash('sha256', stableStringify(sanitizeForDb(identity)));
   return {
     ...serializeResultProviderRefs(result),

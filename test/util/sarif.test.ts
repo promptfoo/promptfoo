@@ -6,6 +6,7 @@ import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { SequenceProvider } from '../../src/providers/sequence';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
 import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
@@ -88,6 +89,31 @@ describe('createSarifLog', () => {
     const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
     expect(hashes[0]).toBe(hashes[3]);
     expect(new Set(hashes).size).toBe(3);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
+  it.each([false, true])('identifies sequence overrides (persisted: %s)', async (persisted) => {
+    const record = persisted ? await Eval.create({}, []) : new Eval({});
+    const suite = { id: () => 'echo', callApi: async (input: string) => ({ output: input }) };
+    for (const [testIdx, input] of ['private-a', 'private-b', 'private-a'].entries()) {
+      const provider = new SequenceProvider({ config: { inputs: [input] } });
+      const [row] = await runEval({
+        provider: suite,
+        prompt: privateRow.prompt,
+        testIdx,
+        promptIdx: 0,
+        repeatIndex: 0,
+        delay: 0,
+        isRedteam: false,
+        test: { provider, assert: [{ type: 'equals', value: 'expected' }] },
+      });
+      expect(row.response?.output).toBe(input);
+      await record.addResult(row);
+    }
+    const log = await createSarifLog(record);
+    const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+    expect(hashes[0]).toBe(hashes[2]);
+    expect(hashes[0]).not.toBe(hashes[1]);
     expect(JSON.stringify(log)).not.toContain('private-');
   });
 
@@ -178,10 +204,15 @@ describe('createSarifLog', () => {
     },
   );
 
-  it.each([false, true])(
-    'identifies authored turns independently of generated answers (persisted: %s)',
-    async (persisted) => {
-      const prompt = { raw: 'Hello {{_conversation[0].output}} {{question}}', label: 'chat' };
+  it.each([
+    { persisted: false, label: 'chat' },
+    { persisted: true, label: 'chat' },
+    { persisted: false, label: '' },
+    { persisted: true, label: '' },
+  ])(
+    'identifies authored turns independently of generated answers ($persisted, "$label")',
+    async ({ persisted, label }) => {
+      const prompt = { raw: 'Hello {{_conversation[0].output}} {{question}}', label };
       async function fingerprint(answer: string, questions: string[]) {
         const conversations = {};
         const prompts = [createCompletedPrompt(prompt.raw, { label: prompt.label })];
@@ -902,6 +933,13 @@ describe('resolveReportConfigPath', () => {
     expect(resolved).not.toBe(pattern);
     expect(resolved).toMatch(/\.yaml$/);
     expect(fs.existsSync(path.resolve(resolved!))).toBe(true);
+  });
+
+  it('expands brace-only config patterns', () => {
+    const dir = path.join('test', 'fixtures', 'rubric-json-template');
+    expect(resolveReportConfigPath([path.join(dir, '{missing,promptfooconfig-json}.yaml')])).toBe(
+      path.join(dir, 'promptfooconfig-json.yaml'),
+    );
   });
 
   it('keeps a glob that matches nothing', () => {
