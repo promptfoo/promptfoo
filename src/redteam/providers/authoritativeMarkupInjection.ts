@@ -17,7 +17,11 @@ import {
 } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
-import { callTargetProvider, preserveSelectedError } from './shared';
+import {
+  callTargetProvider,
+  getTargetPromptMaxCharsPerMessage,
+  preserveSelectedError,
+} from './shared';
 
 import type {
   ApiProvider,
@@ -130,8 +134,23 @@ export default class AuthoritativeMarkupInjectionProvider implements ApiProvider
       prompt: renderedAttackerPrompt,
     });
 
-    // Call the target provider with the injected attack
-    throwIfTargetPromptExceedsMaxChars(renderedAttackerPrompt);
+    // Call the target provider with the injected attack. Remote generation has
+    // already been billed, so a length failure must return that usage.
+    try {
+      throwIfTargetPromptExceedsMaxChars(
+        renderedAttackerPrompt,
+        getTargetPromptMaxCharsPerMessage(context),
+      );
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('maxCharsPerMessage=')) {
+        throw error;
+      }
+      return {
+        output: '',
+        error: error.message,
+        tokenUsage: totalTokenUsage,
+      };
+    }
     const targetResponse = await callTargetProvider(
       targetProvider,
       renderedAttackerPrompt,

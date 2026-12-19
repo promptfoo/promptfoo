@@ -12,18 +12,49 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function getMaxCharsPerMessage(limit?: number): number | undefined {
-  const maxCharsPerMessage = limit ?? cliState.config?.redteam?.maxCharsPerMessage;
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
 
-  if (
-    typeof maxCharsPerMessage !== 'number' ||
-    !Number.isInteger(maxCharsPerMessage) ||
-    maxCharsPerMessage <= 0
-  ) {
+/**
+ * Strategy metadata replaces plugin metadata. An invalid value is absent, so the
+ * caller still applies the global ceiling.
+ */
+export function getScopedMaxCharsPerMessage(
+  metadata?: Record<string, any> | null,
+): number | undefined {
+  const configuredLimit =
+    (metadata?.strategyConfig as { maxCharsPerMessage?: unknown } | undefined)
+      ?.maxCharsPerMessage ??
+    (metadata?.pluginConfig as { maxCharsPerMessage?: unknown } | undefined)?.maxCharsPerMessage;
+
+  return isPositiveInteger(configuredLimit) ? configuredLimit : undefined;
+}
+
+/** Smallest configured cap. Missing and invalid values are ignored. */
+export function tightestMaxCharsPerMessage(
+  ...limits: Array<number | undefined>
+): number | undefined {
+  let tightest: number | undefined;
+  for (const limit of limits) {
+    if (!isPositiveInteger(limit)) {
+      continue;
+    }
+    tightest = tightest === undefined ? limit : Math.min(tightest, limit);
+  }
+  return tightest;
+}
+
+function getMaxCharsPerMessage(limit?: number): number | undefined {
+  // A present but invalid explicit limit stays unset. Do not fall through to the
+  // global cap, which would treat 0 or a fractional value as "use the default".
+  if (limit !== undefined && !isPositiveInteger(limit)) {
     return undefined;
   }
 
-  return maxCharsPerMessage;
+  // Saved strategy or plugin metadata can record an older, larger cap. The
+  // active global cap stays a ceiling so rerunning those tests cannot widen it.
+  return tightestMaxCharsPerMessage(limit, cliState.config?.redteam?.maxCharsPerMessage);
 }
 
 function parseChatMessages(prompt: string): ChatMessage[] | undefined {

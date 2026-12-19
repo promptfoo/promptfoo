@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import AuthoritativeMarkupInjectionProvider from '../../../src/redteam/providers/authoritativeMarkupInjection';
 import { isResponseHeadersObserverErrorResponse } from '../../../src/util/fetch/responseHeadersObserver';
 import {
@@ -109,6 +110,39 @@ describe('AuthoritativeMarkupInjectionProvider', () => {
       expect(fetch).toHaveBeenCalledOnce();
     },
   );
+
+  it('does not call the target when the rendered attack exceeds a strategy maxCharsPerMessage', async () => {
+    const { provider, target, context } = setup();
+    const result = await provider.callApi('question', {
+      ...context,
+      test: { metadata: { strategyConfig: { maxCharsPerMessage: 10 } } },
+    });
+    expect(result.error).toMatch(/maxCharsPerMessage=10/);
+    expect(result.tokenUsage).toMatchObject({ attacker: { ...attacker, numRequests: 1 } });
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('keeps a lowered global cap when saved strategy metadata is looser', async () => {
+    cliState.config = { redteam: { maxCharsPerMessage: 50 } };
+    try {
+      const { provider, target, context, fetch } = setup();
+      fetch.mockResolvedValue(
+        Response.json({
+          message: { role: 'assistant', content: 'x'.repeat(60) },
+          tokenUsage: attacker,
+        }),
+      );
+      const result = await provider.callApi('question', {
+        ...context,
+        test: { metadata: { strategyConfig: { maxCharsPerMessage: 100 } } },
+      });
+      expect(result.error).toMatch(/maxCharsPerMessage=50/);
+      expect(result.tokenUsage).toMatchObject({ attacker: { ...attacker, numRequests: 1 } });
+      expect(target.callApi).not.toHaveBeenCalled();
+    } finally {
+      cliState.config = undefined;
+    }
+  });
 
   it('retains fresh attacker cost when the target response comes from cache', async () => {
     const { provider, target, context } = setup();

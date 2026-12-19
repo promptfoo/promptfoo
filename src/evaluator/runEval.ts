@@ -10,7 +10,11 @@ import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
-import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
+import {
+  getScopedMaxCharsPerMessage,
+  throwIfTargetPromptExceedsMaxChars,
+  tightestMaxCharsPerMessage,
+} from '../redteam/shared/promptLength';
 import { getSessionId } from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
@@ -136,6 +140,28 @@ function shouldSkipRedteamInjectVar(
   // Exported/generated redteam configs may not include a top-level `redteam` block,
   // but they still carry redteam metadata or nested redteam assertions.
   return hasGeneratedRedteamMetadata(test) || Boolean(test.assert?.some(hasNestedRedteamAssertion));
+}
+
+function configuredProviderId(provider: AtomicTestCase['provider']): string | undefined {
+  if (!provider || typeof provider === 'function') {
+    return undefined;
+  }
+  if (typeof provider === 'string') {
+    return provider;
+  }
+  return typeof provider.id === 'function' ? provider.id() : provider.id;
+}
+
+/**
+ * Adaptive red-team providers ignore the rendered seed and check the messages
+ * they actually send. Basic tests and static strategies send this prompt.
+ */
+function sendsRenderedPromptToTarget(test: AtomicTestCase): boolean {
+  const id = configuredProviderId(test.provider);
+  return !(
+    id === 'agentic:memory-poisoning' ||
+    (typeof id === 'string' && id.startsWith('promptfoo:redteam:'))
+  );
 }
 
 function getRedteamInjectVar(test: AtomicTestCase, prompt: Prompt, testSuite?: TestSuite): string {
@@ -426,7 +452,16 @@ async function renderRunEvalPrompt({
     skipRenderVars,
   );
   if (isRedteam) {
-    throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
+    // Direct-target tests send this rendered prompt. Adaptive providers send
+    // different messages and check those themselves, so a plugin cap must not
+    // reject their seed. The suite cap remains a ceiling for every path.
+    const scopedLimit = sendsRenderedPromptToTarget(test)
+      ? getScopedMaxCharsPerMessage(test.metadata)
+      : undefined;
+    throwIfTargetPromptExceedsMaxChars(
+      renderedPrompt,
+      tightestMaxCharsPerMessage(testSuite?.redteam?.maxCharsPerMessage, scopedLimit),
+    );
   }
   const promptConfig = mergeProviderPromptConfig(promptForRender.config, test.options);
   const setup = createRunEvalSetup({ provider, prompt: promptForRender, promptConfig, vars });
