@@ -217,23 +217,28 @@
   scroll-margin-top: 80px;
 }
 
-.findGrid {
+.findGrid,
+.demoGrid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 1.25rem;
 }
 
-.findCard {
+.findCard,
+.demoCard {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 1.75rem;
   background: var(--bh-surface);
   border: 1px solid var(--bh-border);
   border-radius: 4px;
   transition:
     border-color 0.25s ease,
     background 0.25s ease;
+}
+
+.findCard {
+  padding: 1.75rem;
 }
 
 .findCard::before {
@@ -250,7 +255,8 @@
 
 /* Non-interactive: responds with border and surface, never a lift. A card that
    rises on hover reads as clickable, and these are not links. */
-.findCard:hover {
+.findCard:hover,
+.demoCard:hover {
   background: var(--bh-surface-hover);
   border-color: rgba(229, 58, 58, 0.35);
 }
@@ -320,25 +326,10 @@
   border-top: 1px solid var(--bh-border);
 }
 
-.demoGrid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1.25rem;
-}
-
 .demoCard {
-  position: relative;
-  display: flex;
-  flex-direction: column;
   align-items: flex-start;
   padding: 2rem;
-  background: var(--bh-surface);
-  border: 1px solid var(--bh-border);
-  border-radius: 4px;
   overflow: hidden;
-  transition:
-    border-color 0.25s ease,
-    background 0.25s ease;
 }
 
 /* Corner tick, top-right: blueprint detail. Kept above ~0.45 effective alpha —
@@ -354,11 +345,6 @@
   border-right: 1px solid rgba(229, 58, 58, 0.55);
   opacity: 0.85;
   transition: opacity 0.25s ease;
-}
-
-.demoCard:hover {
-  background: var(--bh-surface-hover);
-  border-color: rgba(229, 58, 58, 0.35);
 }
 
 .demoCard:hover::after {
@@ -841,10 +827,7 @@
   /* Hold two columns down to the phone breakpoint: one column at 996px wastes
      the whole tablet width. */
   .findGrid,
-  .demoGrid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
+  .demoGrid,
   .statsGrid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -912,7 +895,8 @@
     font-size: 1.0625rem;
   }
 
-  .heroButtons {
+  .heroButtons,
+  .ctaButtons {
     flex-direction: column;
     align-items: stretch;
   }
@@ -942,11 +926,6 @@
 
   .sectionHeader {
     margin-bottom: 2.25rem;
-  }
-
-  .ctaButtons {
-    flex-direction: column;
-    align-items: stretch;
   }
 
   .gridOverlay {
