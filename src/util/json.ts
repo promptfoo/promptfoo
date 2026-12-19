@@ -1,11 +1,13 @@
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { getEnvBool, getEnvString } from '../envars';
+import { generateIdFromPrompt } from '../prompts/id';
 import invariant from '../util/invariant';
 import { createCircularReplacer } from './circularReplacer';
+import { sha256 } from './createHash';
 import { loadYaml } from './yamlLoad';
 
-import type { EvaluateResult, ResultFailureReason } from '../types/index';
+import type { EvaluateResult, Prompt, ResultFailureReason } from '../types/index';
 
 const ajvInstances = new Map<boolean, Ajv>();
 
@@ -624,4 +626,26 @@ export function getTargetOverrides(config: EvaluateResult['prompt']['config']) {
     ...overrides
   } = config ?? {};
   return overrides;
+}
+
+// Stripped JSON may pass through multiple exports. Keep both parts of the
+// original identity, since an unlabeled prompt also derives its ID from raw.
+export function getPromptIdentity(prompt: Prompt) {
+  if (prompt.raw === '[prompt stripped]' && 'promptIdentity' in prompt) {
+    const saved = prompt.promptIdentity;
+    if (
+      saved &&
+      typeof saved === 'object' &&
+      'id' in saved &&
+      'hash' in saved &&
+      typeof saved.id === 'string' &&
+      typeof saved.hash === 'string' &&
+      /^[a-f0-9]{64}$/.test(saved.id) &&
+      /^[a-f0-9]{64}$/.test(saved.hash)
+    ) {
+      return { id: saved.id, hash: saved.hash };
+    }
+  }
+  const raw = prompt.template ?? prompt.raw;
+  return { id: generateIdFromPrompt({ ...prompt, raw }), hash: sha256(stableStringify(raw)) };
 }

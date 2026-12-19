@@ -3,7 +3,6 @@ import * as path from 'path';
 
 import { globSync, hasMagic } from 'glob/raw';
 import { VERSION } from '../constants';
-import { generateIdFromPrompt } from '../prompts/id';
 import {
   displayNameOverrides,
   riskCategorySeverityMap,
@@ -13,7 +12,7 @@ import {
 } from '../redteam/constants/metadata';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
-import { stableStringify } from './json';
+import { getPromptIdentity, stableStringify } from './json';
 import { iterateProjectedEvalResults, type ProjectedEvalResult } from './junit';
 import { sanitizeProviderIdForLog } from './provider';
 
@@ -318,11 +317,7 @@ export async function createSarifLog(
   const rules = new Map<string, SarifReportingDescriptor>();
   const results: SarifResult[] = [];
   // Use the column to look up the original prompt, never as part of its identity.
-  const promptIdentities = evalRecord.getPrompts().map((prompt) => {
-    const raw = prompt.template ?? prompt.raw;
-    // The result ID can depend on rendered conversation history for unlabeled prompts.
-    return { id: generateIdFromPrompt({ ...prompt, raw }), hash: sha256(stableStringify(raw)) };
-  });
+  const promptIdentities = evalRecord.getPrompts().map(getPromptIdentity);
   const configUri = options.configPath ? toArtifactUri(options.configPath) : undefined;
 
   for await (const result of iterateProjectedEvalResults(evalRecord, {
@@ -370,7 +365,7 @@ export async function createSarifLog(
             result.provider.id ?? '',
             result.provider.label ?? '',
             ...(result.providerConfigHash ? [result.providerConfigHash] : []),
-            authoredPrompt?.id ?? (result.promptId || generateIdFromPrompt(result.prompt)),
+            authoredPrompt?.id ?? (result.promptId || getPromptIdentity(result.prompt).id),
             authoredPrompt?.hash ?? result.promptHash,
             getTestIdentity(result),
             finding.rule.id,

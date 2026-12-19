@@ -697,6 +697,47 @@ describe('createSarifLog', () => {
     expect(await fingerprint('second {{input}}', 1)).not.toBe(original);
   });
 
+  it.each(['prompt', 'redacted output', 'plain output'] as const)(
+    'preserves %s fingerprints through stripped JSON export and import',
+    async (kind) => {
+      const prompts = (kind === 'prompt' ? ['A', 'B'] : ['A']).map((name) =>
+        createCompletedPrompt(`template-${name}`, { label: 'shared' }),
+      );
+      const record = await Eval.create({}, prompts);
+      await record.addPrompts(prompts);
+      for (const [index, value] of ['a', 'b'].entries()) {
+        const output =
+          kind === 'redacted output' ? Buffer.from(value.repeat(60)).toString('base64') : value;
+        await add(
+          record,
+          failedAssertion('equals', {
+            promptIdx: kind === 'prompt' ? index : 0,
+            testIdx: kind === 'prompt' ? 0 : index,
+            testCase: kind === 'prompt' ? {} : { providerOutput: output },
+          }),
+        );
+      }
+      const fingerprints = async (evaluation: Eval) =>
+        (await createSarifLog(evaluation)).runs[0].results.map((row) => row.partialFingerprints);
+      const original = await fingerprints(record);
+      expect(original[0]).not.toEqual(original[1]);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      vi.stubEnv('PROMPTFOO_STRIP_PROMPT_TEXT', 'true');
+      vi.stubEnv('PROMPTFOO_STRIP_RESPONSE_OUTPUT', 'true');
+      const summary = JSON.parse(JSON.stringify(await record.toEvaluateSummary()));
+      expect(JSON.stringify(summary.prompts)).not.toContain('template-');
+      const imported = await Eval.create({}, summary.prompts);
+      await imported.addPrompts(summary.prompts);
+      for (const row of summary.results) {
+        expect(row.testCase.providerOutput).toBeUndefined();
+        await imported.addResult(row);
+      }
+      expect(await fingerprints(imported)).toEqual(original);
+    },
+  );
+
   it.each([false, true])(
     'uses original templates for shared labels (persisted: %s)',
     async (persisted) => {

@@ -13,6 +13,7 @@ import {
 } from '../util/gradingProvider';
 import {
   getPromptAffixes,
+  getPromptIdentity,
   getTargetDefaults,
   getTargetOverrides,
   safeJsonStringify,
@@ -129,6 +130,7 @@ export function projectPrompt<T extends Prompt>(prompt: T, stripPromptText: bool
   return stripPromptText
     ? {
         ...prompt,
+        promptIdentity: getPromptIdentity(prompt),
         raw: '[prompt stripped]',
         template: undefined,
         ...(prompt.config?.provider && {
@@ -859,7 +861,10 @@ export function sanitizeResultInputs({
   ) {
     hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
   }
-  if (!isDeepStrictEqual(testCase?.providerOutput, sanitized?.providerOutput)) {
+  if (
+    typeof metadata?.__promptfoo?.providerOutputHash !== 'string' &&
+    testCase?.providerOutput !== undefined
+  ) {
     hashes.providerOutputHash = hash(
       'sha256',
       stableStringify(sanitizeForDb(testCase.providerOutput) ?? null),

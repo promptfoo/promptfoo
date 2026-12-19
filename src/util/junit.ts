@@ -3,7 +3,13 @@ import * as fsPromises from 'fs/promises';
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
-import { getPromptAffixes, getTargetDefaults, getTargetOverrides, stableStringify } from './json';
+import {
+  getPromptAffixes,
+  getPromptIdentity,
+  getTargetDefaults,
+  getTargetOverrides,
+  stableStringify,
+} from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
@@ -140,8 +146,10 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
   const affixes = needsSarifFields ? getPromptAffixes(result.testCase?.options) : undefined;
   const testOptionsHash = affixes ? getInputHash(stored?.testOptionsHash, affixes) : undefined;
   const providerOutputHash =
-    needsSarifFields && result.testCase?.providerOutput !== undefined
-      ? getInputHash(stored?.providerOutputHash, result.testCase.providerOutput)
+    needsSarifFields &&
+    (typeof stored?.providerOutputHash === 'string' ||
+      result.testCase?.providerOutput !== undefined)
+      ? getInputHash(stored?.providerOutputHash, result.testCase?.providerOutput)
       : undefined;
   // SARIF classifies findings by these fields, so read them before export strips metadata or grading results.
   const metadata = needsSarifFields ? result.testCase?.metadata : undefined;
@@ -165,9 +173,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
     promptId: projected.promptId,
-    promptHash: needsSarifFields
-      ? sha256(stableStringify(result.prompt.template ?? result.prompt.raw))
-      : undefined,
+    promptHash: needsSarifFields ? getPromptIdentity(result.prompt).hash : undefined,
     testAssertionsHash,
     testVarsHash,
     conversationId: metadata?.conversationId,
