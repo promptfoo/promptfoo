@@ -12,6 +12,7 @@ import {
   setupRetryCommand,
 } from '../../src/commands/retry';
 import { readSignalFile, updateEvalIds } from '../../src/database/signal';
+import * as esm from '../../src/esm';
 import * as evaluator from '../../src/evaluator';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -27,7 +28,7 @@ import { createEvaluateResult } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-import type { Prompt, UnifiedConfig } from '../../src/types/index';
+import type { Prompt, TestSuite, UnifiedConfig } from '../../src/types/index';
 
 vi.mock('../../src/telemetry');
 
@@ -205,6 +206,37 @@ it('recalculates custom-filtered metric counts with the suite filters', async ()
   const saved = (await Eval.findById(record.id))!;
   expect(saved.prompts[0].metrics).toMatchObject({
     namedScores: { 'shared_HELLO!': 1 },
+    namedScoresCount: { 'shared_HELLO!': 2 },
+    namedScoreWeights: { 'shared_HELLO!': 2 },
+  });
+});
+
+it('uses the post-hook suite filters when recalculating retried metrics', async () => {
+  const shout = (value: string) => `${value.toUpperCase()}!`;
+  const prompts = [{ raw: 'HELLO!', label: 'Greeting' }];
+  const assertion = {
+    type: 'equals' as const,
+    value: 'HELLO!',
+    metric: 'shared_{{ label | shout }}',
+  };
+  const tests = [{ vars: { label: 'hello' }, assert: [assertion, assertion] }];
+  const extensions = ['file://hooks.js:beforeAll'];
+  const record = await create({ prompts, tests, extensions }, undefined, prompts);
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeAll: ({ suite }: { suite: TestSuite }) => ({
+      suite: { ...suite, nunjucksFilters: { shout } },
+    }),
+  });
+  await seed(record, ERROR, 0, 0);
+
+  await retryCommand(record.id, {
+    ...flags,
+    config: override({ providers: ['echo'], prompts, tests, extensions }),
+  });
+
+  const saved = (await Eval.findById(record.id))!;
+  expect(saved.prompts[0].metrics).toMatchObject({
+    namedScores: { 'shared_HELLO!': 2 },
     namedScoresCount: { 'shared_HELLO!': 2 },
     namedScoreWeights: { 'shared_HELLO!': 2 },
   });

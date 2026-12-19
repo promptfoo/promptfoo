@@ -3969,6 +3969,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
+    options.onTestSuitePrepared?.(testSuite);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
       !restorePromptColumns &&

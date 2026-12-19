@@ -352,6 +352,10 @@ async function retryWithConfig(
     cliState.maxConcurrency = effectiveMaxConcurrency;
   }
 
+  // Keep the post-hook suite so retry cleanup renders saved metric names with the
+  // filters that were actually used during evaluation.
+  let effectiveTestSuite = testSuite;
+
   // Set up evaluation options
   const evaluateOptions: InternalEvaluateOptions = {
     maxConcurrency: effectiveDelay && effectiveDelay > 0 ? 1 : effectiveMaxConcurrency,
@@ -363,6 +367,9 @@ async function retryWithConfig(
     filterRange:
       originalEval.runtimeOptions?.filterRange ?? originalEval.config.evaluateOptions?.filterRange,
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
+    onTestSuitePrepared: (suite) => {
+      effectiveTestSuite = suite;
+    },
   };
 
   try {
@@ -379,7 +386,7 @@ async function retryWithConfig(
     try {
       await deleteErrorResults(errorResultIds);
       errorRowsDeleted = true;
-      await recalculatePromptMetrics(retriedEval, testSuite.nunjucksFilters);
+      await recalculatePromptMetrics(retriedEval, effectiveTestSuite.nunjucksFilters);
     } catch (cleanupError) {
       // Cleanup failure is non-fatal - retry itself succeeded
       logger.warn('Post-retry cleanup had issues. Retry results are saved.', {
