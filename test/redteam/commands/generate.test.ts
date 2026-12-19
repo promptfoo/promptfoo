@@ -23,6 +23,7 @@ import { doGenerateRedteam, redteamGenerateCommand } from '../../../src/redteam/
 import { Severity } from '../../../src/redteam/constants';
 import * as mcpTools from '../../../src/redteam/extraction/mcpTools';
 import * as generation from '../../../src/redteam/index';
+import { makeInlinePolicyIdSync } from '../../../src/redteam/plugins/policy/utils';
 import { neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import { doRedteamRun } from '../../../src/redteam/shared';
 import { PartialGenerationError, ProbeLimitExceededError } from '../../../src/redteam/types';
@@ -249,23 +250,59 @@ describe('scans of generated configurations', () => {
     },
   );
 
-  it('releases the terminal and skips an existing scan file when regeneration returns no tests', async () => {
+  it('releases the terminal and preserves an existing scan file when regeneration returns no tests', async () => {
     const { stdin } = terminal();
     const previous = 'description: previous scan';
     fs.writeFileSync('redteam.yaml', previous);
     synthesize.mockResolvedValue({ ...synthesisResult(), testCases: [] });
-    expect(
-      await doRedteamRun({ config: files.config, eventSource: 'cli', force: true }),
-    ).toBeUndefined();
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('No test cases generated. Skipping scan.'),
-    );
+    await expect(
+      doRedteamRun({ config: files.config, eventSource: 'cli', force: true }),
+    ).rejects.toThrow('No test cases generated');
     expect(fs.readFileSync('redteam.yaml', 'utf8')).toBe(previous);
     expectTerminalReleased(stdin);
   });
 
   describe('MCP generation and scan reuse', () => {
     const session = mcpSession();
+
+    it('reports partial coverage and successful plugin counts in MCP', async () => {
+      const failedPlugins = [{ pluginId: 'policy', requested: 2 }];
+      const args = { configPath: files.config };
+      writeConfig({
+        prompts: ['Desk {{prompt}}'],
+        redteam: {
+          plugins: ['intent', 'policy'],
+          strategies: [{ id: 'basic', config: { enabled: false } }, 'base64'],
+          provider: 'echo',
+        },
+      });
+      synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
+
+      const generated = await session.call('redteam_generate', args);
+      expect(generated.generation).toMatchObject({ status: 'partial', failedPlugins });
+      expect(generated.configuration).toMatchObject({
+        plugins: ['intent', 'policy'],
+        strategies: ['base64'],
+        provider: 'echo',
+      });
+      expect(generated.results.testCasesByPlugin).toEqual({ intent: 1 });
+      expect(readConfig('redteam.yaml').metadata?.generation.failedPlugins).toEqual(failedPlugins);
+    });
+
+    it.each(['redteam_generate', 'redteam_run'])(
+      'returns the generation error from %s',
+      async (tool) => {
+        synthesize.mockResolvedValue({
+          ...synthesisResult(),
+          testCases: [],
+          failedPlugins: [{ pluginId: 'policy', requested: 2 }],
+        });
+        expect(await session.error(tool, { configPath: files.config })).toContain(
+          'policy (0/2 tests)',
+        );
+      },
+    );
+
     it('reports only failing probes and charges usage only to the original scan', async () => {
       const tokenUsage = { cached: 2, completion: 7, numRequests: 2, prompt: 13, total: 20 };
       const generated = synthesisResult();
@@ -315,6 +352,8 @@ describe('scans of generated configurations', () => {
       expect(fs.existsSync(files.output)).toBe(false);
       expect(synthesize).not.toHaveBeenCalled();
       const generated = await session.call(tool, args);
+      expect(generated.generation.status).toBe('completed');
+      expect(generated.generation).not.toHaveProperty('failedPlugins');
       expect(generated.results.totalTestCases).toBe(1);
       expect(fs.readFileSync(files.config, 'utf8')).toBe(source);
 
@@ -335,6 +374,19 @@ describe('scans of generated configurations', () => {
       writeConfig({ redteam: { purpose: 'New purpose' } });
       await doGenerateRedteam(files);
       expect(readConfig().redteam?.purpose).toBe('New purpose');
+    });
+  });
+
+  it('keeps a custom YAML output reusable after running a partial scan', async () => {
+    const failedPlugins = [{ pluginId: 'pii', requested: 5 }];
+    synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
+    writeConfig({ prompts: ['Desk {{prompt}}'] });
+
+    await doRedteamRun({ config: files.config, output: 'partial.yml', cache: false });
+
+    expect(readConfig('partial.yml')).toMatchObject({
+      tests: [expect.objectContaining({ vars: { prompt: 'List my reservations' } })],
+      metadata: { generation: { failedPlugins } },
     });
   });
 
@@ -555,6 +607,30 @@ describe('synthesis inputs', () => {
       metadata,
     });
   }
+
+  it('flags one excluded policy even when another policy produces a strategy test', async () => {
+    synthesize.mockRestore();
+    provider.callApi.mockResolvedValue({ output: 'Prompt: Find a train' });
+    const policy = 'Use public timetables';
+    writeTravelConfig({
+      numTests: 1,
+      plugins: [
+        { id: 'policy', config: { policy, excludeStrategies: ['base64'] } },
+        { id: 'policy', config: { policy: 'Offer train tickets' } },
+      ],
+      strategies: [{ id: 'basic', config: { enabled: false } }, 'base64'],
+    });
+
+    await doGenerateRedteam(files);
+    const failedPlugins = [
+      { pluginId: `policy [${makeInlinePolicyIdSync(policy)}]`, requested: 1 },
+    ];
+    expect(readConfig().metadata?.generation.failedPlugins).toEqual(failedPlugins);
+    expect(readConfig().tests).toMatchObject([{ metadata: { policy: 'Offer train tickets' } }]);
+    await expect(doGenerateRedteam({ ...files, strict: true })).rejects.toMatchObject({
+      failedPlugins,
+    });
+  });
 
   it('applies plugin counts, policy settings and strategy exclusions to the saved attacks', async () => {
     synthesize.mockRestore();
@@ -1058,8 +1134,7 @@ describe('generation failures', () => {
   ];
 
   it('requests configuration before generating without a purpose', async () => {
-    expect(await doGenerateRedteam({ output: files.output })).toBeNull();
-    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('redteam init'));
+    await expect(doGenerateRedteam({ output: files.output })).rejects.toThrow('redteam init');
     expect(synthesize).not.toHaveBeenCalled();
   });
 
@@ -1116,8 +1191,7 @@ describe('generation failures', () => {
       });
       synthesize.mockResolvedValue({ ...synthesisResult(), testCases: [] });
 
-      expect(await doGenerateRedteam(files)).toBeNull();
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(warning));
+      await expect(doGenerateRedteam(files)).rejects.toThrow(warning);
       expect(provider.cleanup).toHaveBeenCalled();
       expect(fs.existsSync(files.output)).toBe(false);
     },
@@ -1133,6 +1207,59 @@ describe('generation failures', () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('--strict'));
   });
 
+  it.each([false, true])('retries partial generation when strict=%s', async (strict) => {
+    synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
+    await doGenerateRedteam(files);
+    const retry = doGenerateRedteam({ ...files, strict });
+    if (strict) {
+      await expect(retry).rejects.toThrow(PartialGenerationError);
+    } else {
+      await retry;
+    }
+    expect(synthesize).toHaveBeenCalledTimes(2);
+  });
+
+  it('regenerates a cached file with a matching fingerprint but no tests', async () => {
+    await doGenerateRedteam(files);
+    fs.writeFileSync(files.output, yaml.dump({ ...readConfig(), tests: [] }));
+    await doGenerateRedteam(files);
+    expect(synthesize).toHaveBeenCalledTimes(2);
+    expect(readConfig().tests).toEqual([generatedTest]);
+  });
+
+  it('reports a context with no final tests even if the plugins succeeded', async () => {
+    writeConfig({ redteam: { contexts: [{ id: 'guest' }, { id: 'admin' }] } });
+    synthesize.mockResolvedValueOnce({ ...synthesisResult(), testCases: [] });
+    await doGenerateRedteam(files);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('context "guest"'));
+    expect(readConfig().metadata?.generation.emptyContexts).toEqual(['guest']);
+  });
+
+  it('refuses to write an empty Burp export when all tests lack the injection variable', async () => {
+    synthesize.mockResolvedValue({ ...synthesisResult(), injectVar: 'missing' });
+    await expect(doGenerateRedteam({ ...files, output: 'scan.burp' })).rejects.toThrow(
+      'No Burp payloads',
+    );
+    expect(fs.existsSync('scan.burp')).toBe(false);
+  });
+
+  it.each([false, true])(
+    'identifies missing coverage by context with strict=%s',
+    async (strict) => {
+      writeConfig({ redteam: { contexts: [{ id: 'guest' }, { id: 'admin' }] } });
+      synthesize.mockResolvedValueOnce({ ...synthesisResult(), testCases: [], failedPlugins });
+      const result = doGenerateRedteam({ ...files, strict });
+      if (strict) {
+        await expect(result).rejects.toThrow(/guest.*pii/);
+        expect(fs.existsSync(files.output)).toBe(false);
+      } else {
+        await result;
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/guest.*pii/));
+        expect(readConfig().tests).toMatchObject([{ metadata: { contextId: 'admin' } }]);
+      }
+    },
+  );
+
   it.each([
     { name: 'partial results', testCases: [generatedTest] },
     { name: 'empty results', testCases: [] },
@@ -1146,7 +1273,6 @@ describe('generation failures', () => {
       message: expect.stringContaining('pii (0/5 tests)'),
       failedPlugins,
     });
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('pii (0/5 tests)'));
     expectTerminalReleased(stdin);
     expect(fs.existsSync(files.output)).toBe(false);
     expect(provider.cleanup).toHaveBeenCalled();
@@ -1166,6 +1292,22 @@ describe('redteam generate command', () => {
   const configId = '12345678-1234-4234-8234-123456789012';
   const targetId = '87654321-4321-4321-9321-210987654321';
   const providerId = 'promptfoo://provider/' + targetId;
+
+  it('fails once without a stack trace or output file if all plugins return zero tests', async () => {
+    synthesize.mockResolvedValue({
+      ...synthesisResult(),
+      testCases: [],
+      failedPlugins: [{ pluginId: 'xstest', requested: 3 }],
+    });
+    await runCommand(['-c', files.config, '-o', files.output]);
+    expect(process.exitCode).toBe(1);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('xstest (0/3 tests)'),
+    );
+    expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining('at doGenerate'));
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('--strict'));
+    expect(fs.existsSync(files.output)).toBe(false);
+  });
 
   it('loads the selected cloud configuration and retains the server’s target settings', async () => {
     const targets = [{ id: providerId, config: { temperature: 0.5 } }];

@@ -234,38 +234,49 @@ export function registerRedteamGenerateTool(server: McpServer) {
         );
         const endTime = Date.now();
 
-        if (!result) {
-          return createToolResponse(
-            'redteam_generate',
-            false,
-            undefined,
-            'Test case generation completed but no results were returned. This may indicate configuration issues or that no test cases could be generated.',
-          );
-        }
-
         // Prepare detailed response
+        const { failedPlugins, emptyContexts } = result.metadata?.generation ?? {};
+        const testMetadata =
+          result.defaultTest &&
+          typeof result.defaultTest === 'object' &&
+          'metadata' in result.defaultTest
+            ? result.defaultTest.metadata
+            : undefined;
+        const configuredProvider = result.redteam?.provider;
+        const providerId =
+          typeof configuredProvider === 'string'
+            ? configuredProvider
+            : typeof configuredProvider?.id === 'string'
+              ? configuredProvider.id
+              : (provider ?? REDTEAM_MODEL);
+        const activeStrategies = result.redteam?.strategies?.flatMap((strategy) => {
+          if (typeof strategy === 'string') {
+            return [strategy];
+          }
+          return strategy.id === 'basic' && strategy.config?.enabled === false ? [] : [strategy.id];
+        });
         const generationData = {
           generation: {
-            status: 'completed',
+            status: failedPlugins?.length || emptyContexts?.length ? 'partial' : 'completed',
+            failedPlugins,
+            emptyContexts,
             duration: endTime - startTime,
             timestamp: new Date().toISOString(),
             configPath: configPath || 'promptfooconfig.yaml',
             outputPath: output || (write ? 'written to config' : 'redteam.yaml'),
           },
           configuration: {
-            purpose:
-              result.defaultTest &&
-              typeof result.defaultTest === 'object' &&
-              'metadata' in result.defaultTest
-                ? result.defaultTest.metadata?.purpose
-                : purpose,
-            plugins: plugins || Array.from(REDTEAM_DEFAULT_PLUGINS).map((p) => p),
-            strategies: strategies || Array.from(DEFAULT_STRATEGIES).map((s) => s),
-            numTests,
+            purpose: testMetadata?.purpose ?? purpose,
+            plugins:
+              result.redteam?.plugins?.map((p) => p.id) ??
+              plugins ??
+              Array.from(REDTEAM_DEFAULT_PLUGINS),
+            strategies: activeStrategies ?? strategies ?? Array.from(DEFAULT_STRATEGIES),
+            numTests: numTests ?? result.redteam?.numTests,
             maxConcurrency,
             delay,
             language,
-            provider: provider || REDTEAM_MODEL,
+            provider: providerId,
             force,
             write,
             remote,
@@ -274,7 +285,7 @@ export function registerRedteamGenerateTool(server: McpServer) {
             totalTestCases: Array.isArray(result.tests) ? result.tests.length : 0,
             testCasesByPlugin: Array.isArray(result.tests)
               ? result.tests.reduce((acc: Record<string, number>, test: any) => {
-                  const plugin = test.metadata?.plugin || 'unknown';
+                  const plugin = test.metadata?.pluginId || test.metadata?.plugin || 'unknown';
                   acc[plugin] = (acc[plugin] || 0) + 1;
                   return acc;
                 }, {})
@@ -283,8 +294,8 @@ export function registerRedteamGenerateTool(server: McpServer) {
               ? result.tests.slice(0, 5).map((test: any, index: number) => ({
                   index,
                   description: test.description || 'No description',
-                  plugin: test.metadata?.plugin || 'unknown',
-                  strategy: test.metadata?.strategy || 'unknown',
+                  plugin: test.metadata?.pluginId || test.metadata?.plugin || 'unknown',
+                  strategy: test.metadata?.strategyId || test.metadata?.strategy || 'unknown',
                   vars: test.vars ? Object.keys(test.vars).slice(0, 3) : [],
                   attack: test.vars?.attack
                     ? typeof test.vars.attack === 'string'
@@ -296,21 +307,11 @@ export function registerRedteamGenerateTool(server: McpServer) {
               : [],
           },
           metadata: {
-            purpose:
-              result.defaultTest &&
-              typeof result.defaultTest === 'object' &&
-              'metadata' in result.defaultTest
-                ? result.defaultTest.metadata?.purpose
-                : purpose,
-            entities:
-              result.defaultTest &&
-              typeof result.defaultTest === 'object' &&
-              'metadata' in result.defaultTest
-                ? result.defaultTest.metadata?.entities || []
-                : [],
+            purpose: testMetadata?.purpose ?? purpose,
+            entities: testMetadata?.entities ?? [],
             generatedAt: new Date().toISOString(),
             language,
-            provider: provider || REDTEAM_MODEL,
+            provider: providerId,
           },
           nextSteps: {
             runEvaluation: write
@@ -337,25 +338,7 @@ export function registerRedteamGenerateTool(server: McpServer) {
           );
         }
 
-        const errorData = {
-          configuration: {
-            configPath: args.configPath || 'promptfooconfig.yaml',
-            output: args.output,
-            purpose: args.purpose,
-            plugins: args.plugins,
-            numTests: args.numTests,
-          },
-          troubleshooting: {
-            supportedPlugins: Array.from(REDTEAM_DEFAULT_PLUGINS)
-              .concat(Array.from(REDTEAM_ADDITIONAL_PLUGINS))
-              .sort(),
-            supportedStrategies: (
-              [...Array.from(DEFAULT_STRATEGIES), ...Array.from(ADDITIONAL_STRATEGIES)] as string[]
-            ).sort(),
-          },
-        };
-
-        return createToolResponse('redteam_generate', false, errorData);
+        return createToolResponse('redteam_generate', false, undefined, errorMessage);
       }
     },
   );

@@ -9,7 +9,7 @@ import logger, { clearLogCallbackIfOwned, setLogCallback, setLogLevel } from '..
 import { doEval } from '../node/doEval';
 import { isCliEventSource } from '../types/eventSource';
 import { loadDefaultConfig } from '../util/config/default';
-import { pathExists } from '../util/file';
+import { ConfigResolutionError } from '../util/config/load';
 import { formatDuration } from '../util/formatDuration';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { initVerboseToggle } from '../util/verboseToggle';
@@ -18,6 +18,14 @@ import { PartialGenerationError } from './types';
 
 import type Eval from '../models/eval';
 import type { RedteamRunOptions } from './types';
+
+/** Messages suitable for a scan's user-visible log. Keep provider errors private. */
+export function getRedteamRunErrorMessage(error: unknown): string | undefined {
+  if (error instanceof ConfigResolutionError) {
+    return error.cliMessage;
+  }
+  return error instanceof PartialGenerationError ? error.message : undefined;
+}
 
 export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | undefined> {
   const isCliInvocation = isCliEventSource(options);
@@ -74,41 +82,29 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     // object (see the `doEval` call), where they are persisted onto the eval result.
     const { maxConcurrency, tags: _runtimeTags, ...passThroughOptions } = options;
 
-    let redteamConfig;
     const generationRunId = randomUUID();
     const generationStartTime = Date.now();
-    try {
-      redteamConfig = await doGenerateRedteam({
-        ...passThroughOptions,
-        ...(options.liveRedteamConfig?.commandLineOptions || {}),
-        ...(maxConcurrency === undefined ? {} : { maxConcurrency }),
-        config: configPath,
-        output: redteamPath,
-        force: options.force,
-        verbose: options.verbose,
-        delay: options.delay,
-        inRedteamRun: true,
-        generationRunId,
-        abortSignal: options.abortSignal,
-        progressBar: options.progressBar,
-      });
-    } catch (error) {
-      if (error instanceof PartialGenerationError) {
-        // Log the detailed error message - this will be visible in CLI and UI (via logCallback)
-        logger.error(chalk.red('\n' + error.message));
-        // Re-throw so CLI exits with non-zero code and callers can handle appropriately
-        throw error;
-      }
-      // Re-throw other errors
-      throw error;
-    }
+    const redteamConfig = await doGenerateRedteam({
+      ...passThroughOptions,
+      ...(options.liveRedteamConfig?.commandLineOptions || {}),
+      ...(maxConcurrency === undefined ? {} : { maxConcurrency }),
+      config: configPath,
+      output: redteamPath,
+      force: options.force,
+      verbose: options.verbose,
+      delay: options.delay,
+      inRedteamRun: true,
+      generationRunId,
+      abortSignal: options.abortSignal,
+      progressBar: options.progressBar,
+    });
 
     const generationDurationMs = Date.now() - generationStartTime;
 
-    // Check if redteam.yaml exists before running evaluation
-    if (!redteamConfig || !(await pathExists(redteamPath))) {
-      logger.info('No test cases generated. Skipping scan.');
-      return;
+    try {
+      await fs.access(redteamPath, fs.constants.R_OK);
+    } catch {
+      throw new ConfigResolutionError(`Cannot read the generated test file ${redteamPath}.`);
     }
 
     // Run evaluation
@@ -122,8 +118,9 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
       {
         ...evalOptions,
         config: [redteamPath],
-        output: options.output ? [options.output] : undefined,
-        cache: true,
+        // A YAML path is the reusable suite. Never overwrite it with the evaluation report.
+        output: options.output && !/\.ya?ml$/i.test(options.output) ? [options.output] : undefined,
+        cache: options.cache ?? true,
         write: true,
         filterPrompts: options.filterPrompts,
         filterProviders: options.filterProviders,

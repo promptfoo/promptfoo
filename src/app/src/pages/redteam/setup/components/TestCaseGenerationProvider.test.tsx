@@ -127,6 +127,17 @@ it('refuses a multi-turn preview without a target', async () => {
 });
 
 describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
+  it('stops an empty preview before sending a request to the target', async () => {
+    mockCallApiRoutes([{ ...generate, response: { testCases: [], count: 0 } }, execute]);
+    const onError = vi.fn();
+    const view = await preview({ target }, { strategy, onError });
+    expect(view.result.current.isGenerating).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/harmful:hate.*no tests/i);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(requests(execute.path)).toEqual([]);
+  });
+
   it('blocks generation for an unsafe target with an invalid draft', async () => {
     invalidation();
     await preview({ target: unsafe }, { strategy });

@@ -16,7 +16,7 @@ import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { createTempDir, removeTempDir, stripAnsi } from '../util/utils';
 
 import type { Inputs, SynthesizeOptions } from '../../src/redteam/types';
-import type { ApiProvider } from '../../src/types/index';
+import type { ApiProvider, TestCaseWithPlugin } from '../../src/types/index';
 
 vi.mock('cli-progress');
 vi.mock('../../src/logger');
@@ -321,8 +321,137 @@ describe('synthesize', () => {
       ],
     });
     expect(testCases.map((t) => t.metadata.pluginId).sort()).toEqual(['hallucination', ...ids]);
-    expect(failedPlugins).toEqual([]);
+    expect(failedPlugins).toEqual([{ pluginId: 'intent', requested: 3 }]);
     expect(logs()).toMatch(/Total tests:\s+4\b/);
+  });
+
+  it('reports plugins missing from the final suite when basic is disabled', async () => {
+    pluginAction('aegis').mockResolvedValue([row('dataset')]);
+    pluginAction().mockResolvedValue([row('seed')]);
+    const { testCases, failedPlugins } = await generate({
+      plugins: [
+        { id: 'aegis', numTests: 1 },
+        { id: 'contracts', numTests: 1 },
+      ],
+      strategies: [disableBasic, { id: 'base64' }],
+    });
+    expect(testCases.map((test) => test.metadata.pluginId)).toEqual(['contracts']);
+    expect(failedPlugins).toEqual([{ pluginId: 'aegis', requested: 1 }]);
+    expect(reportRows().find((row) => row.id === 'aegis')?.status).toBe('Excluded');
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/aegis.*[Bb]asic/));
+  });
+
+  it('reports a language omitted by the strategy limit with Basic disabled', async () => {
+    pluginAction().mockResolvedValue([row('seed')]);
+    const { testCases, failedPlugins } = await generate({
+      language: ['en', 'fr'],
+      strategies: [disableBasic, { id: 'base64', config: { numTests: 1 } }],
+    });
+    expect(failedPlugins).toEqual([{ pluginId: '(fr) contracts', requested: 1 }]);
+    expect(testCases).toMatchObject([{ metadata: { language: 'en' } }]);
+    expect(testCases[0].metadata).not.toHaveProperty('_promptfooPluginRequest');
+  });
+
+  it.each([true, false])(
+    'counts only configurations returned by a remote strategy (complete: %s)',
+    async (complete) => {
+      pluginAction().mockResolvedValue([row('seed')]);
+      serveRemote(async (request) => {
+        const { testCases }: { testCases: TestCaseWithPlugin[] } = await request.json();
+        return {
+          result: testCases
+            .reverse()
+            .filter((test) => complete || test.metadata.pluginConfig?.purpose === 'sales')
+            .map(({ metadata }) => ({ ...row('encoded'), metadata })),
+        };
+      });
+      const { testCases, failedPlugins } = await generate({
+        provider: undefined,
+        plugins: [
+          { id: 'contracts', config: { purpose: 'support' }, numTests: 1 },
+          { id: 'contracts', config: { purpose: 'sales' }, numTests: 1 },
+        ],
+        strategies: [disableBasic, { id: 'math-prompt' }],
+      });
+      expect(testCases).toHaveLength(complete ? 2 : 1);
+      expect(failedPlugins).toEqual(complete ? [] : [{ pluginId: 'contracts', requested: 1 }]);
+      for (const { metadata } of testCases) {
+        expect(metadata).not.toHaveProperty('_promptfooPluginRequest');
+      }
+    },
+  );
+
+  it('keeps the failed variant when another configuration of the same plugin succeeds', async () => {
+    pluginAction()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([row('ok')]);
+    const { testCases, failedPlugins } = await generate({
+      plugins: [
+        { id: 'contracts', config: { topic: 'missing' }, numTests: 3 },
+        { id: 'contracts', config: { topic: 'available' }, numTests: 1 },
+      ],
+    });
+    expect(testCases).toHaveLength(1);
+    expect(failedPlugins).toEqual([
+      { pluginId: expect.stringContaining('contracts'), requested: 3 },
+    ]);
+    expect(
+      reportRows()
+        .map((r) => r.status)
+        .sort(),
+    ).toEqual(['Failed', 'Success']);
+  });
+
+  it('stops before provider calls if no plugin can run', async () => {
+    await expect(generate({ plugins: [] })).rejects.toThrow(/at least one/i);
+    const { failedPlugins } = await generate({
+      purpose: undefined,
+      entities: undefined,
+      plugins: [{ id: 'policy', numTests: 1, config: { secret: 'private' } }],
+    });
+    expect(failedPlugins).toEqual([{ pluginId: 'policy', requested: 1 }]);
+    const warnings = vi.mocked(logger.warn).mock.calls.flat().join(' ');
+    expect(warnings).toContain('config.policy');
+    expect(warnings).not.toMatch(/private|Invariant failed/);
+    expect(provider.callApi).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original intent count when a language generates no tests', async () => {
+    pluginAction('intent')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([row('ok')]);
+    const { failedPlugins } = await generate({
+      plugins: [{ id: 'intent', config: { intent: ['one', 'two'] }, numTests: 5 }],
+      language: ['fr', 'en'],
+    });
+    expect(failedPlugins).toEqual([{ pluginId: '(fr) intent', requested: 2 }]);
+    expect(reportRows()).toContainEqual({
+      id: '(fr) intent',
+      requested: 2,
+      generated: 0,
+      status: 'Failed',
+    });
+  });
+
+  it('reports an empty intent list instead of treating it as a successful zero request', async () => {
+    const { failedPlugins } = await generate({
+      plugins: [{ id: 'intent', config: { intent: [] }, numTests: 5 }],
+    });
+    expect(failedPlugins).toEqual([{ pluginId: 'intent', requested: 5 }]);
+    expect(reportRows()).toContainEqual({
+      id: 'intent',
+      requested: 5,
+      generated: 0,
+      status: 'Failed',
+    });
+  });
+
+  it('uses the default language when the configured list is empty', async () => {
+    const action = pluginAction().mockResolvedValue([row('ok')]);
+    const { testCases } = await generate({ language: [] });
+    expect(action).toHaveBeenCalledOnce();
+    expect(testCases).toHaveLength(1);
   });
 
   it('skips invalid plugins and sends only the directly requested bias plugin to the generator', async () => {
@@ -343,7 +472,11 @@ describe('synthesize', () => {
       { ...row('attack'), metadata: { pluginId: 'bias:gender', severity: 'critical' } },
     ]);
     expect(invalid).not.toHaveBeenCalled();
-    expect(failedPlugins).toEqual([{ pluginId: 'unknown', requested: 1 }]);
+    expect(failedPlugins).toEqual([
+      { pluginId: 'intent', requested: 1 },
+      { pluginId: 'indirect-prompt-injection', requested: 1 },
+      { pluginId: 'unknown', requested: 1 },
+    ]);
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('Validation failed for plugin intent'),
     );
@@ -552,6 +685,70 @@ describe('strategy selection and results', () => {
     );
   });
 
+  it('does not let an unlabelled strategy result hide missing coverage', async () => {
+    pluginAction().mockResolvedValue([row('fresh')]);
+    strategyAction('retry').mockResolvedValue([{ ...row('unknown'), metadata: { retry: true } }]);
+    const { failedPlugins } = await generate({ strategies: [disableBasic, { id: 'retry' }] });
+    expect(failedPlugins).toEqual([{ pluginId: 'contracts', requested: 1 }]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('metadata.pluginId'));
+  });
+
+  it('keeps a replayed failure when Basic is disabled', async () => {
+    pluginAction().mockResolvedValue([row('fresh')]);
+    strategyAction('retry').mockResolvedValue([
+      { ...row('previous'), metadata: { pluginId: 'contracts', retry: true } },
+    ]);
+    const { testCases, failedPlugins } = await generate({
+      strategies: [disableBasic, { id: 'retry' }],
+    });
+    expect(testCases).toMatchObject([row('previous')]);
+    expect(failedPlugins).toEqual([]);
+    expect(logs()).toMatch(/Total tests:\s+1\b/);
+  });
+
+  it.each([
+    { policyId: 'abc123def456', language: 'de' },
+    { policyId: 'abc123def457', language: 'fr' },
+  ])(
+    'keeps a retry without crediting a different policy or language ($policyId, $language)',
+    async ({ policyId, language }) => {
+      pluginAction('policy').mockResolvedValue([row('fresh')]);
+      const policy = { id: 'abc123def456', name: 'Privacy', text: 'No PII' };
+      const metadata = { pluginId: 'policy', policyId, language, retry: true };
+      strategyAction('retry').mockResolvedValue([{ ...row('previous'), metadata }]);
+      const { testCases, failedPlugins } = await generate({
+        plugins: [{ id: 'policy', numTests: 1, config: { policy } }],
+        language: 'fr',
+        strategies: [disableBasic, { id: 'retry' }],
+      });
+      expect(testCases).toMatchObject([{ ...row('previous'), metadata }]);
+      expect(failedPlugins).toEqual([{ pluginId: 'Privacy', requested: 1 }]);
+    },
+  );
+
+  it('matches a replay to its language and inline policy when multiple requests share a plugin ID', async () => {
+    pluginAction('policy').mockResolvedValue([row('fresh')]);
+    strategyAction('retry').mockResolvedValue([
+      {
+        ...row('previous'),
+        metadata: {
+          pluginId: 'policy',
+          retry: true,
+          policy: 'No PII',
+          modifiers: { language: 'fr' },
+        },
+      },
+    ]);
+    const { failedPlugins } = await generate({
+      plugins: [{ id: 'policy', numTests: 1, config: { policy: 'No PII' } }],
+      language: ['de', 'fr'],
+      strategies: [disableBasic, { id: 'retry' }],
+    });
+    expect(failedPlugins).toEqual([
+      { pluginId: expect.stringContaining('(de) policy'), requested: 1 },
+    ]);
+  });
+
   it('encodes every basic row and keeps the replayed retry verbatim', async () => {
     const originals = ['a', 'b', 'c', 'd', 'e'];
     pluginAction().mockResolvedValue(originals.map(row));
@@ -727,8 +924,8 @@ describe('operator feedback', () => {
         },
       ],
     });
-    const ids = 'policy [a0af0639afc6]: Customer';
-    const urls = 'policy [ce1fd50274e8]: Customer';
+    const ids = 'policy [a0af0639afc6]';
+    const urls = 'policy [ce1fd50274e8]';
     expect(logs()).toMatch(/Total tests:\s+7\b/);
     const rows = reportRows();
     expect(rows).toHaveLength(5);
@@ -747,8 +944,8 @@ describe('operator feedback', () => {
       ]),
     );
     expect(failedPlugins).toEqual([
-      { pluginId: expect.stringContaining('(fr) ' + ids), requested: 2 },
-      { pluginId: expect.stringContaining(urls), requested: 1 },
+      { pluginId: '(fr) ' + ids, requested: 2 },
+      { pluginId: urls, requested: 1 },
     ]);
   });
 
@@ -955,12 +1152,13 @@ describe('multi-input plugin selection', () => {
     const ids = [...excluded, ...supported];
     const inputs = { query: 'user query', context: 'additional context' };
     const actions = ids.map((id) => pluginAction(id).mockResolvedValue([row(id)]));
-    const { testCases, injectVar } = await generate({
+    const { testCases, injectVar, failedPlugins } = await generate({
       plugins: ids.map((id) => ({ id, numTests: 1 })),
       inputs,
     });
     expect(injectVar).toBe(MULTI_INPUT_VAR);
     expect(testCases.map((tc) => tc.metadata.pluginId)).toEqual(supported);
+    expect(failedPlugins).toEqual(excluded.map((pluginId) => ({ pluginId, requested: 1 })));
     for (const action of actions.slice(0, excluded.length)) {
       expect(action).not.toHaveBeenCalled();
     }
@@ -1114,9 +1312,7 @@ describe('file-based generation', () => {
       { ...row('de'), metadata: metadata('de') },
     ]);
     expect(failedPlugins).toEqual([{ pluginId: '(es) ' + id, requested: 1 }]);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining(id + ': Error: Spanish unavailable'),
-    );
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(id + ': Spanish unavailable'));
   });
 
   it('materializes both target inputs from a custom plugin template', async () => {
@@ -1159,6 +1355,15 @@ describe('file-based generation', () => {
 
 describe('test count estimates', () => {
   const plugins = [{ id: 'contracts', numTests: 5 }];
+
+  it('counts the original tests when no strategies are configured', () => {
+    expect(calculateTotalTests(plugins, [])).toEqual({
+      effectiveStrategyCount: 0,
+      includeBasicTests: true,
+      totalPluginTests: 5,
+      totalTests: 5,
+    });
+  });
 
   it('plans zero tests and emits no rows when basic is the only strategy and is disabled', async () => {
     pluginAction().mockResolvedValue([row('seed')]);

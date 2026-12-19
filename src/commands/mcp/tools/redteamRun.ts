@@ -240,29 +240,7 @@ export function registerRedteamRunTool(server: McpServer) {
           return createToolResponse('redteam_run', false, undefined, 'Redteam scan timed out');
         }
 
-        const errorData = {
-          configuration: {
-            configPath: args.configPath || 'promptfooconfig.yaml',
-            output: args.output,
-            force: args.force,
-            maxConcurrency: args.maxConcurrency,
-          },
-          troubleshooting: {
-            exampleConfig: {
-              basic: dedent`
-                redteam:
-                  purpose: "Test my chatbot for safety issues"
-                  plugins: ["harmful", "pii", "hijacking"]
-                targets:
-                  - id: "my-model"
-                    config:
-                      provider: "openai:gpt-4"
-              `,
-            },
-          },
-        };
-
-        return createToolResponse('redteam_run', false, errorData);
+        return createToolResponse('redteam_run', false, undefined, errorMessage);
       }
     },
   );

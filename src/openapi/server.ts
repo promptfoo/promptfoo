@@ -972,6 +972,8 @@ export function createServerOpenApiRegistry() {
     operationId: 'generateRedteamTest',
     tags: ['Redteam'],
     summary: 'Generate one or more redteam test cases',
+    description:
+      'Unsupported multi-input configurations return 400. A plugin or strategy that generates no tests returns 500 with troubleshooting guidance.',
     request: {
       body: jsonBody(OpenApiTestCaseGenerationRequestSchema),
     },
@@ -989,7 +991,7 @@ export function createServerOpenApiRegistry() {
     tags: ['Redteam'],
     summary: 'Start a redteam run',
     description:
-      'Starting a run cancels the previous active red team on this server. Poll GET /api/eval/job/{id} with the returned ID for progress and results.',
+      'Starting a run cancels the previous active red team on this server. Poll GET /api/eval/job/{id} with the returned ID for progress and results. Runs without results report an error. Check the job logs for generation warnings and failures.',
     request: {
       body: jsonBody(RedteamSchemas.Run.Request),
     },
