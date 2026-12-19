@@ -1,4 +1,4 @@
-import { type EnvVarKey, getEnvString } from '../envars';
+import { type EnvVarKey, getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { getAnthropicProviders } from './anthropic/defaults';
 import { AzureEmbeddingProvider } from './azure/embedding';
@@ -21,22 +21,55 @@ import { getXAIProviders } from './xai/defaults';
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider, DefaultProviders } from '../types/index';
 
-const COMPLETION_PROVIDERS: (keyof DefaultProviders)[] = [
+const COMPLETION_PROVIDERS = [
   'gradingJsonProvider',
   'gradingProvider',
   'llmRubricProvider',
   'suggestionsProvider',
   'synthesizeProvider',
-];
+] as const;
 
 let defaultCompletionProvider: ApiProvider;
 let defaultEmbeddingProvider: ApiProvider;
 
+const missingEmbedding = async () => ({
+  error:
+    'No embedding provider is configured. Set an embedding provider on the assertion or configure supported embedding credentials.',
+});
+
+const missingEmbeddingProvider: ApiProvider = {
+  id: () => 'embedding:unconfigured',
+  callApi: missingEmbedding,
+  callEmbeddingApi: missingEmbedding,
+};
+
+function getAzureEmbeddingDeployment(env: EnvOverrides | undefined, hasApiKey: boolean) {
+  const setting = (key: EnvVarKey) => (getProviderEnvString(env, key) ?? getEnvString(key))?.trim();
+  const deployment = setting('AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME');
+  if (!deployment || hasApiKey) {
+    return deployment;
+  }
+
+  // A deployment alone can use Azure CLI, but not after a credential was
+  // deliberately cleared. API-key authentication does not require Entra.
+  const credentials = [
+    'AZURE_API_KEY',
+    'AZURE_OPENAI_API_KEY',
+    'AZURE_CLIENT_ID',
+    'AZURE_CLIENT_SECRET',
+    'AZURE_TENANT_ID',
+  ] as const;
+  return credentials.some((key) => setting(key) === '') ? undefined : deployment;
+}
+
 function getDefaultCredentials(env?: EnvOverrides) {
   const hasKey = (...keys: string[]) => Boolean(resolveProviderApiKey(undefined, env, keys));
   const setting = (key: EnvVarKey) => env?.[key] ?? getEnvString(key);
+  const hasAzureKey = Boolean(
+    resolveProviderApiKey(undefined, env, ['AZURE_API_KEY', 'AZURE_OPENAI_API_KEY'])?.trim(),
+  );
   const hasAzure =
-    hasKey('AZURE_API_KEY', 'AZURE_OPENAI_API_KEY') ||
+    hasAzureKey ||
     (setting('AZURE_CLIENT_ID') && setting('AZURE_CLIENT_SECRET') && setting('AZURE_TENANT_ID'));
   let adc: Promise<boolean> | undefined;
   return {
@@ -44,7 +77,7 @@ function getDefaultCredentials(env?: EnvOverrides) {
     openAi: hasKey('OPENAI_API_KEY'),
     azureText:
       hasAzure && setting('AZURE_DEPLOYMENT_NAME') && setting('AZURE_OPENAI_DEPLOYMENT_NAME'),
-    azureEmbedding: hasAzure && setting('AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME'),
+    azureEmbedding: getAzureEmbeddingDeployment(env, hasAzureKey),
     azureModeration: setting('AZURE_CONTENT_SAFETY_ENDPOINT'),
     anthropic: hasKey('ANTHROPIC_API_KEY'),
     aiStudio: hasKey(...AI_STUDIO_API_KEYS),
@@ -56,12 +89,16 @@ function getDefaultCredentials(env?: EnvOverrides) {
   };
 }
 
-/** Pick an alternative when the text provider has no native embedding deployment. */
-async function getEmbeddingFallback(
+/** Select a vector space independently of the text grader. */
+async function getEmbeddingProvider(
+  openAiEmbedding: ApiProvider,
   env: EnvOverrides | undefined,
   credentials: ReturnType<typeof getDefaultCredentials>,
   needsEmbeddings: boolean,
 ) {
+  if (credentials.openAi) {
+    return openAiEmbedding;
+  }
   if (credentials.azureEmbedding) {
     return new AzureEmbeddingProvider(credentials.azureEmbedding, { env });
   }
@@ -176,9 +213,9 @@ export async function getDefaultProviders(
 
   const embeddingProvider =
     defaultEmbeddingProvider ??
+    (await getEmbeddingProvider(openAi.embeddingProvider, env, credentials, needsEmbeddings)) ??
     providers.embeddingProvider ??
-    (await getEmbeddingFallback(env, credentials, needsEmbeddings)) ??
-    openAi.embeddingProvider;
+    missingEmbeddingProvider;
   const moderationProvider = credentials.azureModeration
     ? new AzureModerationProvider('text-content-safety', { env })
     : openAi.moderationProvider;

@@ -1955,7 +1955,7 @@ assert:
     threshold: 0.8
 ```
 
-Promptfoo selects an embedding model using your configured credentials. Set `provider` on the assertion to pin a model. [Similarity defaults and overrides](./similar.md#overriding-the-provider)
+Promptfoo selects an embedding model from your [configured credentials](./model-graded/index.md#multiple-graders). Set `provider` on the assertion to [pin a model](./similar.md#overriding-the-provider).
 
 ```yaml
 assert:
