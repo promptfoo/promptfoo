@@ -41,7 +41,7 @@ let mockRun: MockInstance<CodexSecurity['run']>;
 let mockValidate: MockInstance<CodexSecurity['validate']>;
 let mockClose: MockInstance<CodexSecurity['close']>;
 const packageName = '@openai/codex-security';
-const installHint = 'npm install promptfoo "@openai/codex-security@>=0.2.0 <0.12.0"';
+const installHint = 'npm install promptfoo "@openai/codex-security@>=0.2.0 <0.13.0"';
 const validation = {
   disposition: 'reportable',
   report: 'Finding verified',
@@ -202,7 +202,7 @@ describe('Codex security configuration and trusted installations', () => {
 
   it.each([
     ['0.1.18', '0.1.30'],
-    ['0.1.31', '0.12.0'],
+    ['0.1.31', '0.13.0'],
     ['1.0.0', 'unknown'],
   ])('reports incompatible installations %s and %s together', async (first, second) => {
     await installations(`export const VERSION = '${first}'`, `export const VERSION = '${second}'`);
