@@ -53,11 +53,23 @@ FROM base AS production-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor/rimraf-compat ./vendor/rimraf-compat
-# npm omits packages declared as both dev and optional dependencies with --omit=dev.
-# Remove this stage's dev declarations to retain those SDKs. Keep the lockfile
-# unchanged and copy the original manifest from the builder into the final image.
+ARG INCLUDE_OPENCODE_SDK=false
+# Prepare only the install-stage manifest. Keep the lockfile unchanged and
+# copy the original manifest from the builder into the final image.
+RUN node <<'JS'
+const pkg = require('./package.json');
+const include = process.env.INCLUDE_OPENCODE_SDK;
+if (include === 'true') {
+  const name = '@opencode-ai/sdk';
+  pkg.dependencies[name] = require('./package-lock.json').packages['node_modules/' + name].version;
+} else if (include !== 'false') {
+  throw new Error('INCLUDE_OPENCODE_SDK must be true or false');
+}
+// Retain SDKs declared as both dev and optional dependencies under --omit=dev.
+delete pkg.devDependencies;
+require('node:fs').writeFileSync('package.json', JSON.stringify(pkg));
+JS
 RUN --mount=type=cache,target=/root/.npm \
-    npm pkg delete devDependencies && \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 
