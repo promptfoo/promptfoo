@@ -186,6 +186,15 @@ describe('runAssertion', () => {
       expect(result.score).toBeCloseTo(score, 6);
     });
 
+    it.each(['not-perplexity', 'not-perplexity-score'] as const)(
+      '%s requires a threshold instead of always passing',
+      async (type) => {
+        await expect(measure({ type }, { logProbs: [0, -Math.log(9)] })).rejects.toThrow(
+          `${type} assertion must have a threshold`,
+        );
+      },
+    );
+
     it('inverts the normalized score of a low-probability token', async () => {
       const sample = { logProbs: [-2] };
       expect(await measure({ type: 'perplexity-score', threshold: 0.5 }, sample)).toMatchObject({
