@@ -2,7 +2,7 @@
 title: MiniMax Provider
 sidebar_label: MiniMax
 sidebar_position: 50
-description: Configure MiniMax's OpenAI-compatible API with the flagship M3 model and prior M2.7 routes, featuring large context windows and prompt caching for LLM testing.
+description: Configure MiniMax chat models, choose a reasoning effort, and track token costs with and without prompt caching in Promptfoo.
 ---
 
 # MiniMax
@@ -22,47 +22,50 @@ Basic configuration example:
 providers:
   - id: minimax:MiniMax-M3
     config:
-      temperature: 0.7
       max_completion_tokens: 2048
       apiKey: YOUR_MINIMAX_API_KEY
 
-  - id: minimax:MiniMax-M2.7
+  - id: minimax:MiniMax-M3.1-Flash
     config:
+      reasoning_effort: medium
       max_completion_tokens: 2048
 ```
 
 ### Configuration Options
 
-- `temperature` - Range `[0, 2]`, with a vendor default of `1` when omitted
-- `max_completion_tokens` - Maximum completion tokens. Legacy `max_tokens` config is translated to this field for compatibility. Limits depend on the model; see the [MiniMax API reference](https://platform.minimax.io/docs/api-reference/text-openai-api).
+- `temperature` - M3, M3.1 Flash and M4 ignore this setting and use `1`
+- `max_completion_tokens` - Maximum completion tokens, including thinking tokens. A low limit can end with `finish_reason: length` and empty content. Legacy `max_tokens` config is translated to this field for compatibility. Limits depend on the model; see the [MiniMax API reference](https://platform.minimax.io/docs/api-reference/text-openai-api).
+- `reasoning_effort` - Thinking depth for M3.1 Flash and M4. Choose `low`, `medium`, `high`, `xhigh`, or `max` (the vendor default). Set it to `null` on a prompt to clear an inherited value. M3 ignores this field.
 - `apiBaseUrl` - Optional custom MiniMax-compatible proxy endpoint
-- `top_p`
+- `top_p` - Must be within `(0, 1]`. M3, M3.1 Flash and M4 use `0.95`
 - `tools` and `tool_choice` - Use these for tool calling. MiniMax rejects the deprecated `function_call` parameter.
 
 When MiniMax reports prompt-cache reads, promptfoo calculates cost using the returned cached token count and the model's cache-read rate.
+
+MiniMax returns thinking in `reasoning_content`, which promptfoo prepends to the output as `Thinking: ...`. Set `showThinking: false` to return only the final answer.
 
 ## Available Models
 
 ### MiniMax-M3 (Default)
 
-- Flagship model with up to a 1M token context window (512K guaranteed minimum) and up to 128K output
+- Up to a 1M token context window (512K guaranteed minimum) and up to 128K output
 - Multimodal: supports text, image, and video input
 
-:::note
+Check [MiniMax pricing](https://platform.minimax.io/docs/pricing/overview) for rates by model, context length, and service tier. Subscription Token Plans use separate billing.
 
-M3 is the default. Compare the [current API prices](https://platform.minimax.io/docs/pricing/overview) for your model, context length, and service tier before choosing a model for cost-sensitive workloads. Subscription Token Plans use a separate billing system.
+### MiniMax-M4
 
-:::
+`minimax:MiniMax-M4` accepts text, images, and video. Use `reasoning_effort: low` to reduce reasoning. Promptfoo omits `service_tier` and applies flat rates with a discount for cached input.
 
-### MiniMax-M2.7
+### MiniMax-M3.1-Flash
 
-- Previous-generation flagship model
-- 204,800 token context window
+- Lower-cost model for agentic tasks, coding, computer use, and cybersecurity
+- 1,000,000 token context window
+- Multimodal: supports text, image, and video input
+- Always thinks: `thinking: { type: disabled }` and `reasoning_effort: none` return a 400 error. Lower `reasoning_effort` to reduce thinking tokens and latency.
+- Promptfoo omits `service_tier` for Flash, even when a prompt switches the model from M3.
 
-### MiniMax-M2.7-highspeed
-
-- High-speed version of M2.7 for low-latency scenarios
-- 204,800 token context window
+MiniMax has retired M2.5 and M2.7; see the [MiniMax model list](https://platform.minimax.io/docs/faq/models).
 
 ## Example Usage
 
@@ -73,7 +76,6 @@ Here's an example comparing MiniMax with OpenAI:
 providers:
   - id: minimax:MiniMax-M3
     config:
-      temperature: 0.7
       max_completion_tokens: 2048
   - id: openai:gpt-4o
     config:
