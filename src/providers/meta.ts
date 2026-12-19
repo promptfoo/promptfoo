@@ -16,6 +16,8 @@ import type {
   ProviderResponse,
 } from '../types/index';
 import type { AnthropicMessageOptions } from './anthropic/types';
+import type { OpenAiChatCompletionCostData } from './openai/chat';
+import type { OpenAiBillingConfig } from './openai/config';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 const META_API_BASE_URL = 'https://api.meta.ai/v1';
@@ -26,7 +28,8 @@ const META_MESSAGES_API_BASE_URL = 'https://api.meta.ai';
 // quickstart use. Use `apiKeyEnvar` (or `apiKey`) in the provider config to
 // source the key from somewhere else.
 const META_API_KEY_ENVAR = 'MODEL_API_KEY';
-const DEFAULT_META_MODEL = 'muse-spark-1.1';
+// Meta recommends Muse Spark 1.3 for new work; it is priced like 1.1.
+const DEFAULT_META_MODEL = 'muse-spark-1.3';
 const DEFAULT_META_MAX_OUTPUT_TOKENS = 131_072;
 const UNSUPPORTED_META_SUBTYPES = new Set([
   'assistant',
@@ -75,14 +78,34 @@ type MetaMessagesProviderOptions = Omit<ProviderOptions, 'config'> & {
   config?: MetaMessagesConfig;
 };
 
+type MetaTokenRates = { input: number; cachedInput: number; output: number };
+
 // Published Meta Model API pricing in USD per token. Reasoning tokens bill at
 // the output rate. Contributor models permit training on prompts and completions
 // and must be selected explicitly. Unknown models use caller pricing overrides.
+// A `longContext` tier replaces every rate for a request whose input tokens
+// (cached tokens included) exceed its threshold.
 // https://dev.meta.ai/docs/pricing-rate-limits
 export const META_MODEL_PRICES: Record<
   string,
-  { input: number; cachedInput: number; output: number }
+  MetaTokenRates & { longContext?: MetaTokenRates & { threshold: number } }
 > = {
+  'muse-wonder-1.0': {
+    input: 4 / 1e6,
+    cachedInput: 0.2 / 1e6,
+    output: 20 / 1e6,
+  },
+  'muse-ember-1.0': {
+    input: 0.1 / 1e6,
+    cachedInput: 0.004 / 1e6,
+    output: 0.5 / 1e6,
+    longContext: {
+      threshold: 200_000,
+      input: 0.3 / 1e6,
+      cachedInput: 0.012 / 1e6,
+      output: 1.5 / 1e6,
+    },
+  },
   'muse-ember-1.1': {
     input: 0.07 / 1e6,
     cachedInput: 0.002 / 1e6,
@@ -94,6 +117,16 @@ export const META_MODEL_PRICES: Record<
     output: 4.25 / 1e6,
   },
   'muse-spark-1.3-contributor': {
+    input: 0.1 / 1e6,
+    cachedInput: 0.002 / 1e6,
+    output: 0.2 / 1e6,
+  },
+  'muse-spark-1.2': {
+    input: 1.25 / 1e6,
+    cachedInput: 0.15 / 1e6,
+    output: 4.25 / 1e6,
+  },
+  'muse-spark-1.2-contributor': {
     input: 0.1 / 1e6,
     cachedInput: 0.002 / 1e6,
     output: 0.2 / 1e6,
@@ -275,10 +308,11 @@ function applyMetaSamplingHygiene(
 
 /**
  * Cost for a Meta Model API call. Uses the built-in price table for known
- * models; `cost` / `inputCost` / `outputCost` / `cacheReadCost` overrides take
- * precedence (all in USD per token). Cached prompt tokens bill at
- * `cacheReadCost`, falling back to a user input rate, then the built-in cached
- * rate — the same precedence the OpenAI billing path uses.
+ * models, including a model's long-context tier when the prompt (cached tokens
+ * included) exceeds its threshold; `cost` / `inputCost` / `outputCost` /
+ * `cacheReadCost` overrides take precedence (all in USD per token). Cached
+ * prompt tokens bill at `cacheReadCost`, falling back to a user input rate, then
+ * the built-in cached rate — the same precedence the OpenAI billing path uses.
  */
 export function calculateMetaCost(
   modelName: string,
@@ -291,7 +325,11 @@ export function calculateMetaCost(
     return undefined;
   }
 
-  const prices = META_MODEL_PRICES[modelName];
+  const modelPrices = META_MODEL_PRICES[modelName];
+  const prices =
+    modelPrices?.longContext && promptTokens! > modelPrices.longContext.threshold
+      ? modelPrices.longContext
+      : modelPrices;
   const inputCost = config.inputCost ?? config.cost ?? prices?.input;
   const outputCost = config.outputCost ?? config.cost ?? prices?.output;
   if (inputCost === undefined || outputCost === undefined) {
@@ -385,7 +423,7 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     return true;
   }
 
-  // Unlike OpenAI's o-series, Muse Spark accepts temperature (0-2), so keep
+  // Unlike OpenAI's o-series, Muse models accept temperature (0-2), so keep
   // promptfoo's deterministic default instead of suppressing the parameter.
   protected override supportsTemperature(): boolean {
     return true;
@@ -434,6 +472,28 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     ]);
 
     return result;
+  }
+
+  // The OpenAI billing tables can't price Muse models, so price them from the
+  // raw usage here. That also covers cache hits, whose token usage omits the
+  // prompt/completion split: they keep their reported cost, and the evaluator
+  // derives zero incurred cost from the cache marker.
+  protected override calculateResponseCost(
+    data: OpenAiChatCompletionCostData,
+    config: OpenAiBillingConfig,
+    cached: boolean,
+  ): number | undefined {
+    const baseCost = super.calculateResponseCost(data, config, cached);
+    if (baseCost !== undefined) {
+      return baseCost;
+    }
+    return calculateMetaCost(
+      this.getBillingModelName(config),
+      config as MetaConfig,
+      data.usage?.prompt_tokens,
+      data.usage?.completion_tokens,
+      data.usage?.prompt_tokens_details?.cached_tokens,
+    );
   }
 
   override async callApi(
@@ -543,8 +603,10 @@ export class MetaResponsesProvider extends OpenAiResponsesProvider {
     config: OpenAiCompletionOptions,
     cached: boolean,
   ): ProviderResponse {
+    // Cache hits keep their reported cost too; the evaluator derives zero
+    // incurred cost from the cache marker.
     const billed = super.applyBilling(result, data, config, cached);
-    if (cached || billed.cost !== undefined) {
+    if (billed.cost !== undefined) {
       return billed;
     }
     const usage = data?.usage;
@@ -659,6 +721,30 @@ export class MetaMessagesProvider extends AnthropicMessagesProvider {
 
   toJSON() {
     return metaToJSON('meta:messages', this.modelName, this.config as MetaMessagesConfig);
+  }
+
+  // The base prices each request of a turn (pause_turn resumes, MCP tool
+  // loops) separately and sums the results. Price every request with Meta's
+  // rates here so a long-context tier is chosen per request, as Meta bills
+  // it, rather than from the turn's combined usage.
+  protected override calculateMessageCost(
+    config: AnthropicMessageOptions,
+    message: Parameters<AnthropicMessagesProvider['calculateMessageCost']>[1],
+    modelName = this.modelName,
+  ): number | undefined {
+    const usage = message.usage;
+    const cacheReadTokens = usage?.cache_read_input_tokens ?? 0;
+    const promptTokens =
+      usage?.input_tokens == null
+        ? undefined
+        : usage.input_tokens + cacheReadTokens + (usage.cache_creation_input_tokens ?? 0);
+    return calculateMetaCost(
+      modelName,
+      config as MetaMessagesConfig,
+      promptTokens,
+      usage?.output_tokens,
+      cacheReadTokens,
+    );
   }
 
   override async callApi(

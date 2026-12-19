@@ -683,6 +683,34 @@ describe('Provider Registry', () => {
     );
 
     it.each([
+      'muse-wonder-1.0',
+      'muse-ember-1.0',
+      'muse-ember-1.1',
+      'muse-spark-1.1',
+      'muse-spark-1.2',
+      'muse-spark-1.2-contributor',
+      'muse-spark-1.3',
+      'muse-spark-1.3-contributor',
+    ])('routes Meta model %s on each endpoint', async (model) => {
+      const config = { temperature: 0.42, apiKey: 'test-key' };
+      const provider = await loadApiProvider('meta:' + model, { options: { config } });
+      expect(provider.id()).toBe('meta:responses:' + model);
+      expect(provider.config).toMatchObject({
+        ...config,
+        apiBaseUrl: 'https://api.meta.ai/v1',
+        apiKeyEnvar: 'MODEL_API_KEY',
+      });
+      for (const mode of ['chat', 'responses', 'messages']) {
+        const id = `meta:${mode}:${model}`;
+        expect((await loadApiProvider(id)).id()).toBe(id);
+      }
+    });
+
+    it('uses Muse Spark 1.3 when a Meta model is omitted', async () => {
+      expect((await loadApiProvider('meta:')).id()).toBe('meta:responses:muse-spark-1.3');
+    });
+
+    it.each([
       [
         'meta:muse-spark-1.3-contributor',
         'meta:responses:muse-spark-1.3-contributor',

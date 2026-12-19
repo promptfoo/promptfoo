@@ -1,6 +1,6 @@
 ---
 sidebar_label: Meta Model API
-description: Configure Meta's Model API to evaluate Muse Ember and Muse Spark models with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
+description: Configure Meta's Model API to evaluate Muse Wonder, Spark, and Ember with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
 ---
 
 # Meta Model API
@@ -23,16 +23,22 @@ providers:
   - id: meta:muse-ember-1.1
 ```
 
-`meta:<model>` uses the [Responses API](#responses-api) by default. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api).
+`meta:<model>` defaults to the [Responses API](#responses-api) — Meta's full-feature surface and the one its docs recommend. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api). If you omit the model, the provider defaults to `muse-spark-1.3`, the version Meta recommends for new work.
 
 ## Available Models
 
+Check the [models page](https://dev.meta.ai/docs/models) for the live list. As of writing:
+
 - [`muse-ember-1.1`](https://dev.meta.ai/docs/muse-ember) — supports Responses, Chat Completions, and Messages. Input rates stay flat across context lengths.
+- `muse-wonder-1.0` — Meta's most capable model (in preview), for complex software engineering and long-horizon agentic work.
 - `muse-spark-1.3` — supports a 1,048,576-token context window, text/image/video/PDF input, tool calling, structured output, and search grounding.
 - `muse-spark-1.3-contributor` — the same model with discounted pricing. Selecting this ID permits Meta to use your prompts and completions to train future models.
-- `muse-spark-1.1` — the default when you omit the model ID.
+- `muse-spark-1.2`, `muse-spark-1.2-contributor` — the previous Muse Spark version, in Standard and Contributor mode.
+- `muse-spark-1.1` — original Muse Spark model, still supported.
 
-Both 1.3 IDs work with the Responses, Chat Completions, and Messages APIs. Meta notes that audio understanding in 1.3 is not fully supported and may produce degraded responses.
+Every model ID works with the Responses, Chat Completions, and Messages APIs, with a 1,048,576-token context window, text/image/video/audio/PDF input, tool calling, structured output, and search grounding. Meta notes that audio understanding in Muse Spark 1.3 is not fully supported and may produce degraded responses; it recommends `muse-spark-1.2` for audio. To send video, audio, or PDF input, write the prompt as a JSON message array with the content parts from Meta's [media guide](https://dev.meta.ai/docs/media-understanding), such as `input_audio` or `input_video`; the provider forwards those parts unchanged.
+
+Muse Spark Open and Muse Glimmer are open-weight models that Meta does not serve on the Model API. Evaluate them through a hosted provider such as [OpenRouter](/docs/providers/openrouter/) (for example `openrouter:meta/muse-spark-open`) or your own OpenAI-compatible server. Muse Image, Muse Voice Transcribe, and SAM use dedicated endpoints this provider does not call.
 
 ## Configuration
 
@@ -61,7 +67,17 @@ On Chat Completions and Responses, promptfoo rejects `logprobs`, `n > 1`, `stop`
 
 ### Cost Tracking
 
-Promptfoo estimates token costs from [Meta's pricing](https://dev.meta.ai/docs/pricing-rate-limits), including cached input.
+Promptfoo computes token cost from Meta's [published pricing](https://dev.meta.ai/docs/pricing-rate-limits), including the discounted rate for cached input:
+
+| Model                              | Input / 1M | Cached input / 1M | Output / 1M |
+| ---------------------------------- | ---------- | ----------------- | ----------- |
+| `muse-wonder-1.0`                  | $4.00      | $0.20             | $20.00      |
+| `muse-spark-1.3`, `muse-spark-1.1` | $1.25      | $0.15             | $4.25       |
+| `muse-spark-1.2`                   | $1.25      | $0.15             | $4.25       |
+| `muse-spark-1.3-contributor`       | $0.10      | $0.002            | $0.20       |
+| `muse-spark-1.2-contributor`       | $0.10      | $0.002            | $0.20       |
+| `muse-ember-1.0`, ≤200K input      | $0.10      | $0.004            | $0.50       |
+| `muse-ember-1.0`, >200K input      | $0.30      | $0.012            | $1.50       |
 
 Contributor pricing requires opting into Meta's training data terms by selecting the Contributor model ID. Override token prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` (USD per token) for custom rates. Token cost excludes web-search charges.
 
@@ -97,7 +113,7 @@ Muse Spark's reasoning arrives on this surface as encrypted `redacted_thinking` 
 
 ## Using with coding-agent providers
 
-Meta positions Muse Spark as a backend for coding agents, and promptfoo's agentic providers can evaluate those setups end to end. In both recipes, set `apiKey` explicitly: the agent subprocesses inherit your shell environment, and an explicit key guarantees your Meta key is used instead of an ambient `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` that belongs to another service.
+Meta positions its Muse models as backends for coding agents, and promptfoo's agentic providers can evaluate those setups end to end. In both recipes, set `apiKey` explicitly: the agent subprocesses inherit your shell environment, and an explicit key guarantees your Meta key is used instead of an ambient `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` that belongs to another service.
 
 ### Codex CLI
 
@@ -133,11 +149,11 @@ providers:
         ANTHROPIC_BASE_URL: https://api.meta.ai
         ANTHROPIC_AUTH_TOKEN: '{{env.MODEL_API_KEY}}'
         ANTHROPIC_CUSTOM_HEADERS: ''
-        ANTHROPIC_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_OPUS_MODEL: muse-spark-1.3
+        ANTHROPIC_MODEL: muse-wonder-1.0
+        ANTHROPIC_DEFAULT_OPUS_MODEL: muse-wonder-1.0
         ANTHROPIC_DEFAULT_SONNET_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: muse-spark-1.3
-        CLAUDE_CODE_SUBAGENT_MODEL: muse-spark-1.3
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: muse-ember-1.0
+        CLAUDE_CODE_SUBAGENT_MODEL: muse-ember-1.0
         ENABLE_TOOL_SEARCH: 'true' # Claude Code disables MCP tool search for non-first-party hosts
 ```
 
@@ -147,7 +163,7 @@ Do not omit `apiKey`, the empty `ANTHROPIC_CUSTOM_HEADERS` override, or the prov
 
 :::
 
-Pin every model alias as shown — Claude Code otherwise routes background tasks, Plan Mode, or subagents to Claude models the Meta API doesn't serve. See Meta's [coding agents guide](https://dev.meta.ai/docs/coding-agents) for the full setup pattern.
+Pin every model alias as shown — Claude Code otherwise routes background tasks, Plan Mode, or subagents to Claude models the Meta API doesn't serve. This mapping follows Meta's split: Muse Wonder runs the main loop, Muse Spark backs the `sonnet` alias, and Muse Ember takes background tasks and subagents. See Meta's [coding agents guide](https://dev.meta.ai/docs/coding-agents) for the full setup pattern.
 
 ## Example Usage
 
@@ -174,7 +190,7 @@ npx promptfoo@latest init --example provider-meta
 
 - Base URL: `https://api.meta.ai/v1` (override with `apiBaseUrl`; the Messages surface uses the bare host `https://api.meta.ai`).
 - OpenAI-compatible chat completions (`/chat/completions`) and Responses (`/responses`) endpoints, plus the Anthropic-compatible Messages (`/messages`) endpoint.
-- Rate limits apply per team, not per key: 3,000 RPM / 4M TPM for Standard models and 100 RPM / 3M TPM for Contributor models.
+- Rate limits apply per team and per model, not per key: 3,000 RPM / 4M TPM for each Standard model and 150 RPM / 3M TPM for each Contributor model.
 - Full [API documentation](https://dev.meta.ai/docs/overview).
 
 ## See Also
