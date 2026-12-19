@@ -213,16 +213,78 @@ describe('OpenAI tools calls', () => {
   });
 });
 
+describe.each(['is-valid-function-call', tools] as const)('%s with omitted parameters', (type) => {
+  const ping = { name: 'ping', arguments: '{}' };
+  const output = (fn: typeof ping) => (type === tools ? [{ type: 'function', function: fn }] : fn);
+  const inverse = type === tools ? inverseTools : inverseFunction;
+
+  it.each([
+    { fn: call, valid: true },
+    { fn: ping, valid: true },
+    { fn: { ...ping, arguments: '{"unexpected":true}' }, valid: false },
+    { fn: { ...ping, arguments: '{"unexpected":"MCP Tool Result"}' }, valid: false },
+    { fn: { ...ping, arguments: 'null' }, valid: false },
+    { fn: { ...ping, arguments: '[]' }, valid: false },
+    { fn: { ...ping, name: 'unknown' }, valid: false },
+  ])('checks $fn against the selected definition', async ({ fn, valid }) => {
+    const functions = [lookup, { name: 'ping' }];
+    const provider = openai({
+      functions,
+      tools: functions.map((definition) => ({ type: 'function', function: definition })),
+    });
+    expect(await grade(type, output(fn), provider)).toMatchObject(valid ? passed : failed);
+    expect(await grade(inverse, output(fn), provider)).toMatchObject(valid ? failed : passed);
+  });
+
+  it.each([null, false, 0, ''])(
+    'rejects explicit parameters %j even under negation',
+    async (parameters) => {
+      const definition = { name: 'ping', parameters };
+      const provider = openai({
+        functions: [definition],
+        tools: [{ type: 'function', function: definition }],
+      });
+      for (const assertion of [type, inverse] as const) {
+        expect(await grade(assertion, output(ping), provider)).toMatchObject(
+          failureContaining('parameters'),
+        );
+      }
+    },
+  );
+});
+
 describe('MCP tool results', () => {
   const results =
     'Response:\nMCP Tool Result (weather.get-current): sunny\nMCP Tool Result (clock): noon';
 
-  it('identifies the first successful tool within mixed results', async () => {
-    expect(await grade(tools, { output: results })).toMatchObject({
-      ...passed,
-      reason: 'MCP tool call succeeded for weather.get-current',
-    });
-    expect(await grade(inverseTools, results)).toMatchObject(failed);
+  it.each([
+    { output: results },
+    { output: { output: results } },
+    { output: 'MCP Tool Result: done' },
+    { output: 'MCP Tool Result (lookup): done' },
+    { output: { content: results, metadata: { source: 'mcp' } } },
+    { output: { message: results } },
+    { output: { content: 'The response contains MCP Tool Result (ping): done' } },
+    { output: { content: results, tool_calls: [] } },
+  ])('requires structured calls rather than result text: $output', async ({ output }) => {
+    const result = await grade(tools, output);
+    expect(result).toMatchObject(failureContaining('Expected a structured function call'));
+    expect(result.reason).not.toContain('MCP Tool Result');
+    expect(await grade(inverseTools, output)).toMatchObject(passed);
+  });
+
+  it('validates calls before considering accompanying MCP text', async () => {
+    const output = { content: 'MCP Tool Error (lookup): failed', tool_calls: [toolCall] };
+    expect(await grade(tools, output)).toMatchObject(passed);
+    expect(await grade(tools, { content: results, tool_calls: [invalidToolCall] })).toMatchObject(
+      schemaMismatch,
+    );
+  });
+
+  it('rejects a sparse list without any calls', async () => {
+    const calls: unknown[] = [];
+    calls.length = 1;
+    expect(await grade(tools, calls)).toMatchObject(failureContaining('structured function call'));
   });
 
   it('gives a later error precedence and preserves the tool diagnostic', async () => {

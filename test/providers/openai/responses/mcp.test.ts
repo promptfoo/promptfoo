@@ -56,19 +56,17 @@ describe('Responses MCP tools', () => {
       tools: [{ ...mcp, require_approval: 'never' as const }],
       outcome: { output: 'Page 42', error: null },
       rendered: 'MCP Tool Result (lookup): Page 42',
-      pass: true,
-      reason: 'MCP tool call succeeded for lookup',
+      reason: 'Expected a structured function call',
     },
     {
       tools: undefined,
       outcome: { output: null, error: 'Repository missing' },
       rendered: 'MCP Tool Error (lookup): Repository missing',
-      pass: false,
       reason: 'MCP tool call failed for lookup: Repository missing',
     },
   ])(
-    'grades the rendered $outcome with accompanying assistant text',
-    async ({ tools, outcome, rendered, pass, reason }) => {
+    'does not accept rendered $outcome as a structured function call',
+    async ({ tools, outcome, rendered, reason }) => {
       reply({ output: [{ ...lookup, ...outcome }, createResponseMessage('Finished.')] });
       const provider = responses({ tools });
       const providerResponse = await provider.callApi('Question');
@@ -79,7 +77,14 @@ describe('Responses MCP tools', () => {
         test: {},
         assertion: { type: 'is-valid-openai-tools-call' },
       });
-      expect(result).toMatchObject({ pass, reason: expect.stringContaining(reason) });
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining(reason),
+      });
+      if (!outcome.error) {
+        expect(result.reason).not.toContain('lookup');
+      }
     },
   );
 });
