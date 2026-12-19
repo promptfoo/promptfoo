@@ -59,6 +59,14 @@ PROFILES = {
         ("image-classification", ("3.11", "3.14"), False, ("test_dataset_gen.py",)),
     ],
     "eval-f-score": [("f-score", RUNTIMES, False, DEPENDENCIES)],
+    "eval-bert-score": [
+        (
+            "bert-score",
+            RUNTIMES,
+            True,
+            ("*_test.py", SCRIPT.parent / "tests/bert_score/test_cli.py"),
+        ),
+    ],
     "integration-google-adk": [
         ("google-adk", ("3.12", "3.14"), True, ADK_SUITES),
         ("google-adk-minimums", ("3.10",), True, ADK_SUITES),
@@ -99,9 +107,17 @@ class SelectionTests(unittest.TestCase):
                     jobs(directory),
                 )
 
+    def test_bert_score_config_selects_both_runtimes(self):
+        self.assertEqual(
+            select_examples(["examples/eval-bert-score/promptfooconfig-advanced.yaml"]),
+            jobs("eval-bert-score"),
+        )
+
     def test_shared_changes_run_all_profiles(self):
         for path in (
             "src/python/wrapper.py",
+            "src/evaluator/engine.ts",
+            "src/providers/registry.ts",
             "src/evaluator.ts",
             ".github/scripts/examples.py",
             ".github/workflows/examples.yml",
@@ -406,6 +422,21 @@ class LaunchTests(unittest.TestCase):
                         self.assertIn("openai==2.3.0", first)
                         self.assertIn("httpcore==1.0.7", first)
                         self.assert_install(second, name, manifest)
+                    elif name == "bert-score":
+                        self.assertEqual(
+                            first[:-1],
+                            [
+                                "install",
+                                "--no-deps",
+                                "--index-url",
+                                "https://download.pytorch.org/whl/cpu",
+                            ],
+                        )
+                        self.assertRegex(first[-1], r"^torch==\d+\.\d+\.\d+\+cpu$")
+                        self.assertEqual(
+                            second, ["install", "-r", str(manifest), first[-1]]
+                        )
+                        self.assertEqual(commands.pop(0), ["check"])
                     else:
                         self.assert_install(first, name, manifest)
                         self.assertEqual(second, ["check"])
