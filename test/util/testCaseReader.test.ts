@@ -179,7 +179,7 @@ describe('local tabular test files', () => {
     });
   });
 
-  it('expands workbook globs and decodes escaped dates and XML entities in the resulting rows', async () => {
+  it('expands workbook globs and decodes Excel dates, times and XML entities', async () => {
     const rows = await readTests(
       'file://xlsx-{date-formats,xml-entities}.xlsx',
       path.join(__dirname, '../fixtures'),
@@ -189,11 +189,26 @@ describe('local tabular test files', () => {
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.vars)).toEqual(
       expect.arrayContaining([
-        { escaped_date: date, plain_date: date, number: '45293' },
+        {
+          escaped_date: date,
+          plain_date: date,
+          number: '45293',
+          iso_date: date,
+          // Time-only cells use the workbook's date system, here Excel serial day zero.
+          time_only: String(new Date(Date.UTC(1899, 11, 30, 6))),
+        },
         // #10249 left entities escaped in both the header and cell values.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
       ]),
     );
+  });
+
+  it('keeps variables and assertions paired when Excel omits row and cell addresses', async () => {
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-implicit-cells.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: 'red' }, assert: [{ type: 'equals', value: 'red' }] },
+      { vars: { word: 'blue' }, assert: [{ type: 'equals', value: 'blue' }] },
+    ]);
   });
 
   it('explains how to install the optional workbook reader', async () => {
