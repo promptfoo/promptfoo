@@ -2761,6 +2761,13 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "spanEventNames": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 }
               }
             },
