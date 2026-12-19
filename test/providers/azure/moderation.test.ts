@@ -8,7 +8,7 @@ import {
 } from '../../../src/providers/azure/moderation';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
-import { withCompletedCache } from '../openai/shared';
+import { holdRequest, withCompletedCache } from '../openai/shared';
 
 const http = mockHttp('AZURE_');
 aroundEach(withCompletedCache);
@@ -36,6 +36,33 @@ function analyze(
   });
   return provider.callModerationApi('user prompt', content);
 }
+
+describe('Azure moderation cancellation', () => {
+  function moderate(abortSignal: AbortSignal) {
+    const provider = new AzureModerationProvider('text-content-safety', {
+      config: { apiKey: 'test-key', endpoint },
+    });
+    return provider.callModerationApi('prompt', 'answer', undefined, { abortSignal });
+  }
+
+  it('skips dispatch if the caller already cancelled', async () => {
+    await expect(moderate(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('forwards cancellation to the active request and rejects with the same reason', async () => {
+    const controller = new AbortController();
+    const held = holdRequest(http);
+    const pending = moderate(controller.signal);
+    const signal = await held.started;
+    expect(signal.aborted).toBe(false);
+    const reason = new DOMException('Evaluation stopped', 'AbortError');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(signal.reason).toBe(reason);
+    expect(http).toHaveBeenCalledOnce();
+  });
+});
 
 describe('Azure Content Safety', () => {
   it('analyzes the assistant response and returns positive categories and blocklist matches', async () => {
