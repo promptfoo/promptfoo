@@ -312,6 +312,79 @@ describe('evaluator prompt and provider routing', () => {
     },
   );
 
+  it('reads storeOutputAs values from the same column', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('X {{input}}'), toPrompt('Y {{input}}')],
+      tests: [
+        { vars: { input: 'first' }, options: { storeOutputAs: 'answer' } },
+        { vars: { input: 'after {{answer}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X first',
+      'Y first',
+      'X after A X first',
+      'Y after A Y first',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X first',
+      'Y first',
+      'X after B X first',
+      'Y after B Y first',
+    ]);
+  });
+
+  it('reads the prior turn from the same column when every turn stores its output', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('{{input}}')],
+      defaultTest: { options: { storeOutputAs: 'answer' } },
+      tests: [
+        { vars: { input: 'first' } },
+        { vars: { input: 'second {{answer}}' } },
+        { vars: { input: 'third {{answer}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'first',
+      'second A first',
+      'third A second A first',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'first',
+      'second B first',
+      'third B second B first',
+    ]);
+  });
+
+  it('hands storeOutputAs values between columns that run different tests', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('{{input}}')],
+      tests: [
+        { providers: ['one'], vars: { input: 'draft' }, options: { storeOutputAs: 'text' } },
+        {
+          providers: ['two'],
+          vars: { input: 'edit {{text}}' },
+          options: { storeOutputAs: 'text' },
+        },
+        { providers: ['one'], vars: { input: 'finish {{text}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'draft',
+      'finish B edit A draft',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['edit A draft']);
+  });
+
   it('retains the skipped column when a test selects a provider ID behind a shared label', async () => {
     const a = target('one', 'A', 'shared');
     const b = target('two', 'B', 'shared');
