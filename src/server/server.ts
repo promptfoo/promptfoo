@@ -34,8 +34,13 @@ import {
   readResult,
 } from '../util/database';
 import { redactAzureBlobSasTokens } from '../util/sanitizer';
-import { BrowserBehavior, BrowserBehaviorNames, openBrowser } from '../util/server';
-import { csrfProtection } from './middleware/csrfProtection';
+import {
+  BrowserBehavior,
+  BrowserBehaviorNames,
+  getViewerBindHost,
+  openBrowser,
+} from '../util/server';
+import { createViewerOriginPolicy, csrfProtection } from './middleware/csrfProtection';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
@@ -121,7 +126,20 @@ export function createApp() {
 
   const staticDir = findStaticDir();
 
-  app.use(cors());
+  const viewerOrigins = createViewerOriginPolicy();
+  if (viewerOrigins) {
+    app.use((req, res, next) => {
+      const origins = viewerOrigins(req.headers, req.socket.localPort);
+      if (!origins) {
+        res.vary('Origin');
+        sendError(res, 403, 'Origin not allowed');
+        return;
+      }
+      cors({ origin: origins, credentials: false })(req, res, next);
+    });
+  } else {
+    app.use(cors());
+  }
   app.use(csrfProtection);
   app.use(compression());
   app.use(express.json({ limit: REQUEST_SIZE_LIMIT }));
@@ -381,10 +399,25 @@ export async function startServer(
   const app = createApp();
 
   const httpServer = http.createServer(app);
+  function listeningPort() {
+    const address = httpServer.address();
+    return address && typeof address !== 'string' ? address.port : undefined;
+  }
+  const viewerOrigins = createViewerOriginPolicy();
   const io = new SocketIOServer(httpServer, {
-    cors: {
-      origin: '*',
-    },
+    // Engine.IO runs this middleware on every polling request and upgrade.
+    // Returning an error rejects the handshake itself, including WebSockets
+    // where browsers do not enforce CORS response headers.
+    cors: viewerOrigins
+      ? (req, callback) => {
+          const origins = viewerOrigins(req.headers, listeningPort());
+          if (!origins) {
+            callback(new Error('Origin not allowed'));
+            return;
+          }
+          callback(null, { origin: origins, credentials: false });
+        }
+      : { origin: '*' },
   });
 
   await runDbMigrations();
@@ -454,8 +487,14 @@ export async function startServer(
   });
 
   io.on('connection', async (socket) => {
-    const latestEval = await Eval.latest();
-    socket.emit('init', latestEval ? { evalId: latestEval.id } : null);
+    try {
+      const latestEval = await Eval.latest();
+      socket.emit('init', latestEval ? { evalId: latestEval.id } : null);
+    } catch (error) {
+      // A null init clears the current view. Keep it intact and let the next
+      // signal refresh this connection after a transient database failure.
+      logger.warn('Failed to read the latest eval for a viewer connection', { error });
+    }
   });
 
   // Return a Promise that only resolves when the server shuts down
@@ -564,19 +603,27 @@ export async function startServer(
     };
 
     httpServer.once('error', handleStartupError);
-    httpServer.listen(port, () => {
+    const host = getViewerBindHost();
+    const onListening = () => {
       httpServer.removeListener('error', handleStartupError);
       httpServer.on('error', handleRuntimeError);
 
-      const url = `http://localhost:${port}`;
+      const boundPort = listeningPort() ?? port;
+      const url = `http://${host ?? 'localhost'}:${boundPort}`;
       logger.info(`Server running at ${url} and monitoring for new evals.`);
-      openBrowser(browserBehavior, port).catch((error) => {
+      openBrowser(browserBehavior, boundPort).catch((error) => {
         logger.error(
           `Failed to handle browser behavior (${BrowserBehaviorNames[browserBehavior]}): ${error instanceof Error ? error.message : error}`,
         );
       });
       // Don't resolve - server runs until shutdown signal
-    });
+    };
+
+    if (host) {
+      httpServer.listen(port, host, onListening);
+    } else {
+      httpServer.listen(port, onListening);
+    }
 
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);

@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { sql } from 'drizzle-orm';
 import { Server as SocketServer } from 'socket.io';
 import { io } from 'socket.io-client';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import * as database from '../../src/database';
 import * as signals from '../../src/database/signal';
 import { runDbMigrations } from '../../src/migrate';
@@ -18,7 +18,7 @@ import { promptCacheService } from '../../src/server/services/promptCacheService
 import { BrowserBehavior } from '../../src/util/server';
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from '../util/evalDb';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 const servers: http.Server[] = [];
 const watchers: fs.FSWatcher[] = [];
@@ -90,16 +90,32 @@ function expectStopped() {
   }
 }
 const poll = { timeout: 3000, interval: 20 };
-async function serve() {
+async function startViewer() {
   const done = startServer(0, BrowserBehavior.SKIP);
   await vi.waitFor(() => expect(servers[0]?.listening).toBe(true), poll);
   const server = servers[0];
   const port = (server.address() as AddressInfo).port;
   const url = 'http://127.0.0.1:' + port;
+  return { server, done, url };
+}
+
+function connect(url: string, origin?: string) {
+  const socket = io(url, {
+    transports: ['websocket'],
+    reconnection: false,
+    autoConnect: false,
+    forceNew: true,
+    extraHeaders: origin ? { Origin: origin } : undefined,
+  });
+  sockets.push(socket);
+  return socket;
+}
+
+async function serve() {
+  const { server, done, url } = await startViewer();
   const updates: unknown[] = [];
   const initial: unknown[] = [];
-  const socket = io(url, { transports: ['websocket'], reconnection: false, autoConnect: false });
-  sockets.push(socket);
+  const socket = connect(url);
   socket.on('init', (data) => initial.push(data));
   socket.on('update', (data) => updates.push(data));
   socket.connect();
@@ -117,6 +133,87 @@ function write(signal: signals.DatabaseSignal) {
 function closed() {
   return once(watchers[0], 'close');
 }
+
+it('keeps cross-origin reads and WebSocket clients working by default', async () => {
+  const { url, done } = await startViewer();
+  const origin = 'https://viewer.example';
+  const response = await fetch(url + '/api/results', { headers: { Origin: origin } });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('access-control-allow-origin')).toBe('*');
+  const socket = connect(url, origin);
+  const init = vi.fn();
+  socket.on('init', init).connect();
+  await vi.waitFor(() => expect(init).toHaveBeenCalledWith(null), poll);
+  stop();
+  await done;
+});
+
+it('can bind the viewer to IPv4 loopback without changing the results list contract', async () => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_VIEWER_LOOPBACK: 'true' }));
+  await EvalFactory.create();
+  await EvalFactory.create();
+  const { server, done, url } = await startViewer();
+  expect((server.address() as AddressInfo).address).toBe('127.0.0.1');
+  const summaries = await (await fetch(url + '/api/results')).json();
+  expect(summaries.data).toHaveLength(2);
+  expect(await (await fetch(url + '/api/results?limit=1&offset=1')).json()).toEqual(summaries);
+  stop();
+  await done;
+});
+
+it('checks browser origins on Socket.IO handshakes, polling sessions and upgrades', async () => {
+  const trusted = 'https://viewer.example';
+  const foreign = 'https://viewer.example.invalid';
+  onTestFinished(
+    mockProcessEnv({
+      PROMPTFOO_VIEWER_STRICT_ORIGINS: 'true',
+      PROMPTFOO_CSRF_ALLOWED_ORIGINS: trusted,
+    }),
+  );
+  const { url, done } = await startViewer();
+  const endpoint = url + '/socket.io/?EIO=4&transport=polling';
+  const denied = await fetch(endpoint, { headers: { Origin: foreign } });
+  expect(denied.ok).toBe(false);
+  expect(denied.headers.has('access-control-allow-origin')).toBe(false);
+  const allowed = await fetch(endpoint, { headers: { Origin: trusted } });
+  expect(allowed.headers.get('access-control-allow-origin')).toBe(trusted);
+  expect(allowed.headers.has('access-control-allow-credentials')).toBe(false);
+  const sid = JSON.parse((await allowed.text()).slice(1)).sid;
+  const post = await fetch(endpoint + '&sid=' + sid, {
+    method: 'POST',
+    body: '40',
+    headers: { Origin: foreign },
+  });
+  expect(post.ok).toBe(false);
+  const deniedSocket = connect(url, foreign);
+  const failed = vi.fn();
+  deniedSocket.on('connect_error', failed).connect();
+  await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce(), poll);
+  for (const origin of [url, url.replace('127.0.0.1', 'localhost'), trusted, undefined]) {
+    const socket = connect(url, origin);
+    const init = vi.fn();
+    socket.on('init', init).connect();
+    await vi.waitFor(() => expect(init).toHaveBeenCalledWith(null), poll);
+  }
+  stop();
+  await done;
+});
+
+it('keeps the socket usable without clearing the current eval on a failed initial read', async () => {
+  const latest = await EvalFactory.create();
+  const { url, done } = await startViewer();
+  const read = vi.spyOn(Eval, 'latest').mockRejectedValueOnce(new Error('busy'));
+  const socket = connect(url);
+  const init = vi.fn();
+  const update = vi.fn();
+  socket.on('init', init).on('update', update).connect();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce(), poll);
+  write({ type: 'update' });
+  await vi.waitFor(() => expect(update).toHaveBeenCalledWith({ evalId: latest.id }), poll);
+  expect(init).not.toHaveBeenCalled();
+  stop();
+  await done;
+});
 
 it('publishes deleted IDs, surviving scoped evals including legacy rows, and finally the latest eval', async () => {
   const legacy = await EvalFactory.createOldResult();

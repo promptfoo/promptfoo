@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import chalk from 'chalk';
 import opener from 'opener';
 import { getDefaultPort, VERSION } from '../constants';
+import { getEnvBool } from '../envars';
 import logger from '../logger';
 import { getRemoteVersionUrl } from '../redteam/remoteGeneration';
 import { fetchWithProxy } from './fetch/index';
@@ -122,14 +123,22 @@ export async function checkServerFeatureSupport(
   return supported;
 }
 
+// An omitted host preserves Node's existing listen behavior for containers and LAN users.
+export function getViewerBindHost(): '127.0.0.1' | undefined {
+  return getEnvBool('PROMPTFOO_VIEWER_LOOPBACK') ? '127.0.0.1' : undefined;
+}
+
 export async function checkServerRunning(port = getDefaultPort()): Promise<boolean> {
   logger.debug(`Checking for existing server on port ${port}...`);
   try {
-    const response = await fetchWithProxy(`http://localhost:${port}/health`, {
-      headers: {
-        'x-promptfoo-silent': 'true',
+    const response = await fetchWithProxy(
+      `http://${getViewerBindHost() ?? 'localhost'}:${port}/health`,
+      {
+        headers: {
+          'x-promptfoo-silent': 'true',
+        },
       },
-    });
+    );
     const data = await response.json();
     return data.status === 'OK' && data.version === VERSION;
   } catch (err) {
@@ -142,7 +151,7 @@ export async function openBrowser(
   browserBehavior: BrowserBehavior,
   port = getDefaultPort(),
 ): Promise<void> {
-  const baseUrl = `http://localhost:${port}`;
+  const baseUrl = `http://${getViewerBindHost() ?? 'localhost'}:${port}`;
   let url = baseUrl;
   if (browserBehavior === BrowserBehavior.OPEN_TO_REPORT) {
     url = `${baseUrl}/report`;

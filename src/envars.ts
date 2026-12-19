@@ -167,10 +167,15 @@ type EnvVars = {
   //=========================================================================
   /**
    * Comma-separated list of trusted origins allowed to make cross-site
-   * mutating requests to the promptfoo server.
+   * mutating requests to the promptfoo server. In strict viewer mode, these
+   * origins can also read results and connect to Socket.IO.
    * Example: "https://app.example.com,https://admin.example.com"
    */
   PROMPTFOO_CSRF_ALLOWED_ORIGINS?: string;
+  /** Restrict the viewer's HTTP and Socket.IO browser origins, including reads. */
+  PROMPTFOO_VIEWER_STRICT_ORIGINS?: boolean;
+  /** Bind the web viewer only to 127.0.0.1. */
+  PROMPTFOO_VIEWER_LOOPBACK?: boolean;
 
   //=========================================================================
   // HTTP proxy settings

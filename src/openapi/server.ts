@@ -233,6 +233,8 @@ export function createServerOpenApiRegistry() {
     operationId: 'listResults',
     tags: ['Results'],
     summary: 'List evaluation result summaries',
+    description:
+      'Returns all matching evaluation summaries, newest first. This endpoint does not paginate. Unrecognized query parameters such as limit and offset are ignored.',
     request: {
       query: ServerSchemas.ResultList.Query,
     },
