@@ -76,13 +76,17 @@ export const handleWordCount = ({
       }
     }
   } else {
-    // Handle number format: exact count
+    // Handle number format: exact count. Number('') is 0, so a blank template variable
+    // would otherwise expect zero words instead of reporting the missing value.
+    const expectedCount =
+      typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')
+        ? Number(value)
+        : Number.NaN;
     invariant(
-      typeof value === 'number' || (typeof value === 'string' && !Number.isNaN(Number(value))),
+      Number.isFinite(expectedCount),
       '"word-count" assertion value must be a number or an object with min/max properties',
     );
 
-    const expectedCount = typeof value === 'number' ? value : Number(value);
     const basePass = wordCount === expectedCount;
     pass = inverse ? !basePass : basePass;
     if (!pass) {
