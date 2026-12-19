@@ -21,6 +21,9 @@ export interface FetchOptions extends RequestInit {
    */
   disableTransientRetries?: boolean;
 
+  /** Skip the response body preview when the caller owns a streaming response. */
+  omitResponseBodyFromLogs?: boolean;
+
   /**
    * Skip automatic injection of the saved Cloud auth header (and cloud task
    * team header). Set by callers that explicitly manage their own Cloud auth

@@ -7,8 +7,13 @@ import cliState from './cliState';
 import { getEnvBool, getEnvString } from './envars';
 import { getConfigDirectoryPath } from './util/config/manage';
 import { safeJsonStringify } from './util/json';
+import {
+  type RequestLogOptions,
+  requestLogContext,
+  sanitizeLogContext,
+  sanitizeUrlAttribute,
+} from './util/logContext';
 import { getLogFiles } from './util/logFiles';
-import { sanitizeObject, sanitizeUrl, sanitizeUrlEncodedString } from './util/sanitizer';
 
 // Named construction also works when the CommonJS bundle loads Chalk as an ES module.
 const chalk = new Chalk();
@@ -356,25 +361,7 @@ export function setLogger(customLogger: Pick<StrictLogger, 'debug' | 'info' | 'w
   internalLogger = customLogger as StrictLogger;
 }
 
-const URL_ATTRIBUTES = new Set(['url', 'url.full', 'url.original', 'url.path', 'http.target']);
-
-/** Keep non-secret URL components in OpenTelemetry spans and log contexts. */
-export function sanitizeUrlAttribute(key: string, value: string) {
-  if (key === 'url.query' || key === 'url.fragment') {
-    const prefix = /^[?#]/.test(value) ? value[0] : '';
-    return prefix + sanitizeUrlEncodedString(value.slice(prefix.length));
-  }
-  return URL_ATTRIBUTES.has(key) || key.endsWith('.url') ? sanitizeUrl(value) : value;
-}
-
-function sanitizeContext(context: SanitizedLogContext): Record<string, unknown> {
-  const fields: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(context)) {
-    fields[key] =
-      typeof value === 'string' ? sanitizeUrlAttribute(key.toLowerCase(), value) : value;
-  }
-  return sanitizeObject(fields, { context: 'log context' });
-}
+export { sanitizeUrlAttribute };
 
 /**
  * Creates a log method that accepts an optional context parameter.
@@ -402,7 +389,7 @@ function createLogMethodWithContext(
       return;
     }
 
-    const sanitized = sanitizeContext(context);
+    const sanitized = sanitizeLogContext(context);
 
     if (useStructuredLogging) {
       // Structured mode: pass object with message field for cloud logging systems
@@ -438,43 +425,9 @@ const logger = {
   },
 };
 
-/**
- * Logs request/response details in a formatted way
- * @param url - Request URL
- * @param requestBody - Request body object
- * @param response - Response object (optional)
- * @param error - Whether to log as error (true) or debug (false)
- */
-export async function logRequestResponse(options: {
-  url: string;
-  requestBody: BodyInit | null | undefined;
-  requestMethod: string;
-  response?: Response | null;
-  error?: boolean;
-}): Promise<void> {
-  const { url, requestBody, requestMethod, response, error } = options;
-
-  const logMethod = error ? logger.error : logger.debug;
-
-  let responseText = '';
-  if (response) {
-    try {
-      responseText = await response.clone().text();
-    } catch {
-      responseText = 'Unable to read response';
-    }
-  }
-  const logObject = {
-    message: 'API request',
-    url: sanitizeUrl(url),
-    method: requestMethod,
-    requestBody: sanitizeObject(requestBody, { context: 'request body' }),
-    ...(response && {
-      status: response.status,
-      statusText: response.statusText,
-    }),
-    ...(responseText && { response: responseText }),
-  };
+export async function logRequestResponse(options: RequestLogOptions): Promise<void> {
+  const logMethod = options.error ? logger.error : logger.debug;
+  const logObject = await requestLogContext(options);
 
   if (useStructuredLogging) {
     // Pass message and context separately to use the wrapper's structured logging path.

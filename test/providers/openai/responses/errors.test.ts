@@ -17,6 +17,32 @@ describe('Responses errors', () => {
     },
   );
 
+  it.each([false, true])('bounds non-2xx stream bodies with background=%s', async (background) => {
+    const cancel = vi.fn();
+    http.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                JSON.stringify({
+                  access_token: 'private-prefix',
+                  data: 'a'.repeat(64 * 1024) + 'private-tail',
+                }),
+              ),
+            );
+          },
+          cancel,
+        }),
+        { status: 400 },
+      ),
+    );
+    const result = await responses({ stream: true, background }, 'gpt-4.1').callApi('Hello');
+    expect(result.error).toContain('400');
+    expect(result.error).not.toContain('private-');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   const usage = {
     input_tokens: 100,
     output_tokens: 20,
