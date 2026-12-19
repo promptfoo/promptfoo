@@ -19,6 +19,7 @@ it('generates assertions that grade structured JSON in safe mode', async () => {
 
   const run = tool.mock.calls[0][2];
   const response = await run({ prompt: '{{item}}', numTestCases: 1 });
+  expect(response.isError).toBe(false);
   const [test] = JSON.parse(response.content[0].text).data.testCases;
   expect(test.assert).toEqual([{ type: 'is-json' }]);
 
