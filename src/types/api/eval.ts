@@ -291,11 +291,23 @@ export type SubmitRatingResponse = z.infer<typeof SubmitRatingResponseSchema>;
 
 // POST /api/eval (save eval to database)
 
+// Legacy imports persist the entire summary, but only need the prompt list
+// to create the evaluation's prompt relations. Preserve other table fields.
+const LegacySaveResultsSchema = z
+  .object({
+    table: z
+      .object({
+        head: EvaluateTableSchema.shape.head.pick({ prompts: true }).passthrough(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
 export const SaveEvalRequestSchema = z
   .object({
     data: z
       .object({
-        results: z.record(z.string(), z.unknown()),
+        results: LegacySaveResultsSchema,
         config: z.record(z.string(), z.unknown()),
       })
       .passthrough()
@@ -303,7 +315,9 @@ export const SaveEvalRequestSchema = z
     // Alternative v4 format fields
     config: z.record(z.string(), z.unknown()).optional(),
     prompts: z.array(z.record(z.string(), z.unknown())).optional(),
-    results: z.array(z.record(z.string(), z.unknown())).optional(),
+    results: z
+      .array(AddResultsRequestSchema.element.pick({ promptIdx: true, testIdx: true }))
+      .optional(),
     author: z.string().nullable().optional(),
     // createdAt can be string (ISO date) or number (Unix timestamp)
     createdAt: z.union([z.string(), z.number()]).optional(),

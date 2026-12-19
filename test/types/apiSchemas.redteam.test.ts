@@ -77,13 +77,18 @@ describe('API schema red-team coverage', () => {
     expectRejected(ModelAuditSchemas.DeleteScan.Response, { success: false, message: 'failed' });
   });
 
-  it('requires results in saved v3 data and preserves additional fields', () => {
+  it('requires the v3 prompt list and preserves additional saved fields', () => {
+    const results = { version: 3, results: [] };
     const data = {
-      results: { version: 3, results: [] },
+      results: {
+        ...results,
+        table: { head: { prompts: [{ raw: 'hi' }], vars: ['name'] }, body: [], extra: 'kept' },
+      },
       config: { prompts: ['hi'] },
       extra: 'kept',
     };
     expect(EvalSchemas.Save.Request.parse({ data }).data).toEqual(data);
+    expectRejected(EvalSchemas.Save.Request, { data: { ...data, results } });
     expectRejected(EvalSchemas.Save.Request, { data: { ...data, results: null } });
   });
 
