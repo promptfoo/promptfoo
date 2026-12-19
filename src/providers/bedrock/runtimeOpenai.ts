@@ -67,6 +67,7 @@ const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
   'amazon.ergo-1.0',
   'zai.glm-5.3',
   'moonshotai.kimi-k3',
+  'moonshotai.kimi-k3.1',
 ]);
 
 function flexibleReasoningModel(model: string): boolean {
@@ -154,6 +155,7 @@ function runtimeCost(
   if (
     model !== 'zai.glm-5.3' &&
     model !== 'moonshotai.kimi-k3' &&
+    model !== 'moonshotai.kimi-k3.1' &&
     calculateBedrockInvokeModelCost(
       modelName,
       catalogInput,

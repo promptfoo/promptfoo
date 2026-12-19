@@ -1162,6 +1162,7 @@ describe('Bedrock InvokeModel', () => {
   it.each([
     [grok, 'us-gov-east-1', 'Grok 4.7 InvokeModel'],
     [kimi, 'ap-south-1', 'Kimi K3'],
+    ['in.moonshotai.kimi-k3.1', 'ap-south-1', 'Kimi K3.1'],
   ])('rejects a reserved tier on %s before dispatch', async (model, region, reason) => {
     const settings = { region, service_tier: 'reserved' };
     const client = provider(settings, model);
@@ -1179,6 +1180,22 @@ describe('Bedrock InvokeModel', () => {
       expect(result.cost).toBeUndefined();
     },
   );
+  it('sends Kimi K3.1 Flex and reports usage without estimating InvokeModel cost', async () => {
+    const model = 'global.moonshotai.kimi-k3.1';
+    const result = await invoke(
+      model,
+      {
+        ...chatResponse('ok'),
+        service_tier: 'flex',
+        usage: { prompt_tokens: 23, completion_tokens: 10, total_tokens: 33 },
+      },
+      { service_tier: 'flex' },
+    );
+    expect(body().service_tier).toBe('flex');
+    expect(result.output).toBe('ok');
+    expect(result.tokenUsage).toMatchObject({ prompt: 23, completion: 10, total: 33 });
+    expect(result.cost).toBeUndefined();
+  });
   it.each([grok, 'global.zai.glm-5.3', kimi])(
     'retains cache and reasoning usage with an unpriced write on %s',
     async (model) => {
