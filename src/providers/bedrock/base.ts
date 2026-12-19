@@ -30,6 +30,7 @@ import type {
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 
 import type { EnvOverrides } from '../../types/env';
+import type { BedrockCostConfig } from './pricing';
 
 export function missingGuardrailResult(field: string) {
   return {
@@ -38,7 +39,7 @@ export function missingGuardrailResult(field: string) {
   };
 }
 
-export interface BedrockOptions {
+export interface BedrockOptions extends Omit<BedrockCostConfig, 'inferenceModelType'> {
   accessKeyId?: string;
   apiKey?: string;
   profile?: string;

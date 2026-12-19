@@ -43,6 +43,7 @@ import {
   type OpenAIToolChoice,
   openaiToolChoiceToBedrock,
   shouldBustProviderCache,
+  withResponseCacheMetadata,
 } from '../shared';
 import {
   AwsBedrockGenericProvider,
@@ -1280,7 +1281,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
           return { ...missingGuardrailResult('stopReason'), cached: true };
         }
         const result = await this.parseResponse(parsed, toolsDisabled, betweenToolsThinking);
-        return { ...result, cached: true };
+        return withResponseCacheMetadata(result, true);
       }
     }
 
@@ -1505,6 +1506,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint),
       serviceTier,
       getOneHourCacheWriteTokens(usage?.cacheDetails),
+      this.config,
     );
     return { tokenUsage, cost };
   }
