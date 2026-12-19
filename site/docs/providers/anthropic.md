@@ -232,6 +232,15 @@ prompts:
   - file://prompt.json
 ```
 
+### Messages retries
+
+If a non-streaming Messages request returns HTTP 2xx but the response body can't be read,
+Promptfoo won't resend the request. It may already have been billed. The SDK can still retry
+connection failures before response headers arrive and transient HTTP errors.
+
+For older Promptfoo builds without this protection, gateways can prevent the SDK from resending
+accepted requests by returning `x-should-retry: false` on successful Messages responses.
+
 ### Stop Sequences
 
 Use `stop_sequences` to halt generation when Claude encounters specific strings:
@@ -1157,10 +1166,6 @@ retries recorded on it as `http.request.resend_count`. They count in
 [trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
-
-If the connection drops while the SDK reads a non-streaming Messages response, it can resend
-the request even after receiving HTTP 200. The first request may already have run. If you operate
-a gateway, return `x-should-retry: false` in the response headers to prevent this SDK retry.
 
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):

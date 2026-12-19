@@ -909,6 +909,59 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
+  it('does not resend an accepted message when reading the response fails', async () => {
+    const interrupted = new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError('terminated'));
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(interrupted, {
+          headers: {
+            'content-type': 'application/json',
+            'request-id': 'req_interrupted',
+            'x-should-retry': 'true',
+          },
+        }),
+      )
+      .mockResolvedValue(Response.json(messagePayload('end_turn')));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key', openTelemetry: true },
+    });
+
+    const result = await provider.callApi('ping', tracedCall);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(result.error).toContain('may already have been billed');
+    expect(result.output).toBeUndefined();
+    expect(result.metadata?.rateLimitRetryable).toBe(false);
+    await tracerProvider.forceFlush();
+    const spans = exporter.getFinishedSpans();
+    expect(sdkSpanOf(spans)?.status.code).toBe(SpanStatusCode.ERROR);
+    expect(spans.find((span) => span.name === 'chat claude-sonnet-4-6')).toMatchObject({
+      attributes: { 'anthropic.request.id': 'req_interrupted' },
+      status: { code: SpanStatusCode.ERROR },
+    });
+  });
+
+  it('still retries connection failures before headers and transient HTTP failures', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 503, headers: { 'retry-after-ms': '1' } }),
+      )
+      .mockResolvedValue(Response.json(messagePayload('end_turn')));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key' },
+    });
+
+    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps trace context out of the response cache key and records cached responses', async () => {
     enableCache();
     const { baseUrl, requests } = await createMessagesServer({});
