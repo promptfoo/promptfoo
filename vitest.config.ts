@@ -6,11 +6,17 @@ export default defineConfig({
   test: {
     ...commonTestConfig(),
     // Preserve standard output and annotations while locating incomplete Windows launcher suites.
-    reporters:
-      (process.platform === 'win32' && process.env.CI) ||
+    reporters: [
+      ...configDefaults.reporters,
+      ...((process.platform === 'win32' && process.env.CI) ||
       process.env.OPENCODE_LAUNCHER_CHILD === '1'
-        ? [...configDefaults.reporters, new OpenCodeLauncherReporter()]
-        : configDefaults.reporters,
+        ? [new OpenCodeLauncherReporter()]
+        : []),
+      ...(process.env.PROMPTFOO_TEST_REPORT ? (['json'] as const) : []),
+    ],
+    outputFile: process.env.PROMPTFOO_TEST_REPORT
+      ? { json: process.env.PROMPTFOO_TEST_REPORT }
+      : undefined,
     exclude: ['**/*.integration.test.ts', '**/node_modules/**', 'test/smoke/**'],
     globals: false,
     include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
