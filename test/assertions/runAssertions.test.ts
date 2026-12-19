@@ -352,3 +352,41 @@ it.each([
     }
   },
 );
+
+it.each([
+  { type: 'similar', firstTotal: undefined, expected: 8 },
+  { type: 'not-similar', firstTotal: undefined, expected: 8 },
+  { type: 'similar', firstTotal: 0, expected: 5 },
+] as const)(
+  'derives only omitted totals for remote $type comparisons (first total: $firstTotal)',
+  async ({ type, firstTotal, expected }) => {
+    const previousConfig = cliState.config;
+    cliState.config = { redteam: {} };
+    vi.spyOn(generation, 'shouldGenerateRemote').mockReturnValue(true);
+    const inverse = type === 'not-similar';
+    const remote = vi
+      .spyOn(remoteGrading, 'doRemoteGrading')
+      .mockResolvedValueOnce({
+        pass: inverse,
+        score: 0,
+        reason: 'far',
+        tokensUsed: { total: firstTotal, prompt: 2, completion: 1, numRequests: 1 },
+      })
+      .mockResolvedValueOnce({
+        pass: !inverse,
+        score: 1,
+        reason: 'near',
+        tokensUsed: { prompt: 5, numRequests: 1 },
+      });
+
+    try {
+      const result = await grade([{ type, value: ['far', 'near', 'unused'] }]);
+      expect(remote).toHaveBeenCalledTimes(2);
+      const tokensUsed = { total: expected, prompt: 7, completion: 1, numRequests: 2 };
+      expect(result.tokensUsed).toMatchObject(tokensUsed);
+      expect(result.componentResults?.[0].tokensUsed).toMatchObject(tokensUsed);
+    } finally {
+      cliState.config = previousConfig;
+    }
+  },
+);

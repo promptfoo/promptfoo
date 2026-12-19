@@ -70,7 +70,11 @@ export const handleSimilar = async ({
   let closest: Omit<GradingResult, 'assertion'> | undefined;
   for (const value of renderedValue) {
     const result = await compare(value);
-    accumulateAssertionResultTokenUsage(tokensUsed, result);
+    // Remote grades may report only prompt and completion counts.
+    accumulateAssertionResultTokenUsage(tokensUsed, {
+      tokensUsed: result.tokensUsed && normalizeMatcherTokenUsage(result.tokensUsed),
+      metadata: result.metadata,
+    });
     allCached &&= result.metadata?.cachedResponse === true;
     // A single match decides both "similar to any" and "not similar to any".
     if (result.pass !== inverse) {
