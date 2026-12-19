@@ -9,6 +9,7 @@ import {
   matchesTrajectoryStep,
   normalizeTrajectoryMatcher,
   summarizeTrajectoryForJudge,
+  type TrajectoryStep,
   type TrajectoryStepMatcher,
 } from './trajectoryUtils';
 
@@ -21,7 +22,7 @@ interface TrajectoryCountValue extends TrajectoryStepMatcher {
 
 interface TrajectorySequenceValue {
   mode?: 'exact' | 'in_order';
-  steps: Array<string | TrajectoryStepMatcher>;
+  steps: Array<string | TrajectoryToolArgsMatchValue>;
 }
 
 interface TrajectoryGoalSuccessValue {
@@ -222,7 +223,7 @@ function resolveSequenceValue(value: unknown): TrajectorySequenceValue {
   if (Array.isArray(value)) {
     return {
       mode: 'in_order',
-      steps: value as Array<string | TrajectoryStepMatcher>,
+      steps: value as Array<string | TrajectoryToolArgsMatchValue>,
     };
   }
 
@@ -428,15 +429,34 @@ function resolveToolArgsMatchValue(value: unknown) {
   } as const;
 }
 
+function resolveSequenceStep(step: string | TrajectoryToolArgsMatchValue, index: number) {
+  const matcher = normalizeTrajectoryMatcher(step, 'tool');
+  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-sequence', index);
+  const args =
+    typeof step !== 'string' && (Object.hasOwn(step, 'args') || Object.hasOwn(step, 'arguments'))
+      ? resolveToolArgsMatchValue(step)
+      : undefined;
+  const name = matcher.pattern || matcher.name || '*';
+  return {
+    label: args ? `${name} with matching arguments` : name,
+    matches(actual: TrajectoryStep) {
+      if (!matchesTrajectoryStep(actual, matcher)) {
+        return false;
+      }
+      return (
+        !args ||
+        (actual.args !== undefined &&
+          matchesToolArgs(actual.args, args.expectedArgs, args.mode, args.defaults, args.ignore))
+      );
+    },
+  };
+}
+
 export const handleTrajectoryToolSequence = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
   const value = resolveSequenceValue(params.renderedValue ?? params.assertion.value);
-  const expectedMatchers = value.steps.map((step, index) => {
-    const matcher = normalizeTrajectoryMatcher(step, 'tool');
-    requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-sequence', index);
-    return matcher;
-  });
+  const expectedMatchers = value.steps.map(resolveSequenceStep);
 
   if (expectedMatchers.length === 0) {
     throw new Error('trajectory:tool-sequence assertion requires at least one expected step');
@@ -447,16 +467,20 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
   let reason = '';
 
   if (value.mode === 'exact') {
-    basePass =
-      toolSteps.length === expectedMatchers.length &&
-      expectedMatchers.every((matcher, index) => matchesTrajectoryStep(toolSteps[index], matcher));
+    const mismatch = expectedMatchers.findIndex(
+      (matcher, index) => index >= toolSteps.length || !matcher.matches(toolSteps[index]),
+    );
+    basePass = mismatch === -1 && toolSteps.length === expectedMatchers.length;
 
     if (basePass) {
       reason = `Observed exact tool sequence: ${formatStepList(actualTools)}`;
     } else {
       reason = `Expected exact tool sequence of ${expectedMatchers
-        .map((matcher) => matcher.pattern || matcher.name || '*')
+        .map((matcher) => matcher.label)
         .join(', ')}, but actual tools were ${formatStepList(actualTools)}`;
+      if (mismatch !== -1) {
+        reason += `. First mismatch at step ${mismatch + 1}`;
+      }
     }
   } else {
     let expectedIndex = 0;
@@ -467,7 +491,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
         break;
       }
 
-      if (matchesTrajectoryStep(step, expectedMatchers[expectedIndex])) {
+      if (expectedMatchers[expectedIndex].matches(step)) {
         matchedSteps.push(formatTrajectoryStep(step));
         expectedIndex += 1;
       }
@@ -478,8 +502,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
     if (basePass) {
       reason = `Observed tool sequence in order: ${matchedSteps.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
     } else {
-      const nextExpected =
-        expectedMatchers[expectedIndex]?.pattern || expectedMatchers[expectedIndex]?.name || '*';
+      const nextExpected = expectedMatchers[expectedIndex].label;
       reason = `Expected tool "${nextExpected}" was not observed in order. Actual tools: ${formatStepList(actualTools)}`;
     }
   }
