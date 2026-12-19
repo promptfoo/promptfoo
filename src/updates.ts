@@ -4,12 +4,48 @@ import { promisify } from 'util';
 import chalk from 'chalk';
 import semverGt from 'semver/functions/gt.js';
 import { TERMINAL_MAX_WIDTH, VERSION } from './constants';
-import { getEnvBool } from './envars';
+import { getEnvBool, parseEnvBool } from './envars';
 import logger from './logger';
+import { getInitialProcessEnvironment } from './updates/initialProcessEnvironment';
 import { getUpdateCommands } from './updates/updateCommands';
 import { fetchWithTimeout } from './util/fetch/index';
 
 const execAsync = promisify(exec);
+
+/** Use the launch snapshot for the installer, never settings from project files. */
+export async function updatePromptfoo(
+  options: { check?: boolean; force?: boolean },
+  sourceEnvironment: NodeJS.ProcessEnv = getInitialProcessEnvironment(),
+): Promise<void> {
+  try {
+    const disabled =
+      parseEnvBool(sourceEnvironment.PROMPTFOO_DISABLE_UPDATE) ||
+      getEnvBool('PROMPTFOO_DISABLE_UPDATE');
+    if (disabled && (options.check || !options.force)) {
+      logger.info('Update check skipped because PROMPTFOO_DISABLE_UPDATE is enabled.');
+      return;
+    }
+    const { getInstallationInfo, getUpdateMessage } = await import('./updates/installationInfo');
+    if (options.check) {
+      logger.info('Checking for updates...');
+      logger.info(await getUpdateMessage(sourceEnvironment));
+      return;
+    }
+    const projectRoot = process.cwd();
+    const installation = getInstallationInfo(projectRoot, sourceEnvironment);
+    if (!installation.canUpdate) {
+      logger.info(installation.message);
+      return;
+    }
+    logger.info('Installing the latest Promptfoo release from your npm registry...');
+    const { runNpmUpdate } = await import('./updates/updateCommandUtils');
+    await runNpmUpdate(installation.context);
+    logger.info('Promptfoo updated. The next command will use the new version.');
+  } catch (error) {
+    logger.error(`Update failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode ||= 1;
+  }
+}
 
 export async function getLatestVersion() {
   const response = await fetchWithTimeout(

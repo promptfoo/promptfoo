@@ -8,6 +8,7 @@ import { closeDbIfOpen } from './database/index';
 import logger, { closeLogger, setLogLevel } from './logger';
 import { providerRegistry } from './providers/providerRegistry';
 import telemetry from './telemetry';
+import { getRequestedCommand } from './updates/initialProcessEnvironment';
 import { clearAgentCache } from './util/fetch/index';
 import { setupEnv } from './util/index';
 import type { Command } from 'commander';
@@ -103,31 +104,12 @@ export function setupEnvFilesFromArgv(argv: string[] = process.argv.slice(2)): v
 }
 
 export function shouldSkipDefaultConfigLoading(argv: string[] = process.argv.slice(2)): boolean {
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index];
+  const command = getRequestedCommand(argv);
+  return command === 'code-scans' || command === 'update';
+}
 
-    if (arg === '--') {
-      return false;
-    }
-
-    if (arg === '--env-file' || arg === '--env-path') {
-      index += 1;
-      continue;
-    }
-
-    if (
-      arg === '-v' ||
-      arg === '--verbose' ||
-      arg.startsWith('--env-file=') ||
-      arg.startsWith('--env-path=')
-    ) {
-      continue;
-    }
-
-    return arg === 'code-scans';
-  }
-
-  return false;
+export function isUpdateCommandRequested(argv: string[] = process.argv.slice(2)): boolean {
+  return getRequestedCommand(argv) === 'update';
 }
 
 export function isMainModule(importMetaUrl: string, processArgv1: string | undefined): boolean {
