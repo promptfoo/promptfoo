@@ -45,6 +45,40 @@ async function getDrawtextFont(): Promise<string> {
   return 'DejaVu-Sans';
 }
 
+const durationSeconds = 5;
+const fps = 25;
+const frames = fps * durationSeconds;
+const fontSize = 24;
+
+// Use the font metrics measured by drawtext. Reserve a half-em on the outer
+// edges and overlap adjacent pages by at least one em to avoid splitting glyphs.
+function pageCount(axis: 'w' | 'h'): string {
+  return `(1+ceil(max(0,text_${axis}-${axis})/(${axis}-${2 * fontSize})))`;
+}
+
+function pagePosition(axis: 'w' | 'h', pages: string, index: string): string {
+  const room = `(${axis}-text_${axis})`;
+  const offset = `(${room}-${fontSize})*${index}/(${pages}-1)`;
+  return `'if(gte(${room},0),${room}/2,${fontSize / 2}+${offset})'`;
+}
+
+const columns = pageCount('w');
+const rows = pageCount('h');
+const pages = `(${columns}*${rows})`;
+
+// Use the zero-based frame index n so rounding timestamps cannot skip pages.
+const even = `floor(n*${pages}/${frames})`;
+// Reserve one frame per middle page where possible, holding each end for up to a second.
+const middlePages = `(${pages}-2)`;
+const middleFrames = `clip(${middlePages},${frames - 2 * fps},${frames - 2})`;
+const firstHold = `floor((${frames}-${middleFrames})/2)`;
+const middle = `1+floor((n-${firstHold})*${middlePages}/${middleFrames})`;
+const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
+const x = pagePosition('w', columns, `mod(${page},${columns})`);
+const y = pagePosition('h', rows, `floor(${page}/${columns})`);
+
+const drawtextOptions = `textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=${fontSize}:x=${x}:y=${y}`;
+
 async function textToVideo(text: string): Promise<string> {
   let directory: string | undefined;
   try {
@@ -62,9 +96,11 @@ async function textToVideo(text: string): Promise<string> {
         '-f',
         'lavfi',
         '-i',
-        'color=white:s=640x480:d=5',
+        `color=white:s=640x480:r=${fps}:d=${durationSeconds}`,
         '-vf',
-        `drawtext=fontfile='${font}':textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2`,
+        `drawtext=fontfile='${font}':${drawtextOptions}`,
+        '-movflags',
+        '+faststart',
         'video.mp4',
       ],
       { cwd: directory },
