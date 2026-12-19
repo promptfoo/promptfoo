@@ -17,6 +17,7 @@ export {
   // Output formatting
   sanitizePromptForOutput,
   sanitizeVideoCacheReferenceUrl,
+  shouldUseVideoCache,
   storeCacheMapping,
   // Storage utilities
   storeVideoContent,

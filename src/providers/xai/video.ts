@@ -26,6 +26,7 @@ import {
   generateVideoCacheKey,
   isVideoCacheReferenceUrlSafe,
   sanitizeVideoCacheReferenceUrl,
+  shouldUseVideoCache,
   storeCacheMapping,
   storeVideoContent,
 } from '../video';
@@ -762,7 +763,8 @@ export class XAIVideoProvider implements ApiProvider {
     }
 
     // Check cache (skip for edits)
-    if (!isEdit && cacheKey) {
+    const useCache = !isEdit && cacheKey && shouldUseVideoCache(context);
+    if (useCache) {
       const cachedVideoKey = (await checkVideoCache(cacheKey, PROVIDER_NAME))?.videoKey;
       if (cachedVideoKey) {
         logger.info(`[${PROVIDER_NAME}] Cache hit for video: ${cacheKey}`);
@@ -862,7 +864,7 @@ export class XAIVideoProvider implements ApiProvider {
     const cost = reportedCost ?? estimatedCost;
 
     // Store cache mapping (skip for edits)
-    if (!isEdit && cacheKey) {
+    if (useCache) {
       await storeCacheMapping(cacheKey, storageKey, undefined, undefined, PROVIDER_NAME);
     }
 
