@@ -77,41 +77,6 @@ const isClearMessage = (value: string | null): value is string =>
 
 const getClearToken = (value: string): string => value.split(':')[1];
 
-const getCurrentClearMessage = (): string | null => {
-  const snapshot = getPersistedTargetSnapshot();
-  if (!snapshot) {
-    return null;
-  }
-
-  const markers: Array<string | null> = [];
-  try {
-    markers.push(window.localStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
-  } catch {}
-  try {
-    markers.push(window.sessionStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
-  } catch {}
-  try {
-    const prefix = `${TARGET_CONFIG_VALIDATION_STORAGE_KEY}=`;
-    markers.push(
-      document.cookie
-        .split(';')
-        .map((cookie) => cookie.trim())
-        .find((cookie) => cookie.startsWith(prefix))
-        ?.slice(prefix.length) ?? null,
-    );
-  } catch {}
-
-  for (const marker of markers) {
-    if (
-      isClearMessage(marker) &&
-      marker === getClearMessage(snapshot.serialized, getClearToken(marker))
-    ) {
-      return marker;
-    }
-  }
-  return null;
-};
-
 export const registerTargetConfigReconciler = (reconciler: (config: Config) => boolean) => {
   reconcileTargetConfig = reconciler;
 };
@@ -164,11 +129,8 @@ const getTargetConfigCookieMarker = (): string | null => {
   }
 };
 
-const getStoredTargetConfigError = (): string | null => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-
+const getStoredTargetConfigMarkers = (): Array<string | null> => {
+  // Isolation uses markers[1]. Missing keys count, but failed Web Storage reads do not.
   const markers: Array<string | null> = [];
   try {
     markers.push(window.localStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
@@ -177,7 +139,32 @@ const getStoredTargetConfigError = (): string | null => {
     markers.push(window.sessionStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
   } catch {}
   markers.push(getTargetConfigCookieMarker());
+  return markers;
+};
 
+const getCurrentClearMessage = (): string | null => {
+  const snapshot = getPersistedTargetSnapshot();
+  if (!snapshot) {
+    return null;
+  }
+
+  for (const marker of getStoredTargetConfigMarkers()) {
+    if (
+      isClearMessage(marker) &&
+      marker === getClearMessage(snapshot.serialized, getClearToken(marker))
+    ) {
+      return marker;
+    }
+  }
+  return null;
+};
+
+const getStoredTargetConfigError = (): string | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+
+  const markers = getStoredTargetConfigMarkers();
   const snapshot = getPersistedTargetSnapshot();
   const consumedTokens = new Set<string>();
   if (snapshot) {
@@ -225,17 +212,8 @@ const getStoredTargetConfigError = (): string | null => {
   return null;
 };
 
-const hasStoredTargetConfigInvalidToken = (token: string): boolean => {
-  const markers: Array<string | null> = [];
-  try {
-    markers.push(window.localStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
-  } catch {}
-  try {
-    markers.push(window.sessionStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
-  } catch {}
-  markers.push(getTargetConfigCookieMarker());
-  return markers.some((marker) => getTargetConfigMarkerToken(marker) === token);
-};
+const hasStoredTargetConfigInvalidToken = (token: string): boolean =>
+  getStoredTargetConfigMarkers().some((marker) => getTargetConfigMarkerToken(marker) === token);
 
 const hasDurableTargetConfigMarker = (): boolean => {
   if (typeof window === 'undefined') {
@@ -361,10 +339,9 @@ const persistTargetConfigError = (
   }
 };
 
-const persistTargetConfigErrorInSession = (
+const persistIsolatedTargetConfigError = (
   error: string,
   existingMarker?: string | null,
-  isolate = false,
 ): boolean => {
   if (typeof window === 'undefined') {
     return false;
@@ -374,7 +351,7 @@ const persistTargetConfigErrorInSession = (
   const token = getTargetConfigMarkerToken(marker);
   try {
     window.sessionStorage.setItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY, marker);
-    if (isolate && token) {
+    if (token) {
       window.sessionStorage.setItem(TARGET_CONFIG_VALIDATION_ISOLATION_STORAGE_KEY, token);
     }
     currentTargetConfigInvalidMarker = marker;
@@ -418,10 +395,7 @@ const persistTargetConfigDraftError = (
   broadcast = true,
   existingMarker?: string | null,
 ) => {
-  if (
-    isTargetConfigDraftIsolated() &&
-    persistTargetConfigErrorInSession(error, existingMarker, true)
-  ) {
+  if (isTargetConfigDraftIsolated() && persistIsolatedTargetConfigError(error, existingMarker)) {
     return;
   }
   persistTargetConfigError(error, broadcast, existingMarker);
@@ -593,18 +567,15 @@ const preserveIndependentTargetConfigDraft = (incomingMarker: string | null): bo
     return false;
   }
 
-  persistTargetConfigErrorInSession(targetConfigError, currentTargetConfigInvalidMarker, true);
+  persistIsolatedTargetConfigError(targetConfigError, currentTargetConfigInvalidMarker);
   return true;
 };
 
-const persistTargetConfigErrorFromRemoteEvent = (error: string, existingMarker?: string | null) => {
-  if (
-    isTargetConfigDraftIsolated() &&
-    persistTargetConfigErrorInSession(error, existingMarker, true)
-  ) {
-    return;
+const reassertDraftErrorAfterRemoteEvent = () => {
+  const { targetConfigError } = useRedTeamTargetConfigValidation.getState();
+  if (targetConfigError) {
+    persistTargetConfigDraftError(targetConfigError, false, currentTargetConfigInvalidMarker);
   }
-  persistTargetConfigError(error, false, existingMarker);
 };
 
 if (typeof window !== 'undefined') {
@@ -626,12 +597,8 @@ if (typeof window !== 'undefined') {
     if (isClearMessage(event.newValue)) {
       const reconciled =
         getCurrentClearMessage() === event.newValue && reconcileTargetConfigClear(event.newValue);
-      const { targetConfigError } = useRedTeamTargetConfigValidation.getState();
-      if (!reconciled && targetConfigError) {
-        persistTargetConfigErrorFromRemoteEvent(
-          targetConfigError,
-          currentTargetConfigInvalidMarker,
-        );
+      if (!reconciled) {
+        reassertDraftErrorAfterRemoteEvent();
       }
       return;
     }
@@ -652,14 +619,7 @@ if (typeof window !== 'undefined') {
         activeInvalidToken !== invalidToken &&
         hasStoredTargetConfigInvalidToken(activeInvalidToken)
       ) {
-        const { targetConfigError: activeTargetConfigError } =
-          useRedTeamTargetConfigValidation.getState();
-        if (activeTargetConfigError) {
-          persistTargetConfigErrorFromRemoteEvent(
-            activeTargetConfigError,
-            currentTargetConfigInvalidMarker,
-          );
-        }
+        reassertDraftErrorAfterRemoteEvent();
         return;
       }
       if (
@@ -678,28 +638,14 @@ if (typeof window !== 'undefined') {
         currentTargetConfigInvalidMarker = event.newValue;
         useRedTeamTargetConfigValidation.setState({ targetConfigError });
       }
-      const reconciled = reconcileTargetConfigClear(currentClearMessage);
-      if (!reconciled) {
-        const { targetConfigError: activeTargetConfigError } =
-          useRedTeamTargetConfigValidation.getState();
-        if (activeTargetConfigError) {
-          persistTargetConfigErrorFromRemoteEvent(
-            activeTargetConfigError,
-            currentTargetConfigInvalidMarker,
-          );
-        }
+      if (!reconcileTargetConfigClear(currentClearMessage)) {
+        reassertDraftErrorAfterRemoteEvent();
       }
       return;
     }
 
     if (!event.newValue) {
-      const { targetConfigError } = useRedTeamTargetConfigValidation.getState();
-      if (targetConfigError) {
-        persistTargetConfigErrorFromRemoteEvent(
-          targetConfigError,
-          currentTargetConfigInvalidMarker,
-        );
-      }
+      reassertDraftErrorAfterRemoteEvent();
       return;
     }
 
@@ -724,13 +670,8 @@ if (typeof window !== 'undefined') {
       }
 
       if (isClearMessage(event.data)) {
-        const reconciled = reconcileTargetConfigClear(event.data);
-        const { targetConfigError } = useRedTeamTargetConfigValidation.getState();
-        if (!reconciled && targetConfigError) {
-          persistTargetConfigErrorFromRemoteEvent(
-            targetConfigError,
-            currentTargetConfigInvalidMarker,
-          );
+        if (!reconcileTargetConfigClear(event.data)) {
+          reassertDraftErrorAfterRemoteEvent();
         }
         return;
       }
@@ -753,14 +694,7 @@ if (typeof window !== 'undefined') {
             activeInvalidToken !== token &&
             hasStoredTargetConfigInvalidToken(activeInvalidToken)
           ) {
-            const { targetConfigError: activeTargetConfigError } =
-              useRedTeamTargetConfigValidation.getState();
-            if (activeTargetConfigError) {
-              persistTargetConfigErrorFromRemoteEvent(
-                activeTargetConfigError,
-                currentTargetConfigInvalidMarker,
-              );
-            }
+            reassertDraftErrorAfterRemoteEvent();
             return;
           }
           const reconciled = reconcileTargetConfigClear(currentClearMessage);

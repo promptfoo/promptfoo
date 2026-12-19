@@ -124,7 +124,7 @@ export interface ProviderOptions {
   };
 }
 
-interface BrowserStep {
+export interface BrowserStep {
   action: 'navigate' | 'click' | 'type' | 'extract' | 'screenshot' | 'wait' | 'waitForNewChildren';
   args?: {
     url?: string;

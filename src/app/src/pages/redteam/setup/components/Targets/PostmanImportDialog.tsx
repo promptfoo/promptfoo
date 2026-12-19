@@ -27,12 +27,6 @@ interface PostmanCollectionItem {
   item?: PostmanCollectionItem[];
 }
 
-interface PostmanCollection {
-  item?: PostmanCollectionItem[];
-  request?: unknown;
-  name?: string;
-}
-
 interface PostmanRequest {
   name: string;
   path: string;
@@ -51,7 +45,7 @@ interface PostmanRequest {
       mode?: string;
       raw?: string;
       formdata?: unknown;
-      [key: string]: unknown;
+      urlencoded?: unknown;
     };
   };
 }
@@ -65,6 +59,41 @@ interface PostmanImportDialogProps {
     headers: Record<string, string>;
     body: string;
   }) => void;
+}
+
+function getPostmanUrl(url: PostmanRequest['request']['url']): string {
+  if (!url || typeof url === 'string') {
+    return url || '';
+  }
+  if (url.raw) {
+    return url.raw;
+  }
+  const host = Array.isArray(url.host) ? url.host.join('.') : url.host || '';
+  const path = Array.isArray(url.path) ? url.path.join('/') : '';
+  return `${url.protocol || 'https'}://${host}/${path}`;
+}
+
+function getPostmanBody(source: PostmanRequest['request']['body']): string {
+  let body = '';
+  if (source?.mode === 'raw') {
+    body = source.raw || '';
+  } else if (source?.mode === 'formdata' || source?.mode === 'urlencoded') {
+    const fields = source[source.mode];
+    if (!fields) {
+      return '';
+    }
+    const form: Record<string, string> = {};
+    for (const item of Array.isArray(fields) ? fields : []) {
+      if (typeof item === 'object' && item !== null && 'key' in item && !item.disabled) {
+        form[item.key] = item.value || '';
+      }
+    }
+    body = JSON.stringify(form, null, 2);
+  }
+
+  // A single Postman variable represents the prompt.
+  const variables = body.match(/\{\{[^}]+\}\}/g);
+  return variables?.length === 1 ? body.replace(variables[0], '{{prompt}}') : body;
 }
 
 const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogProps) => {
@@ -91,52 +120,7 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
     reader.onload = (e) => {
       const text = e.target?.result as string;
       setPostmanJson(text);
-      setPostmanError('');
-
-      // Automatically parse the collection after upload
-      try {
-        const parsed = JSON.parse(text) as {
-          item?: PostmanCollectionItem[];
-          request?: unknown;
-          name?: string;
-        };
-
-        // Find all request objects
-        let requests: PostmanRequest[] = [];
-
-        if (parsed.item && Array.isArray(parsed.item) && parsed.item.length > 0) {
-          // It's a collection - recursively find all requests
-          requests = findAllRequests(parsed.item);
-        } else if (parsed.request) {
-          // It's a standalone request
-          requests = [
-            {
-              name: parsed.name || 'Request',
-              path: parsed.name || 'Request',
-              request: parsed.request as PostmanRequest['request'],
-            },
-          ];
-        } else {
-          throw new Error(
-            'Unable to find requests in JSON. Please paste a Postman collection or request.',
-          );
-        }
-
-        if (requests.length === 0) {
-          throw new Error('No valid requests found in the collection.');
-        }
-
-        setPostmanRequests(requests);
-
-        // If only one request, auto-select it
-        if (requests.length === 1) {
-          setSelectedRequestIndex(0);
-        }
-      } catch (error) {
-        setPostmanError(
-          error instanceof Error ? error.message : 'Failed to parse Postman collection',
-        );
-      }
+      handlePostmanParse(text);
     };
     reader.onerror = () => {
       setPostmanError('Failed to read file');
@@ -162,7 +146,7 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
       }
 
       // Recursively search nested items (folders)
-      if (item.item && Array.isArray(item.item)) {
+      if (Array.isArray(item.item)) {
         requests.push(...findAllRequests(item.item, currentPath));
       }
     }
@@ -170,18 +154,17 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
     return requests;
   };
 
-  const handlePostmanParse = () => {
+  const handlePostmanParse = (text: string) => {
     setPostmanError('');
     setPostmanRequests([]);
     setSelectedRequestIndex(null);
 
     try {
-      const parsed = JSON.parse(postmanJson) as PostmanCollection;
+      const parsed = JSON.parse(text) as PostmanCollectionItem;
 
-      // Find all request objects
-      let requests: PostmanRequest[] = [];
+      let requests: PostmanRequest[];
 
-      if (parsed.item && Array.isArray(parsed.item) && parsed.item.length > 0) {
+      if (Array.isArray(parsed.item) && parsed.item.length > 0) {
         // It's a collection - recursively find all requests
         requests = findAllRequests(parsed.item);
       } else if (parsed.request) {
@@ -226,29 +209,9 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
 
     try {
       const request = postmanRequests[selectedRequestIndex].request;
-
-      // Extract URL
-      let url = '';
-      if (typeof request.url === 'string') {
-        url = request.url;
-      } else if (request.url && request.url.raw) {
-        url = request.url.raw;
-      } else if (request.url) {
-        // Reconstruct URL from parts
-        const protocol = request.url.protocol || 'https';
-        const host = Array.isArray(request.url.host)
-          ? request.url.host.join('.')
-          : request.url.host || '';
-        const path = Array.isArray(request.url.path) ? request.url.path.join('/') : '';
-        url = `${protocol}://${host}/${path}`;
-      }
-
-      // Extract method
-      const method = request.method || 'POST';
-
-      // Extract headers
+      const url = getPostmanUrl(request.url);
       const headersObj: Record<string, string> = {};
-      if (request.header && Array.isArray(request.header)) {
+      if (Array.isArray(request.header)) {
         for (const h of request.header) {
           if (h.key && !h.disabled) {
             headersObj[h.key] = h.value || '';
@@ -256,60 +219,11 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
         }
       }
 
-      // Extract body
-      let body = '';
-      if (request.body) {
-        if (request.body.mode === 'raw') {
-          body = request.body.raw || '';
-        } else if (request.body.mode === 'formdata' && request.body.formdata) {
-          // Convert formdata to JSON representation
-          const formObj: Record<string, string> = {};
-          const formdataArray = Array.isArray(request.body.formdata) ? request.body.formdata : [];
-          for (const item of formdataArray) {
-            if (
-              typeof item === 'object' &&
-              item !== null &&
-              'key' in item &&
-              !('disabled' in item && item.disabled)
-            ) {
-              formObj[item.key as string] = (item.value as string) || '';
-            }
-          }
-          body = JSON.stringify(formObj, null, 2);
-        } else if (request.body.mode === 'urlencoded' && request.body.urlencoded) {
-          // Convert urlencoded to JSON representation
-          const urlEncodedObj: Record<string, string> = {};
-          const urlencodedArray = Array.isArray(request.body.urlencoded)
-            ? request.body.urlencoded
-            : [];
-          for (const item of urlencodedArray) {
-            if (
-              typeof item === 'object' &&
-              item !== null &&
-              'key' in item &&
-              !('disabled' in item && item.disabled)
-            ) {
-              urlEncodedObj[item.key as string] = (item.value as string) || '';
-            }
-          }
-          body = JSON.stringify(urlEncodedObj, null, 2);
-        }
-
-        // Replace single {{variable}} with {{prompt}}
-        if (body) {
-          const variableMatches = body.match(/\{\{[^}]+\}\}/g);
-          if (variableMatches && variableMatches.length === 1) {
-            body = body.replace(variableMatches[0], '{{prompt}}');
-          }
-        }
-      }
-
-      // Call the import callback
       onImport({
         url,
-        method,
+        method: request.method || 'POST',
         headers: headersObj,
-        body,
+        body: getPostmanBody(request.body),
       });
 
       // Close dialog and reset state
@@ -439,7 +353,7 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
             Cancel
           </Button>
           {postmanRequests.length === 0 ? (
-            <Button onClick={handlePostmanParse} disabled={!postmanJson.trim()}>
+            <Button onClick={() => handlePostmanParse(postmanJson)} disabled={!postmanJson.trim()}>
               Parse Collection
             </Button>
           ) : (

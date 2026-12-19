@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { useStore as useEvalConfig } from '@app/stores/evalConfig';
+import { isPlainObject } from '@app/utils/isPlainObject';
 import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
@@ -46,11 +47,8 @@ export interface ProviderConfigEditorProps {
   onExtensionsChange?: (extensions: string[]) => void;
   setError?: (error: string | null) => void;
   validateAll?: boolean;
-  onValidate?: (isValid: boolean) => void;
   onValidationRequest?: (validator: () => boolean) => void;
   providerType?: string;
-  onTargetTested?: (success: boolean) => void;
-  onSessionTested?: (success: boolean) => void;
   /** Set to 'eval' to hide red-team-specific options like Test Generation */
   mode?: 'eval' | 'redteam';
 }
@@ -72,14 +70,6 @@ const isRestoredTargetConfigDraft = (
   }
 };
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-};
-
 const getStructuredProvider = (provider: ProviderOptions): ProviderOptions =>
   isPlainObject(provider.config) ? provider : { ...provider, config: {} };
 
@@ -90,11 +80,8 @@ function ProviderConfigEditor({
   onExtensionsChange,
   setError,
   validateAll = false,
-  onValidate,
   onValidationRequest,
   providerType,
-  onTargetTested,
-  onSessionTested,
   mode = 'redteam',
 }: ProviderConfigEditorProps) {
   const { config, updateConfig } = useRedTeamConfig();
@@ -541,21 +528,7 @@ function ProviderConfigEditor({
       } else if (!provider.id.startsWith('file://')) {
         errors.push('Provider ID must start with file:// for Python agent files');
       }
-    } else if (
-      isLocalOpenAiProviderType(providerType) ||
-      [
-        'a2a',
-        'javascript',
-        'python',
-        'go',
-        'custom',
-        'mcp',
-        'exec',
-        'openinterpreter',
-        'bedrock-agent',
-        'claude-agent-sdk',
-      ].includes(providerType || '')
-    ) {
+    } else if (editorKind === 'custom' || editorKind === 'a2a') {
       // Custom providers validation
       if (!provider.id || provider.id.trim() === '') {
         errors.push('Provider ID is required');
@@ -660,9 +633,6 @@ function ProviderConfigEditor({
       const stringErrors = errors.filter((e): e is string => typeof e === 'string');
       setError(hasErrors ? stringErrors.join(', ') || 'Validation failed' : null);
     }
-    if (onValidate) {
-      onValidate(!hasErrors);
-    }
     return !hasErrors;
   }, [
     providerType,
@@ -674,7 +644,6 @@ function ProviderConfigEditor({
     a2aAdvancedConfigError,
     customConfigError,
     setError,
-    onValidate,
     validateUrl,
     getA2AShorthandUrl,
   ]);
@@ -716,8 +685,6 @@ function ProviderConfigEditor({
           setBodyError={setBodyError}
           urlError={urlError}
           setUrlError={setUrlError}
-          onTargetTested={onTargetTested}
-          onSessionTested={onSessionTested}
           isTargetConfigInvalid={isTargetConfigInvalid}
         />
       )}

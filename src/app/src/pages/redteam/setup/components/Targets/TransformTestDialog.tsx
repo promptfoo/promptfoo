@@ -19,58 +19,80 @@ import { Label } from '@app/components/ui/label';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { highlightJS, highlightJSON } from '@app/lib/codeHighlight';
 import { cn } from '@app/lib/utils';
+import { callApi } from '@app/utils/api';
 import { AlertCircle, AlignLeft, CheckCircle, ChevronDown, Code2, Info, Play } from 'lucide-react';
 
+const transforms = {
+  request: {
+    title: 'Test Request Transform',
+    inputKey: 'prompt',
+    inputLabel: 'Test Prompt',
+    inputPlaceholder: 'Enter a test prompt...',
+    initialInput: 'What is the capital of France?',
+    inputRows: 3,
+    signature:
+      '(prompt: string, vars: Record<string, any>, context: CallApiContextParams) => string | object',
+    description: (
+      <>
+        • <strong>prompt</strong>: string - The test prompt input
+        <br />• <strong>vars</strong>: Record&lt;string, any&gt; - Variables available for
+        substitution
+        <br />• <strong>context</strong>: CallApiContextParams - Additional context (optional)
+      </>
+    ),
+    successMessage: 'Transform executed successfully!',
+    outputLabel: 'Transformed Output:',
+  },
+  response: {
+    title: 'Test Response Parser',
+    inputKey: 'response',
+    inputLabel: 'Test Response (JSON)',
+    inputPlaceholder: 'Enter the API response from your endpoint',
+    initialInput: '',
+    inputRows: 8,
+    signature: '(json, text, context) => ProviderResponse | string',
+    description: (
+      <>
+        • <strong>json</strong>: any - Parsed JSON response (or null if not JSON)
+        <br />• <strong>text</strong>: string - Raw response text
+        <br />• <strong>context</strong>: {'{ response: FetchResult }'} - HTTP response metadata
+        (optional)
+        <br />
+        <br />
+        <strong>Returns:</strong> String output or {'{ output, tokenUsage?, error? }'}
+      </>
+    ),
+    successMessage: 'Parser executed successfully!',
+    outputLabel: 'Parsed Output:',
+  },
+};
+
 interface TransformTestDialogProps {
+  kind: keyof typeof transforms;
   open: boolean;
   onClose: () => void;
-  title: string;
-  transformCode: string;
-  onTransformCodeChange: (code: string) => void;
-  testInput: string;
-  onTestInputChange: (input: string) => void;
-  testInputLabel: string;
-  testInputPlaceholder: string;
-  testInputRows?: number;
-  onTest: (
-    transformCode: string,
-    testInput: string,
-  ) => Promise<{
-    success: boolean;
-    result?: unknown;
-    error?: string;
-  }>;
-  onApply?: (transformCode: string) => void;
-  functionDocumentation: {
-    signature: string;
-    description: React.ReactNode;
-    successMessage: string;
-    outputLabel: string;
-  };
+  currentTransform: string;
+  onApply: (code: string) => void;
+  isTargetConfigInvalid?: () => boolean;
 }
 
+type TestResult =
+  | { success: true; result: unknown; noTransform: boolean }
+  | { success: false; error: string };
+
 const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
+  kind,
   open,
   onClose,
-  title,
-  transformCode,
-  onTransformCodeChange,
-  testInput,
-  onTestInputChange,
-  testInputLabel,
-  testInputPlaceholder,
-  testInputRows = 3,
-  onTest,
+  currentTransform,
   onApply,
-  functionDocumentation,
+  isTargetConfigInvalid,
 }) => {
+  const transform = transforms[kind];
+  const [testInput, setTestInput] = React.useState(transform.initialInput);
+  const [transformCode, setTransformCode] = React.useState('');
   const [testLoading, setTestLoading] = React.useState(false);
-  const [testResult, setTestResult] = React.useState<{
-    success: boolean;
-    result?: unknown;
-    error?: string;
-    noTransform?: boolean;
-  } | null>(null);
+  const [testResult, setTestResult] = React.useState<TestResult | null>(null);
   const [testInputExpanded, setTestInputExpanded] = React.useState(true);
   const [docsExpanded, setDocsExpanded] = React.useState(false);
   const [formatError, setFormatError] = React.useState<string | null>(null);
@@ -79,7 +101,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
     try {
       const parsed = JSON.parse(testInput);
       const formatted = JSON.stringify(parsed, null, 2);
-      onTestInputChange(formatted);
+      setTestInput(formatted);
       setFormatError(null);
     } catch (error) {
       setFormatError(error instanceof Error ? error.message : 'Invalid JSON');
@@ -87,27 +109,50 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
     }
   };
 
-  const testTransform = async () => {
+  const runTest = async (): Promise<TestResult> => {
+    if (isTargetConfigInvalid?.()) {
+      return { success: false, error: 'Invalid target configuration' };
+    }
+    const response = await callApi(`/providers/test-${kind}-transform`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transformCode, [transform.inputKey]: testInput }),
+    });
+
+    if (!response.ok) {
+      const serverError = `Server error: ${response.status} ${response.statusText}`;
+      const data = await response.json().catch(() => ({ error: serverError }));
+      // Only the request tester treats a JSON null error body as a server error.
+      const error = kind === 'request' && data == null ? serverError : data.error;
+      return { success: false, error: error || 'Failed to test transform' };
+    }
+
+    const data = await response.json();
+    if (!data.success) {
+      return {
+        success: false,
+        error: kind === 'request' ? data.error || 'Transform failed' : data.error,
+      };
+    }
+    return {
+      success: true,
+      result: kind === 'response' ? (data.result?.output ?? data.result) : data.result,
+      noTransform: !transformCode?.trim(),
+    };
+  };
+
+  const handleRun = async () => {
     if (!testInput || !testInput.trim()) {
       setTestResult({
         success: false,
-        error: `Please provide a ${testInputLabel.toLowerCase()}`,
+        error: `Please provide a ${transform.inputLabel.toLowerCase()}`,
       });
       return;
     }
 
     setTestLoading(true);
     try {
-      const result = await onTest(transformCode, testInput);
-      // Add info if no transform was applied
-      if (!transformCode?.trim() && result.success) {
-        setTestResult({
-          ...result,
-          noTransform: true,
-        });
-      } else {
-        setTestResult(result);
-      }
+      setTestResult(await runTest());
     } catch (error) {
       console.error('Error testing transform:', error);
       setTestResult({
@@ -120,13 +165,16 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
   };
 
   const handleApply = () => {
-    if (onApply) {
-      onApply(transformCode);
-      onClose();
-    }
+    onApply(transformCode);
+    onClose();
   };
 
-  // Reset test result when dialog opens
+  React.useEffect(() => {
+    if (open) {
+      setTransformCode(currentTransform);
+    }
+  }, [open, currentTransform]);
+
   React.useEffect(() => {
     if (open) {
       setTestResult(null);
@@ -139,7 +187,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
         <DialogHeader className="border-b border-border px-6 py-4">
           <DialogTitle className="flex items-center gap-2">
             <Code2 className="size-5 text-primary" />
-            {title}
+            {transform.title}
           </DialogTitle>
           <DialogDescription className="sr-only">
             Test and apply transform functions to modify input/output behavior
@@ -153,7 +201,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
               {/* Test Input Section */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <Label className="text-sm font-semibold">{testInputLabel}</Label>
+                  <Label className="text-sm font-semibold">{transform.inputLabel}</Label>
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -199,15 +247,15 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
                     <div className="border-t border-border bg-white dark:bg-zinc-950">
                       <Editor
                         value={testInput}
-                        onValueChange={onTestInputChange}
+                        onValueChange={setTestInput}
                         highlight={highlightJSON}
                         padding={12}
-                        placeholder={testInputPlaceholder}
+                        placeholder={transform.inputPlaceholder}
                         className="text-sm"
                         style={{
                           fontFamily: 'ui-monospace, "Fira Code", monospace',
                           fontSize: 13,
-                          minHeight: `${testInputRows * 24}px`,
+                          minHeight: `${transform.inputRows * 24}px`,
                         }}
                       />
                     </div>
@@ -244,7 +292,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
                           Function Signature
                         </p>
                         <code className="block rounded bg-muted px-2 py-1.5 font-mono text-xs">
-                          {functionDocumentation.signature}
+                          {transform.signature}
                         </code>
                       </div>
                       <div>
@@ -252,7 +300,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
                           Parameters & Return
                         </p>
                         <div className="text-sm leading-relaxed text-muted-foreground">
-                          {functionDocumentation.description}
+                          {transform.description}
                         </div>
                       </div>
                     </div>
@@ -267,7 +315,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
                   <div className="bg-white dark:bg-zinc-950">
                     <Editor
                       value={transformCode}
-                      onValueChange={onTransformCodeChange}
+                      onValueChange={setTransformCode}
                       highlight={highlightJS}
                       padding={12}
                       placeholder="// Enter your transform function here"
@@ -282,7 +330,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
               </div>
 
               {/* Test Button */}
-              <Button onClick={testTransform} disabled={testLoading} size="lg" className="w-full">
+              <Button onClick={handleRun} disabled={testLoading} size="lg" className="w-full">
                 <Play className="mr-2 size-4" />
                 Run Test
               </Button>
@@ -317,19 +365,17 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
                         <Alert variant="success" className="mb-4">
                           <CheckCircle className="size-4" />
                           <AlertContent>
-                            <AlertDescription>
-                              {functionDocumentation.successMessage}
-                            </AlertDescription>
+                            <AlertDescription>{transform.successMessage}</AlertDescription>
                           </AlertContent>
                         </Alert>
                       )}
-                      {onApply && !testResult.noTransform && (
+                      {!testResult.noTransform && (
                         <Button onClick={handleApply} className="mb-4">
                           Apply Transform
                         </Button>
                       )}
                       <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                        {functionDocumentation.outputLabel}
+                        {transform.outputLabel}
                       </p>
                       <div className="flex-1 overflow-auto rounded-lg border border-border bg-white p-3 dark:bg-zinc-950">
                         <Editor
