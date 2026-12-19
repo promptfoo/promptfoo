@@ -354,12 +354,19 @@ it.each([
 );
 
 it.each([
-  { type: 'similar', firstTotal: undefined, expected: 8 },
-  { type: 'not-similar', firstTotal: undefined, expected: 8 },
-  { type: 'similar', firstTotal: 0, expected: 5 },
+  { type: 'similar', firstTotal: undefined, firstIncurred: undefined, expected: 8, incurred: 6 },
+  {
+    type: 'not-similar',
+    firstTotal: undefined,
+    firstIncurred: undefined,
+    expected: 8,
+    incurred: 6,
+  },
+  { type: 'similar', firstTotal: 0, firstIncurred: undefined, expected: 5, incurred: 6 },
+  { type: 'not-similar', firstTotal: undefined, firstIncurred: 0, expected: 8, incurred: 4 },
 ] as const)(
-  'derives only omitted totals for remote $type comparisons (first total: $firstTotal)',
-  async ({ type, firstTotal, expected }) => {
+  'derives only omitted totals for remote $type comparisons (total: $firstTotal, incurred: $firstIncurred)',
+  async ({ type, firstTotal, firstIncurred, expected, incurred }) => {
     const previousConfig = cliState.config;
     cliState.config = { redteam: {} };
     vi.spyOn(generation, 'shouldGenerateRemote').mockReturnValue(true);
@@ -370,19 +377,35 @@ it.each([
         pass: inverse,
         score: 0,
         reason: 'far',
-        tokensUsed: { total: firstTotal, prompt: 2, completion: 1, numRequests: 1 },
+        tokensUsed: {
+          total: firstTotal,
+          prompt: 2,
+          completion: 1,
+          numRequests: 1,
+          incurredTokenUsage: { total: firstIncurred, prompt: 2, numRequests: 1 },
+        },
       })
       .mockResolvedValueOnce({
         pass: !inverse,
         score: 1,
         reason: 'near',
-        tokensUsed: { prompt: 5, numRequests: 1 },
+        tokensUsed: {
+          prompt: 5,
+          numRequests: 1,
+          incurredTokenUsage: { prompt: 3, completion: 1, numRequests: 1 },
+        },
       });
 
     try {
       const result = await grade([{ type, value: ['far', 'near', 'unused'] }]);
       expect(remote).toHaveBeenCalledTimes(2);
-      const tokensUsed = { total: expected, prompt: 7, completion: 1, numRequests: 2 };
+      const tokensUsed = {
+        total: expected,
+        prompt: 7,
+        completion: 1,
+        numRequests: 2,
+        incurredTokenUsage: { total: incurred, prompt: 5, completion: 1, numRequests: 2 },
+      };
       expect(result.tokensUsed).toMatchObject(tokensUsed);
       expect(result.componentResults?.[0].tokensUsed).toMatchObject(tokensUsed);
     } finally {
