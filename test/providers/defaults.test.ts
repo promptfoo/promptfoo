@@ -7,6 +7,7 @@ import { AzureEmbeddingProvider } from '../../src/providers/azure/embedding';
 import { AzureResponsesProvider } from '../../src/providers/azure/responses';
 import {
   getDefaultProviders,
+  getDefaultVideoGradingProvider,
   getDefaultWebSearchProvider,
   setDefaultCompletionProviders,
   setDefaultEmbeddingProviders,
@@ -133,6 +134,22 @@ it.each([
   if (grader) {
     expect(grader.hasWebSearchCapability?.()).toBe(true);
   }
+});
+
+it('uses an explicit completion override for video grading', async () => {
+  const provider = createMockProvider({ id: 'fixture-video-grader' });
+  await setDefaultCompletionProviders(provider);
+  expect(getDefaultVideoGradingProvider()).toBe(provider);
+});
+
+it('defaults video grading to Google JSON with scoped credentials', () => {
+  const provider = getDefaultVideoGradingProvider({
+    GOOGLE_API_KEY: 'fixture-key',
+  }) as AIStudioChatProvider;
+  expect(provider).toBeInstanceOf(AIStudioChatProvider);
+  expect(provider.id()).toBe('google:gemini-3.8-flash');
+  expect(provider.getApiKey()).toBe('fixture-key');
+  expect(provider.config.generationConfig?.response_mime_type).toBe('application/json');
 });
 
 it('uses a search-capable completion override when the primary bundle lacks search', async () => {

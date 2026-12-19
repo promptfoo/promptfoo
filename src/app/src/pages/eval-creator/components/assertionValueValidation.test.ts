@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   getAssertionValueError,
   getFirstRunnableAssertionValueError,
@@ -246,4 +246,32 @@ it('returns the first failing check in authored order, descending into sets', ()
     getFirstRunnableAssertionValueError([{ type: 'assert-set', assert: [valid] }]),
   ).toBeUndefined();
   expect(getFirstRunnableAssertionValueError(undefined)).toBeUndefined();
+});
+
+describe.each(['video-rubric', 'not-video-rubric'] as const)('%s', (type) => {
+  it('requires a normalized score threshold when provided', () => {
+    expect(error(type, 'Visible bicycle', 1.1)).toBe('Enter a score threshold from 0 to 1.');
+    expect(error(type, 'Visible bicycle', 0.8)).toBeUndefined();
+  });
+
+  it.each([
+    { value: 'Visible bicycle' },
+    { value: { criteria: ['Visible bicycle', 'Continuous motion'] } },
+    { value: ['Visible bicycle', 'Continuous motion'] },
+    { rubricPrompt: 'Judge the visible motion.' },
+    { rubricPrompt: [{ role: 'system', content: 'Judge the motion.' }] },
+  ])('accepts a supported rubric %j', (rubric) => {
+    expect(getRunnableAssertionValueError({ type, ...rubric } as Assertion)).toBeUndefined();
+  });
+
+  it.each([
+    { value: '' },
+    { value: 42 },
+    { value: {} },
+    { value: [] },
+    { rubricPrompt: '' },
+    { rubricPrompt: [] },
+  ])('rejects missing or invalid criteria %j', (rubric) => {
+    expect(getRunnableAssertionValueError({ type, ...rubric } as Assertion)).toBeDefined();
+  });
 });

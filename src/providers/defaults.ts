@@ -5,7 +5,11 @@ import { AzureEmbeddingProvider } from './azure/embedding';
 import { AzureModerationProvider } from './azure/moderation';
 import { createAzureDefaultTextProvider } from './azure/textDefaults';
 import { resolveProviderApiKey } from './credentials';
-import { getGoogleAiStudioEmbeddingProvider, getGoogleAiStudioProviders } from './google/ai.studio';
+import {
+  getGoogleAiStudioEmbeddingProvider,
+  getGoogleAiStudioJsonProvider,
+  getGoogleAiStudioProviders,
+} from './google/ai.studio';
 import { AI_STUDIO_API_KEYS } from './google/auth';
 import { hasGoogleDefaultCredentials } from './google/util';
 import { getGoogleVertexEmbeddingProvider, getGoogleVertexProviders } from './google/vertex';
@@ -91,6 +95,10 @@ export async function setDefaultCompletionProviders(provider: ApiProvider) {
 
 export async function setDefaultEmbeddingProviders(provider: ApiProvider) {
   defaultEmbeddingProvider = provider;
+}
+
+export function getDefaultVideoGradingProvider(env?: EnvOverrides): ApiProvider {
+  return defaultCompletionProvider ?? getGoogleAiStudioJsonProvider(env);
 }
 
 type TextProviders = Omit<DefaultProviders, 'moderationProvider' | 'embeddingProvider'> & {
