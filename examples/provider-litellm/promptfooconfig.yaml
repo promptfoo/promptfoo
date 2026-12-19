@@ -8,21 +8,31 @@ description: LiteLLM provider example - unified interface for multiple LLMs
 # 1. LiteLLM proxy server must be running (use ./start-proxy.sh)
 # 2. Set API keys: OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_AI_API_KEY
 
+env:
+  LITELLM_API_BASE: http://127.0.0.1:4000
+
 prompts:
   - '{{prompt}}'
 
 providers:
   # All providers use the litellm: prefix and connect through the proxy
-  - litellm:gpt-4.1
-  - litellm:claude-sonnet-5
-  - litellm:gemini-2.5-pro
+  - id: litellm:gpt-4.1
+    config: &proxy
+      headers:
+        OpenAI-Organization: ''
+  - id: litellm:claude-sonnet-5
+    config: *proxy
+  - id: litellm:gemini-2.5-pro
+    config: *proxy
 
 # Configure embedding provider for similarity assertions
 # This also goes through the LiteLLM proxy
 defaultTest:
   options:
     provider:
-      embedding: litellm:embedding:text-embedding-3-large
+      embedding:
+        id: litellm:embedding:text-embedding-3-large
+        config: *proxy
 
 tests:
   - vars:
