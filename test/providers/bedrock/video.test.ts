@@ -117,6 +117,23 @@ describe.each([
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('keeps the completed S3 link without downloading or storing an in-memory eval video', async () => {
+    start(completed);
+    const result = await new VideoProvider(model, { config }).callApi('Sunset', {
+      prompt: { raw: 'Sunset', label: 'sunset' },
+      vars: {},
+      evaluationId: 'in-memory',
+      evaluationPersisted: false,
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe(`[Video: Sunset](${outputUrl})`);
+    expect(result.video?.url).toBe(outputUrl);
+    expect(result.video?.blobRef).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(storeBlob).not.toHaveBeenCalled();
+  });
+
   it('polls the submitted job and stores its video under the correct eval row', async () => {
     const runtime = vi.spyOn(BedrockRuntimeClient.prototype, 'send');
     startPolling();
