@@ -2,7 +2,7 @@ import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { ellipsize } from '../../util/text';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, rethrowCallerAbort } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import { type ImageEditOptions, validateImageEditConfig } from './imageEdit';
@@ -865,6 +865,7 @@ export async function callOpenAiImageApi(
   body: Record<string, any>,
   headers: Record<string, string>,
   timeout: number,
+  signal?: AbortSignal,
 ): Promise<FetchWithCacheResult<any>> {
   let sendsToOpenAiApi = false;
   let hasSensitiveUrl = false;
@@ -896,7 +897,7 @@ export async function callOpenAiImageApi(
     hasSensitiveHeaderValue ||
     hasSensitiveBody ||
     (!sendsToOpenAiApi && hasSensitiveHeader);
-  const request = { method: 'POST', headers, body: serializedBody };
+  const request = { method: 'POST', headers, body: serializedBody, ...(signal && { signal }) };
 
   return bustCache
     ? await fetchWithCache(url, request, timeout, 'json', true)
@@ -968,7 +969,7 @@ export class OpenAiImageProvider extends OpenAiGenericProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     if (this.requiresApiKey() && !this.getApiKey()) {
       throw new Error(this.getMissingApiKeyErrorMessage());
@@ -1023,8 +1024,10 @@ export class OpenAiImageProvider extends OpenAiGenericProvider {
         body,
         headers,
         getRequestTimeoutMs(),
+        callApiOptions?.abortSignal,
       );
     } catch (err) {
+      rethrowCallerAbort(err, callApiOptions?.abortSignal);
       logger.error(`API call error: ${String(err)}`);
       return {
         error: `API call error: ${String(err)}`,
