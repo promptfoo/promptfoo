@@ -298,7 +298,8 @@ export class BrowserProvider implements ApiProvider {
       let browser;
 
       if (connectOptions.mode === 'websocket' && connectOptions.wsEndpoint) {
-        logger.debug(`Connecting via WebSocket: ${connectOptions.wsEndpoint}`);
+        // Hosted browsers often put an API token in the endpoint's query string.
+        logger.debug('Connecting via WebSocket', { url: connectOptions.wsEndpoint });
         browser = await chromium.connect({
           wsEndpoint: connectOptions.wsEndpoint,
         });

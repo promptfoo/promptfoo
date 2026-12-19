@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import logger, { sanitizeUrlAttribute } from '../../src/logger';
 import { BrowserProvider } from '../../src/providers/browser';
 
 const cleanupExportFixture = vi.hoisted(() => ({ active: false, value: undefined as unknown }));
@@ -153,6 +154,24 @@ it('types the terminal key in a connected WebSocket session and replaces a close
   await target.callApi('next<enter>');
   expect(replacement.fill).toHaveBeenCalledWith('#input', 'next');
   expect(replacement.press).toHaveBeenCalledWith('#input', 'Enter');
+});
+
+it('keeps a WebSocket endpoint token out of the debug log', async () => {
+  const wsEndpoint = 'wss://browser.example/playwright?token=hosted-browser-secret';
+  const debug = vi.spyOn(logger, 'debug');
+  onTestFinished(() => debug.mockRestore());
+  const connectOptions = { mode: 'websocket', wsEndpoint };
+  const target = create([], { persistSession: true, connectOptions });
+  expect(await target.callApi('p')).toEqual({ output: '<main>reply</main>' });
+  expect(chromium.connect).toHaveBeenCalledExactlyOnceWith({ wsEndpoint });
+  // The endpoint goes in the log context under `url`, which the logger redacts.
+  expect(debug).toHaveBeenCalledWith('Connecting via WebSocket', { url: wsEndpoint });
+  expect(debug.mock.calls.map(([message]) => String(message)).join('\n')).not.toContain(
+    'hosted-browser-secret',
+  );
+  const redacted = sanitizeUrlAttribute('url', wsEndpoint);
+  expect(redacted).toMatch(/^wss:\/\/browser\.example\/playwright\?token=/);
+  expect(redacted).not.toContain('hosted-browser-secret');
 });
 
 it('passes parsed cookie pairs to the browser and returns its validation error', async () => {
