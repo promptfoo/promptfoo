@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import type { Duplex } from 'node:stream';
 
 import compression from 'compression';
 import cors from 'cors';
@@ -381,6 +382,17 @@ export async function startServer(
   const app = createApp();
 
   const httpServer = http.createServer(app);
+  const upgraded = new Set<Duplex>();
+  let socketIoCloseError: NodeJS.ErrnoException | undefined;
+  httpServer.on('upgrade', (_req, socket) => {
+    // An accepted HTTP connection can finish upgrading after the failure sweep.
+    if (socketIoCloseError) {
+      socket.destroy();
+      return;
+    }
+    upgraded.add(socket);
+    socket.once('close', () => upgraded.delete(socket));
+  });
   const io = new SocketIOServer(httpServer, {
     cors: {
       origin: '*',
@@ -484,14 +496,13 @@ export async function startServer(
       // Set a timeout in case connections don't close gracefully
       const SHUTDOWN_TIMEOUT_MS = 5000;
       let settled = false;
-      let closeError: NodeJS.ErrnoException | undefined;
       const settle = (timedOut: boolean) => {
         if (settled) {
           return;
         }
         settled = true;
         clearTimeout(forceCloseTimeout);
-        onClose(timedOut, closeError);
+        onClose(timedOut, socketIoCloseError);
       };
       const forceCloseTimeout = setTimeout(() => {
         logger.warn('Server close timeout - forcing shutdown');
@@ -519,11 +530,16 @@ export async function startServer(
       // Close Socket.io connections (this also closes the underlying HTTP server).
       io.close(closeHttpServer).catch((error) => {
         logger.warn('Error closing Socket.IO server', { error });
-        // HTTP close does not guarantee that upgraded WebSocket connections closed.
-        // Preserve the failure so callers cannot mistake partial cleanup for success.
-        closeError = Object.assign(new Error('Socket.IO shutdown failed', { cause: error }), {
-          code: 'ESHUTDOWN',
-        });
+        socketIoCloseError = Object.assign(
+          new Error('Socket.IO shutdown failed', { cause: error }),
+          {
+            code: 'ESHUTDOWN',
+          },
+        );
+        // Close upgraded connections before asking HTTP to drain requests.
+        for (const socket of upgraded) {
+          socket.destroy();
+        }
         closeHttpServer();
       });
     };

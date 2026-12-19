@@ -1,8 +1,8 @@
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import { type AddressInfo, createConnection, type Socket } from 'node:net';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 
 import { sql } from 'drizzle-orm';
 import { Server as SocketServer } from 'socket.io';
@@ -11,14 +11,14 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import * as database from '../../src/database';
 import * as signals from '../../src/database/signal';
 import { runDbMigrations } from '../../src/migrate';
-import Eval from '../../src/models/eval';
+import Eval, * as evaluations from '../../src/models/eval';
 import { getCachedResultsCount } from '../../src/models/evalPerformance';
 import { startServer } from '../../src/server/server';
 import { promptCacheService } from '../../src/server/services/promptCacheService';
 import { BrowserBehavior } from '../../src/util/server';
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from '../util/evalDb';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 
 const servers: http.Server[] = [];
 const watchers: fs.FSWatcher[] = [];
@@ -109,7 +109,7 @@ async function serve() {
     expect(response.status).toBe(200);
     return (await response.json()).data;
   }
-  return { server, done, updates, socket, prompts, initial: initial[0] };
+  return { server, url, done, updates, socket, prompts, initial: initial[0] };
 }
 function write(signal: signals.DatabaseSignal) {
   fs.writeFileSync(database.getDbSignalPath(), JSON.stringify(signal));
@@ -264,6 +264,117 @@ it('finishes a SIGTERM shutdown even if the watcher throws', async () => {
   await done;
   expectStopped();
 });
+
+it.each(['normal', 'before transport cleanup', 'after one transport closes'] as const)(
+  'drains HTTP and closes WebSocket transports on shutdown: %s',
+  async (failurePoint) => {
+    const closeError = new Error('Engine.IO close failed');
+    const originalClose = SocketServer.prototype.close;
+    let closingIo: SocketServer | undefined;
+    vi.spyOn(SocketServer.prototype, 'close').mockImplementation(function (
+      this: SocketServer,
+      callback,
+    ) {
+      closingIo = this;
+      const firstConnection = this.sockets.sockets.values().next().value?.conn;
+      if (failurePoint !== 'normal') {
+        vi.spyOn(this.engine, 'close').mockImplementationOnce(() => {
+          if (failurePoint === 'after one transport closes') {
+            expect(firstConnection).toBeDefined();
+            firstConnection?.close(true);
+          }
+          throw closeError;
+        });
+      }
+      return originalClose.call(this, callback);
+    });
+
+    const { server, url, done } = await serve();
+    const outcome = done.catch((error: unknown) => error);
+    const serverClosed = once(server, 'close');
+    const release = createDeferred<void>();
+    let lateUpgrade: Socket | undefined;
+    try {
+      const second = io(url, { transports: ['websocket'], reconnection: false });
+      sockets.push(second);
+      await vi.waitFor(() => expect(second.connected).toBe(true));
+      const summaries = vi
+        .spyOn(evaluations, 'getEvalSummaries')
+        .mockImplementationOnce(async () => {
+          await release.promise;
+          return [];
+        });
+      const status = fetch(url + '/api/results', { headers: { Connection: 'close' } })
+        .then(async (response) => {
+          await response.text();
+          return response.status;
+        })
+        .catch(() => undefined);
+      await vi.waitFor(() => expect(summaries).toHaveBeenCalledOnce());
+      if (failurePoint === 'before transport cleanup') {
+        const accepted = once(server, 'connection');
+        lateUpgrade = createConnection({
+          host: '127.0.0.1',
+          port: (server.address() as AddressInfo).port,
+        });
+        lateUpgrade.on('error', () => {}); // A reset also closes the rejected socket.
+        const [serverSocket] = (await accepted) as [Socket];
+        const headersReceived = once(serverSocket, 'data');
+        // Hold the last CRLF so the HTTP parser emits 'upgrade' after the failure sweep.
+        lateUpgrade.write(
+          'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\n' +
+            'Host: localhost\r\n' +
+            'Connection: Upgrade\r\n' +
+            'Upgrade: websocket\r\n' +
+            'Sec-WebSocket-Version: 13\r\n' +
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n',
+        );
+        // Let the parser start the request before HTTP shutdown sweeps idle connections.
+        await headersReceived;
+      }
+      stop();
+      await vi.waitFor(() =>
+        expect(sockets.map((client) => client.io.engine.readyState)).toEqual(['closed', 'closed']),
+      );
+      if (lateUpgrade) {
+        const socket = lateUpgrade;
+        expect(socket.destroyed).toBe(false);
+        const upgrade = vi.fn();
+        server.once('upgrade', upgrade);
+        const firstEvent = new Promise<string>((resolve) => {
+          socket.once('data', (data) => resolve(data.toString()));
+          socket.once('close', () => resolve('closed'));
+        });
+        socket.write('\r\n');
+        expect(await firstEvent).toBe('closed');
+        expect(upgrade).toHaveBeenCalledOnce();
+      }
+      release.resolve();
+      expect(await status).toBe(200);
+      await serverClosed;
+      expectStopped();
+      expect(closingIo?.engine.clientsCount).toBe(0);
+      if (failurePoint === 'normal') {
+        expect(await outcome).toBeUndefined();
+      } else {
+        expect(await outcome).toMatchObject({
+          name: 'ServerError',
+          code: 'ESHUTDOWN',
+          phase: 'runtime',
+          cause: expect.objectContaining({ cause: closeError }),
+        });
+      }
+    } finally {
+      release.resolve();
+      lateUpgrade?.destroy();
+      if (added('SIGTERM').length) {
+        stop();
+      }
+      await serverClosed;
+      await outcome;
+    }
+  },
+);
 
 it.each([false, true])(
   'rejects partial socket shutdown after HTTP cleanup (hanging close %s)',
