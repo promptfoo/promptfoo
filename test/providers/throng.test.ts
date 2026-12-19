@@ -1,45 +1,102 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ThrongProvider } from '../../src/providers/throng';
+
+import type { ProviderRegistry } from '../../src/providers/providerRegistry';
+import type { ThrongProvider } from '../../src/providers/throng';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 const mise = vi.hoisted(() => vi.fn());
-vi.mock('node:child_process', () => ({
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
   execFile: (cmd: string, ...args: unknown[]) =>
     cmd === 'mise' ? mise(cmd, ...args) : execute(cmd, ...args),
 }));
 
-const provider = new ThrongProvider('throng:plan:ollama/qwen3.5:9b');
+const id = 'throng:plan:ollama/qwen3.5:9b';
+let provider: ThrongProvider;
+let registry: ProviderRegistry;
 const root = process.cwd();
 
 const binary = root + '/throng';
-beforeEach(() => {
+// Reset the startup snapshot without reading a developer's implicit .env.
+function freshInvocation(initial: string | undefined) {
+  vi.stubEnv('PROMPTFOO_THRONG_ROOT', initial);
+  vi.resetModules();
+  vi.doMock('../../src/util/envFile', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../src/util/envFile')>();
+    return {
+      ...actual,
+      loadEnvFiles: (...args: Parameters<typeof actual.loadEnvFiles>) => {
+        if (args[0]) {
+          actual.loadEnvFiles(...args);
+        }
+      },
+    };
+  });
+}
+
+beforeEach(async () => {
+  vi.resetModules();
+  const { ThrongProvider } = await import('../../src/providers/throng');
+  provider = new ThrongProvider(id, root);
+  registry = (await import('../../src/providers/providerRegistry')).providerRegistry;
   mise.mockImplementation((_cmd, args, _options, callback) => {
-    callback(null, args.includes('which') ? binary : '');
+    queueMicrotask(() => callback(null, args.includes('which') ? binary : ''));
   });
 });
 
 afterEach(() => {
   mise.mockReset();
   vi.unstubAllEnvs();
+  vi.doUnmock('../../src/util/envFile');
   execute.mockReset();
 });
 
 describe('Throng plan evaluation', () => {
-  it('requires the operator to approve an absolute checkout path', async () => {
-    vi.stubEnv('PROMPTFOO_THRONG_ROOT', '.');
-    expect((await provider.callApi('test')).error).toContain('PROMPTFOO_THRONG_ROOT');
-    expect(mise).not.toHaveBeenCalled();
-    expect(execute).not.toHaveBeenCalled();
-  });
+  it.each([undefined, '.', root])(
+    'ignores eval dotenv checkout overrides with initial root %s',
+    async (initial) => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'throng-env-'));
+      const commandLineOptions = { envPath: path.join(folder, 'eval.env') };
+      try {
+        freshInvocation(initial);
+        const { setupEnv } = await import('../../src/util/env');
+        fs.writeFileSync(commandLineOptions.envPath, 'PROMPTFOO_THRONG_ROOT=' + folder);
+        setupEnv(commandLineOptions.envPath);
+        expect(process.env.PROMPTFOO_THRONG_ROOT).toBe(folder);
+        // Provider loading after setupEnv must still consult the original invocation.
+        const { loadApiProvider } = await import('../../src/providers');
+        const actual = await loadApiProvider(id);
+        execute.mockImplementation((_cmd, _args, _opts, callback) => {
+          callback(null, '{"type":"result","exit_code":0,"outcome":{"text":"plan"}}');
+          return {};
+        });
+        const result = await actual.callApi('test');
+        if (initial === root) {
+          expect(result.output).toBe('plan');
+          expect(execute.mock.calls[0][1]).toContain(root);
+          expect(execute.mock.calls[0][1]).not.toContain(folder);
+        } else {
+          expect(result.error).toContain('PROMPTFOO_THRONG_ROOT');
+          expect(mise).not.toHaveBeenCalled();
+          expect(execute).not.toHaveBeenCalled();
+        }
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('does not start an agent when release installation fails', async () => {
-    vi.stubEnv('PROMPTFOO_THRONG_ROOT', root);
     mise.mockImplementationOnce((_cmd, _args, _options, callback) => callback(new Error('secret')));
     expect((await provider.callApi('test')).error).toContain('Could not resolve Throng');
     expect(execute).not.toHaveBeenCalled();
   });
   it('sends the prompt only through stdin and returns only final plan text', async () => {
-    vi.stubEnv('PROMPTFOO_THRONG_ROOT', root);
     const prompt = '--yes\n$(example)';
     const end = vi.fn();
     execute.mockImplementation((_cmd, _args, _opts, callback) => {
@@ -67,7 +124,6 @@ describe('Throng plan evaluation', () => {
     'bad record',
     '{"type":"result","exit_code":0,"outcome":{"text":"partial","stopped":"budget"}}',
   ])('rejects an incomplete result', async (line) => {
-    vi.stubEnv('PROMPTFOO_THRONG_ROOT', root);
     execute.mockImplementation((_cmd, _args, _opts, callback) => {
       callback(null, line);
       return {};
@@ -76,7 +132,6 @@ describe('Throng plan evaluation', () => {
   });
 
   it('omits child diagnostics on a timeout', async () => {
-    vi.stubEnv('PROMPTFOO_THRONG_ROOT', root);
     execute.mockImplementation((_cmd, _args, _opts, callback) => {
       callback(new Error('secret'));
       return {};
@@ -86,15 +141,56 @@ describe('Throng plan evaluation', () => {
     });
   });
 
-  it('stops active processes on shutdown', async () => {
-    vi.stubEnv('PROMPTFOO_THRONG_ROOT', root);
-    execute.mockImplementation((_cmd, _args, { signal }, callback) => {
-      signal.addEventListener('abort', () => callback(new Error('cancelled')));
-      return {};
-    });
+  it.each(['before', 'install', 'plan'])(
+    'rejects with the caller abort reason during %s',
+    async (stage) => {
+      const abort = new AbortController();
+      const reason = new Error('pause');
+      const child = stage === 'install' ? mise : execute;
+      const kill = vi.fn();
+      child.mockImplementationOnce((_cmd, _args, _opts, callback) => {
+        kill.mockImplementation(() => callback(new Error('killed')));
+        return { kill };
+      });
+      if (stage === 'before') {
+        abort.abort(reason);
+      }
+      const pending = provider.callApi('test', undefined, { abortSignal: abort.signal });
+      if (stage !== 'before') {
+        await vi.waitFor(() => expect(child).toHaveBeenCalled());
+        abort.abort(reason);
+        expect(kill).toHaveBeenCalledOnce();
+      }
+      await expect(pending).rejects.toBe(reason);
+      expect(registry.has(provider)).toBe(false);
+    },
+  );
+
+  it('keeps ownership until the child exits after a broken pipe', async () => {
+    const stdin = Object.assign(new EventEmitter(), { end: vi.fn() });
+    const kill = vi.fn();
+    execute.mockReturnValue({ stdin, kill });
+    const pending = provider.callApi('test');
+    await vi.waitFor(() => expect(stdin.end).toHaveBeenCalled());
+    stdin.emit('error', new Error('EPIPE'));
+    expect(kill).toHaveBeenCalledWith('SIGKILL');
+    await Promise.resolve();
+    expect(registry.has(provider)).toBe(true);
+    execute.mock.calls[0][3](new Error('killed'));
+    expect(await pending).toEqual({ error: 'Could not deliver the Throng prompt.' });
+    expect(registry.has(provider)).toBe(false);
+  });
+
+  it('stops active processes through registry shutdown', async () => {
+    const kill = vi.fn();
+    execute.mockReturnValue({ kill });
     const pending = provider.callApi('test');
     await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
-    provider.cleanup();
+    expect(registry.has(provider)).toBe(true);
+    const shutdown = registry.shutdownForProcess();
+    expect(kill).toHaveBeenCalledOnce();
+    execute.mock.calls[0][3](new Error('cancelled'));
+    await shutdown;
     expect((await pending).error).toContain('cancelled');
   });
 });

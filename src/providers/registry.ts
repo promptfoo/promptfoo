@@ -2,7 +2,7 @@ import os from 'os';
 import path from 'path';
 
 import dedent from 'dedent';
-import { getEnvString, getProviderEnvString } from '../envars';
+import { getEnvString, getProviderEnvString, throngRootAtStartup } from '../envars';
 import { getExplicitProviderEnv, setExplicitProviderEnv } from '../envOverrides';
 import { importModule } from '../esm';
 import logger from '../logger';
@@ -439,7 +439,7 @@ export const providerMap: ProviderFactory[] = [
     test: (providerPath: string) => providerPath === 'throng' || providerPath.startsWith('throng:'),
     create: async (providerPath: string) => {
       const { ThrongProvider } = await import('./throng');
-      return new ThrongProvider(providerPath);
+      return new ThrongProvider(providerPath, throngRootAtStartup);
     },
   },
   createScriptBasedProviderFactory('exec', null, ScriptCompletionProvider),

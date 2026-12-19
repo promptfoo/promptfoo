@@ -3,9 +3,11 @@ import {
   getExplicitProviderEnv,
   getProviderEnvOverrides,
 } from './envOverrides';
-import { loadEnvFiles } from './util/envFile';
+import { loadEnvFiles, throngRootAtStartup } from './util/envFile';
 
 import type { EnvOverrides } from './types/env';
+
+export { throngRootAtStartup };
 
 loadEnvFiles();
 

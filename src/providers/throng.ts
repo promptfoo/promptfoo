@@ -1,14 +1,19 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 
+import { providerRegistry } from './providerRegistry';
+
 type PlanResult = { output: string; error?: never } | { error: string; output?: never };
 
 /** One fresh, read-only Throng turn per evaluation. Never resume another test's session. */
 export class ThrongProvider {
   private readonly model: string;
-  private readonly running = new Set<AbortController>();
+  private readonly running = new Map<AbortController, Promise<void>>();
 
-  constructor(private readonly providerId: string) {
+  constructor(
+    private readonly providerId: string,
+    private readonly approvedRoot: string | undefined,
+  ) {
     const match = /^throng:plan:(ollama\/[\w][\w./:-]*)$/.exec(providerId);
     if (!match || /cloud$/i.test(providerId)) {
       throw new Error(
@@ -23,9 +28,14 @@ export class ThrongProvider {
   }
 
   cleanup() {
-    for (const controller of this.running) {
+    for (const controller of this.running.keys()) {
       controller.abort();
     }
+  }
+
+  async shutdown() {
+    this.cleanup();
+    await Promise.all(this.running.values());
   }
 
   async callApi(
@@ -35,83 +45,110 @@ export class ThrongProvider {
   ): Promise<PlanResult> {
     // Require an operator-selected directory outside the provider configuration.
     // A downloaded eval must not choose which checkout the agent can inspect.
-    const root = process.env.PROMPTFOO_THRONG_ROOT;
+    const caller = options?.abortSignal;
+    caller?.throwIfAborted();
+    const root = this.approvedRoot;
     if (!root || !path.isAbsolute(root)) {
       return {
         error:
           'Set PROMPTFOO_THRONG_ROOT to the absolute path of a trusted checkout to allow Throng to run.',
       };
     }
-    if (options?.abortSignal?.aborted) {
-      return { error: 'Throng evaluation cancelled' };
-    }
 
     const controller = new AbortController();
-    this.running.add(controller);
-    const signal = options?.abortSignal
-      ? AbortSignal.any([controller.signal, options.abortSignal])
-      : controller.signal;
+    const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal;
+    let finish!: () => void;
+    this.running.set(
+      controller,
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    providerRegistry.register(this);
+    let failure = 'Could not resolve Throng. Check the mise installation and network access.';
     try {
-      // On Windows killing a mise wrapper can leave Throng running. Resolve
-      // the pinned binary first so cancellation reaches the agent directly.
+      // Resolve the binary so cancelling on Windows stops the agent, not just a wrapper.
       const release = 'aqua:Mattbusel/throng@0.5.20';
-      const mise = (args: string[]) =>
-        new Promise<string>((resolve, reject) => {
-          signal.throwIfAborted();
-          execFile(
-            'mise',
-            ['--no-config', ...args],
-            { encoding: 'utf8', signal, timeout: 120_000, windowsHide: true },
-            (error, stdout) => {
-              if (error) {
-                reject(error);
-              } else {
-                resolve(stdout.trim());
-              }
-            },
-          );
-        });
+      const mise = (args: string[]) => run('mise', ['--no-config', ...args], signal);
       await mise(['install', release]);
-      const binary = await mise(['which', '--tool', release, 'throng']);
+      const binary = (await mise(['which', '--tool', release, 'throng'])).trim();
       if (!path.isAbsolute(binary)) {
         return { error: 'Could not locate the Throng executable.' };
       }
+
+      failure = 'Throng process failed or timed out.';
+      const output = await run(
+        binary,
+        ['--mode', 'plan', '--model', this.model, '--repo', root, '--json', '-p', '-'],
+        signal,
+        prompt,
+      );
       signal.throwIfAborted();
-      return await new Promise<PlanResult>((resolve) => {
-        const child = execFile(
-          binary,
-          ['--mode', 'plan', '--model', this.model, '--repo', root, '--json', '-p', '-'],
-          {
-            encoding: 'utf8',
-            signal,
-            timeout: 300_000,
-            maxBuffer: 8 * 1024 * 1024,
-            windowsHide: true,
-          },
-          (error, stdout) => {
-            // Do not surface child diagnostics, intermediate tool calls or session contents.
-            if (signal.aborted) {
-              resolve({ error: 'Throng evaluation cancelled' });
-            } else if (error) {
-              resolve({ error: 'Throng process failed or timed out.' });
-            } else {
-              resolve(parseResult(stdout));
-            }
-          },
-        );
-        child.stdin?.on('error', () => resolve({ error: 'Could not deliver the Throng prompt.' }));
-        child.stdin?.end(prompt);
-      });
-    } catch {
+      return parseResult(output);
+    } catch (error) {
+      // A paused evaluation must stay resumable instead of recording a provider error.
+      caller?.throwIfAborted();
+      if (controller.signal.aborted) {
+        return { error: 'Throng evaluation cancelled' };
+      }
       return {
-        error: signal.aborted
-          ? 'Throng evaluation cancelled'
-          : 'Could not resolve Throng. Check the mise installation and network access.',
+        error:
+          error instanceof PromptDeliveryError ? 'Could not deliver the Throng prompt.' : failure,
       };
     } finally {
       this.running.delete(controller);
+      finish();
+      if (this.running.size === 0) {
+        providerRegistry.unregister(this);
+      }
     }
   }
+}
+
+class PromptDeliveryError extends Error {}
+
+function run(
+  command: string,
+  args: string[],
+  signal: AbortSignal,
+  prompt?: string,
+): Promise<string> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    let deliveryFailed = false;
+    // execFile's built-in abort reports AbortError before close. Kill explicitly
+    // and let the close callback settle the call so cleanup still owns the child.
+    const stop = () => child.kill('SIGKILL');
+    const child = execFile(
+      command,
+      args,
+      {
+        encoding: 'utf8',
+        timeout: prompt === undefined ? 120_000 : 300_000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        signal.removeEventListener('abort', stop);
+        if (deliveryFailed) {
+          reject(new PromptDeliveryError());
+        } else if (error) {
+          reject(error);
+        } else {
+          resolve(stdout);
+        }
+      },
+    );
+    signal.addEventListener('abort', stop, { once: true });
+    if (prompt !== undefined) {
+      child.stdin?.on('error', () => {
+        deliveryFailed = true;
+        stop();
+      });
+      child.stdin?.end(prompt);
+    }
+  });
 }
 
 function parseResult(stdout: string): PlanResult {

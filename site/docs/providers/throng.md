@@ -16,7 +16,7 @@ providers:
   - throng:plan:ollama/qwen3.5:9b
 ```
 
-Set `PROMPTFOO_THRONG_ROOT` in the environment to the absolute path of the trusted checkout you want the agent to inspect. Without this setting the provider returns an error before launching mise. Use `--no-cache` to retest after changing the checkout.
+Set `PROMPTFOO_THRONG_ROOT` in the invoking shell before starting promptfoo (or before importing the library). Use the absolute path of the trusted checkout you want the agent to inspect. Environment files loaded by promptfoo, including a configuration’s `commandLineOptions.envPath`, cannot grant or replace this approval. Without this setting the provider returns an error before launching mise. Use `--no-cache` to retest after changing the checkout.
 
 ```sh
 PROMPTFOO_THRONG_ROOT=/absolute/path/to/project npx promptfoo eval --no-cache
