@@ -130,7 +130,7 @@ function getMetadataString(
 }
 
 function getPluginEntry<T>(catalog: Readonly<Record<string, T>>, pluginId: string): T | undefined {
-  return Object.hasOwn(catalog, pluginId) ? catalog[pluginId] : undefined;
+  return Object.prototype.hasOwnProperty.call(catalog, pluginId) ? catalog[pluginId] : undefined;
 }
 
 function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Severity {
