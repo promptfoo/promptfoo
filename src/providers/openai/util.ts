@@ -1333,13 +1333,14 @@ export function failApiCall(err: any) {
 
 /** Resolve cached reads consistently for token reporting and billing, retaining explicit zeros. */
 export function getOpenAICacheReadInputTokens(usage: any): number | undefined {
-  const value =
-    usage?.prompt_tokens_details?.cached_tokens ??
-    usage?.input_tokens_details?.cached_tokens ??
-    usage?.input_token_details?.cached_tokens ??
-    usage?.cached_input_tokens ??
-    usage?.cached_tokens;
-  return isSafeTokenCount(value) ? value : undefined;
+  return [
+    usage?.prompt_tokens_details?.cached_tokens,
+    usage?.input_tokens_details?.cached_tokens,
+    usage?.input_token_details?.cached_tokens,
+    usage?.cached_input_tokens,
+    usage?.cached_tokens,
+    usage?.prompt_cache_hit_tokens,
+  ].find(isSafeTokenCount);
 }
 
 export function getOpenAICacheWriteInputTokens(usage: any): number | undefined {
