@@ -1,4 +1,5 @@
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { afterEach, expect, it, vi } from 'vitest';
 import { callApi, fetchUserEmail, getApiBaseUrl, updateEvalAuthor } from './api';
 
@@ -78,4 +79,41 @@ it('rejects an author update when the server refuses it or is offline', async ()
     'Failed to update eval author',
   );
   await expect(updateEvalAuthor('eval-17', 'author@example.org')).rejects.toThrow('offline');
+});
+
+it('orders author writes per eval and keeps the chosen endpoint across navigation', async () => {
+  const first = deferred<Response>();
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockReturnValueOnce(first.promise)
+    .mockImplementation(async () => Response.json({ message: 'Saved' }));
+
+  const older = updateEvalAuthor('a', 'old@example.org');
+  const newer = updateEvalAuthor('a', 'new@example.org');
+  await updateEvalAuthor('b', '');
+  useApiConfig.setState({ apiBaseUrl: '/other' });
+  const before = request.mock.calls.map(([url]) => url);
+  first.resolve(Response.json({ message: 'Saved' }));
+  await Promise.all([older, newer]);
+
+  expect(before).toEqual(['/api/eval/a/author', '/api/eval/b/author']);
+  expect(request).toHaveBeenLastCalledWith(
+    '/api/eval/a/author',
+    expect.objectContaining({ body: JSON.stringify({ author: 'new@example.org' }) }),
+  );
+});
+
+it('still sends a queued author edit if the earlier request fails', async () => {
+  const first = deferred<Response>();
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(Response.json({ message: 'Saved' }));
+  const older = updateEvalAuthor('a', 'old@example.org');
+  const newer = updateEvalAuthor('a', '');
+  const before = request.mock.calls.length;
+  first.reject(new Error('offline'));
+  await expect(older).rejects.toThrow('offline');
+  await expect(newer).resolves.toEqual({ message: 'Saved' });
+  expect(before).toBe(1);
 });

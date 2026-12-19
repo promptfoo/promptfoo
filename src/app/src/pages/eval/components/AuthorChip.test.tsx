@@ -35,7 +35,7 @@ it('suggests the current user for an unknown author and saves an edit on Enter',
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });
 
-it('reports a rejected author edit and shows the original author', async () => {
+it('keeps a rejected author edit open for retry', async () => {
   const { save, showToast } = renderAuthor('owner@example.org');
   save.mockRejectedValueOnce(new Error('Author update denied'));
   await userEvent.click(screen.getByRole('button', { name: /owner@example.org/ }));
@@ -45,8 +45,19 @@ it('reports a rejected author edit and shows the original author', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
 
   expect(save).toHaveBeenCalledExactlyOnceWith('new@example.org');
-  expect(await screen.findByRole('button', { name: /owner@example.org/ })).toBeVisible();
   expect(showToast).toHaveBeenCalledExactlyOnceWith('Author update denied', 'error');
+  expect(screen.getByRole('textbox')).toHaveValue('new@example.org');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(save).toHaveBeenNthCalledWith(2, 'new@example.org');
+  expect(await screen.findByRole('button', { name: /owner@example.org/ })).toBeVisible();
+});
+
+it('sends an empty author when the input is cleared', async () => {
+  const { save } = renderAuthor('owner@example.org');
+  await userEvent.click(screen.getByRole('button', { name: /owner@example.org/ }));
+  await userEvent.clear(screen.getByRole('textbox'));
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(save).toHaveBeenCalledExactlyOnceWith('');
 });
 
 it('discards edits on Escape and Cancel without saving', async () => {
