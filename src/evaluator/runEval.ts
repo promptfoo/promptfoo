@@ -48,6 +48,7 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
+import { hashConversationTurn, rememberConversationTurn } from './resultProcessing';
 import type winston from 'winston';
 
 import type {
@@ -368,7 +369,8 @@ function attachConversationVar({
     !test.options?.disableConversationVar &&
     usesConversation
   ) {
-    vars._conversation = conversations?.[conversationKey] || [];
+    // Later turns must not change the history used to identify this result.
+    vars._conversation = conversations?.[conversationKey]?.slice() ?? [];
   }
 }
 
@@ -945,6 +947,7 @@ function sanitizeResponseMetadata(response: ProviderResponse) {
 }
 
 function updateConversationHistory({
+  inputHash,
   conversationKey,
   conversations,
   renderedJson,
@@ -953,6 +956,7 @@ function updateConversationHistory({
 }: {
   conversationKey: string;
   conversations?: EvalConversations;
+  inputHash?: string;
   renderedJson: unknown;
   renderedPrompt: string;
   response: ProviderResponse;
@@ -963,12 +967,16 @@ function updateConversationHistory({
 
   const conversationLastInput = getConversationLastInput(renderedJson);
   conversations[conversationKey] = conversations[conversationKey] || [];
-  conversations[conversationKey].push({
+  const turn = {
     prompt: renderedJson || renderedPrompt,
     input: conversationLastInput || renderedJson || renderedPrompt,
     output: response.conversationOutput ?? response.output ?? '',
     metadata: response.metadata,
-  });
+  };
+  if (inputHash) {
+    rememberConversationTurn(turn, inputHash);
+  }
+  conversations[conversationKey].push(turn);
 }
 
 function getConversationLastInput(renderedJson: unknown) {
@@ -1460,6 +1468,10 @@ export async function runEvalInternal(
     test,
     vars: state.vars,
   });
+  const inputHash =
+    conversations && Array.isArray(state.vars._conversation)
+      ? hashConversationTurn(prompt, test)
+      : undefined;
   Object.assign(state.vars, registers);
   Object.assign(
     state.vars,
@@ -1552,6 +1564,7 @@ export async function runEvalInternal(
           }
 
           updateConversationHistory({
+            inputHash,
             conversationKey: state.conversationKey,
             conversations,
             renderedJson: rendered.renderedJson,

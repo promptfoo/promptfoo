@@ -757,6 +757,19 @@ function serializeAssertionsForHash(assertions: AtomicTestCase['assert']) {
   return serialized === undefined ? null : JSON.parse(serialized);
 }
 
+// Keep authored identities out of the history exposed to templates and providers.
+// A rendered turn can contain earlier model answers even in its input field.
+const authoredTurnHashes = new WeakMap<object, string>();
+
+export function hashConversationTurn(prompt: Prompt, test: AtomicTestCase) {
+  const input = { template: prompt.raw, vars: test.vars, affixes: getPromptAffixes(test.options) };
+  return hash('sha256', stableStringify(sanitizeForDb(input)));
+}
+
+export function rememberConversationTurn(turn: object, inputHash: string) {
+  authoredTurnHashes.set(turn, inputHash);
+}
+
 // Keep the original input identity only when redaction would lose it. Never store
 // the original values alongside the sanitized test case.
 export function sanitizeResultInputs({
@@ -789,7 +802,8 @@ export function sanitizeResultInputs({
   if (Array.isArray(vars?._conversation)) {
     const inputs = vars._conversation.map((turn) => {
       const entry = asRecord(turn);
-      return entry ? (entry.input ?? entry.prompt) : turn;
+      // Explicitly supplied histories have no evaluator-side identity.
+      return entry ? (authoredTurnHashes.get(entry) ?? entry.input ?? entry.prompt) : turn;
     });
     hashes.conversationInputsHash = hash('sha256', stableStringify(sanitizeForDb(inputs)));
   }

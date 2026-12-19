@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
@@ -112,6 +113,41 @@ describe('createSarifLog', () => {
       expect(hashes[0]).toBe(hashes[4]);
       expect(new Set(hashes).size).toBe(4);
       expect(JSON.stringify(log)).not.toContain('private-');
+    },
+  );
+
+  it.each([false, true])(
+    'identifies authored turns independently of generated answers (persisted: %s)',
+    async (persisted) => {
+      const prompt = { raw: 'Hello {{_conversation[0].output}} {{question}}', label: 'chat' };
+      async function fingerprint(answer: string, questions: string[]) {
+        const conversations = {};
+        const prompts = [createCompletedPrompt(prompt.raw, { label: prompt.label })];
+        const record = persisted ? await Eval.create({}, prompts) : new Eval({});
+        await record.addPrompts(prompts);
+        for (const [testIdx, question] of [...questions, 'final'].entries()) {
+          const [row] = await runEval({
+            conversations,
+            prompt,
+            testIdx,
+            promptIdx: 0,
+            repeatIndex: 0,
+            delay: 0,
+            isRedteam: false,
+            provider: { id: () => 'echo', callApi: async () => ({ output: answer }) },
+            test: { vars: { question }, assert: [{ type: 'equals', value: 'expected' }] },
+          });
+          if (question === 'final') {
+            expect(row.prompt.raw).toContain(answer);
+            await record.addResult(row);
+          }
+        }
+        return (await createSarifLog(record)).runs[0].results[0].partialFingerprints;
+      }
+      const original = await fingerprint('first', ['a', 'b']);
+      expect(await fingerprint('second', ['a', 'b'])).toEqual(original);
+      expect(await fingerprint('first', ['b', 'a'])).not.toEqual(original);
+      expect(await fingerprint('first', ['a', 'b', 'b'])).not.toEqual(original);
     },
   );
 
@@ -660,11 +696,15 @@ describe('createSarifLog', () => {
     const serialized = JSON.stringify(sarif);
     expect(serialized).not.toContain('sk-private-credential');
     const [result] = sarif.runs[0].results;
-    expect(result.properties.provider).toContain('https://api.example.com/v1/chat');
-    expect(result.message.text).toContain('https://api.example.com/v1/chat');
+    expect(result.properties.provider).toBe('https://api.example.com');
+    expect(result.message.text).toContain('https://api.example.com');
   });
 
   it.each([
+    [
+      'HTTP with a capability path',
+      'https://agent.example/bot123456789:secretTokenAbcDefghIJK/sendMessage',
+    ],
     ['HTTPS with a tab', 'https\t:agent.example/api?api_key=sk-private-secret'],
     ['WebSocket with a newline', 'ws\ns:agent.example/api?api_key=sk-private-secret'],
     ['HTTPS without slashes', 'https:agent.example/v1?api_key=sk-private-secret'],

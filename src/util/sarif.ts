@@ -16,7 +16,6 @@ import { sha256 } from './createHash';
 import { stableStringify } from './json';
 import { iterateProjectedEvalResults, type ProjectedEvalResult } from './junit';
 import { sanitizeProviderIdForLog } from './provider';
-import { sanitizeUrlForLogging } from './sanitizer';
 
 import type Eval from '../models/eval';
 
@@ -143,14 +142,9 @@ function getRedteamSeverity(result: ProjectedEvalResult, pluginId: string): Seve
 }
 
 function sanitizeProviderUrl(url: URL): string {
-  // Nested targets can carry credentials under arbitrary parameter names or
-  // multiple layers of encoding. Only display plain paths on the outer URL.
-  url.search = '';
-  url.hash = '';
-  if (url.pathname.includes('%') || url.pathname.includes('://')) {
-    url.pathname = '/';
-  }
-  return sanitizeUrlForLogging(url.href);
+  // Any path segment can be a capability token. Keep only the endpoint authority
+  // without user information, even for providers with nonstandard URL schemes.
+  return `${url.protocol}//${url.host}`;
 }
 
 function getProviderName(result: ProjectedEvalResult): string {
