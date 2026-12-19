@@ -700,7 +700,13 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
         }
         scores.set(label, Math.max(scores.get(label) ?? -Infinity, item.score));
       }
-      return { classification: Object.fromEntries(scores), cached: response.cached };
+      return {
+        classification: Object.fromEntries(scores),
+        cached: response.cached,
+        ...(response.data.length === 0 && response.status >= 200 && response.status < 300
+          ? { noLabelsDetected: true }
+          : {}),
+      };
     } catch (err) {
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
