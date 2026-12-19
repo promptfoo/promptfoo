@@ -16,7 +16,7 @@ Create a key on the [API keys page](https://notholy.com/console/api-keys) and se
 
 ```yaml
 providers:
-  - id: openai:chat:notholy-vector-1214
+  - id: openai:chat:notholy-vector
     config:
       apiBaseUrl: https://api.notholy.com/v1
       apiKeyEnvar: NOTHOLY_API_KEY
@@ -48,7 +48,7 @@ providers:
 ```yaml
 redteam:
   provider:
-    id: openai:chat:notholy-vector-1214
+    id: openai:chat:notholy-vector
     config:
       apiBaseUrl: https://api.notholy.com/v1
       apiKeyEnvar: NOTHOLY_API_KEY
