@@ -302,7 +302,7 @@ export function authCommand(program: Command) {
             API URL: ${chalk.cyan(sanitizeUrlForLogging(apiHost))}
             Auth header: ${chalk.cyan(cloudConfig.getAuthHeaderName())}`);
 
-        if (!email || !apiKey) {
+        if (!apiKey || (!email && !cloudConfig.hasHostedLogin())) {
           logger.info(`Not logged in. Run ${chalk.bold('promptfoo auth login')} to login.`);
           return;
         }
@@ -322,14 +322,14 @@ export function authCommand(program: Command) {
           const currentTeam = await resolveTeamId();
           logger.info(dedent`
               ${chalk.green.bold('Currently logged in as:')}
-              User: ${chalk.cyan(user.email)}
+              User: ${chalk.cyan(user.email || user.id)}
               Organization: ${chalk.cyan(organizationLabel)}
               Current Team: ${chalk.cyan(currentTeam.name)}
               App URL: ${chalk.cyan(cloudConfig.getAppUrl())}`);
         } catch (teamError) {
           logger.info(dedent`
               ${chalk.green.bold('Currently logged in as:')}
-              User: ${chalk.cyan(user.email)}
+              User: ${chalk.cyan(user.email || user.id)}
               Organization: ${chalk.cyan(organizationLabel)}
               App URL: ${chalk.cyan(cloudConfig.getAppUrl())}`);
           logger.warn(

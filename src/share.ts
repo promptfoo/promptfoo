@@ -16,6 +16,7 @@ import {
   projectTracesForOutput,
   sanitizeResultForJsonlArtifact,
 } from './models/evalResult';
+import { hostedShareConflict } from './node/hostedShare';
 import {
   checkCloudPermissions,
   getOrgContext,
@@ -29,6 +30,8 @@ import type Eval from './models/eval';
 import type EvalResult from './models/evalResult';
 import type ModelAudit from './models/modelAudit';
 import type { Prompt, TestCase } from './types';
+
+export { ensureShareLogin } from './node/hostedShare';
 
 interface ShareDomainResult {
   domain: string;
@@ -768,6 +771,10 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
   }
 
   let email = getUserEmail();
+  if (!email && cloudConfig.hasHostedLogin()) {
+    // Hosted shares use the authenticated project even if it omits the user's email.
+    return;
+  }
   if (!email) {
     email = await input({
       message: `${chalk.bold('Please enter your work email address')} (for managing shared URLs):`,
@@ -844,6 +851,13 @@ export async function createShareableUrl(
   // If sharing is explicitly disabled, return null
   if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
     logger.debug('Sharing is explicitly disabled, returning null');
+    return null;
+  }
+
+  const conflict = hostedShareConflict(evalRecord);
+  if (conflict) {
+    // Background callers finish writing local reports even when sharing fails.
+    logger.error(conflict);
     return null;
   }
 
@@ -955,6 +969,12 @@ export async function createShareableModelAuditUrl(
 ): Promise<string | null> {
   if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
     logger.debug('Skipping model audit share because PROMPTFOO_DISABLE_SHARING is enabled');
+    return null;
+  }
+
+  const conflict = hostedShareConflict();
+  if (conflict) {
+    logger.error(conflict);
     return null;
   }
 

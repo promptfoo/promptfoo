@@ -1,5 +1,6 @@
 import logger from '../logger';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
+import { HOSTED_ORIGIN } from './hosted';
 
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
@@ -175,6 +176,13 @@ export class CloudConfig {
     return this.config.authHeaderName || process.env.PROMPTFOO_CLOUD_AUTH_HEADER || 'Authorization';
   }
 
+  hasHostedLogin(): boolean {
+    return (
+      this.getApiHost() === HOSTED_ORIGIN &&
+      Boolean(this.getApiKey()?.startsWith('sk-promptfoo-cli-'))
+    );
+  }
+
   isEnabled(): boolean {
     return !!this.resolveApiKey();
   }
@@ -257,6 +265,31 @@ export class CloudConfig {
 
   private reload(): void {
     this.config = this.readConfig();
+  }
+
+  /** Keep the browser credential, its destination and its verified project in one file update. */
+  saveBrowserLogin(
+    apiHost: string,
+    apiKey: string,
+    email: string,
+    organizationId: string,
+    teamId: string,
+  ): void {
+    const { account } = readGlobalConfig();
+    writeGlobalConfigPartial({
+      account: account?.email === email ? account : { email },
+      cloud: {
+        apiHost,
+        appUrl: apiHost,
+        apiKey,
+        authHeaderName: 'Authorization',
+        // A single explicit share must not opt other projects into automatic uploads.
+        sharing: this.config.sharing ?? Boolean(this.config.apiKey),
+        currentOrganizationId: organizationId,
+        teams: { ...this.config.teams, [organizationId]: { currentTeamId: teamId } },
+      },
+    });
+    this.reload();
   }
 
   saveValidatedApiToken(

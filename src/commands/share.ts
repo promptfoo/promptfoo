@@ -10,6 +10,7 @@ import { notCloudEnabledShareInstructions } from '../node/shareInstructions';
 import {
   createShareableModelAuditUrl,
   createShareableUrl,
+  ensureShareLogin,
   getShareableModelAuditUrl,
   getShareableUrl,
   hasEvalBeenShared,
@@ -160,9 +161,18 @@ export function shareCommand(program: Command) {
             return;
           }
 
-          // Validate that the user has authenticated with Cloud.
-          if (!isSharingEnabled(eval_)) {
-            notCloudEnabledShareInstructions();
+          try {
+            if (
+              !(await ensureShareLogin(eval_, isSharingEnabled(eval_), (message) =>
+                logger.info(message),
+              ))
+            ) {
+              notCloudEnabledShareInstructions();
+              process.exitCode = 1;
+              return;
+            }
+          } catch (error) {
+            logger.error(error instanceof Error ? error.message : 'Promptfoo sign-in failed.');
             process.exitCode = 1;
             return;
           }

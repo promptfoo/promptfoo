@@ -637,8 +637,10 @@ async function processJsonResults(
   } else if (options.share === true) {
     wantsToShare = true;
   } else {
-    // Default: auto-share when cloud is enabled
-    wantsToShare = cloudConfig.isEnabled();
+    // An interactive eval share must not opt unrelated model scans into uploading.
+    wantsToShare =
+      cloudConfig.isEnabled() &&
+      (!cloudConfig.hasHostedLogin() || cloudConfig.getSharing() !== false);
   }
 
   // Check if sharing is actually possible (cloud enabled or custom share URL configured)
