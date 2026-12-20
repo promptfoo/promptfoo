@@ -144,7 +144,7 @@ it('reads the effective limit from a generic quota policy list', () => {
   expect(result.limitRequests).toBe(100);
 });
 
-it.each(['500junk', '10s', '1e3', '30.5', '+500', '0x10'])(
+it.each(['500junk', '10s', '12msjunk', '1e3', '30.5', '+500', '0x10'])(
   'should reject a partially numeric retry-after-ms and fall back to Retry-After: %s',
   (value) => {
     const result = parseRateLimitHeaders({
