@@ -16,7 +16,6 @@ This example shows:
 - Using LlamaGuard 3 for content moderation
 - Checking for specific safety categories
 - Examples of content that might trigger different categories
-- Placeholder for LlamaGuard 4 (when available on Replicate)
 
 ## LlamaGuard Categories
 
@@ -57,11 +56,7 @@ LlamaGuard monitors these safety categories:
 
 LlamaGuard 4 is a 12B parameter model that adds the S14 category for code interpreter abuse detection. It's the default moderation provider for promptfoo on Replicate.
 
-Using LlamaGuard 4:
-
-- It's automatically used as the default moderation provider
-- You can explicitly specify it with: `replicate:moderation:meta/llama-guard-4-12b`
-- The example in the configuration file demonstrates S14 category detection
+The public model page for the default ID is unavailable. S14 requires a compatible Guard 4 deployment. The pinned Guard 3 examples below cover S1–S13 only.
 
 For compatibility, you can still use LlamaGuard 3:
 

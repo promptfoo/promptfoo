@@ -39,6 +39,8 @@ The [public model catalog](https://inference-docs.cerebras.ai/models/overview) l
 | OpenAI GPT OSS | `gpt-oss-120b` | 65k / 131k            |
 | Qwen 3.8 27B   | `qwen-3.8-27b` | 64k / 128k            |
 
+[Inkling 2 Small](https://inference-docs.cerebras.ai/models/inkling-2-small) (`inkling-2-small`) is a limited preview for evaluation until January 13, 2027. Promptfoo estimates developer-tier rates for these three models. Use `inputCost` and `outputCost` for dedicated deployments, including Gemma 4 31B. Check the [deprecation history](https://inference-docs.cerebras.ai/support/deprecation) before reusing older configurations.
+
 Availability, rate limits, and pricing depend on the account tier. Additional model families may be available through dedicated endpoints; absence from the public catalog does not establish retirement of a dedicated deployment. Check the linked catalog and [pricing](https://www.cerebras.ai/pricing) before selecting a model.
 
 ## Parameters

@@ -17,7 +17,7 @@ Configure a Together AI model in your promptfoo configuration:
 
 ```yaml
 providers:
-  - id: togetherai:deepseek-ai/DeepSeek-V4-Flash-0731
+  - id: togetherai:deepseek-ai/DeepSeek-V4.1-Flash-1214
     config:
       temperature: 0.7
 ```
@@ -75,18 +75,14 @@ config:
 Together AI's serverless catalog changes frequently. These selected current chat model IDs are
 useful starting points:
 
-| Model ID                                  | Context (tokens) |
-| ----------------------------------------- | ---------------: |
-| `moonshotai/Kimi-K3`                      |        1,048,576 |
-| `deepseek-ai/DeepSeek-V4-Pro-0813`        |        1,048,576 |
-| `deepseek-ai/DeepSeek-V4-Flash-0731`      |        1,048,576 |
-| `Qwen/Qwen3.6-Plus`                       |        1,000,000 |
-| `thinkingmachines/Inkling`                |          524,288 |
-| `zai-org/GLM-5.2`                         |        1,048,575 |
-| `MiniMaxAI/MiniMax-M3`                    |          524,288 |
-| `Qwen/Qwen3.5-9B`                         |          262,144 |
-| `openai/gpt-oss-120b`                     |          131,072 |
-| `meta-llama/Llama-3.3-70B-Instruct-Turbo` |          131,072 |
+| Model ID                               | Context (tokens) |
+| -------------------------------------- | ---------------: |
+| `moonshotai/Kimi-K3.1-Pro`             |        1,048,576 |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1214` |        1,000,000 |
+| `thinkingmachines/Inkling-2-Small`     |        1,048,576 |
+| `zai-org/GLM-5.3-Flash`                |        1,048,575 |
+| `MiniMaxAI/MiniMax-M3.1-Flash`         |        1,048,576 |
+| `Qwen/Qwen3.5-9B`                      |          262,144 |
 
 <a id="llama-4-models"></a>
 <a id="mixtral-models"></a>
@@ -96,13 +92,13 @@ useful starting points:
 Check Together AI's [recommended models](https://docs.together.ai/docs/inference/recommended-models),
 [live serverless catalog](https://docs.together.ai/docs/serverless/models), and
 [deprecation history](https://docs.together.ai/docs/deprecations) before pinning a model in a
-long-lived configuration.
+long-lived configuration. Some models removed from serverless, such as Llama 3.3 70B and GPT OSS 120B, can still be deployed on dedicated endpoints.
 
 ## Example Configuration
 
 ```yaml
 providers:
-  - id: togetherai:deepseek-ai/DeepSeek-V4-Flash-0731
+  - id: togetherai:deepseek-ai/DeepSeek-V4.1-Flash-1214
     config:
       temperature: 0.7
       max_tokens: 4096

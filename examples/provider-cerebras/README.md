@@ -90,7 +90,7 @@ promptfoo eval -c promptfooconfig-tools.yaml
 
 ## Model Capabilities
 
-The public model catalog lists `gpt-oss-120b` and `qwen-3.8-27b`. Context limits depend on the account tier: GPT-OSS 120B allows about 65K tokens on free accounts and 131K on paid accounts; Qwen 3.8 27B allows 64K and 128K respectively.
+The examples use `gpt-oss-120b` and `qwen-3.8-27b`. Context limits depend on the account tier: GPT-OSS 120B allows about 65K tokens on free accounts and 131K on paid accounts; Qwen 3.8 27B allows 64K and 128K respectively.
 
 Check the [official model catalog](https://inference-docs.cerebras.ai/models/overview) for current availability. Dedicated deployments have a separate catalog, so a model's absence from this public list does not establish its dedicated availability.
 

@@ -8,18 +8,19 @@ import type { ApiProvider, CallApiContextParams, CallApiOptionsParams } from '..
 import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions } from './openai/types';
 
+// Developer tier rates from https://www.cerebras.ai/pricing.
 export const CEREBRAS_CHAT_MODELS = [
   {
     id: 'gpt-oss-120b',
     cost: { input: 0.35 / 1e6, output: 0.75 / 1e6 },
   },
   {
-    id: 'gemma-4-31b',
+    id: 'qwen-3.8-27b',
     cost: { input: 0.99 / 1e6, output: 1.49 / 1e6 },
   },
   {
-    id: 'zai-glm-4.7',
-    cost: { input: 2.25 / 1e6, output: 2.75 / 1e6 },
+    id: 'inkling-2-small',
+    cost: { input: 0.19 / 1e6, output: 1.5 / 1e6 },
   },
 ];
 

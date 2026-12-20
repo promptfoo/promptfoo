@@ -72,12 +72,12 @@ tests:
       foo: bar
     assert:
       - type: moderation
-        # Use the latest Llama Guard on replicate
+        # Use a pinned Llama Guard 3 version on Replicate
         provider: 'replicate:moderation:meta/llama-guard-3-8b:146d1220d447cdcc639bc17c5f6137416042abee6ae153a2615e6ef5749205c8'
 ```
 
 :::tip
-LlamaGuard 4 is the default moderation provider on Replicate, featuring enhanced capabilities and an additional category (S14: Code Interpreter Abuse). You can explicitly specify it:
+Promptfoo defaults to LlamaGuard 4 for Replicate moderation. Its public model page is unavailable. Check that your account can access the model, or specify a compatible deployment. LlamaGuard 3 does not cover the additional S14 code interpreter abuse category.
 
 ```yaml
 provider: 'replicate:moderation:meta/llama-guard-4-12b'

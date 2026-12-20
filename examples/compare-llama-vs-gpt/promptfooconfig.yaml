@@ -13,11 +13,11 @@ providers:
     config:
       reasoning: { effort: none }
       max_output_tokens: 128
-  - id: replicate:meta/llama-4-maverick-instruct
-    label: Llama 4 Maverick
+  - id: replicate:meta/meta-llama-3-70b-instruct
+    label: Llama 3 70B Instruct
     config:
       temperature: 0.01 # minimum temperature
-      max_length: 128
+      max_tokens: 128
 
 tests:
   - vars:

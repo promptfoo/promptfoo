@@ -24,10 +24,10 @@ For LLM chat models, use the `huggingface:chat` provider which connects to Huggi
 
 ```yaml
 providers:
-  - id: huggingface:chat:deepseek-ai/DeepSeek-R1
+  - id: huggingface:chat:deepseek-ai/DeepSeek-V4.1-Flash-1214
     config:
       temperature: 0.7
-      max_new_tokens: 1000
+      max_new_tokens: 8192
 
   - id: huggingface:chat:openai/gpt-oss-120b
 
@@ -44,7 +44,7 @@ This provider extends the OpenAI provider and supports OpenAI-compatible feature
 
 The `huggingface:chat:` provider waits for a complete JSON response; streaming is not supported.
 
-Browse available chat models at [huggingface.co/models?other=conversational](https://huggingface.co/models?other=conversational).
+Check the [chat router catalog](https://router.huggingface.co/v1/models) and the model’s provider mapping before choosing a hosted route.
 
 ### Inference Provider routing
 
@@ -55,12 +55,12 @@ You can select a provider using a `:provider` suffix on the model name or via th
 ```yaml
 providers:
   # Provider suffix in model name
-  - id: huggingface:chat:Qwen/QwQ-32B:featherless-ai
+  - id: huggingface:chat:meta-llama/Llama-3.3-70B-Instruct:deepinfra
 
   # Or via config option
-  - id: huggingface:chat:Qwen/QwQ-32B
+  - id: huggingface:chat:meta-llama/Llama-3.3-70B-Instruct
     config:
-      inferenceProvider: featherless-ai
+      inferenceProvider: deepinfra
 ```
 
 If both are specified, the `:provider` suffix in the model name takes precedence over `inferenceProvider` in config.
