@@ -374,7 +374,9 @@ function attachConversationVar({
     usesConversation
   ) {
     // Later turns must not change the history used to identify this result.
-    vars._conversation = conversations?.[conversationKey]?.slice() ?? [];
+    const priorTurns = conversations?.[conversationKey]?.slice() ?? [];
+    vars._conversation = priorTurns;
+    return priorTurns;
   }
 }
 
@@ -981,6 +983,7 @@ function updateConversationHistory({
     rememberConversationTurn(turn, inputHash);
   }
   conversations[conversationKey].push(turn);
+  return turn;
 }
 
 function getConversationLastInput(renderedJson: unknown) {
@@ -1465,7 +1468,7 @@ export async function runEvalInternal(
   );
 
   const state = createRunEvalState({ provider, prompt, promptIndex, test });
-  attachConversationVar({
+  const priorTurns = attachConversationVar({
     conversations,
     conversationKey: state.conversationKey,
     prompt,
@@ -1574,7 +1577,7 @@ export async function runEvalInternal(
             response.metadata = { ...response.metadata, ...(await stepWorkspace.metadata()) };
           }
 
-          updateConversationHistory({
+          const currentTurn = updateConversationHistory({
             inputHash,
             conversationKey: state.conversationKey,
             conversations,
@@ -1644,6 +1647,12 @@ export async function runEvalInternal(
               tokenUsage,
             },
           };
+          // Grade through this turn, even if deferred grading runs after later turns.
+          // Keep the prompt inputs in persistedVars unchanged for fingerprinting.
+          const gradingVars =
+            currentTurn && priorTurns && persistedVars._conversation === priorTurns
+              ? { ...persistedVars, _conversation: [...priorTurns, currentTurn] }
+              : persistedVars;
           await applyRunEvalResponseOutcome({
             abortSignal,
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
@@ -1662,7 +1671,7 @@ export async function runEvalInternal(
             testIdx: testIndex,
             testSuite,
             traceContext: executionTraceContext,
-            vars: persistedVars,
+            vars: gradingVars,
           });
 
           if (test.options?.storeOutputAs && ret.response?.output != null && registers) {

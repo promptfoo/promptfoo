@@ -265,6 +265,45 @@ describe('runEval', () => {
     },
   );
 
+  it('grades the current answer but stores only prior turns as prompt inputs', async () => {
+    const conversations: EvalConversations = {};
+    const prompt = toPrompt('{{_conversation | dump}} {{question}}');
+    const provider = createMockProvider();
+    provider.callApi.mockResolvedValueOnce({ output: 'Paris' }).mockResolvedValueOnce({
+      output: 'unrelated answer',
+    });
+    await runRow({
+      conversations,
+      prompt,
+      provider,
+      test: { vars: { question: 'Capital of France?' } },
+    });
+
+    const result = await runRow({
+      conversations,
+      prompt,
+      provider,
+      testIdx: 1,
+      test: {
+        vars: { question: 'Capital of Spain?' },
+        options: {
+          provider: {
+            id: () => 'grader',
+            callApi: async (input: string) => ({
+              output: JSON.stringify({
+                verdict: input.includes('unrelated answer') ? 'no' : 'yes',
+              }),
+            }),
+          },
+        },
+        assert: [{ type: 'conversation-relevance', threshold: 1 }],
+      },
+    });
+
+    expect(result.gradingResult).toMatchObject({ pass: false, score: 0.5 });
+    expect(result.vars._conversation).toMatchObject([{ output: 'Paris' }]);
+  });
+
   it('excludes provider errors from conversation history', async () => {
     const conversations = {};
     const provider = createMockProvider({
