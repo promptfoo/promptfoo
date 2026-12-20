@@ -120,17 +120,12 @@ async function chatRequest(base: string, key: string | null) {
 }
 
 it.each([
-  [
-    'together',
-    'TOGETHER_API_KEY',
-    'https://api.together.xyz/v1',
-    'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-  ],
+  ['together', 'TOGETHER_API_KEY', 'https://api.together.xyz/v1', 'Qwen/Qwen3.5-9B'],
   [
     'huggingface',
     'HF_TOKEN',
     'https://router.huggingface.co/v1',
-    'meta-llama/Meta-Llama-3-70B-Instruct',
+    'meta-llama/Llama-3.3-70B-Instruct',
   ],
   [
     'cloudflare-ai',
