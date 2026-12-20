@@ -65,7 +65,14 @@ describe('Gemini Live Duplex 1', () => {
         thinkingConfig: { thinkingLevel: 'HIGH' },
         speechConfig: { voiceConfig: { voice: 'Fola' } },
       },
-    }).callApi(audio(bytes.toString('base64')));
+    }).callApi(audio(bytes.toString('base64')), {
+      vars: {},
+      prompt: {
+        raw: 'recording',
+        label: 'recording',
+        config: { prefix: '', suffix: '', provider: 'echo', responseWindowMs: 300 },
+      },
+    });
     expect(WebSocket).toHaveBeenCalledWith(
       'wss://generativelanguage.googleapis.com/v1beta/interactions/live',
       expect.objectContaining({

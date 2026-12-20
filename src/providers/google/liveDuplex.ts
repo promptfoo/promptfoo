@@ -370,7 +370,25 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     options?.abortSignal?.throwIfAborted();
-    const settings = optionsSchema.safeParse({ ...this.config, ...context?.prompt?.config });
+    // The evaluator adds grading and rendering options to prompt.config. Only merge
+    // adapter settings, but reject endpoint and auth overrides instead of ignoring them.
+    const overrides = Object.fromEntries(
+      Object.entries(context?.prompt?.config ?? {}).filter(
+        ([key]) =>
+          Object.hasOwn(optionsSchema.shape, key) ||
+          [
+            'apiHost',
+            'apiBaseUrl',
+            'credentials',
+            'vertexai',
+            'headers',
+            'tools',
+            'store',
+            'passthrough',
+          ].includes(key),
+      ),
+    );
+    const settings = optionsSchema.safeParse({ ...this.config, ...overrides });
     if (!settings.success) {
       return { error: `Invalid Gemini Duplex configuration: ${settings.error.issues[0].message}` };
     }
