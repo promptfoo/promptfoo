@@ -3,13 +3,25 @@ kind: Pod
 metadata:
   name: "{{ include "promptfoo.fullname" . }}-test-connection"
   labels:
-    {{- include "promptfoo.labels" . | nindent 4 }}
+    helm.sh/chart: {{ include "promptfoo.chart" . }}
   annotations:
     "helm.sh/hook": test
 spec:
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
   containers:
-    - name: wget
-      image: busybox
-      command: ['wget']
-      args: ['{{ include "promptfoo.fullname" . }}:{{ .Values.service.port }}']
+    - name: health
+      image: {{ include "promptfoo.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      command: ['node', '-e']
+      args:
+        - 'fetch(process.argv[1], {signal: AbortSignal.timeout(10000)}).then(r => process.exit(r.ok ? 0 : 1))'
+        - 'http://{{ include "promptfoo.fullname" . }}:{{ .Values.service.port }}/health'
   restartPolicy: Never
