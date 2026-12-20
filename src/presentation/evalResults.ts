@@ -5,6 +5,7 @@ import { getTableCellMedia, getTableCellText } from './evalTableCells';
 
 import type {
   CompletedPrompt,
+  EvaluateTable,
   EvaluateTableOutput,
   EvaluateTableRow,
   ResultsFile,
