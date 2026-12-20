@@ -3,7 +3,7 @@ const { existsSync, readFileSync } = require('node:fs');
 const { createServer } = require('node:https');
 
 const express = require('express');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const defaultErrorHandler = require('./defaultErrorHandler.cjs');
 
 const app = express();
