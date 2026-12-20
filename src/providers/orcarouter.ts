@@ -84,10 +84,6 @@ export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
     );
   }
 
-  getOrganization(): undefined {
-    return undefined;
-  }
-
   protected getMissingApiKeyErrorMessage(): string {
     return `API key is not set. Set the ${this.config.apiKeyEnvar || 'ORCAROUTER_API_KEY'} environment variable or add \`apiKey\` to the provider config.`;
   }

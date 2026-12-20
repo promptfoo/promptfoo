@@ -1,8 +1,6 @@
 import React from 'react';
 
-type ComponentStubProps = {
-  children?: React.ReactNode;
-};
+type ComponentStubProps = { children?: React.ReactNode };
 
 export default function DocusaurusComponentStub({
   children,

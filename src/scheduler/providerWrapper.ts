@@ -7,7 +7,7 @@
 
 import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
-import { parseRetryAfter } from './headerParser';
+import { parseProviderRetryAfter } from './headerParser';
 import {
   getProviderResponseHeaders,
   isProviderResponseRateLimited,
@@ -101,13 +101,12 @@ export function createProviderRateLimitOptions(
     // Keep that evidence when the scheduler has no retries left.
     onRateLimitExhausted: (result, error) =>
       result.error ? result : { ...result, error: error.message },
-    // Non-retryable rate limits must not feed the shared
-    // rate-limit state either: a billing 429 that also carries
-    // `x-ratelimit-remaining-*: 0` and a reset timestamp would otherwise
-    // park every queued and subsequent call until that reset instead of
-    // letting them fail fast.
+    // Cached headers describe a past window. Billing failures are terminal,
+    // not a reason to put other calls in the pool on hold.
     getHeaders: (result: ProviderResponse | undefined) =>
-      result?.metadata?.rateLimitRetryable === false || result?.metadata?.rateLimitKind === 'quota'
+      result?.cached ||
+      result?.metadata?.rateLimitRetryable === false ||
+      result?.metadata?.rateLimitKind === 'quota'
         ? undefined
         : getProviderResponseHeaders(result),
     isRateLimited: isProviderResponseRateLimited,
@@ -117,25 +116,21 @@ export function createProviderRateLimitOptions(
       }
       const rawHeaders = getProviderResponseHeaders(result);
       if (rawHeaders) {
-        // Normalize header keys to lowercase for consistent access
-        const headers: Record<string, string> = {};
-        for (const [key, value] of Object.entries(rawHeaders)) {
-          headers[key.toLowerCase()] = value;
+        const retryAfterMs = parseProviderRetryAfter(rawHeaders);
+        if (retryAfterMs !== null) {
+          return retryAfterMs;
         }
-        // Check retry-after-ms first (milliseconds)
-        if (headers['retry-after-ms']) {
-          const ms = Number.parseInt(headers['retry-after-ms'], 10);
-          if (Number.isFinite(ms) && ms >= 0) {
-            return ms;
-          }
-        }
-        // Check retry-after (uses robust parsing for seconds/HTTP-date)
-        if (headers['retry-after']) {
-          const parsed = parseRetryAfter(headers['retry-after']);
-          if (parsed !== null) {
-            return parsed;
-          }
-        }
+      }
+      // Providers with transport-specific recovery guidance can attach a
+      // finite delay directly to the error instead of encoding it in text.
+      const errorRetryAfterMs = (error as (Error & { retryAfterMs?: unknown }) | undefined)
+        ?.retryAfterMs;
+      if (
+        typeof errorRetryAfterMs === 'number' &&
+        Number.isFinite(errorRetryAfterMs) &&
+        errorRetryAfterMs >= 0
+      ) {
+        return errorRetryAfterMs;
       }
       // Try to extract from error message (some providers include it)
       const match = error?.message?.match(/\bretry after (\d+)\b/i);

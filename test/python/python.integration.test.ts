@@ -1,204 +1,74 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { withCacheEnabled } from '../../src/cache';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
 
-describe('Python Provider Integration Tests', () => {
-  let tempFiles: string[] = [];
+let directory: string;
+let provider: PythonProvider;
 
-  afterEach(async () => {
-    // Cleanup temp files
-    tempFiles.forEach((file) => {
-      try {
-        fs.unlinkSync(file);
-      } catch (_e) {
-        // ignore
-      }
-    });
-    tempFiles = [];
-  });
+beforeEach(async () => {
+  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'python-provider-'));
+});
 
-  function writeTempPython(content: string): string {
-    const tempFile = path.join(
-      os.tmpdir(),
-      `test-provider-${Date.now()}-${Math.random().toString(16).slice(2)}.py`,
-    );
-    fs.writeFileSync(tempFile, content);
-    tempFiles.push(tempFile);
-    return tempFile;
+afterEach(async () => {
+  try {
+    await provider?.shutdown();
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
   }
+});
 
-  it('should handle heavy imports efficiently (load once)', async () => {
-    const scriptPath = writeTempPython(`
-import time
+async function load(script: string, workers = 1) {
+  await fs.writeFile(path.join(directory, 'provider.py'), script);
+  provider = new PythonProvider('provider.py', { config: { basePath: directory, workers } });
+  return (prompt: string) => withCacheEnabled(false, () => provider.callApi(prompt));
+}
 
-# Simulate heavy import
-print("Loading heavy library...", flush=True)
-time.sleep(0.5)  # 500ms "import" time
-print("Library loaded!", flush=True)
-
-load_time = time.time()
-
-def call_api(prompt, options, context):
-    return {
-        "output": f"Loaded at: {load_time}",
-        "load_time": load_time
-    }
-`);
-
-    const provider = new PythonProvider(`file://${scriptPath}`, {
-      config: { basePath: process.cwd() },
-    });
-
-    await provider.initialize();
-
-    // Three calls should all reuse the same loaded module
-    const result1 = await provider.callApi('test1');
-    const result2 = await provider.callApi('test2');
-    const result3 = await provider.callApi('test3');
-
-    // Verify same load_time across all calls (same process, no re-import)
-    expect(result1.output).toContain('Loaded at:');
-    expect(result1.output).toBe(result2.output);
-    expect(result2.output).toBe(result3.output);
-
-    await provider.shutdown();
-  }, 10000);
-
-  it('should handle Unicode correctly (cross-platform)', async () => {
-    const scriptPath = writeTempPython(`
-def call_api(prompt, options, context):
-    return {
-        "output": f"Echo: {prompt}",
-        "emoji": "🚀",
-        "cjk": "你好世界",
-        "accents": "Café, naïve, Ångström"
-    }
-`);
-
-    const provider = new PythonProvider(`file://${scriptPath}`, {
-      config: { basePath: process.cwd() },
-    });
-
-    await provider.initialize();
-
-    const result = await provider.callApi('Test with emoji: 😀 and CJK: 測試');
-
-    expect(result.output).toContain('😀');
-    expect(result.output).toContain('測試');
-    expect(result.output).toBe('Echo: Test with emoji: 😀 and CJK: 測試');
-    expect((result as any).emoji).toBe('🚀');
-    expect((result as any).cjk).toBe('你好世界');
-    expect((result as any).accents).toContain('Café');
-
-    await provider.shutdown();
-  });
-
-  it('should handle async Python functions', async () => {
-    const scriptPath = writeTempPython(`
+it('retains the loaded async module across successful calls and a provider exception', async () => {
+  const call = await load(`
 import asyncio
 
+requests = []
+
 async def call_api(prompt, options, context):
-    await asyncio.sleep(0.1)
-    return {"output": f"Async: {prompt}"}
+    await asyncio.sleep(0)
+    requests.append(prompt)
+    if prompt == "fail":
+        raise ValueError("intentional error")
+    return {"output": prompt, "requests": requests}
 `);
 
-    const provider = new PythonProvider(`file://${scriptPath}`, {
-      config: { basePath: process.cwd() },
-    });
-
-    await provider.initialize();
-    const result = await provider.callApi('async test');
-
-    expect(result.output).toBe('Async: async test');
-
-    await provider.shutdown();
+  expect(await call('Café 🚀')).toMatchObject({ output: 'Café 🚀', requests: ['Café 🚀'] });
+  await expect(call('fail')).rejects.toThrow('intentional error');
+  expect(await call('你好')).toMatchObject({
+    output: '你好',
+    requests: ['Café 🚀', 'fail', '你好'],
   });
+}, 10000);
 
-  it('should handle errors gracefully without crashing worker', async () => {
-    const scriptPath = writeTempPython(`
-def call_api(prompt, options, context):
-    if "error" in prompt:
-        raise ValueError("Intentional error")
-    return {"output": f"OK: {prompt}"}
-`);
-
-    const provider = new PythonProvider(`file://${scriptPath}`, {
-      config: { basePath: process.cwd() },
-    });
-
-    await provider.initialize();
-
-    // First call succeeds
-    const result1 = await provider.callApi('good');
-    expect(result1.output).toBe('OK: good');
-
-    // Second call errors
-    await expect(provider.callApi('error here')).rejects.toThrow('Intentional error');
-
-    // Third call succeeds (worker still alive!)
-    const result3 = await provider.callApi('good again');
-    expect(result3.output).toBe('OK: good again');
-
-    await provider.shutdown();
-  });
-
-  it('should work with multiple workers (concurrency)', async () => {
-    const scriptPath = writeTempPython(`
+it('executes four provider calls concurrently when four workers are requested', async () => {
+  const call = await load(
+    `
 import time
-
-counter = 0
+from pathlib import Path
 
 def call_api(prompt, options, context):
-    global counter
-    counter += 1
-    start_time = time.time()
-    time.sleep(0.1)  # 100ms
-    end_time = time.time()
-    return {
-        "output": f"Worker count: {counter}",
-        "start_time": start_time,
-        "end_time": end_time
-    }
-`);
+    directory = Path(__file__).parent
+    (directory / f"{prompt}.ready").touch()
+    deadline = time.monotonic() + 5
+    while len(list(directory.glob("*.ready"))) < 4:
+        if time.monotonic() > deadline:
+            raise TimeoutError("Fewer than four simultaneous calls")
+        time.sleep(0.01)
+    return {"output": prompt}
+`,
+    4,
+  );
 
-    const provider = new PythonProvider(`file://${scriptPath}`, {
-      config: {
-        basePath: process.cwd(),
-        workers: 4, // 4 workers
-      },
-    });
-
-    await provider.initialize();
-
-    // 4 concurrent calls with 4 workers should run in parallel
-    const results = await Promise.all([
-      provider.callApi('1'),
-      provider.callApi('2'),
-      provider.callApi('3'),
-      provider.callApi('4'),
-    ]);
-
-    // Extract timestamps from results
-    const startTimes = results.map((r) => (r as any).start_time as number);
-    const endTimes = results.map((r) => (r as any).end_time as number);
-
-    // Verify parallelization by checking execution overlap:
-    // If parallel: the last call to start begins before the first call ends
-    // If sequential: each call starts after the previous ends (no overlap)
-    const maxStartTime = Math.max(...startTimes);
-    const minEndTime = Math.min(...endTimes);
-
-    // For true parallel execution, there must be overlap
-    expect(maxStartTime).toBeLessThan(minEndTime);
-
-    // Each worker maintains its own counter
-    results.forEach((r) => {
-      expect(r.output).toMatch(/Worker count: \d+/);
-    });
-
-    await provider.shutdown();
-  }, 10000);
-});
+  const prompts = ['a', 'b', 'c', 'd'];
+  const results = await Promise.all(prompts.map(call));
+  expect(results.map(({ output }) => output)).toEqual(prompts);
+}, 10000);
