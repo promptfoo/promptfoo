@@ -224,7 +224,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
 
     // The base provider forwards reasoning_effort only for models it recognizes.
     if (
-      config.reasoning_effort !== undefined &&
+      config.reasoning_effort != null &&
       body.reasoning_effort === undefined &&
       MINIMAX_CHAT_MODELS.some((model) => model.id === body.model && model.supportsReasoningEffort)
     ) {
