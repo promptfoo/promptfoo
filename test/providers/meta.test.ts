@@ -495,6 +495,18 @@ it.each([{ input_tokens: 1000 }, { output_tokens: 500 }])(
 );
 
 describe('Meta Messages', () => {
+  it('leaves a refusal from an unknown Muse model unpriced', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        ...message,
+        stop_reason: 'refusal',
+        usage: { input_tokens: 10, output_tokens: 0 },
+      }),
+    );
+    const { result } = await send('meta:messages:muse-unknown', nonStreaming);
+    expect(result.cost).toBeUndefined();
+  });
+
   it('honors cancellation before dispatch', async () => {
     const provider = await load('meta:messages');
     const result = await provider.callApi('hello', undefined, { abortSignal: AbortSignal.abort() });

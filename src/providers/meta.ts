@@ -623,7 +623,10 @@ export class MetaMessagesProvider extends AnthropicMessagesProvider {
       usage.output_tokens,
       cacheReads,
     );
-    return cost ?? super.calculateMessageCost(config, message, model);
+    if (cost === undefined && model.startsWith('claude-')) {
+      return super.calculateMessageCost(config, message, model);
+    }
+    return cost;
   }
 }
 
