@@ -237,6 +237,19 @@ describe('OpenRouter Decisions', () => {
     expect((await provider().callApi('ticket')).error).not.toContain('test-secret');
   });
 
+  it('forwards backoff and successful response headers to the scheduler', async () => {
+    const onResponseHeaders = vi.fn();
+    const target = provider();
+    expect(target.id()).toBe(`openrouter:decisions:${model}`);
+    await target.callApi('ticket', undefined, { onResponseHeaders });
+    const [, , , , , , onResponse, onBackoff] = mockFetch.mock.lastCall!;
+    const observation = { headers: { 'retry-after': '1' }, status: 429, resetAt: 1234 };
+    const headers = { 'x-ratelimit-remaining': '10' };
+    onBackoff?.(observation);
+    onResponse?.({ ...ok, headers, data: { model, answers, usage } });
+    expect(onResponseHeaders.mock.calls).toEqual([[observation.headers, observation], [headers]]);
+  });
+
   it('preserves retry timing and rate limit metadata', async () => {
     mockFetch.mockRejectedValueOnce(
       new HttpRateLimitError({ status: 429, statusText: 'Too Many Requests', retryAfterMs: 1000 }),
