@@ -45,7 +45,9 @@ Promptfoo independently starts the OpenCode CLI with cross-spawn 8 and uses the 
 
 ## Setup
 
-Configure your LLM provider credentials. For Anthropic:
+OpenCode checks access to the selected model. If you've signed in through OpenCode or the model needs no key, you can run the eval without setting an API key in Promptfoo.
+
+You can also supply credentials to a local OpenCode server through the environment. For Anthropic:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key_here
