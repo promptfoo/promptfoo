@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import { loadApiProvider } from '../../../src/providers';
+import { OpenAiRealtimeProvider } from '../../../src/providers/openai/realtime';
 import { type OpenAiTtsOptions, OpenAiTtsProvider } from '../../../src/providers/openai/tts';
 import { mockHttp } from '../mockHttp';
 
@@ -41,6 +42,50 @@ afterEach(async () => {
 });
 
 describe('speech requests and playback', () => {
+  it.each([{ format: 'mp3' }, { speed: 2 }, { voice: 'nova' }, { passthrough: { audio: {} } }])(
+    'rejects incompatible native Realtime options %j',
+    async (config) => {
+      const p = await loadApiProvider('openai:speech', {
+        options: { config: { apiKey: 'test', ...config } },
+      });
+      expect((await p.callApi(prompt)).error).toMatch(/Realtime/);
+      expect(fetchSpeech).not.toHaveBeenCalled();
+    },
+  );
+
+  it('caches only successful Realtime audio and accounts for replayed tokens', async () => {
+    const turn = vi
+      .spyOn(OpenAiRealtimeProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ output: 'text without speech' })
+      .mockResolvedValue({
+        audio: { format: 'wav', data: 'AQ==' },
+        output: prompt,
+        tokenUsage: { total: 11, numRequests: 1 },
+        cost: 0.01,
+      });
+    const p = create({}, 'gpt-realtime-2.1-mini');
+    await withCacheEnabled(true, async () => {
+      expect((await p.callApi(prompt)).error).toMatch(/no audio/);
+      expect(await p.callApi(prompt)).toMatchObject({ cost: 0.01 });
+      expect(await p.callApi(prompt)).toMatchObject({
+        audio: { data: 'AQ==' },
+        cached: true,
+        tokenUsage: { cached: 11, numRequests: 0 },
+        cost: 0,
+      });
+      expect(turn).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('keeps the HTTP Speech default on a custom gateway', async () => {
+    const p = await loadApiProvider('openai:tts', {
+      env: { OPENAI_API_BASE_URL: gateway, OPENAI_API_KEY: 'gateway-key' },
+    });
+    await p.callApi(prompt);
+    expect(request().url).toBe(gateway + '/audio/speech');
+    expect(await request().json()).toMatchObject({ model: mini });
+  });
+
   it.each([
     ['gpt-4o-mini-tts-2025-12-15', undefined],
     ['tts-1-1106', 0.000075],

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import WebSocket from 'ws';
 import logger from '../../logger';
+import { getAbortError } from '../../util/fetch/errors';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { sanitizeUrlForLogging } from '../../util/sanitizer';
 import { hasHeaderOverride, OpenAiGenericProvider } from '.';
@@ -102,6 +103,7 @@ export interface OpenAiRealtimeOptions extends OpenAiCompletionOptions {
         interrupt_response?: boolean;
       }
     | null;
+  speed?: number;
   voice?: OpenAI.Realtime.RealtimeAudioConfigOutput['voice'];
   max_response_output_tokens?: number | 'inf';
   parallel_tool_calls?: boolean;
@@ -319,6 +321,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       output: {
         format: this.getRealtimeAudioFormat(this.config.output_audio_format || 'pcm16'),
         voice: this.config.voice || 'alloy',
+        ...(this.config.speed !== undefined && { speed: this.config.speed }),
       },
     };
   }
@@ -700,7 +703,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       }
     }
     return {
-      ...(omitBearer ? {} : { Authorization: `Bearer ${this.getApiKey()}` }),
+      ...(omitBearer || hasHeaderOverride(headers, 'Authorization')
+        ? {}
+        : { Authorization: `Bearer ${this.getApiKey()}` }),
       'User-Agent': 'promptfoo Realtime API Client',
       Origin: this.getWebSocketOrigin(),
       ...requestHeaders,
@@ -756,9 +761,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    if (!this.getApiKey()) {
+    if (!this.getApiKey() && !hasHeaderOverride(this.config.headers, 'Authorization')) {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
 
@@ -794,7 +799,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       } else {
         // Connect directly to the WebSocket API using API key
         logger.debug(`Connecting directly to OpenAI Realtime API WebSocket with API key`);
-        result = await this.directWebSocketRequest(promptContent, requestHeaders);
+        result = await this.directWebSocketRequest(
+          promptContent,
+          requestHeaders,
+          callApiOptions?.abortSignal,
+        );
       }
 
       let finalOutput = result.output;
@@ -945,6 +954,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         }),
       };
     } catch (err) {
+      if (callApiOptions?.abortSignal?.aborted) {
+        throw getAbortError(callApiOptions.abortSignal);
+      }
       const errorMessage = `WebSocket error: ${String(err)}`;
       logger.error(errorMessage);
       // If this is an Unexpected server response: 403, add additional troubleshooting info
@@ -981,11 +993,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   async directWebSocketRequest(
     prompt: string | RealtimeUserContent[],
     requestHeaders = this.getRealtimeRequestHeaders(),
+    signal?: AbortSignal,
   ): Promise<RealtimeResponse> {
     const promptContent = this.normalizeRealtimePromptContent(prompt);
     const wsUrl = this.getWebSocketUrl(this.modelName);
     const headers = this.buildRealtimeWsHeaders(wsUrl, requestHeaders);
-    return this.requestSingleTurn(promptContent, wsUrl, headers, 'direct');
+    return this.requestSingleTurn(promptContent, wsUrl, headers, 'direct', signal);
   }
 
   private requestSingleTurn(
@@ -993,8 +1006,13 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     wsUrl: string,
     headers: Record<string, string>,
     mode: 'direct' | 'client-secret',
+    signal?: AbortSignal,
   ): Promise<RealtimeResponse> {
-    return new Promise((resolve, reject) => {
+    let onAbort: (() => void) | undefined;
+    return new Promise<RealtimeResponse>((resolve, reject) => {
+      if (signal?.aborted) {
+        throw getAbortError(signal);
+      }
       const getCachedToolConfig = this.makeRequestToolConfigCache();
       logger.debug(`Connecting to WebSocket URL: ${sanitizeUrlForLogging(wsUrl)}`);
       const ws = new WebSocket(wsUrl, {
@@ -1037,6 +1055,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       let toolIterations = 0;
       const maxToolIterations = this.getMaxToolIterations();
       const sendEvent = (event: Record<string, unknown>) => {
+        if (signal?.aborted) {
+          throw getAbortError(signal);
+        }
         if (!event.event_id) {
           event.event_id = this.generateEventId();
         }
@@ -1170,15 +1191,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
             case 'response.audio_transcript.done':
             case 'response.output_audio_transcript.done':
-              // Final audio transcript content
-              if (message.text && message.text.length > 0) {
-                logger.debug(
-                  `Setting final audio transcript text: "${message.text}" (length: ${message.text.length})`,
-                );
-                responseText = message.text;
-              } else {
-                logger.debug('Received empty text in response.audio_transcript.done');
-              }
+              // GA sends transcript. Some compatible gateways use text.
+              responseText = message.transcript || message.text || responseText;
               break;
 
             // Handle audio data events - store in metadata if needed
@@ -1470,6 +1484,18 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           );
         }
       });
+      if (signal) {
+        onAbort = () => {
+          clearTimeout(timeout);
+          reject(getAbortError(signal));
+          ws.terminate();
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }).finally(() => {
+      if (onAbort) {
+        signal?.removeEventListener('abort', onAbort);
+      }
     });
   }
 
@@ -1890,9 +1916,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           case 'response.audio_transcript.done':
           case 'response.output_audio_transcript.done':
             textDone = true;
-            if (message.text && message.text.length > 0) {
-              responseText = message.text;
-            }
+            responseText = message.transcript || message.text || responseText;
             checkAndResolve();
             break;
 
