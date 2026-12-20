@@ -123,7 +123,11 @@ describe.each([HyperbolicAudioProvider, HyperbolicImageProvider])('%s credential
       vi.stubEnv('HYPERBOLIC_API_KEY', 'ambient');
       vi.stubEnv('CUSTOM_HYPERBOLIC_KEY', named);
       const provider = new Provider('model', {
-        config: { apiKey, apiKeyEnvar: 'CUSTOM_HYPERBOLIC_KEY' },
+        config: {
+          apiKey,
+          apiKeyEnvar: 'CUSTOM_HYPERBOLIC_KEY',
+          apiBaseUrl: 'https://custom.example/v1',
+        },
         env: { CUSTOM_HYPERBOLIC_KEY: scoped, HYPERBOLIC_API_KEY: fallback },
       });
 
