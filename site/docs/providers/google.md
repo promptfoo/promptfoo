@@ -1334,16 +1334,7 @@ ffmpeg -i question.wav -ar 16000 -ac 1 -f s16le - | base64 | tr -d '\n' > questi
 
 ```yaml
 providers:
-  - id: google:live:gemini-live-duplex-1
-    config:
-      systemInstruction: Answer briefly.
-      responseWindowMs: 10000
-      generationConfig:
-        thinkingConfig:
-          thinkingLevel: MEDIUM # LOW, MEDIUM, or HIGH
-        speechConfig:
-          voiceConfig:
-            voice: Fola
+  - google:live:gemini-live-duplex-1
 prompts:
   - |
     [{"role":"user","parts":[{"inlineData":{"mimeType":"audio/pcm;rate=16000","data":"{{recording}}"}}]}]
@@ -1355,9 +1346,11 @@ tests:
         value: output.text.length > 0
 ```
 
-Promptfoo streams the recording at real-time speed, then sends silence for `responseWindowMs` (default 10 seconds). [Duplex](https://aistudio.google.com/docs/live-api/duplex#websocket-keepalive) can speak while listening. A pause doesn't end the capture. A short window can cut off the answer. Allow time for the recording, window, and session setup and closure in `timeoutMs` (maximum 300,000 ms).
+[Duplex](https://aistudio.google.com/docs/live-api/duplex#websocket-keepalive) can speak while listening. Promptfoo streams the recording in real time, followed by 10 seconds of silence by default. Pauses don't end the capture. Increase `responseWindowMs` if answers get cut off. The recording, response window, setup, and closure must fit within `timeoutMs` (maximum 300,000 ms).
 
-After Google confirms completion, `output.text` contains the finalized model transcript and `audio` contains the captured speech as a 24 kHz WAV. A missing transcript or an unconfirmed session end is an error. Promptfoo exposes final usage in `metadata.usage` when available and leaves the cost unset. [Google bills session time, including silence, and thinking tokens.](https://aistudio.google.com/docs/models/gemini-live-duplex-1#duplex-billing)
+The provider's `config` also accepts `systemInstruction`, `generationConfig.thinkingConfig.thinkingLevel` (`LOW`, `MEDIUM`, or `HIGH`), and `generationConfig.speechConfig.voiceConfig.voice` (such as `Fola`).
+
+`output.text` contains the final model transcript. Any captured speech is returned in `audio` as a 24 kHz WAV. A missing transcript or unconfirmed completion is an error. Promptfoo reports usage in `metadata.usage` when available and leaves cost unset. [Google bills session time, including silence, and thinking tokens.](https://aistudio.google.com/docs/models/gemini-live-duplex-1#duplex-billing)
 
 ### Gemini Robotics ER 2 Streaming
 
