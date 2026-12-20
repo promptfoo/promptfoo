@@ -666,6 +666,145 @@ function nestedCopyEntryIndexes(
   return nested;
 }
 
+// Serializable provenance for the entries a scoring function receives.
+// A Python scoring function gets context.componentResults as JSON and
+// returns it as JSON, so the entries it hands back are clones and
+// object identity alone reads the unchanged flattened list as a raw
+// list of its own, counting flattened copies as independent
+// assertions. Each reachable entry is therefore stamped with a
+// one-call provenance id in its metadata before the scorer runs; a
+// returned clone carrying an issued id resolves to the entry it came
+// from, exactly as the identical object would. An id resolves only
+// for the first returned entry carrying it, so a scorer that
+// duplicates a received entry adds a genuine evaluation, and an entry
+// with no issued id is the scorer's own. The stamps are stripped
+// from every returned and retained entry before the result is
+// stored, restoring any value the key held before, so provenance
+// never reaches a stored result.
+const COMPONENT_RESULT_PROVENANCE_KEY = 'componentResultProvenance';
+
+interface ComponentProvenance {
+  // Builds the clone resolution map from the tree the scorer left
+  // behind and returns the identity resolver for it.
+  resolverFor(roots: GradingResult[]): ResolveIdentity;
+  // Removes every stamp from the given trees and from the stamped
+  // entries themselves.
+  strip(roots: GradingResult[]): void;
+}
+
+function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
+  const token =
+    globalThis.crypto?.randomUUID?.() ??
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const issued = new Map<string, GradingResult>();
+  const stamped = new Map<
+    GradingResult,
+    { hadMetadata: boolean; hadKey: boolean; originalValue: unknown }
+  >();
+  const stack = [...roots];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!node || typeof node !== 'object' || stamped.has(node)) {
+      continue;
+    }
+    const id = `${token}:${issued.size}`;
+    try {
+      const hadMetadata = node.metadata != null;
+      const hadKey = hadMetadata && COMPONENT_RESULT_PROVENANCE_KEY in node.metadata!;
+      const originalValue = hadKey ? node.metadata![COMPONENT_RESULT_PROVENANCE_KEY] : undefined;
+      node.metadata = { ...node.metadata, [COMPONENT_RESULT_PROVENANCE_KEY]: id };
+      stamped.set(node, { hadMetadata, hadKey, originalValue });
+      issued.set(id, node);
+    } catch {
+      // A frozen entry cannot be stamped; identity still resolves it
+      // for an in-process scorer, and a serialized clone of it reads
+      // as the scorer's own entry.
+      stamped.set(node, { hadMetadata: false, hadKey: false, originalValue: undefined });
+    }
+    if (Array.isArray(node.componentResults)) {
+      for (const child of node.componentResults) {
+        stack.push(child);
+      }
+    }
+  }
+
+  function provenanceId(node: GradingResult): string | undefined {
+    const value = node?.metadata?.[COMPONENT_RESULT_PROVENANCE_KEY];
+    return typeof value === 'string' && issued.has(value) ? value : undefined;
+  }
+
+  // A stamped entry itself is restored whatever the scorer did to
+  // its stamp value; a returned clone is restored through the issued
+  // id it carries.
+  function restoreStamp(node: GradingResult): void {
+    const id = provenanceId(node);
+    const original =
+      stamped.get(node) ?? (id === undefined ? undefined : stamped.get(issued.get(id)!));
+    if (!original || !node.metadata || !(COMPONENT_RESULT_PROVENANCE_KEY in node.metadata)) {
+      return;
+    }
+    try {
+      if (original.hadKey) {
+        node.metadata[COMPONENT_RESULT_PROVENANCE_KEY] = original.originalValue;
+      } else {
+        delete node.metadata[COMPONENT_RESULT_PROVENANCE_KEY];
+        if (Object.keys(node.metadata).length === 0 && !original.hadMetadata) {
+          delete node.metadata;
+        }
+      }
+    } catch {
+      // A frozen returned entry keeps its stamp; it cannot be
+      // rewritten here, and the id is meaningless outside this call.
+    }
+  }
+
+  return {
+    resolverFor(returnedRoots) {
+      const clones = new Map<GradingResult, GradingResult>();
+      const claimed = new Set<string>();
+      const visited = new Set<GradingResult>();
+      const walk = [...returnedRoots].reverse();
+      while (walk.length > 0) {
+        const node = walk.pop()!;
+        if (!node || typeof node !== 'object' || visited.has(node)) {
+          continue;
+        }
+        visited.add(node);
+        const id = provenanceId(node);
+        if (id !== undefined && !claimed.has(id)) {
+          claimed.add(id);
+          if (!stamped.has(node)) {
+            clones.set(node, issued.get(id)!);
+          }
+        }
+        if (Array.isArray(node.componentResults)) {
+          for (let index = node.componentResults.length - 1; index >= 0; index--) {
+            walk.push(node.componentResults[index]);
+          }
+        }
+      }
+      return (entry) => clones.get(entry) ?? entry;
+    },
+    strip(returnedRoots) {
+      const visited = new Set<GradingResult>();
+      const walk = [...returnedRoots, ...stamped.keys()];
+      while (walk.length > 0) {
+        const node = walk.pop()!;
+        if (!node || typeof node !== 'object' || visited.has(node)) {
+          continue;
+        }
+        visited.add(node);
+        restoreStamp(node);
+        if (Array.isArray(node.componentResults)) {
+          for (const child of node.componentResults) {
+            walk.push(child);
+          }
+        }
+      }
+    },
+  };
+}
+
 // Provenance of the component lists a scoring function leaves behind.
 // A returned root list of its own entries is raw and holds no
 // flattened copies. Any other root list has the roles of its entries
@@ -687,9 +826,10 @@ function nestedCopyEntryIndexes(
 // get the same treatment by index path (see nestedCopyEntryIndexes),
 // including a flattened list a scorer relocated under a fresh
 // wrapper and a set the scorer mutated under a raw root list.
-// Identity is the only provenance signal available here: a list of
-// clones of the flattened entries reads as raw and its copies count
-// again.
+// Identity, resolved through the provenance stamps for clones that
+// crossed a serialization boundary, is the provenance signal here: a
+// list of unstamped clones of the flattened entries is the scorer's
+// own and reads as raw.
 function scoringComponentProvenance(
   scoringResult: GradingResult,
   flattenedComponentResults: GradingResult[],
@@ -1023,6 +1163,12 @@ export class AssertionsResult {
       // not flattened copies.
       const flattenedEntries = new Set<GradingResult>(flattenedComponentResults);
       const nestedSnapshot = snapshotNestedComponentLists(flattenedComponentResults);
+      // Stamp serializable provenance on every entry the scorer
+      // receives, so a scorer across a serialization boundary (a
+      // Python assertScoringFunction returning the received list as
+      // JSON) hands back clones that still resolve to the entries
+      // they came from instead of reading as a raw list.
+      const provenance = stampComponentProvenance(flattenedComponentResults);
       try {
         const normalized = asGradingResultWithSources(
           await scoringFunction(normalizedNamedScores, {
@@ -1039,8 +1185,11 @@ export class AssertionsResult {
         // The legacy conversion clones a component that omits a field
         // and its ancestors; resolving each clone to the received
         // entry it came from keeps copy provenance intact through it.
+        // A clone from across a serialization boundary resolves the
+        // same way through its provenance stamp.
+        const resolveProvenance = provenance.resolverFor([scoringResult]);
         const resolveIdentity: ResolveIdentity = (entry) =>
-          (normalized.sources.get(entry) as GradingResult | undefined) ?? entry;
+          resolveProvenance((normalized.sources.get(entry) as GradingResult | undefined) ?? entry);
         // Record the provenance of the list the scorer leaves behind,
         // so summaries that deduplicate flattened copies neither apply
         // copy quotas to a raw list nor consume a genuine sibling.
@@ -1053,6 +1202,9 @@ export class AssertionsResult {
             nestedSnapshot,
             resolveIdentity,
           );
+        // The stamps have done their work; none reaches the stored
+        // result, whether on a returned clone or a retained entry.
+        provenance.strip([scoringResult]);
         // The markers are provenance this method records, never values
         // the scoring function supplies.
         const {
@@ -1087,6 +1239,7 @@ export class AssertionsResult {
           }),
         };
       } catch (err) {
+        provenance.strip([]);
         this.result.pass = false;
         this.result.score = 0;
         this.result.reason = `Scoring function error: ${(err as Error).message}`;

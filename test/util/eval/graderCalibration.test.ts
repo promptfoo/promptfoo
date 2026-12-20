@@ -1033,6 +1033,109 @@ describe('calculateGraderCalibration', () => {
     expect(legacy!.accuracy).toBeCloseTo(0.5);
   });
 
+  it('keeps copy provenance across a JSON round trip through custom scoring', async () => {
+    // A Python assertScoringFunction receives context.componentResults
+    // as JSON and returns it as JSON, so every entry it hands back is a
+    // clone and object identity cannot tell the flattened copy from a
+    // genuine entry. Returning the received list unchanged through that
+    // round trip still holds the flattened copy: group child plus the
+    // incorrect classifier, 2 scored at 0.5, with no provenance marker
+    // left on the stored result. A sibling the scorer adds beside the
+    // clones is genuine, and so is a second copy of a cloned entry.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = () => classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const wrong = () => classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0);
+    async function scoredWith(scorer: (clones: GradingResult[]) => GradingResult) {
+      const parent = new AssertionsResult({});
+      parent.addResult({
+        index: 0,
+        result: { pass: true, score: 1, reason: 'group ok', componentResults: [correct()] },
+      });
+      parent.addResult({ index: 1, result: wrong() });
+      const result = await parent.testResult(async (_scores, context) =>
+        scorer(
+          JSON.parse(
+            JSON.stringify((context as { componentResults: GradingResult[] }).componentResults),
+          ) as GradingResult[],
+        ),
+      );
+      return { result, summary: calculateGraderCalibration([{ gradingResult: result }]) };
+    }
+    const base = { pass: true, score: 1, reason: 'custom scoring' };
+    const unchanged = await scoredWith((clones) => ({ ...base, componentResults: clones }));
+    expect(unchanged.result.metadata?.componentResultsFlattened).toBeUndefined();
+    expect(unchanged.result.metadata?.componentResultsCopyEntries).toEqual([1]);
+    expect(JSON.stringify(unchanged.result)).not.toContain('componentResultProvenance');
+    expect(unchanged.summary!.scoredAssertions).toBe(2);
+    expect(unchanged.summary!.accuracy).toBeCloseTo(0.5);
+    const added = await scoredWith((clones) => ({
+      ...base,
+      componentResults: [...clones, correct()],
+    }));
+    expect(added.result.metadata?.componentResultsCopyEntries).toEqual([1]);
+    expect(added.result.metadata?.componentResultsRawEntries).toEqual([3]);
+    expect(added.summary!.scoredAssertions).toBe(3);
+    expect(added.summary!.accuracy).toBeCloseTo(2 / 3);
+    const duplicated = await scoredWith((clones) => ({
+      ...base,
+      componentResults: [...clones, JSON.parse(JSON.stringify(clones[1]))],
+    }));
+    expect(duplicated.result.metadata?.componentResultsCopyEntries).toEqual([1]);
+    expect(duplicated.result.metadata?.componentResultsRawEntries).toEqual([3]);
+    expect(duplicated.summary!.scoredAssertions).toBe(3);
+    expect(duplicated.summary!.accuracy).toBeCloseTo(2 / 3);
+    // A scorer that overwrites the stamp value on the entries it
+    // received still leaves no provenance key on the retained list.
+    const mutatedParent = new AssertionsResult({});
+    mutatedParent.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: [correct()] },
+    });
+    mutatedParent.addResult({ index: 1, result: wrong() });
+    const mutated = await mutatedParent.testResult(async (_scores, context) => {
+      for (const entry of (context as { componentResults: GradingResult[] }).componentResults) {
+        if (entry.metadata) {
+          entry.metadata.componentResultProvenance = 'not an issued id';
+        }
+      }
+      return { ...base };
+    });
+    expect(JSON.stringify(mutated)).not.toContain('componentResultProvenance');
+    // A scorer that returns no component list, and one that throws,
+    // leave the flattened list in place with no stamp on it.
+    for (const scorer of [
+      async () => ({ ...base }),
+      async () => {
+        throw new Error('scorer failed');
+      },
+    ]) {
+      const parent = new AssertionsResult({});
+      parent.addResult({
+        index: 0,
+        result: { pass: true, score: 1, reason: 'group ok', componentResults: [correct()] },
+      });
+      parent.addResult({ index: 1, result: wrong() });
+      const result = await parent.testResult(scorer);
+      expect(JSON.stringify(result)).not.toContain('componentResultProvenance');
+      const summary = calculateGraderCalibration([{ gradingResult: result }]);
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
   it('scores a scorer-added sibling in a mixed root list without double counting copies', async () => {
     // A scorer that keeps the flattened entries it received and adds a
     // genuine identical sibling holds three evaluations: the group
