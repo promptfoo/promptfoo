@@ -6,7 +6,6 @@ import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
 import type { VarValue } from '../../types/shared';
-import type { OpenAiChatConfig } from './config';
 
 // Loaded API fragments stay open for compatible endpoints. Validate the structure
 // consumed locally without stripping vendor fields or imposing the SDK's model list.
@@ -204,10 +203,7 @@ export async function prepareOpenAiTools(
   return loaded == null ? undefined : Tools.parse(loaded);
 }
 
-export function prepareOpenAiReasoningEffort(
-  value: NonNullable<OpenAiChatConfig['reasoning_effort']>,
-  vars: Record<string, VarValue> = {},
-) {
+export function prepareOpenAiReasoningEffort(value: unknown, vars: Record<string, VarValue> = {}) {
   return renderVarsInObject(value, vars);
 }
 
