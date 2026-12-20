@@ -36,8 +36,7 @@ import {
 } from '../types/index';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
-import { renderVarsInObject } from '../util/render';
-import { getNunjucksEngine } from '../util/templates';
+import { getNunjucksEngine, renderVarsInObject } from '../util/render';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
 import { handleAgentRubric } from './agentRubric';
