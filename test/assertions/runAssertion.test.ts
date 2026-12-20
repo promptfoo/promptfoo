@@ -95,6 +95,23 @@ describe('runAssertion', () => {
     });
 
     const atCutoff = { logProbs: [-Math.log(5)] };
+
+    it.each([NaN, Infinity, -Infinity, -0.01])(
+      'rejects invalid cost threshold %s',
+      async (threshold) => {
+        await expect(measure({ type: 'cost', threshold }, { cost: 0.02 })).rejects.toThrow(
+          'Cost assertion threshold must be a finite, non-negative number',
+        );
+      },
+    );
+
+    it.each([
+      ['cost', 0.02, true],
+      ['cost', 0.1, false],
+      ['not-cost', 0.1, true],
+    ] as const)('%s compares %s against 0.05', async (type, cost, pass) => {
+      expect((await measure({ type, threshold: 0.05 }, { cost })).pass).toBe(pass);
+    });
     const certain = { logProbs: [0, 0] };
     it.each([
       ['latency', 0, { latencyMs: 1 }, 'Latency 1ms is greater than threshold 0ms'],
