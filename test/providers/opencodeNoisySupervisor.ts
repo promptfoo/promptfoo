@@ -244,15 +244,35 @@ type WindowsSnapshotStatus =
   | 'observed-processes'
   | 'observed-absence';
 
+function stopWindowsSnapshot(utility: ChildProcess): boolean {
+  try {
+    return utility.kill('SIGKILL');
+  } finally {
+    // Cancelled output is discarded. Release our pipe handles so they cannot
+    // delay child close after exit; pipe disposal alone never proves exit.
+    utility.stdout?.destroy();
+    utility.stderr?.destroy();
+  }
+}
+
 async function reconcileWindowsTree(owned: number[]) {
   const started = Date.now();
   let utility: ChildProcess | undefined;
   let closed: Promise<void> | undefined;
   let utilityTerminal = true;
+  let stopAccepted: boolean | null = null;
+  let exitAtMs: number | null = null;
+  let closeAtMs: number | null = null;
   const outcome = (status: WindowsSnapshotStatus, remaining: number[] = []) => ({
     status,
     elapsedMs: Date.now() - started,
     exitCode: utility?.exitCode ?? null,
+    signalCode: utility?.signalCode ?? null,
+    stopAccepted,
+    exitAtMs,
+    closeAtMs,
+    stdoutClosed: utility?.stdout?.closed ?? null,
+    stderrClosed: utility?.stderr?.closed ?? null,
     utilityPid: utility?.pid,
     utilityTerminal,
     remaining: [...remaining, ...(!utilityTerminal && utility?.pid ? [utility.pid] : [])],
@@ -277,6 +297,12 @@ async function reconcileWindowsTree(owned: number[]) {
     );
     utilityTerminal = false;
     closed = terminal(utility);
+    utility.once('exit', () => {
+      exitAtMs = Date.now() - started;
+    });
+    utility.once('close', () => {
+      closeAtMs = Date.now() - started;
+    });
     let spawnFailed = false;
     utility.on('error', () => {
       spawnFailed = true;
@@ -294,7 +320,7 @@ async function reconcileWindowsTree(owned: number[]) {
     if (!utilityTerminal) {
       let stopFailed = false;
       try {
-        utility.kill('SIGKILL');
+        stopAccepted = stopWindowsSnapshot(utility);
       } catch {
         stopFailed = true;
       }
@@ -338,7 +364,7 @@ async function reconcileWindowsTree(owned: number[]) {
   } catch {
     if (utility && !utilityTerminal) {
       try {
-        utility.kill('SIGKILL');
+        stopAccepted = stopWindowsSnapshot(utility);
       } catch {
         /* Retain terminal uncertainty. */
       }
@@ -531,6 +557,12 @@ export async function superviseNoisyOpenCode(
         status: ancestry.status,
         elapsedMs: ancestry.elapsedMs,
         exitCode: ancestry.exitCode,
+        signalCode: ancestry.signalCode,
+        stopAccepted: ancestry.stopAccepted,
+        exitAtMs: ancestry.exitAtMs,
+        closeAtMs: ancestry.closeAtMs,
+        stdoutClosed: ancestry.stdoutClosed,
+        stderrClosed: ancestry.stderrClosed,
         utilityPid: ancestry.utilityPid,
         utilityTerminal: ancestry.utilityTerminal,
       },

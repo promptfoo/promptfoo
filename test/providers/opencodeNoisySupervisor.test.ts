@@ -478,6 +478,67 @@ it('keeps a terminal supplemental timeout informational after all success oracle
   });
 });
 
+it('closes abandoned diagnostic pipes after cancellation and still waits for child close', async () => {
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  const query = child(ROOT_PID + 19);
+  query.kill.mockImplementation(() => {
+    query.signalCode = 'SIGKILL';
+    query.emit('exit', null, 'SIGKILL');
+    return true;
+  });
+  const closedPipes = new Set<string>();
+  for (const name of ['stdout', 'stderr'] as const) {
+    query[name].once('close', () => {
+      closedPipes.add(name);
+      if (closedPipes.size === 2 && query.signalCode === 'SIGKILL') {
+        query.emit('close', null, 'SIGKILL');
+      }
+    });
+  }
+  spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
+  const report = vi.fn(async (_summary: string) => {});
+  const checked = expect(startScenario(report)).resolves.toBeUndefined();
+  records();
+  alive.clear();
+  end(root);
+  await vi.advanceTimersByTimeAsync(2251);
+  await checked;
+  expect(query.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+  expect(query.stdout.destroyed).toBe(true);
+  expect(query.stderr.destroyed).toBe(true);
+  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+    cleanupConfirmed: true,
+    windowsSnapshot: { status: 'timeout', utilityTerminal: true, signalCode: 'SIGKILL' },
+    remaining: [],
+  });
+});
+
+it('does not substitute an exit event or disposed pipes for diagnostic child close', async () => {
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  const query = child(ROOT_PID + 19);
+  query.kill.mockImplementation(() => {
+    query.signalCode = 'SIGKILL';
+    query.emit('exit', null, 'SIGKILL');
+    return true;
+  });
+  spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
+  const report = vi.fn(async (_summary: string) => {});
+  const checked = expect(startScenario(report)).rejects.toThrow('cleanup=false');
+  records();
+  alive.clear();
+  end(root);
+  await vi.advanceTimersByTimeAsync(2251);
+  await checked;
+  expect(query.stdout.destroyed).toBe(true);
+  expect(query.stderr.destroyed).toBe(true);
+  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+    selectedPassed: true,
+    cleanupConfirmed: false,
+    windowsSnapshot: { status: 'timeout', utilityTerminal: false, signalCode: 'SIGKILL' },
+    remaining: [query.pid],
+  });
+});
+
 it('retains worker progress while the actual HTTP response is pending', async () => {
   const report = vi.fn(async (_summary: string) => {});
   const pending = startScenario(report);
