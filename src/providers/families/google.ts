@@ -46,6 +46,9 @@ function validateGoogleModelRoute(
   ) {
     throw new Error(`For file transcription, use ${prefix}:${modelName}.`);
   }
+  if (modelName === 'gemini-live-duplex-1' && prefix === 'vertex') {
+    throw new Error(`Gemini Duplex requires the native Gemini API. Use google:live:${modelName}.`);
+  }
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
     serviceType !== undefined &&
@@ -88,11 +91,6 @@ export const googleProviderFactories: ProviderFactory[] = [
           throw new Error('Missing model name. Use vertex:live:<model>.');
         }
         validateGoogleModelRoute(modelName, firstPart);
-        if (modelName === 'gemini-live-duplex-1') {
-          throw new Error(
-            'Gemini Duplex requires the native Gemini API. Use google:live:gemini-live-duplex-1.',
-          );
-        }
         const { VertexLiveProvider } = await import('../google/vertexLive');
         return new VertexLiveProvider(modelName, providerOptions);
       }

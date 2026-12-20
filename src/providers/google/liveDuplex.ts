@@ -6,6 +6,7 @@ import { serializeSafeProvider } from '../providerLogging';
 import { providerRegistry } from '../providerRegistry';
 import { getProviderProxyForUrl } from '../proxy';
 import { getRequestTimeoutMs, parseChatPrompt } from '../shared';
+import { GEMINI_LIVE_DUPLEX_MODEL } from './liveModels';
 import { getGoogleApiBaseUrl, getNativeGeminiApiKey, parseConfigSystemInstruction } from './util';
 
 import type {
@@ -16,7 +17,6 @@ import type {
   ProviderResponse,
 } from '../../types/providers';
 
-const MODEL = 'gemini-live-duplex-1';
 const HOST = 'generativelanguage.googleapis.com';
 const PATH = '/v1beta/interactions/live';
 const INPUT_TYPE = 'audio/pcm;rate=16000';
@@ -25,7 +25,15 @@ const FRAME_BYTES = 3200;
 const SILENCE = Buffer.alloc(FRAME_BYTES).toString('base64');
 const MAX_SESSION_MS = 300_000;
 
+const thinkingLevel = z
+  .string()
+  .toLowerCase()
+  .pipe(z.enum(['low', 'medium', 'high']));
 const voice = z.string().min(1);
+const voiceConfig = z.union([
+  z.strictObject({ voice }),
+  z.strictObject({ prebuiltVoiceConfig: z.strictObject({ voiceName: voice }) }),
+]);
 const optionsSchema = z.strictObject({
   apiKey: z.string().optional(),
   apiKeyEnvar: z.string().optional(),
@@ -37,46 +45,33 @@ const optionsSchema = z.strictObject({
   responseWindowMs: z.int().min(FRAME_MS).max(MAX_SESSION_MS).default(10_000),
   generationConfig: z
     .strictObject({
-      thinkingConfig: z
-        .strictObject({
-          thinkingLevel: z
-            .string()
-            .toLowerCase()
-            .pipe(z.enum(['low', 'medium', 'high'])),
-        })
-        .optional(),
-      speechConfig: z
-        .strictObject({
-          voiceConfig: z.union([
-            z.strictObject({ voice }),
-            z.strictObject({ prebuiltVoiceConfig: z.strictObject({ voiceName: voice }) }),
-          ]),
-          languageCode: z.string().optional(),
-        })
-        .optional(),
+      thinkingConfig: z.strictObject({ thinkingLevel }).optional(),
+      speechConfig: z.strictObject({ voiceConfig, languageCode: z.string().optional() }).optional(),
     })
     .optional(),
 });
 
-const recording = z.tuple([
-  z.strictObject({
-    role: z.literal('user'),
-    parts: z.tuple([
-      z.union([
-        z.strictObject({
-          inlineData: z.strictObject({ mimeType: z.literal(INPUT_TYPE), data: z.string() }),
-        }),
-        z.strictObject({
-          inline_data: z.strictObject({ mime_type: z.literal(INPUT_TYPE), data: z.string() }),
-        }),
-      ]),
-    ]),
-  }),
+// Include unsupported transport settings so strict validation rejects them on prompts, too.
+const promptKeys = new Set([
+  ...Object.keys(optionsSchema.shape),
+  'apiHost',
+  'apiBaseUrl',
+  'credentials',
+  'vertexai',
+  'headers',
+  'tools',
+  'store',
+  'passthrough',
 ]);
 
-function hasOwn(value: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
+const mimeType = z.literal(INPUT_TYPE);
+const audioPart = z.union([
+  z.strictObject({ inlineData: z.strictObject({ mimeType, data: z.string() }) }),
+  z.strictObject({ inline_data: z.strictObject({ mime_type: mimeType, data: z.string() }) }),
+]);
+const recording = z.tuple([
+  z.strictObject({ role: z.literal('user'), parts: z.tuple([audioPart]) }),
+]);
 
 function decodePcm(data: unknown): Buffer | undefined {
   if (typeof data !== 'string' || !data) {
@@ -84,6 +79,21 @@ function decodePcm(data: unknown): Buffer | undefined {
   }
   const pcm = Buffer.from(data, 'base64');
   return pcm.length % 2 === 0 && pcm.toString('base64') === data ? pcm : undefined;
+}
+
+function parseRecording(prompt: string): Buffer | string {
+  let encoded: string;
+  try {
+    const part = recording.parse(parseChatPrompt(prompt, []))[0].parts[0];
+    encoded = 'inlineData' in part ? part.inlineData.data : part.inline_data.data;
+  } catch {
+    // Parser diagnostics may contain the entire recording.
+    return 'Gemini Duplex requires one JSON or YAML user turn with one inlineData audio/pcm;rate=16000 recording.';
+  }
+  if (encoded.length > ((MAX_SESSION_MS / FRAME_MS) * FRAME_BYTES * 4) / 3) {
+    return 'Gemini Duplex recording exceeds the five-minute session limit.';
+  }
+  return decodePcm(encoded) ?? 'Gemini Duplex requires nonempty base64 16-bit mono PCM audio.';
 }
 
 function createRequest(config: z.infer<typeof optionsSchema>, context?: CallApiContextParams) {
@@ -96,7 +106,7 @@ function createRequest(config: z.infer<typeof optionsSchema>, context?: CallApiC
   const preset = speech?.voiceConfig;
   return {
     event_type: 'interaction.create',
-    model: MODEL,
+    model: GEMINI_LIVE_DUPLEX_MODEL,
     store: false,
     system_instruction: instruction?.parts.map((p) => p.text).join('\n'),
     generation_config: {
@@ -119,22 +129,23 @@ class Capture {
   private audio: Buffer[] = [];
 
   append(event: Record<string, unknown>) {
-    const id = event.transcript_id;
+    const { transcript_id: id, source = 'model', transcription_type = 'final' } = event;
     switch (event.event_type) {
       case 'output.transcript.start':
         if (typeof id === 'string') {
-          this.modelStreams.delete(id);
-        }
-        if (typeof id === 'string' && (event.source === 'model' || event.source === undefined)) {
-          this.modelStreams.add(id);
+          if (source === 'model') {
+            this.modelStreams.add(id);
+          } else {
+            this.modelStreams.delete(id);
+          }
         }
         break;
       case 'output.transcript.delta':
         if (
           typeof id === 'string' &&
           this.modelStreams.has(id) &&
-          (event.source === 'model' || event.source === undefined) &&
-          (event.transcription_type === 'final' || event.transcription_type === undefined) &&
+          source === 'model' &&
+          transcription_type === 'final' &&
           typeof event.text === 'string'
         ) {
           this.text.push(event.text);
@@ -161,7 +172,11 @@ class Capture {
     }
   }
 
-  result(usage: unknown): ProviderResponse {
+  result({ status, usage }: Record<string, unknown>): ProviderResponse {
+    // A terminal acknowledgement can report a failed RPC. Never expose its free-form message.
+    if (!successStatus.safeParse(status).success) {
+      return { error: 'Gemini Duplex completed with an unsuccessful status.' };
+    }
     const text = this.text.join('').trim();
     if (!text) {
       return {
@@ -169,20 +184,28 @@ class Capture {
         metadata: { usage },
       };
     }
-    return {
-      output: { text },
-      ...(this.audio.length && {
-        audio: {
-          format: 'wav',
-          data: encodePcmToWav(Buffer.concat(this.audio), 24_000).toString('base64'),
-          transcript: text,
-        },
-      }),
-      metadata: { usage },
-      cached: false,
-    };
+    const result: ProviderResponse = { output: { text }, metadata: { usage }, cached: false };
+    if (this.audio.length) {
+      result.audio = {
+        format: 'wav',
+        data: encodePcmToWav(Buffer.concat(this.audio), 24_000).toString('base64'),
+        transcript: text,
+      };
+    }
+    return result;
   }
 }
+
+const successStatus = z.object({ code: z.literal(0).optional() }).optional();
+const failureStates = new Set([
+  'cancelled',
+  'canceled',
+  'failed',
+  'requires_action',
+  'incomplete',
+  'budget_exceeded',
+  'requires_continuation',
+]);
 
 // https://aistudio.google.com/docs/live-api/duplex#websocket-keepalive
 function runSession(
@@ -208,6 +231,7 @@ function runSession(
         return;
       }
       phase = 'done';
+      socket.off('message', onMessage);
       clearInterval(frame);
       clearTimeout(end);
       clearTimeout(timeout);
@@ -236,27 +260,24 @@ function runSession(
         }
       });
     }
+    function complete() {
+      clearInterval(frame);
+      phase = 'closing';
+      end = setTimeout(() => fail('Gemini Duplex did not confirm completion.'), 10_000);
+      send({ event_type: 'interaction.complete' });
+    }
     function streamFrame() {
-      if (offset >= pcm.length && !end) {
-        end = setTimeout(() => {
-          clearInterval(frame);
-          phase = 'closing';
-          end = setTimeout(() => fail('Gemini Duplex did not confirm completion.'), 10_000);
-          send({ event_type: 'interaction.complete' });
-        }, windowMs);
+      let data = SILENCE;
+      if (offset < pcm.length) {
+        data = pcm.toString('base64', offset, offset + FRAME_BYTES);
+        offset += FRAME_BYTES;
+      } else {
+        end ??= setTimeout(complete, windowMs);
       }
-      const data =
-        offset < pcm.length
-          ? pcm.subarray(offset, offset + FRAME_BYTES).toString('base64')
-          : SILENCE;
-      offset += FRAME_BYTES;
       send({ event_type: 'input.audio.append', data });
     }
 
     function receive(event: Record<string, unknown>) {
-      if (phase === 'done') {
-        return;
-      }
       if (typeof event?.event_type !== 'string') {
         throw new Error('Missing event type');
       }
@@ -273,31 +294,10 @@ function runSession(
           if (phase !== 'closing') {
             return fail('Gemini Duplex ended before the capture finished.');
           }
-          // A terminal acknowledgement can report a failed RPC. Never expose its free-form message.
-          if (
-            !z
-              .object({ code: z.literal(0).optional() })
-              .optional()
-              .safeParse(event.status).success
-          ) {
-            return finish({ error: 'Gemini Duplex completed with an unsuccessful status.' });
-          }
-          finish(capture.result(event.usage));
-          break;
+          return finish(capture.result(event));
         case 'interaction.status_update':
           // Idle and audio.stop can occur between backchannels and the final answer.
-          if (
-            typeof event.status === 'string' &&
-            [
-              'cancelled',
-              'canceled',
-              'failed',
-              'requires_action',
-              'incomplete',
-              'budget_exceeded',
-              'requires_continuation',
-            ].includes(event.status)
-          ) {
+          if (typeof event.status === 'string' && failureStates.has(event.status)) {
             fail(`Gemini Duplex session status: ${event.status}.`);
           }
           break;
@@ -314,15 +314,7 @@ function runSession(
       }
     }
 
-    socket.on('open', () => send(request));
-    socket.on('error', () =>
-      fail('Gemini Duplex connection failed. Check credentials and network access.'),
-    );
-    socket.on('close', () => fail('Gemini Duplex closed without interaction.completed.'));
-    socket.on('message', (data) => {
-      if (phase === 'done') {
-        return;
-      }
+    function onMessage(data: WebSocket.RawData) {
       try {
         const raw = data.toString();
         receivedBytes += Buffer.byteLength(raw);
@@ -333,11 +325,21 @@ function runSession(
         const payload = JSON.parse(raw);
         for (const event of Array.isArray(payload?.events) ? payload.events : [payload]) {
           receive(event);
+          if (phase === 'done') {
+            break;
+          }
         }
       } catch {
         fail('Invalid Gemini Duplex server event or audio data.');
       }
-    });
+    }
+
+    socket.on('open', () => send(request));
+    socket.on('error', () =>
+      fail('Gemini Duplex connection failed. Check credentials and network access.'),
+    );
+    socket.on('close', () => fail('Gemini Duplex closed without interaction.completed.'));
+    socket.on('message', onMessage);
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) {
       abort();
@@ -346,7 +348,7 @@ function runSession(
 }
 
 export class GoogleLiveDuplexProvider implements ApiProvider {
-  readonly modelName = MODEL;
+  readonly modelName = GEMINI_LIVE_DUPLEX_MODEL;
   readonly config: Record<string, unknown>;
   private active = new Set<AbortController>();
 
@@ -355,7 +357,7 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
   }
 
   id(): string {
-    return this.options.id ?? `google:live:${MODEL}`;
+    return this.options.id ?? `google:live:${this.modelName}`;
   }
 
   toJSON() {
@@ -378,55 +380,25 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    options?.abortSignal?.throwIfAborted();
-    // The evaluator adds grading and rendering options to prompt.config. Only merge
-    // adapter settings, but reject endpoint and auth overrides instead of ignoring them.
-    const overrides = Object.fromEntries(
-      Object.entries(context?.prompt?.config ?? {}).filter(
-        ([key]) =>
-          hasOwn(optionsSchema.shape, key) ||
-          [
-            'apiHost',
-            'apiBaseUrl',
-            'credentials',
-            'vertexai',
-            'headers',
-            'tools',
-            'store',
-            'passthrough',
-          ].includes(key),
-      ),
-    );
-    if (hasOwn(overrides, 'apiKey') || hasOwn(overrides, 'apiKeyEnvar')) {
-      return { error: 'Configure Gemini Duplex credentials on the provider only.' };
+    const caller = options?.abortSignal;
+    caller?.throwIfAborted();
+    const merged = { ...this.config };
+    for (const [key, value] of Object.entries(context?.prompt?.config ?? {})) {
+      if (key === 'apiKey' || key === 'apiKeyEnvar') {
+        return { error: 'Configure Gemini Duplex credentials on the provider only.' };
+      }
+      if (promptKeys.has(key)) {
+        merged[key] = value;
+      }
     }
-    const settings = optionsSchema.safeParse({ ...this.config, ...overrides });
+    const settings = optionsSchema.safeParse(merged);
     if (!settings.success) {
       return { error: `Invalid Gemini Duplex configuration: ${settings.error.issues[0].message}` };
     }
     const config = settings.data;
-    let turns: unknown;
-    try {
-      turns = parseChatPrompt(prompt, []);
-    } catch {
-      // parseChatPrompt's diagnostic can contain the full recording.
-      return { error: 'Gemini Duplex requires a valid JSON or YAML user turn.' };
-    }
-    const input = recording.safeParse(turns);
-    if (!input.success) {
-      return {
-        error:
-          'Gemini Duplex requires one user turn with one inlineData audio/pcm;rate=16000 recording.',
-      };
-    }
-    const part = input.data[0].parts[0];
-    const encoded = 'inlineData' in part ? part.inlineData.data : part.inline_data.data;
-    if (encoded.length > ((MAX_SESSION_MS / FRAME_MS) * FRAME_BYTES * 4) / 3) {
-      return { error: 'Gemini Duplex recording exceeds the five-minute session limit.' };
-    }
-    const pcm = decodePcm(encoded);
-    if (!pcm) {
-      return { error: 'Gemini Duplex requires nonempty base64 16-bit mono PCM audio.' };
+    const pcm = parseRecording(prompt);
+    if (typeof pcm === 'string') {
+      return { error: pcm };
     }
     const timeout = Math.min(config.timeoutMs ?? getRequestTimeoutMs(), MAX_SESSION_MS);
     if (Math.ceil(pcm.length / FRAME_BYTES) * FRAME_MS + config.responseWindowMs >= timeout) {
@@ -443,9 +415,7 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
     }
     const request = createRequest(config, context);
     const controller = new AbortController();
-    const signal = options?.abortSignal
-      ? AbortSignal.any([controller.signal, options.abortSignal])
-      : controller.signal;
+    const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal;
     this.active.add(controller);
     providerRegistry.register(this);
     let agent: ProxyAgent | undefined;
@@ -461,18 +431,8 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
         perMessageDeflate: false,
         maxPayload: 2 * 1024 * 1024,
       });
-      const result = await runSession(
-        socket,
-        signal,
-        request,
-        pcm,
-        config.responseWindowMs,
-        timeout,
-      );
-      options?.abortSignal?.throwIfAborted();
-      return result;
+      return await runSession(socket, signal, request, pcm, config.responseWindowMs, timeout);
     } catch {
-      options?.abortSignal?.throwIfAborted();
       return { error: 'Could not open the Gemini Duplex WebSocket.' };
     } finally {
       agent?.destroy();
@@ -480,6 +440,8 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
       if (!this.active.size) {
         providerRegistry.unregister(this);
       }
+      // Eval cancellation must propagate even if connection setup failed.
+      caller?.throwIfAborted();
     }
   }
 }

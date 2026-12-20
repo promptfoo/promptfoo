@@ -33,6 +33,10 @@ class Peer extends EventEmitter {
   event(event_type: string, fields = {}) {
     this.emit('message', Buffer.from(JSON.stringify({ event_type, ...fields })));
   }
+  expectClosed() {
+    expect(this.readyState).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  }
   start() {
     this.emit('open');
     this.event('interaction.created', { interaction_id: 'test' });
@@ -52,13 +56,14 @@ describe('Gemini Live Duplex 1', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   it('paces audio and silence, separates speakers and waits for confirmed completion', async () => {
     const chunk = Buffer.alloc(3200, 1);
     const bytes = Buffer.concat([chunk, Buffer.from([1, 2])]);
     const result = provider({
+      responseWindowMs: 500,
       linkedTargetId: 'promptfoo://provider/test',
       systemInstruction: 'Answer briefly.',
       generationConfig: {
@@ -125,21 +130,15 @@ describe('Gemini Live Duplex 1', () => {
       transcription_type: 'final',
       text: 'Five.',
     });
-    peer.emit(
-      'message',
-      Buffer.from(
-        JSON.stringify({
-          events: [
-            { event_type: 'output.transcript.stop', transcript_id: 'm' },
-            {
-              event_type: 'interaction.completed',
-              status: { code: 0 },
-              usage: { total_audio_seconds: 1 },
-            },
-          ],
-        }),
-      ),
-    );
+    const events = [
+      { event_type: 'output.transcript.stop', transcript_id: 'm' },
+      {
+        event_type: 'interaction.completed',
+        status: { code: 0 },
+        usage: { total_audio_seconds: 1 },
+      },
+    ];
+    peer.emit('message', Buffer.from(JSON.stringify({ events })));
     const response = await result;
     expect(response).toMatchObject({
       output: { text: 'Five.' },
@@ -149,8 +148,7 @@ describe('Gemini Live Duplex 1', () => {
     const wav = Buffer.from(response.audio!.data!, 'base64');
     expect(wav.readUInt32LE(24)).toBe(24000);
     expect(wav.subarray(44)).toEqual(Buffer.from([3, 4]));
-    expect(peer.readyState).toBe(3);
-    expect(vi.getTimerCount()).toBe(0);
+    peer.expectClosed();
   });
 
   it.each([
@@ -209,35 +207,30 @@ describe('Gemini Live Duplex 1', () => {
     expect(WebSocket).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'error',
-    'interaction.cancelled',
-    'interaction.requires_reconnection',
-    'interaction.completed',
-    'malformed',
-    'close',
-    'timeout',
-    'empty',
-  ])('fails closed on %s without returning credentials', async (event) => {
+  it.each(
+    Object.entries({
+      error: () => peer.event('error', { error: { message: 'scoped-key' } }),
+      cancelled: () => peer.event('interaction.cancelled'),
+      reconnect: () => peer.event('interaction.requires_reconnection'),
+      earlyCompletion: () => peer.event('interaction.completed'),
+      failed: () => peer.event('interaction.status_update', { status: 'failed' }),
+      malformed: () => peer.emit('message', Buffer.from('malformed')),
+      invalidPcm: () => peer.event('output.audio.append', { data: 'AQ==' }),
+      close: () => peer.terminate(),
+      timeout: () => vi.advanceTimersByTime(1200),
+      empty: () => {
+        vi.advanceTimersByTime(400);
+        peer.event('interaction.completed');
+      },
+    }),
+  )('fails closed on %s without returning credentials', async (_, fail) => {
     const pending = provider().callApi(prompt);
     peer.start();
-    if (event === 'malformed') {
-      peer.emit('message', Buffer.from('malformed'));
-    } else if (event === 'close') {
-      peer.terminate();
-    } else if (event === 'timeout') {
-      vi.advanceTimersByTime(1200);
-    } else if (event === 'empty') {
-      vi.advanceTimersByTime(400);
-      peer.event('interaction.completed');
-    } else {
-      peer.event(event, { error: { message: 'scoped-key' } });
-    }
+    fail();
     const result = await pending;
     expect(result.error).toBeTruthy();
     expect(JSON.stringify(result)).not.toContain('scoped-key');
-    expect(peer.readyState).toBe(3);
-    expect(vi.getTimerCount()).toBe(0);
+    peer.expectClosed();
   });
 
   it('rejects a failed terminal status after a partial answer', async () => {
@@ -259,8 +252,7 @@ describe('Gemini Live Duplex 1', () => {
     await target.shutdown();
     expect((await pending).error).toContain('aborted');
     expect(peer.sent.at(-1)).toEqual({ event_type: 'interaction.cancel' });
-    expect(peer.readyState).toBe(3);
-    expect(vi.getTimerCount()).toBe(0);
+    peer.expectClosed();
   });
 
   it('cancels active inference and propagates the caller abort', async () => {
@@ -270,7 +262,6 @@ describe('Gemini Live Duplex 1', () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(peer.sent.at(-1)).toEqual({ event_type: 'interaction.cancel' });
-    expect(peer.readyState).toBe(3);
-    expect(vi.getTimerCount()).toBe(0);
+    peer.expectClosed();
   });
 });
