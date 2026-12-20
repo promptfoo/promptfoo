@@ -1322,6 +1322,43 @@ On `v1alpha`, `google:live:gemini-3.8-live` supports fast dialogue without `thin
 
 Supply video as individual `image/jpeg` or `image/png` frames. Promptfoo paces them at one frame per second. For model replacements and shutdown dates, see [Gemini API deprecations](https://ai.google.dev/gemini-api/docs/deprecations).
 
+### Gemini Live Duplex 1
+
+Use `google:live:gemini-live-duplex-1` to evaluate a recorded voice prompt. Set `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Each call opens a new [Live Interactions WebSocket](https://aistudio.google.com/docs/live-api/live-interactions) with `store: false` on the Gemini Developer API. Vertex AI, OAuth, custom endpoints, text turns, video, and tools are unsupported on this route.
+
+Supply one recording as base64-encoded, signed 16-bit little-endian mono PCM at 16 kHz. To convert a WAV file with FFmpeg and write the base64 text next to your config, run
+
+```bash
+ffmpeg -i question.wav -ar 16000 -ac 1 -f s16le - | base64 | tr -d '\n' > question.txt
+```
+
+```yaml
+providers:
+  - id: google:live:gemini-live-duplex-1
+    config:
+      systemInstruction: Answer briefly.
+      responseWindowMs: 10000
+      generationConfig:
+        thinkingConfig:
+          thinkingLevel: MEDIUM # LOW, MEDIUM, or HIGH
+        speechConfig:
+          voiceConfig:
+            voice: Fola
+prompts:
+  - |
+    [{"role":"user","parts":[{"inlineData":{"mimeType":"audio/pcm;rate=16000","data":"{{recording}}"}}]}]
+tests:
+  - vars:
+      recording: file://question.txt
+    assert:
+      - type: javascript
+        value: output.text.length > 0
+```
+
+Promptfoo streams the recording at real-time speed, then sends silence for `responseWindowMs` (default 10 seconds). [Duplex](https://aistudio.google.com/docs/live-api/duplex#websocket-keepalive) can speak while listening. A pause doesn't end the capture. A short window can cut off the answer. Allow time for the recording, window, and session setup and closure in `timeoutMs` (maximum 300,000 ms).
+
+After Google confirms completion, `output.text` contains the finalized model transcript and `audio` contains the captured speech as a 24 kHz WAV. A missing transcript or an unconfirmed session end is an error. Promptfoo exposes final usage in `metadata.usage` when available and leaves the cost unset. [Google bills session time, including silence, and thinking tokens.](https://aistudio.google.com/docs/models/gemini-live-duplex-1#duplex-billing)
+
 ### Gemini Robotics ER 2 Streaming
 
 The Robotics streaming endpoint uses `v1beta` and returns text rather than generated audio:
