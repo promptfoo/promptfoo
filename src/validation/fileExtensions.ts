@@ -2,6 +2,7 @@
 export const JAVASCRIPT_EXTENSIONS = ['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'];
 
 type FileReferenceParseOptions = {
+  includeGo?: boolean;
   includeRuby?: boolean;
   fileExists?: (filePath: string) => boolean;
 };
@@ -84,8 +85,11 @@ export function isPythonFile(filePath: string, options: { reference?: boolean } 
 }
 
 /** Applies URL-lookalike filtering only while recognizing a file reference. */
-function isPythonFileReference(filePath: string): boolean {
-  return isPythonFile(filePath, { reference: true });
+function isPythonFileReference(
+  filePath: string,
+  fileExists?: (filePath: string) => boolean,
+): boolean {
+  return isPythonFile(filePath, { reference: !fileExists?.(filePath) });
 }
 
 /**
@@ -107,7 +111,7 @@ export function parsePythonFileReference(
     ) {
       return undefined;
     }
-    if (isPythonFileReference(candidateFilePath)) {
+    if (isPythonFileReference(candidateFilePath, options.fileExists)) {
       const parts = functionName.split('.');
       if (parts.length <= 2 && parts.every((part) => part.length > 0 && !/[\\/:?#]/.test(part))) {
         return { filePath: candidateFilePath, functionName };
@@ -115,7 +119,7 @@ export function parsePythonFileReference(
     }
   }
 
-  return isPythonFileReference(filePath) ? { filePath } : undefined;
+  return isPythonFileReference(filePath, options.fileExists) ? { filePath } : undefined;
 }
 
 /**
@@ -164,6 +168,15 @@ export function parseExecutableFileReference(
     const candidateFilePath = filePath.slice(0, separator);
     const functionName = filePath.slice(separator + 1);
     if (
+      options.includeGo &&
+      candidateFilePath.endsWith('.go') &&
+      functionName.length > 0 &&
+      !functionName.includes('\\') &&
+      options.fileExists?.(candidateFilePath)
+    ) {
+      return { filePath: candidateFilePath, functionName };
+    }
+    if (
       isJavascriptFile(candidateFilePath) &&
       functionName.length > 0 &&
       !functionName.includes('\\')
@@ -177,7 +190,10 @@ export function parseExecutableFileReference(
   }
   const rubyReference =
     options.includeRuby === false ? undefined : parseRubyFileReference(filePath);
-  const pythonCandidate = parsePythonFileReference(filePath, { includeRuby: false });
+  const pythonCandidate = parsePythonFileReference(filePath, {
+    includeRuby: false,
+    fileExists: options.fileExists,
+  });
   if (options.fileExists) {
     const pythonExists =
       pythonCandidate !== undefined && options.fileExists(pythonCandidate.filePath);

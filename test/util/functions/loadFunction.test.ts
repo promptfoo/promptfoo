@@ -9,6 +9,7 @@ import {
   functionCache,
   loadFunction,
   parseFileUrl,
+  parsePromptScriptPath,
 } from '../../../src/util/functions/loadFunction';
 import { setupTempFiles } from '../tempFiles';
 
@@ -256,6 +257,38 @@ it('should apply file-aware parsing when the base path is empty', () => {
     expect(parseFileUrl('file://config.cjs:backup.py:get_config', { basePath: '' })).toEqual({
       filePath: 'config.cjs:backup.py',
       functionName: 'get_config',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should preserve an existing literal Python prompt filename containing #', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) => path.basename(String(filePath)) === 'prompt#1.py');
+  try {
+    expect(parsePromptScriptPath('prompt#1.py:create_prompt', '/configs')).toEqual({
+      filePath: 'prompt#1.py',
+      functionName: 'create_prompt',
+    });
+    expect(parseFileUrl('file://prompt#1.py:create_prompt', { basePath: '/configs' })).toEqual({
+      filePath: 'prompt#1.py',
+      functionName: 'create_prompt',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should prefer an existing Go script before a JavaScript fallback selector', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) => path.basename(String(filePath)) === 'provider.cjs:backup.go');
+  try {
+    expect(parsePromptScriptPath('provider.cjs:backup.go:CallApi', '/configs')).toEqual({
+      filePath: 'provider.cjs:backup.go',
+      functionName: 'CallApi',
     });
   } finally {
     existsSpy.mockRestore();

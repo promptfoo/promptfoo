@@ -139,6 +139,7 @@ export function parseFileUrl(
 /** Prompts and script providers can also select functions in Go and Ruby files. */
 export function parsePromptScriptPath(reference: string, basePath?: string) {
   const parsed = parseExecutableFileReference(reference, {
+    includeGo: true,
     fileExists:
       basePath === undefined
         ? undefined
