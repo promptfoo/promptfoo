@@ -35,7 +35,8 @@ This example requires:
 ### Chat Models
 
 - **Mistral Medium 3.5** (`mistral-medium-latest` / `mistral-medium-3-5`): Text, vision, and reasoning model
-- **Mistral Large 3** (`mistral-large-latest` → `mistral-large-2512`): Text and vision model
+- **Mistral Large 4** (`mistral-large-latest` → `mistral-large-4-0`) supports text, vision, and reasoning.
+- **Mistral 5 Flash** (`mistral-5-0-flash`) is used in the code generation example.
 - **Mistral Small 4** (`mistral-small-latest` → `mistral-small-2603`): Text, vision, and reasoning model
 
 ### Evaluation Models
@@ -68,7 +69,7 @@ This example includes multiple configuration files for different use cases:
 ### Model Capabilities
 
 - **`promptfooconfig.comparison.yaml`** - Compare the configured Mistral reasoning and chat models
-- **`promptfooconfig.code-generation.yaml`** - Multi-language programming with Codestral
+- **`promptfooconfig.code-generation.yaml`** - Code generation with Mistral 5 Flash
 - **`promptfooconfig.multimodal.yaml`** - Vision and text processing
 
 ### Advanced Features

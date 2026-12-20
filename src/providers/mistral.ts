@@ -12,7 +12,7 @@ import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
 import { resolveProviderEnv } from './env';
-import { calculateCost, getRequestTimeoutMs, parseChatPrompt } from './shared';
+import { clampCachedTokens, getRequestTimeoutMs, parseChatPrompt } from './shared';
 
 import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
@@ -25,8 +25,19 @@ import type {
   TokenUsage,
 } from '../types/index';
 
-function modelsWithCost(ids: string[], cost: { input: number; output: number }) {
-  return ids.map((id) => ({ id, cost: { ...cost } }));
+// Standard USD per million tokens: https://docs.mistral.ai/inference/pricing?currency=usd
+function modelsWithCost(
+  ids: string[],
+  rates: { input: number; output: number; cache_read?: number },
+) {
+  return ids.map((id) => ({
+    id,
+    cost: {
+      input: rates.input / 1e6,
+      output: rates.output / 1e6,
+      ...(rates.cache_read !== undefined && { cache_read: rates.cache_read / 1e6 }),
+    },
+  }));
 }
 
 function getMistralApiUrl(
@@ -48,48 +59,49 @@ function getMistralApiUrl(
     : defaultUrl;
 }
 
+// https://docs.mistral.ai/models/voxtral-small-25-07
+const VOXTRAL_SMALL_IDS = ['voxtral-small-2507', 'voxtral-small-25-07', 'voxtral-small-latest'];
+
 const MISTRAL_CHAT_MODELS = [
-  // Z.ai GLM 5.3 hosted by Mistral: https://docs.mistral.ai/models/zai-glm-5-3
-  ...modelsWithCost(['zai-glm-5-3'], {
-    input: 1.4 / 1000000,
-    output: 4.4 / 1000000,
+  ...modelsWithCost(['mistral-5-nano', 'mistral-5-0-nano'], {
+    input: 0.105,
+    cache_read: 0.0125,
+    output: 0.3,
   }),
+  ...modelsWithCost(['mistral-5-flash', 'mistral-5-0-flash'], {
+    input: 0.21,
+    cache_read: 0.025,
+    output: 0.6,
+  }),
+  ...modelsWithCost(
+    ['mistral-large', 'mistral-large-latest', 'mistral-large-4', 'mistral-large-4-0'],
+    { input: 0.7, cache_read: 0.07, output: 2.1 },
+  ),
+  ...modelsWithCost(['zai-glm-5-4'], { input: 1.4, cache_read: 0.18, output: 4.4 }),
+  ...modelsWithCost(['zai-glm-5-3-flash'], { input: 0.15, cache_read: 0.03, output: 0.5 }),
+  ...modelsWithCost(['zai-glm-5-3'], { input: 1.4, cache_read: 0.14, output: 4.4 }),
+  ...modelsWithCost(['deepseek-v4-1-flash-1017'], { input: 0.3, cache_read: 0.007, output: 1.2 }),
   ...modelsWithCost(['open-mistral-7b', 'mistral-tiny', 'mistral-tiny-2312'], {
-    input: 0.25 / 1000000,
-    output: 0.25 / 1000000,
+    input: 0.25,
+    output: 0.25,
   }),
   // Mistral NeMo (deprecated 2026-05-22) — retained for historical cost scoring.
   ...modelsWithCost(
     ['open-mistral-nemo', 'open-mistral-nemo-2407', 'mistral-tiny-2407', 'mistral-tiny-latest'],
-    {
-      input: 0.15 / 1000000,
-      output: 0.15 / 1000000,
-    },
+    { input: 0.15, output: 0.15 },
   ),
-  ...modelsWithCost(['mistral-small-2402'], {
-    input: 1 / 1000000,
-    output: 3 / 1000000,
-  }),
+  ...modelsWithCost(['mistral-small-2402'], { input: 1, output: 3 }),
   // Mistral Small 3.2 (deprecated 2026-04-30) — historical pricing for cached results
-  ...modelsWithCost(['mistral-small-2506'], {
-    input: 0.1 / 1000000,
-    output: 0.3 / 1000000,
-  }),
+  ...modelsWithCost(['mistral-small-2506'], { input: 0.1, output: 0.3 }),
   // Mistral Small 4 — `mistral-small-latest` resolves to `mistral-small-2603`.
-  ...modelsWithCost(['mistral-small-2603', 'mistral-small-latest'], {
-    input: 0.15 / 1000000,
-    output: 0.6 / 1000000,
+  ...modelsWithCost(['mistral-small-2603', 'mistral-small-latest', 'mistral-small-4-0-26-03'], {
+    input: 0.15,
+    output: 0.6,
   }),
   // Mistral Medium 1 (retired) — historical pricing for cached results.
-  ...modelsWithCost(['mistral-medium-2312'], {
-    input: 2.7 / 1000000,
-    output: 8.1 / 1000000,
-  }),
+  ...modelsWithCost(['mistral-medium-2312'], { input: 2.7, output: 8.1 }),
   // Mistral Medium 3 / 3.1 (deprecated) — historical pricing for cached results
-  ...modelsWithCost(['mistral-medium-2505', 'mistral-medium-2508'], {
-    input: 0.4 / 1000000,
-    output: 2 / 1000000,
-  }),
+  ...modelsWithCost(['mistral-medium-2505', 'mistral-medium-2508'], { input: 0.4, output: 2 }),
   // Mistral Medium 3.5 published aliases plus compatibility IDs retained from
   // live API/catalog verification for existing configs and cached-result costs.
   ...modelsWithCost(
@@ -101,47 +113,26 @@ const MISTRAL_CHAT_MODELS = [
       'mistral-medium-3.5',
       'mistral-medium-2604',
     ],
-    {
-      input: 1.5 / 1000000,
-      output: 7.5 / 1000000,
-    },
+    { input: 1.5, output: 7.5 },
   ),
-  ...modelsWithCost(['mistral-large-2402'], {
-    input: 4 / 1000000,
-    output: 12 / 1000000,
-  }),
-  ...modelsWithCost(['mistral-large-2407'], {
-    input: 3 / 1000000,
-    output: 9 / 1000000,
-  }),
-  ...modelsWithCost(['mistral-large-2512', 'mistral-large-latest'], {
-    input: 0.5 / 1000000,
-    output: 1.5 / 1000000,
-  }),
-  ...modelsWithCost(['codestral-2405'], {
-    input: 1 / 1000000,
-    output: 3 / 1000000,
-  }),
+  ...modelsWithCost(['mistral-large-2402'], { input: 4, output: 12 }),
+  ...modelsWithCost(['mistral-large-2407'], { input: 3, output: 9 }),
+  ...modelsWithCost(['mistral-large-2512'], { input: 0.5, output: 1.5 }),
+  ...modelsWithCost(['codestral-2405'], { input: 1, output: 3 }),
   // Codestral — also aliased by the Mistral Code product ids
   ...modelsWithCost(
     ['codestral-2508', 'codestral-latest', 'mistral-code-latest', 'mistral-code-fim-latest'],
-    {
-      input: 0.3 / 1000000,
-      output: 0.9 / 1000000,
-    },
+    { input: 0.3, output: 0.9 },
   ),
   ...modelsWithCost(['codestral-mamba-2407', 'open-codestral-mamba', 'codestral-mamba-latest'], {
-    input: 0.25 / 1000000,
-    output: 0.25 / 1000000,
+    input: 0.25,
+    output: 0.25,
   }),
   ...modelsWithCost(['open-mixtral-8x7b', 'mistral-small', 'mistral-small-2312'], {
-    input: 0.7 / 1000000,
-    output: 0.7 / 1000000,
+    input: 0.7,
+    output: 0.7,
   }),
-  ...modelsWithCost(['open-mixtral-8x22b', 'open-mixtral-8x22b-2404'], {
-    input: 2 / 1000000,
-    output: 6 / 1000000,
-  }),
+  ...modelsWithCost(['open-mixtral-8x22b', 'open-mixtral-8x22b-2404'], { input: 2, output: 6 }),
   // Magistral Small standalone reasoning snapshots. The deprecated
   // `magistral-small-latest` alias still resolves to the 2509 snapshot.
   ...modelsWithCost(
@@ -151,10 +142,7 @@ const MISTRAL_CHAT_MODELS = [
       'magistral-small-2509',
       'magistral-small-latest',
     ],
-    {
-      input: 0.5 / 1000000,
-      output: 1.5 / 1000000,
-    },
+    { input: 0.5, output: 1.5 },
   ),
   ...modelsWithCost(
     [
@@ -163,57 +151,27 @@ const MISTRAL_CHAT_MODELS = [
       'magistral-medium-2509',
       'magistral-medium-latest',
     ],
-    {
-      input: 2 / 1000000,
-      output: 5 / 1000000,
-    },
+    { input: 2, output: 5 },
   ),
-  ...modelsWithCost(['ministral-3b-2512', 'ministral-3b-latest'], {
-    input: 0.1 / 1000000,
-    output: 0.1 / 1000000,
-  }),
-  ...modelsWithCost(['ministral-8b-2512', 'ministral-8b-latest'], {
-    input: 0.15 / 1000000,
-    output: 0.15 / 1000000,
-  }),
-  ...modelsWithCost(['ministral-14b-2512', 'ministral-14b-latest'], {
-    input: 0.2 / 1000000,
-    output: 0.2 / 1000000,
-  }),
+  ...modelsWithCost(['ministral-3b-2512', 'ministral-3b-latest'], { input: 0.1, output: 0.1 }),
+  ...modelsWithCost(['ministral-8b-2512', 'ministral-8b-latest'], { input: 0.15, output: 0.15 }),
+  ...modelsWithCost(['ministral-14b-2512', 'ministral-14b-latest'], { input: 0.2, output: 0.2 }),
   // Leanstral 1.5 public preview (retires 2026-09-30).
-  ...modelsWithCost(['labs-leanstral-1-5'], {
-    input: 0,
-    output: 0,
-  }),
+  ...modelsWithCost(['labs-leanstral-1-5'], { input: 0, output: 0 }),
   // Voxtral Small token pricing. Mistral bills audio input separately per minute.
-  ...modelsWithCost(['voxtral-small-2507'], {
-    input: 0.1 / 1000000,
-    output: 0.4 / 1000000,
-  }),
+  ...modelsWithCost(VOXTRAL_SMALL_IDS, { input: 0.1, output: 0.3 }),
   // Devstral 2 (deprecated 2026-05-22) — retained for historical cost scoring.
   ...modelsWithCost(
     ['devstral-2512', 'devstral-latest', 'devstral-medium-latest', 'mistral-code-agent-latest'],
-    {
-      input: 0.4 / 1000000,
-      output: 2 / 1000000,
-    },
+    { input: 0.4, output: 2 },
   ),
   // Legacy multimodal model
-  ...modelsWithCost(['pixtral-12b'], {
-    input: 0.15 / 1000000,
-    output: 0.15 / 1000000,
-  }),
+  ...modelsWithCost(['pixtral-12b'], { input: 0.15, output: 0.15 }),
 ];
 
 const MISTRAL_EMBEDDING_MODELS = [
-  ...modelsWithCost(['mistral-embed', 'mistral-embed-2312'], {
-    input: 0.1 / 1000000,
-    output: 0.1 / 1000000,
-  }),
-  ...modelsWithCost(['codestral-embed', 'codestral-embed-2505'], {
-    input: 0.15 / 1000000,
-    output: 0.15 / 1000000,
-  }),
+  ...modelsWithCost(['mistral-embed', 'mistral-embed-2312'], { input: 0.1, output: 0.1 }),
+  ...modelsWithCost(['codestral-embed', 'codestral-embed-2505'], { input: 0.15, output: 0.15 }),
 ];
 
 interface MistralChatCompletionOptions {
@@ -249,13 +207,14 @@ interface MistralChatCompletionOptions {
         };
       };
   prompt_mode?: 'reasoning' | null;
-  reasoning_effort?: 'high' | 'none';
+  reasoning_effort?: 'none' | 'low' | 'medium' | 'high' | 'max';
   prompt_cache_key?: string;
   prediction?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;
   guardrails?: Array<Record<string, unknown>> | null;
   cost?: number;
   inputCost?: number;
+  cacheReadCost?: number;
   outputCost?: number;
 }
 
@@ -342,7 +301,7 @@ function getMistralRequestMetadata(params: {
   safe_prompt?: boolean;
   random_seed?: number | null;
   prompt_mode?: 'reasoning' | null;
-  reasoning_effort?: 'high' | 'none';
+  reasoning_effort?: MistralChatCompletionOptions['reasoning_effort'];
   prediction?: unknown;
   metadata?: unknown;
   guardrails?: unknown;
@@ -484,22 +443,44 @@ function normalizeMistralContent(content: unknown): MistralNormalizedContent {
   return textChunks.length > 0 ? textChunks.join('') : content;
 }
 
+const MISTRAL_COSTS = new Map(
+  [...MISTRAL_CHAT_MODELS, ...MISTRAL_EMBEDDING_MODELS].map(({ id, cost }) => [id, cost]),
+);
+
 function calculateMistralCost(
   modelName: string,
   config: MistralChatCompletionOptions,
   promptTokens?: number,
   completionTokens?: number,
   promptAudioSeconds?: unknown,
+  cachedInputTokens = 0,
 ): number | undefined {
-  const tokenCost = calculateCost(modelName, config, promptTokens, completionTokens, [
-    ...MISTRAL_CHAT_MODELS,
-    ...MISTRAL_EMBEDDING_MODELS,
-  ]);
-  if (modelName !== 'voxtral-small-2507' || promptAudioSeconds == null) {
+  const rates = MISTRAL_COSTS.get(modelName);
+  const input = config.inputCost ?? config.cost ?? rates?.input;
+  const output = config.outputCost ?? config.cost ?? rates?.output;
+  if (
+    input === undefined ||
+    output === undefined ||
+    promptTokens === undefined ||
+    completionTokens === undefined ||
+    !Number.isFinite(promptTokens) ||
+    !Number.isFinite(completionTokens) ||
+    promptTokens < 0 ||
+    completionTokens < 0
+  ) {
+    return undefined;
+  }
+
+  const cacheRead =
+    config.cacheReadCost ?? config.inputCost ?? config.cost ?? rates?.cache_read ?? input;
+  const tokenCost =
+    (promptTokens - cachedInputTokens) * input +
+    cachedInputTokens * cacheRead +
+    completionTokens * output;
+  if (!VOXTRAL_SMALL_IDS.includes(modelName) || promptAudioSeconds == null) {
     return tokenCost;
   }
   if (
-    tokenCost === undefined ||
     typeof promptAudioSeconds !== 'number' ||
     !Number.isFinite(promptAudioSeconds) ||
     promptAudioSeconds < 0
@@ -695,10 +676,19 @@ export class MistralChatCompletionProvider implements ApiProvider {
       output = normalizedContent;
     }
 
+    // Mistral includes its prompt-cache hits in prompt_tokens.
+    const cachedInputTokens = clampCachedTokens(
+      data.usage?.prompt_tokens_details?.cached_tokens,
+      data.usage?.prompt_tokens ?? 0,
+    );
+    const tokenUsage = getTokenUsage(data, cached);
+    if (cachedInputTokens > 0) {
+      tokenUsage.completionDetails = { cacheReadInputTokens: cachedInputTokens };
+    }
     const result: ProviderResponse = {
       output,
       ...(finishReason && { finishReason }),
-      tokenUsage: getTokenUsage(data, cached),
+      tokenUsage,
       cached,
       cost: calculateMistralCost(
         this.modelName,
@@ -706,6 +696,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
         data.usage?.prompt_tokens,
         data.usage?.completion_tokens,
         data.usage?.prompt_audio_seconds,
+        cachedInputTokens,
       ),
       ...(data.choices.length > 1 && {
         metadata: {

@@ -17,9 +17,21 @@ keywords:
 
 # Mistral AI
 
-Use the [Mistral AI API](https://docs.mistral.ai/api/) for chat, reasoning, code generation, and image understanding. Check [Mistral's model catalog](https://docs.mistral.ai/getting-started/models/) for capabilities and availability.
+Use `mistral:<model-id>` to call the [Mistral chat API](https://docs.mistral.ai/api/). For example, compare the two [Mistral 5 public previews](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview) with a single prompt.
 
-For Mistral-hosted [Z.ai GLM 5.3](https://docs.mistral.ai/models/zai-glm-5-3), use `mistral:zai-glm-5-3`. Promptfoo includes standard input and output pricing for this model.
+```yaml title="promptfooconfig.yaml"
+providers:
+  - mistral:mistral-5-0-nano
+  - mistral:mistral-5-0-flash
+prompts:
+  - 'Translate "{{word}}" into French. Return only the translation.'
+tests:
+  - vars:
+      word: apple
+    assert:
+      - type: icontains
+        value: pomme
+```
 
 ## API Key
 
@@ -52,8 +64,7 @@ providers:
       presence_penalty: 0.1 # Encourage diversity
       stop: ['END'] # Optional stop sequence(s)
       n: 1 # Number of completions
-      reasoning_effort: high # high | none on adjustable reasoning models
-      prompt_mode: reasoning # reasoning | null on native reasoning models
+      reasoning_effort: high # Accepted levels depend on the model
       prompt_cache_key: shared-prefix # Reuse Mistral's server-side prompt cache across requests
 ```
 
@@ -107,10 +118,10 @@ providers:
 
 ### Advanced Model Configuration
 
-````yaml
+```yaml
 providers:
   # Adjustable reasoning on a current general-purpose model
-  - id: mistral:mistral-medium-3-5
+  - id: mistral:mistral-large-4-0
     config:
       reasoning_effort: high
       response_format:
@@ -124,18 +135,11 @@ providers:
                 type: string
             required: [answer]
 
-  # Code generation with FIM support
-  - id: mistral:codestral-latest
+  # Code generation
+  - id: mistral:mistral-5-0-flash
     config:
-      temperature: 0.2 # Low for consistent code
+      reasoning_effort: high
       max_tokens: 8000
-      stop: ['```'] # Stop at code block end
-
-  # Current multimodal configuration
-  - id: mistral:mistral-large-2512
-    config:
-      temperature: 0.5
-      max_tokens: 2000
 
   # Recommended inline guardrails
   - id: mistral:mistral-small-latest
@@ -147,7 +151,7 @@ providers:
               sexual: 0.1
             ignore_other_categories: false
             action: block
-````
+```
 
 :::note
 
@@ -165,57 +169,32 @@ Mistral's `config.guardrails` field enables upstream inline input guardrails, bu
 
 ## Model Selection
 
-You can specify which Mistral model to use in your configuration. Mistral adds and retires
-models regularly, so use its [model overview](https://docs.mistral.ai/models/overview) as the
-source of truth for availability and pricing.
+Promptfoo forwards the ID to Mistral even when it warns that the model is unknown. Check [Mistral's catalog](https://docs.mistral.ai/models) for availability.
 
 ### Chat Models
 
 #### Current Models
 
-| Model                   | Context | Capabilities             | Best For                               |
-| ----------------------- | ------- | ------------------------ | -------------------------------------- |
-| `mistral-medium-latest` | 256k    | Text, vision, reasoning¹ | Agentic and coding-heavy workloads     |
-| `mistral-large-latest`  | 256k    | Text, vision             | General-purpose multimodal tasks       |
-| `mistral-small-latest`  | 256k    | Text, vision, reasoning¹ | Hybrid instruct, reasoning, and coding |
-| `codestral-latest`      | 128k    | Code, FIM                | Code generation and completion         |
-| `labs-leanstral-1-5`    | 256k    | Text, tools              | Lean 4 proof engineering               |
-| `voxtral-small-2507`    | 32k     | Text, audio              | Audio-aware chat                       |
-| `ministral-14b-latest`  | 256k    | Text, vision             | Compact multimodal deployments         |
-| `ministral-8b-latest`   | 256k    | Text, vision             | Efficient on-prem/edge deployments     |
-| `ministral-3b-latest`   | 256k    | Text, vision             | Smallest multimodal deployments        |
+Mistral 5 Nano and Flash accept text and images, support tools and structured outputs, and have a 1M-token context window. Nano has lower token prices. Flash is designed for coding and agent tasks. For long reasoning responses, raise `max_tokens` above Promptfoo's default of 1,024.
 
-¹ Enable adjustable reasoning with `reasoning_effort: high`.
-
-Leanstral 1.5 is scheduled to retire September 30, 2026. For [Voxtral Small](https://docs.mistral.ai/models/voxtral-small-25-07), Promptfoo adds audio charges when the API reports `usage.prompt_audio_seconds`. Without a duration, the estimate covers only text tokens. Token price overrides apply only to the token charges.
-
-:::note Aliases move — pin a snapshot for stability
-
-`*-latest` aliases follow whatever model Mistral currently points them at, so their price and
-behavior track the resolved model. Use a versioned ID such as `mistral-medium-3-5` when you need
-stable pricing and behavior.
-
-:::
+Mistral also hosts third-party models, including `mistral:zai-glm-5-4`, `mistral:zai-glm-5-3`, `mistral:zai-glm-5-3-flash`, and `mistral:deepseek-v4-1-flash-1017`.
 
 #### Model aliases and snapshots
 
-| Published alias                                                      | Resolves to                               |
-| -------------------------------------------------------------------- | ----------------------------------------- |
-| `mistral-medium-latest`, `mistral-medium-3`, `mistral-medium-3-5`    | `mistral-medium-3-5` (Mistral Medium 3.5) |
-| `mistral-large-latest`                                               | `mistral-large-2512` (Mistral Large 3)    |
-| `mistral-small-latest`                                               | `mistral-small-2603` (Mistral Small 4)    |
-| `codestral-latest`, `mistral-code-latest`, `mistral-code-fim-latest` | `codestral-2508` (Codestral)              |
+Use a versioned ID to keep comparisons consistent when aliases change.
 
-For compatibility, promptfoo also cost-scores `mistral-medium`, `mistral-medium-3.5`, and
-`mistral-medium-2604` as Mistral Medium 3.5. The current model card does not publish these IDs,
-but they are retained from live API and catalog verification for existing configs and cached
-results.
+| Model           | Alias                                                      | Versioned ID         |
+| --------------- | ---------------------------------------------------------- | -------------------- |
+| Mistral 5 Nano  | `mistral-5-nano`                                           | `mistral-5-0-nano`   |
+| Mistral 5 Flash | `mistral-5-flash`                                          | `mistral-5-0-flash`  |
+| Mistral Large 4 | `mistral-large`, `mistral-large-4`, `mistral-large-latest` | `mistral-large-4-0`  |
+| Mistral Small 4 | `mistral-small-latest`                                     | `mistral-small-2603` |
 
 <span id="legacy-models-deprecated-or-retired" />
 
 #### Legacy models
 
-Promptfoo retains some older prices for estimating costs from past evals. Retired models reject new requests. Check [Mistral's model catalog](https://docs.mistral.ai/getting-started/models/) before using an older snapshot.
+Mistral lists Codestral, Medium 3.5, and Large 3 as deprecated. Promptfoo keeps historical rates for older snapshots such as `mistral-large-2512`. Check the [catalog](https://docs.mistral.ai/models) for retirement dates.
 
 ### Embedding Models
 
@@ -230,47 +209,28 @@ providers:
   - mistral:embedding:codestral-embed
 ```
 
-Here's an example config that compares different Mistral models:
-
-```yaml
-providers:
-  - mistral:mistral-medium-3-5
-  - mistral:mistral-small-2603
-  - mistral:mistral-large-latest
-```
-
 ## Reasoning Models
 
-Mistral's **Magistral** models are deprecated native-reasoning models.
-`magistral-small-latest` and `magistral-medium-latest` still point to their 2509 snapshots,
-which use tokenized thinking chunks and 128k context windows. For new evals, use Mistral Small 4
-or Mistral Medium 3.5 and enable reasoning with `reasoning_effort`.
+Mistral 5 [Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) and [Flash](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview) offer `low`, `high` (default), and `max` for `reasoning_effort`. For [Mistral Large 4](https://docs.mistral.ai/inference/conversations/reasoning), use `low`, `medium`, or `high`. Small 4 accepts `none` or `high`.
 
-### Key Features of Magistral Models
+<span id="key-features-of-magistral-models" />
+<span id="magistral-model-variants" />
 
-The legacy native-reasoning models emitted model-specific thinking chunks. Do not depend on that
-wire format in new evals; migrate to `reasoning_effort` and assert on the final answer instead.
-
-### Magistral Model Variants
-
-- **Magistral Medium** (`magistral-medium-latest` / `magistral-medium-2509`) — deprecated native reasoning
-- **Magistral Small** (`magistral-small-latest` / `magistral-small-2509`) — deprecated native reasoning
-- **Mistral Small 4** (`mistral-small-latest` / `mistral-small-2603`) — current hybrid model; enable reasoning with `reasoning_effort: high`
+When a reply contains thinking chunks and text, Promptfoo joins the text chunks so assertions can check the final answer. For older Magistral evals, migrate from `prompt_mode` to a model that accepts `reasoning_effort`.
 
 ### Usage Recommendations
 
-For reasoning tasks, set the reasoning effort explicitly:
+To reduce latency on short tasks, lower the reasoning effort.
 
 ```yaml
 providers:
-  - id: mistral:mistral-medium-3-5
+  - id: mistral:mistral-5-0-nano
     config:
-      reasoning_effort: high
+      reasoning_effort: low
       max_tokens: 8000
 ```
 
-`n` requests multiple completions where the target model supports them. Mistral notes
-that `mistral-large-2512` does not support `n > 1`.
+`n` requests multiple completions where the target model supports them.
 
 ## Multimodal Capabilities
 
@@ -278,19 +238,25 @@ Mistral offers vision-capable models that can process both text and images:
 
 ### Image Understanding
 
-Use a current multimodal chat model such as `mistral-large-2512`:
+Pass an image URL or a data URL in a chat message.
 
 ```yaml
 providers:
-  - id: mistral:mistral-large-2512
+  - id: mistral:mistral-large-4-0
     config:
       temperature: 0.7
       max_tokens: 1000
 
+prompts:
+  - |
+    [{"role": "user", "content": [
+      {"type": "text", "text": "What do you see in this image?"},
+      {"type": "image_url", "image_url": "{{image}}"}
+    ]}]
+
 tests:
   - vars:
-      prompt: 'What do you see in this image?'
-      image: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD...'
+      image: 'https://example.com/photo.jpg' # Replace with a public image URL
 ```
 
 ### Supported Image Formats
@@ -341,32 +307,11 @@ tests:
 
 ## Code Generation
 
-Mistral's Codestral models excel at code generation across 80+ programming languages:
+Use Mistral 5 Flash to evaluate code generation on the chat endpoint.
 
 ### Fill-in-the-Middle (FIM)
 
-```yaml
-providers:
-  - id: mistral:codestral-latest
-    config:
-      temperature: 0.2
-      max_tokens: 2000
-
-tests:
-  - vars:
-      prompt: |
-        <fim_prefix>def calculate_fibonacci(n):
-            if n <= 1:
-                return n
-        <fim_suffix>
-
-        # Test the function
-        print(calculate_fibonacci(10))
-        <fim_middle>
-    assert:
-      - type: contains
-        value: 'fibonacci'
-```
+The native chat provider sends requests to `/chat/completions`. For a dedicated infill endpoint, use the [HTTP provider](/docs/providers/http).
 
 ### Code Generation Examples
 
@@ -400,9 +345,9 @@ tests:
 description: 'Compare reasoning capabilities across Mistral models'
 
 providers:
-  - mistral:mistral-medium-3-5
-  - mistral:mistral-small-2603
-  - mistral:mistral-large-latest
+  - mistral:mistral-large-4-0
+  - mistral:mistral-5-0-flash
+  - mistral:mistral-5-0-nano
 
 prompts:
   - 'Solve this step by step: {{problem}}'
@@ -419,13 +364,13 @@ tests:
 
 ````yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'AI-powered code review using Codestral'
+description: 'Code review using Mistral 5 Flash'
 
 providers:
-  - id: mistral:codestral-latest
+  - id: mistral:mistral-5-0-flash
     config:
-      temperature: 0.3
-      max_tokens: 1500
+      reasoning_effort: low
+      max_tokens: 8000
 
 prompts:
   - |
@@ -463,24 +408,26 @@ tests:
 description: 'Analyze documents with text and images'
 
 providers:
-  - id: mistral:mistral-large-2512
+  - id: mistral:mistral-large-4-0
     config:
       temperature: 0.5
       max_tokens: 2000
 
+prompts:
+  - |
+    [{"role": "user", "content": [
+      {"type": "text", "text": "Summarize the data and charts in this report."},
+      {"type": "image_url", "image_url": "{{image_url}}"}
+    ]}]
+
 tests:
   - vars:
-      prompt: |
-        Analyze this document image and:
-        1. Extract key information
-        2. Summarize main points
-        3. Identify any data or charts
-      image_url: 'https://example.com/financial-report.png'
+      image_url: 'https://example.com/financial-report.png' # Replace with your report image
     assert:
       - type: llm-rubric
         value: 'Accurately extracts text and data from the document image'
-      - type: length
-        min: 200
+      - type: javascript
+        value: output.length >= 200
 ```
 
 ## Authentication & Setup
@@ -517,24 +464,30 @@ export MISTRAL_API_HOST="api.mistral.ai"
 
 ### Model Selection Guide
 
-| Use Case                   | Recommended Model    | Why                         |
-| -------------------------- | -------------------- | --------------------------- |
-| **Lower-cost comparisons** | `mistral-small-2603` | Lower listed token price    |
-| **Complex reasoning**      | `mistral-medium-3-5` | Adjustable reasoning effort |
-| **Code generation**        | `codestral-latest`   | Specialized for programming |
-| **Vision tasks**           | `mistral-large-2512` | Current multimodal model    |
+| Use Case                   | Recommended Model   | Why                         |
+| -------------------------- | ------------------- | --------------------------- |
+| **Lower-cost comparisons** | `mistral-5-0-nano`  | Lower listed token price    |
+| **Complex reasoning**      | `mistral-large-4-0` | Adjustable reasoning effort |
+| **Code generation**        | `mistral-5-0-flash` | Coding and tool use         |
+| **Vision tasks**           | `mistral-large-4-0` | Current multimodal model    |
 
 ### Context Window Optimization
 
 ```yaml
 providers:
-  - id: mistral:mistral-medium-3-5
+  - id: mistral:mistral-large-4-0
     config:
-      max_tokens: 8000 # Leave room for 256k input context
+      max_tokens: 8000
       temperature: 0.7
 ```
 
 ### Cost Management
+
+Promptfoo estimates costs at [standard USD prices](https://docs.mistral.ai/inference/pricing?currency=usd), excluding regional surcharges. It applies the cached input price when available and when Mistral reports `usage.prompt_tokens_details.cached_tokens`.
+
+To price an unlisted model or override the defaults, set `inputCost` and `outputCost` in USD per token, or set `cost` for both. Overriding the input rate also changes the cached input rate unless you set `cacheReadCost`.
+
+For [Voxtral Small](https://docs.mistral.ai/models/voxtral-small-25-07), Promptfoo adds audio charges when Mistral reports `usage.prompt_audio_seconds`. Overrides apply only to the token charges.
 
 ```yaml
 # Monitor costs across models
@@ -599,7 +552,7 @@ Error: Context length exceeded
 
 ```yaml
 providers:
-  - id: mistral:mistral-medium-latest # 256k context
+  - id: mistral:mistral-large-4-0 # 1M context
     config:
       max_tokens: 4000 # Leave room for input
 ```
@@ -663,13 +616,13 @@ npx promptfoo@latest init --example mistral
 
 **Individual Examples:**
 
-- **[AIME2024 Mathematical Reasoning](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.aime2024.yaml)** - Evaluate Magistral models on advanced mathematical competition problems
-- **[Model Comparison](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.comparison.yaml)** - Compare reasoning across Magistral and traditional models
+- **[AIME2024 Mathematical Reasoning](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.aime2024.yaml)** - Evaluate Mistral models on advanced mathematical competition problems
+- **[Model Comparison](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.comparison.yaml)** - Compare reasoning across Mistral models
 - **[Function Calling](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.tool-use.yaml)** - Demonstrate tool use and function calling
 - **[JSON Mode](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.json-mode.yaml)** - Structured output generation
-- **[Code Generation](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.code-generation.yaml)** - Multi-language code generation with Codestral
+- **[Code Generation](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.code-generation.yaml)** - Code generation with Mistral 5 Flash
 - **[Reasoning Tasks](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.reasoning.yaml)** - Advanced step-by-step problem solving
-- **[Multimodal](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.multimodal.yaml)** - Vision capabilities with a current multimodal model (`mistral-large-2512`)
+- **[Multimodal](https://github.com/promptfoo/promptfoo/blob/main/examples/mistral/promptfooconfig.multimodal.yaml)** - Text prompts about images with Mistral Large 4
 
 ### Quick Start
 
@@ -677,7 +630,7 @@ npx promptfoo@latest init --example mistral
 # Try the basic comparison
 npx promptfoo@latest eval -c https://raw.githubusercontent.com/promptfoo/promptfoo/main/examples/mistral/promptfooconfig.comparison.yaml
 
-# Test mathematical reasoning with Magistral models
+# Test mathematical reasoning with Mistral models
 npx promptfoo@latest eval -c https://raw.githubusercontent.com/promptfoo/promptfoo/main/examples/mistral/promptfooconfig.aime2024.yaml
 
 # Test reasoning capabilities
