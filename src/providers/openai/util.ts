@@ -3,10 +3,9 @@ import { InvalidToolCallError } from '../../contracts/providers';
 import logger from '../../logger';
 import { buildHttpRateLimitError } from '../../util/fetch';
 import { getAjv, safeJsonStringify } from '../../util/json';
-import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
 import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
-import { calculateCost } from '../shared';
+import { calculateCost, isSafeCost, isSafeTokenCount } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { prepareOpenAiFunctions } from './prepare';
 

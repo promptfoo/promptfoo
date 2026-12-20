@@ -1,8 +1,8 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
-import { isSafeCost } from '../util/numeric';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { isSafeCost } from './shared';
 
 import type {
   ApiProvider,
