@@ -437,9 +437,23 @@ export const providerMap: ProviderFactory[] = [
   },
   {
     test: (providerPath: string) => providerPath === 'throng' || providerPath.startsWith('throng:'),
-    create: async (providerPath: string) => {
+    create: async (providerPath: string, providerOptions: ProviderOptions) => {
       const { ThrongProvider } = await import('./throng');
-      return new ThrongProvider(providerPath, throngRootAtStartup, getProcessEnv);
+      return new ThrongProvider(providerPath, throngRootAtStartup, () => {
+        // Only carry Ollama settings from the eval into the child processes.
+        // Checkout consent and executable lookup must stay under operator control.
+        const env: NodeJS.ProcessEnv = {
+          ...getProcessEnv(),
+          PROMPTFOO_THRONG_ROOT: throngRootAtStartup,
+        };
+        for (const key of ['OLLAMA_HOST', 'THRONG_OLLAMA_THINK'] as const) {
+          const value = getProviderEnvString(providerOptions.env, key) ?? getEnvString(key);
+          if (value !== undefined) {
+            env[key] = value;
+          }
+        }
+        return env;
+      });
     },
   },
   createScriptBasedProviderFactory('exec', null, ScriptCompletionProvider),

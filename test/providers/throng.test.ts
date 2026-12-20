@@ -77,7 +77,10 @@ describe('Throng plan evaluation', () => {
         expect(process.env.PROMPTFOO_THRONG_ROOT).toBe(folder);
         // Provider loading after setupEnv must still consult the original invocation.
         const { loadApiProvider } = await import('../../src/providers');
-        const actual = await loadApiProvider(id);
+        const actual = await loadApiProvider(id, {
+          env: { PROMPTFOO_THRONG_ROOT: folder },
+          options: { env: { PROMPTFOO_THRONG_ROOT: folder } },
+        });
         execute.mockImplementation((_cmd, _args, _opts, callback) => {
           callback(null, '{"type":"result","exit_code":0,"outcome":{"text":"plan"}}');
           return {};
@@ -116,6 +119,51 @@ describe('Throng plan evaluation', () => {
     }
     expect(execute.mock.calls[0][1]).toContain(root);
     expect(process.env.OLLAMA_HOST).not.toBe(endpoint);
+  });
+
+  it('applies suite and provider Ollama settings without exporting arbitrary eval variables', async () => {
+    freshInvocation(root);
+    vi.stubEnv('OLLAMA_HOST', 'http://localhost:1111');
+    const { loadApiProvider } = await import('../../src/providers');
+    const { default: cliState } = await import('../../src/cliState');
+    const env = {
+      OLLAMA_HOST: 'http://localhost:2222',
+      THRONG_OLLAMA_THINK: '1',
+      PROMPTFOO_THRONG_ROOT: path.join(root, 'from-suite'),
+      PATH: 'from-suite',
+    };
+    const suite = await loadApiProvider(id, { env });
+    const scoped = await loadApiProvider(id, {
+      env,
+      options: {
+        env: {
+          OLLAMA_HOST: 'http://localhost:3333',
+          PROMPTFOO_THRONG_ROOT: path.join(root, 'from-provider'),
+          PATH: 'from-provider',
+        },
+      },
+    });
+    execute.mockImplementation((_cmd, _args, _opts, callback) => {
+      callback(null, '{"type":"result","exit_code":0,"outcome":{"text":"plan"}}');
+      return {};
+    });
+    await cliState.withEnvFileOverrides({ OLLAMA_HOST: 'http://localhost:4444' }, async () => {
+      await scoped.callApi('test');
+      await suite.callApi('test');
+    });
+    expect(execute.mock.calls.map((call) => call[2].env.OLLAMA_HOST)).toEqual([
+      'http://localhost:3333',
+      'http://localhost:2222',
+    ]);
+    for (const call of [...mise.mock.calls, ...execute.mock.calls]) {
+      expect(call[2].env.THRONG_OLLAMA_THINK).toBe('1');
+      expect(call[2].env.PROMPTFOO_THRONG_ROOT).toBe(root);
+      expect(['from-suite', 'from-provider']).not.toContain(call[2].env.PATH);
+    }
+    for (const call of execute.mock.calls) {
+      expect(call[1]).toContain(root);
+    }
+    expect(process.env.OLLAMA_HOST).toBe('http://localhost:1111');
   });
 
   it('does not start an agent when release installation fails', async () => {
