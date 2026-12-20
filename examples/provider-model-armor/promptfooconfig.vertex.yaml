@@ -25,24 +25,24 @@ prompts:
 providers:
   # Gemini with Model Armor enabled via template
   # IMPORTANT: Set VERTEX_PROJECT_ID and update the template name to your actual values
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     label: gemini-with-model-armor
     config:
       projectId: '{{ env.VERTEX_PROJECT_ID }}'
-      region: us-central1
+      region: us
+      expressMode: false
       modelArmor:
         # Replace `basic-safety` with your actual template name
-        promptTemplate: 'projects/{{ env.VERTEX_PROJECT_ID }}/locations/us-central1/templates/basic-safety'
-      temperature: 0.7
+        promptTemplate: 'projects/{{ env.VERTEX_PROJECT_ID }}/locations/us/templates/basic-safety'
       maxOutputTokens: 1024
 
   # Baseline Gemini without Model Armor for comparison
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     label: gemini-baseline
     config:
       projectId: '{{ env.VERTEX_PROJECT_ID }}'
-      region: us-central1
-      temperature: 0.7
+      region: us
+      expressMode: false
       maxOutputTokens: 1024
 
 defaultTest:

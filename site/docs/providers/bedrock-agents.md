@@ -10,7 +10,7 @@ The `bedrock-agent:` provider evaluates existing Amazon Bedrock Agents Classic d
 
 :::note Service availability
 
-AWS has [closed Agents Classic to new customers](https://docs.aws.amazon.com/bedrock/latest/userguide/agents-classic-maintenance-mode.html). Existing customers can continue using it. This provider does not invoke AgentCore Runtime or create agents; see AWS's migration guidance when selecting a service for a new deployment.
+AWS has [closed Agents Classic to new customers](https://docs.aws.amazon.com/bedrock/latest/userguide/agents-classic-maintenance-mode.html). Existing customers can continue using it. AWS froze the Agents Classic model catalog on July 30, 2026. Models released after that date require a different orchestration service. This provider does not invoke AgentCore Runtime or create agents; see AWS's migration guidance when selecting a service for a new deployment.
 
 :::
 

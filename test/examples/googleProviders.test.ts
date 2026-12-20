@@ -50,11 +50,6 @@ describe('Google example provider contracts', () => {
     if (url.endsWith(':embedContent')) {
       return { embedding: { values: [1, 0, 0] } };
     }
-    if (url.endsWith('text-embedding-005:predict')) {
-      return {
-        predictions: [{ embeddings: { values: [1, 0, 0], statistics: { token_count: 2 } } }],
-      };
-    }
     if (!url.endsWith(':generateContent')) {
       throw new Error(`Unexpected example request: ${url}`);
     }
@@ -435,7 +430,7 @@ describe('Google example provider contracts', () => {
       for (const request of embeddingRequests) {
         expect(request.url).toBe(
           vertex
-            ? 'https://us-central1-aiplatform.googleapis.com/v1/projects/example-project/locations/us-central1/publishers/google/models/text-embedding-005:predict'
+            ? 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/google/models/gemini-embedding-2:embedContent'
             : 'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent',
         );
       }

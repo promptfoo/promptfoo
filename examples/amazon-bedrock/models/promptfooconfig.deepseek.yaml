@@ -1,16 +1,15 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Bedrock Deepseek Eval'
+description: 'Bedrock DeepSeek V3.2 Eval'
 
 prompts:
   - 'Write a tweet about {{topic}}'
 
 providers:
-  - id: bedrock:us.deepseek.r1-v1:0
+  - id: bedrock:deepseek.v3.2
     config:
       region: us-west-2
       temperature: 0.7
       max_tokens: 4096
-      showThinking: false
 
 tests:
   - vars:

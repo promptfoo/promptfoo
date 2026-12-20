@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: 'Bedrock Llama Text Models'
 
-# These Legacy profiles require existing model access in your AWS account.
+# These Legacy profiles require existing access. US end of life is March 30, 2027.
 
 prompts:
   - 'Translate to {{language}}: {{input}}'
