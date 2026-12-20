@@ -1,3 +1,6 @@
+import path from 'node:path';
+
+import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import {
@@ -6,11 +9,14 @@ import {
   filterRuntimeVars,
   getTestCaseDeduplicationKey,
 } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
+
+export class InvalidResultsFileError extends Error {}
 
 /**
  * Predicate function for filtering test results
@@ -72,12 +78,25 @@ export async function filterTestsByResults(
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
   let results: { results: EvaluateResult[] };
+  const json = pathOrId.toLowerCase().endsWith('.json');
   try {
-    if (pathOrId.endsWith('.json')) {
-      const output = await readOutput(pathOrId);
-      results = output.results;
+    // Only mixed-case JSON names can be both reports and stored IDs.
+    let useFile = pathOrId.endsWith('.json');
+    if (json && !useFile) {
+      const explicit =
+        path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+      useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+    }
+    const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
+    if (json && !eval_) {
+      results = readOutput(pathOrId).results;
+      if (
+        !Array.isArray(results?.results) ||
+        results.results.some((row) => typeof row?.success !== 'boolean')
+      ) {
+        throw new Error('Invalid results array');
+      }
     } else {
-      const eval_ = await Eval.findById(pathOrId);
       if (!eval_) {
         logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
         return [];
@@ -91,6 +110,11 @@ export async function filterTestsByResults(
       }
     }
   } catch (error) {
+    if (json) {
+      throw new InvalidResultsFileError(
+        `Could not load evaluation results from "${pathOrId}". Provide a readable Promptfoo JSON export.`,
+      );
+    }
     logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
     return [];
   }

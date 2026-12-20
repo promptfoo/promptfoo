@@ -5,9 +5,10 @@ prompts:
   - 'Answer with only the capital city of {{country}}.'
 
 providers:
-  - id: vertex:responses:gpt-6-luna
+  - id: vertex:gpt-6-luna
     config:
       projectId: '{{env.GOOGLE_CLOUD_PROJECT}}'
+      region: global
       max_output_tokens: 1024
       reasoning:
         effort: low
