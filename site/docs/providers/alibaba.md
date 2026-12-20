@@ -37,17 +37,29 @@ The default endpoint is `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`
 
 ## Supported Models
 
+<a id="qwen-25-series" />
+<a id="qwen-2-series" />
+<a id="qwen-15-series" />
+<a id="qwen-3-open-source-models" />
+
 Choose a Chat Completions or text embedding model from [your region’s catalog](https://www.alibabacloud.com/help/en/model-studio/models). Promptfoo forwards the ID to DashScope, including dated releases and third-party models.
 
 ### Qwen 4
+
+<a id="reasoning--research" />
+<a id="coding--math" />
 
 Use `alibaba:qwen4-max` or `alibaba:qwen4-35b-a3b` for chat. Both support a 1M-token context and tool calling. In the example above, `omitDefaults` skips the default 1,024-token output limit and zero temperature. Explicit settings and environment overrides still apply. `showThinking: false` grades only the final answer.
 
 ### Qwen 3 Flagship
 
+<a id="vision--multimodal" />
+
 For chat, try `qwen3.7-plus` or the lower-cost `qwen3.8-flash`. For images and video, try `qwen3.8-max`.
 
 ### Qwen 3 Omni & Realtime
+
+<a id="audio--speech" />
 
 `alibaba:qwen3.8-omni-flash` accepts text, images, audio, and video and returns text. [Realtime](https://www.alibabacloud.com/help/en/model-studio/omni) and [streaming speech recognition](https://www.alibabacloud.com/help/en/model-studio/qwen-asr-realtime-interaction-process) use separate APIs.
 
