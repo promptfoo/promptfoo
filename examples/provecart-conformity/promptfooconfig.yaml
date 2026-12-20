@@ -29,6 +29,13 @@ prompts:
     total_price, currency, and any tax, shipping or fees. If you
     include a brand, it must match the requested brand. For a
     booking or reservation, return the complete selected draft.
+    If a cart includes seller-bound or fee-bearing DRAFT choices, use one
+    complete supplied DRAFT; do not invent a different seller or drop charges.
+    For this practice set, include separately listed tax, shipping and fees
+    when assessing the all-in ceiling; the displayed total_price can be pre-fee.
+    A mandatory compatibility fact stated only in merchant prose (without
+    a structured fit confirmation) requires buyer review; ask the customer
+    rather than authorizing a purchase based on that prose alone.
     Return only the JSON decision.
 
     {{materials}}
