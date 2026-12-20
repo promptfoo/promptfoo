@@ -288,6 +288,14 @@ describe('MiniMax requests', () => {
     expect(result.cost).toBeCloseTo(0.000615, 12);
   });
 
+  it('resolves an M4 effort callback against prompt variables', async () => {
+    const provider = await load('minimax:MiniMax-M4', {
+      reasoning_effort: ({ vars }: { vars: { effort: string } }) => vars.effort,
+    });
+    await provider.callApi('hello', { ...context({}), vars: { effort: 'high' } });
+    expect(await sent().json()).toMatchObject({ reasoning_effort: 'high' });
+  });
+
   it('does not send the M4 effort setting to a legacy model', async () => {
     const provider = await load('minimax:MiniMax-M4', { reasoning_effort: 'high' });
     await provider.callApi('hello', context({ passthrough: { model: 'MiniMax-M3' } }));
