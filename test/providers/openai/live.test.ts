@@ -203,16 +203,19 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  it.each(['gpt-realtime-1.5', 'gpt-5.6-terra'])(
-    'rejects non-Live model %s on the resolved official endpoint',
-    async (model) => {
-      const p = new OpenAiLiveProvider(model, {
-        config: { apiKey: 'fixture-key', apiBaseUrl: 'https://gateway.example/v1' },
-      });
-      const result = p.callApi('Hi', promptContext({ apiBaseUrl: 'https://api.openai.com/v1' }));
-      await expectRejectedBeforeConnect(result, 'requires a gpt-live-* model');
-    },
-  );
+  it.each([
+    ['gpt-realtime-1.5', 'api.openai.com'],
+    ['gpt-5.6-terra', 'api.openai.com'],
+    ['gpt-5', 'mtls.api.openai.com'],
+    ['gpt-5', 'westus.privatelink.api.openai.com'],
+    ['gpt-5', 'api.openai.com.'],
+  ])('rejects non-Live model %s on the resolved official endpoint %s', async (model, host) => {
+    const p = new OpenAiLiveProvider(model, {
+      config: { apiKey: 'fixture-key', apiBaseUrl: 'https://gateway.example/v1' },
+    });
+    const result = p.callApi('Hi', promptContext({ apiBaseUrl: `https://${host}/v1` }));
+    await expectRejectedBeforeConnect(result, 'requires a gpt-live-* model');
+  });
 
   it.each(['gateway-voice', 'gpt-realtime-1.5'])(
     'allows custom gateway model %s after a prompt endpoint override',
