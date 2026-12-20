@@ -31,7 +31,6 @@ import YamlEditor from '@app/pages/eval-creator/components/YamlEditor';
 import { useRedteamJobStore } from '@app/stores/redteamJobStore';
 import { callApi } from '@app/utils/api';
 import { checkEmailStatus } from '@app/utils/emailVerification';
-import { isFoundationModelProvider } from '@promptfoo/providers/constants';
 import { REDTEAM_DEFAULTS, strategyDisplayNames } from '@promptfoo/redteam/constants';
 import {
   isValidPolicyObject,
@@ -43,6 +42,7 @@ import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
 import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
+import { needsTargetPurpose } from './constants';
 import DefaultTestVariables from './DefaultTestVariables';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
 import EstimationsDisplay from './EstimationsDisplay';
@@ -982,7 +982,7 @@ export default function Review({
                   <Info className="size-4 shrink-0 text-muted-foreground" />
                   <h3 className="min-w-0 text-lg font-semibold">Application Details</h3>
                 </div>
-                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) && (
+                {needsTargetPurpose(config.target.id, config.purpose) && (
                   <Badge variant="outline" className="text-xs">
                     No details added
                   </Badge>
@@ -1019,7 +1019,7 @@ export default function Review({
                   </div>
                 )}
 
-                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) ? (
+                {needsTargetPurpose(config.target.id, config.purpose) ? (
                   <div className="mb-4">
                     <Alert variant="warning">
                       <AlertContent>

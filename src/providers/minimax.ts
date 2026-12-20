@@ -1,7 +1,7 @@
 import logger from '../logger';
-import { renderVarsInObject } from '../util/render';
 import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { prepareOpenAiReasoningEffort } from './openai/prepare';
 import { getOpenAICompletionTokenDetails } from './openai/util';
 import { serializeProvider } from './serialization';
 import { clampCachedTokens } from './shared';
@@ -228,7 +228,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
       body.reasoning_effort === undefined &&
       MINIMAX_CHAT_MODELS.some((model) => model.id === body.model && model.supportsReasoningEffort)
     ) {
-      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars);
+      body.reasoning_effort = prepareOpenAiReasoningEffort(config.reasoning_effort, context?.vars);
     }
 
     // Normalize explicit token limits without letting a provider-level alias

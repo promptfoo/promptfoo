@@ -1,4 +1,4 @@
-import { getGeminiTargetModels } from '@promptfoo/providers/google/modelCatalog';
+import { getGeminiTargetModels, isFoundationModelProvider } from '@promptfoo/providers/constants';
 
 import type { RedteamUITarget } from '../types';
 
@@ -11,6 +11,10 @@ export const DEFAULT_GOOGLE_TARGET_ID = 'google:gemini-3.8-flash';
 export const VERTEX_RESPONSES_ID = 'vertex:responses';
 export const VERTEX_RESPONSES_PREFIX = VERTEX_RESPONSES_ID + ':';
 export const DEFAULT_VERTEX_TARGET_ID = 'vertex:gemini-3.8-flash';
+
+export function needsTargetPurpose(providerId: string, purpose?: string) {
+  return !purpose?.trim() && !isFoundationModelProvider(providerId);
+}
 
 export const predefinedTargets: RedteamUITarget[] = [
   { value: '', label: 'Select a target' },

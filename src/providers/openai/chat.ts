@@ -56,6 +56,7 @@ import {
   isOpenAiJsonSchemaFormat,
   prepareOpenAiFunctions,
   prepareOpenAiReasoning,
+  prepareOpenAiReasoningEffort,
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
@@ -559,7 +560,10 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       config.reasoning_effort &&
       (isReasoningModel || capabilityModelName.includes('gpt-oss'))
     ) {
-      overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+      overrides.reasoning_effort = prepareOpenAiReasoningEffort(
+        config.reasoning_effort,
+        context?.vars,
+      );
     }
     if (!translateShorthand && config.reasoning && isOSeriesModel) {
       overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);

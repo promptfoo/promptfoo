@@ -8,6 +8,8 @@ import {
 } from './openai/routing';
 import { isOpenRouterEndpoint } from './openrouterBilling';
 
+export { getGeminiTargetModels } from './google/modelCatalog';
+
 export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
 
 // Bare google:<model> IDs for these models default to the native Interactions API.

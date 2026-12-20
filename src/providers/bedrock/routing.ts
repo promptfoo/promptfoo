@@ -83,8 +83,8 @@ export function getBedrockModelRouteError(
     return `Use the Mantle provider bedrock:responses:openai.${mantleOnlyGpt[1]} for this model.`;
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
-  const gpt = /^(?:[^:/]+\.)?(gpt-\d.*)$/.exec(profileModel)?.[1];
-  const knownGpt = gpt && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
+  const gpt = profileModel.replace(/^[^:/]+\.(?=gpt-\d)/, '');
+  const knownGpt = /^gpt-\d/.test(gpt) && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
   const supportedGptProfile =
     profileModel === `us.openai.${gpt}` ||
     profileModel === `global.openai.${gpt}` ||

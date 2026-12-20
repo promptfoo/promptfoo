@@ -4,9 +4,9 @@ import {
   GEMINI_LIVE_1_MODEL,
   GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
 } from './liveModels';
-import { GEMINI_4_MODELS, GEMINI_DECISION_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
-import { isGeminiTranscribe1 } from './transcription';
-import { isVertexLlama4Model } from './vertexLlama';
+import { GEMINI_DECISION_MODELS } from './modelCatalog';
+
+export { getVertexModelDefaultRegion } from './modelCatalog';
 
 /**
  * Interface for Google model cost with optional tiered pricing.
@@ -49,44 +49,6 @@ export interface GoogleModel {
   vertexRegionalCost?: GoogleModelCost;
   /** Multiplier for Vertex regional and multi-regional endpoints relative to global. */
   vertexRegionalPremium?: number;
-}
-
-// These Vertex Gemini IDs use the global endpoint by default. Their model pages list either
-// global-only availability or global as the broadly available endpoint:
-// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#generative_ai_models
-const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
-  ...GEMINI_4_MODELS.map(({ id }) => id),
-  ...GEMINI_FLASH_MODELS.map(({ id }) => id),
-  'gemini-4-carbon-cyber-permissive',
-  'gemini-4-neon-cyber-permissive',
-  'gemini-robotics-er-2-preview',
-  GEMINI_4_LIVE_TRANSLATE_MODEL,
-  'gemini-4-argon-cyber-permissive',
-  'gemini-3.5-transcribe',
-  'gemini-3.5-transcribe-live',
-  'gemini-3.8-flash-tts',
-  'gemini-3.8-flash-lite-tts',
-  'gemini-3.8-flash-cyber',
-  'gemini-3.5-flash',
-  'gemini-flash-latest',
-  'gemini-3.1-pro-preview',
-  'gemini-3.1-pro-preview-customtools',
-  'gemini-3.1-flash-lite',
-  'gemini-flash-lite-latest',
-  'gemini-3-flash-preview',
-]);
-
-export function getVertexModelDefaultRegion(modelName: string): string | undefined {
-  if (isGeminiTranscribe1(modelName)) {
-    return 'us';
-  }
-  if (VERTEX_GLOBAL_DEFAULT_MODELS.has(modelName)) {
-    return 'global';
-  }
-  if (isVertexLlama4Model(modelName)) {
-    return 'us-east5';
-  }
-  return undefined;
 }
 
 export function getVertexApiHostForRegion(region: string): string {
