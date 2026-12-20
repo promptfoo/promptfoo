@@ -42,6 +42,15 @@ type ArtifactEvalOutput = {
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const requiredPackagedPaths = [
+  '.agents/plugins/marketplace.json',
+  '.claude-plugin/marketplace.json',
+  'plugins/promptfoo/.claude-plugin/plugin.json',
+  'plugins/promptfoo/.codex-plugin/plugin.json',
+  'vendor/rimraf-compat/package.json',
+  'vendor/rimraf-compat/index.cjs',
+  'vendor/rimraf-compat/setup.cjs',
+  'vendor/rimraf-compat/LICENSE',
+  'vendor/rimraf-compat/README.md',
   'dist/drizzle/meta/_journal.json',
   'dist/src/app/index.html',
   'dist/src/entrypoint.js',
@@ -407,11 +416,11 @@ function assertProviderTypeDocumentation(installedPackageDir: string): void {
 
 function writeConsumerScripts(consumerDir: string): void {
   const authAssertions = [
-    "const httpInput = { method: 'GET', auth: { type: 'api_key', value: '{{ KEY }}', placement: 'header', keyName: 'X-Key' }, tls: {} };",
+    "const httpInput = { method: 'POST', auth: { type: 'api_key', value: '{{ KEY }}', placement: 'header', keyName: 'X-Key' }, tls: {} };",
     "if ('rejectUnauthorized' in HttpProviderConfigInputSchema.parse(httpInput).tls) {",
     "  throw new Error('HTTP authoring schema inserted runtime defaults');",
     '}',
-    "for (const invalid of [{method: 'POST'}, {body: {}, signatureAuth: {type: 'pem'}}, {method: 'GET', typo: true}]) {",
+    "for (const invalid of [{body: null}, {body: {}, signatureAuth: {type: 'pem'}}, {method: 'GET', typo: true}]) {",
     '  if (HttpProviderConfigInputSchema.safeParse(invalid).success) {',
     "    throw new Error('HTTP authoring schema accepted invalid input');",
     '  }',
@@ -628,10 +637,17 @@ async function runInstalledCodexSecurityEval(
   consumerDir: string,
   configDir: string,
   npmEnv: NodeJS.ProcessEnv,
+  sdkRange: string,
 ): Promise<void> {
+  const supportedSdk = `@openai/codex-security@${sdkRange}`;
   const script = `const mode = process.argv[2];
 if (mode === 'missing') {
   assert.throws(() => require.resolve('@openai/codex-security'), { code: 'MODULE_NOT_FOUND' });
+}
+if (mode === 'installed') {
+  // Register the CLI's own tsx even when npm nests it under Promptfoo.
+  const fromPromptfoo = require('node:module').createRequire(require.resolve('promptfoo'));
+  await import(require('node:url').pathToFileURL(fromPromptfoo.resolve('tsx')).href);
 }
 const ordinary = await evaluate({
   prompts: ['hello fixture'],
@@ -656,9 +672,16 @@ assert.equal(summary.results[0].success, false);
 assert.equal(summary.results[0].score, 0);
 assert.ok(summary.results[0].response.error.includes(mode === 'installed'
   ? 'Repository is not a directory'
-  : 'npm install promptfoo "@openai/codex-security@>=0.2.0 <0.9.0"'));
+  : ${JSON.stringify(`npm install promptfoo "${supportedSdk}"`)}));
 if (mode === 'incompatible') {
   assert.ok(summary.results[0].response.error.includes('incompatible (0.1.31)'));
+}
+if (mode === 'installed') {
+  // A missing schema must reach the SDK's bundled scan-contract verifier under tsx.
+  const { loadContract } = await import('@openai/codex-security');
+  await assert.rejects(loadContract(process.cwd(), { pluginRoot: process.cwd() }), {
+    name: 'ContractSchemaError',
+  });
 }
 `;
   const scriptPaths = ['codex-security.mjs', 'codex-security.cjs'].map((name) =>
@@ -711,7 +734,7 @@ ${script}
     } else if (mode === 'installed') {
       installConsumerPackages(
         'install supported Codex Security SDK',
-        ['@openai/codex-security@^0.8.0'],
+        [supportedSdk],
         consumerDir,
         npmEnv,
       );
@@ -872,6 +895,17 @@ async function runInstalledCodingSdkEval(
   withOptionalDependencies: boolean,
 ): Promise<void> {
   const fixturesDir = path.join(consumerDir, 'coding-sdks');
+  const openCodeBin = path.join(fixturesDir, 'bin');
+  fs.mkdirSync(openCodeBin, { recursive: true });
+  fs.writeFileSync(
+    path.join(openCodeBin, 'opencode'),
+    `#!${process.execPath}\nimport '../opencode.mjs';\n`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(openCodeBin, 'opencode.cmd'),
+    `@echo off\r\n"${process.execPath}" "%~dp0../opencode.mjs" %*\r\n`,
+  );
   // The Codex SDK sends `exec` first. Let Node load that fixture on every platform.
   fs.copyFileSync(path.join(fixturesDir, 'codex.mjs'), path.join(consumerDir, 'exec'));
   const scriptPath = path.join(consumerDir, 'coding-sdks.mjs');
@@ -880,12 +914,19 @@ async function runInstalledCodingSdkEval(
     `import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-const { evaluate } = process.argv[3] === 'cjs' ? createRequire(import.meta.url)('promptfoo') : await import('promptfoo');
+const { evaluate, loadApiProvider } = process.argv[3] === 'cjs' ? createRequire(import.meta.url)('promptfoo') : await import('promptfoo');
 
 const mode = process.argv[2];
 const installed = mode === 'installed';
+if (installed) {
+  const promptfooRequire = createRequire(import.meta.resolve('promptfoo'));
+  assert.equal(promptfooRequire('cross-spawn/package.json').version.split('.')[0], '8');
+  const sdkRequire = createRequire(import.meta.resolve('@opencode-ai/sdk/client'));
+  const [major, minor, patch] = sdkRequire('cross-spawn/package.json').version.split('.').map(Number);
+  assert.ok(major === 7 && (minor > 1 || (minor === 1 && patch >= 2)));
+}
 if (mode === 'missing') {
-  for (const sdk of ['@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk']) {
+  for (const sdk of ['@openai/codex-sdk', '@anthropic-ai/claude-agent-sdk', '@opencode-ai/sdk']) {
     assert.throws(() => import.meta.resolve(sdk), { code: 'ERR_MODULE_NOT_FOUND' });
   }
 }
@@ -900,10 +941,17 @@ const { results: ordinaryResults } = await ordinary.toEvaluateSummary();
 assert.equal(ordinaryResults.length, 1);
 assert.equal(ordinaryResults[0].success, true);
 const fixture = (name) => path.join(import.meta.dirname, 'coding-sdks', name);
-const record = await evaluate({
+const openCode = mode !== 'incompatible' ? await loadApiProvider('opencode:sdk', {
+  options: { config: { max_retries: 0 } }, env: { PATH: fixture('bin') },
+}) : undefined;
+// Library callers own provider instances; explicitly release the server on every path.
+let record;
+try {
+record = await evaluate({
   sharing: false,
   prompts: ['{{input}}'],
   providers: [
+    ...(openCode ? [openCode] : []),
     {
       id: 'openai:codex-sdk',
       config: {
@@ -928,11 +976,17 @@ const record = await evaluate({
     assert: [{ type: 'equals', value: 'local SDK fixture response' }],
   })),
 }, { cache: false, maxConcurrency: 1, writeLatestResults: false });
+} finally {
+  await openCode?.cleanup();
+}
 const { results } = await record.toEvaluateSummary();
-assert.equal(results.length, installed ? 4 : 2);
+assert.equal(results.length, installed ? 6 : mode === 'missing' ? 3 : 2);
 const expectedSdkErrors = {
+  'opencode:sdk': {
+    install: 'npm install promptfoo @opencode-ai/sdk@^1.19.6',
+  },
   'openai:codex-sdk': {
-    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.167.0"',
+    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.175.0"',
     incompatible: 'found 0.154.0',
   },
   'anthropic:claude-agent-sdk': {
@@ -951,7 +1005,7 @@ for (const result of results) {
     }
   } else if (result.vars.input === 'fixture error') {
     assert.equal(result.success, false);
-    assert.match(result.response.error, /fixture request failed|error_during_execution/);
+    assert.match(result.response.error, /fixture request failed|error_during_execution|JSON/);
   } else {
     assert.equal(result.success, true);
     assert.equal(result.score, 1);
@@ -984,9 +1038,20 @@ for (const result of results) {
       npmEnv,
     );
     await runChecks('incompatible');
+    // Match the documented consumer override; the SDK still pins an unsafe v7 release.
+    runNpm(
+      'apply OpenCode SDK compatibility override',
+      ['pkg', 'set', 'overrides[@opencode-ai/sdk].cross-spawn=^7.1.2'],
+      consumerDir,
+      npmEnv,
+    );
     installConsumerPackages(
       'install supported coding SDKs',
-      ['@openai/codex-sdk@^0.165.0', '@anthropic-ai/claude-agent-sdk@^0.3.273'],
+      [
+        '@openai/codex-sdk@^0.174.0',
+        '@anthropic-ai/claude-agent-sdk@^0.3.273',
+        '@opencode-ai/sdk@1.19.6',
+      ],
       consumerDir,
       npmEnv,
     );
@@ -1036,7 +1101,7 @@ async function runOptionalOpenAiAgentsChecks(
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.21.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.23.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
@@ -1106,7 +1171,7 @@ async function runOptionalOpenAiAgentsChecks(
   if (withOptionalDependencies) {
     installConsumerPackages(
       'install supported OpenAI Agents SDK',
-      ['@openai/agents@^0.21.0'],
+      ['@openai/agents@^0.23.0'],
       consumerDir,
       npmEnv,
     );
@@ -1560,6 +1625,7 @@ async function main(): Promise<void> {
       fs.readFileSync(path.join(installedPackageDir, 'package.json'), 'utf8'),
     ) as {
       version: string;
+      peerDependencies: Record<string, string>;
       exports?: unknown;
       typesVersions?: Record<string, Record<string, string[]>>;
     };
@@ -1704,7 +1770,12 @@ async function main(): Promise<void> {
         ),
       );
       await timeAsyncPhase('check optional Codex Security SDK', () =>
-        runInstalledCodexSecurityEval(consumerDir, configDir, consumerNpmEnv),
+        runInstalledCodexSecurityEval(
+          consumerDir,
+          configDir,
+          consumerNpmEnv,
+          installedPackageJson.peerDependencies['@openai/codex-security'],
+        ),
       );
       await timeAsyncPhase('check response compression', () =>
         runInstalledCompressionEval(consumerDir, configDir),
@@ -1736,6 +1807,35 @@ async function main(): Promise<void> {
     }
 
     if (values.browser) {
+      console.log(
+        run(
+          process.execPath,
+          [
+            path.join(installedPackageDir, 'vendor', 'rimraf-compat', 'setup.cjs'),
+            '--project',
+            '.',
+          ],
+          consumerDir,
+          consumerEnv,
+        ),
+      );
+      runNpm(
+        'apply browser profile cleanup override',
+        [
+          'pkg',
+          'set',
+          '--json',
+          'overrides[puppeteer-extra-plugin-user-preferences@2.4.1].puppeteer-extra-plugin-user-data-dir={".":"2.4.1","rimraf":"file:./vendor/rimraf-compat"}',
+        ],
+        consumerDir,
+        consumerNpmEnv,
+      );
+      runNpm(
+        'copy local browser compatibility dependency',
+        ['config', 'set', 'install-links', 'true', '--location=project'],
+        consumerDir,
+        consumerNpmEnv,
+      );
       installConsumerPackages(
         'install browser dependencies',
         ['playwright@1.63.0', 'playwright-extra@4.3.6', 'puppeteer-extra-plugin-stealth@2.11.2'],
