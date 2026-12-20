@@ -510,6 +510,9 @@
         "OLLAMA_BASE_URL": {
           "type": "string"
         },
+        "OLLAMA_HOST": {
+          "type": "string"
+        },
         "OPENAI_API_BASE_URL": {
           "type": "string"
         },
@@ -637,6 +640,9 @@
           "type": "string"
         },
         "SNOWFLAKE_ACCOUNT_IDENTIFIER": {
+          "type": "string"
+        },
+        "THRONG_OLLAMA_THINK": {
           "type": "string"
         },
         "TOGETHER_API_KEY": {

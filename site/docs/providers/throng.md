@@ -16,7 +16,9 @@ providers:
   - throng:plan:ollama/qwen3.5:9b
 ```
 
-Set `PROMPTFOO_THRONG_ROOT` in the invoking shell before starting promptfoo (or before importing the library). Use the absolute path of the trusted checkout you want the agent to inspect. Environment files loaded by promptfoo, including a configuration’s `commandLineOptions.envPath`, cannot grant or replace this approval. Without this setting the provider returns an error before launching mise. Use `--no-cache` to retest after changing the checkout.
+For an Ollama server on a different port, set `OLLAMA_HOST` (for example, `http://127.0.0.1:11435`) in the provider or suite `env`. You can also set `THRONG_OLLAMA_THINK=1` to enable thinking. Provider settings take precedence over suite settings, which override environment files and the shell for these two variables.
+
+Set `PROMPTFOO_THRONG_ROOT` in the invoking shell before starting promptfoo (or before importing the library). Use the absolute path of the trusted checkout you want the agent to inspect. Provider settings, suite settings and environment files loaded by promptfoo cannot grant or replace this approval. Without this setting the provider returns an error before launching mise. Use `--no-cache` to retest after changing the checkout.
 
 ```sh
 PROMPTFOO_THRONG_ROOT=/absolute/path/to/project npx promptfoo eval --no-cache
