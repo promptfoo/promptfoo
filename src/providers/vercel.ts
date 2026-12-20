@@ -290,7 +290,7 @@ function handleApiError(
  * Vercel AI Gateway provider using the official Vercel AI SDK.
  *
  * Provider format: vercel:<provider>/<model>
- * Example: vercel:openai/gpt-4o-mini, vercel:anthropic/claude-sonnet-5
+ * Example: vercel:openai/gpt-6-luna, vercel:anthropic/claude-sonnet-5
  */
 export class VercelAiProvider implements ApiProvider {
   public modelName: string;
@@ -673,7 +673,7 @@ export class VercelAiEmbeddingProvider implements ApiEmbeddingProvider {
  * Parses the provider path and returns the appropriate provider instance.
  *
  * Format: vercel:<provider>/<model>
- * Example: vercel:openai/gpt-4o-mini
+ * Example: vercel:openai/gpt-6-luna
  * Example: vercel:embedding:openai/text-embedding-3-small
  */
 export function createVercelProvider(

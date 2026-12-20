@@ -7,9 +7,9 @@
  * Gateway URL format: https://gateway.ai.cloudflare.com/v1/{account_id}/{gateway_id}/{provider}
  *
  * Usage:
- *   cloudflare-gateway:openai:gpt-4o
+ *   cloudflare-gateway:openai:gpt-6.1-terra
  *   cloudflare-gateway:anthropic:claude-sonnet-5
- *   cloudflare-gateway:groq:llama-3.3-70b-versatile
+ *   cloudflare-gateway:groq:openai/gpt-oss-120b
  *
  * @see https://developers.cloudflare.com/ai-gateway/
  */
@@ -505,7 +505,7 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
  * @example
  * ```yaml
  * providers:
- *   - id: cloudflare-gateway:openai:gpt-4o
+ *   - id: cloudflare-gateway:openai:gpt-6.1-terra
  *     config:
  *       accountId: ${CLOUDFLARE_ACCOUNT_ID}
  *       gatewayId: ${CLOUDFLARE_GATEWAY_ID}
@@ -516,14 +516,14 @@ export function createCloudflareGatewayProvider(
   providerPath: string,
   options: ProviderOptions = {},
 ): ApiProvider {
-  // Parse: cloudflare-gateway:openai:gpt-4o
+  // Parse: cloudflare-gateway:openai:gpt-6.1-terra
   const splits = providerPath.split(':');
 
   if (splits.length < 3) {
     throw new Error(
       `Invalid cloudflare-gateway provider path: "${providerPath}". ` +
         'Expected format: cloudflare-gateway:{provider}:{model} ' +
-        '(e.g., cloudflare-gateway:openai:gpt-4o)',
+        '(e.g., cloudflare-gateway:openai:gpt-6.1-terra)',
     );
   }
 

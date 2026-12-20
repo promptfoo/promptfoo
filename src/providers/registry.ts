@@ -1008,12 +1008,12 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       _context: LoadApiProviderContext,
     ) => {
-      // Parse helicone:model format (e.g., helicone:openai/gpt-4o)
+      // Parse helicone:model format (e.g., helicone:openai/gpt-6-luna)
       const model = providerPath.substring('helicone:'.length);
 
       if (!model) {
         throw new Error(
-          'Helicone provider requires a model in format helicone:<provider/model> (e.g., helicone:openai/gpt-4o, helicone:anthropic/claude-sonnet-5)',
+          'Helicone provider requires a model in format helicone:<provider/model> (e.g., helicone:openai/gpt-6-luna, helicone:anthropic/claude-sonnet-5)',
         );
       }
 

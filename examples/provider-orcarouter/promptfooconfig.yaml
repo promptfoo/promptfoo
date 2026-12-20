@@ -6,7 +6,7 @@ prompts:
   - What is the capital of {{country}}?
 
 providers:
-  - orcarouter:openai/gpt-4o-mini
+  - orcarouter:openai/gpt-6-luna
   - orcarouter:orcarouter/auto
 
 tests:

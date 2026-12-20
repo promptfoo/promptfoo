@@ -32,13 +32,14 @@ Alternatively, you can specify the `apiKey` in the provider configuration (see b
 
 ## Configuration
 
-Configure the TrueFoundry provider in your promptfoo configuration file. The model name should follow the format `provider-account/model-name` (e.g., `openai-main/gpt-5`):
+Configure the TrueFoundry provider in your promptfoo configuration file. The model name should follow the format `provider-account/model-name` (e.g., `openai-main/gpt-6.1-terra`):
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 100
 prompts:
@@ -73,8 +74,9 @@ For self-hosted or enterprise deployments, you can specify a custom API base URL
 
 ```yaml
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
+      reasoning_effort: none
       apiBaseUrl: 'https://your-custom-gateway.example.com'
       temperature: 0.7
 ```
@@ -88,8 +90,9 @@ OpenAI cost lookup:
 
 ```yaml
 providers:
-  - id: truefoundry:production-east/gpt-5
+  - id: truefoundry:production-east/gpt-6.1-terra
     config:
+      reasoning_effort: none
       temperature: 0.7
       openaiAccountNames:
         - production-east
@@ -117,10 +120,8 @@ TrueFoundry supports models from multiple providers. Use the format `provider-ac
 
 ```yaml
 providers:
-  - truefoundry:openai-main/gpt-5
-  - truefoundry:openai-main/gpt-4o
-  - truefoundry:openai-main/gpt-4o-mini
-  - truefoundry:openai-main/o1
+  - truefoundry:openai-main/gpt-6.1-terra
+  - truefoundry:openai-main/gpt-6-luna
 ```
 
 ### Anthropic Models
@@ -143,16 +144,15 @@ providers:
 
 ```yaml
 providers:
-  - truefoundry:vertex-ai-main/gemini-2.5-pro
-  - truefoundry:vertex-ai-main/gemini-2.5-flash
-  - truefoundry:vertex-ai-main/gemini-1.5-pro
+  - truefoundry:vertex-ai-main/gemini-3.8-flash
+  - truefoundry:vertex-ai-main/gemini-3.5-flash-lite
 ```
 
 ### Other Providers
 
 ```yaml
 providers:
-  - truefoundry:groq-main/llama-3.3-70b-versatile
+  - truefoundry:groq-main/openai/gpt-oss-120b
   - truefoundry:mistral-main/mistral-large-latest
 ```
 
@@ -215,7 +215,7 @@ TrueFoundry supports tool use and function calling, compatible with the OpenAI t
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
       tools:
         - type: function
@@ -250,8 +250,9 @@ TrueFoundry supports MCP servers for tool capabilities. MCP servers provide acce
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
+      reasoning_effort: none
       temperature: 0.7
       mcp_servers:
         - integration_fqn: 'common-tools'
@@ -295,9 +296,10 @@ Here's an example demonstrating TrueFoundry's capabilities:
 description: TrueFoundry AI Gateway evaluation
 
 providers:
-  - id: truefoundry:openai-main/gpt-5
-    label: 'GPT-5 via TrueFoundry'
+  - id: truefoundry:openai-main/gpt-6.1-terra
+    label: 'GPT-6.1 Terra via TrueFoundry'
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 1000
       metadata:

@@ -60,9 +60,9 @@ Configure the provider in your promptfoo configuration file:
 
 ```yaml
 providers:
-  - id: aimlapi:chat:google/gemini-3-5-flash
+  - id: aimlapi:chat:google/gemini-3-8-flash
     config:
-      temperature: 0.7
+      omitDefaults: true
       max_tokens: 2000
 ```
 
@@ -93,7 +93,7 @@ Use the model ID shown in the [AI/ML API catalog](https://aimlapi.com/models), i
 ### Advanced Language Models
 
 - [Claude Sonnet 5](https://aimlapi.com/models/claude-sonnet-5): `anthropic/claude-sonnet-5`
-- [Gemini 3.5 Flash](https://aimlapi.com/models/gemini-3-5-flash): `google/gemini-3-5-flash`
+- [Gemini 3.8 Flash](https://aimlapi.com/models): `google/gemini-3-8-flash`
 
 ### Open Source Models
 
@@ -140,10 +140,10 @@ providers:
   - id: aimlapi:chat:openai/gpt-5.6-luna
     label: 'GPT-5.6 Luna'
 
-  - id: aimlapi:chat:google/gemini-3-5-flash
-    label: 'Gemini 3.5 Flash'
+  - id: aimlapi:chat:google/gemini-3-8-flash
+    label: 'Gemini 3.8 Flash'
     config:
-      temperature: 0.5
+      omitDefaults: true
 
 prompts:
   - 'Write Python code to {{task}}. Return only the code, without Markdown fences.'

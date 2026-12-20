@@ -46,21 +46,20 @@ Choose a model that supports the selected endpoint. CometAPI's [GPT-6 Astra tool
 
 ```yaml
 providers:
-  - cometapi:chat:gpt-5-mini
+  - cometapi:chat:gpt-6-luna
   - id: cometapi:chat:claude-sonnet-5
     config:
       omitDefaults: true # Omit Promptfoo's default temperature for Claude 5
   - cometapi:chat:your-chat-model
   # Or use default chat mode
-  - cometapi:gpt-5-mini
+  - cometapi:gpt-6-luna
 ```
 
 **Image Generation Models:**
 
 ```yaml
 providers:
-  - cometapi:image:dall-e-3
-  - cometapi:image:flux-schnell
+  - cometapi:image:gpt-image-2.6-flare
   - cometapi:image:your-image-model
 ```
 
@@ -68,7 +67,6 @@ providers:
 
 ```yaml
 providers:
-  - cometapi:completion:deepseek-chat
   - cometapi:completion:your-completion-model
 ```
 
@@ -84,14 +82,15 @@ Each mode accepts its corresponding OpenAI-compatible configuration options. Par
 
 ```yaml
 providers:
-  - id: cometapi:chat:gpt-5-mini
+  - id: cometapi:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       max_completion_tokens: 512
-  - id: cometapi:image:dall-e-3
+  - id: cometapi:image:gpt-image-2.6-flare
     config:
       n: 1
       size: '1024x1024'
-      quality: 'standard'
+      quality: 'medium'
 ```
 
 ## Examples
@@ -107,13 +106,13 @@ npx promptfoo@latest init --example provider-cometapi
 **Text Generation:**
 
 ```bash
-npx promptfoo@latest eval --prompts "Write a haiku about AI" -r cometapi:chat:gpt-5-mini
+npx promptfoo@latest eval --prompts "Write a haiku about AI" -r cometapi:chat:gpt-6-luna
 ```
 
 **Image Generation:**
 
 ```bash
-npx promptfoo@latest eval --prompts "A futuristic robot in a garden" -r cometapi:image:dall-e-3
+npx promptfoo@latest eval --prompts "A futuristic robot in a garden" -r cometapi:image:gpt-image-2.6-flare
 ```
 
 For image input, use a message with an `image_url` content part, as shown in the vision configuration below. A URL in a plain text prompt is sent as text.
@@ -125,11 +124,10 @@ For image input, use a message with an `image_url` content part, as shown in the
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: cometapi:image:dall-e-3
+  - id: cometapi:image:gpt-image-2.6-flare
     config:
-      size: '1792x1024'
-      quality: 'hd'
-      style: 'vivid'
+      size: '1536x1024'
+      quality: 'high'
       n: 1
 
 prompts:
@@ -153,9 +151,10 @@ prompts:
     ]}]
 
 providers:
-  - id: cometapi:chat:gpt-4o
+  - id: cometapi:chat:gpt-6.1-terra
     config:
-      max_tokens: 1000
+      reasoning_effort: none
+      max_completion_tokens: 1000
       temperature: 0.3
 
 tests:

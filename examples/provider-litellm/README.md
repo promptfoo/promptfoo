@@ -55,7 +55,7 @@ LiteLLM provides a unified interface to 400+ LLMs. Instead of managing different
 ## Features
 
 - **Unified Interface**: Access OpenAI, Anthropic, Google, and 400+ other models through one API
-- **Chat Models**: GPT-4.1, Claude Sonnet 5, Gemini 2.5
+- **Chat Models**: GPT-6 Luna, Claude Sonnet 5, Gemini 3.8 Flash
 - **Embedding Models**: Support for similarity assertions via embedding models
 - **Simple Configuration**: One provider syntax for all models
 - **Cost Tracking**: LiteLLM proxy can track usage across providers
@@ -76,7 +76,7 @@ The LiteLLM provider in promptfoo connects to a LiteLLM proxy server (default po
 - `litellm_config.yaml` - LiteLLM proxy server configuration
 - `start-proxy.sh` - Helper script to start the proxy
 
-The proxy keeps client-facing `model_name` aliases separate from backend routes. For Google AI Studio, the [LiteLLM Gemini backend](https://docs.litellm.ai/docs/providers/gemini) uses `gemini/gemini-2.5-pro`; promptfoo continues to select `litellm:gemini-2.5-pro`. API keys in the proxy YAML use LiteLLM's `os.environ/VARIABLE_NAME` syntax.
+The proxy keeps client-facing `model_name` aliases separate from backend routes. For Google AI Studio, the [LiteLLM Gemini backend](https://docs.litellm.ai/docs/providers/gemini) uses `gemini/gemini-3.8-flash`; promptfoo continues to select `litellm:gemini-3.8-flash`. API keys in the proxy YAML use LiteLLM's `os.environ/VARIABLE_NAME` syntax.
 
 ## Example Configuration
 
@@ -87,9 +87,9 @@ and the three-line assertion applies to the haiku. The evaluation runs six cases
 
 ```yaml
 providers:
-  - litellm:gpt-4.1
+  - litellm:gpt-6-luna
   - litellm:claude-sonnet-5
-  - litellm:gemini-2.5-pro
+  - litellm:gemini-3.8-flash
 
 defaultTest:
   options:
@@ -126,7 +126,7 @@ If your LiteLLM proxy runs on a different host or port:
 
 ```yaml
 providers:
-  - id: litellm:gpt-4.1
+  - id: litellm:gpt-6-luna
     config:
       apiBaseUrl: https://your-litellm-server.com
 ```

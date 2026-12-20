@@ -29,14 +29,15 @@ prompts:
 
 providers:
   # Route OpenAI requests through Cloudflare AI Gateway
-  - id: cloudflare-gateway:openai:gpt-4o-mini
+  - id: cloudflare-gateway:openai:gpt-6-luna
     config:
+      reasoning_effort: none
       accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
       gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
       # Uncomment if using authenticated gateway:
       # cfAigToken: '{{env.CF_AIG_TOKEN}}'
       temperature: 0.7
-      max_tokens: 200
+      max_completion_tokens: 200
 
   # Route Anthropic requests through Cloudflare AI Gateway
   - id: cloudflare-gateway:anthropic:claude-haiku-4-5-20251001
@@ -48,14 +49,14 @@ providers:
       max_tokens: 200
 
   # Route Groq requests through Cloudflare AI Gateway
-  - id: cloudflare-gateway:groq:llama-3.1-8b-instant
+  - id: cloudflare-gateway:groq:openai/gpt-oss-20b
     config:
       accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
       gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
       # Uncomment if using authenticated gateway:
       # cfAigToken: '{{env.CF_AIG_TOKEN}}'
       temperature: 0.7
-      max_tokens: 200
+      max_tokens: 1024
 
 tests:
   - vars:

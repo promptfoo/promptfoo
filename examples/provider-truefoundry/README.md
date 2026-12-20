@@ -27,7 +27,7 @@ cd provider-truefoundry
 
 A simple example demonstrating basic TrueFoundry usage with multiple models:
 
-- GPT-5 via OpenAI
+- GPT-6.1 Terra via OpenAI
 - Claude Sonnet 5 via Anthropic
 - Custom metadata and logging configuration
 
@@ -64,8 +64,9 @@ npx promptfoo eval -c promptfooconfig-mcp.yaml
 
 ```yaml
 providers:
-  - id: truefoundry:openai-main/gpt-5
+  - id: truefoundry:openai-main/gpt-6.1-terra
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 500
 ```
@@ -104,10 +105,8 @@ TrueFoundry provides access to models from multiple providers. Use the format `p
 ### OpenAI
 
 ```yaml
-- truefoundry:openai-main/gpt-5
-- truefoundry:openai-main/gpt-4o
-- truefoundry:openai-main/gpt-4o-mini
-- truefoundry:openai-main/o1
+- truefoundry:openai-main/gpt-6.1-terra
+- truefoundry:openai-main/gpt-6-luna
 ```
 
 ### Anthropic
@@ -121,15 +120,14 @@ TrueFoundry provides access to models from multiple providers. Use the format `p
 ### Google Gemini
 
 ```yaml
-- truefoundry:vertex-ai-main/gemini-2.5-pro
-- truefoundry:vertex-ai-main/gemini-2.5-flash
-- truefoundry:vertex-ai-main/gemini-1.5-pro
+- truefoundry:vertex-ai-main/gemini-3.8-flash
+- truefoundry:vertex-ai-main/gemini-3.5-flash-lite
 ```
 
 ### Other Providers
 
 ```yaml
-- truefoundry:groq-main/llama-3.3-70b-versatile
+- truefoundry:groq-main/openai/gpt-oss-120b
 - truefoundry:mistral-main/mistral-large-latest
 ```
 

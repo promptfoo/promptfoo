@@ -468,7 +468,7 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'AI/ML API',
     description: 'Access 300+ AI models',
     tag: 'providers',
-    defaultId: 'aimlapi:gpt-4o',
+    defaultId: 'aimlapi:chat:openai/gpt-6-luna',
     editor: 'custom',
   },
   {

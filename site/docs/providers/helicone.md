@@ -41,15 +41,17 @@ No additional dependencies are required. The Helicone provider is built into pro
 
 ### Basic Usage
 
+Use model IDs configured in your local gateway. Check its mappings for each provider, including nested IDs such as Groq’s `openai/gpt-oss-20b`.
+
 To route requests through your local Helicone AI Gateway:
 
 ```yaml
 providers:
-  - helicone:openai/gpt-5-mini
+  - helicone:openai/gpt-6-luna
   - id: helicone:anthropic/claude-sonnet-5
     config:
       omitDefaults: true
-  - helicone:groq/llama-3.1-8b-instant
+  - helicone:groq/openai/gpt-oss-20b
 ```
 
 The model format is `provider/model` as supported by the Helicone AI Gateway.
@@ -63,14 +65,15 @@ For more advanced configuration:
 
 ```yaml
 providers:
-  - id: helicone:openai/gpt-4o
+  - id: helicone:openai/gpt-6.1-terra
     config:
+      reasoning_effort: none
       # Gateway configuration
       baseUrl: http://localhost:8080 # Custom gateway URL
       router: production # Use specific router
       # Standard OpenAI options
       temperature: 0.7
-      max_tokens: 1500
+      max_completion_tokens: 1500
       headers:
         Custom-Header: 'custom-value'
 ```
@@ -81,10 +84,10 @@ If your Helicone AI Gateway is configured with custom routers:
 
 ```yaml
 providers:
-  - id: helicone:openai/gpt-4o
+  - id: helicone:openai/gpt-6.1-terra
     config:
       router: production
-  - id: helicone:openai/gpt-4o-mini
+  - id: helicone:openai/gpt-6-luna
     config:
       router: development
 ```
@@ -97,21 +100,20 @@ The Helicone provider uses the format: `helicone:provider/model`
 
 Examples:
 
-- `helicone:openai/gpt-4o`
+- `helicone:openai/gpt-6.1-terra`
 - `helicone:anthropic/claude-sonnet-5`
-- `helicone:groq/llama-3.1-8b-instant`
+- `helicone:groq/openai/gpt-oss-20b`
 
 ### Supported Models
 
 The Helicone AI Gateway supports 100+ models across providers. Some popular examples:
 
-| Provider  | Example Models                                                    |
-| --------- | ----------------------------------------------------------------- |
-| OpenAI    | `openai/gpt-4o`, `openai/gpt-5-mini`                              |
-| Anthropic | `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-4-5`         |
-| Groq      | `groq/llama-3.1-8b-instant`, `groq/llama-3.1-70b-versatile`       |
-| Meta      | `meta-llama/Llama-3-8b-chat-hf`, `meta-llama/Llama-3-70b-chat-hf` |
-| Google    | `google/gemma-7b-it`, `google/gemma-2b-it`                        |
+| Provider  | Example Models                                            |
+| --------- | --------------------------------------------------------- |
+| OpenAI    | `openai/gpt-6.1-terra`, `openai/gpt-6-luna`               |
+| Anthropic | `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-4-5` |
+| Groq      | `groq/openai/gpt-oss-20b`, `groq/openai/gpt-oss-120b`     |
+| Google    | `google/gemma-7b-it`, `google/gemma-2b-it`                |
 
 For a complete list, see the [Helicone AI Gateway documentation](https://github.com/Helicone/ai-gateway).
 
@@ -143,7 +145,7 @@ Since the provider extends OpenAI's chat completion provider, all standard OpenA
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - helicone:openai/gpt-4o-mini
+  - helicone:openai/gpt-6-luna
 
 prompts:
   - "Translate '{{text}}' to French"
@@ -163,7 +165,7 @@ Configure observability on the gateway, then compare its upstream providers:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - helicone:openai/gpt-4o-mini
+  - helicone:openai/gpt-6-luna
   - id: helicone:anthropic/claude-sonnet-5
     config:
       omitDefaults: true
@@ -181,13 +183,14 @@ tests:
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: helicone:openai/gpt-4o
+  - id: helicone:openai/gpt-6.1-terra
     config:
+      reasoning_effort: none
       baseUrl: https://custom-gateway.example.com:8080
       router: production
       apiKey: your_custom_api_key
       temperature: 0.7
-      max_tokens: 1000
+      max_completion_tokens: 1000
       headers:
         Authorization: Bearer your_target_provider_api_key
         Custom-Header: custom-value
@@ -209,7 +212,7 @@ cache store.
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: helicone:openai/gpt-4o-mini
+  - id: helicone:openai/gpt-6-luna
     config:
       headers:
         Helicone-Cache-Enabled: 'true'

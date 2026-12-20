@@ -32,4 +32,4 @@ This example demonstrates:
 - Geography questions evaluation
 - How to configure CometAPI in your promptfoo setup
 
-The example uses the `gpt-5-mini` model to answer geography questions about different countries' capitals.
+The example uses the `gpt-6-luna` model to answer geography questions about different countries' capitals.

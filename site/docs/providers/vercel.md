@@ -30,9 +30,9 @@ The Vercel provider uses the format: `vercel:<provider>/<model>`
 
 ```yaml
 providers:
-  - vercel:openai/gpt-4o-mini
+  - vercel:openai/gpt-6-luna
   - vercel:anthropic/claude-sonnet-5
-  - vercel:google/gemini-2.5-flash
+  - vercel:google/gemini-3.5-flash-lite
 ```
 
 ### Embedding Models
@@ -50,8 +50,11 @@ providers:
 
 ```yaml
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-6-luna
     config:
+      providerOptions:
+        openai:
+          reasoningEffort: none
       temperature: 0.7
       maxTokens: 1000
 ```
@@ -60,21 +63,19 @@ providers:
 
 ```yaml
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-6-luna
     config:
       # Authentication
       apiKey: '{{env.VERCEL_AI_GATEWAY_API_KEY}}'
       # Or omit apiKey and set apiKeyEnvar: CUSTOM_API_KEY_VAR
 
       # Model settings
+      providerOptions:
+        openai:
+          reasoningEffort: none
       temperature: 0.7
       maxTokens: 2000
       topP: 0.9
-      topK: 40
-      frequencyPenalty: 0.5
-      presencePenalty: 0.3
-      stopSequences:
-        - "\n\n"
 
       # Request settings
       timeout: 60000
@@ -143,7 +144,7 @@ Generate structured JSON output by providing a JSON schema:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o
+  - id: vercel:openai/gpt-6.1-terra
     config:
       responseSchema:
         type: object
@@ -232,7 +233,7 @@ Supported embedding models:
 | Provider | Example Models                                                   |
 | -------- | ---------------------------------------------------------------- |
 | OpenAI   | `openai/text-embedding-3-small`, `openai/text-embedding-3-large` |
-| Google   | `google/gemini-embedding-001`, `google/text-embedding-005`       |
+| Google   | `google/gemini-embedding-001`, `google/gemini-embedding-2`       |
 | Cohere   | `cohere/embed-v4.0`                                              |
 | Voyage   | `voyage/voyage-3.5`, `voyage/voyage-code-3`                      |
 
@@ -243,15 +244,18 @@ Supported embedding models:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o-mini
+  - id: vercel:openai/gpt-6-luna
     config:
+      providerOptions:
+        openai:
+          reasoningEffort: none
       temperature: 0.7
   - id: vercel:anthropic/claude-sonnet-5
     config:
       maxTokens: 1000
-  - id: vercel:google/gemini-2.5-flash
+  - id: vercel:google/gemini-3.5-flash-lite
     config:
-      temperature: 0.7
+      maxTokens: 1024
 
 prompts:
   - 'Explain {{concept}} in simple terms'
@@ -269,7 +273,7 @@ tests:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: vercel:openai/gpt-4o
+  - id: vercel:openai/gpt-6.1-terra
     config:
       responseSchema:
         type: object
