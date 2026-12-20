@@ -194,8 +194,9 @@ describe('local tabular test files', () => {
           plain_date: date,
           number: '45293',
           iso_date: date,
-          // Time-only cells use the workbook's date system, here Excel serial day zero.
-          time_only: String(new Date(Date.UTC(1899, 11, 30, 6))),
+          // In Excel's 1900 date system, serial 1 is January 1. A time alone is on day zero.
+          time_only: String(new Date(Date.UTC(1899, 11, 31, 6))),
+          first_day: String(new Date(Date.UTC(1900, 0, 1))),
         },
         // #10249 left entities escaped in both the header and cell values.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
