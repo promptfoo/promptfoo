@@ -74,6 +74,10 @@ const recording = z.tuple([
   }),
 ]);
 
+function hasOwn(value: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
 function decodePcm(data: unknown): Buffer | undefined {
   if (typeof data !== 'string' || !data) {
     return undefined;
@@ -380,7 +384,7 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
     const overrides = Object.fromEntries(
       Object.entries(context?.prompt?.config ?? {}).filter(
         ([key]) =>
-          Object.hasOwn(optionsSchema.shape, key) ||
+          hasOwn(optionsSchema.shape, key) ||
           [
             'apiHost',
             'apiBaseUrl',
@@ -393,7 +397,7 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
           ].includes(key),
       ),
     );
-    if (Object.hasOwn(overrides, 'apiKey') || Object.hasOwn(overrides, 'apiKeyEnvar')) {
+    if (hasOwn(overrides, 'apiKey') || hasOwn(overrides, 'apiKeyEnvar')) {
       return { error: 'Configure Gemini Duplex credentials on the provider only.' };
     }
     const settings = optionsSchema.safeParse({ ...this.config, ...overrides });
