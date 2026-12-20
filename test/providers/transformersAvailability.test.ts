@@ -1,106 +1,83 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-const { resolveSdk, readVersion, sdkImported } = vi.hoisted(() => ({
-  resolveSdk: vi.fn(),
-  readVersion: vi.fn(),
-  sdkImported: vi.fn(),
-}));
+import { register } from 'tsx/cjs/api';
+import { tsImport } from 'tsx/esm/api';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-vi.mock('node:module', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('node:module')>()),
-  createRequire: () => ({ resolve: resolveSdk }),
-}));
-vi.mock('../../src/util/packageVersion', () => ({ getPackageVersion: readVersion }));
+const name = '@huggingface/transformers';
+let directory: string;
+let tsconfig: string;
+let unregister: () => void;
 
-describe('Transformers SDK compatibility', () => {
-  beforeEach(() => {
-    vi.resetModules();
-    resolveSdk.mockReset();
-    readVersion.mockReset();
-    sdkImported.mockReset();
-    resolveSdk.mockReturnValue(
-      '/fixture/node_modules/@huggingface/transformers/dist/transformers.node.cjs',
-    );
-    readVersion.mockReturnValue('4.0.0');
-    vi.doMock('@huggingface/transformers', () => {
-      sdkImported();
-      return { pipeline: vi.fn() };
+beforeEach(() => {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'transformers-sdk-'));
+  tsconfig = path.join(directory, 'tsconfig.json');
+  fs.mkdirSync(path.join(directory, 'dist'));
+  // Both the CommonJS version check and ESM import must see this test's SDK.
+  const paths = { [name]: [path.join(directory, 'dist/index.mjs')] };
+  fs.writeFileSync(tsconfig, JSON.stringify({ compilerOptions: { paths } }));
+  vi.stubEnv('TSX_TSCONFIG_PATH', tsconfig);
+  unregister = register();
+});
+
+afterEach(() => {
+  unregister();
+  vi.unstubAllEnvs();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+async function load(version: string | null, source: string) {
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name, version }));
+  fs.writeFileSync(path.join(directory, 'dist/index.mjs'), source);
+  // Import outside Vitest's module factory so Node's actual error reaches the loader.
+  const { loadTransformers }: typeof import('../../src/providers/transformersAvailability') =
+    await tsImport('../../src/providers/transformersAvailability.ts', {
+      parentURL: import.meta.url,
+      tsconfig,
     });
-  });
+  return loadTransformers();
+}
 
-  afterEach(() => {
-    vi.doUnmock('@huggingface/transformers');
-    vi.resetAllMocks();
-  });
+it('loads a compatible SDK at the lower version boundary', async () => {
+  const sdk = await load('4.0.0', 'export function pipeline() {}');
+  expect(sdk.pipeline).toBeTypeOf('function');
+});
 
-  it.each(['4.0.0', '4.3.0'])('loads compatible SDK %s', async (version) => {
-    readVersion.mockReturnValue(version);
-    const { loadTransformers } = await import('../../src/providers/transformersAvailability');
-    expect((await loadTransformers()).pipeline).toBeTypeOf('function');
-    expect(readVersion).toHaveBeenCalledWith(
-      '@huggingface/transformers',
-      '/fixture/node_modules/@huggingface/transformers/dist/transformers.node.cjs',
+it.each(['3.8.1', '5.0.0', 'not-a-version', null])(
+  'rejects unsupported version %s before importing it',
+  async (version) => {
+    await expect(load(version, 'throw new Error("Imported unsupported SDK")')).rejects.toThrow(
+      'found ' + (version ?? 'unknown'),
     );
-    expect(sdkImported).toHaveBeenCalledOnce();
-  });
+  },
+);
 
-  it.each(['3.8.1', '5.0.0', 'not-a-version', null])(
-    'rejects unsupported SDK %s before importing it',
-    async (version) => {
-      readVersion.mockReturnValue(version);
-      const { loadTransformers } = await import('../../src/providers/transformersAvailability');
-      await expect(loadTransformers()).rejects.toThrow(`found ${version ?? 'unknown'}`);
-      expect(sdkImported).not.toHaveBeenCalled();
-    },
+it('reports the missing transitive runtime', async () => {
+  await expect(load('4.3.0', 'import "./missing-runtime.mjs"')).rejects.toMatchObject({
+    code: 'ERR_MODULE_NOT_FOUND',
+    message: expect.stringContaining('missing-runtime.mjs'),
+  });
+});
+
+it('preserves errors from malformed nested metadata', async () => {
+  fs.writeFileSync(path.join(directory, 'dist/package.json'), '{');
+  await expect(load('4.0.0', 'export function pipeline() {}')).rejects.toThrow(SyntaxError);
+});
+
+it('preserves native initialization errors', async () => {
+  await expect(load('4.3.0', 'throw new Error("native runtime unavailable")')).rejects.toThrow(
+    'native runtime unavailable',
   );
+});
 
-  it('preserves the cause when a compatible SDK fails during import', async () => {
-    const runtimeError = new Error('native runtime unavailable');
-    vi.doMock('@huggingface/transformers', () => {
-      throw runtimeError;
-    });
-    const { loadTransformers } = await import('../../src/providers/transformersAvailability');
-    // Vitest wraps a failing mock factory with the original exception as its cause.
-    await expect(loadTransformers()).rejects.toHaveProperty('cause', runtimeError);
-  });
-
-  it('preserves malformed metadata errors', async () => {
-    const metadataError = new SyntaxError('Invalid package metadata');
-    readVersion.mockImplementation(() => {
-      throw metadataError;
-    });
-    const { loadTransformers } = await import('../../src/providers/transformersAvailability');
-    await expect(loadTransformers()).rejects.toBe(metadataError);
-    expect(sdkImported).not.toHaveBeenCalled();
-  });
-
-  it('does not misreport a missing transitive dependency as the SDK being absent', async () => {
-    const dependencyError = Object.assign(
-      new Error(
-        "Cannot find package 'onnxruntime-node' imported from /fixture/node_modules/@huggingface/transformers/dist/transformers.node.cjs",
-      ),
-      { code: 'ERR_MODULE_NOT_FOUND' },
-    );
-    vi.doMock('@huggingface/transformers', () => {
-      throw dependencyError;
-    });
-    const { loadTransformers } = await import('../../src/providers/transformersAvailability');
-    await expect(loadTransformers()).rejects.toHaveProperty('cause', dependencyError);
-  });
-
-  it('reports a missing SDK with the co-install command', async () => {
-    resolveSdk.mockImplementation(() => {
-      throw Object.assign(new Error("Cannot find module '@huggingface/transformers'"), {
-        code: 'MODULE_NOT_FOUND',
-      });
-    });
-    const { loadTransformers } = await import('../../src/providers/transformersAvailability');
-    await expect(loadTransformers()).rejects.toThrow(
-      'npm install promptfoo @huggingface/transformers@^4.0.0',
-    );
-    await expect(loadTransformers()).rejects.toThrow(
-      'npm install -g promptfoo @huggingface/transformers@^4.0.0',
-    );
-    expect(sdkImported).not.toHaveBeenCalled();
-  });
+it('offers the local and global co-install commands for a missing SDK entry', async () => {
+  const source = `
+    import { createRequire } from 'node:module';
+    createRequire(import.meta.url).resolve('${name}/missing-entry', { paths: [] });
+  `;
+  await expect(load('4.3.0', source)).rejects.toThrow(
+    /npm install promptfoo @huggingface\/transformers@\^4\.0\.0.*npm install -g promptfoo @huggingface\/transformers@\^4\.0\.0/,
+  );
 });
