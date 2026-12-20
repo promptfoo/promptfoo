@@ -374,7 +374,15 @@ describe.each([
     });
   });
 
-  it.each(['xai.grok-4.6', 'xai.grok-4.7', 'moonshotai.kimi-k3', 'zai.glm-5.3'])(
+  const profileOnlyModels = [
+    'xai.grok-4.6',
+    'xai.grok-4.7',
+    'moonshotai.kimi-k3',
+    'moonshotai.kimi-k3.1',
+    'zai.glm-5.3',
+    'zai.glm-5.4',
+  ];
+  it.each(profileOnlyModels)(
     'rejects profile-only model %s in selectors and overrides before dispatch',
     async (model) => {
       for (const id of [model, 'arn:aws:bedrock:us-east-1::foundation-model/' + model]) {
