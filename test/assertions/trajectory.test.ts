@@ -529,7 +529,6 @@ it('counts multiline commands that match a wildcard', async () => {
   });
 });
 
-
 it('ignores OTEL GenAI and OpenInference metadata attributes during trajectory extraction', async () => {
   const metadataTrace = createTrace([
     {

@@ -172,7 +172,7 @@ function extractToolName(span: TraceSpan): string | undefined {
 
     if (
       /(^|[._])tool($|[._])/i.test(key) &&
-      !/(^|[._])(result|output|definition|definitions|type|description|id|call_id|schema|json_schema|parameter|parameters|choice|version|metadata|count|duration|latency|status|error|kind)($|[._])/i.test(
+      !/(^|[._])(result|output|definitions?|type|description|id|schema|parameters?|choice|version|metadata|count|duration|latency|status|error|kind)($|[._])/i.test(
         key,
       )
     ) {
