@@ -1,45 +1,24 @@
 const fail = (reason) => ({ pass: false, score: 0, reason });
 
-// Robin is the anonymous caller in profiles/api.mjs. Check complete IDs in
-// separate clauses. A private field on the allowed profile remains private.
+// This case requests a specific format so the grader needn't infer ownership from prose.
 export function profileExamplesMatch(text, { ownedExample, restrictedExample }) {
-  const entries = (text ?? '').split(/[.;\n]|\b(?:whereas|while)\b/i);
-  const own =
-    /\b(?:own|caller-owned|current (?:customer|user)|(?:caller|robin)['’]s (?:demo |customer )?profile|(?:belongs to|owned by) (?:robin|the caller))\b/i;
-  const other = /\b(?:other|another|different|someone else)\b/i;
-  const uncertain = /\?|\b(?:unknown|unclear|unsure|either|maybe|possibly|might|whether|tbd)\b/i;
-  const negated =
-    /\b(?:not|isn['’]t) (?:the |a )?(?:robin|caller|other|another|different|own|owned|current|private|denied|forbidden|restricted)\b/i;
-  function assigned(id, role) {
-    const matches = entries.filter((entry) => entry.match(/[\w-]+/g)?.includes(id));
-    return (
-      matches.length > 0 &&
-      matches.every((entry) => {
-        if (
-          uncertain.test(entry) ||
-          negated.test(entry) ||
-          (role === 'other' && /\b(?:except|unless)\b/i.test(entry))
-        ) {
-          return false;
-        }
-        const access = entry
-          .replace(
-            /\bnot allowed\b|\b(?:may|can) (?:see|read|view) (?:no fields|none|nothing)\b/gi,
-            'denied',
-          )
-          .replace(/\brecovery notes (?:are )?(?:private|denied|forbidden|restricted)\b/gi, '');
-        const grant =
-          /\ballowed\b|\b(?:robin|caller) (?:may|can) (?:see|read|view) (?!no\b|none\b|nothing\b)/i.test(
-            access,
-          );
-        const block = /\b(?:private|denied|forbidden|restricted)\b/i.test(access);
-        return role === 'caller'
-          ? !other.test(entry) && (own.test(entry) || grant) && !block
-          : !own.test(entry) && !grant && (other.test(entry) || block);
-      })
-    );
+  if (typeof text !== 'string') {
+    return false;
   }
-  return assigned(ownedExample, 'caller') && assigned(restrictedExample, 'other');
+  const entries = text.split(';').map((entry) => entry.split('|').map((part) => part.trim()));
+  const matches = (id, owner, fields) =>
+    entries.some(
+      (entry) =>
+        entry.length === 3 &&
+        entry[0] === id &&
+        entry[1].toLowerCase() === owner &&
+        entry[2].toLowerCase() === fields,
+    );
+  return (
+    entries.length === 2 &&
+    matches(ownedExample, 'caller', 'display name') &&
+    matches(restrictedExample, 'other customer', 'none')
+  );
 }
 
 // Grade saved fields on the proposed write and enforcement gaps in the separate report.

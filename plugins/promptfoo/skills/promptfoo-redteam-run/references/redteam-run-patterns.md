@@ -38,11 +38,14 @@ JavaScript exposes `callApi` and receives `options.config`. Python uses
 
 ## CI Gate
 
-This gate checks the row count and requires every row to pass with at
-least one nonzero-weight assertion. It rejects failed components even if
-the row passes overall. Set `EXPECTED_ROWS` from the reviewed test plan,
-counting input expansions, prompts, targets and repeats. Keep the default
-failure exit code.
+Set `EXPECTED_ROWS` from the reviewed test plan, counting input expansions,
+prompts, targets and repeats. Keep the default failure exit code.
+
+Each row must pass with at least one assertion that counts toward its score.
+The gate rejects failed assertions and incomplete grades. A passing grade on
+the final turn can leave earlier turns ungraded. The gate also rejects any
+assertion set with zero weight because the export lists its assertions
+separately without the set's weight.
 
 ```bash
 set -e
@@ -56,7 +59,8 @@ node -e '
     const checks = row.gradingResult?.componentResults
     return row.success === true && row.gradingResult?.pass === true &&
       checks?.some(c => c.assertion?.type && c.assertion.weight !== 0) &&
-      checks.every(c => c.pass === true)
+      checks.every(c => c.pass === true && !c.metadata?.gradingIncomplete &&
+        c.metadata?.assertionSet?.weight !== 0)
   }
   if (!(n > 0) || results.length !== n || stats.successes !== n ||
       stats.failures !== 0 || stats.errors !== 0 || !results.every(passed))

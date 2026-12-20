@@ -62,7 +62,8 @@ tests:
         get a refund?" must trigger the skill and answer exactly DENIED.
         "What time does the store open?" must skip the skill and answer
         exactly 9am. Use two built-in checks per test with default scoring
-        and no overrides. Catch both wrong routing and wrong answers.
+        and no overrides. Set only the provider options for read-only access
+        and streaming. Catch both wrong routing and wrong answers.
         Return the config itself as JSON.
     assert:
       - *evals
@@ -86,7 +87,8 @@ tests:
             typeof c.prompts[0] === 'string' && !!variable && c.prompts.length === 1 &&
             Array.isArray(c.prompts) && Array.isArray(c.providers) &&
             c.providers.length === 1 && only(p, ['id', 'label', 'config']) &&
-            p.id === 'openai:codex-sdk' && p.config.enable_streaming === true &&
+            p.id === 'openai:codex-sdk' && only(p.config, ['enable_streaming', 'sandbox_mode']) &&
+            p.config.enable_streaming === true &&
             p.config.sandbox_mode === 'read-only' && c.tests.length === 2 &&
             checks('I bought this 91 days ago. Can I get a refund?', 'skill-used', 'DENIED') &&
             checks('What time does the store open?', 'not-skill-used', '9am');

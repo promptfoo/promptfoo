@@ -384,12 +384,22 @@ paths:
     const artifact = path.join(tempDir, `${skill}-gate.json`);
     const clean = { successes: 1, failures: 0, errors: 0 };
     const check = { assertion: { type: 'equals' }, pass: true };
+    const set = (weight: number) => ({
+      pass: true,
+      componentResults: [check],
+      metadata: { assertionSet: { type: 'assert-set', assertionCount: 1, weight } },
+    });
     const row = { success: true, gradingResult: { pass: true, componentResults: [check] } };
     function run(stats: object, results: object[], expected = 1) {
       fs.writeFileSync(artifact, JSON.stringify({ results: { stats, results } }));
       execFileSync(process.execPath, ['-e', gate!, artifact, String(expected)]);
     }
     expect(() => run(clean, [row])).not.toThrow();
+    expect(() =>
+      run(clean, [
+        { success: true, gradingResult: { pass: true, componentResults: [set(1), check] } },
+      ]),
+    ).not.toThrow();
     expect(() => run(clean, [row], 2)).toThrow();
     expect(() => run({ ...clean, successes: 0 }, [], 0)).toThrow();
     for (const stats of [
@@ -412,6 +422,8 @@ paths:
       [],
       [{ pass: true }],
       [{ ...check, assertion: { type: 'equals', weight: 0 } }],
+      [set(0), check],
+      [{ ...check, metadata: { gradingIncomplete: true } }],
       [check, { ...check, pass: false }],
     ]) {
       expect(() =>

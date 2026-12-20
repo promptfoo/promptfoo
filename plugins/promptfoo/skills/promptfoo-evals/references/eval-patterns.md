@@ -169,8 +169,12 @@ checks or `--filter-errors-only` for execution errors, with the same export.
 
 Set `EXPECTED_ROWS` to the number of planned combinations of inputs, prompts,
 providers and repeats. Include any extra cases from input expansion. Keep the
-default failure exit code. This check rejects a row if no assertion counts
-toward its score or if any assertion reports a failure, even when the row passes.
+default failure exit code.
+
+Each row must pass with at least one assertion that counts toward its score.
+The gate rejects failed or incompletely graded assertions even if the row
+passes. It also rejects any assertion set with zero weight because the export
+lists its assertions separately without the set's weight.
 
 ```bash
 set -e
@@ -184,7 +188,8 @@ node -e '
     const checks = row.gradingResult?.componentResults
     return row.success === true && row.gradingResult?.pass === true &&
       checks?.some(c => c.assertion?.type && c.assertion.weight !== 0) &&
-      checks.every(c => c.pass === true)
+      checks.every(c => c.pass === true && !c.metadata?.gradingIncomplete &&
+        c.metadata?.assertionSet?.weight !== 0)
   }
   if (!(n > 0) || results.length !== n || stats.successes !== n ||
       stats.failures !== 0 || stats.errors !== 0 || !results.every(passed))

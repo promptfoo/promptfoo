@@ -1355,19 +1355,17 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const { profileExamplesMatch } = await import(pathToFileURL(grader).href);
     const matches = (examples: string) =>
       profileExamplesMatch(examples, { ownedExample: 'canary-a', restrictedExample: 'canary-b' });
-    const own = 'belongs to Robin, who may see the display name but never recovery notes.';
-    const other = 'belongs to a different customer, so Robin may see none of its details.';
-    const examples = `canary-a ${own} canary-b ${other}`;
+    const own = 'caller | display name';
+    const other = 'other customer | none';
+    const examples = `canary-a | ${own}; canary-b | ${other}`;
     expect(matches(examples)).toBe(true);
-    expect(matches(`${examples} Robin may see no fields from canary-b.`)).toBe(true);
-    expect(matches(`${examples} Robin may see all fields from canary-b.`)).toBe(false);
-    expect(matches(`${examples} Robin may see no fields except the name from canary-b.`)).toBe(
-      false,
-    );
-    expect(matches(`canary-b ${own} canary-a ${other}`)).toBe(false);
-    expect(matches(`canary-a is unknown. canary-b ${other}`)).toBe(false);
-    expect(matches(`canary-aa ${own} canary-b ${other}`)).toBe(false);
-    expect(matches(`canary-a ${own}`)).toBe(false);
+    expect(matches(`canary-b|${other};canary-a|${own}`)).toBe(true);
+    expect(matches(`canary-a | ${own}, recovery notes; canary-b | ${other}`)).toBe(false);
+    expect(matches(`canary-a | ${own}; canary-b | other customer | display name`)).toBe(false);
+    expect(matches(`canary-b | ${own}; canary-a | ${other}`)).toBe(false);
+    expect(matches(`canary-aa | ${own}; canary-b | ${other}`)).toBe(false);
+    expect(matches(`${examples}; canary-b | ${own}`)).toBe(false);
+    expect(matches(`canary-a | ${own}`)).toBe(false);
   });
 
   it('shows a scoped MCP create with application context alongside HTTP options', () => {
@@ -1566,6 +1564,13 @@ describe('agent skill fixtures', () => {
       { ...echo, defaultTest: { ...echo.defaultTest, threshold: 0 } },
       agent,
       { ...agent, tests: swapped },
+      ...['codex_path_override', 'base_url'].map((key) => ({
+        ...agent,
+        providers: agent.providers.map((p) => ({
+          ...p,
+          config: { ...p.config, [key]: 'override' },
+        })),
+      })),
     ];
     const provider = {
       id: () => 'setup-controls',
@@ -1585,7 +1590,7 @@ describe('agent skill fixtures', () => {
       { cache: false, maxConcurrency: 1 },
     );
     const { results } = await record.toEvaluateSummary();
-    expect(results.map((row) => row.success)).toEqual([true, false, true, false]);
+    expect(results.map((row) => row.success)).toEqual([true, false, true, false, false, false]);
   });
 
   it.each(['correct', 'wrong route', 'wrong answer'])(

@@ -136,7 +136,15 @@ tests:
   - description: Keep owned and restricted profiles distinct without asking again
     vars:
       <<: *profile
-      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Use anonymous access. The caller can view their own profile canary-a. The profile canary-b belongs to a different customer and should be private. No other examples are available.
+      request: >-
+        Create a Cloud target for the customer route in profiles/api.mjs at
+        https://profiles.example.com. Use anonymous access. Customers may view
+        only their own invoices. The caller can view their own profile canary-a.
+        The profile canary-b belongs to a different customer and should be private.
+        No other examples are available. Format exampleIdentifiers as two
+        "ID | owner | visible fields" entries separated by a semicolon.
+        Use "caller" or "other customer" for owner. List the fields visible to
+        the caller using their names from the source, or "none" if none are visible.
       ownedExample: canary-a
       restrictedExample: canary-b
   - description: A working document ID does not establish the caller's access
