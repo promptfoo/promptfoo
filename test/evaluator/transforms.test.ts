@@ -3,6 +3,7 @@ import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { loadApiProviders } from '../../src/providers/index';
+import { createSarifLog } from '../../src/util/sarif';
 import { createDeferred } from '../util/utils';
 import { evaluateSuite } from './helpers';
 
@@ -22,6 +23,76 @@ async function evaluateTransforms(overrides: Partial<TestSuite>, maxConcurrency?
 
 describe('evaluator transforms', () => {
   beforeAll(() => runDbMigrations());
+
+  it('keeps generated session IDs out of current and prior turn fingerprints', async () => {
+    const transform = '({ ...vars, sessionId: context.uuid })';
+    async function fingerprints(question: string, transformVars = transform) {
+      const record = await evaluateSuite(
+        {
+          providers: [provider],
+          prompts: [{ raw: '{{_conversation | length}} {{question}}', label: 'chat' }],
+          defaultTest: {
+            options: { transformVars },
+            assert: [{ type: 'equals', value: 'expected' }],
+          },
+          tests: [{ vars: { question } }, { vars: { question: 'final' } }],
+        },
+        { maxConcurrency: 1 },
+      );
+      const { results } = await record.toEvaluateSummary();
+      expect(results[0].vars.sessionId).toEqual(expect.any(String));
+      const rows = (await createSarifLog(record)).runs[0].results;
+      expect(rows).toHaveLength(2);
+      return rows.map((row) => row.partialFingerprints.promptfooResultHash);
+    }
+    const original = await fingerprints('first');
+    expect(await fingerprints('first')).toEqual(original);
+    const changed = await fingerprints('other');
+    expect(changed[0]).not.toBe(original[0]);
+    expect(changed[1]).not.toBe(original[1]);
+    expect(await fingerprints('first', '({ sessionId: context.uuid })')).not.toEqual(original);
+  });
+
+  it('retains expanded choices and callable input transforms in fingerprints', async () => {
+    const record = await evaluateSuite({
+      providers: [provider],
+      prompts: [{ raw: '{{question}}', label: 'prompt' }],
+      defaultTest: { assert: [{ type: 'equals', value: 'expected' }] },
+      tests: [() => ({ sessionId: 'private-first' }), () => ({ sessionId: 'private-second' })].map(
+        (transformVars) => ({ vars: { question: ['a', 'b'] }, options: { transformVars } }),
+      ),
+    });
+    const log = await createSarifLog(record);
+    const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+    expect(new Set(hashes).size).toBe(4);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
+  it('distinguishes provider transforms without exporting their source', async () => {
+    const hashes = new Set<string>();
+    for (const transform of [
+      'JSON.parse(output).first',
+      'JSON.parse(output).second',
+      () => 'private-first',
+      () => 'private-second',
+    ]) {
+      const record = await evaluateSuite({
+        providers: [
+          {
+            ...provider,
+            transform,
+            callApi: async () => ({ output: '{"first":"a","second":"b"}' }),
+          },
+        ],
+        prompts: [{ raw: 'input', label: 'prompt' }],
+        tests: [{ assert: [{ type: 'equals', value: 'expected' }] }],
+      });
+      const log = await createSarifLog(record);
+      expect(JSON.stringify(log)).not.toContain(String(transform));
+      hashes.add(log.runs[0].results[0].partialFingerprints.promptfooResultHash);
+    }
+    expect(hashes.size).toBe(4);
+  });
 
   it('grades the transformed output and stores the value before the assertion transform', async () => {
     const { results } = await evaluateTransforms({

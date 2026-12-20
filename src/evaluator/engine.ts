@@ -112,7 +112,13 @@ import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
-import { PROMPTFOO_METADATA_KEY, sanitizeResultForJsonlArtifact } from './resultProcessing';
+import {
+  hashAuthoredVars,
+  PROMPTFOO_METADATA_KEY,
+  rememberExpandedVars,
+  rememberTransformedVars,
+  sanitizeResultForJsonlArtifact,
+} from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
   applyGradingError,
@@ -1112,6 +1118,7 @@ async function applyInputTransform(
     return;
   }
 
+  const digest = hashAuthoredVars(testCase.vars, inputTransform);
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1126,7 +1133,9 @@ async function applyInputTransform(
     typeof transformedVars === 'object',
     'Transform function did not return a valid object',
   );
-  testCase.vars = { ...testCase.vars, ...transformedVars };
+  const mergedVars = { ...testCase.vars, ...transformedVars };
+  rememberTransformedVars(mergedVars, digest);
+  testCase.vars = mergedVars;
 }
 
 async function buildRunEvalOptions({
@@ -1286,6 +1295,7 @@ function appendRunEvalOptionsForTestCase({
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
       : generateVarCombinations(testCase.vars || {});
+  rememberExpandedVars(testCase.vars, varCombinations);
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);

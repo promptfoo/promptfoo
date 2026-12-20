@@ -780,12 +780,49 @@ function hashResultInput(input: unknown) {
   return hash('sha256', stableStringify(serialized === undefined ? null : JSON.parse(serialized)));
 }
 
+// Keep the digest separate from variables passed to templates and providers.
+const authoredVarsHashes = new WeakMap<object, string>();
+
+export function hashAuthoredVars(vars: AtomicTestCase['vars'], transformVars: unknown) {
+  return hashResultInput({ vars, transformVars: serializeForHash(transformVars) });
+}
+
+export function rememberTransformedVars(vars: object, digest: string) {
+  authoredVarsHashes.set(vars, digest);
+}
+
+export function rememberExpandedVars(
+  vars: AtomicTestCase['vars'],
+  combinations: AtomicTestCase['vars'][],
+) {
+  const digest = vars && authoredVarsHashes.get(vars);
+  if (!digest || !vars) {
+    return;
+  }
+  // Include only expanded choices. Scalar values can contain a fresh session ID.
+  for (const combination of combinations) {
+    if (combination) {
+      const choices = Object.fromEntries(
+        Object.entries(combination).filter(([key, value]) => value !== vars[key]),
+      );
+      authoredVarsHashes.set(
+        combination,
+        Object.keys(choices).length ? hashResultInput({ digest, choices }) : digest,
+      );
+    }
+  }
+}
+
 // Keep authored identities out of the history exposed to templates and providers.
 // A rendered turn can contain earlier model answers even in its input field.
 const authoredTurnHashes = new WeakMap<object, string>();
 
 export function hashConversationTurn(prompt: Prompt, test: AtomicTestCase) {
-  const input = { template: prompt.raw, vars: test.vars, affixes: getPromptAffixes(test.options) };
+  const input = {
+    template: prompt.raw,
+    vars: (test.vars && authoredVarsHashes.get(test.vars)) ?? test.vars,
+    affixes: getPromptAffixes(test.options),
+  };
   return hashResultInput(input);
 }
 
@@ -796,6 +833,17 @@ export function rememberConversationTurn(turn: object, inputHash: string) {
 // Some adapters keep settings private. Retain only their digest on the result.
 export function hashPrivateProviderConfig(provider: ApiProvider) {
   const config = getTargetDefaults(provider.getFingerprintConfig?.());
+  if (provider.transform) {
+    return hash(
+      'sha256',
+      stableStringify(
+        serializeForHash({
+          config: config ?? getTargetDefaults(provider.config),
+          transform: provider.transform,
+        }),
+      ),
+    );
+  }
   return config === undefined
     ? undefined
     : hash('sha256', stableStringify(serializeForHash(config)));
@@ -877,9 +925,9 @@ export function sanitizeResultInputs({
   if (
     typeof metadata?.__promptfoo?.testVarsHash !== 'string' &&
     testCase?.vars &&
-    Object.keys(testCase.vars).length > 0
+    (authoredVarsHashes.has(testCase.vars) || Object.keys(testCase.vars).length > 0)
   ) {
-    hashes.testVarsHash = hashResultInput(testCase.vars);
+    hashes.testVarsHash = authoredVarsHashes.get(testCase.vars) ?? hashResultInput(testCase.vars);
   }
   if (
     typeof metadata?.__promptfoo?.providerOutputHash !== 'string' &&
