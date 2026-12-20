@@ -149,6 +149,32 @@ describe('llm-rubric', () => {
     expect(send).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    ['jev-1.14.0', '2026-12-31T23:59:59Z', 0.042],
+    ['jev-1.16.0', '2026-12-31T23:59:59Z', 0.021],
+    ['jev-1.16.0', '2027-01-01T00:00:00Z', 0.042],
+  ] as const)('prices the returned %s on %s', async (model, date, rate) => {
+    reply({ model, answers: { grade: noul(0.9) }, usage }, { headers: { date } });
+    const result = await grade({ apiBaseUrl: 'https://api.us.typesafe.ai/' });
+    expect(result.cost).toBeCloseTo((rate * 1.1) / 1000, 12);
+  });
+
+  it('opts into image questions without attaching the assets to rubric calls', async () => {
+    const assets = { photo: { type: 'image', format: 'jpg', data_base64: 'AQID' } } as const;
+    const questions = { mug: { type: 'box', instructions: 'Find the mug' } } as const;
+    const provider = createProvider({ questions, assets });
+    const mug = { type: 'box', box: { left: 0.1, right: 0.3, top: 0.2, bottom: 0.5 } };
+    reply({ model: 'jev-1.14.0', answers: { mug } });
+    expect((await provider.callApi('photo')).output).toEqual({ mug });
+    expect(lastBody()).toMatchObject({ assets, questions, state: 'photo' });
+    expect(send.mock.calls[0][1]?.headers).toMatchObject({ 'TypeSafe-Danger-Zone-Images': 'true' });
+
+    answer(noul(0.8));
+    await provider.callApi('rendered', rubric);
+    expect(lastBody()).not.toHaveProperty('assets');
+    expect(send.mock.calls[1][1]?.headers).not.toHaveProperty('TypeSafe-Danger-Zone-Images');
+  });
+
   it('leaves unpriced models unbilled and defaults absent usage to zero', async () => {
     reply({ model: 'jev-9.0.0', answers: { grade: noul(0.9) } });
     const result = await grade();
