@@ -256,6 +256,44 @@ describe('Moonshot requests', () => {
 });
 
 describe('MiniMax requests', () => {
+  it.each([
+    ['MiniMax-M4', 0.000205],
+    ['MiniMax-M4-Highspeed', 0.00041],
+    ['MiniMax-M3.1-Flash', 0.0000396],
+    ['DeepSeek-Flash', 0.00007824],
+  ] as const)('forwards thinking depth and prices cached input for %s', async (model, cost) => {
+    const provider = await load('minimax:' + model, { reasoning_effort: '{{effort}}' });
+    const result = await provider.callApi('hello', { ...context({}), vars: { effort: 'low' } });
+    const body = await sent().json();
+    expect(body).toMatchObject({ model, reasoning_effort: 'low' });
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(result.cost).toBeCloseTo(cost, 12);
+  });
+
+  it('uses the requested model and actual endpoint for M4 US hosting rates', async () => {
+    const provider = await load(minimax, {
+      apiBaseUrl: 'https://api-us.minimax.io/v1',
+      reasoning_effort: 'low',
+    });
+    const result = await provider.callApi(
+      'hello',
+      context({ passthrough: { model: 'MiniMax-M4-Highspeed', reasoning_effort: 'high' } }),
+    );
+    expect(sent().url).toBe('https://api-us.minimax.io/v1/chat/completions');
+    expect(await sent().json()).toMatchObject({
+      model: 'MiniMax-M4-Highspeed',
+      reasoning_effort: 'high',
+    });
+    expect(result.cost).toBeCloseTo(0.000615, 12);
+  });
+
+  it('does not send the M4 effort setting to a legacy model', async () => {
+    const provider = await load('minimax:MiniMax-M4', { reasoning_effort: 'high' });
+    await provider.callApi('hello', context({ passthrough: { model: 'MiniMax-M3' } }));
+    expect(await sent().json()).not.toHaveProperty('reasoning_effort');
+  });
+
   it('rejects deprecated function_call before dispatch', async () => {
     const provider = await load(minimax, { function_call: 'auto' });
     await expect(provider.callApi('hello')).rejects.toThrow(

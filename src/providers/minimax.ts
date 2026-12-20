@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { renderVarsInObject } from '../util/render';
 import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getOpenAICompletionTokenDetails } from './openai/util';
@@ -37,6 +38,8 @@ type MiniMaxModelCost = {
 type MiniMaxModel = {
   id: string;
   cost: MiniMaxModelCost;
+  supportsReasoningEffort?: boolean;
+  usHostingMultiplier?: number;
 };
 
 type MiniMaxProviderOptions = Omit<ProviderOptions, 'config'> & {
@@ -47,7 +50,30 @@ type MiniMaxProviderOptions = Omit<ProviderOptions, 'config'> & {
   };
 };
 
+// Pay-as-you-go rates: https://platform.minimax.io/docs/pricing/overview
 export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
+  {
+    id: 'MiniMax-M4',
+    cost: { input: 0.8 / 1e6, output: 3.1 / 1e6, cache_read: 0.05 / 1e6 },
+    supportsReasoningEffort: true,
+    usHostingMultiplier: 1.5,
+  },
+  {
+    id: 'MiniMax-M4-Highspeed',
+    cost: { input: 1.6 / 1e6, output: 6.2 / 1e6, cache_read: 0.1 / 1e6 },
+    supportsReasoningEffort: true,
+    usHostingMultiplier: 1.5,
+  },
+  {
+    id: 'MiniMax-M3.1-Flash',
+    cost: { input: 0.15 / 1e6, output: 0.6 / 1e6, cache_read: 0.015 / 1e6 },
+    supportsReasoningEffort: true,
+  },
+  {
+    id: 'DeepSeek-Flash',
+    cost: { input: 0.3 / 1e6, output: 1.2 / 1e6, cache_read: 0.006 / 1e6 }, // Peak
+    supportsReasoningEffort: true,
+  },
   {
     id: 'MiniMax-M3',
     cost: {
@@ -101,17 +127,22 @@ export function calculateMiniMaxCost(
     model?.cost.longContext && promptTokens! > model.cost.longContext.threshold
       ? model.cost.longContext
       : model?.cost;
-  const tierMultiplier = modelName === 'MiniMax-M3' && config.service_tier === 'priority' ? 1.5 : 1;
-  const inputCost =
-    config.inputCost ?? config.cost ?? (modelCost && modelCost.input * tierMultiplier);
+  let multiplier = modelName === 'MiniMax-M3' && config.service_tier === 'priority' ? 1.5 : 1;
+  if (
+    model?.usHostingMultiplier &&
+    URL.parse(config.apiBaseUrl ?? '')?.hostname === 'api-us.minimax.io'
+  ) {
+    multiplier = model.usHostingMultiplier;
+  }
+  const inputCost = config.inputCost ?? config.cost ?? (modelCost && modelCost.input * multiplier);
   const outputCost =
-    config.outputCost ?? config.cost ?? (modelCost && modelCost.output * tierMultiplier);
+    config.outputCost ?? config.cost ?? (modelCost && modelCost.output * multiplier);
   // Explicit rates also price private deployment aliases without a model-table entry.
   if (inputCost === undefined || outputCost === undefined) {
     return undefined;
   }
   const cacheReadCost =
-    config.cacheReadCost ?? (modelCost && modelCost.cache_read * tierMultiplier) ?? inputCost;
+    config.cacheReadCost ?? (modelCost && modelCost.cache_read * multiplier) ?? inputCost;
 
   const inputCostTotal = inputCost * uncachedPromptTokens;
   const cacheReadCostTotal = cacheReadCost * billableCachedTokens;
@@ -191,6 +222,15 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
       );
     }
 
+    // The base provider forwards reasoning_effort only for models it recognizes.
+    if (
+      config.reasoning_effort !== undefined &&
+      body.reasoning_effort === undefined &&
+      MINIMAX_CHAT_MODELS.some((model) => model.id === body.model && model.supportsReasoningEffort)
+    ) {
+      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars);
+    }
+
     // Normalize explicit token limits without letting a provider-level alias
     // override a prompt-level limit. Passthrough wins within each layer.
     const promptConfig = (context?.prompt?.config ?? {}) as OpenAiCompletionOptions;
@@ -255,6 +295,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
       modelName,
       {
         ...config,
+        apiBaseUrl: this.getApiUrl(),
         service_tier:
           (data.service_tier ?? config.service_tier) === 'priority' ? 'priority' : undefined,
       },
