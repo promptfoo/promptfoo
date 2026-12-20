@@ -19,23 +19,19 @@ export DASHSCOPE_API_KEY=your_api_key_here
 
 ## Configuration
 
-The provider uses [OpenAI provider options](/docs/providers/openai); support varies by model. Example:
-
 ```yaml
 providers:
-  - alibaba:qwen3.8-max # Simple usage
-  - id: alibaba:qwen3.7-plus # Aliases: alicloud:, aliyun:, dashscope:
+  - id: alibaba:qwen4-max
     config:
-      temperature: 0.7
-      apiKey: your_api_key_here # Alternative to DASHSCOPE_API_KEY environment variable
-      apiBaseUrl: https://dashscope-intl.aliyuncs.com/compatible-mode/v1 # Optional: Override default API base URL
+      omitDefaults: true
+      showThinking: false
 ```
 
 :::note
 
-The equivalent provider prefixes are `alicloud:`, `aliyun:`, and `dashscope:`. For new configurations, Alibaba recommends `qwen3.7-plus` for balanced use, `qwen3.8-flash` for lower cost, or `qwen3.8-max` for stronger reasoning. Check the [model catalog for your region](https://www.alibabacloud.com/help/en/model-studio/text-generation-model); model availability differs by region.
+The equivalent provider prefixes are `alicloud:`, `aliyun:`, and `dashscope:`. For new configurations, Alibaba recommends `qwen3.7-plus` for balanced use, `qwen3.8-flash` for lower cost, or `qwen4-max` for stronger reasoning. Promptfoo passes the model ID to DashScope, so you can also use new IDs from the [model catalog for your region](https://www.alibabacloud.com/help/en/model-studio/text-generation-model).
 
-If you're using the Alibaba Cloud Beijing region console, switch the base URL to `https://dashscope.aliyuncs.com/compatible-mode/v1` instead of the international endpoint.
+Promptfoo defaults to Singapore's `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. Set `config.apiBaseUrl` to the [workspace endpoint](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) for the region that issued your API key. Include the `/compatible-mode/v1` suffix.
 
 :::
 
@@ -43,27 +39,19 @@ If you're using the Alibaba Cloud Beijing region console, switch the base URL to
 
 The built-in Alibaba provider implements OpenAI-compatible Chat Completions and text embeddings. The catalog below also lists separate [realtime](https://www.alibabacloud.com/help/en/model-studio/omni), [speech recognition](https://www.alibabacloud.com/help/en/model-studio/qwen-asr-realtime-interaction-process), and [image generation](https://www.alibabacloud.com/help/en/model-studio/qwen-image-generation-and-editing-api-reference) services. Listing a model here does not add those endpoints to this provider. Choose a model supported by your selected endpoint and region.
 
-For `alibaba:qwen4-35b-a3b`, use the OpenAI-compatible `config.apiBaseUrl` from the same Alibaba Cloud workspace and region as your `DASHSCOPE_API_KEY`. Set `config.omitDefaults: true` to skip Promptfoo’s built-in token limit and temperature defaults.
+### Qwen 4
+
+Use `alibaba:qwen4-max` or `alibaba:qwen4-35b-a3b` for chat. Both support a 1M-token context window and tool calling. Set `omitDefaults: true` to skip the inherited 1,024-token output limit and zero temperature. Explicit options and environment overrides still apply. Set `showThinking: false` to grade only the final answer.
 
 ### Qwen 3 Flagship
 
-- `qwen3.8-max` / `qwen3.8-max-0902` - Current flagship with text, image, and video input and a 1M-token context window
+- `qwen3.8-max` / `qwen3.8-max-0902` - Text, image, and video input with a 1M-token context window
 - `qwen3.8-flash` - Faster Qwen3.8 model with a 1M-token context window
 - `qwen3.7-plus` / `qwen3.7-plus-2026-05-26` - General-purpose model with thinking, vision, and tool calling
 - `qwen3.7-flash` / `qwen3.7-flash-2026-07-15` - Lower-cost Qwen3.7 model
 - `qwen3.7-max` / `qwen3.7-max-2026-06-08` - Previous flagship
-- `qwen3.6-plus` / `qwen3.6-flash` and `qwen3.5-plus` / `qwen3.5-flash` - Previous model families
-- `qwen3-max` - Supports reasoning and tool calling
-- `qwen3-max-preview` - Preview version with thinking mode support
-- `qwen3-max-2025-09-23` - September 2025 snapshot
-- `qwen-max` - 32K context (30,720 in, 8,192 out)
-- `qwen-max-latest` - Always updated to latest version
-- `qwen-max-2025-01-25` - January 2025 snapshot
-- `qwen-plus` / `qwen-plus-latest` - 128K-1M context (thinking & non-thinking modes)
-- `qwen-plus-2025-09-11`, `qwen-plus-2025-07-28`, `qwen-plus-2025-07-14`, `qwen-plus-2025-04-28`, `qwen-plus-2025-01-25` - Dated snapshots
-- `qwen-flash` / `qwen-flash-2025-07-28` - Latency-optimized general model
-- `qwen-turbo` / `qwen-turbo-latest` / `qwen-turbo-2025-04-28` / `qwen-turbo-2024-11-01` - Earlier low-latency model; see `qwen-flash`
-- `qwen-long-latest` / `qwen-long-2025-01-25` - 10M context for long-text analysis, summarization, and extraction
+
+For older releases or dated snapshots, use the exact model ID listed for your region.
 
 ### Qwen 3 Omni & Realtime
 
@@ -203,10 +191,6 @@ providers:
       passthrough:
         enable_thinking: true
 ```
-
-Standard [OpenAI parameters](/docs/providers/openai/#configuring-parameters) (temperature, max_tokens) are supported. Base URL: `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` (or `https://dashscope.aliyuncs.com/compatible-mode/v1` for the Beijing region).
-
-For API usage details, see [Alibaba Cloud documentation](https://www.alibabacloud.com/help/en/model-studio/getting-started/models).
 
 ## See Also
 
