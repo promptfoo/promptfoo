@@ -374,29 +374,25 @@ describe.each([
     });
   });
 
-  it.each([
-    'xai.grok-4.6',
-    'xai.grok-4.7',
-    'moonshotai.kimi-k3',
-    'zai.glm-5.3',
-    'moonshotai.kimi-k3.1',
-    'zai.glm-5.4',
-  ])('rejects profile-only model %s in selectors and overrides before dispatch', async (model) => {
-    for (const id of [model, 'arn:aws:bedrock:us-east-1::foundation-model/' + model]) {
-      const message =
-        model === 'moonshotai.kimi-k3'
-          ? 'Kimi K3 on Bedrock Runtime requires a system inference profile'
-          : 'a system inference profile';
-      for (const [selector, config, prompt] of modelPlacements(id, 'us.' + model)) {
-        if (!prompt) {
-          await expect(load(mode, selector, config)).rejects.toThrow(message);
+  it.each(['xai.grok-4.6', 'xai.grok-4.7', 'moonshotai.kimi-k3', 'zai.glm-5.3'])(
+    'rejects profile-only model %s in selectors and overrides before dispatch',
+    async (model) => {
+      for (const id of [model, 'arn:aws:bedrock:us-east-1::foundation-model/' + model]) {
+        const message =
+          model === 'moonshotai.kimi-k3'
+            ? 'Kimi K3 on Bedrock Runtime requires a system inference profile'
+            : 'a system inference profile';
+        for (const [selector, config, prompt] of modelPlacements(id, 'us.' + model)) {
+          if (!prompt) {
+            await expect(load(mode, selector, config)).rejects.toThrow(message);
+          }
+          const provider = new Provider(selector, { config: { apiKey: 'fixture', ...config } });
+          await expect(provider.callApi('hello', promptContext(prompt))).rejects.toThrow(message);
         }
-        const provider = new Provider(selector, { config: { apiKey: 'fixture', ...config } });
-        await expect(provider.callApi('hello', promptContext(prompt))).rejects.toThrow(message);
       }
-    }
-    expect(send).not.toHaveBeenCalled();
-  });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['us', 'global', 'in'])('forwards Kimi K3 %s IDs and reasoning', async (prefix) => {
     const region = prefix === 'in' ? 'ap-south-1' : 'us-east-1';

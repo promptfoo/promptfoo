@@ -16,15 +16,17 @@ import type { ProviderConfig } from '../shared';
 export const GPT_LONG_CONTEXT_THRESHOLD = 272_000;
 
 // Healthcare configurations share their base models' Standard text rates.
-export const OPENAI_HEALTHCARE_BASE_MODELS = new Map([
-  ['gpt-6.3-astra-healthcare', 'gpt-6.3-astra'],
-  ['gpt-6.2-astra-healthcare', 'gpt-6.2-astra'],
-  ['gpt-6.2-sol-healthcare', 'gpt-6.2-sol'],
-  ['gpt-6-astra-healthcare', 'gpt-6-astra'],
-  ['gpt-6.1-sol-healthcare', 'gpt-6.1-sol'],
-  ['gpt-6.1-terra-healthcare', 'gpt-6.1-terra'],
-  ['gpt-6-luna-healthcare', 'gpt-6-luna'],
-]);
+export const OPENAI_HEALTHCARE_BASE_MODELS = new Map(
+  [
+    'gpt-6.3-astra',
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6-astra',
+    'gpt-6.1-sol',
+    'gpt-6.1-terra',
+    'gpt-6-luna',
+  ].map((model) => [`${model}-healthcare`, model]),
+);
 
 // Billing relationships verified September 11, 2026. Keep the alias on the wire.
 export const OPENAI_DAYBREAK_ALIASES = new Map([

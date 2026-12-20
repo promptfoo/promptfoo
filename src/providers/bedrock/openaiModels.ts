@@ -44,49 +44,23 @@ export function getBedrockMantleBillingModelName(model: string): string {
 // USD per million tokens. Geographic profiles add the Bedrock regional premium.
 // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html
 // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3-1-highspeed.html
-const glmProfiles = ['us', 'global'];
-const kimiProfiles = ['us', 'in', 'global'];
-export const GLM_AND_KIMI_MODELS = new Map([
+export const GLM_AND_KIMI_MODELS = new Map(
   [
-    'zai.glm-5.3',
+    { id: 'zai.glm-5.3', name: 'GLM 5.3', input: 1.68, output: 5.28, read: 0.312, write: 2.1 },
+    { id: 'zai.glm-5.4', name: 'GLM 5.4', input: 1.4, output: 4.4, read: 0.26, write: 1.75 },
+    { id: 'moonshotai.kimi-k3', name: 'Kimi K3', input: 3, output: 15, read: 0.3, write: 3.75 },
     {
-      name: 'GLM 5.3',
-      profiles: glmProfiles,
-      rates: { input: 1.68, output: 5.28, read: 0.312, write: 2.1 },
-    },
-  ],
-  [
-    'zai.glm-5.4',
-    {
-      name: 'GLM 5.4',
-      profiles: glmProfiles,
-      rates: { input: 1.4, output: 4.4, read: 0.26, write: 1.75 },
-    },
-  ],
-  [
-    'moonshotai.kimi-k3',
-    {
-      name: 'Kimi K3',
-      profiles: kimiProfiles,
-      rates: { input: 3, output: 15, read: 0.3, write: 3.75 },
-    },
-  ],
-  [
-    'moonshotai.kimi-k3.1',
-    {
+      id: 'moonshotai.kimi-k3.1',
       name: 'Kimi K3.1 Pro',
-      profiles: kimiProfiles,
-      rates: { input: 4, output: 20, read: 0.2, write: 5 },
+      input: 4,
+      output: 20,
+      read: 0.2,
+      write: 5,
     },
-  ],
-]);
-
-export function getGlmOrKimiProfile(id: string) {
-  const match = /(?:^|:inference-profile\/)([^.:/]+)\.((?:zai|moonshotai)\.[^/]+)$/.exec(id);
-  if (!match) {
-    return undefined;
-  }
-  const [, scope, modelId] = match;
-  const model = GLM_AND_KIMI_MODELS.get(modelId);
-  return model?.profiles.includes(scope) ? { scope, modelId, model } : undefined;
-}
+  ].map(({ id, name, ...rates }) => {
+    const kimi = id.startsWith('moonshotai.');
+    const scopes = kimi ? ['us', 'in', 'global'] : ['us', 'global'];
+    const profiles = scopes.map((scope) => `${scope}.${id}`);
+    return [id, { name, kimi, profiles, rates }];
+  }),
+);

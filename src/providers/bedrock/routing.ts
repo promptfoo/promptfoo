@@ -1,8 +1,4 @@
-import {
-  BEDROCK_OPENAI_MANTLE_REGIONS,
-  GLM_AND_KIMI_MODELS,
-  getGlmOrKimiProfile,
-} from './openaiModels';
+import { BEDROCK_OPENAI_MANTLE_REGIONS, GLM_AND_KIMI_MODELS } from './openaiModels';
 
 // Pure routing helpers shared by the provider factory and browser configuration UI.
 // Keep this module free of SDK, environment, and other server-only imports.
@@ -17,6 +13,13 @@ export type BedrockApiMode =
 
 const SYSTEM_PROFILE_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//;
 const FOUNDATION_MODEL_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]*:[^:]*:foundation-model\//;
+
+export function getGlmOrKimiProfile(modelName: string) {
+  const id = modelName.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
+  const separator = id.indexOf('.');
+  const model = GLM_AND_KIMI_MODELS.get(id.slice(separator + 1));
+  return model?.profiles.includes(id) ? { scope: id.slice(0, separator), model } : undefined;
+}
 
 export function isBedrockErgoProfile(modelName: string): boolean {
   const id = modelName.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
@@ -67,9 +70,8 @@ export function getBedrockModelRouteError(
   }
   const baseModel = profileModel.replace(/^[^:/]+\.(?=(?:zai|moonshotai)\.)/, '');
   const reasoningModel = GLM_AND_KIMI_MODELS.get(baseModel);
-  if (reasoningModel && (isFoundationModelArn || !getGlmOrKimiProfile(profileModel))) {
-    const ids = reasoningModel.profiles.map((scope) => `${scope}.${baseModel}`);
-    return `${reasoningModel.name} on Bedrock Runtime requires a system inference profile, such as ${ids.join(' or ')}.`;
+  if (reasoningModel && (isFoundationModelArn || !reasoningModel.profiles.includes(profileModel))) {
+    return `${reasoningModel.name} on Bedrock Runtime requires a system inference profile, such as ${reasoningModel.profiles.join(' or ')}.`;
   }
   if (
     /^(?:[^:/]+\.)?xai\.grok-4\.[67]$/.test(profileModel) &&

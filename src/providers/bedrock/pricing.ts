@@ -11,8 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { getGlmOrKimiProfile } from './openaiModels';
-import { isBedrockErgoProfile } from './routing';
+import { getGlmOrKimiProfile, isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {

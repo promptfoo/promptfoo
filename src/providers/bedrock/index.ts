@@ -29,7 +29,7 @@ import {
 } from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import { isHighEffortNovaReasoning, type NovaReasoningConfig } from './novaReasoning';
-import { GLM_AND_KIMI_MODELS, getGlmOrKimiProfile } from './openaiModels';
+import { GLM_AND_KIMI_MODELS } from './openaiModels';
 import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
@@ -37,6 +37,7 @@ import {
 } from './pricing';
 import {
   assertBedrockModelRoute,
+  getGlmOrKimiProfile,
   isBedrockErgoModel,
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
@@ -2040,7 +2041,7 @@ ${prompt}
       const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
       const params: any = { messages };
       const profile = getGlmOrKimiProfile(modelName ?? '');
-      if (config?.service_tier !== undefined && profile?.modelId.startsWith('moonshotai.')) {
+      if (config?.service_tier !== undefined && profile?.model.kimi) {
         if (!['default', 'priority', 'flex'].includes(config.service_tier)) {
           throw new Error(
             `${profile.model.name} supports default, priority, and flex service_tier values.`,
@@ -2332,8 +2333,8 @@ export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
   'global.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
 
   ...Object.fromEntries(
-    [...GLM_AND_KIMI_MODELS].flatMap(([id, { profiles }]) =>
-      profiles.map((scope) => [`${scope}.${id}`, BEDROCK_MODEL.OPENAI_COMPAT] as const),
+    [...GLM_AND_KIMI_MODELS.values()].flatMap(({ profiles }) =>
+      profiles.map((id) => [id, BEDROCK_MODEL.OPENAI_COMPAT] as const),
     ),
   ),
 
@@ -2457,7 +2458,6 @@ function getBedrockModelId(modelName: string): string {
 // isn't supported" (verified live for Fable 5.1 and 5.2, 2026-11-09).
 const INFERENCE_PROFILE_ONLY_MODELS = new Set([
   'xai.grok-4.7',
-  ...GLM_AND_KIMI_MODELS.keys(),
   'anthropic.claude-fable-5-1',
   'anthropic.claude-mythos-5-1',
   'anthropic.claude-fable-5-2',
@@ -2471,14 +2471,12 @@ export function assertBedrockModelIsAvailable(modelName: string): void {
   if (RETIRED_BEDROCK_MODELS.has(modelId.replace(INFERENCE_PROFILE_PREFIX, ''))) {
     throw new Error(`Unknown Amazon Bedrock model: ${modelName}`);
   }
-  if (INFERENCE_PROFILE_ONLY_MODELS.has(modelId)) {
+  const profiles = GLM_AND_KIMI_MODELS.get(modelId)?.profiles;
+  if (profiles || INFERENCE_PROFILE_ONLY_MODELS.has(modelId)) {
+    const ids = profiles ?? [`us.${modelId}`, `global.${modelId}`];
     throw new Error(
       `Amazon Bedrock model "${modelId}" requires a cross-region inference profile. ` +
-        `Use "bedrock:us.${modelId}" or "bedrock:global.${modelId}"` +
-        (GLM_AND_KIMI_MODELS.get(modelId)?.profiles.includes('in')
-          ? ` or "bedrock:in.${modelId}"`
-          : '') +
-        ' in a supported region.',
+        `Use ${ids.map((id) => `"bedrock:${id}"`).join(' or ')} in a supported region.`,
     );
   }
 }

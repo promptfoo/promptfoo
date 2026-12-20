@@ -5,7 +5,11 @@ import {
   extractOpenAIBillingUsage,
   type OpenAIProcessingTier,
 } from '../../../src/providers/openai/billing';
-import { getOpenAICompletionTokenDetails, getTokenUsage } from '../../../src/providers/openai/util';
+import {
+  getOpenAICompletionTokenDetails,
+  getTokenUsage,
+  OPENAI_HEALTHCARE_BASE_MODELS,
+} from '../../../src/providers/openai/util';
 
 function catalogCost(
   model: string,
@@ -1011,13 +1015,7 @@ describe('mixed cache lifetimes', () => {
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6.3-astra',
-    'gpt-6.3-astra-healthcare',
-    'gpt-6.2-astra-healthcare',
-    'gpt-6.2-sol-healthcare',
-    'gpt-6-astra-healthcare',
-    'gpt-6.1-sol-healthcare',
-    'gpt-6.1-terra-healthcare',
-    'gpt-6-luna-healthcare',
+    ...OPENAI_HEALTHCARE_BASE_MODELS.keys(),
   ])('requires explicit prices for unpublished %s rates', (model) => {
     for (const options of [
       { serviceTier: 'flex' },

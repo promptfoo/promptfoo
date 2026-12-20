@@ -22,6 +22,8 @@ import {
   calculateGoogleCost,
   geminiFormatAndSystemInstructions,
   getGoogleAccessToken,
+  getGoogleModalityTokenCount,
+  getReportedGoogleModalityTokenCount,
   loadCredentials,
   mergeGoogleCompletionOptions,
   normalizeTools,
@@ -382,23 +384,6 @@ const formatContentMessages = (
   };
   return [contentMessage];
 };
-
-function reportedModalityTokenCount(details: unknown, modality: string): number | undefined {
-  if (!Array.isArray(details)) {
-    return undefined;
-  }
-  let total: number | undefined;
-  for (const detail of details) {
-    const count = detail?.tokenCount ?? detail?.token_count;
-    if (detail?.modality === modality && typeof count === 'number' && Number.isFinite(count)) {
-      total = (total ?? 0) + Math.max(count, 0);
-    }
-  }
-  return total;
-}
-
-const getModalityTokenCount = (details: unknown, modality: string): number =>
-  reportedModalityTokenCount(details, modality) ?? 0;
 
 const getTokenCount = (...values: unknown[]): number => {
   const value = values.find((entry) => typeof entry === 'number' && Number.isFinite(entry));
@@ -1182,10 +1167,10 @@ export class GoogleLiveProvider implements ApiProvider {
             }
             return (
               total +
-              getModalityTokenCount(details, 'AUDIO') +
-              getModalityTokenCount(
+              getGoogleModalityTokenCount(details, ['AUDIO']) +
+              getGoogleModalityTokenCount(
                 usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'AUDIO',
+                ['AUDIO'],
               )
             );
           }, 0);
@@ -1206,7 +1191,7 @@ export class GoogleLiveProvider implements ApiProvider {
                 )
               );
             }
-            return total + getModalityTokenCount(details, 'AUDIO');
+            return total + getGoogleModalityTokenCount(details, ['AUDIO']);
           }, 0);
           const promptDetails = usageMetadata
             .flatMap((usage) => [
@@ -1215,10 +1200,9 @@ export class GoogleLiveProvider implements ApiProvider {
             ])
             .filter(Array.isArray)
             .flat();
-          const imagePromptTokens =
-            getModalityTokenCount(promptDetails, 'IMAGE') +
-            getModalityTokenCount(promptDetails, 'DOCUMENT');
-          const reportedVideoTokens = reportedModalityTokenCount(promptDetails, 'VIDEO');
+          const imageModalities = ['IMAGE', 'DOCUMENT'];
+          const imagePromptTokens = getGoogleModalityTokenCount(promptDetails, imageModalities);
+          const reportedVideoTokens = getReportedGoogleModalityTokenCount(promptDetails, ['VIDEO']);
           const videoPromptTokens = reportedVideoTokens ?? 0;
           const cachedPromptTokens = usageMetadata.reduce(
             (total, usage) =>
@@ -1226,37 +1210,16 @@ export class GoogleLiveProvider implements ApiProvider {
               getTokenCount(usage.cachedContentTokenCount, usage.cached_content_token_count),
             0,
           );
-          const cachedAudioPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'AUDIO',
-              ),
-            0,
+          const cacheDetails = usageMetadata
+            .map((usage) => usage.cacheTokensDetails ?? usage.cache_tokens_details)
+            .filter(Array.isArray)
+            .flat();
+          const cachedAudioPromptTokens = getGoogleModalityTokenCount(cacheDetails, ['AUDIO']);
+          const cachedImagePromptTokens = getGoogleModalityTokenCount(
+            cacheDetails,
+            imageModalities,
           );
-          const cachedImagePromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'IMAGE',
-              ) +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'DOCUMENT',
-              ),
-            0,
-          );
-          const cachedVideoPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.cacheTokensDetails ?? usage.cache_tokens_details,
-                'VIDEO',
-              ),
-            0,
-          );
+          const cachedVideoPromptTokens = getGoogleModalityTokenCount(cacheDetails, ['VIDEO']);
           const videoInputPerSecond = GOOGLE_MODELS.find((model) => model.id === this.modelName)
             ?.cost?.videoInputPerSecond;
           // Live 1's price per minute estimates visual tokens at 1 FPS. Prefer

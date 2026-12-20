@@ -275,16 +275,12 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
         for (const reference of config.known_speaker_references || []) {
           formData.append('known_speaker_references[]', reference);
         }
-      } else if (isOpenRouter) {
-        // Only some OpenRouter transcription endpoints support verbose_json and timestamps.
-        formData.append(
-          'response_format',
-          timestampGranularities?.length ? 'verbose_json' : 'json',
-        );
-      } else if (!isGptTranscribe) {
-        // Use json for gpt-4o models (verbose_json not supported), verbose_json for others
-        const responseFormat = this.modelName.startsWith('gpt-4o-') ? 'json' : 'verbose_json';
-        formData.append('response_format', responseFormat);
+      } else if (isOpenRouter || !isGptTranscribe) {
+        // OpenRouter only needs verbose output for timestamps. Native GPT-4o only accepts JSON.
+        const verbose = isOpenRouter
+          ? timestampGranularities?.length
+          : !this.modelName.startsWith('gpt-4o-');
+        formData.append('response_format', verbose ? 'verbose_json' : 'json');
       }
 
       const customHeaders = this.getOpenAiRequestHeaders(config.headers);
@@ -343,28 +339,28 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
         };
       }
 
-      // Prefer the billed duration ledger when the API returns both values.
+      // OpenRouter can report both seconds and tokens without a usage type.
+      const { usage } = data;
+      const seconds = isOpenRouter || usage?.type === 'duration' ? usage?.seconds : undefined;
       const durationSeconds =
-        (isOpenRouter || data.usage?.type === 'duration') && typeof data.usage?.seconds === 'number'
-          ? data.usage.seconds
+        typeof seconds === 'number'
+          ? seconds
           : typeof data.duration === 'number'
             ? data.duration
             : undefined;
-      // OpenRouter reports the gateway charge and uses input_tokens/output_tokens without a type.
       const cost = isOpenRouter
         ? calculateOpenRouterResponseCost(data, config, 'responses')
         : cached
           ? 0
-          : this.calculateTranscriptionCost(durationSeconds, data.usage);
+          : this.calculateTranscriptionCost(durationSeconds, usage);
       const tokenUsage =
-        data.usage?.type === 'tokens' ||
-        (isOpenRouter && typeof data.usage?.total_tokens === 'number')
+        usage?.type === 'tokens' || (isOpenRouter && typeof usage?.total_tokens === 'number')
           ? getTokenUsage(
               {
                 usage: {
-                  total_tokens: data.usage.total_tokens,
-                  prompt_tokens: data.usage.input_tokens,
-                  completion_tokens: data.usage.output_tokens,
+                  total_tokens: usage.total_tokens,
+                  prompt_tokens: usage.input_tokens,
+                  completion_tokens: usage.output_tokens,
                 },
               },
               cached,

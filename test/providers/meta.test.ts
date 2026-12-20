@@ -405,6 +405,16 @@ describe.each([
     },
   );
 
+  it('applies a custom cache rate even with a complete price override', async () => {
+    const { result } = await send(path, { cost: 2e-6, cacheReadCost: 0 });
+    expect(result.cost).toBeCloseTo(0.0022, 12);
+  });
+
+  it('retains OpenAI prices for passthrough models', async () => {
+    const { result } = await send(path, { passthrough: { model: 'gpt-4o-mini' } });
+    expect(result.cost).toBeCloseTo(0.00042, 12);
+  });
+
   it('combines a partial output rate with the effective model price', async () => {
     const { body, result } = await send(path, {
       passthrough: { model: contributor },
@@ -485,7 +495,15 @@ it.each([{ input_tokens: 1000 }, { output_tokens: 500 }])(
 );
 
 describe('Meta Messages', () => {
+  it('honors cancellation before dispatch', async () => {
+    const provider = await load('meta:messages');
+    const result = await provider.callApi('hello', undefined, { abortSignal: AbortSignal.abort() });
+    expect(result.error).toBe('Operation aborted');
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it.each([
+    [model, { extra_body: { model: 'claude-sonnet-4-5' } }, 0.00942],
     [model, { cost: 2e-6 }, 0.003],
     ['muse-unknown', { cost: 2e-6 }, 0.003],
     [model, { inputCost: 2e-6, outputCost: 8e-6 }, 0.006],
@@ -590,41 +608,38 @@ describe('Meta Messages', () => {
   it.each([
     [model, 800, 200, 0.003375],
     ['muse-ember-1.0', 110_000, 110_000, 0.02225],
-  ] as const)(
-    'prices each %s Messages call when a second tool exceeds the cap',
-    async (id, first, second, cost) => {
-      vi.spyOn(MCPClient.prototype, 'initialize').mockResolvedValue();
-      vi.spyOn(MCPClient.prototype, 'getAllTools').mockReturnValue([
-        { name: 'lookup', description: 'Lookup a record', inputSchema: { type: 'object' } },
-      ]);
-      vi.spyOn(MCPClient.prototype, 'callTool').mockResolvedValue({ content: 'ok' });
-      const provider = await load('meta:messages:' + id, {
-        ...nonStreaming,
-        mcp: createMcpServerOptions(),
-        max_tool_calls: 1,
-      });
-      onTestFinished(() => provider.cleanup?.());
-      for (const [id, input, output] of [
-        ['first', first, 125],
-        ['second', second, 375],
-      ] as const) {
-        http.mockResolvedValueOnce(
-          Response.json({
-            ...message,
-            stop_reason: 'tool_use',
-            content: [{ type: 'tool_use', id, name: 'lookup', input: {} }],
-            usage: { input_tokens: input, output_tokens: output },
-          }),
-        );
-      }
-      const result = await provider.callApi('hi');
-      expect(result.error).toContain('exceeded max_tool_calls=1');
-      expect(result.cost).toBeCloseTo(cost, 12);
-      expect(result.tokenUsage).toMatchObject({
-        prompt: first + second,
-        completion: 500,
-        total: first + second + 500,
-      });
-    },
-  );
+  ] as const)('prices each %s call at the tool cap', async (name, first, second, cost) => {
+    vi.spyOn(MCPClient.prototype, 'initialize').mockResolvedValue();
+    vi.spyOn(MCPClient.prototype, 'getAllTools').mockReturnValue([
+      { name: 'lookup', description: 'Lookup a record', inputSchema: { type: 'object' } },
+    ]);
+    vi.spyOn(MCPClient.prototype, 'callTool').mockResolvedValue({ content: 'ok' });
+    const provider = await load('meta:messages:' + name, {
+      ...nonStreaming,
+      mcp: createMcpServerOptions(),
+      max_tool_calls: 1,
+    });
+    onTestFinished(() => provider.cleanup?.());
+    for (const [id, input, output] of [
+      ['first', first, 125],
+      ['second', second, 375],
+    ] as const) {
+      http.mockResolvedValueOnce(
+        Response.json({
+          ...message,
+          stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id, name: 'lookup', input: {} }],
+          usage: { input_tokens: input, output_tokens: output },
+        }),
+      );
+    }
+    const result = await provider.callApi('hi');
+    expect(result.error).toContain('exceeded max_tool_calls=1');
+    expect(result.cost).toBeCloseTo(cost, 12);
+    expect(result.tokenUsage).toMatchObject({
+      prompt: first + second,
+      completion: 500,
+      total: first + second + 500,
+    });
+  });
 });

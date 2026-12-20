@@ -68,8 +68,9 @@ export const googleProviderFactories: ProviderFactory[] = [
       const splits = providerPath.split(':');
       const firstPart = splits[1];
       if (firstPart === 'decisions') {
+        const model = GEMINI_DECISION_MODELS.has(splits[2]) ? splits[2] : 'gemini-decision-2';
         throw new Error(
-          `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODELS.has(splits[2]) ? splits[2] : 'gemini-decision-2'}.`,
+          `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${model}.`,
         );
       }
       if (firstPart === 'live') {
@@ -170,29 +171,25 @@ export const googleProviderFactories: ProviderFactory[] = [
     },
   },
   {
-    test: (path) => getGoogleProviderRoute(path)?.api === 'decisions',
-    create: async (providerPath, providerOptions, context) => {
-      const [prefix] = providerPath.split(':');
-      const modelName = getGoogleProviderRoute(providerPath)!.modelName;
-      if (!GEMINI_DECISION_MODELS.has(modelName)) {
-        throw new Error(
-          `The Gemini Decisions API requires model "gemini-decision-1" or "gemini-decision-2". Use ${prefix}:decisions:gemini-decision-2.`,
-        );
-      }
-      const { GoogleDecisionsProvider } = await import('../google/decisions');
-      return new GoogleDecisionsProvider(modelName, {
-        ...providerOptions,
-        id: providerOptions.id ?? providerPath,
-        env: providerOptions.env ?? context.env,
-      });
-    },
-  },
-  {
     test: (providerPath: string) =>
       providerPath.startsWith('google:') || providerPath.startsWith('palm:'),
     create: async (providerPath, providerOptions, context) => {
       const splits = providerPath.split(':');
       const route = getGoogleProviderRoute(providerPath)!;
+
+      if (route.api === 'decisions') {
+        if (!GEMINI_DECISION_MODELS.has(route.modelName)) {
+          throw new Error(
+            `The Gemini Decisions API requires model "gemini-decision-1" or "gemini-decision-2". Use ${splits[0]}:decisions:gemini-decision-2.`,
+          );
+        }
+        const { GoogleDecisionsProvider } = await import('../google/decisions');
+        return new GoogleDecisionsProvider(route.modelName, {
+          ...providerOptions,
+          id: providerOptions.id ?? providerPath,
+          env: providerOptions.env ?? context.env,
+        });
+      }
 
       if (splits.length >= 3) {
         const serviceType = splits[1];

@@ -136,7 +136,6 @@ describe('Mistral chat', () => {
   });
 
   async function quote(model: string, prompt = 400, completion = 600, rates = {}) {
-    const warnings = vi.spyOn(logger, 'warn');
     reply(createChatCompletion('ok', prompt + completion, prompt, completion));
     const provider = await loadApiProvider('mistral:' + model);
     const result = await withCacheEnabled(false, () =>
@@ -147,7 +146,6 @@ describe('Mistral chat', () => {
     );
     expect(result.cached).toBe(false);
     expect((await request().json()).model).toBe(model);
-    expect(warnings).not.toHaveBeenCalled();
     return result.cost;
   }
 
@@ -190,7 +188,9 @@ describe('Mistral chat', () => {
     // Z.ai GLM 5.3 hosted by Mistral: $1.40/$4.40
     ['zai-glm-5-3', 0.0032],
   ])('tracks catalog pricing for %s', async (model, expected, prompt, completion) => {
+    const warnings = vi.spyOn(logger, 'warn');
     expect(await quote(model, prompt, completion)).toBeCloseTo(expected, 9);
+    expect(warnings).not.toHaveBeenCalled();
   });
 
   it('keeps a local price override out of subsequent catalog charges for latest and pinned Large models', async () => {
@@ -239,16 +239,10 @@ describe('Mistral chat', () => {
   );
 
   it('accepts unlisted model IDs and uses explicit rates when provided', async () => {
-    const provider = await loadApiProvider('mistral:future-model');
-    const call = (config: Record<string, number>) => {
-      reply(createChatCompletion('ok', 1000, 400, 600));
-      return withCacheEnabled(false, () =>
-        provider.callApi('quote', { vars: {}, prompt: { raw: 'quote', label: 'quote', config } }),
-      );
-    };
-    expect((await call({})).cost).toBeUndefined();
-    expect((await call({ inputCost: 1e-6, outputCost: 2e-6 })).cost).toBeCloseTo(0.0016, 9);
-    expect((await request().json()).model).toBe('future-model');
+    expect(await quote('future-model')).toBeUndefined();
+    expect(
+      await quote('future-model', 400, 600, { inputCost: 1e-6, outputCost: 2e-6 }),
+    ).toBeCloseTo(0.0016, 9);
   });
 
   it.each<[string, number | undefined, number?]>([

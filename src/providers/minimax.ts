@@ -1,10 +1,9 @@
-import logger from '../logger';
 import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { prepareOpenAiReasoningEffort } from './openai/prepare';
 import { getOpenAICompletionTokenDetails } from './openai/util';
 import { serializeProvider } from './serialization';
-import { clampCachedTokens } from './shared';
+import { calculateCachedTokenCost } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -39,7 +38,7 @@ type MiniMaxModel = {
   id: string;
   cost: MiniMaxModelCost;
   supportsReasoningEffort?: boolean;
-  usHostingMultiplier?: number;
+  usHostingPremium?: boolean;
 };
 
 type MiniMaxProviderOptions = Omit<ProviderOptions, 'config'> & {
@@ -56,13 +55,13 @@ export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
     id: 'MiniMax-M4',
     cost: { input: 0.8 / 1e6, output: 3.1 / 1e6, cache_read: 0.05 / 1e6 },
     supportsReasoningEffort: true,
-    usHostingMultiplier: 1.5,
+    usHostingPremium: true,
   },
   {
     id: 'MiniMax-M4-Highspeed',
     cost: { input: 1.6 / 1e6, output: 6.2 / 1e6, cache_read: 0.1 / 1e6 },
     supportsReasoningEffort: true,
-    usHostingMultiplier: 1.5,
+    usHostingPremium: true,
   },
   {
     id: 'MiniMax-M3.1-Flash',
@@ -116,50 +115,27 @@ export function calculateMiniMaxCost(
   completionTokens?: number,
   cachedTokens?: number,
 ): number | undefined {
-  if (!Number.isFinite(promptTokens) || !Number.isFinite(completionTokens)) {
-    return undefined;
-  }
-
   const model = MINIMAX_CHAT_MODELS.find((m) => m.id === modelName);
-  const billableCachedTokens = clampCachedTokens(cachedTokens, promptTokens!);
-  const uncachedPromptTokens = promptTokens! - billableCachedTokens;
-  const modelCost =
-    model?.cost.longContext && promptTokens! > model.cost.longContext.threshold
-      ? model.cost.longContext
-      : model?.cost;
-  let multiplier = modelName === 'MiniMax-M3' && config.service_tier === 'priority' ? 1.5 : 1;
-  if (
-    model?.usHostingMultiplier &&
-    URL.parse(config.apiBaseUrl ?? '')?.hostname === 'api-us.minimax.io'
-  ) {
-    multiplier = model.usHostingMultiplier;
-  }
-  const inputCost = config.inputCost ?? config.cost ?? (modelCost && modelCost.input * multiplier);
-  const outputCost =
-    config.outputCost ?? config.cost ?? (modelCost && modelCost.output * multiplier);
-  // Explicit rates also price private deployment aliases without a model-table entry.
-  if (inputCost === undefined || outputCost === undefined) {
-    return undefined;
-  }
-  const cacheReadCost =
-    config.cacheReadCost ?? (modelCost && modelCost.cache_read * multiplier) ?? inputCost;
+  const longContext = model?.cost.longContext;
+  const rates =
+    longContext && (promptTokens ?? 0) > longContext.threshold ? longContext : model?.cost;
+  const priority = modelName === 'MiniMax-M3' && config.service_tier === 'priority';
+  const usHosting =
+    model?.usHostingPremium && URL.parse(config.apiBaseUrl ?? '')?.hostname === 'api-us.minimax.io';
+  const multiplier = usHosting || priority ? 1.5 : 1;
 
-  const inputCostTotal = inputCost * uncachedPromptTokens;
-  const cacheReadCostTotal = cacheReadCost * billableCachedTokens;
-  const outputCostTotal = outputCost * completionTokens!;
-
-  logger.debug(
-    `MiniMax cost calculation for ${modelName}: ` +
-      `promptTokens=${promptTokens}, completionTokens=${completionTokens}, ` +
-      `cachedTokens=${billableCachedTokens}, ` +
-      `inputCost=${inputCostTotal}, cacheReadCost=${cacheReadCostTotal}, outputCost=${outputCostTotal}`,
+  return calculateCachedTokenCost(
+    rates && { input: rates.input * multiplier, output: rates.output * multiplier },
+    // MiniMax keeps its published cache rate even with a custom input price.
+    { ...config, cacheReadCost: config.cacheReadCost ?? (rates && rates.cache_read * multiplier) },
+    promptTokens,
+    completionTokens,
+    cachedTokens,
   );
-
-  return inputCostTotal + cacheReadCostTotal + outputCostTotal;
 }
 
 class MiniMaxProvider extends OpenAiChatCompletionProvider {
-  config: MiniMaxConfig;
+  declare config: MiniMaxConfig;
 
   constructor(modelName: string, providerOptions: MiniMaxProviderOptions) {
     const minimaxConfig = providerOptions.config?.config ?? {};
@@ -173,12 +149,6 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
         apiBaseUrl: minimaxConfig.apiBaseUrl ?? MINIMAX_API_BASE_URL,
       },
     });
-
-    this.config = {
-      ...minimaxConfig,
-      apiKeyEnvar: minimaxConfig.apiKeyEnvar ?? MINIMAX_API_KEY_ENV_VAR,
-      apiBaseUrl: minimaxConfig.apiBaseUrl ?? MINIMAX_API_BASE_URL,
-    };
   }
 
   override getApiKey(): string | undefined {
@@ -253,29 +223,11 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     }
     delete body.max_tokens;
 
-    // Let MiniMax apply its sampling default unless temperature is configured.
-    if (config.temperature === undefined && config.passthrough?.temperature === undefined) {
-      delete body.temperature;
-    }
-
-    // The base provider seeds top_p / presence_penalty / frequency_penalty from
-    // OPENAI_TOP_P / OPENAI_PRESENCE_PENALTY / OPENAI_FREQUENCY_PENALTY whenever
-    // those env vars are set, regardless of MiniMax config. Strip them so OpenAI
-    // sampling defaults configured for another provider don't leak into MiniMax.
-    if (config.top_p === undefined && config.passthrough?.top_p === undefined) {
-      delete body.top_p;
-    }
-    if (
-      config.presence_penalty === undefined &&
-      config.passthrough?.presence_penalty === undefined
-    ) {
-      delete body.presence_penalty;
-    }
-    if (
-      config.frequency_penalty === undefined &&
-      config.passthrough?.frequency_penalty === undefined
-    ) {
-      delete body.frequency_penalty;
+    // Leave sampling to MiniMax unless configured, even if OPENAI_* defaults are set.
+    for (const key of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty'] as const) {
+      if (config[key] === undefined && config.passthrough?.[key] === undefined) {
+        delete body[key];
+      }
     }
 
     return result;
@@ -289,10 +241,8 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     if (cached) {
       return 0;
     }
-    const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
-    const modelName = typeof passthroughModel === 'string' ? passthroughModel : this.modelName;
     return calculateMiniMaxCost(
-      modelName,
+      this.getBillingModelName(config),
       {
         ...config,
         apiBaseUrl: this.getApiUrl(),

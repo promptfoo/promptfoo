@@ -692,6 +692,12 @@ const OPENAI_REGIONAL_PROCESSING_HOSTNAMES = new Set([
   'eu.api.openai.com',
   'gov.api.openai.com',
 ]);
+const BEDROCK_GPT_MODELS_REQUIRING_REGION = new Set([
+  'gpt-6-astra',
+  'gpt-6.1-sol',
+  ...GPT_6_2_MODELS,
+  'gpt-6.3-astra',
+]);
 const BEDROCK_GOVCLOUD_REGION = /^us-gov-(?:east|west)-1$/;
 
 type OpenAIBillingConfig = ProviderConfig & {
@@ -981,22 +987,16 @@ function getBedrockTextRates(
     return geoRates;
   }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
+  const requiresRegion = BEDROCK_GPT_MODELS_REQUIRING_REGION.has(billingModelName);
   if (
     runtimeGptProfile &&
-    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra)$/.test(
-      billingModelName,
-    )
+    !requiresRegion &&
+    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:sol|luna)|6\.1-terra)$/.test(billingModelName)
   ) {
     // GPT-5.4 and GPT-5.5 publish Runtime profile IDs but only Mantle In-Region rates.
     return null;
   }
-  if (
-    runtimeGptProfile ||
-    GPT_6_2_MODELS.has(billingModelName) ||
-    billingModelName === 'gpt-6.3-astra' ||
-    billingModelName === 'gpt-6-astra' ||
-    billingModelName === 'gpt-6.1-sol'
-  ) {
+  if (runtimeGptProfile || requiresRegion) {
     return getBedrockGptRates(
       billingModelName,
       usage.totalInputTokens,
@@ -1099,10 +1099,8 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   // Summarized Codex usage omits the endpoint, region, and effective Bedrock service tier.
   if (
     modelName.startsWith('openai.') &&
-    (['gpt-6-astra', 'gpt-6.1-sol'].includes(billingModelName) ||
-      billingModelName === 'gpt-6.3-astra' ||
-      OPENAI_HEALTHCARE_BASE_MODELS.has(billingModelName) ||
-      GPT_6_2_MODELS.has(billingModelName))
+    (BEDROCK_GPT_MODELS_REQUIRING_REGION.has(billingModelName) ||
+      OPENAI_HEALTHCARE_BASE_MODELS.has(billingModelName))
   ) {
     return undefined;
   }
@@ -1656,11 +1654,8 @@ export function calculateOpenAIUsageCost(
       ? 0
       : usage.totalInputTokens * (inputRate ?? 0) + usage.totalOutputTokens * (outputRate ?? 0);
   }
-  if (
-    modelName === 'chat-latest' &&
-    options.serviceTier != null &&
-    !['default', 'standard', 'auto'].includes(options.serviceTier)
-  ) {
+  const standardTier = ['default', 'standard', 'auto'].includes(options.serviceTier ?? 'default');
+  if (modelName === 'chat-latest' && !standardTier) {
     return options.cachedResponse ? 0 : calculateCustomUsageCost(usage, config, false);
   }
   const tier = normalizeServiceTier(options.serviceTier);
@@ -1671,11 +1666,8 @@ export function calculateOpenAIUsageCost(
     healthcareBase !== undefined &&
     (tier === 'fast' || healthcareBase === 'gpt-6-astra' || healthcareBase === 'gpt-6.1-sol');
   if (
-    healthcareBase &&
-    (!['default', 'standard', 'auto', 'fast', 'priority'].includes(
-      options.serviceTier ?? 'default',
-    ) ||
-      (unpricedHealthcareWrites && usage.cacheWriteInputTokens > 0 && inputOverride === undefined))
+    (healthcareBase && !standardTier && tier !== 'fast') ||
+    (unpricedHealthcareWrites && usage.cacheWriteInputTokens > 0 && inputOverride === undefined)
   ) {
     return calculateCustomUsageCost(usage, config, options.cachedResponse);
   }
