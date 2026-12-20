@@ -155,7 +155,7 @@ Thinking: <reasoning process>
 
 ## Decisions
 
-Use `openrouter:decisions:<model>` with a model from the [Decisions catalog](https://openrouter.ai/api/v1/models?output_modalities=decisions). This route posts to `/api/v1/decisions` with `OPENROUTER_API_KEY`. It sends the rendered prompt as `state` and returns an object with one answer per question ID.
+Choose a [Decisions model](https://openrouter.ai/api/v1/models?output_modalities=decisions) and use `openrouter:decisions:<model>` with `OPENROUTER_API_KEY`. Promptfoo sends the prompt as `state` and returns answers keyed by question ID.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -168,29 +168,24 @@ providers:
           criteria:
             billing: Charges and refunds
             support: Technical issues
-
-prompts:
-  - I was charged twice for the same order.
-
+prompts: [I was charged twice for the same order.]
 tests:
   - assert:
       - type: javascript
         value: output.queue.type === 'choice' && output.queue.choice === 'billing'
 ```
 
-Each model supports a subset of [OpenRouter's question types](https://openrouter.ai/docs/guides/features/decisions), including `noul` (yes probability), `choice`, `score`, and extraction. A model can refuse a single question while answering the others. Check the answer's `type` before using its value. Promptfoo reports an error for missing, mismatched or truncated answers.
+Supported [question types](https://openrouter.ai/docs/guides/features/decisions) vary by model. Check each answer's `type` for `refusal`. Missing, mismatched or truncated answers produce an error.
 
-To send structured input, set `config.state` to an object or array. For example, `state: { ticket: '{{prompt}}', product: '{{product}}' }` combines the prompt and a test variable. You can also set `assets`, `reference_date`, `provider`, `session_id`, `trace`, and `user` in the provider config. This route skips the response cache and follows the same [cost reporting](#cost-reporting) rules as OpenRouter chat.
+For structured input, set `config.state` to an object or array such as `{ ticket: '{{prompt}}', product: '{{product}}' }`. Other provider options include `assets`, `reference_date`, `provider`, `session_id`, `trace` and `user`. Decisions skips the response cache and uses chat's [cost reporting](#cost-reporting).
 
 ### Grade text with Decisions
 
-Set the provider on an assertion to grade another model's output. Promptfoo builds the question and uses the text under test as the state.
+Assertions build their own questions about the output under test, ignoring `config.state`, `config.assets` and `config.questions`. Refusals produce grading errors.
 
 ```yaml title="promptfooconfig.yaml"
-providers:
-  - echo
-prompts:
-  - We will refund the duplicate charge.
+providers: [echo]
+prompts: [We will refund the duplicate charge.]
 tests:
   - assert:
       - type: llm-rubric
@@ -206,7 +201,5 @@ tests:
             labels: [refund, replacement, other]
 ```
 
-- `llm-rubric` uses the yes probability. Put the criterion in the assertion’s `value`. This provider ignores `rubricPrompt`. For an ordered scale, supply at least two descriptions in `config.levels`, lowest first. Promptfoo divides the returned score by the highest level index. The provider's `config.threshold` defaults to `0.5`.
-- `classifier` accepts a list of labels or a map of labels to descriptions. The assertion's `threshold` applies to the probability of the requested label. A model that returns only a winning label cannot grade this assertion.
-
-A refusal produces a grading error. Direct `config.questions`, `config.state` and `config.assets` do not override the output under test or the grading question.
+- `llm-rubric` uses the criterion in `value` and ignores `rubricPrompt`. The score is the probability of yes (`noul`). For an ordered scale, supply at least two descriptions in `config.levels`, lowest first. Promptfoo divides the score by the highest level index. `config.threshold` defaults to `0.5`.
+- `classifier` accepts a label list or a map of labels to descriptions. The model must return probabilities. The assertion's `threshold` applies to the label in `value`.
