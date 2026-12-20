@@ -59,6 +59,7 @@ describe('Gemini Live Duplex 1', () => {
     const chunk = Buffer.alloc(3200, 1);
     const bytes = Buffer.concat([chunk, Buffer.from([1, 2])]);
     const result = provider({
+      linkedTargetId: 'promptfoo://provider/test',
       systemInstruction: 'Answer briefly.',
       generationConfig: {
         thinkingConfig: { thinkingLevel: 'HIGH' },
@@ -92,6 +93,7 @@ describe('Gemini Live Duplex 1', () => {
       { event_type: 'input.audio.append', data: chunk.toString('base64') },
     ]);
     peer.event('output.transcript.start', { transcript_id: 'm', source: 'model' });
+    peer.event('output.transcript.start', { transcript_id: 'u', source: 'model' });
     peer.event('output.transcript.start', { transcript_id: 'u', source: 'user' });
     peer.event('output.transcript.delta', { transcript_id: 'u', text: 'Question' });
     peer.event('output.transcript.delta', {
@@ -116,8 +118,21 @@ describe('Gemini Live Duplex 1', () => {
       transcription_type: 'final',
       text: 'Five.',
     });
-    peer.event('output.transcript.stop', { transcript_id: 'm' });
-    peer.event('interaction.completed', { usage: { total_audio_seconds: 1 } });
+    peer.emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          events: [
+            { event_type: 'output.transcript.stop', transcript_id: 'm' },
+            {
+              event_type: 'interaction.completed',
+              status: { code: 0 },
+              usage: { total_audio_seconds: 1 },
+            },
+          ],
+        }),
+      ),
+    );
     const response = await result;
     expect(response).toMatchObject({
       output: { text: 'Five.' },
@@ -194,6 +209,18 @@ describe('Gemini Live Duplex 1', () => {
     expect(JSON.stringify(result)).not.toContain('scoped-key');
     expect(peer.readyState).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects a failed terminal status after a partial answer', async () => {
+    const pending = provider().callApi(prompt);
+    peer.start();
+    peer.event('output.transcript.start', { transcript_id: 'm', source: 'model' });
+    peer.event('output.transcript.delta', { transcript_id: 'm', text: 'Partial' });
+    vi.advanceTimersByTime(400);
+    peer.event('interaction.completed', { status: { code: 13, message: 'scoped-key' } });
+    expect(await pending).toEqual({
+      error: 'Gemini Duplex completed with an unsuccessful status.',
+    });
   });
 
   it('cancels active inference and propagates the caller abort', async () => {

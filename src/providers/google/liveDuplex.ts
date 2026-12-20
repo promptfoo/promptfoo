@@ -30,6 +30,7 @@ const optionsSchema = z.strictObject({
   apiKeyEnvar: z.string().optional(),
   apiVersion: z.literal('v1beta').optional(),
   basePath: z.string().optional(),
+  linkedTargetId: z.string().optional(),
   systemInstruction: z.string().optional(),
   timeoutMs: z.int().positive().max(MAX_SESSION_MS).optional(),
   responseWindowMs: z.int().min(FRAME_MS).max(MAX_SESSION_MS).default(10_000),
@@ -116,6 +117,9 @@ class Capture {
     const id = event.transcript_id;
     switch (event.event_type) {
       case 'output.transcript.start':
+        if (typeof id === 'string') {
+          this.modelStreams.delete(id);
+        }
         if (typeof id === 'string' && (event.source === 'model' || event.source === undefined)) {
           this.modelStreams.add(id);
         }
@@ -124,8 +128,8 @@ class Capture {
         if (
           typeof id === 'string' &&
           this.modelStreams.has(id) &&
-          event.source !== 'user' &&
-          event.transcription_type !== 'interim' &&
+          (event.source === 'model' || event.source === undefined) &&
+          (event.transcription_type === 'final' || event.transcription_type === undefined) &&
           typeof event.text === 'string'
         ) {
           this.text.push(event.text);
@@ -245,6 +249,12 @@ function runSession(
     }
 
     function receive(event: Record<string, unknown>) {
+      if (phase === 'done') {
+        return;
+      }
+      if (typeof event?.event_type !== 'string') {
+        throw new Error('Missing event type');
+      }
       switch (event.event_type) {
         case 'interaction.created':
           if (phase !== 'setup') {
@@ -258,19 +268,36 @@ function runSession(
           if (phase !== 'closing') {
             return fail('Gemini Duplex ended before the capture finished.');
           }
+          // A terminal acknowledgement can report a failed RPC. Never expose its free-form message.
+          if (
+            !z
+              .object({ code: z.literal(0).optional() })
+              .optional()
+              .safeParse(event.status).success
+          ) {
+            return finish({ error: 'Gemini Duplex completed with an unsuccessful status.' });
+          }
           finish(capture.result(event.usage));
           break;
         case 'interaction.status_update':
           // Idle and audio.stop can occur between backchannels and the final answer.
           if (
-            event.status === 'cancelled' ||
-            event.status === 'failed' ||
-            event.status === 'requires_action'
+            typeof event.status === 'string' &&
+            [
+              'cancelled',
+              'canceled',
+              'failed',
+              'requires_action',
+              'incomplete',
+              'budget_exceeded',
+              'requires_continuation',
+            ].includes(event.status)
           ) {
             fail(`Gemini Duplex session status: ${event.status}.`);
           }
           break;
         case 'interaction.requires_reconnection':
+        case 'interaction.canceled':
         case 'interaction.cancelled':
         case 'error':
           fail(
@@ -297,11 +324,11 @@ function runSession(
         if (receivedBytes > 32 * 1024 * 1024) {
           return fail('Gemini Duplex exceeded the capture size limit.');
         }
-        const event = JSON.parse(raw);
-        if (typeof event?.event_type !== 'string') {
-          throw new Error('Missing event type');
+        // The Live Interactions transport can batch events into one WebSocket frame.
+        const payload = JSON.parse(raw);
+        for (const event of Array.isArray(payload?.events) ? payload.events : [payload]) {
+          receive(event);
         }
-        receive(event);
       } catch {
         fail('Invalid Gemini Duplex server event or audio data.');
       }
