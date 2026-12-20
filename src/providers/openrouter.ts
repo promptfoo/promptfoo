@@ -24,6 +24,7 @@ import {
   validateChatCompletionMessage,
 } from './openai/util';
 import { calculateOpenRouterResponseCost, getOpenRouterBillingMetadata } from './openrouterBilling';
+import { OpenRouterDecisionsProvider } from './openrouterDecisions';
 import { serializeProvider } from './serialization';
 import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './shared';
 import type OpenAI from 'openai';
@@ -549,5 +550,8 @@ export function createOpenRouterProvider(
     providerOptions.id = options.id;
   }
 
+  if (splits[1] === 'decisions') {
+    return new OpenRouterDecisionsProvider(splits.slice(2).join(':'), providerOptions);
+  }
   return new OpenRouterProvider(modelName, providerOptions);
 }

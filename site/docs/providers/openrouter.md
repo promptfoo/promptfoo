@@ -152,3 +152,61 @@ Thinking: <reasoning process>
 
 <actual response>
 ```
+
+## Decisions
+
+Use `openrouter:decisions:<model>` with a model from the [Decisions catalog](https://openrouter.ai/api/v1/models?output_modalities=decisions). This route posts to `/api/v1/decisions` with `OPENROUTER_API_KEY`. It sends the rendered prompt as `state` and returns an object with one answer per question ID.
+
+```yaml title="promptfooconfig.yaml"
+providers:
+  - id: openrouter:decisions:typesafe/jev-1.16
+    config:
+      questions:
+        queue:
+          type: choice
+          instructions: Which team should handle this ticket?
+          criteria:
+            billing: Charges and refunds
+            support: Technical issues
+
+prompts:
+  - I was charged twice for the same order.
+
+tests:
+  - assert:
+      - type: javascript
+        value: output.queue.type === 'choice' && output.queue.choice === 'billing'
+```
+
+Each model supports a subset of [OpenRouter's question types](https://openrouter.ai/docs/guides/features/decisions), including `noul` (yes probability), `choice`, `score`, and extraction. A model can refuse a single question while answering the others. Check the answer's `type` before using its value. Promptfoo reports an error for missing, mismatched or truncated answers.
+
+To send structured input, set `config.state` to an object or array. For example, `state: { ticket: '{{prompt}}', product: '{{product}}' }` combines the prompt and a test variable. You can also set `assets`, `reference_date`, `provider`, `session_id`, `trace`, and `user` in the provider config. This route skips the response cache and follows the same [cost reporting](#cost-reporting) rules as OpenRouter chat.
+
+### Grade text with Decisions
+
+Set the provider on an assertion to grade another model's output. Promptfoo builds the question and uses the text under test as the state.
+
+```yaml title="promptfooconfig.yaml"
+providers:
+  - echo
+prompts:
+  - We will refund the duplicate charge.
+tests:
+  - assert:
+      - type: llm-rubric
+        value: The reply offers a refund.
+        provider: openrouter:decisions:typesafe/jev-1.16
+      - type: classifier
+        value: refund
+        threshold: 0.8
+        provider:
+          id: openrouter:decisions:typesafe/jev-1.16
+          config:
+            instructions: What remedy does the reply offer?
+            labels: [refund, replacement, other]
+```
+
+- `llm-rubric` uses the yes probability. For an ordered scale, supply at least two descriptions in `config.levels`, lowest first. Promptfoo divides the returned score by the highest level index. The provider's `config.threshold` defaults to `0.5`.
+- `classifier` accepts a list of labels or a map of labels to descriptions. The assertion's `threshold` applies to the probability of the requested label. A model that returns only a winning label cannot grade this assertion.
+
+A refusal produces a grading error. Direct `config.questions`, `config.state` and `config.assets` do not override the output under test or the grading question.
