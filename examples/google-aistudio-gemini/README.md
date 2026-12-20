@@ -1,6 +1,6 @@
 # google-aistudio-gemini (Gemini and Gemma)
 
-Compare Gemini and Gemma on the same arithmetic question. The Gemini configuration loads a system instruction from a file. Both answers are graded locally against the expected number.
+Compare Gemini and Gemma on the same arithmetic question. Promptfoo loads the Gemini system instruction from a file and sends it as text through Interactions with `store: false`. The Gemma request uses GenerateContent. Both answers are graded locally against the expected number. [Gemini API selection](https://www.promptfoo.dev/docs/providers/google/#choosing-a-gemini-text-api)
 
 ## Run the eval
 
