@@ -6,6 +6,7 @@ import { withCacheEnabled } from '../../../src/cache';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   calculateGoogleCost,
+  calculateGoogleCostFromUsage,
   getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   loadGoogleTools,
@@ -632,4 +633,28 @@ it('appends streamed parts to the same accumulator without copying earlier chunk
   const accumulator: Part[] = [{ text: 'first' }];
   expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
   expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
+});
+
+it('prices an unlisted model with explicit rates for each reported modality', () => {
+  const usage = {
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 20 }],
+    cachedContentTokenCount: 50,
+    candidatesTokensDetails: [{ modality: 'VIDEO', tokenCount: 2 }],
+  };
+  const config = {
+    inputCost: 1e-6,
+    audioInputCost: 3e-6,
+    outputCost: 2e-6,
+    videoOutputCost: 5e-6,
+  };
+  expect(calculateGoogleCostFromUsage('future-model', config, 100, 10, false, usage)).toBeCloseTo(
+    (80 + 20 * 3 + 8 * 2 + 2 * 5) / 1e6,
+    12,
+  );
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 100, 0, false, usage),
+  ).toBeUndefined();
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 20, 0, false, usage),
+  ).toBeCloseTo(60e-6, 12);
 });
