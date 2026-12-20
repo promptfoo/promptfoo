@@ -571,6 +571,11 @@ export class MetaMessagesProvider extends AnthropicMessagesProvider {
   // Muse model ids are not Anthropic models; skip the unknown-model warning.
   static override readonly WARNS_ON_UNKNOWN_MODEL: boolean = false;
 
+  // Defer to applyMetaCost so custom rates also use Meta's cache pricing.
+  protected override calculateMessageCost(): undefined {
+    return undefined;
+  }
+
   constructor(modelName: string, providerOptions: MetaMessagesProviderOptions) {
     const metaConfig = providerOptions.config ?? {};
     const resolvedConfig: MetaMessagesConfig = {
