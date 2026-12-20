@@ -319,7 +319,7 @@ A model ID selects a provider route; it does not enable every operation offered 
 | Native Gemini images                                          | Model-specific image provider; the legacy `google:image:` prefix instead selects Imagen's prediction format                                               |
 | Cached content                                                | Reference an existing cache with `passthrough.cachedContent`; cache creation and deletion are not provided                                                |
 | File management, Batch jobs, token counting, voice management | No dedicated provider operations; supplying an existing file URI or voice does not upload a file or create a voice                                        |
-| Lyria music                                                   | No dedicated adapters                                                                                                                                     |
+| [Music generation](#music-generation)                         | `google:lyria-4` generates songs through `generateContent` on the paid Gemini API tier.                                                                   |
 
 Use a [custom provider](/docs/providers/custom-api) when you need an operation or response format outside these routes. `passthrough` adds request fields to an existing route; it does not change the API protocol. Consult the [Gemini API reference](https://ai.google.dev/api) for upstream capabilities.
 
@@ -400,8 +400,6 @@ To run the same text-grading assertions with TypeSafe Jev or OpenAI Decisions, c
 For direct evaluations, Gemini and Jev use question IDs as keys in both `config.questions` and `output`, with question types `noul`, `choice`, and `score`. OpenAI takes an ordered question list, calls its yes/no question a `predicate`, and exposes the ordered answers through `JSON.parse(output).answers`. Each API has its own criteria format. See the [TypeSafe Jev provider](./typesafe.md) and [OpenAI Decisions provider](./openai-decisions.md) for examples.
 
 ## Available Models
-
-Lyria music generation is not currently supported by promptfoo's Google providers.
 
 Use distinct serving models when comparing results. Google can redirect a Gemini API model ID to its replacement. Check the [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) before choosing an older ID.
 
