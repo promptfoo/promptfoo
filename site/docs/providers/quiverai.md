@@ -159,12 +159,12 @@ See [QuiverAI pricing](https://docs.quiver.ai/developers/pricing) or `billing.ra
 
 ## Pipeline: GPT Image → QuiverAI vectorize
 
-Chaining a high-quality raster generator (such as OpenAI's `gpt-image-2`) into QuiverAI's vectorizer is one of the cleanest ways to produce a consistent, editable SVG icon set. Wrap the two calls in a custom JS provider so the pipeline is one provider in your eval and works with normal `is-xml`, `contains`, and `llm-rubric` assertions.
+Chaining a high-quality raster generator (such as OpenAI's `gpt-image-2.6-flare`) into QuiverAI's vectorizer is one of the cleanest ways to produce a consistent, editable SVG icon set. Wrap the two calls in a custom JS provider so the pipeline is one provider in your eval and works with normal `is-xml`, `contains`, and `llm-rubric` assertions.
 
 ```javascript title="pipeline-provider.cjs"
 class GptImageToQuiverPipeline {
   constructor(options = {}) {
-    this.providerId = options.id || 'pipeline:gpt-image-2->quiverai-vectorize';
+    this.providerId = options.id || 'pipeline:gpt-image-2.6-flare->quiverai-vectorize';
     this.config = options.config || {};
   }
 
@@ -173,7 +173,7 @@ class GptImageToQuiverPipeline {
   }
 
   async callApi(prompt) {
-    // 1. Generate raster with OpenAI gpt-image-2.
+    // 1. Generate raster with OpenAI gpt-image-2.6-flare.
     const imgRes = await fetch('https://api.openai.com/v1/images/generations', {
       method: 'POST',
       headers: {
@@ -181,11 +181,11 @@ class GptImageToQuiverPipeline {
         Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
       },
       body: JSON.stringify({
-        model: this.config.imageModel || 'gpt-image-2',
+        model: this.config.imageModel || 'gpt-image-2.6-flare',
         prompt,
         size: '1024x1024',
         quality: 'high',
-        background: 'auto', // gpt-image-2 does not accept 'transparent'
+        background: 'auto',
         n: 1,
       }),
     });
@@ -237,14 +237,14 @@ prompts:
 
 providers:
   - id: file://pipeline-provider.cjs
-    label: 'GPT Image-2 → Arrow 2.5'
+    label: 'GPT Image 2.6 Flare → Arrow 2.5'
     config:
-      imageModel: gpt-image-2
+      imageModel: gpt-image-2.6-flare
       vectorizeModel: arrow-2.5
   - id: file://pipeline-provider.cjs
-    label: 'GPT Image-2 → Arrow 2.5 Telos'
+    label: 'GPT Image 2.6 Flare → Arrow 2.5 Telos'
     config:
-      imageModel: gpt-image-2
+      imageModel: gpt-image-2.6-flare
       vectorizeModel: arrow-2.5-telos
 
 tests:

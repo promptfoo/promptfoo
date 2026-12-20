@@ -1,6 +1,6 @@
 # provider-quiverai (QuiverAI SVG Generation, Vectorization & Pipelines)
 
-Compare QuiverAI's Arrow models — including [Arrow 2.5](https://docs.quiver.ai) and Arrow 2.5 Telos — across three workflows: text-to-SVG generation, image-to-SVG vectorization, and a chained `GPT Image-2 → QuiverAI vectorize` pipeline. Every workflow is scored with an LLM-as-judge rubric so you can compare quality side-by-side.
+Compare QuiverAI's Arrow models — including [Arrow 2.5](https://docs.quiver.ai) and Arrow 2.5 Telos — across three workflows: text-to-SVG generation, image-to-SVG vectorization, and a chained `GPT Image 2.6 Flare → QuiverAI vectorize` pipeline. Every workflow is scored with an LLM-as-judge rubric so you can compare quality side-by-side.
 
 ## Setup
 
@@ -28,13 +28,13 @@ Converts raster reference images into SVGs with both Arrow 2.5 and Arrow 2.5 Tel
 The sample inputs are repo-hosted fixtures, which keeps the walkthrough stable
 when third-party image hosts change behavior.
 
-## Run the GPT Image-2 → QuiverAI pipeline
+## Run the GPT Image 2.6 Flare → QuiverAI pipeline
 
 ```bash
 npx promptfoo@latest eval -c promptfooconfig.pipeline.yaml
 ```
 
-Chains OpenAI `gpt-image-2` (high-quality raster) with the QuiverAI vectorize endpoint to produce a coherent red-panda icon set. The pipeline is a custom JS provider in [`pipeline-provider.cjs`](pipeline-provider.cjs); each call hits both APIs serially, so expect longer wall-clock times than a single-provider eval.
+Chains OpenAI `gpt-image-2.6-flare` (high-quality raster) with the QuiverAI vectorize endpoint to produce a coherent red-panda icon set. The pipeline is a custom JS provider in [`pipeline-provider.cjs`](pipeline-provider.cjs); each call hits both APIs serially, so expect longer wall-clock times than a single-provider eval.
 
 Both APIs charge for their respective steps. Before starting, confirm that your QuiverAI project key allows the selected models using `GET /v1/models`. See [QuiverAI pricing](https://docs.quiver.ai/developers/pricing) for token rates. The pipeline reports usage for the SVG step in `metadata.vectorizeUsage`.
 
@@ -44,7 +44,7 @@ Omit `temperature`, `top_p` and `presence_penalty` for Telos.
 
 - **Generation**: text → SVG with three side-by-side providers
 - **Vectorization**: image → SVG with the `quiverai:vectorize:<model>` route
-- **Pipeline**: a custom JS provider that chains GPT Image-2 + QuiverAI vectorize
+- **Pipeline**: a custom JS provider that chains GPT Image 2.6 Flare + QuiverAI vectorize
 - `is-xml` to validate SVG structure
 - `llm-rubric` with a custom `rubricPrompt` for SVG-specific evaluation
 - Streaming on by default for faster generation

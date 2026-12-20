@@ -364,3 +364,24 @@ it('rejects a cancellation that arrives while reading a streaming error body', a
   controller.abort(reason);
   await rejected;
 });
+
+it('loads the raster pipeline with current models and checks for retired IDs before spending', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'test');
+  const path = 'file://examples/provider-quiverai/pipeline-provider.cjs';
+  const retired = await loadApiProvider(path, {
+    options: { config: { vectorizeModel: 'arrow-1.1' } },
+  });
+  expect((await retired.callApi('icon')).error).toContain('retired');
+  expect(fetch).not.toHaveBeenCalled();
+
+  const pipeline = await loadApiProvider(path);
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ b64_json: 'aGk=' }] }));
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ svg: '<svg/>' }], usage }));
+  expect(await pipeline.callApi('icon')).toMatchObject({
+    output: '<svg/>',
+    metadata: { vectorizeUsage: usage },
+  });
+  const [raster, vector] = fetch.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)));
+  expect(raster).toMatchObject({ model: 'gpt-image-2.6-flare', size: '1024x1024', n: 1 });
+  expect(vector).toMatchObject({ model: 'arrow-2.5', image: { base64: 'aGk=' } });
+});

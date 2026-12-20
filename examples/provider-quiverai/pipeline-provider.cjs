@@ -1,15 +1,15 @@
-// GPT Image-2 → QuiverAI vectorize pipeline.
+// GPT Image 2.6 Flare → QuiverAI vectorize pipeline.
 //
-// Generates a raster image with OpenAI's gpt-image-2 model, then vectorizes it
+// Generates a raster image with OpenAI's gpt-image-2.6-flare model, then vectorizes it
 // to SVG with QuiverAI Arrow. The whole chain is exposed as a single
 // promptfoo provider so it composes with assertions, rubrics, and other
 // providers in the same eval.
 //
 // Required env: OPENAI_API_KEY, QUIVERAI_API_KEY.
 // Optional config (set via the provider's config: block in promptfooconfig.yaml):
-//   - imageModel:        OpenAI image model id (default: 'gpt-image-2')
+//   - imageModel:        OpenAI image model id (default: 'gpt-image-2.6-flare')
 //   - imageSize:         Image API size string (default: '1024x1024').
-//                        gpt-image-2 also supports 'auto' and custom sizes
+//                        gpt-image-2.6-flare also supports 'auto' and custom sizes
 //                        allowed by the API.
 //   - imageQuality:      'low' | 'medium' | 'high' | 'auto' (default: 'high')
 //   - imageBackground:   'transparent' | 'opaque' | 'auto' (default: 'auto').
@@ -28,8 +28,10 @@ const OPENAI_BASE_URL = process.env.OPENAI_API_BASE_URL || 'https://api.openai.c
 
 class GptImageToQuiverPipeline {
   constructor(options = {}) {
-    this.providerId = options.id || 'pipeline:gpt-image-2->quiverai-vectorize';
+    this.providerId = options.id || 'pipeline:gpt-image-2.6-flare->quiverai-vectorize';
     this.config = options.config || {};
+    this.imageModel = this.config.imageModel || 'gpt-image-2.6-flare';
+    this.vectorizeModel = this.config.vectorizeModel || 'arrow-2.5';
     this.openaiKey = process.env.OPENAI_API_KEY;
     this.quiverKey = process.env.QUIVERAI_API_KEY;
   }
@@ -48,7 +50,7 @@ class GptImageToQuiverPipeline {
 
     if (
       ['arrow-preview', 'arrow-1', 'arrow-1.0', 'arrow-1.1', 'arrow-1.1-max'].includes(
-        this.config.vectorizeModel,
+        this.vectorizeModel,
       )
     ) {
       return { error: 'Arrow 1.x retired. Choose a current vectorizeModel such as arrow-2.5.' };
@@ -80,9 +82,9 @@ class GptImageToQuiverPipeline {
       output: vectorized.svg,
       raw: { rasterB64, svg: vectorized.svg },
       metadata: {
-        rasterModel: this.config.imageModel || 'gpt-image-2',
+        rasterModel: this.imageModel,
         rasterB64Length: rasterB64.length,
-        svgModel: this.config.vectorizeModel || 'arrow-2.5',
+        svgModel: this.vectorizeModel,
         vectorizeUsage: vectorized.usage,
         responseId: vectorized.responseId,
       },
@@ -91,7 +93,7 @@ class GptImageToQuiverPipeline {
 
   async generateRaster(prompt) {
     const body = {
-      model: this.config.imageModel || 'gpt-image-2',
+      model: this.imageModel,
       prompt,
       size: this.config.imageSize || '1024x1024',
       quality: this.config.imageQuality || 'high',
@@ -120,7 +122,7 @@ class GptImageToQuiverPipeline {
 
   async vectorize(rasterB64) {
     const body = {
-      model: this.config.vectorizeModel || 'arrow-2.5',
+      model: this.vectorizeModel,
       image: { base64: rasterB64 },
       stream: false,
       ...(this.config.autoCrop !== undefined && { auto_crop: this.config.autoCrop }),
