@@ -49,7 +49,7 @@ export async function loadFileReference(
         return typeof mod === 'function' ? mod() : mod;
       });
       return await waitForPromiseWithAbort(loading, abortSignal);
-    } else if (isPythonFile(filePath, { reference: true })) {
+    } else if (isPythonFile(filePath)) {
       logger.debug(
         `Loading Python file: ${resolvedPath}, function: ${functionName || 'get_config'}`,
       );
