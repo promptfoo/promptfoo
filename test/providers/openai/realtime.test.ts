@@ -137,6 +137,10 @@ describe('native Realtime speech generation', () => {
       item: { content: [{ type: 'input_text', text: input }] },
     });
     await acknowledge(ws);
+    expect(ws.events('response.create')[0]).toHaveProperty('response.audio.output', {
+      format: { type: 'audio/pcm', rate: 24000 },
+      voice: 'coral',
+    });
     ws.receive('response.output_audio.delta', { delta: 'AQACAA==' });
     ws.receive('response.output_audio_transcript.done', { transcript: 'spoken' });
     done(ws);
@@ -146,6 +150,14 @@ describe('native Realtime speech generation', () => {
       tokenUsage: { total: 11 },
     });
     expect(ws.readyState).toBe(2);
+  });
+
+  it('applies playback speed only at session level for persistent connections', async () => {
+    const p = provider({ speed: 1.25 });
+    const ws = await turn(p, conversation);
+    expect(ws.events('session.update')[0]).toHaveProperty('session.audio.output.speed', 1.25);
+    expect(ws.events('response.create')[0]).not.toHaveProperty('response.audio.output.speed');
+    p.cleanup();
   });
 
   it('terminates the single-turn socket when speech is cancelled', async () => {

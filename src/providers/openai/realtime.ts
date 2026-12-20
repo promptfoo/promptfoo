@@ -307,6 +307,13 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     }
   }
 
+  private getRealtimeAudioOutput() {
+    return {
+      format: this.getRealtimeAudioFormat(this.config.output_audio_format || 'pcm16'),
+      voice: this.config.voice || 'alloy',
+    };
+  }
+
   private getRealtimeAudioConfig() {
     return {
       input: {
@@ -319,8 +326,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         }),
       },
       output: {
-        format: this.getRealtimeAudioFormat(this.config.output_audio_format || 'pcm16'),
-        voice: this.config.voice || 'alloy',
+        ...this.getRealtimeAudioOutput(),
+        // Playback speed belongs to session.update. response.create accepts only format and voice.
         ...(this.config.speed !== undefined && { speed: this.config.speed }),
       },
     };
@@ -446,7 +453,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       output_modalities: this.getRealtimeOutputModalities(),
       instructions: this.config.instructions || 'You are a helpful assistant.',
       audio: {
-        output: this.getRealtimeAudioConfig().output,
+        output: this.getRealtimeAudioOutput(),
       },
       max_output_tokens: this.getMaxResponseOutputTokens(),
       ...(this.config.parallel_tool_calls !== undefined && {
