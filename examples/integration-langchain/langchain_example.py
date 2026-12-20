@@ -18,7 +18,9 @@ def main() -> int:
     from langchain_core.prompts import PromptTemplate
     from langchain_openai import ChatOpenAI
 
-    llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, api_key=api_key)
+    llm = ChatOpenAI(
+        model="gpt-6-luna", reasoning_effort="none", temperature=0, api_key=api_key
+    )
     math_chain = (
         PromptTemplate.from_template(
             "Solve the following math problem carefully. Return only the final answer.\n\n{question}"
