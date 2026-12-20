@@ -9,11 +9,11 @@ prompts:
 
 providers:
   - id: openai:gpt-6.1-terra
-    label: 4o
+    label: GPT-6.1 Terra
     prompts:
       - content_generation
   - id: openai:gpt-6-luna
-    label: '3.5'
+    label: GPT-6 Luna
     prompts:
       - knowledge_base_query
 tests:
