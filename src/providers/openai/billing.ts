@@ -9,6 +9,7 @@ import {
   isOpenAiFirstPartyApiUrl,
   OPENAI_BILLING_MODELS,
   OPENAI_DAYBREAK_ALIASES,
+  OPENAI_HEALTHCARE_BASE_MODELS,
 } from './util';
 
 import type { ProviderConfig } from '../shared';
@@ -57,7 +58,6 @@ export type OpenAIBillingUsage = {
   imageOutputTokens: number;
 };
 
-const GPT_6_3_ASTRA_MODELS = new Set(['gpt-6.3-astra', 'gpt-6.3-astra-healthcare']);
 const GPT_6_2_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol']);
 const BACKGROUND_WINDOW_MODELS = new Set([
   'gpt-6.3-astra',
@@ -89,7 +89,7 @@ function buildRateTable<T>(groups: RateGroup<T>[]): Record<string, T> {
 }
 
 const STANDARD_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.4) },
+  { models: ['gpt-6.2-astra', 'gpt-6.3-astra'], rates: perMillion(0.4) },
   { models: ['gpt-6-astra'], rates: perMillion(1) },
   { models: ['gpt-6-sol'], rates: perMillion(0.2) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.1) },
@@ -218,7 +218,7 @@ const FINE_TUNED_BATCH_OVERRIDES = buildRateTable<OpenAITextRates>([
 ]);
 
 const LONG_CONTEXT_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.8) },
+  { models: ['gpt-6.2-astra', 'gpt-6.3-astra'], rates: perMillion(0.8) },
   { models: ['gpt-6-astra'], rates: perMillion(2) },
   { models: ['gpt-6-sol'], rates: perMillion(0.4) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.2) },
@@ -276,7 +276,7 @@ const FLEX_SUPPORTED_TEXT_MODELS = new Set([
 
 const FAST_TEXT_RATES = buildRateTable<OpenAITextRates>([
   {
-    models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS],
+    models: ['gpt-6.2-astra', 'gpt-6.3-astra'],
     rates: {
       input: perMillion(16),
       cachedInput: perMillion(0.8),
@@ -671,7 +671,7 @@ const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
   ],
 ]);
 const CACHE_WRITE_MODELS = new Set([
-  ...GPT_6_3_ASTRA_MODELS,
+  'gpt-6.3-astra',
   ...GPT_6_2_MODELS,
   'gpt-6-astra',
   'gpt-6-sol',
@@ -890,24 +890,30 @@ function getBedrockGptRates(
   route: BedrockPriceRoute,
   createdAt: number | undefined,
 ): OpenAITextRates | null {
-  const isGpt62 = GPT_6_2_MODELS.has(model);
   const ultrafast =
     tier === 'ultrafast' && ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'].includes(model);
   if (
     (!route.standardTier && !ultrafast) ||
     route.unpricedCacheWrite ||
     !route.region ||
-    route.govCloud ||
-    (isGpt62 && !/^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(route.region))
+    route.govCloud
   ) {
     return null;
   }
-  if (
-    route.runtime
-      ? !['us', 'global'].includes(route.profile ?? '')
-      : !isGpt62 &&
-        route.region !== 'us-east-1' &&
-        !(model === 'gpt-6-astra' && route.standardTier && route.region === 'us-west-2')
+  if (route.runtime) {
+    if (route.profile !== 'us' && route.profile !== 'global') {
+      return null;
+    }
+    const sourceRegionPattern =
+      route.profile === 'us'
+        ? /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/
+        : /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
+    if (model.startsWith('gpt-6') && !sourceRegionPattern.test(route.region)) {
+      return null;
+    }
+  } else if (
+    route.region !== 'us-east-1' &&
+    !(model === 'gpt-6-astra' && route.standardTier && route.region === 'us-west-2')
   ) {
     return null;
   }
@@ -915,6 +921,7 @@ function getBedrockGptRates(
   // CRIS uses global rates; Mantle and US profiles include the regional premium.
   // https://developers.openai.com/api/docs/guides/amazon-bedrock#pricing
   // https://aws.amazon.com/bedrock/pricing/ (GPT-6.2 Astra Ultrafast promotion)
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html
   const rates = ultrafast
     ? getUltrafastModelRates(model, inputTokens, createdAt)?.text
     : getBaseTextRates(model, inputTokens);
@@ -948,8 +955,8 @@ function getBedrockTextRates(
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
-  // No Bedrock rates are published for GPT-6.3 Astra.
-  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
+  // No Bedrock rates are published for Healthcare configurations.
+  if (OPENAI_HEALTHCARE_BASE_MODELS.has(billingModelName)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -976,7 +983,7 @@ function getBedrockTextRates(
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
   if (
     runtimeGptProfile &&
-    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
+    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra)$/.test(
       billingModelName,
     )
   ) {
@@ -986,6 +993,7 @@ function getBedrockTextRates(
   if (
     runtimeGptProfile ||
     GPT_6_2_MODELS.has(billingModelName) ||
+    billingModelName === 'gpt-6.3-astra' ||
     billingModelName === 'gpt-6-astra' ||
     billingModelName === 'gpt-6.1-sol'
   ) {
@@ -1092,7 +1100,8 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   if (
     modelName.startsWith('openai.') &&
     (['gpt-6-astra', 'gpt-6.1-sol'].includes(billingModelName) ||
-      GPT_6_3_ASTRA_MODELS.has(billingModelName) ||
+      billingModelName === 'gpt-6.3-astra' ||
+      OPENAI_HEALTHCARE_BASE_MODELS.has(billingModelName) ||
       GPT_6_2_MODELS.has(billingModelName))
   ) {
     return undefined;
@@ -1618,6 +1627,7 @@ export function calculateOpenAIUsageCost(
   const usageParts = getOpenAIUsageParts(rawUsage);
   const usage = extractOpenAIBillingUsage(rawUsage);
   const gpt6Variant = getGpt6Variant(modelName);
+  const healthcareBase = OPENAI_HEALTHCARE_BASE_MODELS.get(modelName);
   // AWS publishes Terra Standard rates matching the Global OpenAI rates, with the
   // existing 1.1 regional multiplier for In-Region/Geo. Other tiers are not published.
   // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html
@@ -1630,7 +1640,7 @@ export function calculateOpenAIUsageCost(
   }
   if (
     gpt6Variant !== undefined &&
-    gpt6Variant !== 'astra' &&
+    (gpt6Variant !== 'astra' || healthcareBase) &&
     usesAzureOpenAiBilling(config, options.apiUrl, options.provider)
   ) {
     const inputRate = config.inputCost ?? config.cost;
@@ -1655,12 +1665,17 @@ export function calculateOpenAIUsageCost(
   }
   const tier = normalizeServiceTier(options.serviceTier);
   const inputOverride = config.inputCost ?? config.cost;
-  // Healthcare lists Standard and Fast prices, but only Standard has cache-write rates.
+  // Fast and the two older Standard Healthcare configurations have no cache-write rates.
   // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+  const unpricedHealthcareWrites =
+    healthcareBase !== undefined &&
+    (tier === 'fast' || healthcareBase === 'gpt-6-astra' || healthcareBase === 'gpt-6.1-sol');
   if (
-    modelName === 'gpt-6.3-astra-healthcare' &&
-    (tier === 'batch' ||
-      (tier === 'fast' && usage.cacheWriteInputTokens > 0 && inputOverride === undefined))
+    healthcareBase &&
+    (!['default', 'standard', 'auto', 'fast', 'priority'].includes(
+      options.serviceTier ?? 'default',
+    ) ||
+      (unpricedHealthcareWrites && usage.cacheWriteInputTokens > 0 && inputOverride === undefined))
   ) {
     return calculateCustomUsageCost(usage, config, options.cachedResponse);
   }
@@ -1672,7 +1687,7 @@ export function calculateOpenAIUsageCost(
     ? { text: bedrockTextRates }
     : TRUSTED_ACCESS_MODELS.has(modelName)
       ? getTrustedAccessModelRates(modelName, usage.totalInputTokens, options)
-      : getModelRates(modelName, tier, usage.totalInputTokens, options.createdAt);
+      : getModelRates(healthcareBase ?? modelName, tier, usage.totalInputTokens, options.createdAt);
   const explicitTextRates = getCompleteTextCostOverrides(config);
   const explicitAudioRates = getCompleteAudioCostOverrides(config, usage);
   // Complete explicit rates are authoritative when no catalog entry applies, including for
@@ -1724,6 +1739,7 @@ export function calculateOpenAIUsageCost(
   if (
     cacheWriteInputCost !== textInputCost &&
     !isBedrockDaybreakChat &&
+    !unpricedHealthcareWrites &&
     getOpenAICacheWriteInputTokens(usageParts.usage) === undefined
   ) {
     return undefined;

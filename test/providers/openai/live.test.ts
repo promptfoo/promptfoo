@@ -734,6 +734,10 @@ describe('OpenAiLiveProvider', () => {
 
   it.each([
     ['gpt-live-1-2026-09-01', 0.025],
+    ['gpt-live-1.1', 0.025],
+    ['gpt-live-1.2', 0.025],
+    ['gpt-live-1.2-2026-12-18', 0.025],
+    ['gpt-live-1.3', undefined],
     ['gpt-live-1-preview', undefined],
   ] as const)('resolves the voice rate for %s', async (model, expected) => {
     const { finish, socket } = await open(provider({}, model));
@@ -745,6 +749,21 @@ describe('OpenAiLiveProvider', () => {
     expect(response.metadata?.voiceSeconds).toBe(30);
     expect(response.metadata?.voiceCost).toBe(expected);
     expect(response.cost).toBe(expected);
+  });
+
+  it('sends reply timing and the opt-in to delegate caller audio at session startup', async () => {
+    const responses = { model: 'gpt-6.3-astra', include_input_audio: true };
+    const { finish, socket } = await open(
+      provider({ delegation: { type: 'responses', responses } }, 'gpt-live-1.2'),
+      { speech_eagerness: 'low' },
+    );
+    expect(socket.sent[0]).toMatchObject({
+      type: 'session.start',
+      session: { speech_eagerness: 'low', delegation: { type: 'responses', responses } },
+    });
+    start(socket);
+    text(socket);
+    expect((await finish()).error).toBeUndefined();
   });
 
   it.each([1, 1.001])(

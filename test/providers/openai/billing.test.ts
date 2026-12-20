@@ -666,6 +666,7 @@ describe('Bedrock OpenAI model card rates', () => {
   it.each([
     ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.217095, 2.4231988],
     ['gpt-6.2-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
+    ['gpt-6.3-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
     ['gpt-6.2-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'ultrafast', 3.650955, 7.2689364],
@@ -695,6 +696,9 @@ describe('Bedrock OpenAI model card rates', () => {
     ['gpt-6.2-sol', 'us-east-1', 'ultrafast'],
     ['gpt-6.2-astra', 'us-gov-west-1', 'default'],
     ['gpt-6.2-astra', 'cn-north-1', 'default'],
+    ['gpt-6.3-astra', 'us-east-2', 'default'],
+    ['gpt-6.3-astra-healthcare', 'us-east-1', 'default'],
+    ['gpt-6.3-astra', 'us-east-1', 'ultrafast'],
     ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-1', 'default'],
     ['gpt-6.1-sol', 'us-east-2', 'default'],
     ['gpt-6-astra', 'us-west-2', 'ultrafast'],
@@ -947,43 +951,84 @@ describe('mixed cache lifetimes', () => {
     );
   });
 
-  it('prices Healthcare Standard and Fast requests only when all rates are published', () => {
-    const model = 'gpt-6.3-astra-healthcare';
-    expect(catalogCost(model, short)).toBeCloseTo(1.784, 10);
-    expect(catalogCost(model, long)).toBeCloseTo(3.548016, 10);
-    const fast = { serviceTier: 'fast' };
-    const reads = {
-      ...mixedCache,
-      input_tokens_details: { cached_tokens: 500, cache_write_tokens: 0 },
-    };
-    expect(catalogCost(model, reads, fast)).toBeCloseTo(0.1044, 10);
-    expect(calculateOpenAIUsageCost(model, inputRate, mixedCache, fast)).toBeCloseTo(0.084, 10);
-    for (const serviceTier of ['batch', 'ultrafast', 'fast']) {
-      expect(catalogCost(model, mixedCache, { serviceTier })).toBeUndefined();
-      expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, { serviceTier })).toBeCloseTo(
-        0.006,
+  it.each([
+    ['gpt-6.3-astra-healthcare', 1.784, 3.548016, 0.1044, 0.084],
+    ['gpt-6.2-astra-healthcare', 1.784, 3.548016, 0.1044, 0.084],
+    ['gpt-6.2-sol-healthcare', 0.446, 0.887004, 0.0261, 0.024],
+    ['gpt-6.1-terra-healthcare', 0.223, 0.443502, 0.01305, 0.014],
+    ['gpt-6-luna-healthcare', 0.0226, 0.0449502, 0.00131, 0.005],
+  ] as const)(
+    'prices %s only when all rates are published',
+    (model, standard, longCost, fastCost, override) => {
+      expect(catalogCost(model, short)).toBeCloseTo(standard, 10);
+      expect(catalogCost(model, long)).toBeCloseTo(longCost, 10);
+      const fast = { serviceTier: 'fast' };
+      const reads = {
+        ...mixedCache,
+        input_tokens_details: { cached_tokens: 500, cache_write_tokens: 0 },
+      };
+      expect(catalogCost(model, reads, fast)).toBeCloseTo(fastCost, 10);
+      expect(calculateOpenAIUsageCost(model, inputRate, mixedCache, fast)).toBeCloseTo(
+        override,
         10,
       );
-    }
-  });
-
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare'])(
-    'requires explicit prices for unpublished %s rates',
-    (model) => {
-      for (const options of [
-        { serviceTier: 'flex' },
-        { apiUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1' },
-        { provider: 'bedrock' },
-        { provider: 'azure' },
-      ]) {
-        expect(catalogCost(model, mixedCache, options)).toBeUndefined();
-        expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, options)).toBeCloseTo(
+      for (const serviceTier of ['batch', 'ultrafast', 'fast']) {
+        expect(catalogCost(model, mixedCache, { serviceTier })).toBeUndefined();
+        expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, { serviceTier })).toBeCloseTo(
           0.006,
           10,
         );
       }
     },
   );
+
+  it.each([
+    ['gpt-6-astra-healthcare', 0.0655, 5.50602, 0.054],
+    ['gpt-6.1-sol-healthcare', 0.01305, 1.101104, 0.014],
+  ] as const)(
+    'prices %s reads without inferring a cache-write rate',
+    (model, standard, longCost, override) => {
+      const reads = { ...mixedCache, input_tokens_details: { cached_tokens: 500 } };
+      const longReads = {
+        ...reads,
+        input_tokens: 272_001,
+        input_tokens_details: { cached_tokens: 500, cache_write_tokens: 0 },
+      };
+      expect(catalogCost(model, reads)).toBeCloseTo(standard, 10);
+      expect(catalogCost(model, longReads)).toBeCloseTo(longCost, 10);
+      expect(catalogCost(model, reads, { serviceTier: 'priority' })).toBeCloseTo(standard * 2, 10);
+      expect(catalogCost(model, longReads, { serviceTier: 'fast' })).toBeCloseTo(longCost * 2, 10);
+      expect(catalogCost(model, mixedCache)).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, inputRate, mixedCache)).toBeCloseTo(override, 10);
+      for (const serviceTier of ['batch', 'ultrafast', 'unknown']) {
+        expect(catalogCost(model, reads, { serviceTier })).toBeUndefined();
+      }
+      expect(catalogCost(model, reads, { provider: 'azure' })).toBeUndefined();
+    },
+  );
+
+  it.each([
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6.3-astra',
+    'gpt-6.3-astra-healthcare',
+    'gpt-6.2-astra-healthcare',
+    'gpt-6.2-sol-healthcare',
+    'gpt-6-astra-healthcare',
+    'gpt-6.1-sol-healthcare',
+    'gpt-6.1-terra-healthcare',
+    'gpt-6-luna-healthcare',
+  ])('requires explicit prices for unpublished %s rates', (model) => {
+    for (const options of [
+      { serviceTier: 'flex' },
+      { apiUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1' },
+      { provider: 'bedrock' },
+      { provider: 'azure' },
+    ]) {
+      expect(catalogCost(model, mixedCache, options)).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, options)).toBeCloseTo(0.006, 10);
+    }
+  });
 
   it.each([
     [272_000, 0.27995, 0.821],

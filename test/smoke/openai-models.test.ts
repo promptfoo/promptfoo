@@ -16,6 +16,8 @@ describe('OpenAI model CLI smoke tests', () => {
     const cases = [
       { label: 'astra63-fast', id: 'openai:gpt-6.3-astra', tier: 'fast', cost: 0.002592 },
       { label: 'astra63-healthcare', id: 'openai:gpt-6.3-astra-healthcare', cost: 0.001296 },
+      { label: 'terra-healthcare', id: 'openai:gpt-6.1-terra-healthcare', cost: 0.000162 },
+      { label: 'luna-healthcare', id: 'openai:gpt-6-luna-healthcare', cost: 0.0000164 },
       { label: 'astra63-chat', id: 'openai:chat:gpt-6.3-astra', cost: 0.001296 },
       { label: 'astra62-ultrafast', id: 'openai:gpt-6.2-astra', tier: 'ultrafast', cost: 0.007776 },
       { label: 'astra62-chat', id: 'openai:chat:gpt-6.2-astra', cost: 0.001296 },

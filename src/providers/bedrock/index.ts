@@ -29,6 +29,7 @@ import {
 } from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import { isHighEffortNovaReasoning, type NovaReasoningConfig } from './novaReasoning';
+import { GLM_AND_KIMI_MODELS, getGlmOrKimiProfile } from './openaiModels';
 import {
   calculateBedrockInvokeModelCost,
   getBedrockRuntimeBillingRegion,
@@ -2038,12 +2039,12 @@ ${prompt}
     ) => {
       const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
       const params: any = { messages };
-      if (
-        config?.service_tier !== undefined &&
-        /(?:^|:inference-profile\/)(?:us|in|global)\.moonshotai\.kimi-k3$/.test(modelName ?? '')
-      ) {
+      const profile = getGlmOrKimiProfile(modelName ?? '');
+      if (config?.service_tier !== undefined && profile?.modelId.startsWith('moonshotai.')) {
         if (!['default', 'priority', 'flex'].includes(config.service_tier)) {
-          throw new Error('Kimi K3 supports default, priority, and flex service_tier values.');
+          throw new Error(
+            `${profile.model.name} supports default, priority, and flex service_tier values.`,
+          );
         }
         params.service_tier = config.service_tier;
       }
@@ -2326,13 +2327,17 @@ export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
   // use `{ messages, max_tokens, ... }` -> `{ choices: [{ message: { content } }] }`, so they
   // share BEDROCK_MODEL.OPENAI_COMPAT. Verified available via `aws bedrock list-foundation-models`.
 
-  // Grok 4.7, GLM 5.3, and Kimi K3 require Runtime cross-region inference profiles.
+  // Grok 4.7 and the listed GLM and Kimi models require Runtime cross-region inference profiles.
   'us.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
   'global.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
 
+  ...Object.fromEntries(
+    [...GLM_AND_KIMI_MODELS].flatMap(([id, { profiles }]) =>
+      profiles.map((scope) => [`${scope}.${id}`, BEDROCK_MODEL.OPENAI_COMPAT] as const),
+    ),
+  ),
+
   // Z.AI GLM
-  'us.zai.glm-5.3': BEDROCK_MODEL.OPENAI_COMPAT,
-  'global.zai.glm-5.3': BEDROCK_MODEL.OPENAI_COMPAT,
   'zai.glm-5': BEDROCK_MODEL.OPENAI_COMPAT,
   'zai.glm-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
   'zai.glm-4.7-flash': BEDROCK_MODEL.OPENAI_COMPAT,
@@ -2343,9 +2348,6 @@ export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
   'minimax.minimax-m2.5': BEDROCK_MODEL.OPENAI_COMPAT,
 
   // Moonshot AI (Kimi) — note the two provider prefixes Bedrock uses (`moonshot.`/`moonshotai.`)
-  'us.moonshotai.kimi-k3': BEDROCK_MODEL.OPENAI_COMPAT,
-  'global.moonshotai.kimi-k3': BEDROCK_MODEL.OPENAI_COMPAT,
-  'in.moonshotai.kimi-k3': BEDROCK_MODEL.OPENAI_COMPAT,
   'moonshotai.kimi-k2.5': BEDROCK_MODEL.OPENAI_COMPAT,
   'moonshot.kimi-k2-thinking': BEDROCK_MODEL.OPENAI_COMPAT,
 
@@ -2455,8 +2457,7 @@ function getBedrockModelId(modelName: string): string {
 // isn't supported" (verified live for Fable 5.1 and 5.2, 2026-11-09).
 const INFERENCE_PROFILE_ONLY_MODELS = new Set([
   'xai.grok-4.7',
-  'zai.glm-5.3',
-  'moonshotai.kimi-k3',
+  ...GLM_AND_KIMI_MODELS.keys(),
   'anthropic.claude-fable-5-1',
   'anthropic.claude-mythos-5-1',
   'anthropic.claude-fable-5-2',
@@ -2474,7 +2475,9 @@ export function assertBedrockModelIsAvailable(modelName: string): void {
     throw new Error(
       `Amazon Bedrock model "${modelId}" requires a cross-region inference profile. ` +
         `Use "bedrock:us.${modelId}" or "bedrock:global.${modelId}"` +
-        (modelId === 'moonshotai.kimi-k3' ? ` or "bedrock:in.${modelId}"` : '') +
+        (GLM_AND_KIMI_MODELS.get(modelId)?.profiles.includes('in')
+          ? ` or "bedrock:in.${modelId}"`
+          : '') +
         ' in a supported region.',
     );
   }

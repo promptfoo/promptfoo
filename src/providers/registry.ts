@@ -86,7 +86,7 @@ import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
 import { createOpenAiTextProvider, OpenAiResponsesProvider } from './openai/responses';
-import { shouldDefaultToOpenAiResponses } from './openai/routing';
+import { isKnownOpenAiLiveModel, shouldDefaultToOpenAiResponses } from './openai/routing';
 import { OpenAiTtsProvider } from './openai/tts';
 import {
   assertOpenAiApiModel,
@@ -1289,8 +1289,7 @@ export const providerMap: ProviderFactory[] = [
           'gpt-live-transcribe requires Realtime transcription sessions, which are not yet supported by promptfoo.',
         );
       }
-      const isLiveProvider =
-        modelType === 'live' || /^gpt-live-1(?:-\d{4}-\d{2}-\d{2})?$/.test(modelType);
+      const isLiveProvider = modelType === 'live' || isKnownOpenAiLiveModel(modelType);
       const providerEnv =
         modelType === 'decisions'
           ? mergeProviderEnv(providerPath, context.env, providerOptions.env)

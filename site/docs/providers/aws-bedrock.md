@@ -635,7 +635,7 @@ Ergo always reasons before answering. Reasoning consumes part of the output budg
 | Chat Completions    | `bedrock:runtime:chat:us.amazon.ergo-1.0`      | `max_completion_tokens: 8192` |
 | Responses           | `bedrock:runtime:responses:us.amazon.ergo-1.0` | `max_output_tokens: 8192`     |
 
-Set `config.reasoning_effort` on Converse or Runtime Chat, or `config.reasoning.effort` on Runtime Responses. Choose `low`, `medium`, `high`, `xhigh`, or `max`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
+Leave reasoning effort unset. Ergo uses a fixed effort level and rejects `none`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
 
 When using an Ergo application inference profile ARN, set `inferenceModelType: ergo` on InvokeModel to select the request schema or on Converse to enable Ergo-specific options.
 
@@ -971,8 +971,10 @@ Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.
 #### Claude 5.5 routes and pricing
 
 Haiku, Sonnet, and Opus 5.5 support InvokeModel, Converse, and Messages through
-Runtime inference profiles. Select a `us-gov.` profile for GovCloud. Bare Haiku
-and Sonnet 5.5 Messages IDs also work on Mantle in GovCloud West. The [Haiku](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html),
+Runtime inference profiles. For in-region inference in London, set `region: eu-west-2`
+and use the bare model ID, for example `bedrock:messages:anthropic.claude-sonnet-5-5`.
+Opus 5.5 also supports [in-region inference in Seoul](https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-ug-doc-history.html) (`ap-northeast-2`). Select a `us-gov.` profile for GovCloud. Bare Messages IDs also work on Mantle
+in GovCloud West. The [Haiku](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html),
 [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html),
 and [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
 model cards list available profiles and in-region endpoints.
@@ -1197,9 +1199,9 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 | Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, use the inference profile ID from the model card.
+Mantle uses bare AWS model IDs. GPT-6.3 Astra, GPT-6.2 Astra and Sol, and GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, select a supported source Region and inference profile, for example `bedrock:runtime:responses:global.openai.gpt-6.3-astra`.
 
-To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
+Promptfoo estimates [GPT-6.3 Astra](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html) token costs using the AWS Standard rates for the endpoint, profile, and context length. To override token rates, set `inputCost` and `outputCost` in dollars per token.
 
 Eligible GPT-6.2 Astra deployments support `service_tier: ultrafast`. For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GovCloud access](#daybreak-red-on-aws-govcloud).
 
@@ -1611,32 +1613,31 @@ Several Bedrock families speak the OpenAI Chat Completions schema over `InvokeMo
 one handler and the same configuration options. They also work through the [Converse API](#converse-api)
 (`bedrock:converse:<id>`).
 
-[GLM 5.3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-3.html)
-and [Kimi K3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3.html)
-require cross-region inference profiles. Use `bedrock:us.zai.glm-5.3` or
-`bedrock:us.moonshotai.kimi-k3`; both also accept `global.` profiles, and Kimi K3 accepts
-`in.moonshotai.kimi-k3` from supported India regions. GLM 5.3 InvokeModel accepts `reasoning_effort: max`; on Converse, set `additionalModelRequestFields: { reasoning_effort: max }`.
-For Converse, add `converse:` after `bedrock:`. Kimi K3 and GLM 5.3 Converse cost estimates
-include cache reads/writes for the published US/global rates and the India Kimi rate.
-For Kimi K3, set `serviceTier: { type: priority }` on Converse or `service_tier: priority`
-on InvokeModel for Priority processing. Use `flex` for Flex processing. India estimates cover Standard. GLM 5.3 Converse supports
-Standard, Priority, and Flex. InvokeModel cost remains unavailable for both models. Rates follow the model card and [AWS pricing](https://aws.amazon.com/bedrock/pricing/). AWS documents Kimi K3 Converse limitations for document inputs
-and multi-turn history containing reasoning blocks; remove earlier reasoning blocks
-before sending a subsequent Converse turn.
-
-For Kimi K3 Priority or Flex, use Runtime Chat Completions through the generic OpenAI provider:
+[GLM 5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html)
+and [Kimi K3.1 Pro Highspeed](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3-1-highspeed.html)
+require cross-region inference profiles. Like GLM 5.3 and Kimi K3, both support `us.` and
+`global.` profiles. Kimi also supports `in.` from Mumbai and Hyderabad.
 
 ```yaml
 providers:
-  - id: openai:chat:global.moonshotai.kimi-k3
-    config:
-      apiBaseUrl: https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1
-      apiKeyEnvar: AWS_BEARER_TOKEN_BEDROCK
-      omitDefaults: true
-      service_tier: priority # Or flex
+  - bedrock:us.zai.glm-5.4
+  - bedrock:runtime:responses:global.moonshotai.kimi-k3.1
 ```
 
-Kimi K3 is available on Bedrock Runtime, not Mantle.
+On InvokeModel or Runtime Chat, set `reasoning_effort`. GLM 5.4 accepts `low`, `high`,
+or `max`. Kimi K3.1 defaults to `max` and accepts `none` to disable reasoning.
+On Converse, set `additionalModelRequestFields: { reasoning_effort: max }` for GLM.
+
+Promptfoo includes cache reads and writes in cost estimates for Converse, Runtime Chat, and Runtime Responses.
+Use `serviceTier: { type: priority }` on Converse or `service_tier: priority` on Runtime Chat
+and Responses. Choose `flex` for Flex processing. India estimates cover Standard only.
+InvokeModel accepts `service_tier` for Kimi but does not estimate costs for these profiles.
+
+AWS documents Kimi K3 Converse limitations for document inputs
+and multi-turn history containing reasoning blocks. Remove earlier reasoning blocks
+before sending a subsequent Converse turn.
+
+Other models using this request format include the following.
 
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |

@@ -1,4 +1,8 @@
-import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
+import {
+  BEDROCK_OPENAI_MANTLE_REGIONS,
+  GLM_AND_KIMI_MODELS,
+  getGlmOrKimiProfile,
+} from './openaiModels';
 
 // Pure routing helpers shared by the provider factory and browser configuration UI.
 // Keep this module free of SDK, environment, and other server-only imports.
@@ -61,17 +65,11 @@ export function getBedrockModelRouteError(
   ) {
     return 'GPT OSS does not support Bedrock Runtime Responses. Use Runtime Chat or Mantle Responses.';
   }
-  if (
-    /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
-    (isFoundationModelArn || !/^(?:us|global)\.zai\.glm-5\.3$/.test(profileModel))
-  ) {
-    return 'GLM 5.3 on Bedrock Runtime requires a system inference profile, such as us.zai.glm-5.3 or global.zai.glm-5.3.';
-  }
-  if (
-    /^(?:[^:/]+\.)?moonshotai\.kimi-k3$/.test(profileModel) &&
-    (isFoundationModelArn || !/^(?:us|in|global)\.moonshotai\.kimi-k3$/.test(profileModel))
-  ) {
-    return 'Kimi K3 on Bedrock Runtime requires a system inference profile, such as us.moonshotai.kimi-k3, in.moonshotai.kimi-k3, or global.moonshotai.kimi-k3.';
+  const baseModel = profileModel.replace(/^[^:/]+\.(?=(?:zai|moonshotai)\.)/, '');
+  const reasoningModel = GLM_AND_KIMI_MODELS.get(baseModel);
+  if (reasoningModel && (isFoundationModelArn || !getGlmOrKimiProfile(profileModel))) {
+    const ids = reasoningModel.profiles.map((scope) => `${scope}.${baseModel}`);
+    return `${reasoningModel.name} on Bedrock Runtime requires a system inference profile, such as ${ids.join(' or ')}.`;
   }
   if (
     /^(?:[^:/]+\.)?xai\.grok-4\.[67]$/.test(profileModel) &&
@@ -85,13 +83,11 @@ export function getBedrockModelRouteError(
     return `Use the Mantle provider bedrock:responses:openai.${mantleOnlyGpt[1]} for this model.`;
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
-  const knownGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra)|6-(?:astra|luna|sol)|6\.1-(?:sol|terra)))$/.exec(
-      profileModel,
-    )?.[1];
+  const gpt = /^(?:[^:/]+\.)?(gpt-\d.*)$/.exec(profileModel)?.[1];
+  const knownGpt = gpt && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
   const supportedGptProfile =
-    profileModel === `us.openai.${knownGpt}` ||
-    profileModel === `global.openai.${knownGpt}` ||
+    profileModel === `us.openai.${gpt}` ||
+    profileModel === `global.openai.${gpt}` ||
     /^(?:in|us-gov)\.openai\.gpt-5\.6-(?:luna|terra)$/.test(profileModel);
   if (
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||
@@ -137,19 +133,21 @@ const RUNTIME_MESSAGES_PROFILES = new Map<string, readonly string[]>([
   ['anthropic.claude-fable-5-2', ['us', 'global']],
   ['anthropic.claude-mythos-5-2', ['us', 'global']],
   ['anthropic.claude-haiku-4-5-20251001-v1:0', ['us', 'eu', 'au', 'jp', 'in', 'global']],
-  ['anthropic.claude-haiku-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'us-gov', 'global']],
+  ['anthropic.claude-haiku-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'in', 'us-gov', 'global']],
   ['anthropic.claude-opus-4-7', ['us', 'eu', 'jp', 'au', 'global']],
   ['anthropic.claude-opus-4-8', ['us', 'eu', 'jp', 'au', 'us-gov', 'global']],
   ['anthropic.claude-opus-5', ['us', 'eu', 'au', 'in', 'global']],
   ['anthropic.claude-opus-5-5', ['us', 'eu', 'au', 'jp', 'us-gov', 'global']],
   ['anthropic.claude-sonnet-5', ['us', 'eu', 'au', 'in', 'global']],
-  ['anthropic.claude-sonnet-5-5', ['us', 'eu', 'au', 'us-gov', 'global']],
+  ['anthropic.claude-sonnet-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'us-gov', 'global']],
 ]);
 
 const IN_REGION_RUNTIME_MESSAGES_MODELS = new Map<string, readonly string[]>([
+  ['anthropic.claude-haiku-5-5', ['eu-west-2']],
   ['anthropic.claude-opus-5', ['ap-northeast-2']],
-  ['anthropic.claude-opus-5-5', ['eu-west-2']],
+  ['anthropic.claude-opus-5-5', ['eu-west-2', 'ap-northeast-2']],
   ['anthropic.claude-sonnet-5', ['eu-west-2', 'ap-northeast-2', 'ap-southeast-1']],
+  ['anthropic.claude-sonnet-5-5', ['eu-west-2']],
 ]);
 
 export function isBedrockRuntimeMessagesModel(modelName: string, region?: string): boolean {
@@ -185,13 +183,7 @@ export function isBedrockOpenAiResponsesModel(modelName: string): boolean {
 }
 
 export function isBedrockOpenAiChatModel(modelName: string): boolean {
-  // Models without a default Mantle Region can still use a configured Region.
-  return (
-    modelName === 'openai.gpt-6.3-astra' ||
-    modelName === 'openai.gpt-6.2-astra' ||
-    modelName === 'openai.gpt-6.2-sol' ||
-    BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName)
-  );
+  return BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName);
 }
 
 export function isBedrockGptOssResponsesModel(modelName: string): boolean {

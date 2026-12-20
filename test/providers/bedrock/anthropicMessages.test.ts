@@ -120,6 +120,9 @@ describe('Bedrock Messages routes and request bodies', () => {
     ['anthropic.claude-opus-4-7', 'us-east-1', mantle],
     [opus48, 'us-east-1', mantle],
     [opus55, 'us-east-1', mantle],
+    [opus55, 'ap-northeast-2', 'https://bedrock-runtime.ap-northeast-2.amazonaws.com/anthropic'],
+    [haiku55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
+    [sonnet55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
     [opus55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
     [`global.${fable51}`, 'us-west-2', runtime],
     [`global.${mythos51}`, 'us-west-2', runtime],
@@ -312,9 +315,9 @@ describe('Opus 4.8 Messages billing', () => {
 
 describe('Claude 5.5 profiles and billing', () => {
   it.each([
-    [haiku55, ['us', 'ca', 'eu', 'au', 'jp', 'global']],
+    [haiku55, ['us', 'ca', 'eu', 'au', 'jp', 'in', 'global']],
     [opus55, ['us', 'eu', 'au', 'jp', 'global']],
-    [sonnet55, ['us', 'eu', 'au', 'global']],
+    [sonnet55, ['us', 'ca', 'eu', 'au', 'jp', 'global']],
   ] as const)('recognizes commercial Runtime profiles for %s', async (model, profiles) => {
     for (const profile of profiles) {
       const provider = await load(`bedrock:messages:${profile}.${model}`, { region: 'us-west-2' });
@@ -322,7 +325,7 @@ describe('Claude 5.5 profiles and billing', () => {
     }
   });
 
-  it.each([haiku55, sonnet55])('requires a commercial profile for %s', async (model) => {
+  it.each([haiku55, sonnet55])('requires a profile in us-east-1 for %s', async (model) => {
     await expect(load(`bedrock:messages:${model}`, { region: 'us-east-1' })).rejects.toThrow(
       `bedrock:messages:us.${model}`,
     );

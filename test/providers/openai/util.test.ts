@@ -128,6 +128,19 @@ describe('model lifecycle', () => {
     }
   });
 
+  it.each([
+    'gpt-6.3-astra-healthcare',
+    'gpt-6.2-astra-healthcare',
+    'gpt-6.2-sol-healthcare',
+    'gpt-6-astra-healthcare',
+    'gpt-6.1-sol-healthcare',
+    'gpt-6.1-terra-healthcare',
+    'gpt-6-luna-healthcare',
+  ])('lists %s in the Responses catalog', (model) => {
+    expect(OPENAI_RESPONSES_ONLY_MODELS.map(({ id }) => id)).toContain(model);
+    expect(chat).not.toContain(model);
+  });
+
   it('keeps current and announced models in the Chat catalog until shutdown', () => {
     expect(chat).toEqual(
       expect.arrayContaining([
@@ -224,8 +237,23 @@ describe('catalog prices available to custom providers', () => {
     [4, 20, 8, 30, ['gpt-5.6', 'gpt-5.6-sol']],
     [2, 12, 4, 18, ['gpt-5.6-terra']],
     [0.2, 1.2, 0.4, 1.8, ['gpt-5.6-luna']],
-    [2, 10, 4, 15, ['gpt-6.1-sol', 'gpt-6.2-sol']],
-    [8, 40, 16, 60, ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare']],
+    [
+      2,
+      10,
+      4,
+      15,
+      ['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.1-sol-healthcare', 'gpt-6.2-sol-healthcare'],
+    ],
+    [10, 50, 20, 75, ['gpt-6-astra', 'gpt-6-astra-healthcare']],
+    [1, 5, 2, 7.5, ['gpt-6.1-terra', 'gpt-6.1-terra-healthcare']],
+    [0.1, 0.5, 0.2, 0.75, ['gpt-6-luna', 'gpt-6-luna-healthcare']],
+    [
+      8,
+      40,
+      16,
+      60,
+      ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.2-astra-healthcare', 'gpt-6.3-astra-healthcare'],
+    ],
   ] as const)(
     'returns %s/%s and %s/%s above 272K for %j',
     (input, output, longInput, longOutput, models) => {

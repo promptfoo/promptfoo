@@ -1179,7 +1179,7 @@ describe('Bedrock InvokeModel', () => {
       expect(result.cost).toBeUndefined();
     },
   );
-  it.each([grok, 'global.zai.glm-5.3', kimi])(
+  it.each([grok, 'global.zai.glm-5.3', kimi, 'us.zai.glm-5.4', 'in.moonshotai.kimi-k3.1'])(
     'retains cache and reasoning usage with an unpriced write on %s',
     async (model) => {
       const usage = {

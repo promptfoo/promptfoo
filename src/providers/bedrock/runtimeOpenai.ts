@@ -14,6 +14,7 @@ import { getResponsesTokenUsage } from '../responses/processor';
 import { BedrockChatStreamError, collectBedrockChatStream } from './chatStream';
 import { resolveBedrockMantleRegion } from './mantle';
 import { BedrockMantleChatProvider } from './mantleChat';
+import { GLM_AND_KIMI_MODELS } from './openaiModels';
 import { BedrockOpenAiResponsesProvider } from './openaiResponses';
 import {
   calculateBedrockCost,
@@ -65,8 +66,7 @@ function capabilityName(model: string): string {
 
 const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
   'amazon.ergo-1.0',
-  'zai.glm-5.3',
-  'moonshotai.kimi-k3',
+  ...GLM_AND_KIMI_MODELS.keys(),
 ]);
 
 function flexibleReasoningModel(model: string): boolean {
@@ -152,8 +152,7 @@ function runtimeCost(
   // These profiles have verified cache rates that the native Invoke path cannot normalize yet.
   // Other models must pass its verified-rate gate instead of using stale legacy catalog matches.
   if (
-    model !== 'zai.glm-5.3' &&
-    model !== 'moonshotai.kimi-k3' &&
+    !GLM_AND_KIMI_MODELS.has(model) &&
     calculateBedrockInvokeModelCost(
       modelName,
       catalogInput,

@@ -7,6 +7,7 @@ import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
 import { getProviderProxyForUrl } from '../proxy';
 import { convertG711ToPcm16, convertPcm16ToWav } from './audio';
 import { calculateOpenAIUsageCost } from './billing';
+import { isKnownOpenAiLiveModel } from './routing';
 import { getOpenAICompletionTokenDetails, resolveMaxToolIterations } from './util';
 import type OpenAI from 'openai';
 
@@ -236,9 +237,8 @@ export class LiveSession {
           type: 'session.start',
           session: {
             model: this.options.model,
-            ...(this.options.config.instructions !== undefined && {
-              instructions: this.options.config.instructions,
-            }),
+            instructions: this.options.config.instructions,
+            speech_eagerness: this.options.config.speech_eagerness,
             input: this.options.input,
             audio: {
               format: this.options.format,
@@ -1130,10 +1130,11 @@ export class LiveSession {
     if (!this.finalized) {
       this.setError('GPT-Live final session usage is unconfirmed.');
     }
-    // gpt-live-1 and its dated snapshots share the published $0.05/minute rate.
+    // WebSocket captures use active audio only. Video and standby require WebRTC.
+    // https://developers.openai.com/api/docs/pricing#live-session-duration
     const rate =
       this.options.config.costPerMinute ??
-      (/^gpt-live-1(?:-\d{4}-\d{2}-\d{2})?$/.test(this.options.model) ? 0.05 : undefined);
+      (isKnownOpenAiLiveModel(this.options.model) ? 0.05 : undefined);
     let voiceCost =
       this.voiceSeconds !== undefined && rate !== undefined
         ? (this.voiceSeconds / 60) * rate
