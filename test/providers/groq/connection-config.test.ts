@@ -3,6 +3,7 @@ import { loadApiProvider } from '../../../src/providers';
 import { createResponseMessage, replyWithUsage } from '../../factories/literalFixtures';
 import { expectMissingKeys } from '../../util/matchers';
 import { mockProcessEnv } from '../../util/utils';
+import { loadWithConfig as load } from '../loadWithConfig';
 import { mockHttp, queueJson } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 import { installTracerSpy } from '../openai/tracing';
@@ -33,9 +34,6 @@ beforeEach(() => {
 });
 
 const sent = () => send.mock.lastCall![0];
-
-const load = (id: string, config: Record<string, unknown>) =>
-  loadApiProvider(id, { options: { config } });
 
 describe.each([
   {
