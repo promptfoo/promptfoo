@@ -122,9 +122,11 @@ export class LlamaProvider implements ApiProvider {
     throwIfAborted(signal);
     const { data, status, statusText, cached, latencyMs } = response;
     const error = typeof data === 'string' ? undefined : data?.error;
-    const message = typeof error === 'string' ? error : error?.message;
+    const reported = typeof error === 'string' ? error : error?.message;
+    const message = typeof reported === 'string' ? reported : undefined;
     if (status < 200 || status >= 300) {
-      const detail = message ?? (typeof data === 'string' ? data.trim() : data?.message);
+      const fallback = typeof data === 'string' ? data.trim() : data?.message;
+      const detail = message ?? (typeof fallback === 'string' ? fallback : undefined);
       const httpStatus = `${status} ${statusText}`.trimEnd();
       return { error: `API error: ${httpStatus}${detail ? `: ${detail}` : ''}`, cached, latencyMs };
     }
@@ -132,9 +134,9 @@ export class LlamaProvider implements ApiProvider {
       await response.deleteFromCache?.().catch(() => undefined);
       return {
         error:
-          error != null
-            ? `API error: ${message || 'Unknown llama.cpp error'}`
-            : 'API response error: Missing completion content',
+          error == null
+            ? 'API response error: Missing completion content'
+            : `API error: ${message || 'Unknown llama.cpp error'}`,
         cached,
         latencyMs,
       };

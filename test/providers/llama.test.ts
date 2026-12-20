@@ -111,6 +111,11 @@ it.each([
     error: 'API error: 404 Not Found: File Not Found',
   },
   {
+    name: 'a top-level llama-server message',
+    response: () => Response.json({ message: 'Unknown model' }, { status: 400 }),
+    error: 'API error: 400: Unknown model',
+  },
+  {
     name: 'an error field on HTTP 200',
     response: () => Response.json({ error: 'Context size exceeded' }),
     error: 'API error: Context size exceeded',
@@ -123,7 +128,9 @@ it.each([
 });
 
 it('does not include an unexpected error payload in the result', async () => {
-  http.mockResolvedValueOnce(Response.json({ content: 'private prompt' }, { status: 400 }));
+  http.mockResolvedValueOnce(
+    Response.json({ content: 'private prompt', message: ['private prompt'] }, { status: 400 }),
+  );
   const result = await new LlamaProvider('model').callApi('prompt');
   expect(result.output).toBeUndefined();
   expect(result.error).toContain('400');
