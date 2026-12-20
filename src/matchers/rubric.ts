@@ -856,7 +856,8 @@ function deriveVerdictFromGrader(
       : parsed.pass === 1 ||
         parsed.pass === '1' ||
         /^(true|yes|pass|y)$/i.test(String(parsed.pass));
-  const numericScore = Number(parsed.score);
+  const numericScore =
+    typeof parsed.score === 'string' && parsed.score.trim() !== '' ? Number(parsed.score) : NaN;
   const score =
     typeof parsed.score === 'number'
       ? parsed.score
