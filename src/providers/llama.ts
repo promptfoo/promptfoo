@@ -1,9 +1,16 @@
 import { fetchWithCache } from '../cache';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { decodeLlamaResponse, type LlamaCompletionResponse } from './decodeLlamaResponse';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
-import type { ApiProvider, ProviderResponse } from '../types/index';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../types/index';
 
 interface LlamaCompletionOptions {
   n_predict?: number;
@@ -49,7 +56,13 @@ export class LlamaProvider implements ApiProvider {
     return `[Llama Provider ${this.modelName}]`;
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     const body = {
       prompt,
       n_predict: this.config?.n_predict ?? 512,
@@ -71,51 +84,61 @@ export class LlamaProvider implements ApiProvider {
       logit_bias: this.config?.logit_bias,
     };
 
-    const url = resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080';
+    const url = (
+      resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'
+    ).replace(/\/+$/, '');
 
-    interface LlamaCompletionResponse {
-      content?: string;
-      error?: string | { message?: string };
-      message?: string;
-    }
-
+    let response;
     try {
-      const { data, cached, latencyMs, status, statusText, deleteFromCache } =
-        await fetchWithCache<LlamaCompletionResponse | null>(
-          `${url}/completion`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(body),
+      response = await fetchWithCache<
+        | (LlamaCompletionResponse & {
+            error?: string | { message?: string };
+            message?: string;
+          })
+        | string
+      >(
+        `${url}/completion`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
           },
-          getRequestTimeoutMs(),
-        );
-
-      const isSuccessfulStatus = status >= 200 && status < 300;
-      if (isSuccessfulStatus && (data?.error || typeof data?.content !== 'string')) {
-        // An eviction failure must not replace the completion error below.
-        await deleteFromCache?.().catch(() => undefined);
-      }
-      if (!isSuccessfulStatus || data?.error) {
-        const error = data?.error;
-        const message = typeof error === 'string' ? error : (error?.message ?? data?.message);
-        const httpStatus = `${status} ${statusText}`.trimEnd();
-        const detail = typeof message === 'string' && message ? `: ${message}` : '';
-        return { error: `API response error: ${httpStatus}${detail}`, cached, latencyMs };
-      }
-      if (typeof data?.content !== 'string') {
-        return {
-          error: 'API response error: expected a string in the content field',
-          cached,
-          latencyMs,
-        };
-      }
-
-      return { output: data.content, cached, latencyMs };
+          body: JSON.stringify(body),
+          ...(signal && { signal }),
+        },
+        getRequestTimeoutMs(),
+        'json',
+        shouldBustProviderCache(context),
+      );
     } catch (err) {
-      return { error: `API call error: ${String(err)}` };
+      if (isCallerAbortError(err, signal)) {
+        throwIfAborted(signal);
+      }
+      return {
+        error: `API call error: ${String(err)}`,
+      };
     }
+
+    throwIfAborted(signal);
+    const { data, status, statusText, cached, latencyMs } = response;
+    const error = typeof data === 'string' ? undefined : data?.error;
+    const message = typeof error === 'string' ? error : error?.message;
+    if (status < 200 || status >= 300) {
+      const detail = message ?? (typeof data === 'string' ? data.trim() : data?.message);
+      const httpStatus = `${status} ${statusText}`.trimEnd();
+      return { error: `API error: ${httpStatus}${detail ? `: ${detail}` : ''}`, cached, latencyMs };
+    }
+    if (error != null || typeof data === 'string' || typeof data?.content !== 'string') {
+      await response.deleteFromCache?.().catch(() => undefined);
+      return {
+        error:
+          error != null
+            ? `API error: ${message || 'Unknown llama.cpp error'}`
+            : 'API response error: Missing completion content',
+        cached,
+        latencyMs,
+      };
+    }
+    return decodeLlamaResponse(data, cached, latencyMs);
   }
 }

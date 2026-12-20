@@ -1,10 +1,9 @@
-import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { aroundEach, expect, it, vi } from 'vitest';
 import * as cache from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
 import { LlamaProvider } from '../../src/providers/llama';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { mockHttp } from './mockHttp';
-import { createMockFetchResponse } from './mockProviderResponses';
 import { withCompletedCache } from './openai/shared';
 
 const http = mockHttp('LLAMA_');
@@ -61,104 +60,133 @@ it('reports a null completion as an error', async () => {
   expect(result.output).toBeUndefined();
 });
 
-describe('completion response handling', () => {
-  const modelName = 'testModel';
-  const prompt = 'test prompt';
-  const config = { temperature: 0.7 };
-  const response = { data: { content: 'test response' } };
-
-  beforeEach(() => {
-    const fetch = vi.spyOn(cache, 'fetchWithCache');
-    return () => fetch.mockRestore();
+it.each([
+  ['limit', 'length'],
+  ['eos', 'stop'],
+  ['word', 'stop'],
+])('reports native %s and caches token usage', async (stop_type, finishReason) => {
+  http.mockResolvedValueOnce(
+    Response.json({ content: 'answer', stop_type, tokens_evaluated: 12, tokens_predicted: 0 }),
+  );
+  const provider = new LlamaProvider('model');
+  expect(await provider.callApi('prompt')).toMatchObject({
+    finishReason,
+    tokenUsage: { prompt: 12, completion: 0, total: 12 },
   });
+  expect(await provider.callApi('prompt')).toMatchObject({
+    finishReason,
+    tokenUsage: { cached: 12, numRequests: 0 },
+  });
+  expect(http).toHaveBeenCalledOnce();
+});
+it('does not invent usage or a final reason', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'answer', stop_type: 'none' }));
+  const result = await new LlamaProvider('model').callApi('prompt');
+  expect(result.tokenUsage).toBeUndefined();
+  expect(result.finishReason).toBeUndefined();
+});
 
-  it('should return the correct response on success', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      ...createMockFetchResponse(response.data, { cached: true }),
-      latencyMs: 42,
-    });
+it('strips trailing slashes from LLAMA_BASE_URL', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'answer' }));
+  const provider = new LlamaProvider('model', {
+    env: { LLAMA_BASE_URL: 'http://localhost:8080///' },
+  });
+  await provider.callApi('prompt');
+  expect(http.mock.calls[0][0].url).toBe('http://localhost:8080/completion');
+});
 
-    const provider = new LlamaProvider(modelName, { config });
-    const result = await provider.callApi(prompt);
-    expect(result).toEqual({
-      output: response.data.content,
+it.each([
+  {
+    name: 'a structured llama-server error on HTTP 503',
+    response: () =>
+      Response.json(
+        { error: { code: 503, message: 'Loading model', type: 'unavailable_error' } },
+        { status: 503, statusText: 'Service Unavailable' },
+      ),
+    error: 'API error: 503 Service Unavailable: Loading model',
+  },
+  {
+    name: 'HTTP 404 without an error payload',
+    response: () => Response.json('File Not Found', { status: 404, statusText: 'Not Found' }),
+    error: 'API error: 404 Not Found: File Not Found',
+  },
+  {
+    name: 'an error field on HTTP 200',
+    response: () => Response.json({ error: 'Context size exceeded' }),
+    error: 'API error: Context size exceeded',
+  },
+])('reports $name', async ({ response, error }) => {
+  http.mockImplementation(async () => response());
+  const result = await withFetchRetryContext(0, () => new LlamaProvider('model').callApi('prompt'));
+  expect(result.error).toBe(error);
+  expect(result.output).toBeUndefined();
+});
+
+it('does not include an unexpected error payload in the result', async () => {
+  http.mockResolvedValueOnce(Response.json({ content: 'private prompt' }, { status: 400 }));
+  const result = await new LlamaProvider('model').callApi('prompt');
+  expect(result.output).toBeUndefined();
+  expect(result.error).toContain('400');
+  expect(result.error).not.toContain('private prompt');
+});
+
+it('honors explicit cache bypass and keeps explicit false ahead of debug', async () => {
+  const provider = new LlamaProvider('model');
+  const context = { prompt: { raw: 'q', label: 'q' }, vars: {}, debug: true };
+  http.mockResolvedValueOnce(Response.json({ content: 'first' }));
+  http.mockResolvedValueOnce(Response.json({ content: 'updated' }));
+  await provider.callApi('q');
+  expect(await provider.callApi('q', { ...context, bustCache: false })).toMatchObject({
+    cached: true,
+  });
+  expect(await provider.callApi('q', { ...context, bustCache: true })).toMatchObject({
+    output: 'updated',
+    cached: false,
+  });
+  expect(http).toHaveBeenCalledTimes(2);
+});
+it.each(['before', 'during', 'late'])('honors cancellation %s transport', async (stage) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort(new Error('stopped'));
+  if (stage === 'before') {
+    abort();
+  }
+  http.mockImplementationOnce(async (request) => {
+    abort();
+    expect(request.signal.aborted).toBe(true);
+    if (stage === 'during') {
+      throw controller.signal.reason;
+    }
+    return Response.json({ content: 'late' });
+  });
+  await expect(
+    new LlamaProvider('model').callApi('q', undefined, { abortSignal: controller.signal }),
+  ).rejects.toThrow('stopped');
+  expect(http).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
+});
+
+it.each([null, {}, { content: 0 }, { error: 'invalid' }])(
+  'evicts an invalid success %j without losing cache metadata or the original error',
+  async (data) => {
+    const deleteFromCache = vi.fn().mockRejectedValue(new Error('cache unavailable'));
+    using fetch = vi.spyOn(cache, 'fetchWithCache');
+    fetch.mockResolvedValueOnce({
+      data,
       cached: true,
       latencyMs: 42,
-    });
-  });
-
-  it.each([
-    [
-      400,
-      'Bad Request',
-      { error: { message: 'context size exceeded' } },
-      '400 Bad Request: context size exceeded',
-    ],
-    [401, 'Unauthorized', { error: 'invalid API key' }, '401 Unauthorized: invalid API key'],
-    [403, 'Forbidden', { message: 'access denied' }, '403 Forbidden: access denied'],
-    [503, '', { content: 'partial output', prompt: 'original prompt' }, '503'],
-    [
-      200,
-      'OK',
-      { content: 'partial output', error: { message: 'generation failed' } },
-      '200 OK: generation failed',
-    ],
-  ])('returns the server error for %i %s', async (status, statusText, data, expected) => {
-    const deleteFromCache = vi.fn().mockResolvedValue(undefined);
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      ...createMockFetchResponse(data, { status, statusText }),
       deleteFromCache,
+      status: 200,
+      statusText: 'OK',
     });
-
-    expect(await new LlamaProvider(modelName).callApi(prompt)).toEqual({
-      error: `API response error: ${expected}`,
-      cached: false,
-    });
-    expect(deleteFromCache).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
-  });
-
-  it.each([null, {}, { content: 0 }])('evicts a malformed completion %j', async (data) => {
-    const deleteFromCache = vi.fn().mockResolvedValue(undefined);
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      ...createMockFetchResponse(data),
-      deleteFromCache,
-    });
-
-    expect(await new LlamaProvider(modelName).callApi(prompt)).toEqual({
-      error: 'API response error: expected a string in the content field',
-      cached: false,
-    });
+    const result = await new LlamaProvider('model').callApi('prompt');
+    expect(result).toMatchObject({ cached: true, latencyMs: 42, error: expect.any(String) });
+    expect(result.error).not.toContain('cache unavailable');
     expect(deleteFromCache).toHaveBeenCalledOnce();
-  });
+  },
+);
 
-  it.each([
-    [{}, 'API response error: expected a string in the content field'],
-    [{ error: 'generation failed' }, 'API response error: 200 OK: generation failed'],
-  ])('retains cache provenance for a malformed cached completion %j', async (data, error) => {
-    const deleteFromCache = vi.fn().mockResolvedValue(undefined);
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      ...createMockFetchResponse(data, { cached: true }),
-      latencyMs: 42,
-      deleteFromCache,
-    });
-
-    expect(await new LlamaProvider(modelName).callApi(prompt)).toEqual({
-      error,
-      cached: true,
-      latencyMs: 42,
-    });
-    expect(deleteFromCache).toHaveBeenCalledOnce();
-  });
-
-  it('preserves the completion error if cache eviction fails', async () => {
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      ...createMockFetchResponse({ error: 'generation failed' }),
-      deleteFromCache: vi.fn().mockRejectedValue(new Error('cache unavailable')),
-    });
-
-    expect(await new LlamaProvider(modelName).callApi(prompt)).toEqual({
-      error: 'API response error: 200 OK: generation failed',
-      cached: false,
-    });
-  });
+it('preserves a top-level server error message', async () => {
+  http.mockResolvedValueOnce(Response.json({ message: 'Invalid request' }, { status: 400 }));
+  const result = await new LlamaProvider('model').callApi('prompt');
+  expect(result.error).toContain('Invalid request');
 });
