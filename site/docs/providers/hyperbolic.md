@@ -27,6 +27,8 @@ Use `hyperbolic:<model-id>` with an exact ID from the [inference catalog](https:
 
 ## Configuration
 
+If you override the endpoint with `config.apiBaseUrl` or `config.apiHost`, select a credential for that endpoint with `config.apiKeyEnvar` or `config.apiKey`. Custom endpoints do not inherit the hosted API key.
+
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
