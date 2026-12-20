@@ -49,6 +49,8 @@ Example pay-per-token chat endpoints include:
 
 Check the [current model catalog](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/supported-models) and [retirement policy](https://docs.databricks.com/aws/en/machine-learning/retired-models-policy) for availability. The pay-per-token offerings for Claude 3.7 Sonnet and DBRX have retired; this does not rename custom endpoints in your workspace.
 
+Models listed as Unity Gateway only, such as `system.ai.gpt-6-3-astra`, require a [different request URL and service name](https://docs.databricks.com/aws/en/machine-learning/model-serving/query-chat-models). The `databricks:` provider uses serving endpoints.
+
 Databricks also offers embedding models such as `databricks-gte-large-en`, but the `databricks:` provider is chat-only. Embedding requests require a separate integration with the [Databricks embeddings API](https://docs.databricks.com/aws/en/machine-learning/foundation-model-apis/api-reference#embeddings-api).
 
 ### Provisioned Throughput Endpoints

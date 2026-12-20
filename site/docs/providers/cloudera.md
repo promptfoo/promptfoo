@@ -53,7 +53,7 @@ Example with full configuration:
 
 ```yaml
 providers:
-  - id: cloudera:llama-3-1
+  - id: cloudera:meta/llama-3_1-8b-instruct
     config:
       # Cloudera-specific options
       domain: your-domain
@@ -93,8 +93,9 @@ prompts:
   - 'You are a helpful assistant. Answer the following question: {{user_input}}'
 
 providers:
-  - id: cloudera:llama-3-1
+  - id: cloudera:meta/llama-3_1-8b-instruct
     config:
+      endpoint: llama-3-1
       temperature: 0.7
       max_tokens: 200
 

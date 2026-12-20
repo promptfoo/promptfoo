@@ -649,8 +649,8 @@ export async function createDummyFiles(
       {
         name: '[WatsonX] Llama, IBM Granite, ...',
         value: [
-          'watsonx:meta-llama/llama-3-2-11b-vision-instruct',
-          'watsonx:ibm/granite-3-3-8b-instruct',
+          'watsonx:chat:meta-llama/llama-3-3-70b-instruct',
+          'watsonx:chat:ibm/granite-4-h-small',
         ],
       },
     ];

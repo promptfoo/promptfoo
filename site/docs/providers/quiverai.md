@@ -28,13 +28,14 @@ export QUIVERAI_API_KEY=your-api-key
 
 Run `GET /v1/models` for the live list. These Arrow models use the supported SVG endpoints:
 
-| Model         | Provider id              | Use case                                                                |
-| ------------- | ------------------------ | ----------------------------------------------------------------------- |
-| Arrow 1.1     | `quiverai:arrow-1.1`     | Default. Best general-purpose tradeoff between quality and credit cost. |
-| Arrow 1.1 Max | `quiverai:arrow-1.1-max` | Higher fidelity for dense illustrations, logos, and technical drawings. |
-| Arrow 1.0     | `quiverai:arrow-1.0`     | Previous-generation model retained for parity.                          |
+| Model           | Provider id                | Use case                                  |
+| --------------- | -------------------------- | ----------------------------------------- |
+| Arrow 2.5       | `quiverai:arrow-2.5`       | Default for generation and vectorization. |
+| Arrow 2.5 Telos | `quiverai:arrow-2.5-telos` | Detailed illustrations and diagrams.      |
 
-The default model is `arrow-1.1`. Arrow 2 uses a separate, organization-gated `/v1/responses` API with token billing and is not supported by these SVG routes. See [QuiverAI API pricing](https://docs.quiver.ai/api/pricing).
+[QuiverAI retired Arrow 1.x on October 16, 2026](https://docs.quiver.ai/developers/guides/arrow-2-migration). Explicit model IDs pass through unchanged. Replace old IDs with a model enabled for your project key. Check `GET /v1/models` for supported operations. Both `arrow-2` and `arrow-2-telos` also support native SVG routes.
+
+For Telos, omit `temperature`, `top_p` and `presence_penalty` even if you normally set them to the defaults. See [model capabilities](https://docs.quiver.ai/developers/models/arrow-2-5).
 
 ## Provider format
 
@@ -50,7 +51,7 @@ quiverai:generate:<model-name>    # explicit text → SVG (alias)
 
 ```yaml
 providers:
-  - id: quiverai:arrow-1.1
+  - id: quiverai:arrow-2.5
     config:
       temperature: 0.7
       max_output_tokens: 8192
@@ -61,7 +62,7 @@ With reference images (URL string shorthand or `{ url }` / `{ base64 }`):
 
 ```yaml
 providers:
-  - id: quiverai:arrow-1.1
+  - id: quiverai:arrow-2.5
     config:
       references:
         - https://example.com/style-reference.png
@@ -71,18 +72,18 @@ providers:
 
 ### Generation parameters
 
-| Parameter           | Type    | Default | Description                                                                                                                     |
-| ------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `instructions`      | string  | —       | Style guidance separate from the prompt                                                                                         |
-| `references`        | array   | —       | Reference images: URL string, `{ url }`, or `{ base64 }`. Arrow 1.1 accepts up to 4 references; Arrow 1.1 Max accepts up to 16. |
-| `temperature`       | number  | 1       | Randomness (0–2)                                                                                                                |
-| `top_p`             | number  | 1       | Nucleus sampling (0–1)                                                                                                          |
-| `presence_penalty`  | number  | 0       | Penalize repeated patterns (-2 to 2)                                                                                            |
-| `max_output_tokens` | integer | —       | Maximum output tokens (1–131,072)                                                                                               |
-| `n`                 | integer | 1       | Number of SVGs to generate (1–16)                                                                                               |
-| `stream`            | boolean | true    | Set `false` to enable response caching                                                                                          |
-| `apiKey`            | string  | —       | API key (overrides environment variable)                                                                                        |
-| `apiBaseUrl`        | string  | —       | Custom API base URL                                                                                                             |
+| Parameter           | Type    | Default | Description                                                                                    |
+| ------------------- | ------- | ------- | ---------------------------------------------------------------------------------------------- |
+| `instructions`      | string  | —       | Style guidance separate from the prompt                                                        |
+| `references`        | array   | —       | Reference images: URL string, `{ url }`, or `{ base64 }`. Limits depend on the selected model. |
+| `temperature`       | number  | 1       | Randomness (0–2)                                                                               |
+| `top_p`             | number  | 1       | Nucleus sampling (0–1)                                                                         |
+| `presence_penalty`  | number  | 0       | Penalize repeated patterns (-2 to 2)                                                           |
+| `max_output_tokens` | integer | —       | Maximum output tokens (1–65,536)                                                               |
+| `n`                 | integer | 1       | Requested number of SVGs (1–16). The response may contain a different number.                  |
+| `stream`            | boolean | true    | Set `false` to enable response caching                                                         |
+| `apiKey`            | string  | —       | API key (overrides environment variable)                                                       |
+| `apiBaseUrl`        | string  | —       | Custom API base URL                                                                            |
 
 When `n > 1`, multiple SVGs are joined with double newlines and ordered by the response's `index`.
 
@@ -93,7 +94,7 @@ The vectorize endpoint converts a raster image (PNG, JPEG, WebP) to SVG. The ima
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: quiverai:vectorize:arrow-1.1
+  - id: quiverai:vectorize:arrow-2.5
     config:
       auto_crop: true
       target_size: 1024
@@ -124,7 +125,7 @@ You can also provide the image directly in the config and use the prompt for unr
 
 ```yaml
 providers:
-  - id: quiverai:vectorize:arrow-1.1
+  - id: quiverai:vectorize:arrow-2.5
     config:
       image:
         url: https://example.com/logo.png
@@ -141,7 +142,7 @@ providers:
 | `temperature`       | number  | 1       | Randomness (0–2)                                                           |
 | `top_p`             | number  | 1       | Nucleus sampling (0–1)                                                     |
 | `presence_penalty`  | number  | 0       | Penalize repeated patterns (-2 to 2)                                       |
-| `max_output_tokens` | integer | —       | Maximum output tokens (1–131,072)                                          |
+| `max_output_tokens` | integer | —       | Maximum output tokens (1–65,536)                                           |
 | `stream`            | boolean | true    | Set `false` to enable response caching                                     |
 | `apiKey`            | string  | —       | API key (overrides environment variable)                                   |
 | `apiBaseUrl`        | string  | —       | Custom API base URL                                                        |
@@ -152,20 +153,15 @@ Streaming is on by default. The provider receives `generating`, `reasoning`, and
 
 ## Billing and metadata
 
-The Arrow 1 models supported by this provider bill in **credits**. Each successful response surfaces credit cost on the response (top-level `credits` for non-streaming, per-output `credits` on streaming `content` events). Promptfoo exposes both fields via response metadata:
+Arrow 2 and 2.5 report usage in `result.tokenUsage`. For streams this is the last cumulative total received. The provider also reports `metadata.responseId` when available. Only responses with a credit count include `metadata.credits`.
 
-```ts
-result.metadata.responseId; // server-generated request/output id
-result.metadata.credits; // total credits debited for this call
-```
-
-The deprecated `usage` token block is also propagated to `tokenUsage` for backwards compatibility, even though the API now zeros those values.
+See [QuiverAI pricing](https://docs.quiver.ai/developers/pricing) or `billing.rates` in `GET /v1/models` for input and output rates.
 
 ## Pipeline: GPT Image → QuiverAI vectorize
 
 Chaining a high-quality raster generator (such as OpenAI's `gpt-image-2`) into QuiverAI's vectorizer is one of the cleanest ways to produce a consistent, editable SVG icon set. Wrap the two calls in a custom JS provider so the pipeline is one provider in your eval and works with normal `is-xml`, `contains`, and `llm-rubric` assertions.
 
-```javascript title="pipeline-provider.js"
+```javascript title="pipeline-provider.cjs"
 class GptImageToQuiverPipeline {
   constructor(options = {}) {
     this.providerId = options.id || 'pipeline:gpt-image-2->quiverai-vectorize';
@@ -210,7 +206,7 @@ class GptImageToQuiverPipeline {
         Authorization: `Bearer ${process.env.QUIVERAI_API_KEY}`,
       },
       body: JSON.stringify({
-        model: this.config.vectorizeModel || 'arrow-1.1',
+        model: this.config.vectorizeModel || 'arrow-2.5',
         image: { base64: rasterB64 },
         auto_crop: true,
         target_size: 1024,
@@ -226,7 +222,7 @@ class GptImageToQuiverPipeline {
     }
     return {
       output: outputSvg,
-      metadata: { credits: svg.credits, responseId: svg.id },
+      metadata: { vectorizeUsage: svg.usage, responseId: svg.id },
     };
   }
 }
@@ -240,16 +236,16 @@ prompts:
   - 'Centered icon of {{subject}}, flat vector illustration, bold shapes, minimal palette, clear silhouette.'
 
 providers:
-  - id: file://pipeline-provider.js
-    label: 'GPT Image-2 → Arrow 1.1'
+  - id: file://pipeline-provider.cjs
+    label: 'GPT Image-2 → Arrow 2.5'
     config:
       imageModel: gpt-image-2
-      vectorizeModel: arrow-1.1
-  - id: file://pipeline-provider.js
-    label: 'GPT Image-2 → Arrow 1.1 Max'
+      vectorizeModel: arrow-2.5
+  - id: file://pipeline-provider.cjs
+    label: 'GPT Image-2 → Arrow 2.5 Telos'
     config:
       imageModel: gpt-image-2
-      vectorizeModel: arrow-1.1-max
+      vectorizeModel: arrow-2.5-telos
 
 tests:
   - vars:
@@ -260,7 +256,7 @@ tests:
         value: A clearly recognizable red panda face with reddish-orange fur and dark facial markings.
 ```
 
-A complete working example, including red-panda-themed prompts and side-by-side Arrow 1.1 / Arrow 1.1 Max configs, lives at [`examples/provider-quiverai/promptfooconfig.pipeline.yaml`](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-quiverai). In the May 2026 verification run behind this example, Arrow 1.1 debited 15 credits per vectorize and Arrow 1.1 Max debited 20 — both surfaced via `metadata.credits` so you can budget per eval. Read the live `GET /v1/models` response for current `pricing_credits`.
+A complete working example, including red-panda-themed prompts and side-by-side Arrow 2.5 / Arrow 2.5 Telos configs, lives at [`examples/provider-quiverai/promptfooconfig.pipeline.yaml`](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-quiverai). The example reports QuiverAI usage in `metadata.vectorizeUsage`. OpenAI bills the raster step separately.
 
 :::tip
 Each pipeline call hits two providers serially, so individual evals take longer than a pure generation run. Lower `--max-concurrency` if you start hitting QuiverAI's per-minute rate limit, and prefer `stream: false` on the vectorize step when you want response caching across re-runs.
@@ -274,7 +270,7 @@ prompts:
   - 'Create a simple SVG icon of: {{subject}}'
 
 providers:
-  - id: quiverai:arrow-1.1
+  - id: quiverai:arrow-2.5
     config:
       max_output_tokens: 8192
 
@@ -307,7 +303,7 @@ tests:
 | `rate_limit_exceeded`   | Per-minute rate limit hit          | Reduce `--max-concurrency` or add delays between requests                       |
 | `weekly_limit_exceeded` | Org weekly quota hit               | Wait for the rolling weekly window or contact support — retries cannot recover. |
 | `account_frozen`        | Account is frozen                  | Contact QuiverAI support                                                        |
-| `model_not_found`       | Invalid model name                 | Use one of `arrow-1.1`, `arrow-1.1-max`, `arrow-1.0`                            |
+| `model_not_found`       | Invalid model name                 | Check model IDs and project permissions in `GET /v1/models`                     |
 | `upstream_error`        | Transient upstream dependency fail | Retry — this is usually transient                                               |
 
 Error messages include a `request_id` for debugging with QuiverAI support.

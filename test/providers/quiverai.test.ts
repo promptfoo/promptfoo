@@ -41,11 +41,13 @@ function request(expectedUrl: string, key = 'token') {
 }
 
 it.each([
-  ['quiverai:', 'arrow-1.1', 'generations'],
+  ['quiverai:', 'arrow-2.5', 'generations'],
   ['quiverai:org:custom', 'org:custom', 'generations'],
   ['quiverai:chat:legacy', 'legacy', 'generations'],
   ['quiverai:generate:org:explicit', 'org:explicit', 'generations'],
-  ['quiverai:vectorize', 'arrow-1.1', 'vectorizations'],
+  ['quiverai:vectorize', 'arrow-2.5', 'vectorizations'],
+  ['quiverai:vectorize:arrow-2.5-telos', 'arrow-2.5-telos', 'vectorizations'],
+  ['quiverai:arrow-1.1', 'arrow-1.1', 'generations'],
   ['quiverai:vectorize:org:custom', 'org:custom', 'vectorizations'],
 ])('routes %s to its SVG endpoint with scoped credentials', async (id, model, path) => {
   const provider = await loadApiProvider(id, {

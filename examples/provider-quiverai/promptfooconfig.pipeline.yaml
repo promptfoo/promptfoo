@@ -9,25 +9,25 @@ prompts:
   - 'Centered icon of {{subject}}, flat vector illustration on a clean white background, bold shapes, minimal palette, centered composition with clear silhouette, no shadows.'
 
 providers:
-  - id: file://pipeline-provider.js
-    label: GPT Image-2 → Arrow 1.1
+  - id: file://pipeline-provider.cjs
+    label: GPT Image-2 → Arrow 2.5
     config:
       imageModel: gpt-image-2
       imageSize: 1024x1024
       imageQuality: high
       imageBackground: auto
-      vectorizeModel: arrow-1.1
+      vectorizeModel: arrow-2.5
       autoCrop: true
       targetSize: 1024
 
-  - id: file://pipeline-provider.js
-    label: GPT Image-2 → Arrow 1.1 Max
+  - id: file://pipeline-provider.cjs
+    label: GPT Image-2 → Arrow 2.5 Telos
     config:
       imageModel: gpt-image-2
       imageSize: 1024x1024
       imageQuality: high
       imageBackground: auto
-      vectorizeModel: arrow-1.1-max
+      vectorizeModel: arrow-2.5-telos
       autoCrop: true
       targetSize: 1024
 

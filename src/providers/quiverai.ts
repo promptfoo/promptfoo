@@ -14,7 +14,7 @@ import type {
 } from '../types/providers';
 
 const QUIVERAI_API_BASE_URL = 'https://api.quiver.ai/v1';
-const QUIVERAI_DEFAULT_MODEL = 'arrow-1.1';
+const QUIVERAI_DEFAULT_MODEL = 'arrow-2.5';
 
 export type QuiverAiMode = 'generation' | 'vectorize';
 

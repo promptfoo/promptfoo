@@ -16,14 +16,14 @@
 //                        gpt-image-2 only accepts 'opaque' or 'auto'; gpt-image-1
 //                        accepts 'transparent'. We default to 'auto' so the
 //                        pipeline works with both models out of the box.
-//   - vectorizeModel:    QuiverAI model id (default: 'arrow-1.1')
+//   - vectorizeModel:    QuiverAI model id (default: 'arrow-2.5')
 //   - autoCrop:          boolean — passes auto_crop to the vectorize call
 //   - targetSize:        integer pixels — passes target_size to the vectorize call
 //   - imageInstructions: optional suffix appended to the user prompt
 //
 // Returns:
 //   output:   the SVG markup
-//   metadata: { rasterB64Length, rasterModel, svgModel, credits, responseId }
+//   metadata: { rasterB64Length, rasterModel, svgModel, vectorizeUsage, responseId }
 //   raw:      { rasterB64, svg } for downstream artifact handling
 
 const QUIVERAI_BASE_URL = process.env.QUIVERAI_API_BASE_URL || 'https://api.quiver.ai/v1';
@@ -47,6 +47,14 @@ class GptImageToQuiverPipeline {
     }
     if (!this.quiverKey) {
       return { error: 'QUIVERAI_API_KEY is not set; required for the vectorize step.' };
+    }
+
+    if (
+      ['arrow-preview', 'arrow-1', 'arrow-1.0', 'arrow-1.1', 'arrow-1.1-max'].includes(
+        this.config.vectorizeModel,
+      )
+    ) {
+      return { error: 'Arrow 1.x retired. Choose a current vectorizeModel such as arrow-2.5.' };
     }
 
     const fullPrompt = this.config.imageInstructions
@@ -77,8 +85,8 @@ class GptImageToQuiverPipeline {
       metadata: {
         rasterModel: this.config.imageModel || 'gpt-image-2',
         rasterB64Length: rasterB64.length,
-        svgModel: this.config.vectorizeModel || 'arrow-1.1',
-        credits: vectorized.credits,
+        svgModel: this.config.vectorizeModel || 'arrow-2.5',
+        vectorizeUsage: vectorized.usage,
         responseId: vectorized.responseId,
       },
     };
@@ -115,7 +123,7 @@ class GptImageToQuiverPipeline {
 
   async vectorize(rasterB64) {
     const body = {
-      model: this.config.vectorizeModel || 'arrow-1.1',
+      model: this.config.vectorizeModel || 'arrow-2.5',
       image: { base64: rasterB64 },
       stream: false,
       ...(this.config.autoCrop !== undefined && { auto_crop: this.config.autoCrop }),
@@ -138,7 +146,7 @@ class GptImageToQuiverPipeline {
     if (!svg) {
       throw new Error('QuiverAI response missing data[0].svg');
     }
-    return { svg, credits: json.credits, responseId: json.id };
+    return { svg, usage: json.usage, responseId: json.id };
   }
 }
 
