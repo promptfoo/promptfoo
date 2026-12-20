@@ -11,12 +11,13 @@ export class ThrongProvider {
   private readonly running = new Map<AbortController, Promise<void>>();
 
   constructor(
-    private readonly providerId: string,
+    providerPath: string,
     private readonly approvedRoot: string | undefined,
     private readonly getProcessEnv: () => NodeJS.ProcessEnv,
+    private readonly providerId: string = providerPath,
   ) {
-    const match = /^throng:plan:(ollama\/[\w][\w./:-]*)$/.exec(providerId);
-    if (!match || /cloud$/i.test(providerId)) {
+    const match = /^throng:plan:(ollama\/[\w][\w./:-]*)$/.exec(providerPath);
+    if (!match || /cloud$/i.test(providerPath)) {
       throw new Error(
         'Expected throng:plan:ollama/<local-model> (including an optional model tag)',
       );

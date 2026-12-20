@@ -64,6 +64,30 @@ afterEach(() => {
 });
 
 describe('Throng plan evaluation', () => {
+  it('filters by the configured runtime ID while keeping the model from the adapter path', async () => {
+    freshInvocation(root);
+    const { loadApiProviders } = await import('../../src/providers');
+    const { filterProviders } = await import('../../src/util/eval/filterProviders');
+    const loaded = await loadApiProviders([{ [id]: { id: 'local-plan' } }, id]);
+    const selected = filterProviders(loaded, '^local-plan$');
+    expect(selected.map((provider) => provider.id())).toEqual(['local-plan']);
+    expect(loaded[1].id()).toBe(id);
+    expect(mise).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+
+    execute.mockImplementation((_cmd, _args, _opts, callback) => {
+      callback(null, '{"type":"result","exit_code":0,"outcome":{"text":"plan"}}');
+      return {};
+    });
+    expect(await selected[0].callApi('test')).toEqual({ output: 'plan' });
+    expect(execute).toHaveBeenCalledWith(
+      binary,
+      ['--mode', 'plan', '--model', 'ollama/qwen3.5:9b', '--repo', root, '--json', '-p', '-'],
+      expect.any(Object),
+      expect.any(Function),
+    );
+  });
+
   it.each([undefined, '.', root])(
     'ignores eval dotenv checkout overrides with initial root %s',
     async (initial) => {
