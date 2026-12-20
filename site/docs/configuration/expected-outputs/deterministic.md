@@ -692,7 +692,7 @@ Example:
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-6.1-terra
+  - id: openai:chat:gpt-6-luna
     config:
       reasoning_effort: none
       tools:
