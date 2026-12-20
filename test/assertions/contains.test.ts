@@ -61,6 +61,8 @@ describe('contains lists supplied as text', () => {
     expect((await grade('contains-any', '  , ,  ', '')).pass).toBe(false);
     expect((await grade('contains-any', ['', 'hello'], 'hello world')).pass).toBe(true);
     expect((await grade('contains-any', ['', ''], 'anything')).pass).toBe(false);
+    expect((await grade('contains-all', ['', ''], 'anything')).pass).toBe(false);
+    expect((await grade('icontains-all', ['', 'Hello'], 'HELLO')).pass).toBe(true);
   });
 
   it('keeps doubled quotes inside the field', async () => {

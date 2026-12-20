@@ -49,7 +49,7 @@ function handleContainsValue(
       expectation = () => `one of "${values.join(', ')}"`;
     } else {
       const missing = values.filter((item) => !includes(item));
-      matches = missing.length === 0;
+      matches = values.length > 0 && missing.length === 0;
       expectation = () => `all of [${values.join(', ')}]. Missing: [${missing.join(', ')}]`;
     }
   }
