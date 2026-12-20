@@ -14,13 +14,21 @@ import {
   readTextDecisionRubric,
   resolveDecisionThreshold,
 } from '../decisionGrading';
-import { getRequestTimeoutMs } from '../shared';
+import { resolveProviderEnv } from '../env';
+import { getRequestTimeoutMs, waitForPromiseWithAbort } from '../shared';
+import { GoogleAuthManager } from './auth';
 import {
   type DecisionAnswers,
   decisionsQuestionsSchema,
   parseDecisionsResponse,
 } from './decisionSchema';
-import { calculateGoogleCost, getGoogleApiBaseUrl, getNativeGeminiApiKey } from './util';
+import { getVertexApiHostForRegion } from './shared';
+import {
+  calculateGoogleCost,
+  getGoogleApiBaseUrl,
+  getNativeGeminiApiKey,
+  getVertexServiceTierHeaders,
+} from './util';
 
 import type {
   ApiProvider,
@@ -90,11 +98,17 @@ export class GoogleDecisionsProvider implements ApiProvider {
   }
 
   id(): string {
-    return this.options.id ?? `google:decisions:${this.modelName}`;
+    return (
+      this.options.id ?? `${this.config.vertexai ? 'vertex' : 'google'}:decisions:${this.modelName}`
+    );
+  }
+
+  requiresApiKey(): boolean {
+    return !this.config.vertexai && this.config.apiKeyRequired !== false;
   }
 
   getApiKey(): string | undefined {
-    return getNativeGeminiApiKey(this.config, this.options.env);
+    return this.config.vertexai ? undefined : getNativeGeminiApiKey(this.config, this.options.env);
   }
 
   async callApi(
@@ -190,6 +204,87 @@ export class GoogleDecisionsProvider implements ApiProvider {
       : { ...response, error: 'Missing Gemini Decisions classifier probabilities.' };
   }
 
+  private async getEndpoint(signal?: AbortSignal) {
+    const { config } = this;
+    const { env } = this.options;
+    if (!config.vertexai) {
+      const apiKey = this.getApiKey();
+      if (!apiKey) {
+        throw new Error(
+          'Gemini Decisions requires an API key. Set GOOGLE_API_KEY or GEMINI_API_KEY, or configure apiKey.',
+        );
+      }
+      const base = getGoogleApiBaseUrl(config, env).replace(/\/+$/, '');
+      const headers = new Headers(config.headers);
+      headers.set('x-goog-api-key', apiKey);
+      return { url: `${base}/v1beta/decisions`, headers, secret: apiKey };
+    }
+
+    const region = GoogleAuthManager.resolveRegion(config, env, false, 'global');
+    if (!['global', 'us', 'eu'].includes(region)) {
+      throw new Error('Vertex Decisions requires region global, us or eu.');
+    }
+    const version = config.apiVersion ?? 'v1beta1';
+    if (version !== 'v1beta1' && version !== 'v1') {
+      throw new Error('Vertex Decisions requires apiVersion v1beta1 or v1.');
+    }
+    if (
+      config.apiHost ||
+      config.apiBaseUrl ||
+      resolveProviderEnv(env, ['VERTEX_API_HOST'])?.value
+    ) {
+      throw new Error('Vertex Decisions only supports Google-managed endpoints.');
+    }
+    const headers = new Headers(getVertexServiceTierHeaders(config.service_tier, config.headers));
+    const tier = headers.get('x-vertex-ai-llm-shared-request-type')?.toLowerCase();
+    if (tier && tier !== 'priority' && tier !== 'standard') {
+      throw new Error('Vertex Decisions supports standard and priority service tiers.');
+    }
+    if (config.apiKey || config.googleAuthOptions?.apiKey || headers.has('x-goog-api-key')) {
+      throw new Error('Vertex Decisions requires Google OAuth. Remove the API key.');
+    }
+    // Auth errors can include credential contents before we have a token to redact.
+    const authFailure = (error: unknown): never => {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      throw new Error('Vertex Decisions authentication failed. Check Google Cloud credentials.');
+    };
+    const oauthOptions = GoogleAuthManager.getScopedOAuthOptions(config, env);
+    const { client, projectId: detectedProject } = await waitForPromiseWithAbort(
+      GoogleAuthManager.getOAuthClient(oauthOptions).catch(authFailure),
+      signal,
+    );
+    const project =
+      config.projectId ||
+      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
+        ?.value ||
+      detectedProject;
+    if (!project || !/^[a-zA-Z0-9][a-zA-Z0-9.:-]*$/.test(project)) {
+      throw new Error('Vertex Decisions requires a valid projectId or GOOGLE_CLOUD_PROJECT.');
+    }
+    const url = `https://${getVertexApiHostForRegion(region)}/${version}/projects/${encodeURIComponent(project)}/locations/${region}/decisions`;
+    signal?.throwIfAborted();
+    const authHeaders = new Headers(
+      await waitForPromiseWithAbort<HeadersInit>(
+        Promise.resolve(client.getRequestHeaders(url)).catch(authFailure),
+        signal,
+      ),
+    );
+    const token = authHeaders.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
+    if (!token) {
+      throw new Error('Vertex Decisions requires a Google OAuth access token.');
+    }
+    authHeaders.forEach((value, key) => headers.set(key, value));
+    if (!headers.has('x-goog-user-project')) {
+      headers.set('x-goog-user-project', project);
+    }
+    // https://cloud.google.com/model-garden/pricing — input only, including all questions.
+    const rate = (region === 'global' ? 0.1 : 0.11) * (tier === 'priority' ? 1.8 : 1);
+    const inputCost = config.inputCost ?? config.cost ?? rate / 1e6;
+    return { url, headers, secret: token, inputCost };
+  }
+
   private async ask(
     input: ReturnType<typeof parseDecisionInput>,
     questions: unknown,
@@ -197,9 +292,10 @@ export class GoogleDecisionsProvider implements ApiProvider {
   ): Promise<DecisionsResult> {
     const signal = options?.abortSignal;
     signal?.throwIfAborted();
-    if (this.config.vertexai) {
+    if (this.config.vertexai && this.modelName !== 'gemini-decision-2') {
       return {
-        error: 'Gemini Decisions requires the Gemini Developer API. Set vertexai to false.',
+        error:
+          'Decision 1 requires the Gemini Developer API. For Vertex use vertex:decisions:gemini-decision-2.',
       };
     }
     const parsed = decisionsQuestionsSchema.safeParse(questions);
@@ -209,24 +305,21 @@ export class GoogleDecisionsProvider implements ApiProvider {
         error: `Invalid Gemini Decisions questions at ${['questions', ...issue.path].join('.')}: ${issue.message}`,
       };
     }
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      return {
-        error:
-          'Gemini Decisions requires an API key. Set GOOGLE_API_KEY or GEMINI_API_KEY, or configure apiKey.',
-      };
-    }
-    const baseUrl = getGoogleApiBaseUrl(this.config, this.options.env).replace(/\/+$/, '');
-    const redactApiKey = (value: unknown) => String(value).split(apiKey).join('[REDACTED]');
-    const headers = new Headers(this.config.headers);
-    headers.set('Content-Type', 'application/json');
-    headers.set('x-goog-api-key', apiKey);
-    headers.set('x-promptfoo-silent', 'true');
+    let secret: string | undefined;
+    const redactSecret = (value: unknown) =>
+      secret ? String(value).split(secret).join('[REDACTED]') : String(value);
     try {
+      const endpoint = await this.getEndpoint(signal);
+      signal?.throwIfAborted();
+      secret = endpoint.secret;
+      const { headers } = endpoint;
+      headers.set('Content-Type', 'application/json');
+      headers.set('x-promptfoo-silent', 'true');
       const { data, status, statusText, latencyMs } = await fetchWithCache<{
+        prompt_feedback?: { block_reason?: string };
         error?: { message?: unknown };
       } | null>(
-        `${baseUrl}/v1beta/decisions`,
+        endpoint.url,
         {
           method: 'POST',
           redirect: 'error',
@@ -239,12 +332,17 @@ export class GoogleDecisionsProvider implements ApiProvider {
         // Media URIs can contain temporary credentials. Keep the request out of the disk cache.
         true,
       );
-      if (status < 200 || status >= 300 || data?.error) {
+      if (data?.prompt_feedback?.block_reason) {
         return {
-          error: `Gemini Decisions API error (HTTP ${status}): ${redactApiKey(data?.error?.message ?? statusText)}`,
+          error: `Gemini Decisions input blocked: ${redactSecret(data.prompt_feedback.block_reason)}`,
         };
       }
-      const response = parseDecisionsResponse(data, parsed.data);
+      if (status < 200 || status >= 300 || data?.error) {
+        return {
+          error: `Gemini Decisions API error (HTTP ${status}): ${redactSecret(data?.error?.message ?? statusText)}`,
+        };
+      }
+      const response = parseDecisionsResponse(data, parsed.data, this.modelName);
       if (!response) {
         return {
           error:
@@ -260,12 +358,17 @@ export class GoogleDecisionsProvider implements ApiProvider {
           total: usage?.total_tokens,
           numRequests: 1,
         },
-        cost: calculateGoogleCost(
-          this.modelName,
-          this.config,
-          usage?.total_input_tokens,
-          usage?.total_output_tokens,
-        ),
+        cost:
+          endpoint.inputCost === undefined
+            ? calculateGoogleCost(
+                this.modelName,
+                this.config,
+                usage?.total_input_tokens,
+                usage?.total_output_tokens,
+              )
+            : usage?.total_input_tokens === undefined
+              ? undefined
+              : endpoint.inputCost * usage.total_input_tokens,
         latencyMs,
         raw: response,
       };
@@ -276,12 +379,12 @@ export class GoogleDecisionsProvider implements ApiProvider {
       }
       if (error instanceof HttpRateLimitError) {
         return {
-          error: redactApiKey(formatRateLimitErrorMessage(error)),
+          error: redactSecret(formatRateLimitErrorMessage(error)),
           metadata: {
             rateLimitKind: error.kind,
             http: {
               status: error.status,
-              statusText: redactApiKey(error.statusText),
+              statusText: redactSecret(error.statusText),
               headers:
                 error.retryAfterMs === undefined
                   ? {}
@@ -291,7 +394,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
         };
       }
       return {
-        error: `Gemini Decisions API call failed: ${redactApiKey(error)}`,
+        error: `Gemini Decisions API call failed: ${redactSecret(error)}`,
       };
     }
   }

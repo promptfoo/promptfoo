@@ -98,30 +98,11 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
 
   protected getRequestAuthentication() {
     // Keep one identity through retries, polling and cancellation of this request.
-    const { credentials, googleAuthOptions, scopes } = this.config;
-    const explicitAuth =
-      credentials ||
-      googleAuthOptions?.credentials ||
-      googleAuthOptions?.keyFile ||
-      googleAuthOptions?.keyFilename ||
-      googleAuthOptions?.authClient ||
-      googleAuthOptions?.apiKey;
-    const keyFilename =
-      this.config.keyFilename ??
-      (explicitAuth ? undefined : GoogleAuthManager.getAdcFilename(this.env));
-    if (keyFilename !== undefined && !keyFilename.trim()) {
-      throw new Error('Vertex Responses credential file path is empty.');
-    }
-
+    const oauthOptions = GoogleAuthManager.getScopedOAuthOptions(this.config, this.env);
     let authClient: ReturnType<typeof GoogleAuthManager.getOAuthClient> | undefined;
     return async (signal?: AbortSignal): Promise<HeadersInit> => {
       signal?.throwIfAborted();
-      authClient ??= GoogleAuthManager.getOAuthClient({
-        credentials,
-        googleAuthOptions,
-        keyFilename,
-        scopes,
-      }).catch((error) => {
+      authClient ??= GoogleAuthManager.getOAuthClient(oauthOptions).catch((error) => {
         authClient = undefined;
         throw error;
       });

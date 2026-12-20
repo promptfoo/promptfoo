@@ -63,6 +63,24 @@ function validateGoogleModelRoute(
 // constructs, never the whole Google provider surface.
 export const googleProviderFactories: ProviderFactory[] = [
   {
+    test: (path) =>
+      path.startsWith('vertex:') &&
+      (path.endsWith(':gemini-decision-2') ||
+        (path.split(':')[1] === 'decisions' && path !== 'vertex:decisions:gemini-decision-1')),
+    create: async (providerPath, providerOptions, context) => {
+      if (providerPath !== 'vertex:decisions:gemini-decision-2') {
+        throw new Error('For Vertex Decisions, use vertex:decisions:gemini-decision-2.');
+      }
+      const { GoogleDecisionsProvider } = await import('../google/decisions');
+      return new GoogleDecisionsProvider('gemini-decision-2', {
+        ...providerOptions,
+        id: providerOptions.id ?? providerPath,
+        env: providerOptions.env ?? context.env,
+        config: { ...providerOptions.config, vertexai: true },
+      });
+    },
+  },
+  {
     test: (providerPath: string) => providerPath.startsWith('vertex:'),
     create: async (providerPath, providerOptions, context) => {
       const openAiModel = getVertexResponsesModel(providerPath, providerOptions.config?.model);
