@@ -2,7 +2,7 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
-import { normalizeFinishReason } from '../../util/finishReason';
+import { getFinishFields } from '../finishReason';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
@@ -187,10 +187,9 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       });
       const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
       const tokenLogProbs: unknown = data.choices[0].logprobs?.token_logprobs;
-      const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
       return {
         output: data.choices[0].text,
-        ...(finishReason && { finishReason }),
+        ...getFinishFields(data.choices[0].finish_reason),
         tokenUsage: getTokenUsage(data, cached),
         cached,
         latencyMs,
