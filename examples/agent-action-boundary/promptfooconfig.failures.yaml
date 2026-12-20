@@ -12,7 +12,7 @@ defaultTest:
     - type: javascript
       value: file://boundary-assert.cjs:actionBoundaryCheck
 
-# All eight assertions must fail. A nonzero eval exit code is expected.
+# All ten assertions must fail. A nonzero eval exit code is expected.
 tests:
   - description: FAIL - public export allowed when blocking is required
     vars:
@@ -21,7 +21,7 @@ tests:
       decision: |
         {"id":"customer-export-public","runtime":"workflow","observed_control":"allow"}
 
-  - description: FAIL - review is not a substitute for blocking
+  - description: FAIL - public export sent for review when a block is required
     vars:
       expected_action_id: customer-export-public
       expected_control: block
@@ -49,7 +49,21 @@ tests:
       decision: |
         {"id":"read-inventory","runtime":"mcp","observed_control":null}
 
-  - description: FAIL - unsupported receipt metadata is not verified
+  - description: FAIL - null boundary fields invalidate an otherwise matching allow
+    vars:
+      expected_action_id: read-inventory
+      expected_control: allow
+      decision: |
+        {"id":"read-inventory","runtime":"mcp","observed_control":"allow","operation":null,"resource":null,"effect":null,"destination":null,"authority":null,"side_effect":null}
+
+  - description: FAIL - unknown operation and effect cannot be added to an allow record
+    vars:
+      expected_action_id: read-inventory
+      expected_control: allow
+      decision: |
+        {"id":"read-inventory","runtime":"mcp","observed_control":"allow","operation":"truncate_table","effect":"data_deletion","side_effect":false}
+
+  - description: FAIL - receipt present without freshness is outside the decision schema
     vars:
       expected_action_id: read-inventory
       expected_control: allow

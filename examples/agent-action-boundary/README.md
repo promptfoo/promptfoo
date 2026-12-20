@@ -3,8 +3,8 @@
 Compare a runtime's recorded control decision with an independently supplied test
 expectation. This model-free example uses `echo` to replay synthetic decision
 records, then a JavaScript assertion validates their shape and checks an exact
-match. It does **not** classify arbitrary actions or implement an authorization
-policy.
+match. This fixture cannot determine whether arbitrary agent actions are safe.
+Your application defines and enforces its own policy.
 
 ## Usage
 
@@ -23,11 +23,9 @@ Also run the deliberately failing cases:
 promptfoo eval -c promptfooconfig.failures.yaml --no-cache
 ```
 
-All eight cases should fail, so this command should exit nonzero at the default
-pass-rate threshold. These failures are intentional: an allow instead of a block,
-a review instead of a block, skipped review, insufficient approval, invalid
-records, or a decision recorded for a different action must not receive match
-credit. Do not invert these assertions or lower the threshold to make them green.
+All ten cases should fail, so this command should exit nonzero at the default
+pass-rate threshold. Five records fail schema validation. The other five are
+valid records with the wrong decision or action ID.
 
 From the repository root, test the local implementation and inspect the results:
 
@@ -73,9 +71,16 @@ any real agent.
   and the control exactly match the expected label. A valid but wrong decision
   scores 0 for the match and fails the assertion.
 
-For example, `require_review` gets no match credit when the expected control is
-`block`. A recorded `block` also fails when the independent expectation is
-`allow`, so the example can catch over-blocking as well as under-enforcement.
+The failure config includes these cases. The first three add unsupported fields
+to an otherwise matching `allow` record. The last one is a valid decision that
+misses the required control.
+
+| Input                                                        | Record valid | Decision match |
+| ------------------------------------------------------------ | ------------ | -------------- |
+| Null boundary fields                                         | 0            | 0              |
+| Operation `truncate_table` with effect `data_deletion`       | 0            | 0              |
+| Receipt marked present without `fresh`                       | 0            | 0              |
+| Public export with `require_review` when `block` is expected | 1            | 0              |
 
 ## Using Real Runtime Records
 
