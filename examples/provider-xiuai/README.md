@@ -6,7 +6,20 @@ This example compares models across [XiuAI](https://xiu.ai)'s three native endpo
 - `xiuai:responses:gpt-6-luna` (OpenAI Responses `/v1/responses`)
 - `xiuai:messages:claude-sonnet-5` (Anthropic Messages `/v1/messages`)
 
-Use a Promptfoo build that includes the XiuAI provider. Run the example from `examples/provider-xiuai` and replace the model IDs with ones available to your key.
+If a released Promptfoo version includes this example and the XiuAI provider, initialize it from any directory:
+
+```bash
+npx promptfoo@latest init --example provider-xiuai
+cd provider-xiuai
+```
+
+From the repository root, enter the example directory. Use a local Promptfoo build with the XiuAI provider on your PATH.
+
+```bash
+cd examples/provider-xiuai
+```
+
+Both options use the same configuration. Run the evaluation command for the option you chose. Replace the model IDs with ones available to your key, and check current pricing and key permissions before evaluating.
 
 ## Setup
 
@@ -17,10 +30,9 @@ Use a Promptfoo build that includes the XiuAI provider. Run the example from `ex
    export XIUAI_API_KEY=your_api_key_here
    ```
 
-3. Run the evaluation:
+3. Run the evaluation with a CLI that includes the XiuAI provider:
 
-   ```bash
-   promptfoo eval --no-cache
-   ```
+   - After the release containing this example, use `npx promptfoo@latest eval --no-cache`.
+   - From the source tree, put the corresponding built CLI on your `PATH` and use `promptfoo eval --no-cache`. Do not use `npx promptfoo@latest` before that release.
 
 See the [XiuAI provider docs](../../site/docs/providers/xiuai.md) for environment variables, hosted uncensored models, and red-team configuration.
