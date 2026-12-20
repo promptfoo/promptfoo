@@ -50,7 +50,7 @@ Run `npx promptfoo@latest init --example google-cloud-openai` to start with a pr
 
 ### Gemini Models
 
-`vertex:gemini-3.8-flash`, `vertex:gemini-4-carbon`, `vertex:gemini-4-neon`, `vertex:gemini-4-hydrogen`, and `vertex:gemini-4-argon` select an API for each rendered request. Text and inline media use Interactions on the `global`, `us`, and `eu` endpoints where the model is available. Express mode supports Interactions on `global`. Model Armor, tools, streaming, single-region endpoints, and custom gateways select GenerateContent. [Gemini text API selection](./google.md#choosing-a-gemini-text-api) · [Vertex text eval](https://github.com/promptfoo/promptfoo/tree/main/examples/google-vertex)
+`vertex:gemini-helium`, `vertex:gemini-3.8-flash`, `vertex:gemini-4-carbon`, `vertex:gemini-4-neon`, `vertex:gemini-4-hydrogen`, and `vertex:gemini-4-argon` select an API for each rendered request. Text and inline media use Interactions on the `global`, `us`, and `eu` endpoints where the model is available. Express mode supports Interactions on `global`. Model Armor, tools, streaming, single-region endpoints, and custom gateways select GenerateContent. [Gemini text API selection](./google.md#choosing-a-gemini-text-api) · [Vertex text eval](https://github.com/promptfoo/promptfoo/tree/main/examples/google-vertex)
 
 Pin GenerateContent with `vertex:chat:<model>` or synchronous Interactions with `vertex:interactions:<model>`. The explicit Interactions selector also supports `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, and `gemini-3.1-flash-lite`. Set `store: false` for independent evals on the explicit Interactions route. Shorthand sends this automatically. [Vertex Interactions reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions)
 
@@ -62,13 +62,14 @@ Promptfoo can replay independent shorthand interactions from its local cache acr
 - `vertex:gemini-4-carbon-cyber-permissive` - Allowlisted Fairwind variant of Carbon for cyber defense
 - `vertex:gemini-4-neon` - Frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows
 - `vertex:gemini-4-neon-cyber-permissive` - Allowlisted Fairwind variant of Neon for cyber defense
+- `vertex:gemini-helium` - [Gemini Helium](https://docs.cloud.google.com/gemini/platform/models/gemini/helium) supports `global` (default) and `us` for eligible enterprise customers
 - `vertex:gemini-4-hydrogen` - Fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use
 - `vertex:gemini-4-argon` - Efficient Gemini 4 reasoning model for complex coding, knowledge work, and agentic workflows
 - `vertex:gemini-4-argon-cyber-permissive` - Allowlisted Fairwind variant of Argon for cyber defense
 
 [Gemini 4 Carbon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-carbon), [Gemini 4 Neon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon), [Gemini 4 Hydrogen](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen), and [Gemini 4 Argon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon) are available on the `global` endpoint, which promptfoo uses by default, and on the `us` and `eu` multi-regions. Regional endpoints such as `us-central1` do not serve Gemini 4 models.
 
-Vertex returns a 400 error for penalties, `MINIMAL` thinking, and any `thinkingBudget`, including `0`. See [Gemini 4](/docs/providers/google#gemini-4) for thinking levels and the parameters promptfoo removes or rejects on both APIs. Explicit context caching is not supported. For Carbon and Argon, Google documents a 32,768-token output limit for non-streaming requests and 65,536 tokens for streaming requests, so set `streaming: true` for longer responses. A Neon or Hydrogen response can contain up to 65,536 output tokens either way.
+Helium adds `MINIMAL` thinking for low-latency calls. The other Gemini 4 text models start at `LOW`. Vertex rejects penalties and any `thinkingBudget`, including `0`. See [Gemini 4](/docs/providers/google#gemini-4) for thinking levels and the parameters promptfoo removes or rejects on both APIs. Explicit context caching is not supported. For Carbon and Argon, Google documents a 32,768-token output limit for non-streaming requests and 65,536 tokens for streaming requests, so set `streaming: true` for longer responses. A Neon or Hydrogen response can contain up to 65,536 output tokens either way.
 
 ```yaml
 providers:
@@ -210,8 +211,7 @@ For both models, use `config.region: global` or an enabled US/EU multi-region en
 
 **Claude 4.5:**
 
-- `vertex:claude-opus-4-5@20251101` - Claude 4.5 Opus for agentic coding, agents, and computer use
-- `vertex:claude-sonnet-4-5@20250929` - Claude 4.5 Sonnet for agents, coding, and computer use
+- `vertex:claude-opus-4-5@20251101` - Claude 4.5 Opus, existing customers only. Google plans to [shut it down on January 22, 2027](https://docs.cloud.google.com/gemini/platform/models/deprecations/partner-models#opus-4-5).
 - `vertex:claude-haiku-4-5@20251001` - Claude 4.5 Haiku for lower-latency use cases
 
 **Claude 4:**
@@ -220,10 +220,11 @@ For both models, use `config.region: global` or an enabled US/EU multi-region en
 - `vertex:claude-opus-4@20250514` - Claude 4 Opus for coding and agent capabilities
 - `vertex:claude-sonnet-4@20250514` - Claude 4 Sonnet balancing performance with speed
 
-**Retired Claude 3 models:**
+**Retired Claude models:**
 
-The following models have been retired on Vertex AI according to [Google's partner-model shutdown schedule](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/partner-models):
+[Google's partner model shutdown schedule](https://docs.cloud.google.com/gemini/platform/models/deprecations/partner-models) lists these retired IDs.
 
+- `vertex:claude-sonnet-4-5@20250929` - Claude Sonnet 4.5, retired December 8, 2026. Google recommends `vertex:claude-sonnet-4-6`.
 - `vertex:claude-3-7-sonnet@20250219` - Claude 3.7 Sonnet, retired May 11, 2026
 - `vertex:claude-3-5-haiku@20241022` - Claude 3.5 Haiku, retired July 5, 2026
 - `vertex:claude-3-haiku@20240307` - Claude 3 Haiku, retired August 23, 2026

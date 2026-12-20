@@ -72,6 +72,20 @@ describe('GoogleDecisionsProvider', () => {
     restoreEnv();
   });
 
+  it.each([0, 1])('accepts a yes probability of %s only on Decision 2', async (noul) => {
+    const model = 'gemini-decision-2';
+    const target = new GoogleDecisionsProvider(model, {
+      config: { apiKey: 'test-key', questions },
+    });
+    const output = { ...answers, damaged: { ...answers.damaged, noul } };
+    mockFetch.mockResolvedValue({ ...ok, data: { answers: output, usage } });
+    const result = await target.callApi('test');
+    expect(result.output).toEqual(output);
+    expect(result.cost).toBeCloseTo(0.000015, 12);
+    expect(JSON.parse(mockFetch.mock.calls[0][1]?.body as string).model).toBe(model);
+    expect((await provider().callApi('test')).error).toContain('Invalid Gemini Decisions');
+  });
+
   it('sends a single native request for all question types and exposes the answers by key', async () => {
     const input = 'The glass arrived in pieces.';
     const result = await provider().callApi(input);

@@ -338,6 +338,7 @@ export interface CompletionOptions
     // Gemini 3 Flash supports: MINIMAL, LOW, MEDIUM, HIGH
     // Gemini 3 Pro supports: LOW, HIGH
     // Gemini 4 Carbon and Argon support: LOW, MEDIUM, HIGH
+    // Gemini Helium supports: MINIMAL, LOW, MEDIUM, HIGH, XHIGH
     // Gemini 4 Neon and Hydrogen support: LOW, MEDIUM, HIGH, XHIGH
     thinkingConfig?: {
       includeThoughts?: boolean;

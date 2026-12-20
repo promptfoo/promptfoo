@@ -10,10 +10,12 @@ import { loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { encodePcmToWav } from '../pcm';
 import { withGenAIToolSpan } from '../tracing';
 import {
-  GEMINI_4_LIVE_MODEL,
+  GEMINI_LIVE_1_MODEL,
   GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
+  getLiveModelRouteError,
   isLiveOnlyModel,
   isLiveTranslateModel,
+  isUnifiedLiveModel,
 } from './liveModels';
 import { GOOGLE_MODELS } from './shared';
 import { GEMINI_LIVE_TRANSCRIPTION_MODELS, isGeminiTranscribe1 } from './transcription';
@@ -382,17 +384,22 @@ const formatContentMessages = (
   return [contentMessage];
 };
 
-const getModalityTokenCount = (details: unknown, modality: string): number => {
+function reportedModalityTokenCount(details: unknown, modality: string): number | undefined {
   if (!Array.isArray(details)) {
-    return 0;
+    return undefined;
   }
-  return details.reduce((total, detail) => {
+  let total: number | undefined;
+  for (const detail of details) {
     const count = detail?.tokenCount ?? detail?.token_count;
-    return detail?.modality === modality && typeof count === 'number' && Number.isFinite(count)
-      ? total + Math.max(count, 0)
-      : total;
-  }, 0);
-};
+    if (detail?.modality === modality && typeof count === 'number' && Number.isFinite(count)) {
+      total = (total ?? 0) + Math.max(count, 0);
+    }
+  }
+  return total;
+}
+
+const getModalityTokenCount = (details: unknown, modality: string): number =>
+  reportedModalityTokenCount(details, modality) ?? 0;
 
 const getTokenCount = (...values: unknown[]): number => {
   const value = values.find((entry) => typeof entry === 'number' && Number.isFinite(entry));
@@ -430,7 +437,7 @@ function getLiveDialogueConfigError(
   if (modelName === 'gemini-3.8-live' && thinking) {
     return 'gemini-3.8-live does not support thinkingConfig. Use gemini-3.8-live-extended-thinking instead.';
   }
-  const unified = modelName === GEMINI_4_LIVE_MODEL;
+  const unified = isUnifiedLiveModel(modelName);
   const supportedLevels = unified ? 'MINIMAL, LOW, MEDIUM, or HIGH' : 'LOW, MEDIUM, or HIGH';
   if (thinking?.thinkingBudget !== undefined) {
     return `${modelName} does not support thinkingBudget. Use thinkingLevel ${supportedLevels}.`;
@@ -443,7 +450,12 @@ function getLiveDialogueConfigError(
   ) {
     return `${modelName} supports thinkingLevel ${supportedLevels}.`;
   }
-  const name = unified ? 'Gemini 4 Live' : 'Gemini 3.8 Live';
+  const name =
+    modelName === GEMINI_LIVE_1_MODEL
+      ? 'Gemini Live 1'
+      : unified
+        ? 'Gemini 4 Live'
+        : 'Gemini 3.8 Live';
   if (generationConfig?.enableAffectiveDialog !== undefined) {
     return `${name} does not support enableAffectiveDialog.`;
   }
@@ -564,7 +576,11 @@ export class GoogleLiveProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const isUnifiedLive = this.modelName === GEMINI_4_LIVE_MODEL;
+    const routeError = getLiveModelRouteError(this.modelName, 'live');
+    if (routeError) {
+      return { error: routeError };
+    }
+    const isUnifiedLive = isUnifiedLiveModel(this.modelName);
     const isExtendedThinking = this.modelName === 'gemini-3.8-live-extended-thinking';
     const isLiveDialogue =
       isUnifiedLive || isExtendedThinking || this.modelName === 'gemini-3.8-live';
@@ -1197,40 +1213,18 @@ export class GoogleLiveProvider implements ApiProvider {
             }
             return total + getModalityTokenCount(details, 'AUDIO');
           }, 0);
-          const imagePromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.promptTokensDetails ?? usage.prompt_tokens_details,
-                'IMAGE',
-              ) +
-              getModalityTokenCount(
-                usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'IMAGE',
-              ) +
-              getModalityTokenCount(
-                usage.promptTokensDetails ?? usage.prompt_tokens_details,
-                'DOCUMENT',
-              ) +
-              getModalityTokenCount(
-                usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'DOCUMENT',
-              ),
-            0,
-          );
-          const videoPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.promptTokensDetails ?? usage.prompt_tokens_details,
-                'VIDEO',
-              ) +
-              getModalityTokenCount(
-                usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
-                'VIDEO',
-              ),
-            0,
-          );
+          const promptDetails = usageMetadata
+            .flatMap((usage) => [
+              usage.promptTokensDetails ?? usage.prompt_tokens_details,
+              usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
+            ])
+            .filter(Array.isArray)
+            .flat();
+          const imagePromptTokens =
+            getModalityTokenCount(promptDetails, 'IMAGE') +
+            getModalityTokenCount(promptDetails, 'DOCUMENT');
+          const reportedVideoTokens = reportedModalityTokenCount(promptDetails, 'VIDEO');
+          const videoPromptTokens = reportedVideoTokens ?? 0;
           const cachedPromptTokens = usageMetadata.reduce(
             (total, usage) =>
               total +
@@ -1270,9 +1264,12 @@ export class GoogleLiveProvider implements ApiProvider {
           );
           const videoInputPerSecond = GOOGLE_MODELS.find((model) => model.id === this.modelName)
             ?.cost?.videoInputPerSecond;
+          // Live 1's price per minute estimates visual tokens at 1 FPS. Prefer
+          // metered tokens (including cached tokens) whenever Google reports them.
           const billVideoPerSecond =
             videoFrameCount > 0 &&
             videoInputPerSecond !== undefined &&
+            (this.modelName !== GEMINI_LIVE_1_MODEL || reportedVideoTokens === undefined) &&
             (videoPromptTokens > 0 || imagePromptTokens === 0);
           const billableVideoFrameCount =
             videoPromptTokens > 0

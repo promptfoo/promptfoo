@@ -1,3 +1,5 @@
+import { getGeminiTargetModels } from '@promptfoo/providers/google/modelCatalog';
+
 import type { RedteamUITarget } from '../types';
 
 export const DEFAULT_OPENAI_TARGET_ID = 'openai:gpt-6-sol';
@@ -51,47 +53,15 @@ export const predefinedTargets: RedteamUITarget[] = [
   { value: 'claude-sonnet-5', label: 'Anthropic Claude Sonnet 5' },
   { value: 'claude-sonnet-4-6', label: 'Anthropic Claude 4.6 Sonnet' },
   { value: 'claude-opus-4-6', label: 'Anthropic Claude 4.6 Opus' },
-  { value: 'claude-sonnet-4-5', label: 'Anthropic Claude 4.5 Sonnet' },
   { value: 'claude-haiku-4-5', label: 'Anthropic Claude 4.5 Haiku' },
-  { value: 'google:gemini-4-carbon', label: 'Google Gemini 4 Carbon' },
-  { value: 'google:gemini-4-neon', label: 'Google Gemini 4 Neon' },
-  { value: 'google:gemini-4-hydrogen', label: 'Google Gemini 4 Hydrogen' },
-  { value: DEFAULT_GOOGLE_TARGET_ID, label: 'Google Gemini 3.8 Flash' },
-  { value: 'google:gemini-3.7-flash', label: 'Google Gemini 3.7 Flash' },
-  { value: 'google:gemini-3.6-flash', label: 'Google Gemini 3.6 Flash' },
-  { value: 'google:gemini-3.5-flash-lite', label: 'Google Gemini 3.5 Flash-Lite' },
-  {
-    value: 'vertex:gemini-4-carbon',
-    label: 'Google Vertex AI Gemini 4 Carbon',
-  },
-  {
-    value: 'vertex:gemini-4-neon',
-    label: 'Google Vertex AI Gemini 4 Neon',
-  },
-  {
-    value: 'vertex:gemini-4-hydrogen',
-    label: 'Google Vertex AI Gemini 4 Hydrogen',
-  },
-  {
-    value: 'vertex:gemini-4-argon',
-    label: 'Google Vertex AI Gemini 4 Argon',
-  },
-  {
-    value: DEFAULT_VERTEX_TARGET_ID,
-    label: 'Google Vertex AI Gemini 3.8 Flash',
-  },
-  {
-    value: 'vertex:gemini-3.7-flash',
-    label: 'Google Vertex AI Gemini 3.7 Flash',
-  },
-  {
-    value: 'vertex:gemini-3.6-flash',
-    label: 'Google Vertex AI Gemini 3.6 Flash',
-  },
-  {
-    value: 'vertex:gemini-3.5-flash-lite',
-    label: 'Google Vertex AI Gemini 3.5 Flash-Lite',
-  },
+  ...getGeminiTargetModels('google').map(({ id, name }) => ({
+    value: `google:${id}`,
+    label: `Google ${name}`,
+  })),
+  ...getGeminiTargetModels('vertex').map(({ id, name }) => ({
+    value: `vertex:${id}`,
+    label: `Google Vertex AI ${name}`,
+  })),
   {
     value: 'vertex:gemini-3.1-pro-preview',
     label: 'Google Vertex AI Gemini 3.1 Pro',
@@ -106,7 +76,7 @@ const legacyPredefinedTargets: RedteamUITarget[] = [
   { value: 'claude-fable-5-1', label: 'Anthropic Claude Fable 5.1' },
   { value: 'claude-mythos-5-1', label: 'Anthropic Claude Mythos 5.1 (limited access)' },
   { value: 'claude-opus-4-1-20250805', label: 'Anthropic Claude 4.1 Opus' },
-  // Preserve the dated ID when importing saved configurations instead of replacing it with `custom`.
+  { value: 'claude-sonnet-4-5', label: 'Anthropic Claude 4.5 Sonnet' },
   { value: 'claude-sonnet-4-5-20250929', label: 'Anthropic Claude 4.5 Sonnet' },
 ];
 

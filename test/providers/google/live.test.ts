@@ -411,8 +411,7 @@ describe('GoogleLiveProvider', () => {
     });
   });
 
-  describe('Gemini 4 Live', () => {
-    const model = 'gemini-4-live';
+  describe.each(['gemini-live-1', 'gemini-4-live'])('%s', (model) => {
     const blockingTool = { functionDeclarations: [{ name: 'lookup', behavior: 'BLOCKING' }] };
 
     it.each([undefined, 'MINIMAL'])(
@@ -433,7 +432,7 @@ describe('GoogleLiveProvider', () => {
         );
         const [{ setup }, input] = ws.sent();
         expect(setup).toMatchObject({
-          model: 'models/gemini-4-live',
+          model: `models/${model}`,
           generationConfig: { responseModalities: ['AUDIO'] },
           outputAudioTranscription: {},
           tools: [blockingTool],
@@ -1596,6 +1595,33 @@ describe('GoogleLiveProvider', () => {
     const response = await live(flashLive, textConfig).callApi(userInput(jpeg));
     expect(response.cost).toBeCloseTo(1 / 30000 + 0.0004575, 12);
   });
+
+  it('bills reported Live 1 visual tokens and their cache reads instead of estimating frames', async () => {
+    respondWithUsage({
+      ...usageCounts(800, 100),
+      promptTokensDetails: modalityCounts({ TEXT: 100, IMAGE: 200, VIDEO: 500 }),
+      cachedContentTokenCount: 400,
+      cacheTokensDetails: modalityCounts({ TEXT: 20, IMAGE: 80, VIDEO: 300 }),
+    });
+    const result = await live('gemini-live-1').callApi(userInput(jpeg));
+    expect(result.tokenUsage).toMatchObject({ prompt: 800, cached: 400 });
+    expect(result.cost).toBeCloseTo(
+      (80 * 0.75 + 20 * 0.0375 + 320 * 1 + 380 * 0.05 + 100 * 4.5) / 1e6,
+      12,
+    );
+  });
+
+  it.each([
+    [undefined, 0.015 / 60],
+    [modalityCounts({ TEXT: 10, VIDEO: 0 }), 0],
+  ] as const)(
+    'estimates Live 1 video cost only for unreported usage (%j)',
+    async (details, cost) => {
+      respondWithUsage({ ...usageCounts(10, 100), promptTokensDetails: details });
+      const result = await live('gemini-live-1').callApi(userInput(jpeg));
+      expect(result.cost).toBeCloseTo(cost + (10 * 0.75 + 100 * 4.5) / 1e6, 12);
+    },
+  );
 
   it('should not double-bill Gemini Live thinking tokens included in the response count', async () => {
     provider = live(flashLive, textConfig);

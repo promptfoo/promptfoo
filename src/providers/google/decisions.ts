@@ -244,7 +244,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
           error: `Gemini Decisions API error (HTTP ${status}): ${redactApiKey(data?.error?.message ?? statusText)}`,
         };
       }
-      const response = parseDecisionsResponse(data, parsed.data);
+      const response = parseDecisionsResponse(data, parsed.data, this.modelName);
       if (!response) {
         return {
           error:

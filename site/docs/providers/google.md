@@ -11,7 +11,7 @@ If you are using Vertex AI instead of Google AI Studio, see the [`vertex` provid
 
 ## Choosing a Gemini text API
 
-Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, and `gemini-4-argon`, promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
+Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash` and the [Gemini 4 text models](#gemini-4), including `gemini-helium`, Promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
 
 | Provider ID                            | API selection                                                                                           |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -274,6 +274,7 @@ If you need more advanced features or enterprise capabilities, you can migrate t
 | ------------------------------ | ------------------------------------------- | ---------------------------------------- |
 | `google:gemini-4-carbon`       | `vertex:gemini-4-carbon`                    | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-neon`         | `vertex:gemini-4-neon`                      | Vertex supports `global`, `us`, and `eu` |
+| `google:gemini-helium`         | `vertex:gemini-helium`                      | Vertex supports `global` and `us`        |
 | `google:gemini-4-hydrogen`     | `vertex:gemini-4-hydrogen`                  | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-argon`        | `vertex:gemini-4-argon`                     | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.8-flash`      | `vertex:gemini-3.8-flash`                   | Vertex supports `global`, `us`, and `eu` |
@@ -313,7 +314,7 @@ A model ID selects a provider route; it does not enable every operation offered 
 | `embedContent`                                                | Text strings through `google:embedding:`; multimodal embedding inputs are not exposed                                                                     |
 | Live WebSocket API                                            | Finite text/audio eval sessions, transcripts, and function callbacks through `google:live:`                                                               |
 | Interactions API                                              | [Gemini text models](#choosing-a-gemini-text-api), file transcription, Gemini Omni video, and Gemini Robotics ER                                          |
-| [Decisions API](#gemini-decisions-api)                        | Yes/no probabilities, classifications, and ordered scores through `google:decisions:gemini-decision-1`                                                    |
+| [Decisions API](#gemini-decisions-api)                        | Yes/no probabilities, classifications, and ordered scores through `google:decisions:gemini-decision-2`                                                    |
 | Video generation                                              | Gemini Omni uses Interactions (`google:gemini-omni-1.2-flash`). For Veo, use the Vertex long-running prediction API (`vertex:video:`).                    |
 | Native Gemini images                                          | Model-specific image provider; the legacy `google:image:` prefix instead selects Imagen's prediction format                                               |
 | Cached content                                                | Reference an existing cache with `passthrough.cachedContent`; cache creation and deletion are not provided                                                |
@@ -324,14 +325,14 @@ Use a [custom provider](/docs/providers/custom-api) when you need an operation o
 
 ### Gemini Decisions API
 
-Use `google:decisions:gemini-decision-1` with a Gemini Developer API key (`GOOGLE_API_KEY` or `GEMINI_API_KEY`). Each rendered prompt becomes the shared input for up to 1,000 questions in `config.questions`. Promptfoo returns the answers as an object keyed by question ID, so JavaScript assertions can read each answer directly.
+Use `google:decisions:gemini-decision-2` with a Gemini Developer API key (`GOOGLE_API_KEY` or `GEMINI_API_KEY`). Each rendered prompt becomes the shared input for up to 1,000 questions in `config.questions`. Promptfoo returns the answers as an object keyed by question ID, so JavaScript assertions can read each answer directly.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
   - '{{inspection}}'
 
 providers:
-  - id: google:decisions:gemini-decision-1
+  - id: google:decisions:gemini-decision-2
     config:
       questions:
         damaged:
@@ -348,9 +349,11 @@ tests:
 
 | Question type | Criteria                                            | Answer fields                                                                                                       |
 | ------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `noul`        | Optional `true_description` and `false_description` | `noul` is the probability of yes, from 0.01 to 0.99.                                                                |
+| `noul`        | Optional `true_description` and `false_description` | `noul` is the probability of yes, from 0 to 1 on Decision 2.                                                        |
 | `choice`      | Map of 2–255 option keys to descriptions            | `choice` is the selected key. `probabilities` gives the probability of each option.                                 |
 | `score`       | Array of 2–255 descriptions, lowest level first     | `score` is the probability-weighted average of the zero-based level indices. `legend` maps indices to descriptions. |
+
+You can still use `google:decisions:gemini-decision-1`, which limits `noul` to 0.01–0.99. Decision 2 also changes how score confidence is calibrated. [Recheck thresholds when migrating](https://aistudio.google.com/docs/decisions-api#calibration-migration).
 
 Every answer includes `confidence`. A score also includes its per-level `probabilities`. To evaluate all three question types in one request, run the [product inspection example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-decisions).
 
@@ -375,12 +378,12 @@ To evaluate text output, select Gemini Decisions as the provider for an `llm-rub
 assert:
   - type: llm-rubric
     value: The support reply offers a replacement for the damaged camera.
-    provider: google:decisions:gemini-decision-1
+    provider: google:decisions:gemini-decision-2
   - type: classifier
     value: replacement
     threshold: 0.8
     provider:
-      id: google:decisions:gemini-decision-1
+      id: google:decisions:gemini-decision-2
       config:
         instructions: What remedy does the support reply offer?
         labels:
@@ -408,12 +411,13 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 - `google:gemma-4-26b-a4b-it` - Gemma 4 26B A4B instruction-tuned open model for lower-latency reasoning and coding evals
 - `google:gemini-4-carbon` - [Gemini 4 Carbon](#gemini-4), Google's strongest reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense
 - `google:gemini-4-neon` - [Gemini 4 Neon](#gemini-4), a frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows
+- `google:gemini-helium` - [Gemini Helium](#gemini-4) for multimodal input and text output with five thinking levels
 - `google:gemini-4-hydrogen` - [Gemini 4 Hydrogen](#gemini-4), a fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use
 - `google:gemini-4-argon` - [Gemini 4 Argon](#gemini-4), deprecated on the Gemini API. Use `google:gemini-4-carbon` for new evals.
 - `google:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows
 - `google:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks
 - `google:gemini-3.5-flash-lite` - Fast, cost-efficient Gemini 3.5 model for high-volume agentic workflows
-- `google:live:gemini-4-live` - Gemini 4 Live for spoken dialogue with optional background reasoning
+- `google:live:gemini-live-1` and `google:live:gemini-4-live` - [Gemini Live](#using-the-live-provider) for spoken dialogue with optional background reasoning
 - `google:live:gemini-4-live-translate` - [Gemini 4 Live Translate](#live-translate) for speech translation with optional instructions
 - `google:live:gemini-3.5-live-translate-preview` - Gemini 3.5 Live Translate for real-time audio-to-audio translation with text transcripts
 - `google:gemini-omni-1.2-flash` - [Gemini Omni 1.2 Flash](#video-generation-models-gemini-omni-flash) for conversational video generation, editing, and extension via the Interactions API
@@ -490,33 +494,38 @@ Gemini 3.5 Flash Cyber is currently available only through Google's limited-acce
 
 ### Gemini 4
 
-On December 15, 2026, the [Gemini API](https://aistudio.google.com/docs/changelog#12-01-2026) starts routing `gemini-4-argon` to `gemini-4-carbon`. Avoid comparing those IDs in the same eval. Vertex AI continues to serve Argon separately.
+Since December 15, 2026, the [Gemini API](https://aistudio.google.com/docs/changelog#12-15-2026) has redirected existing projects from `gemini-4-argon` to `gemini-4-carbon`. New projects cannot use Argon. Avoid comparing those IDs in the same eval. Vertex AI continues to serve Argon separately.
 
-[Gemini 4 Carbon](https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon), [Gemini 4 Neon](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon), [Gemini 4 Hydrogen](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen), and [Gemini 4 Argon](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon) accept text, image, video, audio, and PDF input and return text. Input, thinking, and output share a 1,048,576-token context window.
+[Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium), [Gemini 4 Carbon](https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon), [Gemini 4 Neon](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon), [Gemini 4 Hydrogen](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen), and [Gemini 4 Argon](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon) accept text, image, video, audio, and PDF input and return text. Input, thinking, and output share a 1,048,576-token context window.
 
-| Model                      | Thinking levels                            | Free tier |
-| -------------------------- | ------------------------------------------ | --------- |
-| `google:gemini-4-carbon`   | `LOW`, `MEDIUM` (default), `HIGH`          | No        |
-| `google:gemini-4-neon`     | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | No        |
-| `google:gemini-4-hydrogen` | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | Yes       |
-| `google:gemini-4-argon`    | `LOW`, `MEDIUM` (default), `HIGH`          | No        |
+| Model                      | Thinking levels                                       | Free tier |
+| -------------------------- | ----------------------------------------------------- | --------- |
+| `google:gemini-4-carbon`   | `LOW`, `MEDIUM` (default), `HIGH`                     | No        |
+| `google:gemini-4-neon`     | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH`            | No        |
+| `google:gemini-helium`     | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | Yes       |
+| `google:gemini-4-hydrogen` | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH`            | Yes       |
+| `google:gemini-4-argon`    | `LOW`, `MEDIUM` (default), `HIGH`                     | No        |
 
 ```yaml
 providers:
-  - id: google:gemini-4-hydrogen
+  - id: google:gemini-helium
     config:
       generationConfig:
         thinkingConfig:
-          thinkingLevel: XHIGH
+          thinkingLevel: MINIMAL
 ```
 
-Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rejects penalties and multiple candidates, so promptfoo removes these parameters. Promptfoo rejects `MINIMAL` and numeric thinking budgets for these models, and rejects `XHIGH` on Carbon and Argon.
+Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rejects penalties and multiple candidates, so promptfoo removes these parameters. Use a thinking level from the table. Numeric thinking budgets are unsupported. Helium succeeds Hydrogen and adds `MINIMAL` for low-latency calls. For PDF evals, Helium reads only the rendered page images by default. See [Google’s migration guide](https://aistudio.google.com/docs/whats-new-gemini-helium) for PDF and video processing options.
 
 `maxOutputTokens` limits thinking and the answer together, so a low limit can end a response with `MAX_TOKENS` before any answer text is produced. For Carbon and Argon, Google recommends raising limits below 32,768 to at least 32,768. Hard prompts can take several minutes on any Gemini 4 model, so Google recommends a client timeout of at least 15 minutes, which you can set with `REQUEST_TIMEOUT_MS=900000`.
 
 These Gemini 4 text models support implicit caching only, so do not set `cachedContent`. They do not support the Live API or audio and image output. Promptfoo sends synchronous Interactions requests, so background execution and long decoding beyond 65,536 output tokens are not available. See [Gemini text API selection](#choosing-a-gemini-text-api).
 
 For Vertex AI, including the allowlisted Carbon, Neon, and Argon Cyber Permissive variants, see [Vertex Gemini models](/docs/providers/vertex#gemini-models).
+
+### Music generation
+
+Use `google:lyria-4` with a paid Gemini API key to generate music from a text prompt. Promptfoo returns the song in `audio` and estimates $0.10 per generated song. Set `REQUEST_TIMEOUT_MS=300000` to allow five minutes for a full song. [Lyria music generation guide](https://aistudio.google.com/docs/music-generation?generate-content=true)
 
 ### Text-to-speech
 
@@ -760,13 +769,13 @@ providers:
           thinkingLevel: MEDIUM # LOW, MEDIUM, or HIGH
 ```
 
-| Level   | Description                                                                       |
-| ------- | --------------------------------------------------------------------------------- |
-| MINIMAL | Fewest tokens. Unsupported by Gemini 4, Gemini 3.1 Pro, or 3.8 Flash and aliases. |
-| LOW     | Fewer tokens. Suitable for simpler tasks.                                         |
-| MEDIUM  | Balanced approach for moderate complexity.                                        |
-| HIGH    | More tokens for deep reasoning.                                                   |
-| XHIGH   | Most tokens for the hardest problems. Supported by Gemini 4 Hydrogen and Neon.    |
+| Level   | Description                                                                    |
+| ------- | ------------------------------------------------------------------------------ |
+| MINIMAL | Fewest tokens. Supported by Helium and selected Flash models.                  |
+| LOW     | Fewer tokens. Suitable for simpler tasks.                                      |
+| MEDIUM  | Balanced approach for moderate complexity.                                     |
+| HIGH    | More tokens for deep reasoning.                                                |
+| XHIGH   | Most tokens for the hardest problems. Supported by Helium, Hydrogen, and Neon. |
 
 Defaults vary by model: Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash default to `MEDIUM`, Gemini 3.5 Flash-Lite defaults to `MINIMAL`, and Gemini 3.1 Pro defaults to `HIGH`.
 
@@ -1303,16 +1312,18 @@ Promptfoo joins final segments in `output.text`. Set `generationConfig.inputAudi
 
 ### Using the Live Provider
 
-[Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live) uses `v1beta` and returns audio with a transcript in `output.text`. For fast dialogue, omit `thinkingLevel` or set it to `MINIMAL`. For background reasoning, use `LOW`, `MEDIUM`, or `HIGH`. See the [Live comparison example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-live).
+[Gemini Live 1](https://aistudio.google.com/docs/models/gemini-live-1) and [Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live) use the `v1beta` WebSocket API and return audio with a transcript in `output.text`. For fast dialogue, omit `thinkingLevel` or set it to `MINIMAL`. For background reasoning, use `LOW`, `MEDIUM`, or `HIGH`. See the [Live comparison example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-live).
 
 ```yaml
 providers:
-  - id: google:live:gemini-4-live
+  - id: google:live:gemini-live-1
     config:
       generationConfig:
         thinkingConfig:
           thinkingLevel: LOW
 ```
+
+Gemini Live 1 cannot prefill model turns on this WebSocket API.
 
 Background reasoning requires non-blocking tools. Promptfoo sets `behavior: NON_BLOCKING`, waits for `interactionStatus: IDLE`, and grades the full transcript including spoken updates. Requesting `TEXT` still incurs audio charges. Promptfoo marks the start and end of finite PCM recordings.
 

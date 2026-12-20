@@ -265,6 +265,7 @@ describe('project onboarding', () => {
   const GEMINI_MODELS = [
     'gemini-4-carbon',
     'gemini-4-neon',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-4-argon',
     'gemini-3.8-flash',
@@ -490,6 +491,7 @@ describe('red team onboarding', () => {
   it.each([
     'gemini-4-carbon',
     'gemini-4-neon',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
