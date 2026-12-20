@@ -121,13 +121,7 @@ export function parseRetryAfter(value: string, now = Date.now()): number | null 
   return null;
 }
 
-/**
- * Parse a header value as a bare non-negative integer, or undefined when the
- * value is not one. `Number.parseInt` stops at the first character it cannot
- * consume, so without this guard a malformed value ("12abc") is read as 12 and
- * shadows a valid fallback header. Same intent as the `String(seconds) ===
- * value.trim()` check in `parseRetryAfter` and `BARE_NUMBER_RE` below.
- */
+// Require a whole integer so malformed counters cannot hide fallback headers.
 function parseIntegerHeader(value: string): number | undefined {
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) {
