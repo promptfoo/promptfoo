@@ -17,7 +17,7 @@ export async function promptUser(question: string): Promise<string> {
   const rl = createReadlineInterface();
   try {
     return await new Promise<string>((resolve, reject) => {
-      rl.once('error', reject);
+      rl.on('error', reject);
       rl.once('close', () => reject(new Error(closedMessage)));
       rl.question(question, resolve);
     });
