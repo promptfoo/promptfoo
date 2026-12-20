@@ -59,7 +59,7 @@ wss.on('connection', (ws, request) => {
         model: CHATBOT_MODEL,
         input,
       });
-      const text = response.output[0].content[0].text;
+      const text = response.output_text;
       ws.send(JSON.stringify({ type: 'message', message: text, raw: response }));
     } catch (err) {
       console.error(err);
