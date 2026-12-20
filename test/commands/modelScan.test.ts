@@ -208,6 +208,32 @@ it('passes paths, repeated patterns and scan options to the scanner in no-write 
   });
 });
 
+it('passes a SARIF baseline as one argument and preserves the findings exit code', async () => {
+  installed.mockResolvedValue('0.3.0');
+  scanner({ exitCode: 1 });
+  const baseline = 'previous scan.sarif';
+  expect(
+    await scan(filename, '--no-write', '--format', 'sarif', '--sarif-baseline', baseline),
+  ).toBe(1);
+  expect(delegatedArgs()).toMatchObject({
+    paths: [filename],
+    options: { format: 'sarif', 'sarif-baseline': baseline },
+  });
+  expect(logger.error).not.toHaveBeenCalled();
+  expect(await ModelAudit.count()).toBe(0);
+});
+
+it.each([
+  ['persisted scans', ['--format', 'sarif']],
+  ['JSON output', ['--no-write', '--format', 'json']],
+  ['dry runs', ['--no-write', '--format', 'sarif', '--dry-run']],
+  ['scanner listings', ['--no-write', '--format', 'sarif', '--list-scanners']],
+] as const)('rejects a SARIF baseline for %s', async (_mode, args) => {
+  expect(await scan(filename, ...args, '--sarif-baseline', 'previous.sarif')).toBe(2);
+  expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('--sarif-baseline'));
+  expect(spawn).not.toHaveBeenCalled();
+});
+
 it('delegates repeated scanner selection with text and timeout defaults', async () => {
   scanner();
   installed.mockResolvedValue('0.2.20');
@@ -481,16 +507,25 @@ describe('mutable Hugging Face aliases', () => {
   it('updates matching content from a different revision', async () => {
     const { id } = await prior({ revisionSha: 'previous', contentHash: 'fresh' });
     expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id, revisionSha: 'previous' }]);
+  });
+
+  it('keeps the cached revision when the post-scan lookup fails', async () => {
+    const { id } = await prior();
+    vi.mocked(huggingface.getHuggingFaceMetadata)
+      .mockResolvedValueOnce(metadata)
+      .mockRejectedValueOnce(new Error('unavailable'));
+    expect(await scan(alias)).toBe(1);
     expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, id }]);
   });
 
   it('keeps the old record when the revision matches but the scanned bytes changed', async () => {
     const old = await prior({ contentHash: 'previous' });
-    // Migration 0021 forbids a second row for this SHA, so check the insert attempt
-    // and that the old record survives.
-    const create = vi.spyOn(ModelAudit, 'create');
-    await scan(alias);
-    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ results: findings }));
+    expect(await scan(alias)).toBe(1);
+    expect(await ModelAudit.findByRevision(modelId, null, 'fresh')).toMatchObject({
+      ...fresh,
+      revisionSha: null,
+    });
     expect(await ModelAudit.findById(old.id)).toMatchObject({
       results: clean,
       contentHash: 'previous',
@@ -506,29 +541,32 @@ describe('mutable Hugging Face aliases', () => {
     expect(await ModelAudit.getMany()).toMatchObject([{ ...fresh, revisionSha: null }]);
   });
 
-  it('shares only the new content without attributing it to either revision of a moving alias', async () => {
-    const old = await prior({ contentHash: 'previous' });
-    vi.mocked(huggingface.getHuggingFaceMetadata)
-      .mockResolvedValueOnce(metadata)
-      .mockResolvedValue({ ...metadata, sha: 'after' });
-    vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
-    expect(await scan(alias, '--share')).toBe(1);
-    expect(await ModelAudit.findById(old.id)).toMatchObject({
-      revisionSha: 'current',
-      contentHash: 'previous',
-      results: clean,
-    });
-    const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
-    expect(saved).toMatchObject({ ...fresh, revisionSha: null });
-    expect(upload).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
-      scanId: saved?.id,
-      revisionSha: null,
-      modelId,
-      contentHash: 'fresh',
-      results: findings,
-    });
-  });
+  it.each([null, 'previous'])(
+    'shares only the new content without attributing it to either revision of a moving alias (prior hash: %s)',
+    async (contentHash) => {
+      const old = await prior({ contentHash: contentHash ?? undefined });
+      vi.mocked(huggingface.getHuggingFaceMetadata)
+        .mockResolvedValueOnce(metadata)
+        .mockResolvedValue({ ...metadata, sha: 'after' });
+      vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', remote);
+      expect(await scan(alias, '--share')).toBe(1);
+      expect(await ModelAudit.findById(old.id)).toMatchObject({
+        revisionSha: 'current',
+        contentHash,
+        results: clean,
+      });
+      const saved = await ModelAudit.findByRevision(modelId, null, 'fresh');
+      expect(saved).toMatchObject({ ...fresh, revisionSha: null });
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(upload.mock.calls[0][1]?.body))).toMatchObject({
+        scanId: saved?.id,
+        revisionSha: null,
+        modelId,
+        contentHash: 'fresh',
+        results: findings,
+      });
+    },
+  );
 });
 
 it('uploads by default when cloud is enabled', async () => {

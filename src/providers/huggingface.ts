@@ -3,7 +3,7 @@ import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, withResponseCacheMetadata } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -29,6 +29,7 @@ function classificationResponse(ret: ProviderClassificationResponse): ProviderRe
   return {
     error: ret.error,
     output: JSON.stringify(ret.classification),
+    cached: ret.cached,
   };
 }
 
@@ -393,6 +394,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
 
       return {
         classification: scores,
+        cached: response.cached,
       };
     } catch (err) {
       return {
@@ -498,9 +500,7 @@ export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
         };
       }
 
-      return {
-        embedding,
-      };
+      return withResponseCacheMetadata({ embedding }, response.cached);
     } catch (err) {
       options?.abortSignal?.throwIfAborted();
       return {
@@ -600,6 +600,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
 
       return {
         similarity: response.data[0],
+        cached: response.cached,
       };
     } catch (err) {
       return {
@@ -699,7 +700,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
         }
         scores.set(label, Math.max(scores.get(label) ?? -Infinity, item.score));
       }
-      return { classification: Object.fromEntries(scores) };
+      return { classification: Object.fromEntries(scores), cached: response.cached };
     } catch (err) {
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,

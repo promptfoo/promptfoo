@@ -147,10 +147,110 @@ it('replaces signature credentials as the key format and auth type change', asyn
     pfxPath: './next.pfx',
     pfxPassword: 'next-password',
   });
+  await user.clear(screen.getByLabelText('PFX Password'));
+  expect(saved().signatureAuth).toEqual({ ...pfx, pfxPath: './next.pfx' });
   await select(screen.getByRole('combobox', { name: 'Authentication Type' }), 'File');
   expect(saved()).toEqual({ url, auth: { type: 'file', path: '' } });
   await replace(screen.getByLabelText(/Auth File Path/), './auth/next.ts');
   expect(saved().auth).toEqual({ type: 'file', path: './auth/next.ts' });
+});
+
+async function openEditor(initial: Parameters<typeof renderTarget>[1]) {
+  const { user } = renderTarget('http', initial);
+  await user.click(screen.getByRole('tab', { name: /Authorization/i }));
+  async function selectType(type: string) {
+    await user.click(screen.getByRole('combobox', { name: 'Certificate Type' }));
+    await user.click(screen.getByRole('option', { name: type }));
+  }
+  return { user, selectType };
+}
+
+it.each([
+  [{ type: 'pfx', pfxPath: 'old.pfx' }, 'PFX/PKCS#12', undefined],
+  [
+    { type: 'jks', keystorePath: 'active.jks', pfxPath: 'stale.pfx', certificatePassword: 'old' },
+    'JKS',
+    'old',
+  ],
+  [
+    { certificateType: 'pfx', keystorePath: 'active.jks', certificatePassword: 'old' },
+    'JKS',
+    'old',
+  ],
+  [{ certificateType: 'pfx', pfxPath: 'example.pfx' }, 'JKS', undefined],
+  [{ type: 'jks', keystorePath: 'example.jks' }, 'PFX/PKCS#12', undefined],
+  [{ type: 'pfx', certificateContent: 'fixture' }, 'JKS', ''],
+  [{ type: 'pem', pfxContent: 'fixture' }, 'PFX/PKCS#12', ''],
+  [{ type: 'jks', keystoreContent: 'fixture' }, 'PFX/PKCS#12', ''],
+  [{ certificateType: 'pem', $ref: '#/definitions/signature' }, 'PFX/PKCS#12', ''],
+] as const)(
+  'keeps the legacy password if the source is retained or indirect (%j to %s)',
+  async (source, select, expected) => {
+    const signatureAuth = { enabled: true, certificatePassword: '', ...source };
+    const { selectType } = await openEditor({ id: 'http', config: { signatureAuth } });
+    await selectType(select);
+    expect(saved().signatureAuth.certificatePassword).toBe(expected);
+  },
+);
+
+it.each([
+  [{ type: 'pfx', pfxContent: 'fixture' }, {}, undefined],
+  [{ pfxPath: 'example.pfx', certificateFilename: 'archive.bin' }, {}, undefined],
+  [{ pfxPath: '{{env.ARCHIVE}}' }, {}, undefined],
+  [{ type: 'jks' }, {}, 'legacy'],
+  [{ keystorePath: 'example.jks' }, {}, 'legacy'],
+  [{ type: '{{env.TYPE}}' }, {}, 'legacy'],
+  [{}, { config: { $ref: '#/definitions/config' } }, 'legacy'],
+  [{}, { $ref: '#/definitions/target' }, 'legacy'],
+] as const)('only clears a locally owned PFX alias (%j, %j)', async (source, parent, expected) => {
+  const signatureAuth = {
+    enabled: true,
+    certificateType: 'pfx',
+    certificatePassword: 'legacy',
+    pfxPassword: 'previous',
+    ...source,
+  };
+  const selectedTarget = {
+    id: 'http',
+    ...parent,
+    config: { ...('config' in parent ? parent.config : {}), signatureAuth },
+  };
+  const { user } = await openEditor(selectedTarget);
+  await user.clear(screen.getByLabelText('PFX Password'));
+  expect(saved().signatureAuth).toEqual({
+    ...signatureAuth,
+    certificatePassword: expected,
+    pfxPassword: undefined,
+  });
+});
+
+it.each([
+  { source: { keystoreContent: 'fixture' } },
+  { source: { certificateContent: 'fixture' } },
+  { source: { certificateContent: 'fixture', certificateFilename: 'example.pfx' } },
+  {
+    source: { keystorePath: 'example.jks' },
+    tls: { passphrase: { $ref: '#/targets/0/config/signatureAuth/certificatePassword' } },
+  },
+])('preserves a shared password through a PFX edit and back ($source)', async ({ source, tls }) => {
+  const signatureAuth = {
+    enabled: true,
+    type: 'jks',
+    certificateType: 'jks',
+    certificatePassword: 'legacy',
+    ...source,
+  };
+  const { user, selectType } = await openEditor({ id: 'http', config: { signatureAuth, tls } });
+  await selectType('PFX/PKCS#12');
+  const password = screen.getByLabelText('PFX Password');
+  await user.type(password, 'x');
+  await user.clear(password);
+  await selectType('JKS');
+  expect(saved().signatureAuth).toMatchObject({
+    type: 'jks',
+    certificatePassword: 'legacy',
+    ...(!tls && source),
+  });
 });
 
 it('enables certificate verification by default, warns when disabled and removes TLS on reset', async () => {
