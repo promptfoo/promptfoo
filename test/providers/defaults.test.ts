@@ -598,6 +598,9 @@ describe('Azure text defaults', () => {
 
   it.each([
     ['gpt-4.1-mini', 'fixture.openai.azure.com', AzureResponsesProvider],
+    ['gpt-6.3-astra', 'fixture.openai.azure.com', AzureResponsesProvider],
+    ['gpt-6.3-astra-2026-12-11', 'fixture.services.ai.azure.com', AzureResponsesProvider],
+    ['gpt-6.3-astra-private', 'fixture.openai.azure.com', AzureChatCompletionProvider],
     ['gpt-6.2-sol-2026-11-17', 'fixture.services.ai.azure.com', AzureResponsesProvider],
     ['o3', 'fixture.openai.azure.com', AzureResponsesProvider],
     ['gpt-4.1-mini-2025-09-01', 'fixture.openai.azure.com', AzureChatCompletionProvider],
