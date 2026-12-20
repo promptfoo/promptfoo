@@ -123,7 +123,9 @@ export function handleContainsJson({
   let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
   const jsonObjects: unknown[] = extractJsonObjects(outputString, { strict: true });
   const array = extractJsonArrayCandidate(outputString);
-  if (array) jsonObjects.unshift(array);
+  if (array) {
+    jsonObjects.unshift(array);
+  }
   let pass = inverse ? jsonObjects.length === 0 : jsonObjects.length > 0;
 
   if (validate) {
