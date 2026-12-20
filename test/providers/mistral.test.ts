@@ -187,6 +187,8 @@ describe('Mistral chat', () => {
     ['mistral-code-agent-latest', 0.00136],
     // Z.ai GLM 5.3 hosted by Mistral: $1.40/$4.40
     ['zai-glm-5-3', 0.0032],
+    ['zai-glm-5', 0.0032],
+    ['zai-glm-latest', 0.0032],
   ])('tracks catalog pricing for %s', async (model, expected, prompt, completion) => {
     const warnings = vi.spyOn(logger, 'warn');
     expect(await quote(model, prompt, completion)).toBeCloseTo(expected, 9);

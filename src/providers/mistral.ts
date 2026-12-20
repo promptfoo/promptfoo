@@ -72,7 +72,7 @@ const MISTRAL_CHAT_MODELS = [
   ...modelsWithCost(['zai-glm-5-3-flash'], tokenRates(0.15, 0.03, 0.5)),
   ...modelsWithCost(['deepseek-v4-1-flash-1017'], tokenRates(0.3, 0.007, 1.2)),
   // Z.ai GLM 5.3 hosted by Mistral: https://docs.mistral.ai/models/zai-glm-5-3
-  ...modelsWithCost(['zai-glm-5-3'], tokenRates(1.4, 0.14, 4.4)),
+  ...modelsWithCost(['zai-glm-5-3', 'zai-glm-5', 'zai-glm-latest'], tokenRates(1.4, 0.14, 4.4)),
   ...modelsWithCost(['open-mistral-7b', 'mistral-tiny', 'mistral-tiny-2312'], {
     input: 0.25 / 1000000,
     output: 0.25 / 1000000,
