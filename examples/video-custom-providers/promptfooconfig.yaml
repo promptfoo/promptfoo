@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check that one Muse Video 2 job produces a downloadable file.
+prompts:
+  - A green leaf drifts across a pond.
+providers:
+  - file://muse-video.mjs
+tests:
+  - assert:
+      - type: regex
+        value: '[.]mp4$'
