@@ -21,7 +21,7 @@ You can set these in a `.env` file or directly in your environment.
 ## Prerequisites
 
 1. An Azure account with access to Azure OpenAI Service
-2. Responses-capable deployments for your chosen eval. The text example uses `gpt-5.1` and a `text-embedding-3-large` deployment. The vision example uses `gpt-5`.
+2. A GPT-6 Luna deployment for both text and vision. The text example also uses a text-embedding-3-large deployment.
 3. Your Azure OpenAI endpoint URL
 
 ## Setup Instructions

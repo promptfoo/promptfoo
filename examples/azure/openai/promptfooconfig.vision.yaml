@@ -7,11 +7,12 @@ prompts:
 
 providers:
   # Update with your Azure OpenAI deployment details
-  - id: azure:responses:gpt-5
+  - id: azure:responses:gpt-6-luna
     config:
       apiHost: 'your-org.openai.azure.com'
       apiVersion: v1
-      modelName: gpt-5
+      modelName: gpt-6-luna
+      reasoning_effort: none
       max_output_tokens: 500
       store: false
 
