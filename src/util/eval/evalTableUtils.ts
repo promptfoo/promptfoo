@@ -612,39 +612,26 @@ export function mergeComparisonTables(
   mainTable: TablePageResult,
   comparisonData: Array<{ evalId: string; table: TablePageResult }>,
 ): TablePageResult {
+  const tables = [{ evalId: mainEvalId, table: mainTable }, ...comparisonData];
   return {
     head: {
-      prompts: [
-        // Main eval prompts with eval ID prefix
-        ...mainTable.head.prompts.map((prompt) => ({
+      prompts: tables.flatMap(({ evalId, table }) =>
+        table.head.prompts.map((prompt) => ({
           ...prompt,
-          label: `[${mainEvalId}] ${prompt.label || ''}`,
+          label: `[${evalId}] ${prompt.label || ''}`,
         })),
-        // Comparison eval prompts with their eval ID prefixes
-        ...comparisonData.flatMap(({ evalId, table }) =>
-          table.head.prompts.map((prompt) => ({
-            ...prompt,
-            label: `[${evalId}] ${prompt.label || ''}`,
-          })),
-        ),
-      ],
+      ),
       vars: mainTable.head.vars,
     },
-    body: mainTable.body.map((row) => {
-      const testIdx = row.testIdx;
-      // Find matching rows in comparison tables by test index, keeping empty
-      // slots for missing rows so later comparison outputs stay in their columns
-      const comparisonOutputs = comparisonData.flatMap(
-        ({ table }) =>
-          table.body.find((compRow) => compRow.testIdx === testIdx)?.outputs ??
-          new Array(table.head.prompts.length).fill(null),
-      );
-
-      return {
-        ...row,
-        outputs: [...row.outputs, ...comparisonOutputs],
-      };
-    }),
+    body: mainTable.body.map((row) => ({
+      ...row,
+      outputs: tables.flatMap(({ table }, index) => {
+        const match = index === 0 ? row : table.body.find((other) => other.testIdx === row.testIdx);
+        // Use the header width even when the row is absent or only partially populated.
+        const outputs = match?.outputs ?? [];
+        return table.head.prompts.map((_, column) => outputs[column]);
+      }),
+    })),
   };
 }
 

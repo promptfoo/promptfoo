@@ -49,11 +49,13 @@ it('keeps comparison outputs in their columns when a comparison eval is missing 
       }),
     ),
   });
-  const [header, missing, complete] = parse(
+  const main = table('main', [0, 1, 2]);
+  main.body[2].outputs = [];
+  const [header, missing, complete, partial] = parse(
     evalTableToCsv(
-      mergeComparisonTables('main', table('main', [0, 1]), [
+      mergeComparisonTables('main', main, [
         { evalId: 'a', table: table('a', [1]) },
-        { evalId: 'b', table: table('b', [0, 1]) },
+        { evalId: 'b', table: table('b', [0, 1, 2]) },
       ]),
     ),
   );
@@ -61,6 +63,7 @@ it('keeps comparison outputs in their columns when a comparison eval is missing 
     (label) => header.indexOf(label),
   );
   expect(outputColumns.map((column) => missing[column])).toEqual(['main0', '', 'b0']);
+  expect(outputColumns.map((column) => partial[column])).toEqual(['', '', 'b2']);
   expect(outputColumns.map((column) => complete[column])).toEqual(['main1', 'a1', 'b1']);
 });
 
