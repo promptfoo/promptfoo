@@ -2,8 +2,8 @@
 description: 'Compare Mistral reasoning models'
 
 providers:
-  - id: mistral:mistral-medium-3-5
-    label: mistral-medium-3-5
+  - id: mistral:mistral-5-0-flash
+    label: mistral-5-0-flash
     config:
       reasoning_effort: high
       temperature: 0.7

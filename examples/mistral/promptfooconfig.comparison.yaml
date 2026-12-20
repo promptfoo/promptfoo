@@ -2,7 +2,7 @@
 description: 'Compare reasoning capabilities across Mistral models'
 
 providers:
-  - id: mistral:mistral-medium-3-5
+  - id: mistral:mistral-5-0-flash
     config:
       reasoning_effort: high
   - mistral:mistral-large-latest
