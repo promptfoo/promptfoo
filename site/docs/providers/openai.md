@@ -1029,7 +1029,7 @@ providers:
       speed: 1.0
 ```
 
-Realtime speech accepts `wav` or `pcm` and wraps PCM in WAV for playback. Use `speed` between 0.25 and 1.5, and a [Realtime voice](https://developers.openai.com/api/docs/guides/realtime-conversations#voice-options) such as `coral`, `marin` or `cedar`. Use `instructions` for delivery and language. The speech provider accepts up to 4,096 characters. Realtime cost uses the reported token usage.
+Realtime speech accepts `wav` or `pcm` and wraps PCM in WAV for playback. Use `speed` between 0.25 and 1.5, and a [Realtime voice](https://developers.openai.com/api/docs/guides/realtime-conversations#voice-options) such as `coral`, `marin` or `cedar`. Use `instructions` for delivery and language. The speech provider accepts up to 4,096 characters. Realtime cost uses the reported token usage. For longer scripts, increase `websocketTimeout` in milliseconds (default 30000).
 
 OpenAI [retires its Speech models on January 6, 2027](https://developers.openai.com/api/docs/guides/text-to-speech). Until then, request `openai:tts:gpt-4o-mini-tts` explicitly for the HTTP workflow. Compatible gateways retain this default and send requests to `/audio/speech`. Use `openai:realtime:<model>` for a gateway that supports WebSockets.
 
@@ -1076,7 +1076,7 @@ GPT Transcribe does not provide speaker labels or word timestamps. OpenAI is ret
 <Link id="input-and-message-format" />
 <Link id="multi-turn-conversations" />
 
-Use `openai:realtime:gpt-realtime-2.1` for a conversational WebSocket session. Choose a text-only output mode when your eval does not need generated audio:
+Use `openai:realtime:gpt-realtime-2.1` for a conversational WebSocket session. Set `speed` from 0.25 to 1.5 to adjust audio playback. Choose a text-only output mode when your eval does not need generated audio:
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
