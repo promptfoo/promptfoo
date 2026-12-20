@@ -56,6 +56,13 @@ function isNovaPromptCachingModel(normalizedModelId: string): boolean {
   return normalizedModelId.includes('amazon.nova-');
 }
 
+const US_RUNTIME_RATES = {
+  'openai.gpt-oss-120b': { input: 0.15, output: 0.6 },
+  'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
+  'deepseek.v3.2': { input: 0.62, output: 1.85 },
+  'deepseek.v3-v1': { input: 0.58, output: 1.68 },
+};
+
 /**
  * Bedrock model pricing per 1M tokens.
  *
@@ -164,8 +171,6 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   // DeepSeek
   'deepseek.deepseek-r1': { input: 1.35, output: 5.4 },
   'deepseek.r1': { input: 1.35, output: 5.4 },
-  'deepseek.v3.2': { input: 0.62, output: 1.85 },
-  'deepseek.v3-v1': { input: 0.58, output: 1.68 },
   // Qwen
   'qwen.qwen3-32b': { input: 0.15, output: 0.6 },
   'qwen.qwen3-235b': { input: 0.18, output: 0.54 },
@@ -199,10 +204,9 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   'gemma-3-4b': { input: 0.04, output: 0.08 },
   'gemma-3-12b': { input: 0.09, output: 0.29 },
   'gemma-3-27b': { input: 0.23, output: 0.38 },
-  // Open-weight GPT-OSS Runtime entries. Frontier Mantle selectors use separate billing
+  // GPT-OSS and DeepSeek V3 Runtime entries. Frontier Mantle selectors use separate billing
   // through the OpenAI-compatible adapters (see src/providers/bedrock/openaiResponses.ts).
-  'openai.gpt-oss-120b': { input: 0.15, output: 0.6 },
-  'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
+  ...US_RUNTIME_RATES,
 };
 
 const BEDROCK_REGION_PRICING_MODEL_PREFIXES = [
@@ -214,133 +218,77 @@ const BEDROCK_REGION_PRICING_MODEL_PREFIXES = [
   'openai.gpt-oss-',
 ] as const;
 
-// GPT-OSS is available in more regions than the newer OpenAI-compatible Runtime families, and
-// its rates do not follow the same regional groupings. Keep its complete published region map
-// separate so a configured region never silently falls back to the US rate.
-const GPT_OSS_REGION_PRICING: Record<string, Record<string, BedrockPricing>> = {
+// GPT-OSS and DeepSeek V3 have their own regional meters. A missing model
+// or region must stay unpriced, including DeepSeek in GovCloud.
+// DeepSeek rates match the December 2026 AWS Price List. Some V3.1 regions only list Mantle.
+const DEEPSEEK_V32_REGIONAL = { input: 0.74, output: 2.22 };
+const GOV_GPT_OSS_RATES = {
+  'openai.gpt-oss-120b': { input: 0.18, output: 0.72 },
+  'openai.gpt-oss-20b': { input: 0.084, output: 0.36 },
+};
+const FRANKFURT_MILAN_RATES = {
+  'openai.gpt-oss-120b': { input: 0.2, output: 0.79 },
+  'openai.gpt-oss-20b': { input: 0.09, output: 0.4 },
+  'deepseek.v3.2': DEEPSEEK_V32_REGIONAL,
+  'deepseek.v3-v1': { input: 0.696, output: 2.016 },
+};
+const RUNTIME_REGION_RATES: Record<string, Record<string, BedrockPricing>> = {
   'ap-northeast-1': {
     'openai.gpt-oss-120b': { input: 0.18, output: 0.73 },
     'openai.gpt-oss-20b': { input: 0.08, output: 0.36 },
+    'deepseek.v3.2': DEEPSEEK_V32_REGIONAL,
+    'deepseek.v3-v1': { input: 0.701666, output: 2.032411 },
   },
   'ap-south-1': {
     'openai.gpt-oss-120b': { input: 0.18, output: 0.71 },
     'openai.gpt-oss-20b': { input: 0.08, output: 0.35 },
+    'deepseek.v3.2': DEEPSEEK_V32_REGIONAL,
+    'deepseek.v3-v1': { input: 0.682424, output: 1.976678 },
   },
   'ap-southeast-2': {
     'openai.gpt-oss-120b': { input: 0.1545, output: 0.618 },
     'openai.gpt-oss-20b': { input: 0.0721, output: 0.309 },
-  },
-  'ap-southeast-3': {
-    'openai.gpt-oss-120b': { input: 0.16, output: 0.62 },
-    'openai.gpt-oss-20b': { input: 0.07, output: 0.31 },
-  },
-  'eu-central-1': {
-    'openai.gpt-oss-120b': { input: 0.2, output: 0.79 },
-    'openai.gpt-oss-20b': { input: 0.09, output: 0.4 },
-  },
-  'eu-north-1': {
-    'openai.gpt-oss-120b': { input: 0.15, output: 0.6 },
-    'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
-  },
-  'eu-south-1': {
-    'openai.gpt-oss-120b': { input: 0.2, output: 0.79 },
-    'openai.gpt-oss-20b': { input: 0.09, output: 0.4 },
-  },
-  'eu-west-1': {
-    'openai.gpt-oss-120b': { input: 0.18, output: 0.7 },
-    'openai.gpt-oss-20b': { input: 0.08, output: 0.35 },
-  },
-  'eu-west-2': {
-    'openai.gpt-oss-120b': { input: 0.23, output: 0.93 },
-    'openai.gpt-oss-20b': { input: 0.11, output: 0.47 },
-  },
-  'sa-east-1': {
-    'openai.gpt-oss-120b': { input: 0.18, output: 0.73 },
-    'openai.gpt-oss-20b': { input: 0.08, output: 0.36 },
-  },
-  'us-east-1': {
-    'openai.gpt-oss-120b': { input: 0.15, output: 0.6 },
-    'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
-  },
-  'us-east-2': {
-    'openai.gpt-oss-120b': { input: 0.15, output: 0.6 },
-    'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
-  },
-  'us-gov-east-1': {
-    'openai.gpt-oss-120b': { input: 0.18, output: 0.72 },
-    'openai.gpt-oss-20b': { input: 0.084, output: 0.36 },
-  },
-  'us-gov-west-1': {
-    'openai.gpt-oss-120b': { input: 0.18, output: 0.72 },
-    'openai.gpt-oss-20b': { input: 0.084, output: 0.36 },
-  },
-  'us-west-2': {
-    'openai.gpt-oss-120b': { input: 0.15, output: 0.6 },
-    'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
-  },
-};
-
-// DeepSeek V3 rates do not follow the regional groupings either (AWS Price List, 2026-12-04).
-const DEEPSEEK_V3_REGION_PRICING: Record<string, Record<string, BedrockPricing>> = {
-  'ap-northeast-1': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
-    'deepseek.v3-v1': { input: 0.701666, output: 2.032411 },
-  },
-  'ap-south-1': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
-    'deepseek.v3-v1': { input: 0.682424, output: 1.976678 },
-  },
-  'ap-southeast-2': {
     'deepseek.v3.2': { input: 0.64, output: 1.91 },
     'deepseek.v3-v1': { input: 0.5974, output: 1.7304 },
   },
   'ap-southeast-3': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'openai.gpt-oss-120b': { input: 0.16, output: 0.62 },
+    'openai.gpt-oss-20b': { input: 0.07, output: 0.31 },
+    'deepseek.v3.2': DEEPSEEK_V32_REGIONAL,
     'deepseek.v3-v1': { input: 0.6, output: 1.74 },
   },
-  'eu-central-1': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
-    'deepseek.v3-v1': { input: 0.696, output: 2.016 },
-  },
+  'eu-central-1': FRANKFURT_MILAN_RATES,
   'eu-north-1': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'openai.gpt-oss-120b': { input: 0.15, output: 0.6 },
+    'openai.gpt-oss-20b': { input: 0.07, output: 0.3 },
+    'deepseek.v3.2': DEEPSEEK_V32_REGIONAL,
     'deepseek.v3-v1': { input: 0.58, output: 1.68 },
   },
-  'eu-south-1': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
-    'deepseek.v3-v1': { input: 0.696, output: 2.016 },
-  },
+  'eu-south-1': FRANKFURT_MILAN_RATES,
   'eu-west-1': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'openai.gpt-oss-120b': { input: 0.18, output: 0.7 },
+    'openai.gpt-oss-20b': { input: 0.08, output: 0.35 },
+    'deepseek.v3.2': DEEPSEEK_V32_REGIONAL,
     'deepseek.v3-v1': { input: 0.696, output: 2.016 },
   },
   'eu-west-2': {
+    'openai.gpt-oss-120b': { input: 0.23, output: 0.93 },
+    'openai.gpt-oss-20b': { input: 0.11, output: 0.47 },
     'deepseek.v3.2': { input: 0.961, output: 2.8675 },
     'deepseek.v3-v1': { input: 0.899985, output: 2.606853 },
   },
   'sa-east-1': {
-    'deepseek.v3.2': { input: 0.74, output: 2.22 },
+    'openai.gpt-oss-120b': { input: 0.18, output: 0.73 },
+    'openai.gpt-oss-20b': { input: 0.08, output: 0.36 },
+    'deepseek.v3.2': DEEPSEEK_V32_REGIONAL,
     'deepseek.v3-v1': { input: 0.696, output: 2.016 },
   },
-  'us-east-1': {
-    'deepseek.v3.2': { input: 0.62, output: 1.85 },
-    'deepseek.v3-v1': { input: 0.58, output: 1.68 },
-  },
-  'us-east-2': {
-    'deepseek.v3.2': { input: 0.62, output: 1.85 },
-    'deepseek.v3-v1': { input: 0.58, output: 1.68 },
-  },
-  'us-west-2': {
-    'deepseek.v3.2': { input: 0.62, output: 1.85 },
-    'deepseek.v3-v1': { input: 0.58, output: 1.68 },
-  },
+  'us-east-1': US_RUNTIME_RATES,
+  'us-east-2': US_RUNTIME_RATES,
+  'us-gov-east-1': GOV_GPT_OSS_RATES,
+  'us-gov-west-1': GOV_GPT_OSS_RATES,
+  'us-west-2': US_RUNTIME_RATES,
 };
-
-// Families whose complete region map replaces the shared regional tables.
-const MODEL_REGION_PRICING: [string, Record<string, Record<string, BedrockPricing>>][] = [
-  ['openai.gpt-oss-', GPT_OSS_REGION_PRICING],
-  ['deepseek.v3', DEEPSEEK_V3_REGION_PRICING],
-];
 
 const AP_NORTHEAST_1_AND_SA_EAST_1_PRICING: Record<string, BedrockPricing> = {
   'zai.glm-5': { input: 1.2, output: 3.84 },
@@ -512,42 +460,34 @@ export function getBedrockPricing(
   if (normalizedModelId.includes('zai.glm-5.3')) {
     return undefined;
   }
-  const familyRegionPricing = MODEL_REGION_PRICING.find(([prefix]) =>
-    normalizedModelId.includes(prefix),
-  )?.[1];
-  if (familyRegionPricing && region) {
-    const pricing = familyRegionPricing[region.toLowerCase()];
-    if (!pricing) {
-      return undefined;
-    }
-    for (const [modelPrefix, modelPricing] of Object.entries(pricing)) {
-      if (normalizedModelId.includes(modelPrefix)) {
-        return modelPricing;
+  function lookup(rates: Record<string, BedrockPricing>) {
+    for (const [prefix, price] of Object.entries(rates)) {
+      if (normalizedModelId.includes(prefix)) {
+        return price;
       }
     }
     return undefined;
   }
 
-  const regionPricing = getBedrockRegionPricing(normalizedModelId, region);
-  if (regionPricing) {
-    for (const [modelPrefix, pricing] of Object.entries(regionPricing)) {
-      if (normalizedModelId.includes(modelPrefix)) {
-        return pricing;
-      }
-    }
-    if (
-      BEDROCK_REGION_PRICING_MODEL_PREFIXES.some((prefix) => normalizedModelId.includes(prefix))
-    ) {
-      return undefined;
-    }
+  if (
+    region &&
+    (normalizedModelId.includes('openai.gpt-oss-') || normalizedModelId.includes('deepseek.v3'))
+  ) {
+    const rates = RUNTIME_REGION_RATES[region.toLowerCase()];
+    return rates && lookup(rates);
   }
 
-  for (const [modelPrefix, pricing] of Object.entries(BEDROCK_PRICING)) {
-    if (normalizedModelId.includes(modelPrefix)) {
-      return pricing;
+  const regional = getBedrockRegionPricing(normalizedModelId, region);
+  if (regional) {
+    const rate = lookup(regional);
+    if (
+      rate ||
+      BEDROCK_REGION_PRICING_MODEL_PREFIXES.some((prefix) => normalizedModelId.includes(prefix))
+    ) {
+      return rate;
     }
   }
-  return undefined;
+  return lookup(BEDROCK_PRICING);
 }
 
 export function selectBedrockTokenRates(
