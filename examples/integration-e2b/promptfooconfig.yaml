@@ -4,7 +4,7 @@ description: 'E2B Code Eval'
 prompts: file://code_generation_prompt_fs.txt
 
 providers:
-  - openai:gpt-4.1
+  - openai:gpt-6.1-terra
 
 tests:
   - vars:

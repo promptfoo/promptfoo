@@ -110,7 +110,7 @@ defaultTest:
         id: transformers:feature-extraction:Xenova/all-MiniLM-L6-v2
 
 providers:
-  - openai:gpt-4o-mini
+  - openai:gpt-6-luna
 
 tests:
   - vars:

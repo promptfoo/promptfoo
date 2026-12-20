@@ -8,11 +8,11 @@ prompts:
     label: knowledge_base_query
 
 providers:
-  - id: openai:gpt-4o
+  - id: openai:gpt-6.1-terra
     label: 4o
     prompts:
       - content_generation
-  - id: openai:gpt-4.1-mini
+  - id: openai:gpt-6-luna
     label: '3.5'
     prompts:
       - knowledge_base_query

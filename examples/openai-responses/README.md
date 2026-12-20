@@ -1,6 +1,6 @@
 # openai-responses (OpenAI Responses API Examples)
 
-On the OpenAI API, short provider IDs such as `openai:gpt-4.1`, `openai:gpt-5.4`, and `openai:gpt-6-sol` select Responses by default. To choose the endpoint explicitly, use `openai:responses:<model>` for Responses or `openai:chat:<model>` for Chat Completions. See the [OpenAI provider guide](https://www.promptfoo.dev/docs/providers/openai/).
+On the OpenAI API, short provider IDs such as `openai:gpt-6.1-terra`, `openai:gpt-5.4`, and `openai:gpt-6-sol` select Responses by default. To choose the endpoint explicitly, use `openai:responses:<model>` for Responses or `openai:chat:<model>` for Chat Completions. See the [OpenAI provider guide](https://www.promptfoo.dev/docs/providers/openai/).
 
 You can run this example with:
 

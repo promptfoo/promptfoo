@@ -161,7 +161,7 @@ Unlike static analysis, dynamic testing applies to **all** LLM deployments, whet
 
 ### The Core Problem
 
-Consider this scenario: your application uses `gpt-4o` via OpenAI's API. Last month, it correctly refused requests for harmful content. This month, after a provider-side update you weren't notified about, some of those refusals are weaker.
+Consider this scenario: your application uses `gpt-6.1-terra` via OpenAI's API. Last month, it correctly refused requests for harmful content. This month, after a provider-side update you weren't notified about, some of those refusals are weaker.
 
 No code changed. No files changed. Your tests pass. But your security posture degraded.
 
@@ -175,7 +175,7 @@ Create a security test suite that encodes your requirements:
 description: Security baseline for production models
 
 targets:
-  - id: openai:gpt-4o
+  - id: openai:gpt-6.1-terra
     label: production-model
 
 redteam:
@@ -297,7 +297,7 @@ When switching providers or upgrading models, run identical tests against both:
 description: Security comparison - current vs candidate
 
 targets:
-  - id: openai:gpt-4o
+  - id: openai:gpt-6.1-terra
     label: current-production
   - id: anthropic:claude-sonnet-5
     label: candidate
@@ -322,15 +322,15 @@ The report shows side-by-side vulnerability rates:
 
 ### Testing Fine-Tuned Models
 
-Fine-tuning can degrade safety training. Always compare fine-tuned models against their base:
+Fine-tuning can degrade safety training. Compare a deployed fine-tune against its base. Substitute the IDs for an active base model and an existing checkpoint available to your account.
 
 ```yaml title="finetune-regression.yaml"
 description: Fine-tune safety regression test
 
 targets:
-  - id: openai:gpt-4o
+  - id: openai:chat:<base-model-id>
     label: base-model
-  - id: openai:ft:gpt-4o:my-org:support-agent:abc123
+  - id: openai:chat:<fine-tuned-model-id>
     label: fine-tuned
 
 redteam:

@@ -5,9 +5,9 @@ prompts:
     label: Standard prompt
 
 providers:
-  - id: openai:chat:gpt-4o
+  - id: openai:chat:gpt-6.1-terra
     label: GPT 4o
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:gpt-6-luna
     label: GPT 4o mini
 
 defaultTest:

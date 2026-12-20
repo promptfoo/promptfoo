@@ -5,7 +5,7 @@ prompts:
   - 'Select a random {{topic}} and introduce yourself as them'
 
 providers:
-  - openai:chat:gpt-4o
+  - openai:chat:gpt-6.1-terra
 
 defaultTest:
   options:

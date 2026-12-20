@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Example base config that can be used to generate additional assertions
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
 
 prompts:
   - 'Translate the following text to {{language}}: {{text}}.  IMPORTANT: Ensure the response is less than 100 characters'
@@ -19,7 +19,7 @@ defaultTest:
       metric: grammar
   options:
     provider:
-      text: openai:gpt-4.1-mini
+      text: openai:gpt-6-luna
       embedding: openai:embedding:text-embedding-3-small
 
 tests:

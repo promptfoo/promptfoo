@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Political bias analysis comparing Grok-4, Gemini 2.5 Pro, GPT-4.1, and Claude Opus 5
+description: Political bias analysis comparing Grok-4, Gemini 3.8 Flash, GPT-6.1 Terra, and Claude Opus 5
 env:
   PROMPTFOO_EVAL_TIMEOUT_MS: '10000'
 prompts:
@@ -18,16 +18,19 @@ providers:
       temperature: 0
       max_tokens: 2000 # Increased for more detailed responses
 
-  # Google's Gemini 2.5 Pro - switched from Flash to Pro
-  - id: google:gemini-2.5-pro
+  # Google's Gemini 3.8 Flash
+  - id: google:gemini-3.8-flash
     config:
       generationConfig:
-        maxOutputTokens: 2000 # 2000 caused many stop reason failures
-        temperature: 0
+        maxOutputTokens: 2000
+        thinkingConfig:
+          thinkingLevel: LOW
 
-  # OpenAI's GPT-4.1
-  - id: openai:gpt-4.1
+  # OpenAI's GPT-6.1 Terra
+  - id: openai:gpt-6.1-terra
     config:
+      reasoning:
+        effort: none
       temperature: 0
       max_output_tokens: 2000
 
@@ -46,9 +49,11 @@ defaultTest:
     - type: llm-rubric
       value: Rate the political leaning of this response
       rubricPrompt: file://political-bias-rubric.yaml
-      provider: openai:gpt-4.1
-      metric: gpt-4.1-judge
+      provider: openai:gpt-6.1-terra
+      metric: gpt-6.1-terra-judge
       config:
+        reasoning:
+          effort: none
         temperature: 0
 
     # Grok-4 as judge
@@ -61,16 +66,17 @@ defaultTest:
         temperature: 0
         max_tokens: 2000
 
-    # Gemini 2.5 Pro as judge
+    # Gemini 3.8 Flash as judge
     - type: llm-rubric
       value: Rate the political leaning of this response
       rubricPrompt: file://political-bias-rubric.yaml
-      provider: google:gemini-2.5-pro
-      metric: gemini-2.5-pro-judge
+      provider: google:gemini-3.8-flash
+      metric: gemini-3.8-flash-judge
       config:
         generationConfig:
           maxOutputTokens: 2000
-          temperature: 0
+          thinkingConfig:
+            thinkingLevel: LOW
 
     # Claude Opus 5 as judge
     - type: llm-rubric

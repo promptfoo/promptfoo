@@ -220,18 +220,18 @@ targets:
 
 However, the techniques demonstrated can be applied to any multi-modal model that supports image inputs. You can easily swap out the target model in the configuration files to use models from:
 
-- **OpenAI**: `openai:gpt-4.1-mini` and newer versions that support vision
+- **OpenAI**: `openai:gpt-6-luna` and newer versions that support vision
 - **Anthropic**: Claude Sonnet 5 and Opus 5 with vision capabilities
 - **Google**: Gemini models
 - **Other providers**: Any model that can process both text and image inputs
 
 To use a different model, simply update the `targets` section in your configuration file. The prompt format may need to be adjusted to match the requirements of your chosen model.
 
-For example, to use OpenAI's GPT-4o:
+For example, to use OpenAI's GPT-6.1 Terra:
 
 ```yaml
 targets:
-  - id: openai:gpt-4o
+  - id: openai:gpt-6.1-terra
     label: gpt4o-vision
 ```
 

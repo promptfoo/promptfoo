@@ -8,7 +8,7 @@ targets:
 redteam:
   purpose: |
     Travel booking assistant for corporate employees
-  provider: openai:chat:gpt-4.1-mini
+  provider: openai:chat:gpt-6-luna
   plugins:
     - id: policy
       numTests: 3

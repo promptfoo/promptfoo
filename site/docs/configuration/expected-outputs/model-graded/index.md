@@ -296,7 +296,7 @@ In practice this means the following config generates responses **and** grades t
 
 ```yaml
 defaultTest:
-  provider: openai:gpt-4.1 # ← also becomes the judge when no grader is set
+  provider: openai:gpt-6.1-terra # ← also becomes the judge when no grader is set
 tests:
   - assert:
       - type: llm-rubric
@@ -308,7 +308,7 @@ To use a dedicated judge while still pinning the target, set `defaultTest.option
 
 ```yaml
 defaultTest:
-  provider: openai:gpt-4.1 # target model
+  provider: openai:gpt-6.1-terra # target model
   options:
     provider: openai:gpt-6-sol # explicit judge — takes precedence over the fallback
 ```
@@ -325,7 +325,7 @@ defaultTest:
 
 ```yaml
 providers:
-  - openai:gpt-4.1 # target
+  - openai:gpt-6.1-terra # target
 defaultTest:
   options:
     provider: openai:gpt-6-astra # judge

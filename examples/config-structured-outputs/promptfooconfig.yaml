@@ -54,10 +54,10 @@ prompts:
 
 providers:
   # OpenAI with structured outputs (response_format)
-  - openai:chat:gpt-4o-mini
+  - openai:chat:gpt-6-luna
 
   # Azure OpenAI with structured outputs (response_format)
-  - id: azure:chat:gpt-4o-2024-08-06
+  - id: azure:chat:gpt-6.1-terra
     config:
       apiHost: 'YOUR_ORG.openai.azure.com'
       apiVersion: '2024-08-01-preview'

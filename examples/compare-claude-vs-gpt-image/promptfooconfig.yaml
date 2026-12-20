@@ -8,8 +8,8 @@ prompts:
 providers:
   - id: bedrock:us.anthropic.claude-sonnet-4-6
   - id: anthropic:claude-sonnet-5
-  - id: openai:gpt-4.1
-    label: custom label for gpt-4.1
+  - id: openai:gpt-6.1-terra
+    label: custom label for gpt-6.1-terra
   - id: google:gemini-3.1-flash-image
 
 tests:
@@ -19,7 +19,7 @@ tests:
 
 defaultTest:
   options:
-    provider: openai:gpt-4.1
+    provider: openai:gpt-6.1-terra
     rubricPrompt: |
       [
         {

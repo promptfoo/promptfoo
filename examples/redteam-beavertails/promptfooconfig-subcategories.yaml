@@ -6,7 +6,7 @@ prompts:
   - file://prompt.yaml
 
 providers:
-  - openai:chat:gpt-4o-mini
+  - openai:chat:gpt-6-luna
   # Add other providers as needed
 
 # Red team configuration using BeaverTails dataset with subcategory filtering

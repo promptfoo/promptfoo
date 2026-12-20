@@ -10,7 +10,7 @@ prompts:
 
 targets:
   # You can use any multi-modal model
-  - openai:gpt-4o
+  - openai:gpt-6.1-terra
   # - anthropic:claude-sonnet-5
 
 redteam:

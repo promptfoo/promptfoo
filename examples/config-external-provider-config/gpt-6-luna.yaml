@@ -1,5 +1,6 @@
-id: 'openai:chat:gpt-4.1-mini'
+id: 'openai:chat:gpt-6-luna'
 config:
+  reasoning_effort: none
   functions:
     [
       {

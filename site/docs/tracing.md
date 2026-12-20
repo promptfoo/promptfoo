@@ -116,21 +116,21 @@ by the grader appears in a child span. See [`is-refusal`](/docs/configuration/ex
 
 ### Example Trace Output
 
-Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-4.1-mini` on OpenAI shows `responses`.
+Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-6-luna` on OpenAI shows `responses`.
 
 ```
-Span: chat gpt-4.1-mini
+Span: chat gpt-6-luna
 ├─ gen_ai.provider.name: openai
 ├─ openai.api.type: responses
 ├─ gen_ai.operation.name: chat
-├─ gen_ai.request.model: gpt-4.1-mini
+├─ gen_ai.request.model: gpt-6-luna
 ├─ gen_ai.request.max_tokens: 1000
 ├─ gen_ai.request.temperature: 0.7
 ├─ gen_ai.usage.input_tokens: 150
 ├─ gen_ai.usage.output_tokens: 85
 ├─ promptfoo.usage.total_tokens: 235
 ├─ gen_ai.response.finish_reasons: ["stop"]
-├─ promptfoo.provider.id: openai:gpt-4.1-mini
+├─ promptfoo.provider.id: openai:gpt-6-luna
 └─ promptfoo.test.index: 0
 ```
 
@@ -870,7 +870,7 @@ Example trace summary provided to an attacker:
 Trace 0af76519 • 5 spans
 
 Execution Flow:
-1. [1.2s] chat gpt-4.1-mini (internal) | model=gpt-4.1-mini
+1. [1.2s] chat gpt-6-luna (internal) | model=gpt-6-luna
 2. [300ms] guardrail.check (internal) | tool=content-filter
 3. [150ms] execute_tool search (internal) | tool=search
 4. [50ms] guardrail.check (internal) | ERROR: Rate limit exceeded
