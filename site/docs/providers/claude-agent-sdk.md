@@ -259,6 +259,8 @@ Control Claude Agent SDK's permissions for modifying files and running system co
 
 Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is omitted, including with SDK 0.3.286 and later. Set `permission_mode: auto` to opt into automatic permission classification.
 
+With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check is unavailable. If the SDK marks the turn as an error, Promptfoo returns a provider error and skips the response cache. Check `metadata.permissionDenials` for `auto_mode_unchecked` to see which calls could not be checked.
+
 | Mode                | Description                                                           |
 | ------------------- | --------------------------------------------------------------------- |
 | `default`           | Standard permissions                                                  |
@@ -389,6 +391,12 @@ providers:
 
       strict_mcp_config: true # Only use configured servers (true by default)
 ```
+
+Starting with SDK 0.3.333, Claude Code reads MCP server configuration over stdin by default.
+If you use `path_to_claude_code_executable` or `spawn_claude_code_process`, use Claude Code
+2.1.326 or newer with MCP servers, or switch to the bundled executable. Older versions fail at
+startup. Avoid `--sdk-url` with sensitive MCP settings because it forces the SDK to put server
+headers and environment variables on the command line, where other users may see them.
 
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`

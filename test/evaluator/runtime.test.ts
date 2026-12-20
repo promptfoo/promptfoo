@@ -168,7 +168,10 @@ it('resumes an in-memory evaluation without repeating completed calls or leaving
     evaluation,
   );
   await expectDeadlineReleased();
-  expect(target.callApi.mock.calls[0][1]?.evaluationId).toBe('in-memory-eval');
+  expect(target.callApi.mock.calls[0][1]).toMatchObject({
+    evaluationId: 'in-memory-eval',
+    evaluationPersisted: false,
+  });
   expect(runtime.createResultWriters).toHaveBeenCalledWith('in-memory.jsonl', { append: false });
   expect(evaluation.prompts).toHaveLength(1);
   expect(evaluation.results).toMatchObject([{ success: true, testIdx: 0, promptIdx: 0 }]);
