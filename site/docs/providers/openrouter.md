@@ -16,12 +16,14 @@ description: 'Find new models in the OpenRouter catalog, choose the right API en
 
 Prefix any Chat Completions ID in [OpenRouter’s catalog](https://openrouter.ai/models?order=newest) with `openrouter:`. Keep aliases (`~`) and suffixes (`:free`) intact. For repeatable comparisons, use a versioned ID.
 
-List the 20 newest chat IDs with text-only output with [jq](https://jqlang.org/).
+Check the catalog’s `expiration_date` and the [provider endpoints for the exact ID](https://openrouter.ai/api/v1/models/google/gemini-helium/endpoints). An empty endpoint list means no public route was advertised. Dates can differ by variant and from the original developer’s API.
+
+Use [jq](https://jqlang.org/) to list the 20 newest text-output chat IDs with no announced expiration.
 
 ```sh
 curl -fsSL 'https://openrouter.ai/api/v1/models?output_modalities=all' |
   jq -r '[.data[] | select(.endpoints | index("/api/v1/chat/completions"))
-                  | select(.architecture.output_modalities == ["text"])]
+                  | select(.architecture.output_modalities == ["text"] and .expiration_date == null)]
          | sort_by(-.created) | .[:20][] | "openrouter:" + .id'
 ```
 
@@ -121,6 +123,41 @@ prompts:
 
 Promptfoo requests JSON by default. To get timestamps, choose a model that supports `verbose_json` in the [transcription catalog](https://openrouter.ai/api/v1/audio/transcriptions/models) and set `timestamp_granularities: [word]`.
 
+### Rerank documents
+
+Use the [HTTP provider](./http.md) for [OpenRouter Rerank](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/rag). This example checks whether the highest-scoring document has index 1. Document indices start at zero.
+
+```yaml
+providers:
+  - id: https://openrouter.ai/api/v1/rerank
+    label: Cohere Rerank 5 Fast via OpenRouter
+    config:
+      method: POST
+      headers:
+        Authorization: 'Bearer {{env.OPENROUTER_API_KEY}}'
+        Content-Type: application/json
+      body:
+        model: cohere/rerank-5-fast
+        query: '{{prompt}}'
+        documents:
+          - 'To cancel a subscription, open Settings and choose Billing.'
+          - 'To recover a forgotten password, use the reset link on the sign-in page.'
+        top_n: 1
+      transformResponse: json.results
+
+prompts:
+  - '{{question}}'
+
+tests:
+  - vars:
+      question: How do I get back into my account if I forgot my password?
+    assert:
+      - type: javascript
+        value: |
+          const ranked = typeof output === 'string' ? JSON.parse(output) : output;
+          return ranked.length === 1 && ranked[0].index === 1 && Number.isFinite(ranked[0].relevance_score);
+```
+
 ## Structured content parts
 
 Some models return OpenAI-style structured content instead of a plain string — that is,
@@ -150,11 +187,11 @@ For models that accept `reasoning_effort`, set it in the provider config. For mo
 
 For multi-turn GPT-6 Chat requests, OpenRouter supports changing effort through a [`configuration_update` on an empty system or developer message](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/model-migrations/gpt-6#chat-completions-api). This extension is specific to OpenRouter.
 
-Some models like Gemini 2.5 Pro include thinking tokens in their responses. You can control whether these are shown using the `showThinking` parameter:
+When an upstream returns reasoning text, set `showThinking: false` to exclude it from the output.
 
 ```yaml
 providers:
-  - id: openrouter:google/gemini-2.5-pro
+  - id: openrouter:google/gemini-helium
     config:
       showThinking: false # Hide thinking content from output (default: true)
 ```

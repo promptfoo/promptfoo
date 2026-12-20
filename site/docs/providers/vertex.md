@@ -214,7 +214,7 @@ For both models, use `config.region: global` or an enabled US/EU multi-region en
 - `vertex:claude-opus-4-5@20251101` - Claude 4.5 Opus, existing customers only. Google plans to [shut it down on January 22, 2027](https://docs.cloud.google.com/gemini/platform/models/deprecations/partner-models#opus-4-5).
 - `vertex:claude-haiku-4-5@20251001` - Claude 4.5 Haiku for lower-latency use cases
 
-**Claude 4:**
+[Anthropic marks these Claude 4 IDs as deprecated on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed). Check Google’s schedule for shutdown dates.
 
 - `vertex:claude-opus-4-1@20250805` - Claude 4.1 Opus
 - `vertex:claude-opus-4@20250514` - Claude 4 Opus for coding and agent capabilities

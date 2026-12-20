@@ -69,7 +69,7 @@ defaultTest:
 
 ### Image Generation
 
-The `alibaba` provider does not call image-generation endpoints. To use models such as `qwen-image-plus`, configure the [HTTP provider](/docs/providers/http/) for [Alibaba's image API](https://www.alibabacloud.com/help/en/model-studio/qwen-image-api).
+The `alibaba` provider does not call image-generation endpoints. To use models such as `qwen-image-3.0`, configure the [HTTP provider](/docs/providers/http/) for [Alibaba's image API](https://www.alibabacloud.com/help/en/model-studio/qwen-image-api).
 
 ## Additional Configuration
 

@@ -1634,6 +1634,8 @@ InvokeModel accepts `service_tier` for Kimi but omits cost estimates for these p
 When using [Kimi K3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3.html)
 on Converse, check AWS's document input limits and remove reasoning blocks from earlier turns.
 
+The table includes [Legacy models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) for existing deployments. Check the model card and Region for access and pricing. GLM 5, Kimi K2.5 and Ministral 3 reach end of life on April 25, 2027 in affected Regions. Gemma 3, Palmyra X4/X5, MiniMax M2 and Nemotron Nano v2 also have Legacy restrictions.
+
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Z.AI GLM        | `zai.glm-5`, `zai.glm-4.7`, `zai.glm-4.7-flash`                                                                           |

@@ -180,7 +180,7 @@ Use a versioned ID to keep comparisons consistent when aliases change.
 
 #### Legacy models
 
-Mistral lists Codestral, Medium 3.5, and Large 3 as deprecated. Promptfoo keeps historical rates for older snapshots such as `mistral-large-2512`.
+[Mistral](https://docs.mistral.ai/llms/models/llms.txt) retires Codestral 2508 and `codestral-latest` on December 31, 2026. Medium 3.5, `mistral-medium-latest` and Large 3 retire on April 30, 2027. Check fill-in-the-middle support before switching a Codestral workload. Promptfoo keeps historical rates for older snapshots such as `mistral-large-2512`.
 
 ### Embedding Models
 

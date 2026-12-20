@@ -37,11 +37,12 @@ Provider config values take precedence over environment variables.
 
 ## Models
 
-| Model ID                     | Input               | Context window   |
-| ---------------------------- | ------------------- | ---------------- |
-| `abliterated-model-large-v2` | Text                | 1,000,000 tokens |
-| `abliterated-model-large`    | Text                | 1,000,000 tokens |
-| `abliterated-model`          | Text, images, video | 262,144 tokens   |
+| Model ID                               | Input        | Context window   |
+| -------------------------------------- | ------------ | ---------------- |
+| `abliterated-model-large-v2`           | Text         | 1,000,000 tokens |
+| `abliterated-model-large-flash-v2`     | Text, images | 1,048,576 tokens |
+| `abliterated-model-large` (deprecated) | Text         | 1,000,000 tokens |
+| `abliterated-model`                    | Text, images | 262,144 tokens   |
 
 Large V2 is based on GLM-5.3. Context windows include input and output tokens.
 See Abliteration's [model reference](https://docs.abliteration.ai/models)
@@ -110,8 +111,7 @@ configuration as the [OpenAI provider](/docs/providers/openai/).
 
 ## Multimodal Example
 
-Use `abliterated-model` for images and video. Both large models accept text
-only. This image example disables reasoning with `none`.
+Use `abliterated-model-large-flash-v2` for image inputs when listed for your account. This image example disables reasoning with `none`.
 
 ```json title="prompt.json"
 [
@@ -136,7 +136,7 @@ prompts:
   - file://prompt.json
 
 providers:
-  - id: abliteration:abliterated-model
+  - id: abliteration:abliterated-model-large-flash-v2
     config:
       reasoning_effort: none
       temperature: 0.2
