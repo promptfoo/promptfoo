@@ -90,6 +90,8 @@ export interface CallApiContextParams {
   debug?: boolean;
   /** True for assertion-grader calls, independent of the prompt label. */
   isGrading?: boolean;
+  /** Whether media evidence was selected for this grading call, before provider formatting. */
+  hasGradingMedia?: boolean;
   // This was added so we have access to the grader inside the provider.
   // Vars and prompts should be access using the arguments above.
   test?: AtomicTestCase;
