@@ -16,15 +16,7 @@ description: Use MiniMax M4, M4 Highspeed, and M3.1 Flash in Promptfoo. Configur
 
 ## Configuration
 
-Set `reasoning_effort` to choose how deeply M4 reasons. To grade only the final answer, set `showThinking: false`.
-
-```yaml
-providers:
-  - id: minimax:MiniMax-M4
-    config:
-      reasoning_effort: high
-      showThinking: false
-```
+Use `minimax:<model>`. To grade only the final answer, set `showThinking: false` as in the [example below](#example-usage).
 
 ### Configuration Options
 
@@ -43,7 +35,7 @@ MiniMax also hosts DeepSeek V4.1 Flash as `minimax:DeepSeek-Flash`. Promptfoo us
 
 ### MiniMax-M3 (Default)
 
-The shorthand `minimax:` still selects `MiniMax-M3`. Promptfoo accounts for M3's higher rates above 512,000 input tokens and for `service_tier: priority`.
+The shorthand `minimax:` selects `MiniMax-M3`. Promptfoo accounts for M3's higher rates above 512,000 input tokens and for `service_tier: priority`.
 
 ### MiniMax-M2.7
 

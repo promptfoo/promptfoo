@@ -17,21 +17,7 @@ keywords:
 
 # Mistral AI
 
-Use `mistral:<model-id>` to call the [Mistral chat API](https://docs.mistral.ai/api/). For example, compare the two [Mistral 5 public previews](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview) with a single prompt.
-
-```yaml title="promptfooconfig.yaml"
-providers:
-  - mistral:mistral-5-0-nano
-  - mistral:mistral-5-0-flash
-prompts:
-  - 'Translate "{{word}}" into French. Return only the translation.'
-tests:
-  - vars:
-      word: apple
-    assert:
-      - type: icontains
-        value: pomme
-```
+Use `mistral:<model-id>` to call the [Mistral chat API](https://docs.mistral.ai/api/). Try `mistral:mistral-5-0-flash` for coding or `mistral:mistral-5-0-nano` for lower-cost evals.
 
 ## API Key
 
@@ -175,7 +161,7 @@ Promptfoo forwards the ID to Mistral even when it warns that the model is unknow
 
 #### Current Models
 
-Mistral 5 Nano and Flash accept text and images, support tools and structured outputs, and have a 1M-token context window. Nano has lower token prices. Flash is designed for coding and agent tasks. For long reasoning responses, raise `max_tokens` above Promptfoo's default of 1,024.
+The [Mistral 5 Nano and Flash previews](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview) support images, tools, structured outputs, and a 1M-token context window. For longer responses, raise `max_tokens` above Promptfoo's default of 1,024.
 
 Mistral also hosts third-party models, including `mistral:zai-glm-5-4`, `mistral:zai-glm-5-3`, `mistral:zai-glm-5-3-flash`, and `mistral:deepseek-v4-1-flash-1017`.
 
@@ -194,7 +180,7 @@ Use a versioned ID to keep comparisons consistent when aliases change.
 
 #### Legacy models
 
-Mistral lists Codestral, Medium 3.5, and Large 3 as deprecated. Promptfoo keeps historical rates for older snapshots such as `mistral-large-2512`. Check the [catalog](https://docs.mistral.ai/models) for retirement dates.
+Mistral lists Codestral, Medium 3.5, and Large 3 as deprecated. Promptfoo keeps historical rates for older snapshots such as `mistral-large-2512`.
 
 ### Embedding Models
 
@@ -483,9 +469,9 @@ providers:
 
 ### Cost Management
 
-Promptfoo estimates costs at [standard USD prices](https://docs.mistral.ai/inference/pricing?currency=usd), excluding regional surcharges. It applies the cached input price when available and when Mistral reports `usage.prompt_tokens_details.cached_tokens`.
+Promptfoo uses [standard USD rates](https://docs.mistral.ai/inference/pricing?currency=usd), including published discounts for `usage.prompt_tokens_details.cached_tokens`. Estimates exclude regional surcharges.
 
-To price an unlisted model or override the defaults, set `inputCost` and `outputCost` in USD per token, or set `cost` for both. Overriding the input rate also changes the cached input rate unless you set `cacheReadCost`.
+Set `inputCost` and `outputCost` in USD per token or use `cost` for both. A custom input rate also applies to cache reads unless you set `cacheReadCost`.
 
 For [Voxtral Small](https://docs.mistral.ai/models/voxtral-small-25-07), Promptfoo adds audio charges when Mistral reports `usage.prompt_audio_seconds`. Overrides apply only to the token charges.
 

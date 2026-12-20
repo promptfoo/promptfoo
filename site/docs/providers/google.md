@@ -11,7 +11,7 @@ If you are using Vertex AI instead of Google AI Studio, see the [`vertex` provid
 
 ## Choosing a Gemini text API
 
-Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash` and the [Gemini 4 text models](#gemini-4), including `gemini-helium`, Promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
+Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash` and the [Gemini 4 text models](#gemini-4), promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
 
 | Provider ID                            | API selection                                                                                           |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -353,7 +353,7 @@ tests:
 | `choice`      | Map of 2–255 option keys to descriptions            | `choice` is the selected key. `probabilities` gives the probability of each option.                                 |
 | `score`       | Array of 2–255 descriptions, lowest level first     | `score` is the probability-weighted average of the zero-based level indices. `legend` maps indices to descriptions. |
 
-You can still use `google:decisions:gemini-decision-1`, which limits `noul` to 0.01–0.99. Decision 2 also changes how score confidence is calibrated. [Recheck thresholds when migrating](https://aistudio.google.com/docs/decisions-api#calibration-migration).
+`google:decisions:gemini-decision-1` limits `noul` to 0.01–0.99. Decision 2 calibrates score confidence differently, so [recheck thresholds when migrating](https://aistudio.google.com/docs/decisions-api#calibration-migration).
 
 Every answer includes `confidence`. A score also includes its per-level `probabilities`. To evaluate all three question types in one request, run the [product inspection example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-decisions).
 
@@ -515,7 +515,9 @@ providers:
           thinkingLevel: MINIMAL
 ```
 
-Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rejects penalties and multiple candidates, so promptfoo removes these parameters. Use a thinking level from the table. Numeric thinking budgets are unsupported. Helium succeeds Hydrogen and adds `MINIMAL` for low-latency calls. For PDF evals, Helium reads only the rendered page images by default. See [Google’s migration guide](https://aistudio.google.com/docs/whats-new-gemini-helium) for PDF and video processing options.
+Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rejects penalties and multiple candidates, so promptfoo removes these parameters. Numeric thinking budgets are unsupported.
+
+When [migrating from Hydrogen to Helium](https://aistudio.google.com/docs/whats-new-gemini-helium), check your PDF evals. By default, Helium reads only the rendered page images.
 
 `maxOutputTokens` limits thinking and the answer together, so a low limit can end a response with `MAX_TOKENS` before any answer text is produced. For Carbon and Argon, Google recommends raising limits below 32,768 to at least 32,768. Hard prompts can take several minutes on any Gemini 4 model, so Google recommends a client timeout of at least 15 minutes, which you can set with `REQUEST_TIMEOUT_MS=900000`.
 
@@ -525,7 +527,7 @@ For Vertex AI, including the allowlisted Carbon, Neon, and Argon Cyber Permissiv
 
 ### Music generation
 
-Use `google:lyria-4` with a paid Gemini API key to generate music from a text prompt. Promptfoo returns the song in `audio` and estimates $0.10 per generated song. Set `REQUEST_TIMEOUT_MS=300000` to allow five minutes for a full song. [Lyria music generation guide](https://aistudio.google.com/docs/music-generation?generate-content=true)
+Use [`google:lyria-4`](https://aistudio.google.com/docs/music-generation?generate-content=true) with a paid Gemini API key to generate music from text. Promptfoo returns `audio` and estimates $0.10 per song. Set `REQUEST_TIMEOUT_MS=300000` to allow five minutes per request.
 
 ### Text-to-speech
 
@@ -769,13 +771,13 @@ providers:
           thinkingLevel: MEDIUM # LOW, MEDIUM, or HIGH
 ```
 
-| Level   | Description                                                                    |
-| ------- | ------------------------------------------------------------------------------ |
-| MINIMAL | Fewest tokens. Supported by Helium and selected Flash models.                  |
-| LOW     | Fewer tokens. Suitable for simpler tasks.                                      |
-| MEDIUM  | Balanced approach for moderate complexity.                                     |
-| HIGH    | More tokens for deep reasoning.                                                |
-| XHIGH   | Most tokens for the hardest problems. Supported by Helium, Hydrogen, and Neon. |
+| Level   | Description                                                                       |
+| ------- | --------------------------------------------------------------------------------- |
+| MINIMAL | Fewest tokens. Supported by Helium and selected Flash models.                     |
+| LOW     | Fewer tokens. Suitable for simpler tasks.                                         |
+| MEDIUM  | Balanced approach for moderate complexity.                                        |
+| HIGH    | More tokens for deep reasoning.                                                   |
+| XHIGH   | Most tokens for complex problems. Supported by Gemini Helium, Hydrogen, and Neon. |
 
 Defaults vary by model: Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash default to `MEDIUM`, Gemini 3.5 Flash-Lite defaults to `MINIMAL`, and Gemini 3.1 Pro defaults to `HIGH`.
 

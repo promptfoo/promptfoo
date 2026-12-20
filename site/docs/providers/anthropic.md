@@ -56,7 +56,7 @@ This also enables [model-graded assertions](#model-graded-tests) such as `llm-ru
 
 ## Models
 
-Use `anthropic:messages:<model-id>` with the exact ID from [Anthropic's model catalog](https://platform.claude.com/docs/en/models/overview). Promptfoo also accepts the shorthand `anthropic:claude-opus-5-5`. New Claude IDs can be used before Promptfoo has pricing or model-specific request settings for them.
+Use `anthropic:messages:<model-id>` with an ID from [Anthropic's catalog](https://platform.claude.com/docs/en/models/overview). Shorthand IDs such as `anthropic:claude-opus-5-5` also work. New models may lack price estimates and model-specific defaults.
 
 | Model                                                                | Provider ID                            |
 | -------------------------------------------------------------------- | -------------------------------------- |
@@ -66,7 +66,7 @@ Use `anthropic:messages:<model-id>` with the exact ID from [Anthropic's model ca
 | [Claude Fable 5.2](#claude-fable-52-and-mythos-52)                   | `anthropic:messages:claude-fable-5-2`  |
 | [Claude Mythos 5.2](#claude-fable-52-and-mythos-52) (limited access) | `anthropic:messages:claude-mythos-5-2` |
 
-From Claude 4.6 onward, dateless IDs identify [pinned model versions](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions). Don't append `-latest`. For older models, check Anthropic's catalog for any supported alias.
+From Claude 4.6 onward, dateless IDs identify [pinned model versions](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions). Don't append `-latest`.
 
 ### Retired on the Anthropic API
 
@@ -77,17 +77,17 @@ If you get `404 not_found_error`, check your organization's access and [Anthropi
 
 ### Cross-Platform Model Availability
 
-Use the ID and endpoint for your platform. For example, the same Opus 5.5 model uses the following provider IDs in Promptfoo.
+Opus 5.5 uses different IDs across platforms.
 
-| Platform                                                        | Example provider ID                                                               |
-| --------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Anthropic                                                       | `anthropic:messages:claude-opus-5-5`                                              |
-| [Microsoft Foundry](/docs/providers/azure/#using-claude-models) | `anthropic:messages:claude-opus-5-5` if the deployment is named `claude-opus-5-5` |
-| [AWS Bedrock](/docs/providers/aws-bedrock/)                     | `bedrock:us.anthropic.claude-opus-5-5` for the US inference profile               |
-| [Google Vertex AI](/docs/providers/vertex/)                     | `vertex:claude-opus-5-5`                                                          |
-| [OpenRouter](/docs/providers/openrouter/)                       | `openrouter:anthropic/claude-opus-5.5`                                            |
+| Platform                                                        | Example provider ID                                 |
+| --------------------------------------------------------------- | --------------------------------------------------- |
+| Anthropic                                                       | `anthropic:messages:claude-opus-5-5`                |
+| [Microsoft Foundry](/docs/providers/azure/#using-claude-models) | `anthropic:messages:claude-opus-5-5`                |
+| [AWS Bedrock](/docs/providers/aws-bedrock/)                     | `bedrock:us.anthropic.claude-opus-5-5` (US profile) |
+| [Google Vertex AI](/docs/providers/vertex/)                     | `vertex:claude-opus-5-5`                            |
+| [OpenRouter](/docs/providers/openrouter/)                       | `openrouter:anthropic/claude-opus-5.5`              |
 
-For Foundry, set `config.apiBaseUrl` to your resource's Anthropic endpoint. Availability, supported request parameters, and retirement dates can differ by platform and region. Check the linked provider guides before migrating.
+On Foundry, use your deployment name for the model ID and set `config.apiBaseUrl` to your resource's Anthropic endpoint. Availability, parameters, and retirement dates vary by platform and region.
 
 ### Supported Parameters
 

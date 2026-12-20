@@ -1,11 +1,11 @@
 ---
 sidebar_label: Meta Model API
-description: Configure Meta's Model API to evaluate Muse reasoning models with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
+description: Configure Meta's Model API to evaluate Muse Wonder, Spark, and Ember with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
 ---
 
 # Meta Model API
 
-The [Meta Model API](https://dev.meta.ai/) serves Muse Wonder, Spark, and Ember through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
+The [Meta Model API](https://dev.meta.ai/) serves [Muse models](https://dev.meta.ai/docs/models) through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
 
 :::note
 
@@ -23,20 +23,13 @@ providers:
   - id: meta:muse-ember-1.1
 ```
 
-`meta:<model>` uses the [Responses API](#responses-api) by default. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api). If you omit the model, promptfoo uses `muse-spark-1.1`.
+`meta:<model>` uses the [Responses API](#responses-api) by default. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api).
 
 ## Available Models
 
-For a comparison on Meta's Responses API, use the following provider IDs.
+Use `meta:muse-wonder-1.0`, `meta:muse-spark-1.3`, or `meta:muse-ember-1.1`. If you omit the model ID, Promptfoo uses `muse-spark-1.1`.
 
-```yaml
-providers:
-  - meta:muse-wonder-1.0
-  - meta:muse-spark-1.3
-  - meta:muse-ember-1.1
-```
-
-See [Meta's models page](https://dev.meta.ai/docs/models) for input formats and availability. Meta retired the Spark `-contributor` API IDs on December 16, 2026. Remove that suffix to use standard pricing.
+Meta retired Spark's `-contributor` IDs on December 16, 2026. Remove the suffix to use standard pricing.
 
 [Muse Glimmer 1.5](https://dev.meta.ai/docs/muse-glimmer) is open-weight and isn't hosted by the Meta Model API. Use [`openrouter:meta/muse-glimmer-1.5`](./openrouter.md) or point [`openai:chat:<model>`](./openai.md) at your own compatible server. The `meta:` provider does not implement Meta's image, video, or voice generation endpoints.
 
@@ -67,9 +60,9 @@ On Chat Completions and Responses, promptfoo rejects `logprobs`, `n > 1`, `stop`
 
 ### Cost Tracking
 
-Promptfoo estimates token costs from [Meta's pricing](https://dev.meta.ai/docs/pricing-rate-limits), including cached input.
+Promptfoo applies [Meta's token prices](https://dev.meta.ai/docs/pricing-rate-limits) per request, including each call in a tool loop. Above 200,000 input tokens (including cache reads), Ember 1.0 bills the entire request at higher rates. [Ember 1.1](https://dev.meta.ai/docs/muse-ember) uses flat rates.
 
-For Ember 1.0, more than 200,000 input tokens, including cache reads, triggers higher rates for the entire request. Promptfoo prices each request in a tool loop separately. [Ember 1.1](https://dev.meta.ai/docs/muse-ember) has a flat rate. Override token prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` (USD per token) for custom rates. Token cost excludes web-search charges.
+Override prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` in USD per token. Estimates exclude web search charges.
 
 ## Responses API
 

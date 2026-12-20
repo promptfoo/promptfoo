@@ -1122,26 +1122,9 @@ providers:
 The `azure:chat:` provider only applies to Azure Claude deployments that expose the OpenAI-compatible chat-completions API. Some Azure AI Foundry models-as-a-service Claude deployments only support the Anthropic Messages API and return `api_not_supported` for chat completions; those deployments are not reachable via `azure:chat:`. Use Option 1 (the Anthropic Messages API endpoint) for them. The existing `isClaudeOpus47OrLater: true` option remains available for sampling compatibility only.
 :::
 
-These are examples of Claude model IDs on Azure AI Foundry. Check [Microsoft's retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` for deployments of the retired Sonnet 4.5.
+Azure AI Foundry model IDs include `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-haiku-5-5`. Anthropic hosts `claude-fable-5-2` and requires approval for `claude-mythos-5-2`.
 
-| Model                       | Description                                    |
-| --------------------------- | ---------------------------------------------- |
-| `claude-fable-5-2`          | Claude Fable 5.2 (hosted on Anthropic)         |
-| `claude-mythos-5-2`         | Claude Mythos 5.2 (provider approval required) |
-| `claude-fable-5-1`          | Claude Fable 5.1                               |
-| `claude-mythos-5-1`         | Claude Mythos 5.1 (provider approval required) |
-| `claude-fable-5`            | Claude Fable 5                                 |
-| `claude-opus-5-5`           | Claude Opus 5.5                                |
-| `claude-sonnet-5-5`         | Claude Sonnet 5.5                              |
-| `claude-haiku-5-5`          | Claude Haiku 5.5                               |
-| `claude-opus-5`             | Claude Opus 5                                  |
-| `claude-opus-4-8`           | Claude Opus 4.8                                |
-| `claude-opus-4-7`           | Claude Opus 4.7                                |
-| `claude-opus-4-6-20260205`  | Claude Opus 4.6                                |
-| `claude-sonnet-5`           | Claude Sonnet 5                                |
-| `claude-sonnet-4-6`         | Claude Sonnet 4.6                              |
-| `claude-opus-4-5-20251101`  | Claude Opus 4.5                                |
-| `claude-haiku-4-5-20251001` | Claude Haiku 4.5                               |
+Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` when migrating from Sonnet 4.5.
 
 :::note
 Anthropic deployments on Azure require `modelProviderData` (`industry`,

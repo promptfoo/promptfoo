@@ -970,14 +970,13 @@ Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.
 
 #### Claude 5.5 routes and pricing
 
-Haiku, Sonnet, and Opus 5.5 support InvokeModel, Converse, and Messages through
-Runtime inference profiles. For in-region inference in London, set `region: eu-west-2`
-and use the bare model ID, for example `bedrock:messages:anthropic.claude-sonnet-5-5`.
-Opus 5.5 also supports [in-region inference in Seoul](https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-ug-doc-history.html) (`ap-northeast-2`). Select a `us-gov.` profile for GovCloud. Bare Messages IDs also work on Mantle
-in GovCloud West. The [Haiku](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html),
+[Haiku](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html),
 [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html),
 and [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
-model cards list available profiles and in-region endpoints.
+5.5 support InvokeModel, Converse, and Messages through Runtime inference profiles.
+For in-region inference, use a bare ID such as `bedrock:messages:anthropic.claude-sonnet-5-5`
+in London (`eu-west-2`). Opus also supports [Seoul](https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-ug-doc-history.html)
+(`ap-northeast-2`). In GovCloud, use a `us-gov.` profile or a bare Messages ID on Mantle in GovCloud West.
 
 Promptfoo omits unsupported sampling parameters and converts manual thinking
 budgets to adaptive thinking for these models. Haiku accepts disabled thinking at
@@ -1199,7 +1198,7 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 | Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs. GPT-6.3 Astra, GPT-6.2 Astra and Sol, and GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, select a supported source Region and inference profile, for example `bedrock:runtime:responses:global.openai.gpt-6.3-astra`.
+Mantle uses bare AWS model IDs. GPT-6.1 through GPT-6.3 default to `us-east-1`. For Runtime, choose a supported source Region and profile such as `bedrock:runtime:responses:global.openai.gpt-6.3-astra`.
 
 Promptfoo estimates [GPT-6.3 Astra](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html) token costs using the AWS Standard rates for the endpoint, profile, and context length. To override token rates, set `inputCost` and `outputCost` in dollars per token.
 
@@ -1628,16 +1627,12 @@ On InvokeModel or Runtime Chat, set `reasoning_effort`. GLM 5.4 accepts `low`, `
 or `max`. Kimi K3.1 defaults to `max` and accepts `none` to disable reasoning.
 On Converse, set `additionalModelRequestFields: { reasoning_effort: max }` for GLM.
 
-Promptfoo includes cache reads and writes in cost estimates for Converse, Runtime Chat, and Runtime Responses.
-Use `serviceTier: { type: priority }` on Converse or `service_tier: priority` on Runtime Chat
-and Responses. Choose `flex` for Flex processing. India estimates cover Standard only.
-InvokeModel accepts `service_tier` for Kimi but does not estimate costs for these profiles.
+Select `priority` or `flex` with `serviceTier.type` on Converse or `service_tier` on Runtime Chat and Responses.
+Cost estimates include cache reads and writes. India estimates cover Standard only.
+InvokeModel accepts `service_tier` for Kimi but omits cost estimates for these profiles.
 
-AWS documents Kimi K3 Converse limitations for document inputs
-and multi-turn history containing reasoning blocks. Remove earlier reasoning blocks
-before sending a subsequent Converse turn.
-
-Other models using this request format include the following.
+When using [Kimi K3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3.html)
+on Converse, check AWS's document input limits and remove reasoning blocks from earlier turns.
 
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |

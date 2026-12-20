@@ -5,7 +5,7 @@ description: Test GPT-Live voice conversations with paced audio input, timestamp
 
 # OpenAI GPT-Live
 
-Use `openai:gpt-live-1.2` or `openai:live:gpt-live-1.2` to evaluate [GPT-Live-1.2](https://developers.openai.com/api/docs/models/gpt-live-1.2) over WebSocket. Promptfoo sends text or recorded audio to `/v1/live/sessions` and captures spoken replies and transcripts. GPT-Live can listen and speak simultaneously. Its live video input requires WebRTC and is unavailable through this provider.
+Use `openai:gpt-live-1.2` or `openai:live:gpt-live-1.2` to evaluate [GPT-Live-1.2](https://developers.openai.com/api/docs/models/gpt-live-1.2) over WebSocket. Send text or recorded audio to `/v1/live/sessions` and capture replies and transcripts as the model listens and speaks. This provider does not support live video, which requires WebRTC.
 
 Both ID formats also work for `gpt-live-1.1`, `gpt-live-1`, and dated snapshots when available. `openai:live` defaults to `gpt-live-1`. For a compatible gateway with custom model names, use `openai:live:<model>`. The transcription-only `gpt-live-transcribe` model requires a separate transcription session.
 
@@ -146,6 +146,6 @@ Safety interventions are graded as refusals rather than errors. A moderation err
 
 `metadata.voiceSeconds` is the latest valid cumulative usage snapshot. Usage must be finite, nonnegative, and no greater than `REQUEST_TIMEOUT_MS` rounded up to seconds. `metadata.finalUsageConfirmed` is true only when `session.closed` supplies valid final usage. A dropped connection preserves partial output and observed usage, and reports an error. Numeric overflow in voice, backend, or total cost reports an error and omits the affected cost.
 
-Promptfoo estimates voice cost from the reported seconds at the [active audio rate](https://developers.openai.com/api/docs/pricing#live-session-duration) for `gpt-live-1`, `gpt-live-1.1`, `gpt-live-1.2`, and their snapshots. Set `costPerMinute` to override that rate or price another model. Responses token usage and model cost are accumulated separately from nested backend events. `cost` includes confirmed voice and backend model costs, excluding hosted-tool fees. Client-managed backend costs are unknown, so those sessions expose voice cost in `metadata.voiceCost` and omit total cost.
+For the models listed above, voice cost uses the reported seconds and the [active audio rate](https://developers.openai.com/api/docs/pricing#live-session-duration). Set `costPerMinute` to override that rate or price another model. Responses token usage and model cost are accumulated separately from nested backend events. `cost` includes confirmed voice and backend model costs, excluding hosted-tool fees. Client-managed backend costs are unknown, so those sessions expose voice cost in `metadata.voiceCost` and omit total cost.
 
 See the [runnable example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-live) and [OpenAI's Live session guide](https://developers.openai.com/api/docs/guides/live-conversations).
