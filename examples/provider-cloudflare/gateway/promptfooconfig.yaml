@@ -48,14 +48,14 @@ providers:
       max_tokens: 200
 
   # Route Groq requests through Cloudflare AI Gateway
-  - id: cloudflare-gateway:groq:openai/gpt-oss-20b
+  - id: cloudflare-gateway:groq:llama-3.1-8b-instant
     config:
       accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
       gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
       # Uncomment if using authenticated gateway:
       # cfAigToken: '{{env.CF_AIG_TOKEN}}'
       temperature: 0.7
-      max_completion_tokens: 2048
+      max_tokens: 200
 
 tests:
   - vars:
