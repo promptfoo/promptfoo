@@ -5,9 +5,11 @@ prompts:
 
 providers:
   - id: openai:chat:gpt-audio-1.5
+    label: GPT Audio 1.5 with speech
     config:
       modalities: ['text', 'audio']
-  - id: openai:chat:gpt-audio-mini
+  - id: openai:chat:gpt-audio-1.5
+    label: GPT Audio 1.5 with text only
     config:
       modalities: ['text']
 
