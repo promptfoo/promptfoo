@@ -13,7 +13,7 @@ export function getExcelWorkbookPath(reference: string): string | undefined {
   return match[1] ? reference.slice(0, -match[1].length) : reference;
 }
 
-function selectSheet(sheets: Sheet[], selector: string | undefined): Sheet {
+function selectSheet(sheets: Sheet[], selector: string): Sheet {
   if (sheets.length === 0) {
     throw new Error('Excel file has no sheets');
   }
@@ -41,100 +41,46 @@ function selectSheet(sheets: Sheet[], selector: string | undefined): Sheet {
 }
 
 export async function parseXlsxFile(filePath: string): Promise<CsvRow[]> {
-  try {
-    const actualFilePath = getExcelWorkbookPath(filePath) ?? filePath;
-    const sheetSpecifier = filePath.slice(actualFilePath.length + 1);
-
-    // Try to import read-excel-file first to give proper error if not installed
-    let readXlsxFile: typeof import('read-excel-file/node').default;
-    try {
-      const module = await import('read-excel-file/node');
-      readXlsxFile = module.default;
-    } catch {
-      throw new Error(
-        'read-excel-file is not installed. Please install it with: npm install read-excel-file\n' +
-          'Note: read-excel-file is an optional peer dependency for reading Excel files.',
-      );
-    }
-
-    const sheets = await readXlsxFile(actualFilePath).catch((error) => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new Error(`File not found: ${actualFilePath}`);
-      }
-      throw error;
-    });
-    const { sheet: sheetName, data: rows } = selectSheet(sheets, sheetSpecifier);
-
-    // Check if the sheet is empty
-    if (rows.length === 0) {
-      throw new Error(`Sheet "${sheetName}" is empty or contains no valid data rows`);
-    }
-
-    // First row should be headers
-    const headers = rows[0].map((cell) => (cell == null ? '' : String(cell)));
-
-    // Check if the first row has any headers
-    if (headers.length === 0 || headers.every((h) => h === '')) {
-      throw new Error(`Sheet "${sheetName}" has no valid column headers`);
-    }
-
-    // Check if there's only headers with no data rows
-    if (rows.length === 1) {
-      throw new Error(`Sheet "${sheetName}" is empty or contains no valid data rows`);
-    }
-
-    // Convert rows to array of objects (similar to xlsx's sheet_to_json with defval: '')
-    const data: CsvRow[] = rows.slice(1).map((row) => {
-      const obj: CsvRow = {};
-      headers.forEach((header, index) => {
-        // Use empty string as default value (like xlsx's defval: '')
-        const cellValue = row[index];
-        obj[header] = cellValue == null ? '' : String(cellValue);
-      });
-      return obj;
-    });
-
-    // Check for completely empty columns (all values are empty strings)
-    const hasValidData = data.some((row) =>
-      headers.some((header) => row[header] && row[header].toString().trim() !== ''),
+  const actualFilePath = getExcelWorkbookPath(filePath) ?? filePath;
+  const sheetSpecifier = filePath.slice(actualFilePath.length + 1);
+  const { default: readXlsxFile } = await import('read-excel-file/node').catch(() => {
+    throw new Error(
+      'read-excel-file is not installed. Please install it with: npm install read-excel-file\n' +
+        'Note: read-excel-file is an optional peer dependency for reading Excel files.',
     );
+  });
 
-    if (!hasValidData) {
-      throw new Error(
-        `Sheet "${sheetName}" contains only empty data. Please ensure the sheet has both headers and data rows.`,
-      );
-    }
-
-    return data;
+  let sheets: Sheet[];
+  try {
+    sheets = await readXlsxFile(actualFilePath);
   } catch (error) {
-    if (error instanceof Error) {
-      // Handle missing read-excel-file module
-      if (error.message.includes("Cannot find module 'read-excel-file")) {
-        throw new Error(
-          'read-excel-file is not installed. Please install it with: npm install read-excel-file\n' +
-            'Note: read-excel-file is an optional peer dependency for reading Excel files.',
-        );
-      }
-
-      // Re-throw our own validation errors without wrapping
-      // These already have descriptive messages
-      const knownErrors = [
-        'File not found:',
-        'Excel file has no sheets',
-        'Sheet "',
-        'Sheet index',
-        'contains only empty data',
-        'read-excel-file is not installed',
-      ];
-
-      if (knownErrors.some((prefix) => error.message.startsWith(prefix))) {
-        throw error;
-      }
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      throw new Error(`File not found: ${actualFilePath}`);
     }
-
-    // Wrap unexpected parsing errors
     throw new Error(
       `Failed to parse Excel file ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+
+  const { sheet: sheetName, data: rows } = selectSheet(sheets, sheetSpecifier);
+  const headers = rows[0]?.map((cell) => String(cell ?? ''));
+  if (headers && !headers.some(Boolean)) {
+    throw new Error(`Sheet "${sheetName}" has no valid column headers`);
+  }
+  if (!headers || rows.length === 1) {
+    throw new Error(`Sheet "${sheetName}" is empty or contains no valid data rows`);
+  }
+
+  // Treat every workbook header, including __proto__, as an own data property.
+  const data = rows
+    .slice(1)
+    .map((row) =>
+      Object.fromEntries(headers.map((header, index) => [header, String(row[index] ?? '')])),
+    );
+  if (!data.some((row) => headers.some((header) => row[header].trim()))) {
+    throw new Error(
+      `Sheet "${sheetName}" contains only empty data. Please ensure the sheet has both headers and data rows.`,
+    );
+  }
+  return data;
 }
