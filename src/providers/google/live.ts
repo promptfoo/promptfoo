@@ -12,7 +12,6 @@ import { withGenAIToolSpan } from '../tracing';
 import {
   GEMINI_LIVE_1_MODEL,
   GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
-  getLiveModelRouteError,
   isLiveOnlyModel,
   isLiveTranslateModel,
   isUnifiedLiveModel,
@@ -576,10 +575,6 @@ export class GoogleLiveProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const routeError = getLiveModelRouteError(this.modelName, 'live');
-    if (routeError) {
-      return { error: routeError };
-    }
     const isUnifiedLive = isUnifiedLiveModel(this.modelName);
     const isExtendedThinking = this.modelName === 'gemini-3.8-live-extended-thinking';
     const isLiveDialogue =
