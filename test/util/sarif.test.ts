@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../src/cliState';
+import {
+  hashConversationTurn,
+  rememberConversationTurn,
+} from '../../src/evaluator/resultProcessing';
 import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -15,7 +20,7 @@ import { SequenceProvider } from '../../src/providers/sequence';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
 import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
-import { readStandaloneTestsFile } from '../../src/util/testCaseReader';
+import { readStandaloneTestsFile, readTestConfig } from '../../src/util/testCaseReader';
 import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
 
@@ -201,6 +206,39 @@ describe('createSarifLog', () => {
       expect(JSON.stringify(log)).not.toContain('private-');
     });
   });
+
+  it.each(['vars', 'authored history', 'explicit history'])(
+    'identifies file references relative to the suite in %s',
+    async (source) => {
+      async function fingerprint(checkout: string, folder: string) {
+        const basePath = path.resolve(checkout, 'suite');
+        return cliState.withBasePath(basePath, async () => {
+          const ref = 'file://' + folder + '/input.txt';
+          const test = await readTestConfig({ vars: { files: [{ ref }] } }, basePath);
+          const turn = { input: test.vars };
+          if (source === 'authored history') {
+            rememberConversationTurn(turn, hashConversationTurn(privateRow.prompt, test));
+          }
+          const record = new Eval({});
+          await add(
+            record,
+            failedAssertion(
+              'equals',
+              source === 'vars' ? { testCase: test } : { vars: { _conversation: [turn] } },
+            ),
+          );
+          const log = await createSarifLog(record);
+          expect(test.vars).toEqual({
+            files: [{ ref: 'file://' + path.resolve(basePath, folder, 'input.txt') }],
+          });
+          return log.runs[0].results[0].partialFingerprints;
+        });
+      }
+      const first = await fingerprint('checkout-a', 'fixtures');
+      expect(await fingerprint('checkout-b', 'fixtures')).toEqual(first);
+      expect(await fingerprint('checkout-a', 'other')).not.toEqual(first);
+    },
+  );
 
   it.each([false, true])('ignores checkout paths (persisted: %s)', async (persisted) => {
     for (const extra of [{}, { apiKey: 'private-key' }]) {

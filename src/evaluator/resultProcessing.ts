@@ -1,7 +1,9 @@
 import { hash } from 'node:crypto';
+import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { extractBlobHashesFromValue } from '../blobs/blobRefs';
+import cliState from '../cliState';
 import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
@@ -760,13 +762,30 @@ function serializeForHash(input: unknown) {
   return serialized === undefined ? null : JSON.parse(serialized);
 }
 
+// The test reader resolves file variables against the suite directory. Undo
+// that expansion only in the digest, including for nested objects and arrays.
+function hashResultInput(input: unknown) {
+  const serialized = safeJsonStringify(input, false, (value) => {
+    if (typeof value !== 'string' || !value.startsWith('file://')) {
+      return value;
+    }
+    const file = value.slice('file://'.length);
+    if (!path.isAbsolute(file)) {
+      return value;
+    }
+    const relative = path.relative(cliState.basePath || process.cwd(), file);
+    return `file://${relative.split(path.sep).join('/')}`;
+  });
+  return hash('sha256', stableStringify(serialized === undefined ? null : JSON.parse(serialized)));
+}
+
 // Keep authored identities out of the history exposed to templates and providers.
 // A rendered turn can contain earlier model answers even in its input field.
 const authoredTurnHashes = new WeakMap<object, string>();
 
 export function hashConversationTurn(prompt: Prompt, test: AtomicTestCase) {
   const input = { template: prompt.raw, vars: test.vars, affixes: getPromptAffixes(test.options) };
-  return hash('sha256', stableStringify(sanitizeForDb(input)));
+  return hashResultInput(input);
 }
 
 export function rememberConversationTurn(turn: object, inputHash: string) {
@@ -840,7 +859,7 @@ export function sanitizeResultInputs({
       // Explicitly supplied histories have no evaluator-side identity.
       return entry ? (authoredTurnHashes.get(entry) ?? entry.input ?? entry.prompt) : turn;
     });
-    hashes.conversationInputsHash = hash('sha256', stableStringify(sanitizeForDb(inputs)));
+    hashes.conversationInputsHash = hashResultInput(inputs);
   }
   // The adapter snapshot can include resolved settings absent from the public config.
   // JSON export omits even unredacted provider configs.
@@ -859,7 +878,7 @@ export function sanitizeResultInputs({
     testCase?.vars &&
     Object.keys(testCase.vars).length > 0
   ) {
-    hashes.testVarsHash = hash('sha256', stableStringify(sanitizeForDb(testCase.vars) ?? null));
+    hashes.testVarsHash = hashResultInput(testCase.vars);
   }
   if (
     typeof metadata?.__promptfoo?.providerOutputHash !== 'string' &&
