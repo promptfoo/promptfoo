@@ -10,7 +10,7 @@ Usage in promptfooconfig.yaml:
     providers:
       - id: 'file://agent_provider.py:call_api'
         config:
-          model_id: 'gpt-4o-mini'
+          model_id: 'gpt-6-luna'
 
 For more information:
 - Strands Agents SDK: https://github.com/strands-agents/sdk-python
@@ -43,7 +43,7 @@ def call_api(
     try:
         # Extract model configuration from provider options
         config = options.get("config", {})
-        model_id = config.get("model_id", "gpt-4o-mini")
+        model_id = config.get("model_id", "gpt-6-luna")
 
         # Run the Strands agent and get the response
         result = run_agent(prompt, model_id)

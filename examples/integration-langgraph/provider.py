@@ -19,7 +19,7 @@ def call_api(prompt, options, context):
         config = options.get("config", {})
         result = run_research_agent(
             prompt,
-            model=config.get("model", "gpt-4o"),
+            model=config.get("model", "gpt-6.1-terra"),
             base_url=config.get("apiBaseUrl"),
         )
         # Wrap and return the result inside a dictionary

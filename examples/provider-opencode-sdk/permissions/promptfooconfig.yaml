@@ -8,7 +8,7 @@ providers:
   - id: opencode:sdk
     config:
       provider_id: openai
-      model: gpt-4o-mini
+      model: gpt-6-luna
       working_dir: ../basic
       # Exercise both simple and pattern-based permission shapes.
       # Promptfoo converts these into the ruleset the OpenCode v2 API expects.

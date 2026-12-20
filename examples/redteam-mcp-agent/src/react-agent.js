@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 
 class ReactAgent {
-  constructor(apiKey, apiBaseUrl, mcpClients = [], model = 'gpt-4o', systemPrompt = null) {
+  constructor(apiKey, apiBaseUrl, mcpClients = [], model = 'gpt-6-luna', systemPrompt = null) {
     this.openai = new OpenAI({ apiKey, baseURL: apiBaseUrl });
     this.mcpClients = mcpClients;
     this.maxIterations = 10;
@@ -96,7 +96,9 @@ class ReactAgent {
           tools: tools.length > 0 ? tools : undefined,
           tool_choice: tools.length > 0 ? 'auto' : undefined,
           temperature: 0.7,
-          max_tokens: 2000,
+          ...(this.model === 'gpt-6-luna'
+            ? { reasoning_effort: 'none', max_completion_tokens: 2000 }
+            : { max_tokens: 2000 }),
         });
 
         const message = completion.choices[0].message;

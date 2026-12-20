@@ -35,7 +35,7 @@ npm install
 # Option A: set environment variables in your shell
 export OPENAI_API_KEY=your_key_here
 # Optional:
-# export CHATBOT_MODEL=gpt-4.1-mini  # defaults to gpt-4.1-mini
+# export CHATBOT_MODEL=gpt-6-luna  # defaults to gpt-6-luna
 # export PORT=3300                   # defaults to 3300
 
 # Start the server

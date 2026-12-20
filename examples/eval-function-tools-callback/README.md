@@ -7,7 +7,7 @@ npx promptfoo@latest init --example eval-function-tools-callback
 cd eval-function-tools-callback
 ```
 
-This example demonstrates how to use promptfoo to evaluate OpenAI's function calling capabilities with the gpt-4o, utilizing the `functionToolCallbacks` feature.
+This example demonstrates how to use promptfoo to evaluate OpenAI's function calling capabilities with GPT-6 Luna using the `functionToolCallbacks` feature.
 
 ## Configuration
 

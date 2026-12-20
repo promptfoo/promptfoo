@@ -24,14 +24,15 @@ export default class CustomApiProvider {
     }
 
     const body = {
-      model: 'gpt-4.1-mini',
+      model: 'gpt-6-luna',
+      reasoning_effort: 'none',
       messages: [
         {
           role: 'user',
           content: prompt,
         },
       ],
-      max_tokens: Number.parseInt(this.config?.max_tokens, 10) || 1024,
+      max_completion_tokens: Number.parseInt(this.config?.max_tokens, 10) || 1024,
       temperature: Number.parseFloat(this.config?.temperature) || 0,
     };
 

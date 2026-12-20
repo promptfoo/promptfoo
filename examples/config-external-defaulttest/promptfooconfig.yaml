@@ -13,7 +13,7 @@ prompts:
 
 providers:
   - openai:o4-mini
-  - openai:gpt-6.1-terra
+  - openai:gpt-4.1
 
 tests:
   # These test cases will inherit all assertions and options from defaultTest
@@ -44,7 +44,7 @@ tests:
   - vars:
       question: Write a haiku about programming.
     options:
-      provider: openai:gpt-6.1-terra
+      provider: openai:gpt-4.1
     assert:
       - type: javascript
         value: |

@@ -84,7 +84,7 @@ from strands.models import BedrockModel
 model = BedrockModel(model_id=model_id, temperature=0.7)
 ```
 
-Set `providers[0].config.model_id` in `promptfooconfig.yaml` to a Bedrock model or inference-profile ID available in your region. Also update the `gpt-4o-mini` defaults in `agent.py` and `agent_provider.py` if you want standalone calls or calls without a configured model to use Bedrock. The optional standalone checks in those files currently require `OPENAI_API_KEY`; remove that OpenAI-specific check when adapting them for AWS credentials. See the [Strands Bedrock guide](https://strandsagents.com/docs/user-guide/sdk/model-providers/amazon-bedrock/) for AWS setup and supported model IDs.
+Set `providers[0].config.model_id` in `promptfooconfig.yaml` to a Bedrock model or inference-profile ID available in your region. Also update the `gpt-6-luna` defaults in `agent.py` and `agent_provider.py` if you want standalone calls or calls without a configured model to use Bedrock. The optional standalone checks in those files currently require `OPENAI_API_KEY`; remove that OpenAI-specific check when adapting them for AWS credentials. See the [Strands Bedrock guide](https://strandsagents.com/docs/user-guide/sdk/model-providers/amazon-bedrock/) for AWS setup and supported model IDs.
 
 ## Running the example
 

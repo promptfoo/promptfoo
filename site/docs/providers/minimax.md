@@ -75,7 +75,7 @@ providers:
     config:
       temperature: 0.7
       max_completion_tokens: 2048
-  - id: openai:gpt-6.1-terra
+  - id: openai:gpt-4o
     config:
       temperature: 0.7
       max_tokens: 4000

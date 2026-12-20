@@ -12,7 +12,7 @@ from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 # Constants
 EXAMPLE_DIR: Path = Path(__file__).resolve().parent
 CHROMA_PATH: str = str(EXAMPLE_DIR / "db")
-OPENAI_AI_MODEL: str = "gpt-4.1-mini"
+OPENAI_AI_MODEL: str = "gpt-6-luna"
 OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
 OPENAI_AI_EMBEDDING_MODEL: str = "text-embedding-3-large"
 
@@ -77,7 +77,10 @@ def call_api(
 
         # Fetch from OpenAI API
         chat: ChatOpenAI = ChatOpenAI(
-            model_name=OPENAI_AI_MODEL, temperature=0, openai_api_key=OPENAI_API_KEY
+            model_name=OPENAI_AI_MODEL,
+            reasoning_effort="none",
+            temperature=0,
+            openai_api_key=OPENAI_API_KEY,
         )
         message: HumanMessage = HumanMessage(content=final_prompt)
         response: AIMessage = chat.invoke([message])

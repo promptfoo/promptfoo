@@ -61,7 +61,7 @@ def convert_temperature(value: float, from_unit: str) -> str:
     return f"Unknown unit '{from_unit}'. Use 'F' for Fahrenheit or 'C' for Celsius."
 
 
-def create_agent(model_id: str = "gpt-4o-mini") -> Agent:
+def create_agent(model_id: str = "gpt-6-luna") -> Agent:
     """Create a Strands agent with weather tools.
 
     Args:
@@ -70,7 +70,12 @@ def create_agent(model_id: str = "gpt-4o-mini") -> Agent:
     Returns:
         A configured Strands Agent instance
     """
-    model = OpenAIModel(model_id=model_id, params={"temperature": 0.7})
+    model = OpenAIModel(
+        model_id=model_id,
+        params={"temperature": 0.7, "reasoning_effort": "none"}
+        if model_id == "gpt-6-luna"
+        else {"temperature": 0.7},
+    )
     return Agent(
         model=model,
         tools=[get_weather, convert_temperature],
@@ -82,7 +87,7 @@ def create_agent(model_id: str = "gpt-4o-mini") -> Agent:
     )
 
 
-def run_agent(prompt: str, model_id: str = "gpt-4o-mini") -> str:
+def run_agent(prompt: str, model_id: str = "gpt-6-luna") -> str:
     """Run the agent with a prompt and return the response.
 
     Args:

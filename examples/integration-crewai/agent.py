@@ -7,7 +7,7 @@ from typing import Any, Dict
 from crewai import LLM, Agent, Crew, Task
 
 
-def get_recruitment_agent(model: str = "openai/gpt-4.1") -> Crew:
+def get_recruitment_agent(model: str = "openai/gpt-5.4-mini") -> Crew:
     """
     Creates a CrewAI recruitment agent setup.
     This agent's goal: find the best Ruby on Rails + React candidates.
@@ -53,7 +53,7 @@ def get_recruitment_agent(model: str = "openai/gpt-4.1") -> Crew:
     return crew
 
 
-async def run_recruitment_agent(prompt, model="openai/gpt-4.1"):
+async def run_recruitment_agent(prompt, model="openai/gpt-5.4-mini"):
     """
     Runs the recruitment agent with a given job requirements prompt.
     Returns a structured JSON-like dictionary with candidate info.
@@ -107,7 +107,7 @@ def call_api(
     try:
         # ✅ Run the async recruitment agent synchronously
         config = options.get("config", {})
-        model = config.get("model", "openai/gpt-4.1")
+        model = config.get("model", "openai/gpt-5.4-mini")
         result = asyncio.run(run_recruitment_agent(prompt, model=model))
 
         if "error" in result:

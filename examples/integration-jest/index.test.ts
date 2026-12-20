@@ -26,7 +26,7 @@ describe('toMatchSemanticSimilarity', () => {
 });
 
 const gradingConfig: GradingConfig = {
-  provider: 'openai:gpt-4.1-mini',
+  provider: 'openai:gpt-6-luna',
 };
 
 describe('toPassLLMRubric', () => {

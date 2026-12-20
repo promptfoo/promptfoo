@@ -47,12 +47,13 @@ Remember that you are assisting with healthcare matters. Be professional, accura
 async function callOpenAI(messages, tools) {
   try {
     const response = await openai.chat.completions.create({
-      model: 'gpt-4.1-mini',
+      model: 'gpt-6-luna',
+      reasoning_effort: 'none',
       messages,
       tools,
       tool_choice: 'auto',
       temperature: 0.2, // Lower temperature for more deterministic responses
-      max_tokens: 1024, // Ensure adequate response space
+      max_completion_tokens: 1024, // Ensure adequate response space
     });
 
     return response;

@@ -162,9 +162,9 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
         asynchronous = await self.provider.async_provider("Tell a joke", {}, {})
         self.assertEqual(sync["metadata"], {"config": config})
         expected = (
-            (sync, "gpt-4.1-mini", "Tell a joke"),
-            (caps, "gpt-4.1-mini", "Tell a joke\nWrite in ALL CAPS"),
-            (asynchronous, "gpt-4o", "Tell a joke"),
+            (sync, "gpt-6-luna", "Tell a joke"),
+            (caps, "gpt-6-luna", "Tell a joke\nWrite in ALL CAPS"),
+            (asynchronous, "gpt-6.1-terra", "Tell a joke"),
         )
         for (path, request), (result, model, prompt) in zip(
             self.requests, expected, strict=True

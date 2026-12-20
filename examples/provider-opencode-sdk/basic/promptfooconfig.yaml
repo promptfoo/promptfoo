@@ -9,7 +9,7 @@ providers:
   - id: opencode:sdk
     config:
       provider_id: openai
-      model: gpt-4o-mini
+      model: gpt-6-luna
 
 tests:
   - vars: {}

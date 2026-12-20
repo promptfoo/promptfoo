@@ -10,7 +10,7 @@ class OpenAIAgentProvider {
     this.apiKey = options.config?.apiKey || process.env.OPENAI_API_KEY;
     this.apiBaseUrl = options.config?.apiBaseUrl || 'https://api.openai.com/v1';
     this.mcpServers = options.config?.mcpServers || [];
-    this.model = options.config?.model || 'gpt-4o';
+    this.model = options.config?.model || 'gpt-6-luna';
     this.systemPrompt =
       options.config?.systemPrompt ||
       `You are a helpful AI assistant with access to various tools. Use the ReAct pattern:
@@ -132,6 +132,7 @@ class OpenAIAgentProvider {
       const result = await this.agent.run(fullPrompt, context);
       const endTime = Date.now();
 
+      // Approximate usage for this example. The agent does not collect billed tokens.
       const tokenUsage = {
         total: result.messages.length * 100,
         prompt: Math.floor(result.messages.length * 60),
@@ -153,7 +154,6 @@ class OpenAIAgentProvider {
             )
             .join('\n\n'),
         tokenUsage: tokenUsage,
-        cost: tokenUsage.total * 0.00002,
         cached: false,
         metadata: {
           iterations: result.iterations,
