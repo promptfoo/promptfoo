@@ -394,6 +394,9 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
           ].includes(key),
       ),
     );
+    if (Object.hasOwn(overrides, 'apiKey') || Object.hasOwn(overrides, 'apiKeyEnvar')) {
+      return { error: 'Configure Gemini Duplex credentials on the provider only.' };
+    }
     const settings = optionsSchema.safeParse({ ...this.config, ...overrides });
     if (!settings.success) {
       return { error: `Invalid Gemini Duplex configuration: ${settings.error.issues[0].message}` };

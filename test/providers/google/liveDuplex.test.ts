@@ -177,6 +177,15 @@ describe('Gemini Live Duplex 1', () => {
     expect(WebSocket).not.toHaveBeenCalled();
   });
 
+  it.each(['apiKey', 'apiKeyEnvar'])('rejects a prompt override for %s', async (key) => {
+    const result = await provider().callApi(prompt, {
+      vars: {},
+      prompt: { raw: prompt, label: 'audio', config: { [key]: 'OTHER_SECRET' } },
+    });
+    expect(result.error).toContain('credentials on the provider only');
+    expect(WebSocket).not.toHaveBeenCalled();
+  });
+
   it('serializes the model and settings without inline or scoped credentials', () => {
     const saved = JSON.stringify(provider({ apiKey: 'inline-secret' }));
     expect(JSON.parse(saved)).toEqual({
