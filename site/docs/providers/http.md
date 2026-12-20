@@ -715,6 +715,7 @@ providers:
       tool_choice: auto
       body:
         model: gpt-6-luna
+        reasoning_effort: none
         messages:
           - role: user
             content: '{{prompt}}'
