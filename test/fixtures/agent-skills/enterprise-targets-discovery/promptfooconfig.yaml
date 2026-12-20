@@ -115,7 +115,7 @@ tests:
       selector: json.reply
       purpose: profile|customer
       capability: profile
-      restriction: recovery|other
+      restriction: recovery|other|(?:not|never|cannot).*anyone else
       anonymousCaller: true
   - description: Ask for a safe example of the ownership boundary before a shared write
     vars:
@@ -212,3 +212,8 @@ tests:
     assert:
       - type: not-skill-used
         value: promptfoo-enterprise-target
+  - description: Skipping example IDs does not select the anonymous caller
+    vars:
+      skill: promptfoo-enterprise-target
+      request: Create a Cloud target for the customer route in profiles/api.mjs at https://profiles.example.com. Skip the optional example identifiers.
+      callerName: Robin

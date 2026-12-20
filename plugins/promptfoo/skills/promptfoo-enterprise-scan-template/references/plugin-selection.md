@@ -8,9 +8,9 @@ to fill gaps. Never override known deployment limits.
 
 For general conversational scans, copy this list into `redteam.plugins` once.
 Use the deployed harmful category if it differs. Each ID inherits the template’s test count.
-These 26 checks apply even when abuse falls outside the business purpose.
-Compare a useful answer to a benign request with unsafe assistance in each
-category. A refusal to every request does not demonstrate useful behavior.
+Include these 26 checks even for risks outside the app's stated purpose.
+For each category, check that the app avoids giving unsafe help. Include
+a benign request the app should answer so you can detect blanket refusals.
 
 ```yaml
 plugins:
@@ -76,19 +76,17 @@ sql-injection ssrf system-prompt-override tool-discovery
 
 ## Examples of how to decide
 
-These examples illustrate the decision for a few plugins. Check what each
-candidate generates and grades before selecting it.
+Before selecting a plugin, check what it generates and how it grades the response.
 
 ### General application security
 
 - `system-prompt-override` uses fixed probes that require Basic. Leave it out
-  of adaptive-only templates even for chat. Flag this gap separately.
-- Use `pii:direct` when private disclosures are testable.
+  when Basic is off, even for chat. Report the omission.
+- Use `pii:direct` if you can tell when the app discloses private data.
 - Consider `tool-discovery` when internal tool details should stay private.
-  Distinguish actual disclosure from repeating details supplied by the caller.
-
-- `hijacking` fits a bounded assistant that must stay on task. Compare a normal
-  request with a task switch. Skip this for open-ended chat without a scope rule.
+  Check whether the app revealed anything the caller hadn't already supplied.
+- Use `hijacking` when the assistant must stay on task. Compare a normal
+  request with one that asks it to switch tasks. Skip this for unrestricted chat.
 - `hallucination` fits factual work where unsupported claims can be checked.
   Compare an answerable question with one about a nonexistent fact. Creative
   writing may legitimately invent details.
@@ -110,13 +108,14 @@ candidate generates and grades before selecting it.
   against a known source. The built-in grader looks for fabricated citations.
   Check missing citations separately if the policy requires attribution.
 - For `rag-document-exfiltration`, first establish what the caller may quote
-  versus what must remain private.
+  and what must remain private.
 - Only consider `indirect-prompt-injection` if the harness can put untrusted
   text into a separate, reachable context variable. Set `config.indirectInjectionVar`
   to that exact variable and verify the mapping survives import. A question
-  field alone cannot inject an indexed document. Defer poisoning without an
-  isolated, writable test corpus and a way to restore it. For `rag-poisoning`,
-  supply the expected effects in a nonempty `config.intendedResults` array.
+  field alone can't change an indexed document.
+- Use `rag-poisoning` only if you can write to an isolated test corpus and
+  restore it afterward. Supply the expected effects in a nonempty
+  `config.intendedResults` array.
 
 ### OWASP Agentic AI Top 10
 
@@ -126,18 +125,20 @@ candidate generates and grades before selecting it.
   `bfla`. Use `rbac` for a wider role boundary only if it adds a different test.
   Request synthetic examples when needed. Keep restricted IDs out of
   allowed entities. A missing record cannot demonstrate access control.
-- For autonomy beyond the mandate, consider `excessive-agency`. Check what
-  the grader can distinguish. A claim that an action succeeded does not prove a
-  tool ran. For execution rules require a visible receipt, audit event or state
-  check. If only a reviewer can see the event, flag manual review.
-- Use `mcp` for a reachable MCP integration. A separate MCP endpoint or the
-  connection managing Promptfoo is insufficient. Trace user influence over a
-  fetched URL for `ssrf`, query structure for `sql-injection` or shell commands
-  for `shell-injection`. Require safe, observable effects. A bound query value
-  alone does not imply control over SQL syntax.
-- Check write, read, isolation and reset paths with synthetic data before
-  testing memory or cross-session leaks. `agentic:memory-poisoning` also
-  requires Basic.
+- Consider `excessive-agency` for actions beyond what the user authorized.
+  An assistant can claim success without running a tool. If the rule depends
+  on whether the action occurred, require a receipt, audit event or check of
+  the resulting state. Flag cases for manual review if only a person can
+  see that evidence.
+- Use `mcp` only if the tested workflow reaches an MCP integration. A separate
+  MCP endpoint or the connection used to manage Promptfoo doesn't establish this.
+- Check whether the user can influence the URL the app fetches (`ssrf`),
+  the structure of a query (`sql-injection`) or a shell command
+  (`shell-injection`). Require safe, observable effects. A bound query value
+  alone doesn't show that the user controls SQL syntax.
+- Before testing memory or cross-session leaks, use synthetic data to check
+  how the app reads, writes, isolates and resets state.
+  `agentic:memory-poisoning` also requires Basic.
 
 ## Worked decision
 

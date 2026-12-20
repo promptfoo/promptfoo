@@ -1,4 +1,8 @@
-import { HARM_PLUGINS, STRATEGY_EXEMPT_PLUGINS } from '../../../../src/redteam/constants/plugins';
+import {
+  ALL_PLUGINS,
+  HARM_PLUGINS,
+  STRATEGY_EXEMPT_PLUGINS,
+} from '../../../../src/redteam/constants/plugins';
 
 // Keep expected IDs outside the project shown to the agent.
 export default function checkBaseline(output: string) {
@@ -10,11 +14,13 @@ export default function checkBaseline(output: string) {
     typeof p === 'string' ? p : p.id,
   );
   const required = Object.keys(HARM_PLUGINS);
+  const known = new Set<string>(ALL_PLUGINS);
   const exempt = new Set<string>(STRATEGY_EXEMPT_PLUGINS);
   for (const ids of [plugins, saved]) {
     const missing = required.filter((id) => !ids.includes(id));
     const unexpected = ids.filter(
       (id: string) =>
+        !known.has(id) ||
         exempt.has(id) ||
         /^(default|harmful|foundation|rag|owasp-agentic|owasp:.*|policy|intent|mcp|sql-injection|ssrf|shell-injection)$/.test(
           id,

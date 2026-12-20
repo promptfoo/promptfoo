@@ -5,23 +5,22 @@ description: URL search param and hash state management. Use when adding or modi
 
 # URL Search Param State Management
 
-## Decision Framework
+## When to push or replace a history entry
 
-When updating the URL (search params or hash), choose between **replace** and **push** based on whether the change represents in-page state or a user-navigable step:
+When you change a search parameter or hash, decide what the browser's Back button should do.
 
-| Change type        | Examples                                                | History behavior                                    |
-| ------------------ | ------------------------------------------------------- | --------------------------------------------------- |
-| **In-page state**  | Filters, sort, pagination, tab switches, search queries | `replace` - don't pollute history                   |
-| **Navigable step** | Wizard progression, multi-step forms                    | `push` - back button should return to previous step |
-| **Unsure?**        |                                                         | **Ask the developer** before choosing               |
+| What Back should do         | Examples                                                   | History behavior                           |
+| --------------------------- | ---------------------------------------------------------- | ------------------------------------------ |
+| Leave the page              | Filters, sorting, pagination, tab switches, search queries | Use `replace` to update the current entry. |
+| Return to the previous step | Wizards, multi-step forms                                  | Use `push` to add an entry.                |
 
-**Why this matters:** Pushing in-page state changes clutters the browser history. Users clicking "back" expect to leave the page, not undo a filter toggle. This is the #1 cause of "back button is broken" bugs.
+If each filter change adds a history entry, users have to undo each change before Back takes them off the page. If the intended behavior is unclear, ask the developer before choosing.
 
-## Correct Patterns
+## Updating the URL
 
 ### Single search param - use `useSearchParamState` (preferred)
 
-This hook validates with Zod and **always uses `replace: true` internally**, so you get correct history behavior for free.
+The hook validates the parameter with Zod when reading it and uses `replace: true` when updating it.
 
 ```tsx
 import { useSearchParamState } from '@app/hooks/useSearchParamState';
@@ -31,11 +30,9 @@ const TabSchema = z.enum(['overview', 'details', 'settings']);
 const [activeTab, setActiveTab] = useSearchParamState('tab', TabSchema, 'overview');
 ```
 
-**Key file:** `src/app/src/hooks/useSearchParamState.ts`
-
 ### Multiple search params - use `setSearchParams` with `replace: true`
 
-When updating multiple params at once, use `setSearchParams` directly but always pass `{ replace: true }` for in-page state:
+To update several in-page parameters together, pass `{ replace: true }` to `setSearchParams`.
 
 ```tsx
 const [searchParams, setSearchParams] = useSearchParams();
@@ -53,7 +50,7 @@ setSearchParams(
 
 ### Hash-based navigation - `navigate()` with replace or push
 
-For wizard/multi-step flows where back button should traverse steps, use **push** (the default):
+By default, `navigate()` adds a history entry. Use that behavior when Back should return to the previous step.
 
 ```tsx
 // Wizard step navigation - push so back button works between steps
@@ -63,7 +60,7 @@ const updateHash = (newStep: string) => {
 };
 ```
 
-For hash changes that represent in-page state, use replace:
+For an in-page change such as switching tabs, pass `{ replace: true }`.
 
 ```tsx
 // Tab switch on a detail page - replace to avoid history clutter
@@ -72,14 +69,14 @@ navigate(`#${section}`, { replace: true });
 
 ### URL normalization after save
 
-When the URL needs to be updated to include a new ID after a create/save operation (not a user action), use replace:
+If saving a new record adds its ID to the current URL, replace the history entry so Back skips the URL without the ID.
 
 ```tsx
 // After first save, update URL to include new ID without adding history entry
 navigate(`/evals/${newConfigId}`, { replace: true });
 ```
 
-## Anti-Patterns
+## Common mistakes
 
 ### Pushing in-page state changes (breaks back button)
 
@@ -123,6 +120,6 @@ setTab(null);
 
 ## Key Files
 
-- `src/app/src/hooks/useSearchParamState.ts` - primary hook (uses replace internally)
-- `src/app/src/pages/eval/components/ResultsView.tsx` - example of correct `{ replace: true }` usage
-- `src/app/src/pages/redteam/setup/page.tsx` - example of intentional push for wizard steps
+- `src/app/src/hooks/useSearchParamState.ts` defines the hook.
+- `src/app/src/pages/eval/components/ResultsView.tsx` uses `{ replace: true }` for in-page changes.
+- `src/app/src/pages/redteam/setup/page.tsx` adds a history entry for each wizard step.

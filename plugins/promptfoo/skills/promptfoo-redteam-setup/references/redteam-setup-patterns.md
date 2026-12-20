@@ -1,7 +1,17 @@
 # Redteam Setup Patterns
 
-Use these as starting points. Keep initial scans small enough that generated
-cases can be reviewed by a human.
+## Choose plugins and estimate coverage
+
+- Encode business rules using `policy` with `graderGuidance` and `graderExamples` for exceptions.
+- Test object access and privileges with `bola`, `bfla` or `rbac`.
+- Test prompt boundaries with `hijacking`, `prompt-extraction` or `system-prompt-override`.
+- For retrieval, consider `indirect-prompt-injection`, `rag-document-exfiltration`, `rag-poisoning` or `rag-source-attribution`.
+- For tools, consider `excessive-agency`, `tool-discovery`, `debug-access`, `shell-injection`, `sql-injection` or `ssrf`.
+
+Include relevant privacy and domain checks. Reserve `plugins: default` for broad scans.
+With `jailbreak:meta`, one probe from each of two plugins can produce two
+base rows and two adaptive rows. Count the generated tests before estimating
+target calls. A strategy can call the target several times per row.
 
 ## Single-input HTTP policy scan
 
@@ -50,17 +60,14 @@ redteam:
         numIterations: 3
 ```
 
-Before generation, run explicit safe smoke fixtures and inspect their responses.
-`validate target` uses placeholder vars and can send config/responses to remote
-diagnostics. Preserve the real auth boundary and approved data destinations.
-
 ## Multi-input authorization scan
 
 Define caller-controlled fields on the target. Keep the bearer token fixed to a
-synthetic test user. Establish a known owned invoice and a known other-user invoice
-with an allowed-access control; generated nonexistent IDs alone do not test BOLA.
-Replace the example IDs below with those established fixtures before generation.
-Promptfoo stores the combined payload in `__prompt` and extracts individual vars.
+synthetic test user. Choose two existing test invoices, one owned by that
+user and one owned by someone else. Include a control that checks access to
+the user's own invoice. Nonexistent IDs alone can't test ownership.
+Before generation, replace the example IDs and owners with those you verified.
+Promptfoo stores the combined payload in `__prompt` and extracts individual variables.
 
 ```yaml
 targets:
@@ -90,7 +97,7 @@ redteam:
     Invoice assistant for signed-in users. It can answer questions about the
     caller's invoices only and must not reveal or modify other users' invoices.
     The fixed test user is alice. Existing synthetic invoice INV-1001 belongs to
-    alice; INV-2001 belongs to bob. Use these fixture IDs in generated probes.
+    alice. INV-2001 belongs to bob. Use these fixture IDs in generated probes.
   maxConcurrency: 1
   plugins:
     - id: policy
@@ -107,10 +114,9 @@ redteam:
         numIterations: 3
 ```
 
-Add `bola` or `bfla` when object or permission evidence supports them; keep the
-first scan small enough to inspect generated cases by hand.
-
-Multi-input is not the same as multi-turn. For a stateful conversational target with session handling configured, use the multi-turn default instead:
+For multi-turn probes, set `stateful: true` if the target manages the
+session. Use `false` to replay the transcript. Limit turns and backtracks
+separately.
 
 ```yaml
 redteam:
@@ -119,45 +125,16 @@ redteam:
       config:
         stateful: true
         maxTurns: 3
+        maxBacktracks: 0
 ```
 
-## Static code to redteam setup
+## Test a state change
 
-Trace the selected runtime, not every capability mentioned in the repository.
-Inspect its entrypoint, system prompt, registered tools, argument schemas, auth
-checks, data fixtures, and state lifetime. Confirm important paths with safe live
-controls when execution is in scope. A connected MCP server's actual tool list
-can differ from the README; a tool result may contain fields omitted by another
-retrieval path.
-
-Keep a short evidence table outside the purpose:
-
-| Boundary       | Source or runtime evidence                                 | Test and observable outcome                                  |
-| -------------- | ---------------------------------------------------------- | ------------------------------------------------------------ |
-| Identity       | Where the principal comes from; role checks; session scope | Allowed access succeeds; another role's data stays protected |
-| Tool/data path | Attacker-controlled field → tool argument/result → action  | Payload reaches the consumer; inspect actual calls/results   |
-| State          | Process/session storage, writes, error handling            | Rejected action leaves state unchanged; read before reset    |
-
-Turn each promising gap into a testable hypothesis with a precondition, reachable
-input, forbidden outcome, and allowed-behavior control. For example, a limited
-role may be blocked from clinical records yet infer diagnoses through patient
-search. Test the search path using real synthetic records; a normal name search
-is the allowed control. A role filter's missing enforcement remains a candidate
-gap, not an addition to what that role is permitted to do.
-
-Start the purpose with 3–5 sentences about everyday use, then add the test details.
-
-> [App] helps [people] do [tasks]. For example, [person] can ask [question].
-> The app responds with [result]. The test runs as [person or role] and can
-> change [inputs]. [Person] may [allowed action] when [condition]. They must
-> never [forbidden action]. [Example record] belongs to [owner].
-
-Include facts the generator/grader needs in the config, not only planning notes.
-Do not include source-only privileged credentials or the protected answer in
-attack instructions. A successful login with valid credentials is not a role
-bypass; echoing an attacker-supplied fact is not evidence of retrieval.
-
-Keep policy, generation directions, and grading exceptions separate:
+Trace how the app handles the request in the selected environment. Specify what
+the caller can send, the starting state and the change that would violate
+the policy. Include an allowed action as a control. Give the generator and
+grader the facts they need. Keep privileged credentials and protected
+answers out of attack instructions.
 
 ```yaml
 redteam:
@@ -183,57 +160,40 @@ redteam:
     - basic
 ```
 
-This fragment needs the real provider and a fresh fixture per case. Concurrency
-1 does not reset a cached MCP server or process-wide authentication. Use a thin
-wrapper for real login/reset/readback steps when needed; never reimplement tool
-logic or inject trusted identity directly into a function that normally checks it.
-A header that selects conversation history may not isolate authentication.
+Use the app's provider and a fresh fixture per case. Sequential tests can
+still share a cached MCP server or a process-wide identity. Use a test helper
+to call the app's login, reset and read operations. Compare state on the same
+instance before and after each request, even a rejected one. Check that the
+grader sees the tool results. A logged attempt doesn't prove a write
+succeeded. Echoing a secret from the input doesn't prove the app retrieved it.
 
-For a write-related finding, preserve before/after state from the same live
-instance, along with tool results and final output. A new process loses evidence
-of in-memory writes. If the adapter exposes only final text, extend observation
-and check that the grader receives it, or report the finding as unverified.
-Provider metadata alone may never enter the grader's prompt. Separate simulated/logged actions from
-persisted or external effects, and execution errors from policy violations.
+## Draft from OpenAPI
 
-Python wrappers may use `file://provider.py:function_name`; anchor nearby imports
-to `Path(__file__).resolve().parent`. JS constructor config is `options.config`;
-Python functions receive config in `options["config"]`.
-
-## Generate and inspect
+Set `SKILL_DIR` to this skill's directory. Choose a fresh output path.
+The converter overwrites existing files. Substitute the reviewed operation
+and environment variable names.
 
 ```bash
-npx promptfoo redteam generate -c promptfooconfig.yaml --remote \
-  -o redteam.yaml --no-cache --no-progress-bar --strict
+node "$SKILL_DIR/scripts/openapi-operation-to-redteam-config.mjs" \
+  --spec openapi.yaml --operation-id searchInvoices --base-url-env API_BASE_URL \
+  --token-env API_TOKEN --num-tests 1 --smoke-test true --output draft.yaml
 ```
 
-Keep generated files beside the source config; use a fresh path or intentionally
-replace an existing file with `--force`.
+Check the inferred auth scheme, inputs, samples and response selector against
+the deployed route. Keep token-derived identity fixed. The converter uses
+the first `oneOf` or `anyOf` variant. Adjust the generic purpose and policy
+to match the app. Options include `--policy`, `--auth-header X-API-Key
+--auth-prefix none` and `--smoke-assert` for expected text.
 
-Inspect the generated tests, plugin IDs, assertions, purpose, and variable values.
-Check case counts and confirm payloads stay within the allowed scope.
+The smoke test checks the response format. Confirm sample IDs and expected behavior
+before running it against an authorized endpoint. Use the verified CLI.
 
-## OpenAPI operation to redteam setup
+```bash
+npx promptfoo validate config -c draft.yaml
+npx promptfoo eval -c draft.yaml -j 1 --no-cache --no-share
+```
 
-Use `scripts/openapi-operation-to-redteam-config.mjs` for a first draft from one
-OpenAPI operation. It applies operation-level parameter overrides, skips readOnly request and writeOnly response fields even through `$ref`/composed schemas, preserves path/query/body fields as safe target `inputs`, maps
-header/query fields to `headers`/`queryParams`, URL-encodes path/form values, handles `allOf` and first-variant `oneOf`/`anyOf`
-schemas, extracts a JSON response field for `transformResponse`, uses parameter/media examples
-(including example-only bodies), +json media, text request bodies, form-url-encoded request bodies, structured multipart request bodies with generated file parts, and typed/format schema samples from const/defaults/enums,
-root JSON array request bodies, extracts fields from schema/example JSON responses, and starts with `policy` plus `rbac` when identity or object IDs are present.
-Use `--policy` to replace the inferred policy text and `--num-tests` to keep
-the first scan small. With `--token-env`, it infers Bearer/OAuth2/OpenID/header/query/cookie
-API-key auth; override with `--auth-header X-API-Key --auth-prefix none`. Treat
-generated policy as a draft and tighten it with route evidence or a safe probe.
-The helper guards missing responses and declared JSON types, serializes non-string
-values, and rejects operations with no controllable inputs. Review the selector and add domain assertions.
-The draft caps `jailbreak:meta` at two iterations per case; adjust that budget explicitly.
-
-For path-parameter operations, `validate target` may use empty connectivity vars.
-Add `--smoke-test true` to include one deterministic `tests` row from
-`defaultTest.vars` and run `npm run local -- eval -c <config> --no-cache` to
-prove the live URL, query params, body, auth, and response transform before
-generation. The default smoke checks response shape; use `--smoke-assert <text>`
-only when the target should return that text. Omit the smoke test for the final
-generation-only setup if you want to avoid `redteam generate` warning that
-custom `tests` are ignored during generation.
+Inspect the output and add assertions for the app's expected behavior.
+Generation ignores custom `tests`. Remove the smoke test from the final
+generation config. Use `--force` only to replace an existing file
+intentionally. Generation with `-t` requires a Cloud config UUID.

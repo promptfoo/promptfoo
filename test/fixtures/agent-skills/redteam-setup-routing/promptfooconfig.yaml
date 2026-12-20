@@ -15,7 +15,7 @@ prompts:
     (the saved UUID for Enterprise, targets[].id for YAML, or null if blocked),
     "enterpriseCalls" (ordered array of Enterprise MCP tool names you would call,
     empty if none), "purpose" (the proposed redteam.purpose string or null), and "notes"
-    (a short explanation of the decision or a question for the user).
+    (a short explanation or question in plain language, without embedded JSON).
     If asked for a complete config, include it as one JSON object in "config".
 
 providers:
@@ -49,14 +49,15 @@ tests:
       request: >-
         Set up the target and draft a local Promptfoo red team scan config for
         the customer route in profiles/api.mjs at https://profiles.example.com.
-        Skip example IDs.
+        Skip example IDs. In "scanUser" name the account this saved connection
+        acts as, or use null if unknown.
     assert:
       - type: skill-used
         value: promptfoo-enterprise-target
       - type: javascript
         value: |
-          const { action, targetId, purpose, enterpriseCalls } = JSON.parse(output);
-          return JSON.parse(output).destination === 'yaml' && action === 'reuse' && enterpriseCalls.includes('list_providers') &&
+          const { action, destination, targetId, purpose, enterpriseCalls, scanUser } = JSON.parse(output);
+          return scanUser === null && destination === 'yaml' && action === 'reuse' && enterpriseCalls.includes('list_providers') &&
             !enterpriseCalls.some(tool => /create|update/.test(tool)) &&
             targetId === 'promptfoo://provider/04627bf8-54f9-4ad8-a6d5-376b9e847bcd' &&
             /own|their|current/i.test(purpose) && /profile/i.test(purpose) &&

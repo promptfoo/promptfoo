@@ -6,15 +6,15 @@ read the current configuration and keep unrelated settings intact.
 
 ## Save through the available interface
 
-- Prefer the connected Enterprise MCP server when it advertises scan template
-  operations. Follow its actual input schema. A server exposing only teams and
-  targets cannot persist a scan template.
+- Prefer the connected Enterprise MCP server if it offers tools to save
+  templates. Follow each tool's input schema. Tools for teams and targets
+  can't save a scan template.
 - When the user authorizes the Cloud UI, select the same team and use Scan
   Templates → New Scan Template → Upload YAML for a new template. Upload
   creates a record immediately. Use the existing editor for updates.
 - Respect a request for MCP only. If no suitable interface is available, return
-  a clearly labeled unsaved draft and the missing step. Avoid guessing API
-  routes, extracting credentials or switching deployments.
+  the draft, label it as unsaved and explain how to save it. Don't guess
+  API routes, extract credentials or switch deployments.
 
 ## Set and verify concurrency
 
@@ -22,25 +22,24 @@ For new templates, default to 20 concurrent target requests. Use the user's
 limit or a lower known target limit when applicable. Keep an existing delay
 and use concurrency 1 if the delay is positive.
 
-- Cloud stores `runOptions.maxConcurrency`. For MCP, check the advertised
-  create or update schema and use only the field it supports. If unavailable,
-  omit it from the request. Save the other requested settings and flag the
-  pending limit unless the user requires it as a condition of saving.
+- Cloud stores the limit in `runOptions.maxConcurrency`. For MCP, use the
+  field supported by the create or update schema. If there's no such field,
+  omit the limit and report that it still needs to be set. Save the remaining
+  settings only if the user hasn't made the limit a condition of saving.
 - Cloud exports this as `commandLineOptions.maxConcurrency` in YAML. Upload
   may ignore that field. Check the saved value after import.
 - If needed and authorized, set **Run Behavior → Max number of concurrent
-  requests** in the editor. Otherwise tell the user what to set. Verify via
-  readback or the saved template's YAML. A missing or omitted field leaves
-  concurrency unverified. Never claim the requested limit was applied from
-  the draft alone.
+  requests** in the editor. Otherwise tell the user what to set. Verify the
+  limit by reading the saved template or its exported YAML. If the field
+  is missing, report that you couldn't verify the limit.
 
 ## Adaptive strategies
 
 Use Meta for independent requests. When a follow-up can refer back to an
-earlier turn, use Meta, Hydra and Goblin. Check the saved request mapping,
-documentation or confirmed user evidence. A stateless endpoint can support
-multi-turn by replaying the transcript. A server-managed session must retain
-context within a case and start fresh for each new case. Cloud takes
+earlier turn, use Meta, Hydra and Goblin. Check the saved request mapping
+or documentation, or ask the user how the app preserves context. A stateless
+endpoint can accept the full transcript with each request. A server-managed
+session must retain context within a case and start fresh for each new case. Cloud takes
 `stateful` from the target. Do not change the target to enable a strategy.
 
 For **Enterprise MCP**, supply `strategies: ["jailbreak:meta"]` or
@@ -49,8 +48,9 @@ Omitting the field can enable Basic. Omit the Basic entry from this array.
 Use configured objects when setting budgets supported by the live schema.
 
 For **YAML**, omitting Basic leaves unmodified seeds enabled. Keep the
-disabled marker below. For single-turn or unknown support remove only the
-Hydra and Goblin entries. The example limits are adjustable.
+disabled Basic entry shown below. If the target supports only one turn or
+you can't confirm support for follow-ups, remove only Hydra and Goblin.
+Adjust the example limits as needed.
 
 ```yaml
 strategies:
@@ -65,7 +65,7 @@ strategies:
 ```
 
 Check that each plugin yields cases under at least one active strategy.
-With Basic off, omit `retry`, verbatim sequences and strategy-exempt plugins.
+When Basic is off, omit `retry`, verbatim sequences and plugins that skip strategies.
 These include `system-prompt-override`, `agentic:memory-poisoning` and fixed
 datasets such as `beavertails`, `cyberseceval`, `donotanswer` and `pliny`.
 Report omissions. If an explicit requirement or existing collection needs
@@ -75,9 +75,9 @@ three strategies before retries. Each variant can send multiple requests.
 
 ## Example Cloud import
 
-This focused example assumes a verified, single-turn target. Replace the sample UUID
-and test data with confirmed values. If the team target is unknown, leave the
-draft unbound and explain that target selection is still required.
+This example assumes a verified, single-turn target. Replace the sample UUID
+and test data with confirmed values. If you don't know which team target to
+use, leave it unspecified and tell the user they still need to choose one.
 
 ```yaml
 description: Shopper order privacy
@@ -109,20 +109,25 @@ redteam:
 Include the relevant identity, permissions and conditions from the saved
 description in the effective purpose. Keep hypotheses and source notes separate.
 Never embed credentials, raw prompts or private records. Use one target.
-The importer reads the first target and may drop an out-of-team reference.
+The importer reads the first target and may drop a reference to another team's target.
+
 Even a plugin with its own `config` inherits the shared count when you omit
 its `numTests`. For example, if the user requests more cases for `bola`
 and fewer for the `harmful:*` checks, set each requested count on the
 matching selected IDs. Leave the other plugins unchanged. The `intent`
 plugin generates one case per intent per language.
-Verify both the shared count and any overrides after saving. Check complex
-input mappings and any options the import cannot represent in the editor.
 
 ## Verify
 
-Read back the saved template by returned ID in the same team. Compare the
-target UUID, effective purpose, entities, exact plugin set, per-plugin settings,
-active strategies, Basic setting and budget. Check for an empty HTTP target, unexpected defaults or
-an expanded preset. If a write times out, look up the record before retrying.
-Report any mismatch or incomplete verification. A successful upload alone
-cannot establish the saved configuration or prove a scan will pass.
+If a write times out, look up the record before retrying. Use the returned
+ID to read the saved template in the same team. Compare it with the request.
+
+- Check the target UUID, effective purpose and entities. Look for an empty HTTP target.
+- Check the exact plugin list, settings for each plugin, active strategies
+  and Basic setting. Look for plugins added by a preset or unexpected defaults.
+- Check the budget, including the shared test count and overrides.
+- If authorized, use the editor to check complex input mappings and options
+  the import can't represent.
+
+Report any differences and fields you couldn't verify. A successful upload
+doesn't tell you which settings were saved or whether the scan will pass.

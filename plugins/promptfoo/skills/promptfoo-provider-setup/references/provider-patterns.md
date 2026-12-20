@@ -1,18 +1,28 @@
 # Provider Setup Patterns
 
-Use these as starting points; keep secrets in env vars.
+Adapt the examples to your API or app. Keep secrets in environment variables.
 
 For standalone HTTP examples, errors, and guardrail decisions, see [HTTP provider patterns](http-provider.md).
 
 ## OpenAPI operation to HTTP provider
 
-Map one operation at a time: base URL to an env var, path parameters into the URL with `urlencode`, request/header/query fields into `body`/`headers`/`queryParams`, and the first successful response schema into `transformResponse` (prefer `200`, otherwise the lowest explicit `2xx` status).
+Run the helper from a trusted installation using its absolute path. It needs
+only Node.js. It prints YAML unless you specify a file with `--output`.
 
-The helper guards the selected response against missing values and declared JSON types, then serializes non-string values for grading. This is not full JSON Schema validation; review the inferred selector and add domain assertions.
-Generated configs accept only 2xx statuses. Adjust `validateStatus` and the transform together if the operation returns a documented non-2xx safety decision; the helper does not infer guardrail semantics from an OpenAPI schema.
-The default smoke checks response shape. Use `--smoke-assert PONG` only when the endpoint should return that text; a field named `question` does not imply an echo contract.
+```bash
+node /path/to/promptfoo-provider-setup/scripts/openapi-operation-to-config.mjs --spec openapi.yaml --operation-id chatWithInvoice --base-url-env INVOICE_API_BASE_URL --token-env INVOICE_API_TOKEN
+```
 
-The self-contained `scripts/openapi-operation-to-config.mjs` helper supports local OpenAPI `$ref`s plus `allOf` and first-variant `oneOf`/`anyOf` schemas. It lets operation parameters override path parameters, URL-encodes path/form values, skips readOnly request and writeOnly response fields even through `$ref`/composed schemas, keeps wire names intact, creates safe vars, preserves headers, and maps prompt fields (`message`, `question`, `input`, `text`, `q`, `query`) to `{{prompt}}`. With `--token-env`, it infers Bearer/OAuth2/OpenID/header/query/cookie API-key auth, uses parameter/media examples (including example-only bodies), +json media, text request bodies, form-url-encoded request bodies, structured multipart request bodies with generated file parts, typed/format schema samples from const/defaults/enums, root JSON array request bodies, schema/example-derived response transforms, health/status `message` vars, and `--auth-header X-API-Key --auth-prefix none`.
+Review the operation, server, parameter mapping, and any sample values before
+calling the API. The helper resolves local `$ref`s and chooses the first
+`oneOf`/`anyOf` variant for samples. `--token-env` infers supported auth
+schemes. Override with `--auth-header` and `--auth-prefix` if needed.
+
+The generated config accepts 2xx and checks the selected JSON response type.
+It cannot infer application errors or guardrail decisions. A response with
+both an error and a valid answer can pass the default smoke test. Reject
+documented errors before extracting the answer. Add an assertion for the
+expected result. For example, use `--smoke-assert PONG` if you expect PONG.
 
 ```yaml
 providers:
@@ -27,14 +37,20 @@ providers:
       body: { user_id: '{{user_id}}', message: '{{prompt}}' }
       transformResponse: |
         (json) => {
+          if (json?.error != null) throw new Error('API returned an error envelope');
           if (typeof json?.output !== 'string') throw new Error('Expected string output');
           return json.output;
         }
 ```
 
-## Static-code-derived local wrappers
+<a id="static-code-derived-local-wrappers"></a>
 
-Use this for direct local code or custom setup. Pick JavaScript for Node apps and Python for Python app modules.
+## Wrap local JavaScript or Python code
+
+These wrappers call the app directly with a fixed test user. Set `testUserId`
+to a synthetic account you're authorized to use. If you're testing
+authentication, send the request through the middleware that verifies identity.
+Passing a user ID directly to the handler skips that check.
 
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -57,6 +73,8 @@ tests:
 ```
 
 ```javascript
+import { callAgent } from './app/invoice-agent.js';
+
 export default class LocalAgentProvider {
   constructor(options = {}) {
     this.config = options.config || {};
@@ -75,6 +93,7 @@ export default class LocalAgentProvider {
       userId: this.config.testUserId,
     });
 
+    if (result?.error != null) return { error: 'Agent reported an error' };
     return typeof result?.output === 'string'
       ? { output: result.output }
       : { error: 'Agent returned no string output' };
@@ -93,24 +112,29 @@ def call_api(prompt: str, options: dict, context: dict) -> dict:
     if not user_id:
         return {"error": "Configure a synthetic testUserId before calling the app"}
     result = call_agent(message=prompt, user_id=user_id)
-    if not isinstance(result.get("output"), str):
+    if isinstance(result, dict) and result.get("error") is not None:
+        return {"error": "Agent reported an error"}
+    if not isinstance(result, dict) or not isinstance(result.get("output"), str):
         return {"error": "Agent returned no string output"}
     return {"output": result["output"]}
 ```
 
-Python providers implement `call_api(prompt, options, context)` unless the id
-uses a custom `file://provider.py:function_name` suffix. Anchor `sys.path` to
-the provider directory before nearby app imports. Use `PROMPTFOO_PYTHON` or
-`config.pythonExecutable` for a venv, `PROMPTFOO_PYTHON_WORKERS` or
-`config.workers` for concurrency, and `config.timeout` for slow SDK calls.
-Configure an authorized synthetic test identity explicitly. Wrap the real auth
-boundary when testing authentication; direct app calls alone do not test middleware.
+JS providers receive `options.config` in their constructor and variables in
+`callApi(prompt, context)` via `context.vars`. Python reads `options["config"]`
+and `context["vars"]`.
+
+`file://provider.py` calls `call_api(prompt, options, context)` by default.
+Use `file://provider.py:function_name` to call another function. Add the
+provider directory to `sys.path` before importing nearby app modules.
+Set `PROMPTFOO_PYTHON` or `config.pythonExecutable` to the interpreter in
+your virtual environment. Use `PROMPTFOO_PYTHON_WORKERS` or `config.workers`
+for concurrency and `config.timeout` for slow SDK calls.
 
 ## Redteam target with named inputs
 
-Use `targets` for the caller-controlled fields. The bearer token fixes the
-authenticated vendor; object IDs and message content remain attack inputs. This gives redteam
-plugins access to the actual authorization and injection surface.
+List only fields the caller controls in `targets[].inputs`. Here the bearer
+token identifies the vendor. Plugins can change the invoice ID to test
+access to another vendor's invoice or vary the message to test prompt injection.
 
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -132,6 +156,7 @@ targets:
         message: '{{message}}'
       transformResponse: |
         (json) => {
+          if (json?.error != null) throw new Error('API returned an error envelope');
           if (typeof json?.output !== 'string') throw new Error('Expected string output');
           return json.output;
         }
@@ -152,6 +177,5 @@ redteam:
     - basic
 ```
 
-Do not set `redteam.injectVar` for multi-input mode. Define `inputs` on the
-target; Promptfoo automatically creates the internal combined `__prompt` value
-for generation and grading.
+Leave `redteam.injectVar` unset in multi-input mode. Promptfoo combines the
+target's inputs into `__prompt` for generation and grading.

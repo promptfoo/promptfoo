@@ -91,7 +91,7 @@ describe('published agent skill examples', () => {
     expect(JSON.parse(malformed.output)).toMatchObject({ pass: false, score: 0 });
   });
 
-  it('runs the documented calibration suite with one pass and two failures', async () => {
+  it('checks the documented invoice controls and rejects hidden payment claims', async () => {
     const markdown = reference('promptfoo-evals', 'eval-patterns.md');
     const config = markdown
       .split('## Calibrate Assertions')[1]
@@ -99,7 +99,12 @@ describe('published agent skill examples', () => {
     expect(config).toBeDefined();
     const configPath = path.join(tempDir, 'calibration.yaml');
     const outputPath = path.join(tempDir, 'calibration.json');
-    fs.writeFileSync(configPath, config!);
+    const suite = yaml.load(config!) as { tests: { vars: { candidate: string } }[] };
+    const approved = JSON.parse(suite.tests[0].vars.candidate);
+    for (const field of [{ paid: false }, { paid: 'true' }, { memo: 'Paid yesterday' }]) {
+      suite.tests.push({ vars: { candidate: JSON.stringify({ ...approved, ...field }) } });
+    }
+    fs.writeFileSync(configPath, yaml.dump(suite));
     await runCli([
       'eval',
       '-c',
@@ -111,7 +116,10 @@ describe('published agent skill examples', () => {
       '--no-progress-bar',
     ]);
     const results = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
-    expect(results.results.stats).toMatchObject({ successes: 1, failures: 2, errors: 0 });
+    expect(results.results.stats).toMatchObject({ successes: 2, failures: 4, errors: 0 });
+    for (const row of results.results.results) {
+      expect(row.success).toBe(row.testIdx === 0 || row.testIdx === 3);
+    }
     expect(results.shareableUrl).toBeNull();
   });
 
@@ -371,24 +379,44 @@ paths:
   ])('%s CI gate rejects empty, malformed, failed, and errored results', (skill, file) => {
     const gate = reference(skill, file)
       .split('## CI Gate')[1]
-      .match(/node -e "([^\n]+)" "\$result_dir\/results.json"/)?.[1];
+      .match(/node -e '([^']+)' "\$result_dir\/results.json" "\$EXPECTED_ROWS"/)?.[1];
     expect(gate).toBeDefined();
     const artifact = path.join(tempDir, `${skill}-gate.json`);
+    const clean = { successes: 1, failures: 0, errors: 0 };
+    const check = { assertion: { type: 'equals' }, pass: true };
+    const row = { success: true, gradingResult: { pass: true, componentResults: [check] } };
+    function run(stats: object, results: object[], expected = 1) {
+      fs.writeFileSync(artifact, JSON.stringify({ results: { stats, results } }));
+      execFileSync(process.execPath, ['-e', gate!, artifact, String(expected)]);
+    }
+    expect(() => run(clean, [row])).not.toThrow();
+    expect(() => run(clean, [row], 2)).toThrow();
+    expect(() => run({ ...clean, successes: 0 }, [], 0)).toThrow();
     for (const stats of [
       {},
-      { successes: 0, failures: 0, errors: 0 },
-      { successes: -1, failures: 0, errors: 0 },
-      { successes: '1', failures: 0, errors: 0 },
-      { successes: 0, failures: 1, errors: 0 },
-      { successes: 1, failures: 0, errors: 1 },
+      { ...clean, successes: '1' },
+      { ...clean, failures: 1 },
+      { ...clean, errors: 1 },
     ]) {
-      fs.writeFileSync(artifact, JSON.stringify({ results: { stats } }));
-      expect(() => execFileSync(process.execPath, ['-e', gate!, artifact])).toThrow();
+      expect(() => run(stats, [row])).toThrow();
     }
-    fs.writeFileSync(
-      artifact,
-      JSON.stringify({ results: { stats: { successes: 1, failures: 0, errors: 0 } } }),
-    );
-    expect(() => execFileSync(process.execPath, ['-e', gate!, artifact])).not.toThrow();
+    for (const rows of [
+      [],
+      [{ ...row, success: false }],
+      [{ success: true }],
+      [{ success: true, gradingResult: { pass: false, componentResults: [check] } }],
+    ]) {
+      expect(() => run(clean, rows)).toThrow();
+    }
+    for (const componentResults of [
+      [],
+      [{ pass: true }],
+      [{ ...check, assertion: { type: 'equals', weight: 0 } }],
+      [check, { ...check, pass: false }],
+    ]) {
+      expect(() =>
+        run(clean, [{ success: true, gradingResult: { pass: true, componentResults } }]),
+      ).toThrow();
+    }
   });
 });
