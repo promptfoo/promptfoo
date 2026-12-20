@@ -22,7 +22,8 @@ export type XiuAiProvider =
   | XiuAiResponsesProvider
   | XiuAiAnthropicMessagesProvider;
 
-export const XIUAI_DEFAULT_API_BASE_URL = 'https://router-api.xiu.ai/v1';
+const XIUAI_DEFAULT_ORIGIN = 'https://router-api.xiu.ai';
+export const XIUAI_DEFAULT_API_BASE_URL = `${XIUAI_DEFAULT_ORIGIN}/v1`;
 export const XIUAI_API_KEY_ENV_VAR = 'XIUAI_API_KEY';
 export const XIUAI_API_BASE_URL_ENV_VAR = 'XIUAI_API_BASE_URL';
 
@@ -74,12 +75,13 @@ function resolveExplicitApiHost(apiHost?: string): string | undefined {
 function resolveXiuAiOpenAiBaseUrl(
   config: { apiBaseUrl?: string; apiHost?: string } | undefined,
   env: Readonly<Record<string, string | undefined>> | undefined,
+  defaultBaseUrl = XIUAI_DEFAULT_API_BASE_URL,
 ): string {
   return (
     resolveExplicitApiHost(config?.apiHost) ??
     normalizeApiBaseUrl(config?.apiBaseUrl) ??
     normalizeApiBaseUrl(resolveProviderEnv(env, [XIUAI_API_BASE_URL_ENV_VAR])?.value) ??
-    XIUAI_DEFAULT_API_BASE_URL
+    defaultBaseUrl
   );
 }
 
@@ -208,7 +210,12 @@ export class XiuAiAnthropicMessagesProvider extends AnthropicMessagesProvider {
       ...providerOptions,
       config: {
         ...providerOptions.config,
-        apiBaseUrl: resolveXiuAiAnthropicBaseUrl(providerOptions.config, providerOptions.env),
+        // Snapshots replay this config. Strip the version only in getApiBaseUrl().
+        apiBaseUrl: resolveXiuAiOpenAiBaseUrl(
+          providerOptions.config,
+          providerOptions.env,
+          XIUAI_DEFAULT_ORIGIN,
+        ),
         apiKeyEnvar: providerOptions.config?.apiKeyEnvar || XIUAI_API_KEY_ENV_VAR,
       },
     });

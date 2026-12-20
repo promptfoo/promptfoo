@@ -1,18 +1,18 @@
 ---
 title: XiuAI
 sidebar_label: XiuAI
-description: 'Evaluate frontier closed-source, open-weight, and hosted uncensored models through XiuAI using native OpenAI Chat, OpenAI Responses, and Anthropic Messages protocols with one API key.'
+description: 'Configure XiuAI for OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages in Promptfoo.'
 ---
 
 # XiuAI
 
-[XiuAI](https://xiu.ai) (operated by XiuLab Inc) is a managed multi-protocol LLM API gateway serving frontier closed-source, open-weight, and hosted uncensored models through one API key and native protocol pass-through:
+The [XiuAI](https://xiu.ai) provider supports three API formats. Choose a route supported by your model and API key.
 
 - `xiuai:<model>` or `xiuai:chat:<model>` — native OpenAI Chat Completions (`/v1/chat/completions`)
 - `xiuai:responses:<model>` — native OpenAI Responses API (`/v1/responses`)
-- `xiuai:messages:<model>` — native Anthropic Messages API (`/v1/messages`, preserving thinking blocks, prompt caching, and native tool schemas)
+- `xiuai:messages:<model>` — native Anthropic Messages API (`/v1/messages`)
 
-Each route isolates credentials and host configuration from your ambient `OPENAI_*` and `ANTHROPIC_*` environment variables so you can evaluate across protocols side by side without header or key bleed.
+By default, these routes use `XIUAI_API_KEY` and `XIUAI_API_BASE_URL` instead of the OpenAI or Anthropic API key and base URL settings.
 
 :::warning Uncensored Models
 
@@ -22,7 +22,7 @@ Hosted `-uncensored` models are modified to reduce refusals. Review outputs care
 
 ## Setup
 
-1. Create an API key in the [XiuAI console](https://router.xiu.ai/console).
+1. Follow the [XiuAI quickstart](https://docs.xiu.ai/en/router/quickstart/) to create an API key. For Claude, enable **Allow non-Claude Code clients** on the key.
 2. Export `XIUAI_API_KEY` in your shell, or configure `apiKey` / `apiKeyEnvar` per provider:
 
 ```sh
@@ -40,18 +40,18 @@ Provider config values take precedence over environment variables. Setting `XIUA
 
 ## Models
 
-See the live catalog on [XiuAI Pricing](https://xiu.ai/pricing), the [hosted uncensored catalog](https://xiu.ai/uncensored), or the unauthenticated JSON endpoint `GET https://router.xiu.ai/api/pricing`.
+Check [Models and pricing](https://xiu.ai/pricing) and the [uncensored model catalog](https://xiu.ai/uncensored). Replace the example IDs below with models available to your key.
 
 Common examples across model families:
 
-| Protocol & Provider ID                 | Upstream API           | Typical Use Case                                         |
-| -------------------------------------- | ---------------------- | -------------------------------------------------------- |
-| `xiuai:deepseek-v4-pro`                | `/v1/chat/completions` | Open-weight reasoning and coding evals                   |
-| `xiuai:deepseek-v4.1-flash-uncensored` | `/v1/chat/completions` | Hosted uncensored model evals and red-teaming            |
-| `xiuai:glm-5.3-uncensored`             | `/v1/chat/completions` | Hosted uncensored general-purpose evaluation             |
-| `xiuai:qwen4-35b-a3b-uncensored`       | `/v1/chat/completions` | Fast hosted uncensored MoE model                         |
-| `xiuai:responses:gpt-6-luna`           | `/v1/responses`        | Native OpenAI Responses API evaluation                   |
-| `xiuai:messages:claude-sonnet-5`       | `/v1/messages`         | Native Anthropic Messages API with tool/thinking support |
+| Protocol & Provider ID                 | Upstream API           | Typical Use Case                              |
+| -------------------------------------- | ---------------------- | --------------------------------------------- |
+| `xiuai:deepseek-v4.1-flash-1214`       | `/v1/chat/completions` | Chat completion evaluation                    |
+| `xiuai:deepseek-v4.1-flash-uncensored` | `/v1/chat/completions` | Hosted uncensored model evals and red-teaming |
+| `xiuai:glm-5.3-uncensored`             | `/v1/chat/completions` | Hosted uncensored general-purpose evaluation  |
+| `xiuai:qwen4-35b-a3b-uncensored`       | `/v1/chat/completions` | Hosted uncensored model evaluation            |
+| `xiuai:responses:gpt-6-luna`           | `/v1/responses`        | Native OpenAI Responses API evaluation        |
+| `xiuai:messages:claude-sonnet-5`       | `/v1/messages`         | Anthropic Messages evaluation                 |
 
 ## Basic Configuration
 
@@ -63,7 +63,7 @@ prompts:
   - '{{question}}'
 
 providers:
-  - id: xiuai:deepseek-v4-pro
+  - id: xiuai:deepseek-v4.1-flash-1214
     config:
       temperature: 0.2
       max_tokens: 1024
@@ -118,14 +118,14 @@ redteam:
 ```sh
 export XIUAI_API_KEY=your_api_key_here
 export PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true
-npx promptfoo@latest redteam run
+promptfoo redteam run
 ```
 
 ## Data Handling & Verification
 
-- **Zero Data Retention (ZDR) by default**: XiuAI does not log prompt or response content by default and does not use customer API traffic for training. See the [privacy policy](https://xiu.ai/privacy), [terms of service](https://xiu.ai/terms), and [trust center](https://xiu.ai/trust).
-- **Live status & route verification**: Public 5-minute probes are published at [status.xiu.ai](https://status.xiu.ai/), and native endpoint/pass-through behavior can be checked with the MIT-licensed CLI [xiuai-labs/api-route-check](https://github.com/xiuai-labs/api-route-check).
+- Review the [XiuAI privacy policy](https://xiu.ai/privacy) before sending evaluation data.
+- See [API verification](https://xiu.ai/verify) for verification results and [xiuai-labs/api-verify](https://github.com/xiuai-labs/api-verify) for the open-source tool.
 
 ## Example
 
-See [examples/provider-xiuai](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-xiuai) for a runnable multi-protocol evaluation config.
+The example configuration is in `examples/provider-xiuai/promptfooconfig.yaml` in the Promptfoo source tree.

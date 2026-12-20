@@ -1,6 +1,7 @@
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
-import { loadApiProvider } from '../../src/providers/index';
+import { toSerializableProviderRef } from '../../src/evaluator/resultProcessing';
+import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
 import {
   createXiuAiProvider,
   XIUAI_API_BASE_URL_ENV_VAR,
@@ -192,6 +193,54 @@ describe('XiuAI multi-protocol provider', () => {
     const messagesProvider = await loadApiProvider(`xiuai:messages:${claudeModel}`);
     await messagesProvider.callApi('Hi');
     expect(request().url).toBe('https://proxy.example.com/gw/v1/messages');
+  });
+
+  it('preserves a proxy prefix ending in /v1 when the Messages SDK appends /v1/messages', async () => {
+    const baseUrl = 'https://proxy.example.com/gateway/v1/v1';
+    mockProcessEnv({ [XIUAI_API_BASE_URL_ENV_VAR]: baseUrl });
+
+    const provider = await loadApiProvider(`xiuai:messages:${claudeModel}`);
+    await provider.callApi('Hi');
+    expect(request().url).toBe(`${baseUrl}/messages`);
+
+    const configured = new XiuAiAnthropicMessagesProvider(claudeModel, {
+      config: { apiBaseUrl: 'https://relay.example.com/gateway/v1/v1///' },
+    });
+    await configured.callApi('Hi');
+    expect(request().url).toBe('https://relay.example.com/gateway/v1/v1/messages');
+  });
+
+  it.each(['target', 'grader'] as const)(
+    'keeps the Messages proxy path across two %s snapshot replays',
+    async (role) => {
+      const baseUrl = 'https://proxy.example.com/gateway/v1/v1';
+      const initial = await loadApiProvider(`xiuai:messages:${claudeModel}`, {
+        env: { [XIUAI_API_BASE_URL_ENV_VAR]: baseUrl },
+      });
+      const snapshot = (provider: typeof initial) =>
+        JSON.parse(JSON.stringify(toSerializableProviderRef(provider, role)));
+      const [first] = await loadApiProviders([snapshot(initial)]);
+      const [second] = await loadApiProviders([snapshot(first)]);
+
+      await first.callApi('First replay');
+      await second.callApi('Second replay');
+      expect(fetch.mock.calls.map(([req]) => req.url)).toEqual([
+        `${baseUrl}/messages`,
+        `${baseUrl}/messages`,
+      ]);
+    },
+  );
+
+  it('keeps the configured base URL when reusing serialized Messages config', async () => {
+    const baseUrl = 'https://proxy.example.com/gateway/v1/v1';
+    const initial = new XiuAiAnthropicMessagesProvider(claudeModel, {
+      config: { apiBaseUrl: `${baseUrl}///` },
+    });
+    const saved = JSON.parse(JSON.stringify(initial));
+    expect(saved.config.apiBaseUrl).toBe(baseUrl);
+    const restored = new XiuAiAnthropicMessagesProvider(saved.model, { config: saved.config });
+    await restored.callApi('Hi');
+    expect(request().url).toBe(`${baseUrl}/messages`);
   });
 
   it('falls back to XiuAI host when config.apiBaseUrl is cleared after construction', async () => {

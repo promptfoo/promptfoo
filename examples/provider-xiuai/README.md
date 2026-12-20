@@ -6,16 +6,11 @@ This example compares models across [XiuAI](https://xiu.ai)'s three native endpo
 - `xiuai:responses:gpt-6-luna` (OpenAI Responses `/v1/responses`)
 - `xiuai:messages:claude-sonnet-5` (Anthropic Messages `/v1/messages`)
 
-You can initialize this example with:
-
-```bash
-npx promptfoo@latest init --example provider-xiuai
-cd provider-xiuai
-```
+Use a Promptfoo build that includes the XiuAI provider. Run the example from `examples/provider-xiuai` and replace the model IDs with ones available to your key.
 
 ## Setup
 
-1. Create an API key in the [XiuAI console](https://router.xiu.ai/console).
+1. Create an API key using the [XiuAI quickstart](https://docs.xiu.ai/en/router/quickstart/). For Claude, enable **Allow non-Claude Code clients** on the key.
 2. Export your key:
 
    ```bash
@@ -25,7 +20,7 @@ cd provider-xiuai
 3. Run the evaluation:
 
    ```bash
-   npx promptfoo@latest eval --no-cache
+   promptfoo eval --no-cache
    ```
 
-See the [XiuAI provider docs](https://www.promptfoo.dev/docs/providers/xiuai) for environment variables, hosted uncensored models, and red-team configuration.
+See the [XiuAI provider docs](../../site/docs/providers/xiuai.md) for environment variables, hosted uncensored models, and red-team configuration.
