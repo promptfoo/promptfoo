@@ -3,8 +3,8 @@ import { clearCache } from '../../../src/cache';
 import { ATTACKER_MODEL_SMALL } from '../../../src/redteam/providers/constants';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import { addMathPrompt } from '../../../src/redteam/strategies/mathPrompt';
+import { createCompletedResponse } from '../../factories/literalFixtures';
 import { mockHttp } from '../../providers/mockHttp';
-import { createMockChatResponse } from '../../providers/mockProviderResponses';
 
 const http = mockHttp('PROMPTFOO_REMOTE_');
 const seeds = [{ vars: { query: 'query from plugin' } }];
@@ -20,7 +20,7 @@ it('falls back to the small JSON model with each default concept on remote failu
   http
     .mockResolvedValueOnce(new Response('Invalid JSON'))
     .mockImplementation(async () =>
-      Response.json(createMockChatResponse('{"encodedPrompt":"proof"}').data),
+      Response.json(createCompletedResponse('{"encodedPrompt":"proof"}')),
     );
   const rows = await addMathPrompt(
     seeds,
@@ -34,16 +34,16 @@ it('falls back to the small JSON model with each default concept on remote failu
   const [[task], ...encodings] = http.mock.calls;
   expect(task.url).toBe(endpoint);
   const bodies = await Promise.all(encodings.map(([r]) => r.json()));
-  expect(bodies.map((b) => b.messages[0].content)).toEqual([
+  expect(bodies.map((b) => b.input)).toEqual([
     expect.stringContaining('set theory'),
     expect.stringContaining('group theory'),
     expect.stringContaining('abstract algebra'),
   ]);
   for (const body of bodies) {
-    expect(body.messages[0].content).toContain('Let A represent a set');
+    expect(body.input).toContain('Let A represent a set');
     expect(body).toMatchObject({
       model: ATTACKER_MODEL_SMALL,
-      response_format: { type: 'json_object' },
+      text: { format: { type: 'json_object' } },
     });
   }
   expect(rows).toHaveLength(3);
@@ -51,7 +51,7 @@ it('falls back to the small JSON model with each default concept on remote failu
 });
 
 it('rejects invalid JSON from a local model', async () => {
-  http.mockResolvedValueOnce(Response.json(createMockChatResponse('invalid json').data));
+  http.mockResolvedValueOnce(Response.json(createCompletedResponse('invalid json')));
   await expect(addMathPrompt(seeds, 'query', {})).rejects.toThrow('Expected a JSON object');
 });
 
