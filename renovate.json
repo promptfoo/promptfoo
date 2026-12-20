@@ -144,14 +144,6 @@
       "allowedVersions": "<6"
     },
     {
-      "description": "Keep webpack-dev-server's Express override on v4 until webpack-dev-server supports Express 5. Direct Express dependencies remain independently upgradable.",
-      "matchManagers": ["npm"],
-      "matchFileNames": ["package.json"],
-      "matchDepTypes": ["overrides"],
-      "matchPackageNames": ["express"],
-      "allowedVersions": "<5"
-    },
-    {
       "description": "Keep the app's React Compiler compatibility alias on Babel 7 until the compiler supports Babel 8 for destructured defaults.",
       "matchManagers": ["npm"],
       "matchFileNames": ["src/app/package.json"],
@@ -439,17 +431,6 @@
       "rangeStrategy": "bump",
       "schedule": ["before 6am on the first day of the month"],
       "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "Keep FastAPI examples below OpenTelemetry API 1.46 until FastAPI supports its keyword-only logger arguments",
-      "matchDatasources": ["pypi"],
-      "matchFileNames": [
-        "examples/redteam-api-top-10/pyproject.toml",
-        "examples/integration-browser/headless/requirements.txt"
-      ],
-      "matchPackageNames": ["opentelemetry-api"],
-      "matchCurrentValue": "/<\\s*1\\.46(?:\\.0)?\\s*(?:,|$)/",
-      "allowedVersions": "<1.46"
     },
     {
       "description": "Review Python support floor changes separately from dependency updates",
