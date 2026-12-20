@@ -513,9 +513,9 @@ async function runAssertionInternal({
           );
         }
         logger.debug(`Javascript script ${filePath} output: ${valueFromScript}`);
-      } else if (isPythonFile(filePath, { reference: true }) || filePath.endsWith('.rb')) {
+      } else if (isPythonFile(filePath) || filePath.endsWith('.rb')) {
         try {
-          const runScript = isPythonFile(filePath, { reference: true })
+          const runScript = isPythonFile(filePath)
             ? runPython
             : (await import('../ruby/rubyUtils.js')).runRuby;
           valueFromScript = await runScript<ValueFromScriptType>(

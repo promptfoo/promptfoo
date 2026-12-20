@@ -105,7 +105,7 @@ export function matchesScriptFileExtension(reference: string, fileExtension: str
   if (fileExtension === 'py') {
     // Only a literal lowercase .py selector has legacy precedence over Ruby.
     return (
-      isPythonFile(filePath, { reference: true }) ||
+      isPythonFile(filePath, { reference: !fileExistsAtBasePath(filePath) }) ||
       (filePath.endsWith('.rb') && reference.endsWith('.py'))
     );
   }

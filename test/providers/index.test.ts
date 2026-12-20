@@ -14,6 +14,7 @@ import {
   resolveProviderConfigs,
 } from '../../src/providers/index';
 import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-app-server';
+import { PythonProvider } from '../../src/providers/pythonCompletion';
 import { VoyageEmbeddingProvider } from '../../src/providers/voyage';
 import { ProviderSchemas } from '../../src/types/api/providers';
 import * as cloud from '../../src/util/cloud';
@@ -481,6 +482,14 @@ describe('loadApiProviders', () => {
     await expect(loadApiProviders([{ id: () => 'missing-call-api' }] as any)).rejects.toThrow(
       'Invalid provider at index 0',
     );
+  });
+  it('loads an existing Python provider file whose name contains #', async () => {
+    const basePath = directory({
+      'provider#1.py': 'def call_api(prompt, options, context):\n    return prompt\n',
+    });
+    const [provider] = await loadApiProviders(['file://provider#1.py'], { basePath });
+    expect(provider).toBeInstanceOf(PythonProvider);
+    expect(provider.id()).toBe('python:provider#1.py:default');
   });
 });
 
