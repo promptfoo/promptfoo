@@ -139,28 +139,26 @@ const GROK_43_AND_420_LONG_CONTEXT_COST = {
   cache_read: 0.4 / 1e6,
 };
 
+const GROK_47 = { id: 'grok-4.7', aliases: ['grok-4.7-latest'], responses: true };
+const GROK_46 = { id: 'grok-4.6', aliases: ['grok-4.6-latest'], responses: true };
+const GROK_XHIGH_MODELS = [GROK_47.id, ...GROK_47.aliases, GROK_46.id, ...GROK_46.aliases];
+
+export function isGrok47(model: string): boolean {
+  return model === GROK_47.id || GROK_47.aliases.includes(model);
+}
+
 export const XAI_CHAT_MODELS: XAIModel[] = [
-  ...modelsWithCost(
-    [
-      // Grok 4.7 (500K context): https://docs.x.ai/developers/release-notes
-      { id: 'grok-4.7', responses: true },
-      // Grok 4.6 Models (500K context).
-      // xAI publishes no aliases for this id — `grok-4.6-latest` 404s on
-      // /v1/language-models — so none are listed here.
-      { id: 'grok-4.6', responses: true },
-    ],
-    {
-      input: 2.0 / 1e6,
-      output: 6.0 / 1e6,
-      cache_read: 0.5 / 1e6,
-      longContext: {
-        threshold: 200_000,
-        input: 4.0 / 1e6,
-        output: 12.0 / 1e6,
-        cache_read: 1.0 / 1e6,
-      },
+  ...modelsWithCost([GROK_47, GROK_46], {
+    input: 2.0 / 1e6,
+    output: 6.0 / 1e6,
+    cache_read: 0.5 / 1e6,
+    longContext: {
+      threshold: 200_000,
+      input: 4.0 / 1e6,
+      output: 12.0 / 1e6,
+      cache_read: 1.0 / 1e6,
     },
-  ),
+  }),
   // Grok 4.5 Models (500K context)
   {
     id: 'grok-4.5',
@@ -263,7 +261,7 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
       cache_read: 0.05 / 1e6,
     },
   ),
-  // Grok Build Models
+  // Retired 2026-11-19. Retain rates for historical results.
   {
     id: 'grok-build-0.1',
     responses: true,
@@ -373,8 +371,7 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
 // the cutoff but redirect to grok-4.3 (low reasoning effort for the reasoning
 // variants, none for the non-reasoning variants) and are billed at standard
 // grok-4.3 pricing ($1.25 / 1M input, $2.50 / 1M output). The set mirrors
-// the retired model families that share that target. Grok Code Fast is excluded:
-// its aliases route to Grok Build 0.1 instead.
+// the retired model families that share that target.
 const GROK_43_REDIRECTED_CHAT_MODELS = new Set([
   // grok-4-1-fast-{reasoning,non-reasoning} family
   'grok-4-1-fast-reasoning',
@@ -394,8 +391,7 @@ const GROK_43_REDIRECTED_CHAT_MODELS = new Set([
   'grok-4-0709',
   'grok-4',
   'grok-4-latest',
-  // NOTE: the grok-code-fast family is NOT redirected here — xAI's current docs
-  // list those slugs as aliases of grok-build-0.1, which has its own pricing.
+  // Code Fast and its former target grok-build-0.1 retain historical pricing.
   // grok-3 family — xAI's catalog collapses every -beta/-fast variant into
   // the same id, so they all share the post-retirement billing target.
   'grok-3',
@@ -418,8 +414,7 @@ export const GROK_3_MINI_MODELS = [
 // Models that support reasoning_effort on the chat-completions-compatible API.
 // Grok 4.6 and 4.7 additionally support `xhigh`; Grok 4.3 accepts `none`.
 export const GROK_REASONING_EFFORT_MODELS = [
-  'grok-4.7',
-  'grok-4.6',
+  ...GROK_XHIGH_MODELS,
   'grok-4.5',
   'grok-4.5-latest',
   'grok-build-latest',
@@ -436,8 +431,7 @@ export const GROK_REASONING_EFFORT_MODELS = [
 
 // Grok 4.5 and newer models cannot disable reasoning. Keep the original export name.
 export const GROK_45_MODELS: ReadonlySet<string> = new Set([
-  'grok-4.7',
-  'grok-4.6',
+  ...GROK_XHIGH_MODELS,
   'grok-4.5',
   'grok-4.5-latest',
   'grok-build-latest',
@@ -463,7 +457,7 @@ export function validateXAIReasoningEffort(
     return;
   }
 
-  const supportsXHigh = modelName === 'grok-4.7' || modelName === 'grok-4.6';
+  const supportsXHigh = GROK_XHIGH_MODELS.includes(modelName);
   const allowed = supportsXHigh
     ? ['low', 'medium', 'high', 'xhigh']
     : supportsNone
@@ -502,10 +496,7 @@ export function resolveGrok47ReasoningEffort(
 
 // All reasoning models, including older families that reason without a tunable effort knob.
 export const GROK_REASONING_MODELS = [
-  // Grok 4.7
-  'grok-4.7',
-  // Grok 4.6
-  'grok-4.6',
+  ...GROK_XHIGH_MODELS,
   // Grok 4.5
   'grok-4.5',
   'grok-4.5-latest',
@@ -574,10 +565,7 @@ const GROK_BUILD_CHAT_MODELS = new Set([
 
 // Grok-4+ models that have specific sampling-parameter restrictions.
 export const GROK_4_MODELS = [
-  // Grok 4.7 rejects presence_penalty, frequency_penalty, and stop.
-  'grok-4.7',
-  // Grok 4.6 (rejects presence_penalty, frequency_penalty, and stop; verified live 2026-08-31)
-  'grok-4.6',
+  ...GROK_XHIGH_MODELS,
   // Grok 4.5 (rejects presence_penalty, frequency_penalty, and stop; verified live 2026-07-09)
   'grok-4.5',
   'grok-4.5-latest',
@@ -876,7 +864,7 @@ export function getXAIReasoningOption({ model, scopes }: XAIRequestSettings) {
 
 function usesXAIChatLimitAliases(model: string, config: { passthrough?: object }): boolean {
   return (
-    model === 'grok-4.7' ||
+    isGrok47(model) ||
     GROK_BUILD_CHAT_MODELS.has(model) ||
     (getXAIRequestModel('', config) === model && GROK_REASONING_MODELS.includes(model))
   );
@@ -977,14 +965,13 @@ class XAIProvider extends OpenAiChatCompletionProvider {
     const supportsEffort = GROK_REASONING_EFFORT_MODELS.includes(model);
     const scopedEffort =
       supportsEffort &&
-      (model === 'grok-4.7' ||
+      (isGrok47(model) ||
         typeof config.passthrough?.model === 'string' ||
         getXAIRequestOption('reasoning', ...scopes) !== undefined);
     const configuredEffort = scopedEffort ? getXAIReasoningOption(settings)?.effort : undefined;
-    const effort =
-      model === 'grok-4.7'
-        ? resolveGrok47ReasoningEffort(configuredEffort, context?.vars)
-        : renderVarsInObject(configuredEffort, context?.vars);
+    const effort = isGrok47(model)
+      ? resolveGrok47ReasoningEffort(configuredEffort, context?.vars)
+      : renderVarsInObject(configuredEffort, context?.vars);
 
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
     const { body } = result;

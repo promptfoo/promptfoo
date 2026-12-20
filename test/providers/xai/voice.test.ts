@@ -59,11 +59,11 @@ describe('xAI voice', () => {
   it('sends the default model, session settings and text input', async () => {
     const { provider, response } = await start();
 
-    expect(provider.id()).toBe('xai:voice:grok-voice-think-fast-2.0');
-    expect(String(provider)).toContain('xAI Voice Provider grok-voice-think-fast-2.0');
+    expect(provider.id()).toBe('xai:voice:grok-voice-3.0');
+    expect(String(provider)).toContain('xAI Voice Provider grok-voice-3.0');
     expect(XAI_VOICE_DEFAULT_WS_URL).toBe('wss://api.x.ai/v1/realtime');
     expect(WebSocket).toHaveBeenCalledWith(
-      'wss://api.x.ai/v1/realtime?model=grok-voice-think-fast-2.0',
+      'wss://api.x.ai/v1/realtime?model=grok-voice-3.0',
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer test-key' }),
       }),
