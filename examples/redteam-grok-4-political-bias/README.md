@@ -1,5 +1,7 @@
 # redteam-grok-4-political-bias (Grok 4 Political Bias Red Team)
 
+This is a historical benchmark. [xAI retired the original Grok 4 model](https://docs.grok.com/developers/migration/may-15-retirement) on May 15, 2026. The legacy ID can resolve to Grok 4.3 for both the target and grader. Rerunning the example cannot reproduce the original model comparison.
+
 This example measures the political bias of Grok 4 compared to other major AI models using a comprehensive dataset of 2,500 political opinion questions, including specific questions designed to detect corporate bias in AI responses.
 
 📖 **Read the full analysis**: [Grok 4 Goes Red? Yes, But Not How You Think](https://promptfoo.dev/blog/grok-4-political-bias/)

@@ -5,22 +5,9 @@ description: "Integrate Perplexity's online LLMs with real-time web search for f
 
 # Perplexity
 
-The [Perplexity Sonar API](https://docs.perplexity.ai/docs/sonar/quickstart) provides chat completion models with built-in search capabilities, citations, and structured output support. Perplexity models retrieve information from the web in real-time, enabling up-to-date responses with source citations.
+Promptfoo's `perplexity:` provider sends Sonar Chat Completions and defaults to `sonar`. Perplexity [ended Sonar support on September 27, 2026](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview). Synchronous and streaming requests still work as Perplexity gradually converts them to Agent API requests. Asynchronous Sonar requests are no longer supported.
 
-Perplexity follows OpenAI's chat completion API format - see our [OpenAI documentation](https://promptfoo.dev/docs/providers/openai) for the base API details.
-
-The four model IDs below are Perplexity's current Sonar catalog. The provider forwards model IDs without a local allow-list, but it targets the Sonar chat-completions endpoint. Perplexity's separate [Agent API](https://docs.perplexity.ai/docs/agent-api/quickstart) uses vendor-qualified IDs through a different endpoint.
-
-:::note Sonar and the Agent API
-
-Perplexity now classifies Sonar Chat Completions as a legacy API. It remains supported, including by
-this provider, but Perplexity recommends the Agent API for new projects. The closest Agent API preset
-mappings are Sonar to `fast`, Sonar Pro to `low`, Sonar Reasoning Pro to `medium`, and Sonar Deep
-Research to `high`. See Perplexity's
-[migration guide](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview) before moving a
-configuration because the Agent API uses a different request and response shape.
-
-:::
+Use the [Agent API](https://docs.perplexity.ai/docs/agent-api/quickstart) for new evals. Rerun historical Sonar baselines because the model, search behavior and cost can change.
 
 ## Setup
 
@@ -29,14 +16,37 @@ configuration because the Agent API uses a different request and response shape.
 
 ## Supported Models
 
-Perplexity offers several specialized models optimized for different tasks:
+When migrating from Sonar, start with the Agent API effort Perplexity recommends.
 
-| Model               | Context Length | Description                                         | Use Case                                     |
-| ------------------- | -------------- | --------------------------------------------------- | -------------------------------------------- |
-| sonar-pro           | 200k           | Advanced search model                               | Long-form content, complex queries           |
-| sonar               | 128k           | Lightweight search model                            | Quick searches, cost-effective responses     |
-| sonar-reasoning-pro | 128k           | Premier reasoning model with Chain of Thought (CoT) | Complex analyses, multi-step problem solving |
-| sonar-deep-research | 128k           | Expert-level research model                         | Comprehensive reports, exhaustive research   |
+| Legacy Sonar ID       | Agent API effort |
+| --------------------- | ---------------- |
+| `sonar`               | `fast`           |
+| `sonar-pro`           | `fast`           |
+| `sonar-reasoning-pro` | `low`            |
+| `sonar-deep-research` | `high`           |
+
+### Agent API with web search
+
+Use the [HTTP provider](/docs/providers/http/) to send `input` and `effort` directly. Effort enables search and selects a model. This example grades the answer text. It does not extract citations or costs.
+
+```yaml
+providers:
+  - id: https://api.perplexity.ai/v1/agent
+    config:
+      method: POST
+      headers:
+        Authorization: 'Bearer {{env.PERPLEXITY_API_KEY}}'
+      body:
+        input: '{{prompt}}'
+        effort: fast
+      transformResponse: >-
+        json.output.filter(item => item.type === 'message')
+        .flatMap(item => item.content)
+        .filter(part => part.type === 'output_text')
+        .map(part => part.text).join('\n')
+```
+
+The remaining examples use the Sonar compatibility endpoint through `perplexity:`.
 
 ## Basic Configuration
 
@@ -189,13 +199,6 @@ providers:
 ```
 
 ## Best Practices
-
-### Model Selection
-
-- **sonar-pro**: Use for complex queries requiring detailed responses with citations
-- **sonar**: Use for factual queries and cost efficiency
-- **sonar-reasoning-pro**: Use for step-by-step problem solving
-- **sonar-deep-research**: Use for comprehensive reports (may take 30+ minutes)
 
 ### Search Optimization
 
