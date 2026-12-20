@@ -30,6 +30,14 @@ describe('predefinedTargets', () => {
     );
   });
 
+  it.each(['openai:gpt-4o', 'google:gemini-3.7-flash', 'vertex:gemini-3.6-flash'])(
+    'only displays %s for saved targets',
+    (value) => {
+      expect(predefinedTargets.map((target) => target.value)).not.toContain(value);
+      expect(findPredefinedTarget(value)?.value).toBe(value);
+    },
+  );
+
   it('offers Helium on both Google services and Argon only on Vertex', () => {
     const values = predefinedTargets.map((target) => target.value);
     expect(values).toContain('google:gemini-helium');

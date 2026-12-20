@@ -900,7 +900,7 @@ export function assertOpenAiApiModel(
   }
   if (OPENAI_CODEX_ONLY_MODELS.some((candidate) => candidate.id === normalizedModel)) {
     throw new Error(
-      `OpenAI model ${model} is only available through openai:codex-sdk with eligible Codex authentication.`,
+      `OpenAI model ${model} was only available through openai:codex-sdk and has been retired. Choose a current Codex model.`,
     );
   }
 }

@@ -1361,8 +1361,12 @@ export const providerMap: ProviderFactory[] = [
       // Conversational GPT-Live snapshots use the Live endpoint.
       if (isLiveProvider) {
         const { OpenAiLiveProvider } = await import('./openai/live');
+        const liveModel = modelType === 'live' ? modelName || configuredModel : modelType;
+        const native = isOpenAiFirstPartyApiUrl(
+          resolveOpenAiApiUrl(providerOptions.config ?? {}, providerOptions.env),
+        );
         return new OpenAiLiveProvider(
-          modelType === 'live' ? modelName || configuredModel || 'gpt-live-1' : modelType,
+          liveModel || (native ? 'gpt-live-1.2' : 'gpt-live-1'),
           providerOptions,
         );
       }

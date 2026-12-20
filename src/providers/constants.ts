@@ -8,7 +8,7 @@ import {
 } from './openai/routing';
 import { isOpenRouterEndpoint } from './openrouterBilling';
 
-export { getGeminiTargetModels } from './google/modelCatalog';
+export { getGeminiTargetModels, LEGACY_GEMINI_FLASH_MODELS } from './google/modelCatalog';
 
 export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
 

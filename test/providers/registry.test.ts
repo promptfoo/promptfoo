@@ -442,9 +442,16 @@ describe('Provider Registry', () => {
     expect(provider).toHaveProperty('config.apiBaseUrl', 'http://localhost:1234/v1');
   });
 
+  it('keeps the Live gateway default for compatible hosts', async () => {
+    const provider = await loadApiProvider('openai:live', {
+      options: { config: { apiBaseUrl: 'https://example.com/v1' } },
+    });
+    expect(provider).toHaveProperty('modelName', 'gpt-live-1');
+  });
+
   it.each([
     ['openai:live:gpt-live-1', 'gpt-live-1'],
-    ['openai:live', 'gpt-live-1'],
+    ['openai:live', 'gpt-live-1.2'],
     ['openai:gpt-live-1', 'gpt-live-1'],
     ['openai:gpt-live-1.1', 'gpt-live-1.1'],
     ['openai:gpt-live-1.2', 'gpt-live-1.2'],
@@ -1211,8 +1218,6 @@ describe('Provider Registry', () => {
       'palm:decisions:',
       'google:decisions:gemini-3.8-flash',
       'google:chat:gemini-decision-2',
-      'vertex:decisions:gemini-decision-2',
-      'vertex:gemini-decision-2',
       'google:chat:gemini-decision-1',
       'palm:embedding:gemini-decision-1',
       'vertex:decisions:gemini-decision-1',

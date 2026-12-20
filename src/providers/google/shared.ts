@@ -4,7 +4,11 @@ import {
   GEMINI_LIVE_1_MODEL,
   GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
 } from './liveModels';
-import { GEMINI_DECISION_MODELS, getGeminiTargetModels } from './modelCatalog';
+import {
+  GEMINI_DECISION_MODELS,
+  getGeminiTargetModels,
+  LEGACY_GEMINI_FLASH_MODELS,
+} from './modelCatalog';
 import { isGeminiTranscribe1 } from './transcription';
 import { isVertexLlama4Model } from './vertexLlama';
 
@@ -69,6 +73,7 @@ const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
   'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash-cyber',
   'gemini-3.5-flash',
+  ...LEGACY_GEMINI_FLASH_MODELS.map(({ id }) => id),
   'gemini-flash-latest',
   'gemini-3.1-pro-preview',
   'gemini-3.1-pro-preview-customtools',

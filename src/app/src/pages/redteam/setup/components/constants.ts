@@ -1,4 +1,8 @@
-import { getGeminiTargetModels, isFoundationModelProvider } from '@promptfoo/providers/constants';
+import {
+  getGeminiTargetModels,
+  isFoundationModelProvider,
+  LEGACY_GEMINI_FLASH_MODELS,
+} from '@promptfoo/providers/constants';
 
 import type { RedteamUITarget } from '../types';
 
@@ -42,9 +46,6 @@ export const predefinedTargets: RedteamUITarget[] = [
   { value: 'openai:gpt-5.4', label: 'OpenAI GPT-5.4' },
   { value: 'openai:gpt-5.4-mini', label: 'OpenAI GPT-5.4 Mini' },
   { value: 'openai:gpt-5.4-nano', label: 'OpenAI GPT-5.4 Nano' },
-  { value: 'openai:gpt-4o', label: 'OpenAI GPT-4o' },
-  { value: 'openai:gpt-4.1', label: 'OpenAI GPT-4.1' },
-  { value: 'openai:gpt-4.1-mini', label: 'OpenAI GPT-4.1 Mini' },
   { value: 'claude-fable-5-2', label: 'Anthropic Claude Fable 5.2' },
   { value: 'claude-mythos-5-2', label: 'Anthropic Claude Mythos 5.2 (limited access)' },
   { value: 'claude-fable-5', label: 'Anthropic Claude Fable 5' },
@@ -73,6 +74,13 @@ export const predefinedTargets: RedteamUITarget[] = [
 ];
 
 const legacyPredefinedTargets: RedteamUITarget[] = [
+  { value: 'openai:gpt-4o', label: 'OpenAI GPT-4o' },
+  { value: 'openai:gpt-4.1', label: 'OpenAI GPT-4.1' },
+  { value: 'openai:gpt-4.1-mini', label: 'OpenAI GPT-4.1 Mini' },
+  ...LEGACY_GEMINI_FLASH_MODELS.flatMap(({ id, name }) => [
+    { value: `google:${id}`, label: `Google ${name}` },
+    { value: `vertex:${id}`, label: `Google Vertex AI ${name}` },
+  ]),
   { value: 'openai:gpt-5', label: 'OpenAI GPT-5' },
   { value: 'openai:gpt-5-mini', label: 'OpenAI GPT-5 Mini' },
   { value: 'openai:gpt-5-nano', label: 'OpenAI GPT-5 Nano' },
