@@ -409,13 +409,15 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     if (cached) {
       return super.calculateResponseCost(data, config, cached);
     }
-    return calculateMetaCost(
+    const cost = calculateMetaCost(
       this.getBillingModelName(config),
       config,
       data.usage?.prompt_tokens,
       data.usage?.completion_tokens,
       data.usage?.prompt_tokens_details?.cached_tokens,
     );
+    // A passthrough model may have a known price in the base provider.
+    return cost ?? super.calculateResponseCost(data, config, cached);
   }
 }
 
