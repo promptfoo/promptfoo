@@ -37,7 +37,9 @@ MiniMax also hosts DeepSeek V4.1 Flash as `minimax:DeepSeek-Flash`. Promptfoo us
 
 The shorthand `minimax:` selects `MiniMax-M3`. Promptfoo accounts for M3's higher rates above 512,000 input tokens and for `service_tier: priority`.
 
-### Legacy M2.7 models
+### Legacy M2.7 models {#minimax-m27}
+
+<a id="minimax-m27-highspeed" />
 
 [MiniMax ended pay-as-you-go support](https://platform.minimax.io/docs/faq/models) for `MiniMax-M2.7` and `MiniMax-M2.7-highspeed` on November 18, 2026. M Plan and Token Plan requests have redirected to `MiniMax-M3.1-Flash` since October 19. Use that ID explicitly and recheck your scores.
 
