@@ -8,44 +8,47 @@ export interface NamedMetricAccumulator {
   namedScoreWeights?: Record<string, number>;
 }
 
-interface NamedMetricContribution {
-  assertionCount: number;
-  metricWeightTotal: number;
-  weightedScoreTotal: number;
-}
-
 function getContributingAssertionCount(
   gradingResult: GradingResult | null | undefined,
   metricName: string,
   testVars: Vars,
   nunjucksFilters?: NunjucksFilterMap,
 ): number {
-  const contributingAssertions =
-    gradingResult?.componentResults?.reduce((count, componentResult) => {
-      const renderedMetric = renderMetricName(
-        componentResult.assertion?.metric,
-        testVars,
-        nunjucksFilters,
-      );
-      return renderedMetric === metricName ? count + 1 : count;
-    }, 0) ?? 0;
-
-  return contributingAssertions > 0 ? contributingAssertions : 1;
+  const components = gradingResult?.componentResults ?? [];
+  let count = 0;
+  for (let index = 0; index < components.length; index++) {
+    const component = components[index];
+    const set = component.metadata?.assertionSet;
+    const metric = component.assertion?.metric ?? set?.metric;
+    if (renderMetricName(metric, testVars, nunjucksFilters) !== metricName) {
+      continue;
+    }
+    count++;
+    // A set contributes its own score instead of any child with the same metric.
+    // AssertionsResult appends the flattened children immediately after the parent.
+    if (set) {
+      index += component.componentResults?.length ?? 0;
+    }
+  }
+  return count || 1;
 }
 
-function getNamedMetricContribution({
-  metricName,
-  metricValue,
-  gradingResult,
-  testVars = {},
-  nunjucksFilters,
-}: {
-  metricName: string;
-  metricValue: number;
-  gradingResult: GradingResult | null | undefined;
-  testVars?: Vars;
-  nunjucksFilters?: NunjucksFilterMap;
-}): NamedMetricContribution {
+export function accumulateNamedMetric(
+  accumulator: NamedMetricAccumulator,
+  {
+    metricName,
+    metricValue,
+    gradingResult,
+    testVars = {},
+    nunjucksFilters,
+  }: {
+    metricName: string;
+    metricValue: number;
+    gradingResult: GradingResult | null | undefined;
+    testVars?: Vars;
+    nunjucksFilters?: NunjucksFilterMap;
+  },
+): void {
   const assertionCount = getContributingAssertionCount(
     gradingResult,
     metricName,
@@ -61,37 +64,7 @@ function getNamedMetricContribution({
     ? (namedScoreWeights?.[metricName] ?? 0)
     : assertionCount;
 
-  return {
-    assertionCount,
-    metricWeightTotal,
-    weightedScoreTotal: hasNamedScoreWeight ? metricValue * metricWeightTotal : metricValue,
-  };
-}
-
-export function accumulateNamedMetric(
-  accumulator: NamedMetricAccumulator,
-  {
-    metricName,
-    metricValue,
-    gradingResult,
-    testVars,
-    nunjucksFilters,
-  }: {
-    metricName: string;
-    metricValue: number;
-    gradingResult: GradingResult | null | undefined;
-    testVars?: Vars;
-    nunjucksFilters?: NunjucksFilterMap;
-  },
-): void {
-  const { assertionCount, metricWeightTotal, weightedScoreTotal } = getNamedMetricContribution({
-    metricName,
-    metricValue,
-    gradingResult,
-    testVars,
-    nunjucksFilters,
-  });
-
+  const weightedScoreTotal = hasNamedScoreWeight ? metricValue * metricWeightTotal : metricValue;
   accumulator.namedScores[metricName] =
     (accumulator.namedScores[metricName] ?? 0) + weightedScoreTotal;
   accumulator.namedScoresCount[metricName] =
