@@ -195,6 +195,8 @@ describe('Gemini Live Duplex 1', () => {
     });
     expect(saved).not.toContain('scoped-key');
     expect(saved).not.toContain('inline-secret');
+    const invalidGateway = provider({ apiBaseUrl: 'https://user:url-secret@example.org' });
+    expect(JSON.stringify(invalidGateway)).not.toContain('url-secret');
   });
 
   it('requires a key and excludes Duplex from GenerateContent', async () => {

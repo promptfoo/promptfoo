@@ -1,11 +1,10 @@
 import { ProxyAgent } from 'proxy-agent';
 import WebSocket from 'ws';
 import { z } from 'zod';
-import { sanitizeObject } from '../../util/sanitizer';
 import { encodePcmToWav } from '../pcm';
+import { serializeSafeProvider } from '../providerLogging';
 import { providerRegistry } from '../providerRegistry';
 import { getProviderProxyForUrl } from '../proxy';
-import { serializeProvider } from '../serialization';
 import { getRequestTimeoutMs, parseChatPrompt } from '../shared';
 import { getGoogleApiBaseUrl, getNativeGeminiApiKey, parseConfigSystemInstruction } from './util';
 
@@ -356,7 +355,7 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
   }
 
   toJSON() {
-    return sanitizeObject(serializeProvider(this, 'google:live'), { sanitizeUrls: true });
+    return serializeSafeProvider(this, 'google:live');
   }
 
   cleanup() {
