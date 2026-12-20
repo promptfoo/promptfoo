@@ -1,8 +1,8 @@
 import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import { normalizeFinishReason } from '../../util/finishReason';
 import invariant from '../../util/invariant';
+import { getFinishFields } from '../finishReason';
 import { getRequestTimeoutMs } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
@@ -94,10 +94,10 @@ export class AzureCompletionProvider extends AzureGenericProvider {
 
       // Missing choices leave output undefined for the evaluator's no-output handling.
       const choice = data.choices?.[0];
-      const finishReason = normalizeFinishReason(choice?.finish_reason);
+      const finishFields = getFinishFields(choice?.finish_reason);
 
       // Check if content was filtered based on finish_reason
-      const contentFilterTriggered = finishReason === 'content_filter';
+      const contentFilterTriggered = finishFields.finishReason === 'content_filter';
 
       let output = choice?.text;
       if (choice && output == null) {
@@ -154,7 +154,7 @@ export class AzureCompletionProvider extends AzureGenericProvider {
                 cached: data.usage.prompt_tokens_details.cached_tokens,
               }),
             },
-        ...(finishReason && { finishReason }),
+        ...finishFields,
         cost: calculateAzureCost(
           this.deploymentName,
           this.config,

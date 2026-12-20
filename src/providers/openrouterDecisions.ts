@@ -3,7 +3,6 @@ import { fetchWithCache } from '../cache';
 import { HttpRateLimitError, isAbortError } from '../util/fetch/errors';
 import { isResponseHeadersObserverError } from '../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../util/render';
-import { sanitizeObject } from '../util/sanitizer';
 import { resolveProviderApiKey } from './credentials';
 import {
   type DecisionGradingConfig,
@@ -17,8 +16,8 @@ import { getOpenAiGatewayRateLimitKind } from './openai/chat';
 import { appendOpenAiApiPath } from './openai/util';
 import { calculateOpenRouterResponseCost, getOpenRouterBillingMetadata } from './openrouterBilling';
 import { parseAnswers, requestSchema } from './openrouterDecisionSchema';
+import { serializeSafeProvider } from './providerLogging';
 import { getResponsesTokenUsage } from './responses/processor';
-import { serializeProvider } from './serialization';
 import { getRequestTimeoutMs } from './shared';
 
 import type {
@@ -71,7 +70,7 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
   }
 
   toJSON() {
-    return sanitizeObject(serializeProvider(this, 'openrouter:decisions'), { sanitizeUrls: true });
+    return serializeSafeProvider(this, 'openrouter:decisions');
   }
 
   async callApi(

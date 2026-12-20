@@ -6,7 +6,7 @@ import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
-import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
+import { getFinishFields } from './finishReason';
 import {
   getOpenAiGatewayRateLimitKind,
   getOpenAiRateLimitResponse,
@@ -407,7 +407,8 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     }
 
     // Process the response with special handling for Gemini
-    const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
+    const finishFields = getFinishFields(data.choices[0].finish_reason);
+    const { finishReason } = finishFields;
     if (finishReason === 'error') {
       // A failed generation carries partial output that must not be graded;
       // the choice-level error object above can be absent on this path.
@@ -436,10 +437,10 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         cached,
         cost: this.calculateResponseCost(data, config),
         metadata: getOpenRouterBillingMetadata(data),
-        ...(finishReason && { finishReason }),
+        ...finishFields,
       };
     }
-    if (message.refusal || finishReason === FINISH_REASON_MAP.content_filter) {
+    if (message.refusal || finishReason === 'content_filter') {
       return {
         // A filtered or refused choice can still carry usable partial output;
         // keep structured parts intact the same way the normal path does.
@@ -458,7 +459,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         guardrails: { flagged: true },
         raw: data,
         metadata: getOpenRouterBillingMetadata(data),
-        ...(finishReason && { finishReason }),
+        ...finishFields,
       };
     }
     if (message.audio) {
@@ -478,7 +479,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         cached,
         cost: this.calculateResponseCost(data, config),
         metadata: getOpenRouterBillingMetadata(data),
-        ...(finishReason && { finishReason }),
+        ...finishFields,
       };
     }
 
@@ -526,7 +527,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       cached,
       cost: this.calculateResponseCost(data, config),
       metadata: getOpenRouterBillingMetadata(data),
-      ...(finishReason && { finishReason }),
+      ...finishFields,
     };
   }
 }

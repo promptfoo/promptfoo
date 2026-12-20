@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
 import { OpenRouterDecisionsProvider } from '../../src/providers/openrouterDecisions';
 import { HttpRateLimitError } from '../../src/util/fetch/errors';
@@ -45,6 +45,10 @@ describe('OpenRouter Decisions', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     reply();
+  });
+
+  afterEach(() => {
+    mockFetch.mockReset();
   });
 
   it('posts native state and named questions, and retains actual usage and charges', async () => {

@@ -6,7 +6,7 @@ import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
-import { normalizeFinishReason } from '../util/finishReason';
+import { getFinishFields } from './finishReason';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import {
   calculateSafeOpenAICost,
@@ -219,7 +219,8 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
     }
 
     const choice = Array.isArray(data?.choices) ? data.choices[0] : undefined;
-    const finishReason = normalizeFinishReason(choice?.finish_reason);
+    const finishFields = getFinishFields(choice?.finish_reason);
+    const { finishReason } = finishFields;
     const tokenUsage = getTokenUsageWithRequestCount(data, cached);
     const cost = calculateSafeOpenAICost(this.modelName, config, data);
 
@@ -258,7 +259,7 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
         cached,
         latencyMs,
         cost,
-        ...(finishReason && { finishReason }),
+        ...finishFields,
       };
     }
 
@@ -270,7 +271,7 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
         cached,
         latencyMs,
         cost,
-        ...(finishReason && { finishReason }),
+        ...finishFields,
       };
     }
 
@@ -289,7 +290,7 @@ export class SnowflakeCortexProvider extends OpenAiChatCompletionProvider {
       cached,
       latencyMs,
       cost,
-      ...(finishReason && { finishReason }),
+      ...finishFields,
     };
   }
 }
