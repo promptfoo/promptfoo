@@ -32,8 +32,7 @@ export function createScriptBasedProviderFactory(
 
       // Check file extension only if fileExtension is provided
       if (fileExtension && providerPath.startsWith('file://')) {
-        const reference = providerPath.slice('file://'.length);
-        return matchesScriptFileExtension(reference, fileExtension);
+        return matchesScriptFileExtension(localFilePath(providerPath), fileExtension);
       }
 
       return false;

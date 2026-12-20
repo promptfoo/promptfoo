@@ -220,9 +220,11 @@ export function maybeLoadFromExternalFile(
 
   // Parse the file URL to extract file path and function name using existing utility
   // This handles colon splitting correctly, including Windows drive letters (C:\path)
-  const { filePath: cleanPath, functionName } = parseFileUrl(renderedFilePath);
+  const basePath = path.resolve(cliState.basePath || '');
+  const { filePath: cleanPath, functionName } = parseFileUrl(renderedFilePath, { basePath });
   const isExecutableFile =
-    isPythonFile(cleanPath, { reference: true }) || isJavascriptFile(cleanPath);
+    isPythonFile(cleanPath, { reference: !fileExistsAtBasePath(cleanPath) }) ||
+    isJavascriptFile(cleanPath);
 
   // In assertion contexts, always preserve Python/JS file references
   // This prevents premature dereferencing of assertion files that should be
@@ -251,7 +253,6 @@ export function maybeLoadFromExternalFile(
   // Named scripts returned above. For other files a colon belongs to the path.
   const pathToUse = functionName ? renderedFilePath.slice('file://'.length) : cleanPath;
 
-  const basePath = path.resolve(cliState.basePath || '');
   const resolvedPath = path.resolve(basePath, pathToUse);
 
   if (!fs.existsSync(resolvedPath) && hasMagic(pathToUse, { windowsPathsNoEscape: true })) {
