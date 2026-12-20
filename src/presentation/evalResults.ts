@@ -3,7 +3,54 @@ import invariant from '../util/invariant';
 import { getActualPrompt } from '../util/providerResponse';
 import { getTableCellMedia, getTableCellText } from './evalTableCells';
 
-import type { EvaluateTable, EvaluateTableRow, ResultsFile } from '../types/index';
+import type {
+  CompletedPrompt,
+  EvaluateTableOutput,
+  EvaluateTableRow,
+  ResultsFile,
+} from '../types/index';
+
+/**
+ * Drop prompt columns that no result populated and re-index each row's outputs
+ * so `head.prompts` stays aligned with them. With test-level prompt filtering
+ * (a test's `prompts` list), most (prompt, provider) columns can be empty for
+ * every row, and keeping them renders a sparse table of mostly empty cells.
+ * When every column is populated — the common case — the remap is the identity
+ * and nothing changes. An empty result set keeps the original columns because
+ * there is no evidence of what was executed.
+ */
+function compactPromptColumns(
+  prompts: CompletedPrompt[],
+  usedPromptIdx: Set<number>,
+  rows: EvaluateTableRow[],
+): CompletedPrompt[] {
+  if (usedPromptIdx.size === 0 || usedPromptIdx.size >= prompts.length) {
+    return prompts;
+  }
+
+  const remap = new Map<number, number>();
+  const kept: CompletedPrompt[] = [];
+  prompts.forEach((prompt, idx) => {
+    if (usedPromptIdx.has(idx)) {
+      remap.set(idx, kept.length);
+      kept.push(prompt);
+    }
+  });
+
+  for (const row of rows) {
+    const compacted = new Array<EvaluateTableOutput>(kept.length);
+    for (let idx = 0; idx < row.outputs.length; idx++) {
+      const output = row.outputs[idx];
+      const targetIdx = remap.get(idx);
+      if (output !== undefined && targetIdx !== undefined) {
+        compacted[targetIdx] = output;
+      }
+    }
+    row.outputs = compacted;
+  }
+
+  return kept;
+}
 
 /** Convert version 4+ results to display rows and ordered variable columns. */
 export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
@@ -29,11 +76,14 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
   const varValuesForRow = new Map<number, Record<string, string>>();
 
   const rowMap: Record<number, EvaluateTableRow> = {};
+  const usedPromptIdx = new Set<number>();
   for (const result of results.results) {
     // vars
     for (const varName of Object.keys(result.vars || {})) {
       varsForHeader.add(varName);
     }
+
+    usedPromptIdx.add(result.promptIdx);
 
     // row.vars is reassigned later from `orderedVars`; initialize empty.
     const row = rowMap[result.testIdx] || {
@@ -142,9 +192,11 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
     });
   }
 
+  const prompts = compactPromptColumns(eval_.prompts, usedPromptIdx, rows);
+
   return {
     head: {
-      prompts: eval_.prompts,
+      prompts,
       vars: orderedVars,
     },
     body: rows,
