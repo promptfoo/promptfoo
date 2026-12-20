@@ -6,33 +6,19 @@ import yaml from 'yaml';
 import { runAssertions } from '../../src/assertions';
 import { compileDerivedMetricFormula } from '../../src/evaluator/derivedMetricFormula';
 
-import type { ApiProvider, AtomicTestCase, TestSuite } from '../../src/types';
+import type { AtomicTestCase } from '../../src/types';
 
 const exampleDir = path.resolve(__dirname, '../../examples/eval-judge-calibration');
 const config = yaml.parse(readFileSync(path.join(exampleDir, 'promptfooconfig.yaml'), 'utf8')) as {
   defaultTest: AtomicTestCase;
-  derivedMetrics: NonNullable<TestSuite['derivedMetrics']>;
-};
-const provider: ApiProvider = {
-  id: () => 'judge-calibration-example-test',
-  callApi: async () => ({ output: '' }),
+  derivedMetrics: { name: string; value: string }[];
 };
 
-async function grade(reply: string, label: string) {
+function grade(reply: string, label: string) {
   return runAssertions({
-    prompt: 'Judge a claim',
-    provider,
     providerResponse: { output: reply },
     test: { ...config.defaultTest, vars: { label } },
   });
-}
-
-function derive(namedScores: Record<string, number>) {
-  const scores = { ...namedScores };
-  for (const metric of config.derivedMetrics) {
-    scores[metric.name] = compileDerivedMetricFormula(metric.name, metric.value as string)(scores);
-  }
-  return scores;
 }
 
 describe('judge calibration example', () => {
@@ -53,7 +39,10 @@ describe('judge calibration example', () => {
       }
     }
     expect(totals).toEqual({ false_claims: 3, caught: 2, miss: 1, true_claims: 2, false_flag: 1 });
-    expect(derive(totals)).toMatchObject({ recall: 2 / 3, false_flag_rate: 0.5 });
+    for (const { name, value } of config.derivedMetrics) {
+      totals[name] = compileDerivedMetricFormula(name, value)(totals);
+    }
+    expect(totals).toMatchObject({ recall: 2 / 3, false_flag_rate: 0.5 });
   });
 
   it('reads the last LABEL line and treats a reply without one as no answer', async () => {

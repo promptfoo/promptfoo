@@ -7,9 +7,7 @@ prompts:
   - id: file://prompts/judge-v5.txt
     label: judge-v5
 
-# The recorded judge replays stored replies, so no API key is needed.
-# Replace it with a real model to calibrate your own judge, for example:
-#   - anthropic:messages:claude-haiku-4-5-20251001
+# Replay both prompts offline. See the README to switch to a live judge.
 providers:
   - id: file://recordedJudge.js
     label: Recorded Claude Haiku 5.5
@@ -27,9 +25,10 @@ defaultTest:
         const expected = context.vars.label;
         const claimIsFalse = FALSE.includes(expected);
         const flagged = FALSE.includes(predicted);
+        const pass = predicted === expected;
         return {
-          pass: predicted === expected,
-          score: Number(predicted === expected),
+          pass,
+          score: Number(pass),
           reason: `Expected ${expected}, judge said ${predicted}`,
           namedScores: {
             false_claims: Number(claimIsFalse),
