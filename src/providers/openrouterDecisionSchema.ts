@@ -169,7 +169,10 @@ const answersSchema = named(answer);
 
 function sameKeys(a: object, b: object) {
   const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k));
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.prototype.hasOwnProperty.call(b, k))
+  );
 }
 
 // Allow rounded probabilities, as on the native OpenAI Decisions route.
@@ -203,7 +206,7 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
   }
   if (a.type === 'choice') {
     return (
-      Object.hasOwn(q.criteria, a.choice) &&
+      Object.prototype.hasOwnProperty.call(q.criteria, a.choice) &&
       (!probabilities ||
         Object.values(probabilities).every((p) => p <= probabilities[a.choice] + tolerance))
     );
@@ -211,7 +214,7 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
   if (a.type === 'multi_choice') {
     return (
       new Set(a.choices).size === a.choices.length &&
-      a.choices.every((choice) => Object.hasOwn(q.criteria, choice))
+      a.choices.every((choice) => Object.prototype.hasOwnProperty.call(q.criteria, choice))
     );
   }
   if (q.type !== 'score' || a.score > q.criteria.length - 1) {
