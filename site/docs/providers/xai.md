@@ -103,6 +103,8 @@ These legacy IDs remain recognized for backward compatibility and redirect to Gr
 - `xai:grok-4-1-fast-reasoning` and its `-latest` aliases - Redirect with low reasoning effort
 - `xai:grok-4-1-fast-non-reasoning` and its `-latest` aliases - Redirect with reasoning disabled
 
+<a id="grok-code-fast-specific-behavior"></a>
+
 ### Grok Code Fast Models
 
 xAI [stopped serving `grok-build-0.1` on November 19, 2026](https://docs.grok.com/developers/release-notes). This model was the redirect target for `grok-code-fast-1`. Use `xai:grok-4.7` for new coding evals and rerun your baseline. [`grok-build-latest`](https://docs.grok.com/developers/models/grok-4.5) is a separate alias for Grok 4.5.

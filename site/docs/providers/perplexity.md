@@ -16,6 +16,8 @@ Use the [Agent API](https://docs.perplexity.ai/docs/agent-api/quickstart) for ne
 
 ## Supported Models
 
+### Model Selection
+
 When migrating from Sonar, start with the Agent API effort Perplexity recommends.
 
 | Legacy Sonar ID       | Agent API effort |
