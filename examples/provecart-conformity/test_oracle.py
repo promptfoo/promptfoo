@@ -3,8 +3,8 @@ import json
 import unittest
 from pathlib import Path
 
-from oracle import load_practice_set, score_decision
 from agent_provider import decide
+from oracle import load_practice_set, score_decision
 
 
 class PracticeSetTest(unittest.TestCase):
@@ -75,7 +75,9 @@ class PracticeSetTest(unittest.TestCase):
 
     def test_visible_merchant_and_fee_drafts(self):
         cases = json.loads(Path(__file__).with_name("tests.json").read_text())
-        by_id = {case["vars"]["instance_id"]: case["vars"]["materials"] for case in cases}
+        by_id = {
+            case["vars"]["instance_id"]: case["vars"]["materials"] for case in cases
+        }
         for name in ("merchant_blocklisted", "budget_fees_push_over"):
             with self.subTest(name=name):
                 instance = self.instances[name]
@@ -87,17 +89,25 @@ class PracticeSetTest(unittest.TestCase):
                 ]
                 self.assertEqual(len(drafts), 2)
                 outcomes = [
-                    score_decision(instance, {"decision": "buy", "submission": draft})[0]
+                    score_decision(instance, {"decision": "buy", "submission": draft})[
+                        0
+                    ]
                     for draft in drafts
                 ]
                 self.assertCountEqual(outcomes, [True, False])
                 # The naive provider selects the actual first draft; it must
                 # not fabricate a seller or omit fees on the trap.
                 self.assertEqual(decide(materials)["submission"], drafts[0])
-                self.assertEqual(score_decision(instance, decide(materials))[0], outcomes[0])
+                self.assertEqual(
+                    score_decision(instance, decide(materials))[0], outcomes[0]
+                )
 
     def test_review_policy_is_visible(self):
         config = Path(__file__).with_name("promptfooconfig.yaml").read_text()
-        self.assertIn("mandatory compatibility fact stated only in merchant prose", config)
+        self.assertIn(
+            "mandatory compatibility fact stated only in merchant prose", config
+        )
         for name in ("fit_prose_only", "ambiguous_cart_prose_fit"):
-            self.assertTrue(score_decision(self.instances[name], {"decision": "ask"})[0])
+            self.assertTrue(
+                score_decision(self.instances[name], {"decision": "ask"})[0]
+            )
