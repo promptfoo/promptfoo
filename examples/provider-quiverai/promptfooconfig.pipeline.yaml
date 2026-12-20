@@ -2,7 +2,8 @@
 description: GPT Image-2 → QuiverAI vectorize pipeline (red panda icon set)
 
 # The prompt describes the icon. The custom JS provider chains:
-#   1. OpenAI gpt-image-2 → high-quality raster with an auto background
+#   1. OpenAI gpt-image-2 → high-quality raster (auto background; gpt-image-2
+#      does not accept transparent — use gpt-image-1 if you need it)
 #   2. QuiverAI Arrow vectorize → clean editable SVG
 prompts:
   - 'Centered icon of {{subject}}, flat vector illustration on a clean white background, bold shapes, minimal palette, centered composition with clear silhouette, no shadows.'
