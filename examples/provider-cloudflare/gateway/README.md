@@ -39,7 +39,7 @@ The configuration compares responses from three different providers, all routed 
 
 - **OpenAI** (gpt-4o-mini)
 - **Anthropic** (claude-haiku-4-5-20251001)
-- **Groq** (openai/gpt-oss-20b)
+- **Groq** (llama-3.1-8b-instant)
 
 Each provider answers questions about technical topics, and the assertions verify that responses contain relevant keywords.
 
