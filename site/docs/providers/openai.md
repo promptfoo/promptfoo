@@ -247,7 +247,7 @@ providers:
   - openai:responses:ft:gpt-4.1-mini-2025-04-14:company-name:ticket-classifier:MODEL_ID
 ```
 
-Replace the example ID with your model's ID. Inference availability follows the base model's lifecycle; training access has separate restrictions. See [OpenAI's fine-tuning lifecycle](https://developers.openai.com/api/docs/deprecations#update-to-openais-self-serve-fine-tuning).
+Replace the example ID with your model's ID. The example base model retires January 14, 2027. OpenAI ended self-serve training on December 15, 2026. Existing fine-tunes follow the base model’s inference lifecycle. See [OpenAI's fine-tuning lifecycle](https://developers.openai.com/api/docs/deprecations#update-to-openais-self-serve-fine-tuning).
 
 ## Chat messages {#formatting-chat-messages}
 
@@ -319,7 +319,7 @@ Set `config.safety_identifier` to send a stable end-user ID with Chat Completion
 
 ```yaml
 providers:
-  - id: openai:responses:gpt-4.1-mini
+  - id: openai:responses:gpt-6-luna
     config:
       safety_identifier: hashed-user-id
 ```
@@ -415,11 +415,11 @@ For Chat Completions and Responses, set `inputCost` and `outputCost` in dollars 
 
 ### Generating multiple responses
 
-For Chat Completions models that support `n`, pass it through to the API:
+To request multiple choices in one call, replace `MODEL_ID` with a Chat Completions model that supports `n`.
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:MODEL_ID
     config:
       passthrough:
         n: 3
@@ -1210,7 +1210,7 @@ For regular requests, `REQUEST_TIMEOUT_MS` sets the timeout, which defaults to 5
 <Link id="deep-research-models-responses-api-only" />
 <Link id="gpt-51-codex-max" />
 
-`openai:gpt-4.1-mini` now sends requests to `/v1/responses` on OpenAI. To keep an eval on `/v1/chat/completions`, change its ID to `openai:chat:gpt-4.1-mini`.
+Use `openai:gpt-6-luna` for Responses or `openai:chat:gpt-6-luna` to select Chat Completions explicitly.
 
 The default OpenAI grader uses Responses even if you pin the target to Chat Completions. If your key only permits Chat Completions, [set the grader separately](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) with `--grader openai:chat:gpt-6-sol` or set `defaultTest.options.provider` to a Chat model your key supports.
 
@@ -1225,6 +1225,8 @@ Migrated shorthand IDs, built-in OpenAI graders, and the suggestions provider de
 To continue a stored response, set `previous_response_id` to its ID. To append turns to a conversation, set `passthrough.conversation` to the conversation ID. Each request to that conversation bypasses Promptfoo's local cache so OpenAI records the new turn. On native shorthand, combining either history setting with a Chat-only option such as `seed` produces an error before submission. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
 
 Promptfoo rejects retired model IDs on OpenAI's API. See [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/deprecations) for shutdown dates and recommended replacements.
+
+On January 14, 2027, OpenAI retires `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini` and their listed snapshots. Try `openai:gpt-6-luna`. On Chat Completions, set `reasoning_effort: none` for function tools. Recheck token budgets and grading thresholds. For `gpt-image-2`, scheduled to retire February 10, try `openai:image:gpt-image-2.6-flare`.
 
 OpenAI retired the following text models and their dated snapshots on December 11, 2026.
 
