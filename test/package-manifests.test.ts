@@ -239,7 +239,9 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
   // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
   // listing checks in filesystem 2.4.1. Transient swap-and-restore races remain.
-  ['@modelcontextprotocol/server-filesystem', '<2.4.1 || >=2025.1.14 <=2026.8.31'],
+  // 2.4.2 fixes GHSA-74fx-4rhc-wgcp, GHSA-v9mf-5f74-gfqh, GHSA-wvx6-97c6-mr3g,
+  // GHSA-xchx-7969-4mm4, and GHSA-6ffx-f875-85xq.
+  ['@modelcontextprotocol/server-filesystem', '<2.4.2 || >=2025.1.14 <=2026.8.31'],
   ['@simple-git/argv-parser', '<2.0.1'], // GHSA-v5rq-49vh-5v5c; upstream fixes VISUAL in 2.0.1
   ['basic-ftp', '<=6.2.3'], // GHSA-c475-qrg2-pj4r, GHSA-5pm8-86m8-9m6r, GHSA-r4jh-29pc-gfqr
   ['body-parser', '<1.20.9 || >=2.0.0 <2.4.0'], // GHSA-27r3-jxmh-p828
@@ -254,7 +256,9 @@ const KNOWN_BAD_RELEASES = new Map([
   ['fast-uri', '<2.4.8 || >=3.0.0 <3.1.9 || >=4.0.0 <4.2.3'], // GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr, GHSA-xhq7-xmqj-769h, GHSA-333x-w4r6-6crp
   ['fast-xml-builder', '<=1.3.1'], // GHSA-g62r-xqpr-7fwx, GHSA-h3p6-m7c4-2ccm; depth and enabled sanitizer fixes.
   ['fast-xml-parser', '<=5.12.0'], // GHSA-7cfw-w2rf-f3jc; XML validator fixes.
-  ['glob', '<14.0.6'], // GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249
+  // GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249, GHSA-hp5p-9wvv-f553.
+  // Include the ignore-root fixes in 14.0.9 and 15.0.3.
+  ['glob', '<14.0.9 || >=15.0.0 <15.0.3'],
   ['image-size', '>=0.6.3 <=2.0.2'], // GHSA-5p2g-fcmc-qvqq, GHSA-w3rx-r6r6-pgpr
   // Also covers GHSA-hxh3-vqpv-xpqv and GHSA-5r4p-p66f-jhc7.
   // GHSA-4m76-xfj5-7975, GHSA-46wx-v44x-9hh2, GHSA-h7mg-cq63-vhpq,
@@ -268,6 +272,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['js-yaml', '<3.15.2 || >=4.0.0 <4.3.2 || >=5.0.0 <5.2.3'], // #10356, GHSA-2883-xcg3-v3hh
   ['keyv', '6.0.0'], // Shai-Hulud compromise (#10301)
   ['minimatch', '>=11.0.0 <=11.0.9'], // GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-3924-r96c-gp9w
+  ['mongodb', '<7.9.1'], // CVE-2026-129929, CVE-2026-129930; includes GHSA-c5cf-gf4q-92vj.
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
   ['postcss-selector-parser', '<6.1.5 || >=7.0.0 <7.1.6'], // GHSA-rj75-hqrm-r3gf
   ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
@@ -279,13 +284,17 @@ const KNOWN_BAD_RELEASES = new Map([
     'storybook',
     '>=8.0.0 <8.6.19 || >=9.0.0 <9.1.21 || >=10.0.0 <10.6.2 || >=11.0.0-alpha.0 <11.0.0-alpha.6',
   ], // GHSA-f2ph-cmg5-wxc8
-  ['tar', '<8.0.2'], // GHSA-7c32-79xj-j3jp and earlier node-tar advisories
+  ['tar', '<8.1.1'], // GHSA-hjrx-998g-jwmr and earlier node-tar advisories
   ['terser', '5.51.2'], // GHSA-6jpm-p5cq-9q44; inspected affected release, not the contradictory patched range.
   ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
   // GHSA-9v6h-8rgp-m69f, GHSA-3g9m-rv3r-w5w2, GHSA-r4pc-4jcp-7pqc, GHSA-3xpg-4rpp-hhhm.
   ['undici', '<7.30.2 || >=8.0.0 <8.12.4'],
   ['uuid', '<11.1.1'], // GHSA-w5hq-g745-h8pq
+  [
+    'vite',
+    '>=4.0.0 <6.4.6 || >=7.0.0 <7.3.8 || >=8.0.0 <8.1.7 || >=8.2.0 <8.2.5 || >=8.3.0 <8.3.7',
+  ], // GHSA-p4f5-76q4-ffq7
   ['websocket-driver', '<0.8.3'], // GHSA-c4gv-fww2-jp3r and earlier WebSocket parsing advisories
   // GHSA-96hv-2xvq-fx4p, GHSA-37g9-w4hg-h9qr.
   ['ws', '<5.2.8 || >=6.0.0 <6.2.7 || >=7.0.0 <7.5.14 || >=8.0.0 <8.23.0'],
@@ -360,8 +369,6 @@ describe('package manifests', () => {
       matchManagers?: string[];
       matchFileNames?: string[];
       matchPackageNames?: string[];
-      matchCurrentValue?: string;
-      allowedVersions?: string;
     }>;
   }>('renovate.json');
 
@@ -373,6 +380,11 @@ describe('package manifests', () => {
       expect(rule?.minimumReleaseAge).toBe('10 days');
     }
     expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
+  });
+
+  it('packs the local browser cleanup dependency during Renovate lockfile updates', () => {
+    // Renovate replaces the project .npmrc when it generates the lockfile.
+    expect(renovateConfig.npmrc).toMatch(/^install-links=true$/m);
   });
 
   it('applies the example cooldown to Python manifests and subprocess tools', () => {
@@ -396,24 +408,6 @@ describe('package manifests', () => {
         minimumReleaseAge: '10 days',
       }),
     );
-
-    const ceiling = packageRules.find((rule) =>
-      rule.matchPackageNames?.includes('opentelemetry-api'),
-    );
-    expect(ceiling).toMatchObject({
-      matchDatasources: ['pypi'],
-      matchFileNames: [
-        'examples/redteam-api-top-10/pyproject.toml',
-        'examples/integration-browser/headless/requirements.txt',
-      ],
-      allowedVersions: expect.stringMatching(/^</),
-    });
-    expect(ceiling).not.toHaveProperty('matchManagers');
-    expect(ceiling?.matchCurrentValue).toMatch(/^\/.*\/$/);
-    const currentRange = new RegExp(ceiling!.matchCurrentValue!.slice(1, -1));
-    // Build fixture ranges from the policy so lifting the example's ceiling remains possible.
-    expect(`>=0.1,${ceiling!.allowedVersions}`).toMatch(currentRange);
-    expect('>=0.1').not.toMatch(currentRange);
   });
 
   function protectedNodeRule(workflow: string) {
