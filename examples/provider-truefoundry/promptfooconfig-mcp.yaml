@@ -9,8 +9,8 @@ prompts:
     {{question}}
 
 providers:
-  - id: truefoundry:openai-main/gpt-6.1-terra
-    label: 'GPT-6.1 Terra with MCP Tools'
+  - id: truefoundry:openai-main/gpt-6-luna
+    label: 'GPT-6 Luna with MCP Tools'
     config:
       reasoning_effort: none
       temperature: 0.7

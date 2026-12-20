@@ -210,13 +210,14 @@ TrueFoundry's gateway supports [Vertex AI image and video embeddings](https://ww
 
 ## Tool Use and Function Calling
 
-TrueFoundry supports tool use and function calling, compatible with the OpenAI tools format:
+The TrueFoundry adapter uses Chat Completions. For GPT-6 Luna function calls, set `reasoning_effort: none`. GPT-6.1 Terra requires the Responses API for tool calls.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-6.1-terra
+  - id: truefoundry:openai-main/gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - type: function
           function:
@@ -250,7 +251,7 @@ TrueFoundry supports MCP servers for tool capabilities. MCP servers provide acce
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: truefoundry:openai-main/gpt-6.1-terra
+  - id: truefoundry:openai-main/gpt-6-luna
     config:
       reasoning_effort: none
       temperature: 0.7
@@ -296,8 +297,8 @@ Here's an example demonstrating TrueFoundry's capabilities:
 description: TrueFoundry AI Gateway evaluation
 
 providers:
-  - id: truefoundry:openai-main/gpt-6.1-terra
-    label: 'GPT-6.1 Terra via TrueFoundry'
+  - id: truefoundry:openai-main/gpt-6-luna
+    label: 'GPT-6 Luna via TrueFoundry'
     config:
       reasoning_effort: none
       temperature: 0.7
