@@ -530,11 +530,8 @@ it('counts multiline commands that match a wildcard', async () => {
   });
 });
 
-
 it('renders template variables inside object-valued trajectory assertions', async () => {
-  const trace = createTrace([
-    toolSpan('search_orders', JSON.stringify({ orderId: 'ORD-42' })),
-  ]);
+  const trace = createTrace([toolSpan('search_orders', JSON.stringify({ orderId: 'ORD-42' }))]);
   const result = await runAssertion({
     assertion: {
       type: 'trajectory:tool-args-match',
