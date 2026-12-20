@@ -189,7 +189,7 @@ node -e '
     return row.success === true && row.gradingResult?.pass === true &&
       checks?.some(c => c.assertion?.type && c.assertion.weight !== 0) &&
       checks.every(c => c.pass === true && !c.metadata?.gradingIncomplete &&
-        c.metadata?.assertionSet?.weight !== 0)
+        !c.metadata?.graderError && c.metadata?.assertionSet?.weight !== 0)
   }
   if (!(n > 0) || results.length !== n || stats.successes !== n ||
       stats.failures !== 0 || stats.errors !== 0 || !results.every(passed))

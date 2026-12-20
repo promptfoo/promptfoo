@@ -424,6 +424,14 @@ paths:
       [{ ...check, assertion: { type: 'equals', weight: 0 } }],
       [set(0), check],
       [{ ...check, metadata: { gradingIncomplete: true } }],
+      [
+        check,
+        {
+          pass: true,
+          assertion: { type: 'llm-rubric', weight: 0 },
+          metadata: { graderError: true },
+        },
+      ],
       [check, { ...check, pass: false }],
     ]) {
       expect(() =>
