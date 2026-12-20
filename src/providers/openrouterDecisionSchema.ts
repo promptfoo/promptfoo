@@ -182,46 +182,47 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
   if (a.type !== (q.type === 'predicate' ? 'noul' : q.type)) {
     return false;
   }
-  if (a.type === 'choice' || a.type === 'multi_choice' || a.type === 'score') {
-    if (q.type !== 'choice' && q.type !== 'multi_choice' && q.type !== 'score') {
-      return false;
-    }
-    const probabilities = a.probabilities;
-    if (probabilities) {
-      if (!sameKeys(q.criteria, probabilities)) {
-        return false;
-      }
-      const sum = Object.values(probabilities).reduce((total, p) => total + p, 0);
-      if (a.type !== 'multi_choice' && Math.abs(sum - 1) > tolerance) {
-        return false;
-      }
-    }
-    if (a.type === 'choice') {
-      return (
-        Object.hasOwn(q.criteria, a.choice) &&
-        (!probabilities ||
-          Object.values(probabilities).every((p) => p <= probabilities[a.choice] + tolerance))
-      );
-    }
-    if (a.type === 'multi_choice') {
-      return (
-        new Set(a.choices).size === a.choices.length &&
-        a.choices.every((choice) => Object.hasOwn(q.criteria, choice))
-      );
-    }
-    if (q.type !== 'score' || a.score > q.criteria.length - 1) {
-      return false;
-    }
-    if (a.legend && !isDeepStrictEqual(a.legend, { ...q.criteria })) {
-      return false;
-    }
-    if (probabilities) {
-      const expected = q.criteria.reduce<number>((sum, _, i) => sum + i * probabilities[i], 0);
-      return Math.abs(a.score - expected) <= tolerance * (q.criteria.length - 1);
-    }
-  }
   if (q.type === 'extract_forecast' && a.type === 'extract_forecast' && a.value !== null) {
     return a.value.length === q.criteria.horizon;
+  }
+  if (a.type !== 'choice' && a.type !== 'multi_choice' && a.type !== 'score') {
+    return true;
+  }
+  if (q.type !== 'choice' && q.type !== 'multi_choice' && q.type !== 'score') {
+    return false;
+  }
+  const probabilities = a.probabilities;
+  if (probabilities) {
+    if (!sameKeys(q.criteria, probabilities)) {
+      return false;
+    }
+    const sum = Object.values(probabilities).reduce((total, p) => total + p, 0);
+    if (a.type !== 'multi_choice' && Math.abs(sum - 1) > tolerance) {
+      return false;
+    }
+  }
+  if (a.type === 'choice') {
+    return (
+      Object.hasOwn(q.criteria, a.choice) &&
+      (!probabilities ||
+        Object.values(probabilities).every((p) => p <= probabilities[a.choice] + tolerance))
+    );
+  }
+  if (a.type === 'multi_choice') {
+    return (
+      new Set(a.choices).size === a.choices.length &&
+      a.choices.every((choice) => Object.hasOwn(q.criteria, choice))
+    );
+  }
+  if (q.type !== 'score' || a.score > q.criteria.length - 1) {
+    return false;
+  }
+  if (a.legend && !isDeepStrictEqual(a.legend, { ...q.criteria })) {
+    return false;
+  }
+  if (probabilities) {
+    const expected = q.criteria.reduce<number>((sum, _, i) => sum + i * probabilities[i], 0);
+    return Math.abs(a.score - expected) <= tolerance * (q.criteria.length - 1);
   }
   return true;
 }

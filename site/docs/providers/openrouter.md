@@ -206,7 +206,7 @@ tests:
             labels: [refund, replacement, other]
 ```
 
-- `llm-rubric` uses the yes probability. For an ordered scale, supply at least two descriptions in `config.levels`, lowest first. Promptfoo divides the returned score by the highest level index. The provider's `config.threshold` defaults to `0.5`.
+- `llm-rubric` uses the yes probability. Put the criterion in the assertion’s `value`. This provider ignores `rubricPrompt`. For an ordered scale, supply at least two descriptions in `config.levels`, lowest first. Promptfoo divides the returned score by the highest level index. The provider's `config.threshold` defaults to `0.5`.
 - `classifier` accepts a list of labels or a map of labels to descriptions. The assertion's `threshold` applies to the probability of the requested label. A model that returns only a winning label cannot grade this assertion.
 
 A refusal produces a grading error. Direct `config.questions`, `config.state` and `config.assets` do not override the output under test or the grading question.

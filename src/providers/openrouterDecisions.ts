@@ -95,9 +95,18 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     if (context.prompt.label !== 'llm-rubric') {
       return { error: 'OpenRouter Decisions supports llm-rubric and classifier assertions only.' };
     }
+    if (context.hasGradingMedia) {
+      return {
+        error:
+          'OpenRouter Decisions llm-rubric supports text output only. Use direct questions for media.',
+      };
+    }
     const rubric = readTextDecisionRubric(prompt, context.vars, 'OpenRouter Decisions');
     if ('error' in rubric) {
       return rubric;
+    }
+    if (!rubric.instructions.trim()) {
+      return { error: 'Set the OpenRouter Decisions rubric in the llm-rubric assertion value.' };
     }
     const threshold = resolveDecisionThreshold(config.threshold);
     if (threshold === undefined) {

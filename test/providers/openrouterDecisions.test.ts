@@ -189,6 +189,13 @@ describe('OpenRouter Decisions', () => {
         )
       ).error,
     ).toContain('API key');
+    const missingRubric = await provider().callApi('custom rubricPrompt', {
+      ...grading,
+      vars: { output: 'Blue', rubric: ' ' },
+    });
+    expect(missingRubric.error).toContain('assertion value');
+    const audio = await provider().callApi('[Audio output]', { ...grading, hasGradingMedia: true });
+    expect(audio.error).toContain('text output only');
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
