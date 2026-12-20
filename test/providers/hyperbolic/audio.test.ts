@@ -12,7 +12,7 @@ const data = 'YXVk';
 
 it('requires an audio credential before dispatch', async () => {
   const p = await loadApiProvider(selector, { options: { config: { apiBaseUrl: custom } } });
-  await expect(p.callApi('Hello')).rejects.toThrow('Hyperbolic API key is not set');
+  await expect(p.callApi('Hello')).rejects.toThrow('API key is not set');
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -53,7 +53,15 @@ it('keeps custom audio model and voice overrides on the configured endpoint', as
   const path = 'hyperbolic:audio:custom:model';
   const p = await loadApiProvider(path, {
     env,
-    options: { config: { apiBaseUrl, model: 'provider-model', voice: 'alloy', speaker: 'EN-US' } },
+    options: {
+      config: {
+        apiBaseUrl,
+        apiKeyEnvar: 'HYPERBOLIC_API_KEY',
+        model: 'provider-model',
+        voice: 'alloy',
+        speaker: 'EN-US',
+      },
+    },
   });
   expect(p.id()).toBe(path);
   const fields = { model: 'tenant:custom/model', voice: 'custom-voice' };
@@ -82,7 +90,10 @@ it.each([
   ],
   [{}, {}, 'No audio data returned from API'],
 ] as const)('returns the error for %j', async (body, init, error) => {
-  const p = await loadApiProvider(selector, { env, options: { config: { apiBaseUrl: custom } } });
+  const p = await loadApiProvider(selector, {
+    env,
+    options: { config: { apiBaseUrl: custom, apiKeyEnvar: 'HYPERBOLIC_API_KEY' } },
+  });
   send.mockResolvedValueOnce(Response.json(body, init));
   expect(await p.callApi('Hello')).toEqual({ error });
 });

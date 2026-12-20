@@ -1,9 +1,10 @@
 import invariant from '../../util/invariant';
+import { resolveConfiguredApiKey } from '../credentials';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
 
 import type { ApiProvider, ProviderOptions } from '../../types/index';
-import type { OpenAiCompletionOptions } from '../openai/types';
+import type { OpenAiCompletionOptions, OpenAiSharedOptions } from '../openai/types';
 
 const API_BASE_URL = 'https://api.hyperbolic.ai/inference/v1';
 
@@ -31,10 +32,36 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
       ...providerOptions,
       config: {
         ...providerOptions.config,
-        apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'HYPERBOLIC_API_KEY',
         apiBaseUrl: providerOptions.config?.apiBaseUrl || API_BASE_URL,
       },
     });
+  }
+
+  private isHosted(config: OpenAiSharedOptions = this.config): boolean {
+    return this.getApiUrl(config).replace(/\/+$/, '') === API_BASE_URL;
+  }
+
+  override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {
+    // Choose the ambient key only for the hosted API. An explicit variable that
+    // fails to resolve must never fall through to another vendor or credential.
+    const apiKeyEnvar =
+      config.apiKeyEnvar ?? (this.isHosted(config) ? 'HYPERBOLIC_API_KEY' : undefined);
+    return resolveConfiguredApiKey({
+      config: { apiKey: config.apiKey, apiKeyEnvar },
+      env: this.env,
+    });
+  }
+
+  protected override getMissingApiKeyErrorMessage(
+    config: OpenAiSharedOptions = this.config,
+  ): string {
+    if (config.apiKeyEnvar || this.isHosted(config)) {
+      return super.getMissingApiKeyErrorMessage({
+        ...config,
+        apiKeyEnvar: config.apiKeyEnvar || 'HYPERBOLIC_API_KEY',
+      });
+    }
+    return 'API key is not set. Set config.apiKey or config.apiKeyEnvar for the custom endpoint.';
   }
 
   id(): string {
@@ -66,8 +93,7 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
       return undefined;
     }
     const model = (config.passthrough as { model?: string } | undefined)?.model ?? this.modelName;
-    const rate =
-      this.getApiUrl().replace(/\/+$/, '') === API_BASE_URL ? rates.get(model) : undefined;
+    const rate = this.isHosted() ? rates.get(model) : undefined;
     const inputOverride = config.inputCost ?? config.cost;
     const input = inputOverride ?? (rate && rate[0] / 1e6);
     const output = config.outputCost ?? config.cost ?? (rate && rate[2] / 1e6);

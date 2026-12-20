@@ -1,4 +1,5 @@
-import { getHyperbolicApiKey, getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
+import { resolveConfiguredApiKey } from '../credentials';
+import { getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -37,7 +38,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
   }
 
   getApiKey(): string | undefined {
-    return getHyperbolicApiKey(this);
+    return resolveConfiguredApiKey(this);
   }
 
   getApiUrl(): string {
@@ -62,7 +63,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
-        'Hyperbolic API key is not set. Set the HYPERBOLIC_API_KEY environment variable or add `apiKey` to the provider config.',
+        'API key is not set. Set config.apiKey or config.apiKeyEnvar for the custom endpoint.',
       );
     }
 

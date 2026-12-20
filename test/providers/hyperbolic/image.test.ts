@@ -11,7 +11,11 @@ function load(model = '', config: Record<string, unknown> = {}) {
     env: { HYPERBOLIC_API_KEY: 'suite-key' },
     options: {
       env: { HYPERBOLIC_API_KEY: 'provider-key' },
-      config: { apiBaseUrl: 'https://custom.example/v1', ...config },
+      config: {
+        apiBaseUrl: 'https://custom.example/v1',
+        apiKeyEnvar: 'HYPERBOLIC_API_KEY',
+        ...config,
+      },
     },
   });
 }
@@ -20,7 +24,7 @@ it('requires an image credential before dispatch', async () => {
   const provider = await loadApiProvider('hyperbolic:image', {
     options: { config: { apiBaseUrl: 'https://custom.example/v1' } },
   });
-  await expect(provider.callApi('a cat')).rejects.toThrow('HYPERBOLIC_API_KEY');
+  await expect(provider.callApi('a cat')).rejects.toThrow('config.apiKeyEnvar');
   expect(send).not.toHaveBeenCalled();
 });
 

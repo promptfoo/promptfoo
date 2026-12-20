@@ -1,10 +1,11 @@
-import { aroundEach, expect, it } from 'vitest';
+import { afterEach, aroundEach, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
 const send = mockHttp('HYPERBOLIC_');
 aroundEach(withCompletedCache);
+afterEach(() => vi.unstubAllEnvs());
 const deepseek = 'deepseek-v4.1-flash';
 const usage = { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 };
 const choices = [{ message: { content: 'answer' }, finish_reason: 'stop' }];
@@ -28,7 +29,7 @@ it('serializes the selected model and redacts its inline credential', async () =
   expect(JSON.parse(json)).toMatchObject({
     provider: 'hyperbolic',
     model: deepseek,
-    config: { temperature: 0, apiKeyEnvar: 'HYPERBOLIC_API_KEY' },
+    config: { temperature: 0, apiBaseUrl: 'https://api.hyperbolic.ai/inference/v1' },
   });
 });
 
@@ -121,8 +122,27 @@ it.each([
   'preserves a custom base URL and uses only configured rates for %s',
   async (model, cost) => {
     send.mockResolvedValueOnce(Response.json({ choices, usage }));
-    const provider = await load(model, { apiBaseUrl: 'https://custom.example/v1', cost });
+    const provider = await load(model, {
+      apiBaseUrl: 'https://custom.example/v1',
+      cost,
+      apiKey: 'custom-key',
+    });
     expect((await provider.callApi('hello')).cost).toBe(cost === undefined ? undefined : 15);
     expect(send.mock.calls[0][0].url).toBe('https://custom.example/v1/chat/completions');
+    expect(send.mock.calls[0][0].headers.get('authorization')).toBe('Bearer custom-key');
   },
 );
+
+it.each([
+  { apiHost: 'custom.example' },
+  { apiBaseUrl: 'https://custom.example/v1' },
+  { apiBaseUrl: 'https://custom.example/v1', apiKeyEnvar: 'MISSING_KEY' },
+  { apiKeyEnvar: 'MISSING_KEY' },
+])('does not fall back to ambient credentials for %j', async (config) => {
+  vi.stubEnv('OPENAI_API_KEY', 'openai-key');
+  vi.stubEnv('HYPERBOLIC_API_KEY', 'hosted-key');
+  vi.stubEnv('MISSING_KEY', undefined);
+  const provider = await load(deepseek, config);
+  await expect(provider.callApi('hello')).rejects.toThrow('API key is not set');
+  expect(send).not.toHaveBeenCalled();
+});

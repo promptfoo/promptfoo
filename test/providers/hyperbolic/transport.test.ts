@@ -107,16 +107,23 @@ describe.each([
 describe.each([HyperbolicAudioProvider, HyperbolicImageProvider])('%s credentials', (Provider) => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('requires explicit credentials for a custom endpoint', async () => {
+    vi.stubEnv('HYPERBOLIC_API_KEY', 'hosted-key');
+    const provider = new Provider('model', { config: { apiBaseUrl: 'https://custom.example' } });
+    await expect(provider.callApi('hello')).rejects.toThrow('config.apiKeyEnvar');
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['explicit', 'scoped', 'named', 'default', 'explicit'],
     [undefined, 'scoped', 'named', 'default', 'scoped'],
     [undefined, undefined, 'named', 'default', 'named'],
-    [undefined, undefined, undefined, 'default', 'default'],
-    [undefined, undefined, undefined, undefined, 'ambient'],
+    [undefined, undefined, undefined, 'default', undefined],
+    [undefined, undefined, undefined, undefined, undefined],
     ['', 'scoped', 'named', 'default', ''],
     [undefined, '', 'named', 'default', ''],
     [undefined, undefined, '', 'default', ''],
-    [undefined, undefined, undefined, '', ''],
+    [undefined, undefined, undefined, '', undefined],
   ])(
     'resolves key %j, named %j/%j and default %j',
     async (apiKey, scoped, named, fallback, expected) => {
@@ -133,7 +140,7 @@ describe.each([HyperbolicAudioProvider, HyperbolicImageProvider])('%s credential
 
       expect(provider.getApiKey()).toBe(expected);
       if (!expected) {
-        await expect(provider.callApi('hello')).rejects.toThrow('Hyperbolic API key is not set');
+        await expect(provider.callApi('hello')).rejects.toThrow('API key is not set');
         expect(fetchWithCache).not.toHaveBeenCalled();
         return;
       }
