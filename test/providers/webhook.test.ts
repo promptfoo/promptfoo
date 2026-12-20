@@ -13,6 +13,7 @@ afterEach(() => vi.resetAllMocks());
 it('posts the selected config and prompt and returns the cached response with latency', async () => {
   fetch.mockResolvedValue({
     ...createMockFetchResponse({ output: 'reply' }),
+    status: 201,
     cached: true,
     latencyMs: 12,
   });
@@ -49,10 +50,25 @@ it('distinguishes transport failure from a non-string webhook output', async () 
   });
 });
 
+it.each([400, 500])('rejects HTTP %i even with an output', async (status) => {
+  fetch.mockResolvedValue({
+    ...createMockFetchResponse({ output: 'misleading success' }),
+    status,
+    statusText: 'Request failed',
+    latencyMs: 42,
+  });
+  const target = await loadApiProvider(route);
+  expect(await target.callApi('hello')).toEqual({
+    error: `Webhook response error: HTTP ${status} Request failed`,
+    cached: false,
+    latencyMs: 42,
+  });
+});
+
 it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async (stage) => {
   const controller = new AbortController();
   const reason = new Error('stop webhook');
-  vi.mocked(fetchWithCache).mockImplementation(async (_url, options) => {
+  fetch.mockImplementation(async (_url, options) => {
     expect(options?.signal).toBe(controller.signal);
     controller.abort(reason);
     if (stage === 'during') {
@@ -63,7 +79,7 @@ it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async
   if (stage === 'before') {
     controller.abort(reason);
   }
-  const provider = new WebhookProvider('http://fixture.test');
+  const provider = new WebhookProvider(url);
   await expect(
     provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
   ).rejects.toMatchObject({ name: 'AbortError', message: reason.message });
@@ -72,11 +88,11 @@ it.each(['before', 'during', 'late'])('rejects cancellation %s transport', async
 
 it('retains an unrelated transport failure when cancellation happens concurrently', async () => {
   const controller = new AbortController();
-  vi.mocked(fetchWithCache).mockImplementation(async () => {
+  fetch.mockImplementation(async () => {
     controller.abort(new Error('pause'));
     throw new SyntaxError('independent JSON parse failure');
   });
-  const provider = new WebhookProvider('http://fixture.test');
+  const provider = new WebhookProvider(url);
   await expect(
     provider.callApi('prompt', undefined, { abortSignal: controller.signal }),
   ).resolves.toMatchObject({

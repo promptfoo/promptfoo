@@ -20,8 +20,48 @@ import { convertStringKeyToPem, validatePrivateKey } from '../../../utils/crypto
 import type { HttpProviderOptions } from '../../../types';
 
 interface AuthorizationTabProps {
+  getParentConfig?: () => object;
   selectedTarget: HttpProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
+}
+
+function hasReference(target: object) {
+  const objects = new Set([target]);
+  for (const object of objects) {
+    if ('$ref' in object) {
+      return true;
+    }
+    for (const value of Object.values(object)) {
+      if (value && typeof value === 'object') {
+        objects.add(value);
+      }
+    }
+  }
+  return false;
+}
+
+// Only discard a local PFX alias. A retained keystore, generic inline
+// certificate, or unresolved reference may still depend on that password.
+function canClearPfxAlias(
+  target: HttpProviderOptions,
+  getParentConfig: AuthorizationTabProps['getParentConfig'],
+  nextType?: string,
+): boolean {
+  const auth = target.config?.signatureAuth;
+  if (
+    auth?.certificatePassword == null ||
+    auth.keystoreContent ||
+    auth.certificateContent ||
+    (nextType && auth.pfxContent)
+  ) {
+    return false;
+  }
+  const localPfx =
+    (auth.type ?? auth.certificateType) === 'pfx' &&
+    !auth.keystorePath &&
+    !auth.privateKey &&
+    !auth.privateKeyPath;
+  return (localPfx || nextType === 'pfx') && !hasReference([target, getParentConfig?.()]);
 }
 
 // Password field with visibility toggle
@@ -84,6 +124,7 @@ const PasswordField: React.FC<{
 );
 
 const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
+  getParentConfig,
   selectedTarget,
   updateCustomTarget,
 }) => {
@@ -534,6 +575,9 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                   keyAlias: undefined,
                   pfxPath: undefined,
                   pfxPassword: undefined,
+                  ...(canClearPfxAlias(selectedTarget, getParentConfig, certType) && {
+                    certificatePassword: undefined,
+                  }),
                   certPath: undefined,
                   keyPath: undefined,
                   pfxMode: undefined,
@@ -910,7 +954,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     onChange={(value) => {
                       updateCustomTarget('signatureAuth', {
                         ...selectedTarget.config?.signatureAuth,
-                        pfxPassword: value,
+                        pfxPassword: value || undefined,
+                        ...(!value &&
+                          canClearPfxAlias(selectedTarget, getParentConfig) && {
+                            certificatePassword: undefined,
+                          }),
                       });
                     }}
                     placeholder="Enter PFX password"
