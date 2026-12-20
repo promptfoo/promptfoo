@@ -4,6 +4,14 @@ import { getRequestTimeoutMs } from '../shared';
 
 import type { CallApiContextParams } from '../../types/providers';
 
+export function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') {
+    end--;
+  }
+  return url.slice(0, end);
+}
+
 export function getHyperbolicMediaUrl(apiBaseUrl?: string): string {
   if (
     !apiBaseUrl ||
@@ -13,7 +21,7 @@ export function getHyperbolicMediaUrl(apiBaseUrl?: string): string {
       'Hyperbolic no longer hosts image generation or text-to-speech. Choose another provider or set config.apiBaseUrl to a compatible custom endpoint.',
     );
   }
-  return apiBaseUrl.replace(/\/+$/, '');
+  return trimTrailingSlashes(apiBaseUrl);
 }
 
 type JsonResult<T> =

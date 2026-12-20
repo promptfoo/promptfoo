@@ -2,6 +2,7 @@ import invariant from '../../util/invariant';
 import { resolveConfiguredApiKey } from '../credentials';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
+import { trimTrailingSlashes } from './transport';
 
 import type { ApiProvider, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions, OpenAiSharedOptions } from '../openai/types';
@@ -38,7 +39,7 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
   }
 
   private isHosted(config: OpenAiSharedOptions = this.config): boolean {
-    return this.getApiUrl(config).replace(/\/+$/, '') === API_BASE_URL;
+    return trimTrailingSlashes(this.getApiUrl(config)) === API_BASE_URL;
   }
 
   override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {

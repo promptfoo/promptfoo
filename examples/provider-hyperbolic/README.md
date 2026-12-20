@@ -8,6 +8,8 @@ cd provider-hyperbolic
 npx promptfoo@latest eval
 ```
 
+## Examples
+
 The default configuration tests GLM 5.3 Flash. Use the additional configurations to compare DeepSeek V4.1 Flash with GLM or to send image URLs to MiMo V2.6 Flash.
 
 ```bash
