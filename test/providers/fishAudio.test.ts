@@ -39,6 +39,24 @@ it('sends the exact text and model header to Fish Audio and preserves the MP3 by
   expect(http).toHaveBeenCalledOnce();
 });
 
+it('isolates model caches and estimates Fish Audio charges in UTF-8 bytes', async () => {
+  const text = '你好🐟'; // Ten UTF-8 bytes
+  for (const [model, rate] of [
+    ['s3-pro', 15],
+    ['s3-pro-free', 0],
+    ['drama-3', 50],
+  ] as const) {
+    const api = await loadApiProvider(`fish-audio:tts:${model}`, { env: { FISH_API_KEY: 'test' } });
+    http.mockResolvedValueOnce(new Response(mp3));
+    const result = await api.callApi(text);
+    expect(result).toMatchObject({ cached: false, cost: (10 * rate) / 1e6 });
+    expect(http.mock.lastCall![0].headers.get('model')).toBe(model);
+    expect(await api.callApi(text)).toMatchObject({ cached: true });
+  }
+  expect(http).toHaveBeenCalledTimes(3);
+  await expect(loadApiProvider('fish-audio:tts:s3-pro-fre')).rejects.toThrow('Invalid Fish Audio');
+});
+
 it('uses prompt-level WAV settings and bypasses caching for a private voice', async () => {
   const api = new FishAudioTtsProvider({
     config: { apiKey: 'explicit', reference_id: 'voice-id' },

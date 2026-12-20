@@ -273,10 +273,7 @@ providers:
 
 ## Cost Optimization
 
-All advanced features use the same character-based pricing as basic TTS:
-
-- ~$0.00002 per character (~$0.02 per 1000 characters)
-- Free tier: 10,000 characters/month
+Flash v2.5 synthesis costs $0.04 per 1,000 characters at [API list prices](https://elevenlabs.io/pricing/api). Other models and operations can have different rates.
 
 **Cost Tracking**:
 

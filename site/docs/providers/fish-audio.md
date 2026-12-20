@@ -6,7 +6,15 @@ sidebar_position: 43
 
 # Fish Audio
 
-`fish-audio:tts:s3-pro` sends the rendered prompt to [Fish Audio's text-to-speech API](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech). Set `FISH_API_KEY` to your [API key](https://fish.audio/app/api-keys/). Synthesis uses API credit.
+`fish-audio:tts:s3-pro` sends the rendered prompt to [Fish Audio's text-to-speech API](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech). Set `FISH_API_KEY` to your [API key](https://fish.audio/app/api-keys/). Choose an explicit provider ID.
+
+| Provider ID                  | [List price](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits) per million UTF-8 bytes |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `fish-audio:tts:s3-pro`      | $15                                                                                                                  |
+| `fish-audio:tts:s3-pro-free` | $0, subject to fair-use limits                                                                                       |
+| `fish-audio:tts:drama-3`     | $50                                                                                                                  |
+
+Promptfoo estimates cost from the byte length of the submitted text. Use the provider ID to select a model. Unknown IDs are rejected before synthesis because Fish Audio can fall back to the paid default for unrecognized model headers.
 
 The [WAV example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-fish-audio) shows how to generate and check a flight announcement with this provider.
 

@@ -118,10 +118,10 @@ Isolation typically provides:
 
 Audio isolation pricing is based on audio duration:
 
-- ~$0.10 per minute of audio
+- $0.12 per minute at [API list prices](https://elevenlabs.io/pricing/api)
 - Free tier: Varies by plan
 
-The provider automatically tracks costs in evaluation results.
+The provider approximates duration from file size. The estimated cost depends on how the audio is encoded.
 
 ## Common Issues
 

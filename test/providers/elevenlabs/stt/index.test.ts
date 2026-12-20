@@ -86,7 +86,7 @@ describe('ElevenLabs speech to text', () => {
     });
   });
 
-  it('estimates cost for compatible endpoints that supply a duration', async () => {
+  it('preserves legacy IDs on compatible endpoints without guessing a rate', async () => {
     const transcription = {
       text: 'Hello',
       duration_ms: 60000,
@@ -110,12 +110,29 @@ describe('ElevenLabs speech to text', () => {
     const result = await provider.callApi('transcribe');
     expect(result.output).toBe('Hello');
     expect(result.metadata?.transcription).toEqual(transcription);
-    expect(result.cost).toBeCloseTo(0.1);
-    expect(costAssertion(result.cost)).toMatchObject({ pass: false, score: 0 });
+    expect(result).not.toHaveProperty('cost');
     const request = send.mock.calls[0][0];
     expect(request.url).toBe('https://example.org/speech-to-text');
     expect((await request.formData()).get('model_id')).toBe('scribe_v1');
   });
+
+  it.each(['scribe_v2', 'scribe_v2_medical', 'scribe_v3'] as const)(
+    'sends %s for batch transcription and prices reported duration',
+    async (modelId) => {
+      const duration =
+        modelId === 'scribe_v2'
+          ? { duration_ms: 60000 }
+          : { audio_duration_secs: 60, duration_ms: 1 };
+      send.mockResolvedValueOnce(Response.json({ text: 'Hello', ...duration }));
+      const provider = new ElevenLabsSTTProvider(id, {
+        config: { apiKey, audioFile: audioFile(), modelId },
+      });
+      const result = await provider.callApi('transcribe');
+      expect((await send.mock.calls[0][0].formData()).get('model_id')).toBe(modelId);
+      expect(result.cost).toBeCloseTo(0.2 / 60, 10);
+      expect(costAssertion(result.cost)).toMatchObject({ pass: false, score: 0 });
+    },
+  );
 
   it.each(example.providers)(
     'transcribes the $id example with its Scribe settings',
@@ -126,7 +143,7 @@ describe('ElevenLabs speech to text', () => {
       const result = await provider.callApi(audioFile('example.wav'));
       expect(result.output).toBe(text);
       const form = await send.mock.calls[0][0].formData();
-      expect(form.get('model_id')).toBe('scribe_v2');
+      expect(form.get('model_id')).toBe(config.modelId);
       expect(form.get('language_code')).toBe('en');
       if (config.diarization) {
         expect(form.get('diarize')).toBe('true');

@@ -161,11 +161,14 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         });
       }
 
-      // Compatible endpoints may provide duration; native responses can omit it.
-      const durationMs = sttResponse.duration_ms;
+      // Scribe reports seconds. Some compatible services report milliseconds.
+      const duration =
+        sttResponse.audio_duration_secs ??
+        (typeof sttResponse.duration_ms === 'number' ? sttResponse.duration_ms / 1000 : undefined);
       const cost =
-        typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0
-          ? this.costTracker.trackSTT(durationMs / 1000, {
+        typeof duration === 'number' && Number.isFinite(duration) && duration >= 0
+          ? this.costTracker.trackSTT(duration, {
+              modelId: this.config.modelId,
               diarization: this.config.diarization,
             })
           : undefined;

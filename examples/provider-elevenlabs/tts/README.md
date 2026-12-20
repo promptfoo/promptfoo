@@ -11,7 +11,7 @@ Test and compare ElevenLabs TTS models and voice settings.
 
 ## What this tests
 
-- **Model comparison**: Flash v2.5, Turbo v2.5, Multilingual v2
+- **Model comparison**: Flash v2.5, Eleven v4, Multilingual v2
 - **Streaming vs. non-streaming** performance
 - **Voice quality** across different text inputs
 - **Cost and latency** metrics
@@ -41,7 +41,7 @@ npx promptfoo@latest view
 
 1. **Model differences**: Flash v2.5 has lowest latency (~200ms), Multilingual v2 best quality
 2. **Streaming benefits**: First chunk arrives in ~75ms for real-time feel
-3. **Cost tracking**: ~$0.02 per 1000 characters
+3. **Cost tracking**: $0.04 per 1,000 characters for Flash and $0.08 for Multilingual v2 or Eleven v4 at [API list prices](https://elevenlabs.io/pricing/api).
 4. **Audio metadata**: Duration, size, format info in response
 
 ## Available voices

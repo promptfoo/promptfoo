@@ -3,7 +3,7 @@
  */
 
 export interface CostBreakdown {
-  capability: 'tts' | 'stt' | 'agent';
+  capability: 'tts' | 'stt' | 'isolation' | 'agent';
   operation: string;
   units: number;
   unitType: 'characters' | 'seconds' | 'minutes';
@@ -26,18 +26,22 @@ export class CostTracker {
   private costs: CostBreakdown[] = [];
 
   /**
-   * Pricing information (as of 2025-10-23)
+   * List prices from https://elevenlabs.io/pricing/api (December 2026)
    * These are estimates - actual costs may vary by subscription tier
    */
   static readonly PRICING = {
     tts: {
-      charactersPerDollar: 50000, // ~$0.00002 per character (Free tier: 10k chars/month)
+      charactersPerDollar: 12_500, // $0.08 per thousand characters
+      fastCharactersPerDollar: 25_000, // $0.04 per thousand characters
     },
     stt: {
-      secondsPerDollar: 600, // ~$0.00167 per second (Free tier: 1 hour/month)
+      secondsPerDollar: 18_000, // $0.20 per hour of batch transcription
+    },
+    isolation: {
+      secondsPerDollar: 500, // $0.12 per minute
     },
     agent: {
-      minutesPerDollar: 12.5, // ~$0.08 per minute (Free tier: 15 min/month)
+      minutesPerDollar: 12.5, // $0.08 per minute of Speech Engine
       setupMultiplier: 1.0, // Setup/simulation doesn't have additional cost
     },
   };
@@ -45,13 +49,30 @@ export class CostTracker {
   /**
    * Track TTS (Text-to-Speech) costs
    */
-  trackTTS(characters: number, metadata?: Record<string, any>): number {
+  trackTTS(characters: number, metadata?: Record<string, any>): number | undefined {
     // Don't charge for cached responses
     if (metadata?.cacheHit) {
       return 0;
     }
 
-    const cost = characters / CostTracker.PRICING.tts.charactersPerDollar;
+    const model = metadata?.modelId ?? 'eleven_multilingual_v2';
+    const { charactersPerDollar, fastCharactersPerDollar } = CostTracker.PRICING.tts;
+    let cost: number;
+    switch (model) {
+      case 'eleven_v4':
+      case 'eleven_v3':
+      case 'eleven_multilingual_v2':
+        cost = characters / charactersPerDollar;
+        break;
+      case 'eleven_turbo_v2':
+      case 'eleven_turbo_v2_5':
+      case 'eleven_flash_v2':
+      case 'eleven_flash_v2_5':
+        cost = characters / fastCharactersPerDollar;
+        break;
+      default:
+        return undefined;
+    }
 
     this.costs.push({
       capability: 'tts',
@@ -70,12 +91,18 @@ export class CostTracker {
   /**
    * Track STT (Speech-to-Text) costs
    */
-  trackSTT(durationSeconds: number, metadata?: Record<string, any>): number {
-    const cost = durationSeconds / CostTracker.PRICING.stt.secondsPerDollar;
+  trackSTT(durationSeconds: number, metadata?: Record<string, any>): number | undefined {
+    const isolation = metadata?.operation === 'audio_isolation';
+    const model = metadata?.modelId ?? 'scribe_v2';
+    if (!isolation && !['scribe_v2', 'scribe_v2_medical', 'scribe_v3'].includes(model)) {
+      return undefined;
+    }
+    const capability = isolation ? 'isolation' : 'stt';
+    const cost = durationSeconds / CostTracker.PRICING[capability].secondsPerDollar;
 
     this.costs.push({
-      capability: 'stt',
-      operation: 'speech-to-text',
+      capability,
+      operation: isolation ? 'audio-isolation' : 'speech-to-text',
       units: durationSeconds,
       unitType: 'seconds',
       estimatedCost: cost,

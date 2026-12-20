@@ -34,6 +34,19 @@ describe('ElevenLabs synthesis cache', () => {
     initiallyEnabled ? enableCache() : disableCache();
   });
 
+  it.each([
+    ['eleven_v4', 0.08],
+    ['eleven_v3', 0.08],
+    ['eleven_multilingual_v2', 0.08],
+    ['eleven_flash_v2', 0.04],
+    ['eleven_flash_v2_5', 0.04],
+    ['eleven_turbo_v2_5', 0.04],
+  ] as const)('sends and prices %s', async (modelId, rate) => {
+    const result = await synthesize({ modelId });
+    expect(await send.mock.lastCall![0].json()).toMatchObject({ model_id: modelId });
+    expect(result.cost).toBeCloseTo((5 * rate) / 1000, 10);
+  });
+
   it('sends dictionary locators and separates cached versions', async () => {
     for (const [id, version] of [
       ['one', 'v1'],
