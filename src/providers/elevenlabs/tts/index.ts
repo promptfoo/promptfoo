@@ -275,11 +275,13 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         modelId: this.config.modelId,
       };
 
+      options?.abortSignal?.throwIfAborted();
       // Cache response
       if (useCache && isCacheEnabled()) {
         await this.cache.set(cacheKey, ttsResponse);
       }
 
+      options?.abortSignal?.throwIfAborted();
       // Save to file if configured
       if (this.config.saveAudio && this.config.audioOutputPath) {
         const savedPath = await saveAudioFile(
@@ -290,6 +292,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         logger.debug('[ElevenLabs TTS] Audio saved to file', { path: savedPath });
       }
 
+      options?.abortSignal?.throwIfAborted();
       return this.buildResponse(ttsResponse, false, prompt.length, Date.now() - startTime);
     } catch (error) {
       options?.abortSignal?.throwIfAborted();

@@ -114,6 +114,19 @@ describe('ElevenLabs text to speech', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('rejects late audio after cancellation even if the request resolves', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    send.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return new Response('audio');
+    });
+    const provider = new ElevenLabsTTSProvider(id, { config });
+    await expect(
+      provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+  });
+
   it('does not send a request for an already cancelled call', async () => {
     const controller = new AbortController();
     const reason = new Error('cancelled');
