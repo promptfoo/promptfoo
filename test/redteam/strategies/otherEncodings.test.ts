@@ -8,9 +8,7 @@ import {
 
 describe('other encodings', () => {
   it('keeps astral characters intact when encoding Morse', () => {
-    const encoded = toMorseCode('hi 😀');
-    expect(encoded.isWellFormed()).toBe(true);
-    expect(encoded).toBe('.... .. / 😀');
+    expect(toMorseCode('hi 😀')).toBe('.... .. / 😀');
   });
 
   it('falls back to Morse while retaining an explicitly requested encoding label', () => {
