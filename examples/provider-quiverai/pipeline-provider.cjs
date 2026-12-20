@@ -13,9 +13,6 @@
 //                        allowed by the API.
 //   - imageQuality:      'low' | 'medium' | 'high' | 'auto' (default: 'high')
 //   - imageBackground:   'transparent' | 'opaque' | 'auto' (default: 'auto').
-//                        gpt-image-2 only accepts 'opaque' or 'auto'; gpt-image-1
-//                        accepts 'transparent'. We default to 'auto' so the
-//                        pipeline works with both models out of the box.
 //   - vectorizeModel:    QuiverAI model id (default: 'arrow-2.5')
 //   - autoCrop:          boolean — passes auto_crop to the vectorize call
 //   - targetSize:        integer pixels — passes target_size to the vectorize call
