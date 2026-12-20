@@ -9,7 +9,6 @@ import {
   HttpRateLimitError,
   isAbortError,
 } from '../../util/fetch/errors';
-import invariant from '../../util/invariant';
 import { renderVarsInObject } from '../../util/render';
 import {
   isCredentialHeader,
@@ -37,7 +36,7 @@ import { hasSensitiveOpenAiCacheString } from '../openai/util';
 import { getResponsesTokenUsage } from '../responses/processor';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
 import { decodeUrlComponent } from '../urlEncoding';
-import { AzureGenericProvider } from './generic';
+import { AzureGenericProvider, assertAzureAuthHeaders } from './generic';
 
 import type {
   CallApiContextParams,
@@ -382,7 +381,7 @@ export class AzureDecisionsProvider extends AzureGenericProvider<AzureDecisionsO
         ? new AzureGenericProvider(this.deploymentName, { config, env: this.env })
         : this;
       await identity.ensureInitialized();
-      invariant(identity.authHeaders, 'auth headers are not initialized');
+      assertAzureAuthHeaders(identity.authHeaders);
       authHeaders = identity.authHeaders;
     }
 
