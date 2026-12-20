@@ -256,7 +256,6 @@ class GitSelectionTests(unittest.TestCase):
 
 QUOTA = "toomanyrequests: Data limit exceeded"
 TIMEOUT = "context deadline exceeded"
-IMAGE = "python:3.9-alpine"
 PRIMARY = "public.ecr.aws/docker/library/python"
 FALLBACK = "docker.io/library/python"
 
@@ -291,7 +290,8 @@ class LaunchTests(unittest.TestCase):
         tool, *args = command
         if tool == "docker":
             action, image, *rest = args
-            source, _, digest = image.partition("@")
+            tagged, _, digest = image.partition("@")
+            source = tagged.partition(":")[0]
             self.assertRegex(digest, "^sha256:[a-f0-9]{64}$")
             self.digests.add(digest)
             self.assertEqual(len(self.digests), 1)
@@ -301,6 +301,10 @@ class LaunchTests(unittest.TestCase):
         if args[:2] == ["-m", "pip"]:
             result = execute(command, stdout=subprocess.PIPE, **options)
             return json.loads(result.stdout)
+        if self.digests:
+            registry = options["env"]["PROMPTFOO_SANDBOX_REGISTRY"]
+            last_pull = next(call for call in reversed(self.calls) if call[0] == "pull")
+            self.assertEqual(last_pull, ("pull", registry + "python"))
         script, operation, path, pattern = args
         self.assertEqual((Path(script).resolve(), operation), (SCRIPT, "test"))
         return ("test", Path(path).resolve(), pattern)
@@ -369,9 +373,9 @@ class LaunchTests(unittest.TestCase):
             "google-adk-litellm": ["litellm[mcp]>=1.101,<2"],
             "openai-agents-minimums": ["openai>=3.0,<4"],
             "openai-agents-otel": [
-                "opentelemetry-api>=1.44,<2",
-                "opentelemetry-sdk>=1.44,<2",
-                "opentelemetry-exporter-otlp-proto-http>=1.44,<2",
+                "opentelemetry-api>=1.45.2,<2",
+                "opentelemetry-sdk>=1.45.2,<2",
+                "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
             ],
         }
         self.assertEqual(command[:3], ["install", "-r", str(manifest)])
@@ -407,7 +411,7 @@ class LaunchTests(unittest.TestCase):
                         self.assertEqual(second, ["check"])
                     expected = [suite_command(path / pattern) for pattern in patterns]
                     if name == "docker-sandbox":
-                        expected.extend([("pull", PRIMARY), ("tag", PRIMARY, IMAGE)])
+                        expected.append(("pull", PRIMARY))
                     self.assertCountEqual(commands, expected)
 
     def test_install_or_check_failure_stops_before_discovery(self):
@@ -436,7 +440,7 @@ class LaunchTests(unittest.TestCase):
             if operation[0] == "pull" and error:
                 self.assertIn(error, self.stderr.getvalue())
 
-    def test_pulls_then_tags_the_pinned_image_before_both_suites(self):
+    def test_pulls_the_pinned_image_before_both_suites(self):
         for errors, delays, source in (
             ([], [], PRIMARY),
             ([QUOTA, QUOTA], [10, 30], PRIMARY),
@@ -447,7 +451,6 @@ class LaunchTests(unittest.TestCase):
                 root = ROOT / "examples" / DOCKER_DIRECTORY
                 expected = [("pull", PRIMARY)] * len(errors) + [
                     ("pull", source),
-                    ("tag", source, IMAGE),
                     suite_command(root / "test_*.py"),
                     suite_command(root / "tests/test_*.py"),
                 ]
@@ -456,7 +459,6 @@ class LaunchTests(unittest.TestCase):
     def test_docker_and_suite_failures_stop_at_the_failed_step(self):
         primary = [("pull", PRIMARY)]
         fallback = [("pull", FALLBACK)]
-        tag = primary + [("tag", PRIMARY, IMAGE)]
         first_suite = suite_command(ROOT / "examples" / DOCKER_DIRECTORY / "test_*.py")
         for errors, commands, delays in (
             ([""], primary, []),
@@ -469,8 +471,7 @@ class LaunchTests(unittest.TestCase):
             ),
             ([QUOTA] * 4 + ["manifest unknown"], primary * 4 + fallback, [10, 30, 60]),
             ([QUOTA] * 5 + [TIMEOUT], primary * 4 + fallback * 2, [10, 30, 60, 10]),
-            ([None, QUOTA], tag, []),
-            ([None, None, QUOTA], tag + [first_suite], []),
+            ([None, QUOTA], primary + [first_suite], []),
         ):
             with self.subTest(errors=errors):
                 self.sandbox(errors, commands, delays, failed=True)
