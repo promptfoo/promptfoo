@@ -67,8 +67,8 @@ describe('OpenRouter Decisions schemas', () => {
     expect(requestSchema.parse({ model, questions, state: criteria }).state).toEqual(criteria);
     const parsed = parse(questions, answers);
     expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
-    expect(parsed[key]).toEqual(answers[key]);
-    expect(() => parse(questions, { other: answers[key] })).toThrow();
+    expect(parsed?.[key]).toEqual(answers[key]);
+    expect(parse(questions, { other: answers[key] })).toBeUndefined();
   });
 
   it.each([
@@ -104,6 +104,6 @@ describe('OpenRouter Decisions schemas', () => {
       { type: 'box', box: { left: 1, right: 0, top: 0, bottom: 1 } },
     ],
   ])('rejects %j with inconsistent answer %j', (question, answer) => {
-    expect(() => parse({ q: question }, { q: answer })).toThrow();
+    expect(parse({ q: question }, { q: answer })).toBeUndefined();
   });
 });

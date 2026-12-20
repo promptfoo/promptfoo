@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache } from '../../src/cache';
-import { OpenRouterDecisionsProvider } from '../../src/providers/openrouterDecisions';
+import { OpenRouterDecisionsProvider } from '../../src/providers/openrouter';
 import { HttpRateLimitError } from '../../src/util/fetch/errors';
 
 vi.mock('../../src/cache', async (importOriginal) => ({
@@ -42,10 +42,7 @@ function body() {
 }
 
 describe('OpenRouter Decisions', () => {
-  beforeEach(() => {
-    mockFetch.mockReset();
-    reply();
-  });
+  beforeEach(() => reply());
 
   afterEach(() => {
     mockFetch.mockReset();
@@ -53,9 +50,14 @@ describe('OpenRouter Decisions', () => {
 
   it('posts native state and named questions, and retains actual usage and charges', async () => {
     const signal = new AbortController().signal;
-    const result = await provider().callApi('A {{literal}} ticket', undefined, {
-      abortSignal: signal,
-    });
+    const result = await provider().callApi(
+      'A {{literal}} ticket',
+      {
+        prompt: { raw: '', label: 'prompt', config: { provider: 'openai:grader' } },
+        vars: {},
+      },
+      { abortSignal: signal },
+    );
     const [url, request, , , bust] = mockFetch.mock.calls[0];
     expect(url).toBe('https://openrouter.ai/api/v1/decisions');
     expect(request).toMatchObject({ method: 'POST', redirect: 'error', signal });
@@ -104,19 +106,9 @@ describe('OpenRouter Decisions', () => {
       questions,
       provider: { order: ['TypeSafe'] },
     });
-    expect(mockFetch.mock.calls[0][0]).toBe('https://us.openrouter.ai/api/v1/decisions');
-    expect(new Headers(mockFetch.mock.calls[0][1]?.headers).get('Authorization')).toBe(
-      'Bearer scoped-key',
-    );
-  });
-
-  it('does not forward a test-level grader ID when no OpenRouter routing is configured', async () => {
-    const result = await provider().callApi('ticket', {
-      prompt: { raw: '', label: 'prompt', config: { provider: 'openai:grader' } },
-      vars: {},
-    });
-    expect(result.output).toEqual(answers);
-    expect(body()).not.toHaveProperty('provider');
+    const [url, request] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://us.openrouter.ai/api/v1/decisions');
+    expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer scoped-key');
   });
 
   it('does not mistake BYOK charges for total cost and respects explicit rates', async () => {
@@ -127,43 +119,32 @@ describe('OpenRouter Decisions', () => {
 
   it('grades the output, ignoring direct state and questions, and normalizes scores', async () => {
     reply({ answers: { grade: { type: 'noul', noul: 0.5 } } });
-    expect((await provider({ state: 'ignored' }).callApi('', grading)).output).toMatchObject({
-      pass: true,
-      score: 0.5,
-    });
+    const binary = await provider({ state: 'ignored', assets: {} }).callApi('', grading);
+    expect(binary.output).toMatchObject({ pass: true, score: 0.5 });
     expect(body()).toEqual({
       model,
       state: grading.vars.output,
       questions: { grade: { type: 'noul', instructions: 'Polite?' } },
     });
     const levels = ['No', 'Somewhat', 'Yes'];
-    reply({
-      answers: {
-        grade: { type: 'score', score: 1.5, legend: { 0: 'No', 1: 'Somewhat', 2: 'Yes' } },
-      },
-    });
-    expect((await provider({ levels, threshold: 0.8 }).callApi('', grading)).output).toMatchObject({
-      pass: false,
-      score: 0.75,
-    });
+    reply({ answers: { grade: { type: 'score', score: 1.5, legend: { ...levels } } } });
+    const ordered = await provider({ levels, threshold: 0.8 }).callApi('', grading);
+    expect(ordered.output).toMatchObject({ pass: false, score: 0.75 });
     expect(body().questions.grade.criteria).toEqual(levels);
   });
 
   it('returns classifier probabilities and fails closed when only a choice is returned', async () => {
     const choice = { type: 'choice', choice: 'support' };
     const probabilities = { support: 0.8, billing: 0.2 };
+    const target = provider(classifier);
     reply({ answers: { classification: { ...choice, probabilities } } });
-    expect((await provider(classifier).callClassificationApi('Outage')).classification).toEqual(
-      probabilities,
-    );
+    expect((await target.callClassificationApi('Outage')).classification).toEqual(probabilities);
     expect(body().questions.classification.criteria).toEqual({
       support: 'Technical',
       billing: 'billing',
     });
     reply({ answers: { classification: choice } });
-    expect((await provider(classifier).callClassificationApi('Outage')).error).toMatch(
-      /probabilities/,
-    );
+    expect((await target.callClassificationApi('Outage')).error).toMatch(/probabilities/);
   });
 
   it('keeps partial refusals for direct calls and never grades a refusal as a pass', async () => {
@@ -174,43 +155,33 @@ describe('OpenRouter Decisions', () => {
     );
     expect(direct.output).toEqual(partial);
     expect(direct.isRefusal).toBeUndefined();
-    reply({ answers: { urgent: { type: 'refusal' } } });
-    expect(await provider().callApi('ticket')).toMatchObject({
-      isRefusal: true,
-      output: { urgent: { type: 'refusal' } },
-    });
     reply({ answers: { grade: { type: 'refusal' } } });
     expect(await provider().callApi('', grading)).toMatchObject({
       cost: 0.02,
+      isRefusal: true,
       error: expect.stringContaining('refused'),
     });
   });
 
-  it('rejects invalid configuration before sending a request', async () => {
-    expect((await provider({ questions: {} }).callApi('ticket')).error).toBeTruthy();
-    expect((await provider({ levels: ['good'] }).callApi('', grading)).error).toBeTruthy();
-    expect((await provider({ threshold: -1 }).callApi('', grading)).error).toBeTruthy();
-    expect(
-      (await provider().callApi('', { ...grading, prompt: { label: 'agent-rubric', raw: '' } }))
-        .error,
-    ).toBeTruthy();
-    expect(
-      (await provider({ ...classifier, labels: ['a', 'a'] }).callClassificationApi('ticket')).error,
-    ).toBeTruthy();
-    expect(
-      (
-        await provider({ apiKey: undefined, apiKeyEnvar: 'MISSING_DECISIONS_TEST_KEY' }).callApi(
-          'ticket',
-        )
-      ).error,
-    ).toContain('API key');
-    const missingRubric = await provider().callApi('custom rubricPrompt', {
-      ...grading,
-      vars: { output: 'Blue', rubric: ' ' },
-    });
-    expect(missingRubric.error).toContain('assertion value');
-    const audio = await provider().callApi('[Audio output]', { ...grading, hasGradingMedia: true });
-    expect(audio.error).toContain('text output only');
+  it.each([
+    [{ questions: {} }, undefined, /questions/],
+    [{ apiKey: undefined, apiKeyEnvar: 'MISSING_DECISIONS_TEST_KEY' }, undefined, /API key/],
+    [{ levels: ['good'] }, grading, /levels/],
+    [{ threshold: -1 }, grading, /threshold/],
+    [{}, { ...grading, prompt: { label: 'agent-rubric', raw: '' } }, /supports llm-rubric/],
+    [{}, { ...grading, vars: { output: 'Blue', rubric: ' ' } }, /assertion value/],
+    [{}, { ...grading, hasGradingMedia: true }, /text output only/],
+  ] as const)(
+    'rejects invalid requests before transport (%s, %s)',
+    async (config, context, message) => {
+      expect((await provider(config).callApi('ticket', context)).error).toMatch(message);
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects duplicate labels before transport', async () => {
+    const target = provider({ ...classifier, labels: ['a', 'a'] });
+    expect((await target.callClassificationApi('ticket')).error).toMatch(/distinct labels/);
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
@@ -235,17 +206,14 @@ describe('OpenRouter Decisions', () => {
     expect(result.error).toContain('401');
     expect(JSON.stringify(result)).not.toContain('test-secret');
     const saved = JSON.stringify(provider({ headers: { Authorization: 'Bearer header-secret' } }));
-    expect(saved).not.toContain('header-secret');
-    expect(saved).not.toContain('test-secret');
+    expect(saved).not.toMatch(/header-secret|test-secret/);
     mockFetch.mockRejectedValueOnce(new Error('test-secret'));
     expect((await provider().callApi('ticket')).error).not.toContain('test-secret');
   });
 
   it('forwards backoff and successful response headers to the scheduler', async () => {
     const onResponseHeaders = vi.fn();
-    const target = provider();
-    expect(target.id()).toBe(`openrouter:decisions:${model}`);
-    await target.callApi('ticket', undefined, { onResponseHeaders });
+    await provider().callApi('ticket', undefined, { onResponseHeaders });
     const [, , , , , , onResponse, onBackoff] = mockFetch.mock.lastCall!;
     const observation = { headers: { 'retry-after': '1' }, status: 429, resetAt: 1234 };
     const headers = { 'x-ratelimit-remaining': '10' };

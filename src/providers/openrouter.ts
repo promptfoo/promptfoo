@@ -1,11 +1,22 @@
+import { z } from 'zod';
 import { fetchWithCache } from '../cache';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { HttpRateLimitError, isAbortError } from '../util/fetch/errors';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
+import { renderVarsInObject } from '../util/render';
+import { resolveProviderApiKey } from './credentials';
+import {
+  type DecisionGradingConfig,
+  decisionLabelEntries,
+  gradeDecisionScore,
+  makeNoulOrScoreQuestion,
+  readTextDecisionRubric,
+  resolveDecisionThreshold,
+} from './decisionGrading';
 import { getFinishFields } from './finishReason';
 import {
   getOpenAiGatewayRateLimitKind,
@@ -24,20 +35,32 @@ import {
   validateChatCompletionMessage,
 } from './openai/util';
 import { calculateOpenRouterResponseCost, getOpenRouterBillingMetadata } from './openrouterBilling';
-import { OpenRouterDecisionsProvider } from './openrouterDecisions';
+import {
+  type parseAnswers,
+  parseDecisionResponse,
+  requestSchema,
+} from './openrouterDecisionSchema';
+import { serializeSafeProvider } from './providerLogging';
 import { serializeProvider } from './serialization';
-import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from './shared';
 import type OpenAI from 'openai';
 
 import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  ProviderClassificationResponse,
   ProviderOptions,
   ProviderResponse,
 } from '../types/providers';
 import type { OpenAiChatCompletionCostData } from './openai/chat';
 import type { OpenAiBillingConfig } from './openai/config';
+import type { OpenAiSharedOptions } from './openai/types';
 
 // OpenRouter's canonical error_type vocabulary (see
 // https://openrouter.ai/docs/api_reference/errors-and-debugging). The
@@ -118,6 +141,37 @@ function getChoiceErrorKind(
   return undefined;
 }
 
+const OPENROUTER_URL = 'https://openrouter.ai/api/v1';
+
+function fetchOpenRouter<T>(
+  url: string,
+  request: RequestInit,
+  options?: CallApiOptionsParams,
+  bustCache?: boolean,
+  config?: { timeoutMs?: number; maxRetries?: number },
+) {
+  const onHeaders = options?.onResponseHeaders;
+  return fetchWithCache<T>(
+    url,
+    { method: 'POST', ...request, signal: options?.abortSignal },
+    config?.timeoutMs ?? getRequestTimeoutMs(),
+    'json',
+    bustCache,
+    config?.maxRetries,
+    ({ status, headers, data }) => {
+      if (
+        status >= 200 &&
+        status < 300 &&
+        headers &&
+        getOpenAiGatewayRateLimitKind(data) !== 'quota'
+      ) {
+        onHeaders?.(headers);
+      }
+    },
+    onHeaders ? (backoff) => onHeaders(backoff.headers, backoff) : undefined,
+  );
+}
+
 /**
  * OpenRouter provider extends OpenAI chat completion provider with special handling
  * for models like Gemini that include thinking/reasoning tokens.
@@ -132,7 +186,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       ...providerOptions,
       config: {
         ...providerOptions.config,
-        apiBaseUrl: providerOptions.config?.apiBaseUrl || 'https://openrouter.ai/api/v1',
+        apiBaseUrl: providerOptions.config?.apiBaseUrl || OPENROUTER_URL,
         apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'OPENROUTER_API_KEY',
         passthrough: {
           // Pass through OpenRouter-specific options
@@ -252,10 +306,9 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         statusText,
         deleteFromCache,
         headers: responseHeaders,
-      } = await fetchWithCache<OpenRouterChatCompletionResponse>(
+      } = await fetchOpenRouter<OpenRouterChatCompletionResponse>(
         appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
         {
-          method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.getApiKey()}`,
@@ -263,25 +316,9 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
             ...config.headers,
           },
           body: JSON.stringify(body),
-          ...(callApiOptions?.abortSignal ? { signal: callApiOptions.abortSignal } : {}),
         },
-        getRequestTimeoutMs(),
-        'json',
+        callApiOptions,
         context?.bustCache ?? context?.debug,
-        undefined,
-        (response) => {
-          if (
-            response.status >= 200 &&
-            response.status < 300 &&
-            response.headers &&
-            getOpenAiGatewayRateLimitKind(response.data) !== 'quota'
-          ) {
-            callApiOptions?.onResponseHeaders?.(response.headers);
-          }
-        },
-        callApiOptions?.onResponseHeaders
-          ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
-          : undefined,
       ));
 
       const policy = getOpenAiPolicyRefusal(data, true);
@@ -357,11 +394,8 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       }
       throwIfAborted(callApiOptions?.abortSignal);
     } catch (err) {
-      if (
-        !isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err) &&
-        isCallerAbortError(err, callApiOptions?.abortSignal)
-      ) {
-        throwIfAborted(callApiOptions?.abortSignal);
+      if (!isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err)) {
+        rethrowCallerAbort(err, callApiOptions?.abortSignal);
       }
       logger.error(`API call error: ${String(err)}`);
       const rateLimitResponse = getOpenAiRateLimitResponse(err, responseHeaders);
@@ -529,6 +563,209 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       metadata: getOpenRouterBillingMetadata(data),
       ...finishFields,
     };
+  }
+}
+
+type DecisionsConfig = OpenAiSharedOptions &
+  DecisionGradingConfig &
+  Partial<Omit<z.input<typeof requestSchema>, 'model'>> & { timeoutMs?: number };
+
+type DecisionsResult = Omit<ProviderResponse, 'output'> & {
+  output?: ReturnType<typeof parseAnswers>;
+};
+
+const gradingLevels = z.array(z.string().min(1)).min(2).optional();
+
+export class OpenRouterDecisionsProvider implements ApiProvider {
+  readonly handlesOwnRetries = true;
+  readonly config: DecisionsConfig;
+
+  constructor(
+    readonly modelName: string,
+    private readonly options: ProviderOptions<DecisionsConfig> = {},
+  ) {
+    if (!modelName.trim()) {
+      throw new Error('OpenRouter Decisions requires a model. Use openrouter:decisions:<model>.');
+    }
+    this.config = options.config ?? {};
+  }
+
+  id(): string {
+    return this.options.id ?? `openrouter:decisions:${this.modelName}`;
+  }
+
+  toJSON() {
+    return serializeSafeProvider(this, 'openrouter:decisions');
+  }
+
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
+    // Prompt config also contains test options. In particular, its `provider`
+    // can be a grader with credentials, never OpenRouter routing preferences.
+    const overrides = context?.prompt?.config;
+    const config = this.config;
+    if (!context?.isGrading) {
+      // Only render configured templates. The prompt has already been rendered.
+      const templates = {
+        state: overrides?.state ?? config.state,
+        questions: overrides?.questions ?? config.questions,
+        assets: overrides?.assets ?? config.assets,
+      };
+      const input = renderVarsInObject(templates, { ...context?.vars, prompt });
+      return this.ask(
+        { ...input, state: input.state === undefined ? prompt : input.state },
+        options,
+      );
+    }
+    if (context.prompt.label !== 'llm-rubric') {
+      return { error: 'OpenRouter Decisions supports llm-rubric and classifier assertions only.' };
+    }
+    if (context.hasGradingMedia) {
+      return { error: 'OpenRouter Decisions llm-rubric supports text output only.' };
+    }
+    const rubric = readTextDecisionRubric(prompt, context.vars, 'OpenRouter Decisions');
+    if ('error' in rubric) {
+      return rubric;
+    }
+    if (!rubric.instructions.trim()) {
+      return { error: 'Set the OpenRouter Decisions rubric in the llm-rubric assertion value.' };
+    }
+    const threshold = resolveDecisionThreshold(overrides?.threshold ?? config.threshold);
+    if (threshold === undefined) {
+      return { error: 'OpenRouter Decisions threshold must be a number from 0 to 1.' };
+    }
+    const levels = overrides?.levels ?? config.levels;
+    if (!gradingLevels.safeParse(levels).success) {
+      return { error: 'Specify at least two OpenRouter Decisions levels, lowest first.' };
+    }
+    const question = makeNoulOrScoreQuestion(rubric.instructions, levels);
+    const { output, ...result } = await this.ask(
+      { state: rubric.input, questions: { grade: question } },
+      options,
+    );
+    if (!output) {
+      return result;
+    }
+    const answer = output.grade;
+    if (answer.type !== 'noul' && answer.type !== 'score') {
+      return { ...result, error: 'OpenRouter Decisions refused to grade the output.' };
+    }
+    const { pass, score } = gradeDecisionScore(
+      answer.type === 'noul' ? answer.noul : answer.score,
+      question.type === 'score' ? question.criteria.length - 1 : 1,
+      threshold,
+    );
+    const reason = `OpenRouter Decisions score ${score} ${pass ? '>=' : '<'} ${threshold}`;
+    return { ...result, output: { pass, score, reason } };
+  }
+
+  async callClassificationApi(
+    prompt: string,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderClassificationResponse> {
+    throwIfAborted(options?.abortSignal);
+    const { labels, instructions } = this.config;
+    const entries = labels && typeof labels === 'object' ? decisionLabelEntries(labels) : [];
+    const names = entries.map(([label]) => label);
+    if (
+      !instructions ||
+      names.length < 2 ||
+      new Set(names).size !== names.length ||
+      names.some((name) => typeof name !== 'string')
+    ) {
+      return { error: 'Set classifier instructions and at least two distinct labels.' };
+    }
+    const criteria = Object.fromEntries(entries.map(([key, text]) => [key, text ?? key]));
+    const { output, ...result } = await this.ask(
+      { state: prompt, questions: { classification: { type: 'choice', instructions, criteria } } },
+      options,
+    );
+    if (!output) {
+      return result;
+    }
+    const answer = output.classification;
+    // OpenRouter allows a choice without probabilities. A winning label alone
+    // cannot establish whether a classifier threshold has been met.
+    if (answer.type !== 'choice' || !answer.probabilities) {
+      return { ...result, error: 'OpenRouter Decisions classifier requires choice probabilities.' };
+    }
+    return { ...result, classification: answer.probabilities };
+  }
+
+  private async ask(
+    input: { state: unknown; questions: unknown; assets?: unknown },
+    options?: CallApiOptionsParams,
+  ): Promise<DecisionsResult> {
+    const signal = options?.abortSignal;
+    const parsed = requestSchema.safeParse({
+      model: this.modelName,
+      ...input,
+      reference_date: this.config.reference_date,
+      provider: this.config.provider,
+      session_id: this.config.session_id,
+      user: this.config.user,
+      trace: this.config.trace,
+    });
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      return {
+        error: `Invalid OpenRouter Decisions request at ${issue.path.join('.')}: ${issue.message}`,
+      };
+    }
+    const apiKey = resolveProviderApiKey(this.config, this.options.env, ['OPENROUTER_API_KEY']);
+    const baseUrl = this.config.apiBaseUrl || OPENROUTER_URL;
+    try {
+      const headers = new Headers(this.config.headers);
+      if (apiKey && !headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${apiKey}`);
+      }
+      if (!headers.has('Authorization') && this.config.apiKeyRequired !== false) {
+        return { error: 'Set OPENROUTER_API_KEY or configure an API key.' };
+      }
+      headers.set('Content-Type', 'application/json');
+      headers.set('x-promptfoo-silent', 'true');
+      // State and assets can contain signed URLs. Do not follow redirects or cache the exchange.
+      const { data, status, latencyMs } = await fetchOpenRouter(
+        appendOpenAiApiPath(baseUrl, 'decisions'),
+        { headers, body: JSON.stringify(parsed.data), redirect: 'error' },
+        options,
+        true,
+        this.config,
+      );
+      throwIfAborted(signal);
+      if (status < 200 || status >= 300 || (data && typeof data === 'object' && 'error' in data)) {
+        const rateLimitKind =
+          getOpenAiGatewayRateLimitKind(data) ?? (status === 429 ? 'rate_limit' : undefined);
+        // Gateways can echo credentials and asset URLs in errors.
+        return {
+          error: `OpenRouter Decisions API error (HTTP ${status}). Check model access and supported question types.`,
+          metadata: { rateLimitKind, http: { status, statusText: '', headers: {} } },
+        };
+      }
+      return parseDecisionResponse(data, parsed.data.questions, this.config, latencyMs);
+    } catch (error) {
+      if (isResponseHeadersObserverError(options?.onResponseHeaders, error)) {
+        throw error;
+      }
+      throwIfAborted(signal);
+      if (isAbortError(error)) {
+        throw error;
+      }
+      if (error instanceof HttpRateLimitError) {
+        const { status, kind, retryAfterMs } = error;
+        const headers: Record<string, string> =
+          retryAfterMs === undefined ? {} : { 'retry-after-ms': String(retryAfterMs) };
+        return {
+          error: `OpenRouter Decisions API error (HTTP ${status}, ${kind}).`,
+          metadata: { rateLimitKind: kind, http: { status, statusText: '', headers } },
+        };
+      }
+      return { error: 'OpenRouter Decisions request failed. Check the endpoint and connection.' };
+    }
   }
 }
 

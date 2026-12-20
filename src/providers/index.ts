@@ -3,14 +3,7 @@ import dedent from 'dedent';
 import cliState from '../cliState';
 import { getExplicitProviderEnv, setExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
-import {
-  type ApiProvider,
-  isApiProvider,
-  type ProviderConfig,
-  type ProviderFunction,
-  type ProviderOptions,
-  type ProvidersConfig,
-} from '../types/providers';
+import { isApiProvider } from '../types/providers';
 import {
   getCloudDatabaseId,
   getProviderFromCloud,
@@ -39,6 +32,13 @@ import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
 import type { LoadApiProviderContext, TestSuiteConfig } from '../types/index';
+import type {
+  ApiProvider,
+  ProviderConfig,
+  ProviderFunction,
+  ProviderOptions,
+  ProvidersConfig,
+} from '../types/providers';
 
 type ProviderFunctionWithMetadata = ProviderFunction &
   Pick<ApiProvider, 'label' | 'prompts' | 'transform' | 'delay' | 'inputs' | 'config'>;

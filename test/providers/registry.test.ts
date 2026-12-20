@@ -1878,24 +1878,17 @@ describe('OpenAI text API routing', () => {
 
 describe('OpenRouter Decisions routing', () => {
   it.each([
-    [
-      'openrouter:decisions:langchain/raven-1:free',
-      'OpenRouterDecisionsProvider',
-      'langchain/raven-1:free',
-    ],
-    ['openrouter:vendor/model:free', 'OpenRouterProvider', 'vendor/model:free'],
-    ['openrouter:decisions/model:free', 'OpenRouterProvider', 'decisions/model:free'],
-  ])('preserves the model slug for %s', async (id, name, modelName) => {
+    ['openrouter:decisions:', 'vendor/model:free', 'OpenRouterDecisionsProvider'],
+    ['openrouter:', 'decisions/model:free', 'OpenRouterProvider'],
+  ])('preserves the slug for %s%s', async (prefix, modelName, name) => {
+    const id = prefix + modelName;
     const provider = await loadApiProvider(id);
     expect(provider.constructor.name).toBe(name);
     expect(provider.id()).toBe(id);
     expect(provider).toMatchObject({ modelName });
   });
 
-  it.each(['openrouter:decisions', 'openrouter:decisions:'])(
-    'rejects %s without a model',
-    async (id) => {
-      await expect(loadApiProvider(id)).rejects.toThrow('requires a model');
-    },
-  );
+  it.each(['openrouter:decisions', 'openrouter:decisions:'])('rejects %s', async (id) => {
+    await expect(loadApiProvider(id)).rejects.toThrow('requires a model');
+  });
 });

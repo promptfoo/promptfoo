@@ -2,9 +2,9 @@ import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
-import { getFinishFields } from './finishReason';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -638,11 +638,11 @@ export class OllamaCompletionProvider implements ApiProvider {
 
       // Extract token usage from the final chunk (where done: true)
       const finalChunk = lines.find((chunk: OllamaCompletionJsonL) => chunk.done);
-      const finishFields = getFinishFields(finalChunk?.done_reason);
+      const finishReason = normalizeFinishReason(finalChunk?.done_reason);
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
       return withResponseCacheMetadata(
-        { output, ...finishFields, ...(tokenUsage && { tokenUsage }) },
+        { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
         response.cached,
       );
     } catch (err) {
@@ -754,7 +754,7 @@ export class OllamaChatProvider implements ApiProvider {
 
       // Find the final chunk (with done: true)
       const finalChunk = lines.find((chunk: OllamaChatJsonL) => chunk.done);
-      const finishFields = getFinishFields(finalChunk?.done_reason);
+      const finishReason = normalizeFinishReason(finalChunk?.done_reason);
 
       // Collect all content chunks
       const contentParts = lines
@@ -804,7 +804,7 @@ export class OllamaChatProvider implements ApiProvider {
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
       return withResponseCacheMetadata(
-        { output, ...finishFields, ...(tokenUsage && { tokenUsage }) },
+        { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
         response.cached,
       );
     } catch (err) {
