@@ -177,6 +177,17 @@ describe('Gemini Live Duplex 1', () => {
     expect(WebSocket).not.toHaveBeenCalled();
   });
 
+  it('serializes the model and settings without inline or scoped credentials', () => {
+    const saved = JSON.stringify(provider({ apiKey: 'inline-secret' }));
+    expect(JSON.parse(saved)).toEqual({
+      provider: 'google:live',
+      model: 'gemini-live-duplex-1',
+      config: { timeoutMs: 1200, responseWindowMs: 300 },
+    });
+    expect(saved).not.toContain('scoped-key');
+    expect(saved).not.toContain('inline-secret');
+  });
+
   it('requires a key and excludes Duplex from GenerateContent', async () => {
     expect(
       GeminiProviderOptionsInputSchema.safeParse({ id: 'google:gemini-live-duplex-1' }).success,
@@ -228,6 +239,17 @@ describe('Gemini Live Duplex 1', () => {
     expect(await pending).toEqual({
       error: 'Gemini Duplex completed with an unsuccessful status.',
     });
+  });
+
+  it('cancels an active session during provider shutdown', async () => {
+    const target = provider();
+    const pending = target.callApi(prompt);
+    peer.start();
+    await target.shutdown();
+    expect((await pending).error).toContain('aborted');
+    expect(peer.sent.at(-1)).toEqual({ event_type: 'interaction.cancel' });
+    expect(peer.readyState).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('cancels active inference and propagates the caller abort', async () => {
