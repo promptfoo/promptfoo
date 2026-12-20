@@ -406,32 +406,32 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 
 - `google:gemma-4-31b-it` - Gemma 4 31B instruction-tuned open model with strong reasoning, coding, and agentic capabilities
 - `google:gemma-4-26b-a4b-it` - Gemma 4 26B A4B instruction-tuned open model for lower-latency reasoning and coding evals
-- `google:gemini-4-carbon` - [Gemini 4 Carbon](#gemini-4), Google's strongest reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense ($4/1M input, $20/1M output)
-- `google:gemini-4-neon` - [Gemini 4 Neon](#gemini-4), a frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows ($3/1M input, $15/1M output)
-- `google:gemini-4-hydrogen` - [Gemini 4 Hydrogen](#gemini-4), a fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use ($1.50/1M input, $7.50/1M output)
+- `google:gemini-4-carbon` - [Gemini 4 Carbon](#gemini-4), Google's strongest reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense
+- `google:gemini-4-neon` - [Gemini 4 Neon](#gemini-4), a frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows
+- `google:gemini-4-hydrogen` - [Gemini 4 Hydrogen](#gemini-4), a fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use
 - `google:gemini-4-argon` - [Gemini 4 Argon](#gemini-4), deprecated on the Gemini API. Use `google:gemini-4-carbon` for new evals.
-- `google:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows ($0.75/1M input, $3.75/1M output through December 31, 2026)
-- `google:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks ($0.75/1M input, $3.75/1M output through December 31, 2026)
-- `google:gemini-3.5-flash-lite` - Fast, cost-efficient Gemini 3.5 model for high-volume agentic workflows ($0.30/1M input, $2.50/1M output)
+- `google:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows
+- `google:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks
+- `google:gemini-3.5-flash-lite` - Fast, cost-efficient Gemini 3.5 model for high-volume agentic workflows
 - `google:live:gemini-4-live` - Gemini 4 Live for spoken dialogue with optional background reasoning
 - `google:live:gemini-4-live-translate` - [Gemini 4 Live Translate](#live-translate) for speech translation with optional instructions
-- `google:live:gemini-3.5-live-translate-preview` - Gemini 3.5 Live Translate for real-time audio-to-audio translation with text transcripts ($3.50/1M audio input, $21/1M audio output)
-- `google:gemini-omni-1.2-flash` - [Gemini Omni 1.2 Flash](#video-generation-models-gemini-omni-flash) for conversational video generation, editing, and extension via the Interactions API ($1.50/1M input, $9/1M text output, $12/1M video output)
+- `google:live:gemini-3.5-live-translate-preview` - Gemini 3.5 Live Translate for real-time audio-to-audio translation with text transcripts
+- `google:gemini-omni-1.2-flash` - [Gemini Omni 1.2 Flash](#video-generation-models-gemini-omni-flash) for conversational video generation, editing, and extension via the Interactions API
 - `google:gemini-omni-1.1-flash` - Google has routed requests for this older model to `gemini-omni-1.2-flash` since December 10, 2026.
-- `google:gemini-3.1-pro-preview` - Gemini 3.1 Pro preview with improved reasoning and performance ($2/1M input, $12/1M output; $4/$18 above 200K)
-- `google:gemini-3.1-pro-preview-customtools` - Gemini 3.1 Pro preview variant for custom tools with the same pricing as Gemini 3.1 Pro
-- `google:gemini-3.1-flash-lite` - Gemini 3.1 Flash-Lite GA model optimized for high-volume, low-latency tasks ($0.25/1M text/image/video input, $1.50/1M output)
+- `google:gemini-3.1-pro-preview` - Gemini 3.1 Pro preview with improved reasoning and performance
+- `google:gemini-3.1-pro-preview-customtools` - Gemini 3.1 Pro preview variant for custom tools
+- `google:gemini-3.1-flash-lite` - Gemini 3.1 Flash-Lite GA model optimized for high-volume, low-latency tasks
 - `google:live:gemini-transcribe-live-1` and `google:live:gemini-3.5-transcribe-live` - Speech-to-text transcription for streamed audio
 - `google:live:gemini-3.8-live` - Gemini 3.8 Live for low-latency voice dialogue
 - `google:live:gemini-3.8-live-extended-thinking` - Gemini 3.8 Live with background reasoning and asynchronous tools
-- `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding ($0.50/1M input, $3/1M output)
+- `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding
 - `google:gemini-2.5-pro` - Gemini 2.5 Pro model with enhanced reasoning, coding, and multimodal understanding
 - `google:gemini-2.5-flash` - Gemini 2.5 Flash model with enhanced reasoning and thinking capabilities
 - `google:gemini-2.5-flash-lite` - Cost-efficient Gemini 2.5 model optimized for high-volume, latency-sensitive tasks
 - `google:gemini-3.8-flash-tts` and `google:gemini-3.8-flash-lite-tts` - [Text-to-speech generation](#text-to-speech)
-- `google:gemini-pro-latest` - Google-maintained alias for the latest Gemini Pro release (currently Gemini 3.1 Pro pricing)
-- `google:gemini-flash-latest` - Google-maintained alias for the current Gemini Flash release ($0.75/1M input, $3.75/1M output through December 31, 2026)
-- `google:gemini-flash-lite-latest` - Google-maintained alias for the latest Gemini Flash-Lite release (currently Gemini 3.5 Flash-Lite pricing)
+- `google:gemini-pro-latest` - Google-maintained alias for the latest Gemini Pro release
+- `google:gemini-flash-latest` - Google-maintained alias for the current Gemini Flash release
+- `google:gemini-flash-lite-latest` - Google-maintained alias for the latest Gemini Flash-Lite release
 
 For current token prices, cache charges, and introductory offers, see [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
@@ -461,7 +461,7 @@ setting; promptfoo rejects those settings before sending a request.
 
 :::note Gemini 3.8 Flash Cyber
 
-Google documents [`gemini-3.8-flash-cyber` on Vertex](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash-cyber) for allowlisted Fairwind customers. Use `vertex:gemini-3.8-flash-cyber` with an authorized project; it defaults to `global` and also supports `region: us`. The public Flash introductory discount does not apply. This model supports structured output and thinking, but not function calling, grounding, code execution, Interactions, or Live. Availability on Vertex does not imply access through the Gemini API. See [Vertex pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
+Google documents [`gemini-3.8-flash-cyber` on Vertex](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash-cyber) for allowlisted Fairwind customers. Use `vertex:gemini-3.8-flash-cyber` with an authorized project; it defaults to `global` and also supports `region: us`. This model supports structured output and thinking, but not function calling, grounding, code execution, Interactions, or Live. Availability on Vertex does not imply access through the Gemini API. See [Vertex pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
 
 :::
 
@@ -494,14 +494,12 @@ On December 15, 2026, the [Gemini API](https://aistudio.google.com/docs/changelo
 
 [Gemini 4 Carbon](https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon), [Gemini 4 Neon](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon), [Gemini 4 Hydrogen](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen), and [Gemini 4 Argon](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon) accept text, image, video, audio, and PDF input and return text. Input, thinking, and output share a 1,048,576-token context window.
 
-| Model                      | Thinking levels                            | Price per 1M input / output tokens | Free tier |
-| -------------------------- | ------------------------------------------ | ---------------------------------- | --------- |
-| `google:gemini-4-carbon`   | `LOW`, `MEDIUM` (default), `HIGH`          | $4 / $20                           | No        |
-| `google:gemini-4-neon`     | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | $3 / $15                           | No        |
-| `google:gemini-4-hydrogen` | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | $1.50 / $7.50                      | Yes       |
-| `google:gemini-4-argon`    | `LOW`, `MEDIUM` (default), `HIGH`          | $4 / $20                           | No        |
-
-Output prices include thinking. Implicitly cached input costs 5% of the input rate, Priority requests cost 1.8 times the standard rate, and Flex requests cost half. Promptfoo uses these [rates](https://ai.google.dev/gemini-api/docs/pricing) in its cost estimates.
+| Model                      | Thinking levels                            | Free tier |
+| -------------------------- | ------------------------------------------ | --------- |
+| `google:gemini-4-carbon`   | `LOW`, `MEDIUM` (default), `HIGH`          | No        |
+| `google:gemini-4-neon`     | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | No        |
+| `google:gemini-4-hydrogen` | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | Yes       |
+| `google:gemini-4-argon`    | `LOW`, `MEDIUM` (default), `HIGH`          | No        |
 
 ```yaml
 providers:
@@ -540,7 +538,7 @@ prompts:
 
 For two speakers on the Gemini API, set `generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs` to a list of `{speaker, voiceConfig: {prebuiltVoiceConfig: {voiceName}}}` objects. Vertex uses `{speaker, voiceConfig: {voice}}`. Include the matching `speechMetadata.speaker` on each text part. For a single speaker, `voiceConfig.voice` also accepts an existing stored voice ID; creating or replicating voices is outside this provider's scope. See the [GenerateContent speech guide](https://ai.google.dev/gemini-api/docs/generate-content/speech-generation) and [Vertex speech guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/text-to-speech/overview).
 
-The older 2.5 and 3.1 TTS previews have an earliest announced shutdown date of November 17, 2026. Check the [model lifecycle page](https://ai.google.dev/gemini-api/docs/deprecations) before using them. Promptfoo's [cost estimates](https://ai.google.dev/gemini-api/docs/pricing) include the announced introductory discount through December 31, 2026 and the subsequent standard rates.
+The older 2.5 and 3.1 TTS previews have an earliest announced shutdown date of November 17, 2026. Check the [model lifecycle page](https://ai.google.dev/gemini-api/docs/deprecations) before using them.
 
 ### Embedding Models
 
@@ -641,7 +639,7 @@ Promptfoo saves the generated video in blob storage. With `--no-write`, Promptfo
 
 On Vertex, `passthrough.response_format` takes an array of formats. For [upscaling](https://docs.cloud.google.com/gemini/platform/models/video/upscale-videos), set `passthrough.generation_config.video_config.task` to `upscale` and specify the target resolution in the video format.
 
-Promptfoo prices each response from the token counts the API reports. Gemini Omni 1.2 Flash costs $1.50/1M input tokens, $9/1M text and thinking output tokens, and $12/1M video output tokens. A second of video uses 1,931 output tokens at 360p, 5,792 at 720p, 8,688 at 1080p, and 17,376 at 4K, so 720p costs about $0.07 per second. `gemini-omni-1.1-flash` bills video output at $17.50/1M tokens until December 10, 2026, when Google routes it to `gemini-omni-1.2-flash` at 1.2 rates. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-omni-1.2-flash)
+Promptfoo estimates cost from the text and video token counts that Google reports. See [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-omni-1.2-flash).
 
 ### Gemini Robotics ER
 
@@ -676,9 +674,7 @@ route because those calls require a follow-up `requires_action` exchange. Tools 
 or `type: computer_use` are rejected instead of returning an incomplete result; managed tools such
 as `google_search` remain supported.
 
-The standard endpoint costs $2/1M input tokens and $10/1M output tokens, including thinking. Cached
-input is $0.20/1M; batch processing is $1/1M input, $5/1M output, and $0.10/1M cached input. The
-streaming endpoint costs $2/1M input and $10/1M output and does not support caching or batch.
+The streaming endpoint does not support caching or batch requests.
 
 :::warning
 Google retired `gemini-robotics-er-1.6-preview` on August 31, 2026. Replace it with
@@ -933,16 +929,7 @@ providers:
           thinkingLevel: MEDIUM
 ```
 
-| Model                        | Tier     | Input / 1M | Output and reasoning / 1M | Cached input / 1M |
-| ---------------------------- | -------- | ---------: | ------------------------: | ----------------: |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Standard |      $0.75 |                     $3.75 |            $0.075 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Flex     |     $0.375 |                    $1.875 |           $0.0375 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Priority |      $1.35 |                     $6.75 |            $0.135 |
-| Gemini 3.5 Flash-Lite        | Standard |      $0.30 |                     $2.50 |             $0.03 |
-| Gemini 3.5 Flash-Lite        | Flex     |      $0.15 |                     $1.25 |             $0.02 |
-| Gemini 3.5 Flash-Lite        | Priority |      $0.54 |                     $4.50 |             $0.05 |
-
-Gemini 3.8, 3.7, and 3.6 Flash rates above include introductory pricing through December 31, 2026; those rates double on January 1, 2027. Promptfoo applies that scheduled change automatically. Batch inference uses the same published token rates as Flex for these models. Cache-storage and grounding-query charges are separate; see [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
+See [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) for current charges.
 
 Promptfoo can reference an existing explicit cache with `passthrough`; cache creation and lifecycle management remain outside the provider:
 

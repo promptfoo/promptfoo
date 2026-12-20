@@ -8,7 +8,7 @@
   "constraints": {
     "npm": ">=11.18.0 <12"
   },
-  "npmrc": "registry=https://registry.npmjs.org/\nengine-strict=true\nmin-release-age=10",
+  "npmrc": "registry=https://registry.npmjs.org/\nengine-strict=true\ninstall-links=true\nmin-release-age=10",
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [
@@ -144,14 +144,6 @@
       "allowedVersions": "<6"
     },
     {
-      "description": "Keep webpack-dev-server's Express override on v4 until webpack-dev-server supports Express 5. Direct Express dependencies remain independently upgradable.",
-      "matchManagers": ["npm"],
-      "matchFileNames": ["package.json"],
-      "matchDepTypes": ["overrides"],
-      "matchPackageNames": ["express"],
-      "allowedVersions": "<5"
-    },
-    {
       "description": "Keep the app's React Compiler compatibility alias on Babel 7 until the compiler supports Babel 8 for destructured defaults.",
       "matchManagers": ["npm"],
       "matchFileNames": ["src/app/package.json"],
@@ -180,6 +172,12 @@
         "peerDependencies"
       ],
       "groupName": "IBM packages"
+    },
+    {
+      "description": "Exclude the block-no-verify releases that miss prohibited flags in shell pattern removal (#13146). Test newer releases with the contributor hook fixtures.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["block-no-verify"],
+      "allowedVersions": "<1.4.7 || >=1.4.9"
     },
     {
       "description": "Hold ibm-cloud-sdk-core below 5.6.3 until upstream fixes JSON secret redaction with escaped quotes; 5.6.3 can expose secret suffixes in debug logs (#11472).",
@@ -254,6 +252,13 @@
       "description": "Group TanStack packages together",
       "matchPackageNames": ["@tanstack/*"],
       "groupName": "TanStack packages"
+    },
+    {
+      "description": "Keep glob on v14 until a migration preserves endpoint, variable and filter precedence for wildcard matches (#13128).",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchPackageNames": ["glob"],
+      "allowedVersions": "<15"
     },
     {
       "description": "Keep TanStack Table on v8 until the shared data tables migrate to v9's feature registration, hooks, row models, state APIs, and generic types; the v9 upgrade currently breaks the production build and every shared-table interaction.",
@@ -426,17 +431,6 @@
       "rangeStrategy": "bump",
       "schedule": ["before 6am on the first day of the month"],
       "minimumReleaseAge": "10 days"
-    },
-    {
-      "description": "Keep FastAPI examples below OpenTelemetry API 1.46 until FastAPI supports its keyword-only logger arguments",
-      "matchDatasources": ["pypi"],
-      "matchFileNames": [
-        "examples/redteam-api-top-10/pyproject.toml",
-        "examples/integration-browser/headless/requirements.txt"
-      ],
-      "matchPackageNames": ["opentelemetry-api"],
-      "matchCurrentValue": "/<\\s*1\\.46(?:\\.0)?\\s*(?:,|$)/",
-      "allowedVersions": "<1.46"
     },
     {
       "description": "Review Python support floor changes separately from dependency updates",
