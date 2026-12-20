@@ -15,13 +15,19 @@ afterEach(() => vi.restoreAllMocks());
 describe.each([
   [
     'audio',
-    () => new HyperbolicAudioProvider('Melo-TTS', { config: { apiKey: 'fixture' } }),
+    () =>
+      new HyperbolicAudioProvider('Melo-TTS', {
+        config: { apiKey: 'fixture', apiBaseUrl: 'https://custom.example/v1' },
+      }),
     { audio: 'YXVkaW8=' },
     'Invalid JSON response from API',
   ],
   [
     'image',
-    () => new HyperbolicImageProvider('SDXL1.0-base', { config: { apiKey: 'fixture' } }),
+    () =>
+      new HyperbolicImageProvider('SDXL1.0-base', {
+        config: { apiKey: 'fixture', apiBaseUrl: 'https://custom.example/v1' },
+      }),
     { images: [{ image: 'aW1hZ2U=' }] },
     'No images returned from API',
   ],
@@ -137,3 +143,21 @@ describe.each([HyperbolicAudioProvider, HyperbolicImageProvider])('%s credential
     },
   );
 });
+
+it.each([
+  undefined,
+  'https://API.HYPERBOLIC.XYZ:443/v1/',
+  'https://api.hyperbolic.ai/inference/v1',
+])(
+  'fails with migration guidance before dispatching hosted media requests to %s',
+  async (apiBaseUrl) => {
+    const options = { config: { apiBaseUrl } };
+    for (const provider of [
+      new HyperbolicAudioProvider('Melo-TTS', options),
+      new HyperbolicImageProvider('SDXL1.0-base', options),
+    ]) {
+      await expect(provider.callApi('hello')).rejects.toThrow('Hyperbolic no longer hosts');
+    }
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  },
+);

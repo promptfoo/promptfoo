@@ -1,244 +1,40 @@
-import logger from '../../logger';
 import invariant from '../../util/invariant';
-import { OpenAiChatCompletionProvider } from '../openai/chat';
+import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
 
 import type { ApiProvider, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions } from '../openai/types';
 
-type HyperbolicConfig = OpenAiCompletionOptions;
+const API_BASE_URL = 'https://api.hyperbolic.ai/inference/v1';
 
-type HyperbolicProviderOptions = Omit<ProviderOptions, 'config'> & {
-  config?: {
-    config?: HyperbolicConfig;
-  };
-};
-
-function modelsWithCost(
-  models: { id: string; aliases: string[] }[],
-  cost: { input: number; output: number },
-) {
-  return models.map(({ id, aliases }) => ({ id, cost: { ...cost }, aliases }));
-}
-
-export const HYPERBOLIC_CHAT_MODELS = [
-  // DeepSeek Models
-  ...modelsWithCost(
-    [
-      { id: 'deepseek-ai/DeepSeek-R1', aliases: ['DeepSeek-R1'] },
-      { id: 'deepseek-ai/DeepSeek-R1-Zero', aliases: ['DeepSeek-R1-Zero'] },
-    ],
-    {
-      input: 0.5 / 1e6,
-      output: 2.18 / 1e6,
-    },
-  ),
-  ...modelsWithCost(
-    [
-      { id: 'deepseek-ai/DeepSeek-V3', aliases: ['DeepSeek-V3'] },
-      { id: 'deepseek-ai/DeepSeek-V3-0324', aliases: ['DeepSeek-V3-0324'] },
-    ],
-    {
-      input: 0.27 / 1e6,
-      output: 1.1 / 1e6,
-    },
-  ),
-  {
-    id: 'deepseek/DeepSeek-V2.5',
-    cost: {
-      input: 0.14 / 1e6,
-      output: 0.28 / 1e6,
-    },
-    aliases: ['DeepSeek-V2.5'],
-  },
-  // Qwen Models
-  {
-    id: 'qwen/Qwen3-235B-A22B',
-    cost: {
-      input: 2.0 / 1e6,
-      output: 8.0 / 1e6,
-    },
-    aliases: ['Qwen3-235B-A22B'],
-  },
-  ...modelsWithCost(
-    [
-      { id: 'qwen/QwQ-32B', aliases: ['QwQ-32B'] },
-      { id: 'qwen/QwQ-32B-Preview', aliases: ['QwQ-32B-Preview', 'Qwen/QwQ-32B-Preview'] },
-    ],
-    {
-      input: 0.15 / 1e6,
-      output: 0.6 / 1e6,
-    },
-  ),
-  {
-    id: 'qwen/Qwen2.5-72B-Instruct',
-    cost: {
-      input: 0.35 / 1e6,
-      output: 0.4 / 1e6,
-    },
-    aliases: ['Qwen2.5-72B-Instruct', 'Qwen2.5-72B'],
-  },
-  {
-    id: 'qwen/Qwen2.5-Coder-32B',
-    cost: {
-      input: 0.18 / 1e6,
-      output: 0.18 / 1e6,
-    },
-    aliases: ['Qwen2.5-Coder-32B'],
-  },
-  // Llama Models
-  {
-    id: 'meta-llama/Llama-3.3-70B-Instruct',
-    cost: {
-      input: 0.35 / 1e6,
-      output: 0.4 / 1e6,
-    },
-    aliases: ['Llama-3.3-70B-Instruct', 'Llama-3.3-70B'],
-  },
-  {
-    id: 'meta-llama/Llama-3.2-3B',
-    cost: {
-      input: 0.02 / 1e6,
-      output: 0.02 / 1e6,
-    },
-    aliases: ['Llama-3.2-3B'],
-  },
-  ...modelsWithCost(
-    [
-      { id: 'meta-llama/Llama-3.1-405B', aliases: ['Llama-3.1-405B'] },
-      { id: 'meta-llama/Llama-3.1-405B-BASE', aliases: ['Llama-3.1-405B-BASE'] },
-    ],
-    {
-      input: 3.0 / 1e6,
-      output: 3.0 / 1e6,
-    },
-  ),
-  {
-    id: 'meta-llama/Llama-3.1-70B',
-    cost: {
-      input: 0.35 / 1e6,
-      output: 0.4 / 1e6,
-    },
-    aliases: ['Llama-3.1-70B', 'Meta-Llama-3.1-70B-Instruct'],
-  },
-  {
-    id: 'meta-llama/Llama-3.1-8B',
-    cost: {
-      input: 0.04 / 1e6,
-      output: 0.04 / 1e6,
-    },
-    aliases: ['Llama-3.1-8B'],
-  },
-  ...modelsWithCost(
-    [
-      { id: 'meta-llama/Llama-3-70B', aliases: ['Llama-3-70B'] },
-      // Hermes Models
-      { id: 'hermes/Hermes-3-70B', aliases: ['Hermes-3-70B'] },
-    ],
-    {
-      input: 0.35 / 1e6,
-      output: 0.4 / 1e6,
-    },
-  ),
-  // Vision-Language Models
-  {
-    id: 'qwen/Qwen2.5-VL-7B-Instruct',
-    cost: {
-      input: 0.2 / 1e6,
-      output: 0.2 / 1e6,
-    },
-    aliases: ['Qwen2.5-VL-7B-Instruct', 'Qwen/Qwen2.5-VL-7B-Instruct'],
-  },
-  {
-    id: 'qwen/Qwen2.5-VL-72B-Instruct',
-    cost: {
-      input: 0.6 / 1e6,
-      output: 0.6 / 1e6,
-    },
-    aliases: ['Qwen2.5-VL-72B-Instruct', 'qwen/Qwen2.5-VL-72B-Instruct'],
-  },
-  {
-    id: 'mistralai/Pixtral-12B',
-    cost: {
-      input: 0.15 / 1e6,
-      output: 0.15 / 1e6,
-    },
-    aliases: ['Pixtral-12B'],
-  },
-];
-
-export const HYPERBOLIC_REASONING_MODELS = [
-  'deepseek-ai/DeepSeek-R1',
-  'deepseek-ai/DeepSeek-R1-Zero',
-  'qwen/QwQ-32B',
-  'qwen/QwQ-32B-Preview',
-];
-
-/**
- * Calculate Hyperbolic cost based on model name and token usage
- */
-export function calculateHyperbolicCost(
-  modelName: string,
-  config: any,
-  promptTokens?: number,
-  completionTokens?: number,
-  reasoningTokens?: number,
-): number | undefined {
-  if (!promptTokens || !completionTokens) {
-    return undefined;
-  }
-
-  const model = HYPERBOLIC_CHAT_MODELS.find(
-    (m) => m.id === modelName || (m.aliases && m.aliases.includes(modelName)),
-  );
-  if (!model || !model.cost) {
-    return undefined;
-  }
-
-  const inputCost = config.inputCost ?? config.cost ?? model.cost.input;
-  const outputCost = config.outputCost ?? config.cost ?? model.cost.output;
-
-  const inputCostTotal = inputCost * promptTokens;
-  const outputCostTotal = outputCost * completionTokens;
-
-  logger.debug(
-    `Hyperbolic cost calculation for ${modelName}: ` +
-      `promptTokens=${promptTokens}, completionTokens=${completionTokens}, ` +
-      `reasoningTokens=${reasoningTokens || 'N/A'}, ` +
-      `inputCost=${inputCostTotal}, outputCost=${outputCostTotal}`,
-  );
-
-  return inputCostTotal + outputCostTotal;
-}
+// USD per million tokens. https://www.hyperbolic.ai/docs/inference/overview#available-models
+const rates = new Map<string, [input: number, cachedInput: number, output: number]>([
+  ['glm-5.3-flash', [0.15, 0.03, 0.5]],
+  ['glm-5.3', [1.4, 0.26, 4.4]],
+  ['kimi-k3', [3, 0.3, 15]],
+  ['minimax-m3', [0.3, 0.06, 1.2]],
+  ['deepseek-v4.1-flash', [0.3, 0.006, 1.2]],
+  ['deepseek-v4-flash-0731', [0.06, 0.015, 0.18]],
+  ['nemotron-3-ultra-550b-a55b', [0.5, 0.1, 2.2]],
+  ['step-5-preview', [1, 0.1, 2.7]],
+  ['mimo-v2.6-flash', [0.14, 0.0028, 0.28]],
+  ['hy4-preview', [0.834, 0.042, 2.501]],
+]);
 
 export class HyperbolicProvider extends OpenAiChatCompletionProvider {
-  private originalConfig?: HyperbolicConfig;
-
   protected get apiKey(): string | undefined {
-    return this.config?.apiKey;
+    return this.config.apiKey;
   }
 
-  protected isReasoningModel(): boolean {
-    return HYPERBOLIC_REASONING_MODELS.includes(this.modelName);
-  }
-
-  protected supportsTemperature(): boolean {
-    // Reasoning models may have limited temperature support
-    return true;
-  }
-
-  constructor(modelName: string, providerOptions: HyperbolicProviderOptions) {
+  constructor(modelName: string, providerOptions: ProviderOptions) {
     super(modelName, {
       ...providerOptions,
       config: {
         ...providerOptions.config,
-        apiKeyEnvar: 'HYPERBOLIC_API_KEY',
-        apiBaseUrl: 'https://api.hyperbolic.xyz/v1',
+        apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'HYPERBOLIC_API_KEY',
+        apiBaseUrl: providerOptions.config?.apiBaseUrl || API_BASE_URL,
       },
     });
-
-    // Store the original config for later use
-    this.originalConfig = providerOptions.config?.config;
   }
 
   id(): string {
@@ -253,42 +49,50 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
     return serializeProvider(this, 'hyperbolic', () => this.apiKey);
   }
 
-  async callApi(prompt: string, context?: any, callApiOptions?: any): Promise<any> {
-    const response = await super.callApi(prompt, context, callApiOptions);
-
+  protected override calculateResponseCost(
+    data: OpenAiChatCompletionCostData,
+    config: OpenAiCompletionOptions,
+    cached: boolean,
+  ): number | undefined {
+    if (cached) {
+      return 0;
+    }
+    const usage = data.usage;
     if (
-      !response ||
-      (response.error && (response.metadata?.errorOrigin !== 'tool' || !response.tokenUsage))
+      !usage ||
+      !Number.isFinite(usage.prompt_tokens) ||
+      !Number.isFinite(usage.completion_tokens)
     ) {
-      return response;
+      return undefined;
     }
-
-    try {
-      if (response.tokenUsage && !response.cached) {
-        const reasoningTokens = response.tokenUsage.completionDetails?.reasoning || 0;
-
-        response.cost = calculateHyperbolicCost(
-          this.modelName,
-          this.config || {},
-          response.tokenUsage.prompt,
-          response.tokenUsage.completion,
-          reasoningTokens,
-        );
-      }
-    } catch (err) {
-      logger.error(`Error processing Hyperbolic response: ${err}`);
+    const model = (config.passthrough as { model?: string } | undefined)?.model ?? this.modelName;
+    const rate =
+      this.getApiUrl().replace(/\/+$/, '') === API_BASE_URL ? rates.get(model) : undefined;
+    const inputOverride = config.inputCost ?? config.cost;
+    const input = inputOverride ?? (rate && rate[0] / 1e6);
+    const output = config.outputCost ?? config.cost ?? (rate && rate[2] / 1e6);
+    if (input === undefined || output === undefined) {
+      return undefined;
     }
-
-    return response;
+    const cachedInput = inputOverride ?? (rate && rate[1] / 1e6) ?? input;
+    const cacheHits = Math.min(
+      usage.prompt_tokens,
+      Math.max(0, usage.prompt_tokens_details?.cached_tokens ?? 0),
+    );
+    // Completion tokens already include any reasoning tokens.
+    return (
+      (usage.prompt_tokens - cacheHits) * input +
+      cacheHits * cachedInput +
+      usage.completion_tokens * output
+    );
   }
 }
 
 export function createHyperbolicProvider(
   providerPath: string,
-  options: HyperbolicProviderOptions = {},
+  options: ProviderOptions = {},
 ): ApiProvider {
-  const splits = providerPath.split(':');
-  const modelName = splits.slice(1).join(':');
+  const modelName = providerPath.split(':').slice(1).join(':');
   invariant(modelName, 'Model name is required');
   return new HyperbolicProvider(modelName, options);
 }

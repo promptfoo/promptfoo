@@ -14,6 +14,18 @@ export function getHyperbolicApiKey(provider: Parameters<typeof resolveConfigure
   );
 }
 
+export function getHyperbolicMediaUrl(apiBaseUrl?: string): string {
+  if (
+    !apiBaseUrl ||
+    ['api.hyperbolic.xyz', 'api.hyperbolic.ai'].includes(new URL(apiBaseUrl).hostname)
+  ) {
+    throw new Error(
+      'Hyperbolic no longer hosts image generation or text-to-speech. Choose another provider or set config.apiBaseUrl to a compatible custom endpoint.',
+    );
+  }
+  return apiBaseUrl.replace(/\/+$/, '');
+}
+
 type JsonResult<T> =
   | { ok: true; data: T; cached: boolean; latencyMs?: number }
   | { ok: false; error: string };

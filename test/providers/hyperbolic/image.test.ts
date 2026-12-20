@@ -9,12 +9,17 @@ aroundEach(withCompletedCache);
 function load(model = '', config: Record<string, unknown> = {}) {
   return loadApiProvider(model ? `hyperbolic:image:${model}` : 'hyperbolic:image', {
     env: { HYPERBOLIC_API_KEY: 'suite-key' },
-    options: { env: { HYPERBOLIC_API_KEY: 'provider-key' }, config },
+    options: {
+      env: { HYPERBOLIC_API_KEY: 'provider-key' },
+      config: { apiBaseUrl: 'https://custom.example/v1', ...config },
+    },
   });
 }
 
 it('requires an image credential before dispatch', async () => {
-  const provider = await loadApiProvider('hyperbolic:image');
+  const provider = await loadApiProvider('hyperbolic:image', {
+    options: { config: { apiBaseUrl: 'https://custom.example/v1' } },
+  });
   await expect(provider.callApi('a cat')).rejects.toThrow('HYPERBOLIC_API_KEY');
   expect(send).not.toHaveBeenCalled();
 });
@@ -35,7 +40,7 @@ it.each([
       cached: false,
     });
     const [request] = send.mock.calls[0];
-    expect(request.url).toBe('https://api.hyperbolic.xyz/v1/image/generation');
+    expect(request.url).toBe('https://custom.example/v1/image/generation');
     expect(request.headers.get('authorization')).toBe('Bearer provider-key');
     expect(await request.json()).toMatchObject({ model_name: apiModel, prompt: 'a cat' });
   },

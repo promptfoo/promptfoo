@@ -8,27 +8,13 @@ providers:
   - id: hyperbolic:image:SDXL1.0-base
     label: SDXL Base
     config:
+      # Hyperbolic no longer hosts this API. Configure your own endpoint and key.
+      apiBaseUrl: https://media.example.invalid/v1
+      apiKeyEnvar: CUSTOM_MEDIA_API_KEY
       width: 1024
       height: 1024
       steps: 30
       cfg_scale: 7.0
-
-  # Note: These models may not be available with your current API key
-  # - id: hyperbolic:image:SDXL1.0-base
-  #   label: SDXL Base
-  #   config:
-  #     width: 1024
-  #     height: 1024
-  #     steps: 30
-  #     cfg_scale: 7.0
-
-  # - id: hyperbolic:image:SD1.5
-  #   label: SD 1.5
-  #   config:
-  #     width: 512
-  #     height: 512
-  #     steps: 25
-  #     cfg_scale: 7.5
 
 tests:
   # Dreamy artistic style
@@ -37,8 +23,6 @@ tests:
     assert:
       - type: regex
         value: '^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$'
-      - type: cost
-        threshold: 0.05
 
   # Futuristic scene
   - vars:

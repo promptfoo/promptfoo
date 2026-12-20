@@ -1,4 +1,4 @@
-import { getHyperbolicApiKey, requestHyperbolicJson } from './transport';
+import { getHyperbolicApiKey, getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -22,8 +22,6 @@ export type HyperbolicAudioOptions = {
   noise_scale_w?: number;
 };
 
-const HYPERBOLIC_API_BASE_URL = 'https://api.hyperbolic.xyz/v1';
-
 export class HyperbolicAudioProvider implements ApiProvider {
   modelName: string;
   config: HyperbolicAudioOptions;
@@ -43,7 +41,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
   }
 
   getApiUrl(): string {
-    return this.config?.apiBaseUrl || HYPERBOLIC_API_BASE_URL;
+    return getHyperbolicMediaUrl(this.config.apiBaseUrl);
   }
 
   id(): string {
@@ -54,32 +52,13 @@ export class HyperbolicAudioProvider implements ApiProvider {
     return `[Hyperbolic Audio Provider ${this.modelName}]`;
   }
 
-  private isHyperbolicApi(): boolean {
-    try {
-      const url = new URL(this.getApiUrl());
-      return (
-        url.origin === 'https://api.hyperbolic.xyz' && url.pathname.replace(/\/+$/, '') === '/v1'
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  private calculateAudioCost(textLength: number): number {
-    // Hyperbolic documents $5 per million characters. Preserve the legacy estimate
-    // for custom endpoints, whose pricing is independent of Hyperbolic's service.
-    if (this.isHyperbolicApi()) {
-      return (textLength / 1000) * 0.005;
-    }
-    return (textLength / 1000) * 0.001;
-  }
-
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     callApiOptions?.abortSignal?.throwIfAborted();
+    const baseUrl = this.getApiUrl();
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -98,15 +77,11 @@ export class HyperbolicAudioProvider implements ApiProvider {
       text: prompt,
     };
 
-    // The native endpoint uses Melo TTS without a model selector. Keep explicit
-    // model/voice passthrough for compatibility with existing custom endpoints.
-    if (!this.isHyperbolicApi()) {
-      if (config.model) {
-        body.model = config.model;
-      }
-      if (config.voice) {
-        body.voice = config.voice;
-      }
+    if (config.model) {
+      body.model = config.model;
+    }
+    if (config.voice) {
+      body.voice = config.voice;
     }
     if (config.speed !== undefined) {
       body.speed = config.speed;
@@ -124,7 +99,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
     }
 
     const result = await requestHyperbolicJson<{ audio?: string }>(
-      `${this.getApiUrl()}${endpoint}`,
+      `${baseUrl}${endpoint}`,
       apiKey,
       body,
       context,
@@ -142,7 +117,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
         };
       }
 
-      const cost = cached ? 0 : this.calculateAudioCost(prompt.length);
+      const cost = cached ? 0 : (prompt.length / 1000) * 0.001;
 
       return {
         output: data.audio,
@@ -152,7 +127,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
         isBase64: true,
         audio: {
           data: data.audio,
-          format: this.isHyperbolicApi() ? 'mp3' : 'wav',
+          format: 'wav',
         },
       };
     } catch (err) {

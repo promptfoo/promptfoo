@@ -6,25 +6,23 @@ import { withCompletedCache } from '../openai/shared';
 const send = mockHttp('HYPERBOLIC_');
 aroundEach(withCompletedCache);
 const selector = 'hyperbolic:audio';
-const base = 'https://api.hyperbolic.xyz/v1';
 const custom = 'https://custom.example/v2';
 const env = { HYPERBOLIC_API_KEY: 'scoped-key' };
 const data = 'YXVk';
 
 it('requires an audio credential before dispatch', async () => {
-  const p = await loadApiProvider(selector);
+  const p = await loadApiProvider(selector, { options: { config: { apiBaseUrl: custom } } });
   await expect(p.callApi('Hello')).rejects.toThrow('Hyperbolic API key is not set');
   expect(send).not.toHaveBeenCalled();
 });
 
-it('sends the prompt audio controls and replays the MP3 for free', async () => {
+it('sends the prompt audio controls and replays the WAV for free', async () => {
   const p = await loadApiProvider(selector, {
     env,
     options: {
       config: {
         apiKey: 'configured-key',
-        model: 'legacy-model',
-        voice: 'alloy',
+        apiBaseUrl: custom,
         language: 'EN',
         speaker: 'EN-US',
         speed: 1,
@@ -39,23 +37,19 @@ it('sends the prompt audio controls and replays the MP3 for free', async () => {
   const call = () =>
     p.callApi('Hello', { prompt: { label: 'Hello', raw: 'Hello', config }, vars: {} });
   send.mockResolvedValueOnce(Response.json({ audio: data }));
-  const result = { isBase64: true, output: data, audio: { data, format: 'mp3' } };
-  expect(await call()).toMatchObject({ ...result, cached: false, cost: 0.000025 });
+  const result = { isBase64: true, output: data, audio: { data, format: 'wav' } };
+  expect(await call()).toMatchObject({ ...result, cached: false, cost: 0.000005 });
   expect(await call()).toMatchObject({ ...result, cached: true, cost: 0 });
   expect(send).toHaveBeenCalledOnce();
   const [request] = send.mock.calls[0];
-  expect(request.url).toBe(base + '/audio/generation');
+  expect(request.url).toBe(custom + '/audio/generation');
   expect(request.method).toBe('POST');
   expect(request.headers.get('authorization')).toBe('Bearer configured-key');
   expect(await request.json()).toEqual({ text: 'Hello', language: 'EN', ...config });
 });
 
-it.each([
-  [base, 'mp3', 0.000025],
-  [base + '/', 'mp3', 0.000025],
-  ['https://API.HYPERBOLIC.XYZ:443/v1', 'mp3', 0.000025],
-  [custom, 'wav', 0.000005],
-] as const)('selects audio fields, format and price for %s', async (apiBaseUrl, format, cost) => {
+it('keeps custom audio model and voice overrides on the configured endpoint', async () => {
+  const apiBaseUrl = custom + '/';
   const path = 'hyperbolic:audio:custom:model';
   const p = await loadApiProvider(path, {
     env,
@@ -63,7 +57,7 @@ it.each([
   });
   expect(p.id()).toBe(path);
   const fields = { model: 'tenant:custom/model', voice: 'custom-voice' };
-  const config = { ...fields, apiBaseUrl: apiBaseUrl === custom ? base : custom, speaker: 'EN-AU' };
+  const config = { ...fields, apiBaseUrl: 'https://other.example', speaker: 'EN-AU' };
   send.mockResolvedValueOnce(Response.json({ audio: data }));
   const result = await p.callApi('Hello', {
     prompt: { label: 'Hello', raw: 'Hello', config },
@@ -71,15 +65,13 @@ it.each([
   });
   const [request] = send.mock.calls[0];
   expect(request.headers.get('authorization')).toBe('Bearer scoped-key');
-  expect(request.url.replace('//audio/', '/audio/')).toBe(
-    (format === 'mp3' ? base : custom) + '/audio/generation',
-  );
+  expect(request.url).toBe(custom + '/audio/generation');
   expect(await request.json()).toEqual({
     text: 'Hello',
     speaker: 'EN-AU',
-    ...(format === 'wav' && fields),
+    ...fields,
   });
-  expect(result).toMatchObject({ audio: { data, format }, cost });
+  expect(result).toMatchObject({ audio: { data, format: 'wav' }, cost: 0.000005 });
 });
 
 it.each([
@@ -90,7 +82,7 @@ it.each([
   ],
   [{}, {}, 'No audio data returned from API'],
 ] as const)('returns the error for %j', async (body, init, error) => {
-  const p = await loadApiProvider(selector, { env });
+  const p = await loadApiProvider(selector, { env, options: { config: { apiBaseUrl: custom } } });
   send.mockResolvedValueOnce(Response.json(body, init));
   expect(await p.callApi('Hello')).toEqual({ error });
 });

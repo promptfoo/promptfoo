@@ -1,4 +1,4 @@
-import { getHyperbolicApiKey, requestHyperbolicJson } from './transport';
+import { getHyperbolicApiKey, getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -125,7 +125,7 @@ export class HyperbolicImageProvider implements ApiProvider {
   }
 
   getApiUrl(): string {
-    return this.config?.apiBaseUrl || 'https://api.hyperbolic.xyz/v1';
+    return getHyperbolicMediaUrl(this.config.apiBaseUrl);
   }
 
   id(): string {
@@ -156,6 +156,7 @@ export class HyperbolicImageProvider implements ApiProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     callApiOptions?.abortSignal?.throwIfAborted();
+    const baseUrl = this.getApiUrl();
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -225,7 +226,7 @@ export class HyperbolicImageProvider implements ApiProvider {
     }
 
     const result = await requestHyperbolicJson<{ images?: { image: string }[] }>(
-      `${this.getApiUrl()}${endpoint}`,
+      `${baseUrl}${endpoint}`,
       apiKey,
       body,
       context,

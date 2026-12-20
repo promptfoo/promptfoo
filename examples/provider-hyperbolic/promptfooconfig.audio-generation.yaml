@@ -8,6 +8,9 @@ providers:
   - id: hyperbolic:audio
     label: Melo TTS
     config:
+      # Hyperbolic no longer hosts this API. Configure your own endpoint and key.
+      apiBaseUrl: https://media.example.invalid/v1
+      apiKeyEnvar: CUSTOM_MEDIA_API_KEY
       language: 'EN'
       speaker: 'EN-US'
       speed: 1.0
@@ -19,8 +22,6 @@ tests:
     assert:
       - type: regex
         value: '^(//uQx|SUQz|RIFF|data:audio/)'
-      - type: cost
-        threshold: 0.01
 
   # Professional announcement
   - vars:
