@@ -213,7 +213,7 @@
     "@openai/codex-sdk": "^0.174.0",
     "@openai/codex-security": "^0.12.1",
     "@opencode-ai/sdk": "^1.19.6",
-    "@slack/web-api": "^8.5.0",
+    "@slack/web-api": "^8.7.0",
     "@smithy/types": "^4.13.0",
     "@types/async": "^3.2.25",
     "@types/cli-progress": "^3.11.6",
