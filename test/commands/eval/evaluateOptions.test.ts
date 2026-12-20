@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from
 import { enableCache, isCacheEnabled } from '../../../src/cache';
 import { evalCommand } from '../../../src/commands/eval';
 import logger from '../../../src/logger';
+import { addCommonOptionsRecursively } from '../../../src/mainUtils';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import * as evalModule from '../../../src/node/doEval';
@@ -298,6 +299,53 @@ it('only persists results and renders a table when requested', async () => {
 });
 
 it.each([
+  { flags: [], expected: 41 },
+  { flags: ['--env-file'], expected: undefined },
+  { flags: ['--env-file='], expected: 41 },
+  { flags: ['--delay', '0'], configured: 23, expected: undefined },
+  { flags: ['--delay', '17'], configured: 23, expected: 17 },
+  { flags: [], configured: 23, expected: 23 },
+  { flags: [], configured: 0, expected: undefined },
+  { flags: [], configured: 23, command: 13, expected: 13 },
+  { flags: [], configured: 23, nested: true, expected: undefined },
+])('resolves the delay from the selected eval inputs (%j)', async (scenario) => {
+  const { configured, command, expected, nested } = scenario;
+  vi.stubEnv('PROMPTFOO_DELAY_MS', undefined);
+  const envPath = file('configured.env', 'PROMPTFOO_DELAY_MS=41\n');
+  const config = file(
+    'selected-delay.yaml',
+    JSON.stringify({
+      ...base,
+      tests: [tests[0]],
+      commandLineOptions: { envPath, delay: command },
+      evaluateOptions: { delay: configured, maxConcurrency: 4 },
+    }),
+  );
+  const evaluate = vi.spyOn(evalModule, 'doEval');
+  const program = new Command();
+  evalCommand(nested ? program.command('group') : program, {}, undefined);
+  addCommonOptionsRecursively(program);
+  const flags = [...scenario.flags];
+  if (flags.includes('--env-file')) {
+    flags.push(file('selected.env', 'PROMPTFOO_DELAY_MS=0\n'));
+  }
+  const action = nested ? ['group', 'eval'] : ['eval'];
+  await program.parseAsync(
+    [...action, '-c', config, '--no-table', '--no-write', '--no-cache', ...flags],
+    {
+      from: 'user',
+    },
+  );
+  expect(evaluate).toHaveBeenCalledOnce();
+  const result = await evaluate.mock.results[0].value;
+  expect(result.runtimeOptions).toMatchObject({
+    delay: expected,
+    maxConcurrency: expected ? 1 : 4,
+  });
+  expect(await outputs(result)).toEqual(['Hello Alice']);
+});
+
+it.each([
   { configuredWrite: false, args: [], expectedWrite: false },
   { configuredWrite: true, args: ['--no-write'], expectedWrite: false },
   { configuredWrite: undefined, args: [], expectedWrite: true },
@@ -487,34 +535,40 @@ it('renders direct and nested credentials for the resumed Tempo request without 
 });
 
 it.each([
-  { configured: 'configured-grader', flag: undefined, expected: 'configured-grader' },
-  { configured: 'configured-grader', flag: 'flag-grader', expected: 'flag-grader' },
-  { configured: undefined, flag: undefined, expected: 'test-grader' },
-])(
-  'selects the grader from the active eval config (%j)',
-  async ({ configured, flag, expected }) => {
-    const config = file(
-      'selected-grader.yaml',
-      JSON.stringify({
-        ...base,
-        tests,
-        defaultTest: { options: { provider: 'test-grader' } },
-        commandLineOptions: { grader: configured },
-      }),
-    );
-    const evaluate = vi.spyOn(evalModule, 'doEval');
-    const program = new Command();
-    evalCommand(program, { commandLineOptions: { grader: 'startup-grader' } }, undefined);
-    const args = flag ? ['--grader', flag] : [];
-    await program.parseAsync(['eval', '-c', config, '--no-write', '--no-table', ...args], {
-      from: 'user',
-    });
+  { flags: {}, expected: ['Hello Alice'] },
+  { flags: { filterFirstN: 2 }, expected: ['Hello Alice', 'Hello Bob'] },
+  { flags: { filterRange: '1:' }, expected: ['Hello Bob'] },
+  { flags: { filterPattern: 'Bob|Carol', filterRange: '1:' }, expected: ['Hello Carol'] },
+])('keeps the configured first tests on resume with $flags', async ({ flags, expected }) => {
+  const config = {
+    tests: tests.map((test) => ({ ...test, description: test.vars.name })),
+    commandLineOptions: { filterFirstN: 1 },
+  };
+  const result = await run(config, flags);
+  expect((await outputs(result)).sort()).toEqual(expected);
+  const empty = await Eval.create(result.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: result.runtimeOptions,
+  });
+  saved.push(empty);
+  const replay = await resume(empty.id, { filterFirstN: 3, filterPattern: 'Alice' });
+  expect((await outputs(replay)).sort()).toEqual(expected);
+});
 
-    expect(evaluate).toHaveBeenCalledOnce();
-    const result = await evaluate.mock.results[0].value;
-    expect(result.config.defaultTest?.options?.provider).toBe(expected);
-  },
-);
+it('retries the original matching test despite a different --filter-pattern', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const config = { tests: [tests[0], { ...tests[1], description: 'selected' }] };
+  const result = await run(config, { filterPattern: '^selected$', write: true });
+  const replay = await doEval({ retryErrors: true, filterPattern: 'other' }, {}, undefined, {});
+  expect(replay.id).toBe(result.id);
+  expect(await outputs(replay)).toEqual(['Hello Bob']);
+});
+
+it('applies the configured first tests per scenario and honors a CLI override', async () => {
+  const scenarios = ['A', 'B'].map((description) => ({ description, config: [{}], tests }));
+  const config = { scenarios, commandLineOptions: { filterFirstN: 1 } };
+  expect(await outputs(await run(config))).toEqual(['Hello Alice', 'Hello Alice']);
+  expect(await outputs(await run(config, { filterFirstN: 2 }))).toHaveLength(4);
+});
 
 it('uses the configured sample seed to select two known inputs', async () => {
   const config = { tests, commandLineOptions: { filterSample: 2, filterSampleSeed: '42' } };
@@ -528,6 +582,7 @@ it.each([
     flags: { filterMetadata: 'category=keep', filterRange: '0:1' },
     expected: ['Hello implicit'],
   },
+  { config: { commandLineOptions: { filterFirstN: 1 } }, flags: {}, expected: ['Hello implicit'] },
   { config: {}, flags: { filterMetadata: 'category=drop' }, expected: [] },
   { config: {}, flags: { filterPattern: 'no match' }, expected: [] },
   { config: {}, flags: { filterRange: '1:2' }, expected: [] },
@@ -599,3 +654,33 @@ it('offers successful variants of the first prompt and evaluates only the accept
   expect(await outputs(result)).toEqual(['Hello Alice', 'other', 'selected Alice']);
   expect(process.exitCode).toBe(7);
 });
+
+it.each([
+  { configured: 'configured-grader', flag: undefined, expected: 'configured-grader' },
+  { configured: 'configured-grader', flag: 'flag-grader', expected: 'flag-grader' },
+  { configured: undefined, flag: undefined, expected: 'test-grader' },
+])(
+  'selects the grader from the active eval config (%j)',
+  async ({ configured, flag, expected }) => {
+    const config = file(
+      'selected-grader.yaml',
+      JSON.stringify({
+        ...base,
+        tests,
+        defaultTest: { options: { provider: 'test-grader' } },
+        commandLineOptions: { grader: configured },
+      }),
+    );
+    const evaluate = vi.spyOn(evalModule, 'doEval');
+    const program = new Command();
+    evalCommand(program, { commandLineOptions: { grader: 'startup-grader' } }, undefined);
+    const args = flag ? ['--grader', flag] : [];
+    await program.parseAsync(['eval', '-c', config, '--no-write', '--no-table', ...args], {
+      from: 'user',
+    });
+
+    expect(evaluate).toHaveBeenCalledOnce();
+    const result = await evaluate.mock.results[0].value;
+    expect(result.config.defaultTest?.options?.provider).toBe(expected);
+  },
+);
