@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 
 import WebSocket from 'ws';
 import logger from '../../logger';
-import { getAbortError } from '../../util/fetch/errors';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { sanitizeUrlForLogging } from '../../util/sanitizer';
+import { throwIfAborted } from '../shared';
 import { hasHeaderOverride, OpenAiGenericProvider } from '.';
 import { convertPcm16ToWav } from './audio';
 import { calculateOpenAIUsageCost } from './billing';
@@ -954,9 +954,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         }),
       };
     } catch (err) {
-      if (callApiOptions?.abortSignal?.aborted) {
-        throw getAbortError(callApiOptions.abortSignal);
-      }
+      throwIfAborted(callApiOptions?.abortSignal);
       const errorMessage = `WebSocket error: ${String(err)}`;
       logger.error(errorMessage);
       // If this is an Unexpected server response: 403, add additional troubleshooting info
@@ -1010,9 +1008,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   ): Promise<RealtimeResponse> {
     let onAbort: (() => void) | undefined;
     return new Promise<RealtimeResponse>((resolve, reject) => {
-      if (signal?.aborted) {
-        throw getAbortError(signal);
-      }
+      throwIfAborted(signal);
       const getCachedToolConfig = this.makeRequestToolConfigCache();
       logger.debug(`Connecting to WebSocket URL: ${sanitizeUrlForLogging(wsUrl)}`);
       const ws = new WebSocket(wsUrl, {
@@ -1055,9 +1051,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       let toolIterations = 0;
       const maxToolIterations = this.getMaxToolIterations();
       const sendEvent = (event: Record<string, unknown>) => {
-        if (signal?.aborted) {
-          throw getAbortError(signal);
-        }
+        throwIfAborted(signal);
         if (!event.event_id) {
           event.event_id = this.generateEventId();
         }
@@ -1487,10 +1481,13 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       if (signal) {
         onAbort = () => {
           clearTimeout(timeout);
-          reject(getAbortError(signal));
+          reject(signal.reason);
           ws.terminate();
         };
         signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) {
+          onAbort();
+        }
       }
     }).finally(() => {
       if (onAbort) {
