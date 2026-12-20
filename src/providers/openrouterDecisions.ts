@@ -80,16 +80,19 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     options?.abortSignal?.throwIfAborted();
-    const config = { ...this.config, ...context?.prompt?.config };
+    // Prompt config also contains test options. In particular, its `provider`
+    // can be a grader with credentials, never OpenRouter routing preferences.
+    const overrides = context?.prompt?.config;
+    const config = this.config;
     if (!context?.isGrading) {
       const vars = { ...context?.vars, prompt };
+      const state = overrides?.state ?? config.state;
       // Render caller-authored templates only. Never evaluate the rendered prompt as a template.
       return this.ask(
-        config.state === undefined ? prompt : renderVarsInObject(config.state, vars),
-        renderVarsInObject(config.questions, vars),
-        config,
+        state === undefined ? prompt : renderVarsInObject(state, vars),
+        renderVarsInObject(overrides?.questions ?? config.questions, vars),
         options,
-        renderVarsInObject(config.assets, vars),
+        renderVarsInObject(overrides?.assets ?? config.assets, vars),
       );
     }
     if (context.prompt.label !== 'llm-rubric') {
@@ -108,26 +111,19 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     if (!rubric.instructions.trim()) {
       return { error: 'Set the OpenRouter Decisions rubric in the llm-rubric assertion value.' };
     }
-    const threshold = resolveDecisionThreshold(config.threshold);
+    const threshold = resolveDecisionThreshold(overrides?.threshold ?? config.threshold);
     if (threshold === undefined) {
       return { error: 'OpenRouter Decisions threshold must be a number from 0 to 1.' };
     }
-    if (
-      config.levels !== undefined &&
-      !z.array(z.string().min(1)).min(2).safeParse(config.levels).success
-    ) {
+    const levels = overrides?.levels ?? config.levels;
+    if (levels !== undefined && !z.array(z.string().min(1)).min(2).safeParse(levels).success) {
       return {
         error:
           'OpenRouter Decisions levels must include at least two descriptions, ordered low to high.',
       };
     }
-    const question = makeNoulOrScoreQuestion(rubric.instructions, config.levels);
-    const { output, ...result } = await this.ask(
-      rubric.input,
-      { grade: question },
-      config,
-      options,
-    );
+    const question = makeNoulOrScoreQuestion(rubric.instructions, levels);
+    const { output, ...result } = await this.ask(rubric.input, { grade: question }, options);
     if (!output) {
       return result;
     }
@@ -175,7 +171,6 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     const { output, ...result } = await this.ask(
       prompt,
       { classification: { type: 'choice', instructions, criteria } },
-      this.config,
       options,
     );
     if (!output) {
@@ -193,7 +188,6 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
   private async ask(
     state: unknown,
     questions: unknown,
-    config: Config,
     options?: CallApiOptionsParams,
     assets?: unknown,
   ): Promise<Result> {
@@ -204,11 +198,11 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
       state,
       questions,
       assets,
-      reference_date: config.reference_date,
-      provider: config.provider,
-      session_id: config.session_id,
-      user: config.user,
-      trace: config.trace,
+      reference_date: this.config.reference_date,
+      provider: this.config.provider,
+      session_id: this.config.session_id,
+      user: this.config.user,
+      trace: this.config.trace,
     });
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -271,7 +265,7 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
       const { usage, truncated, answers } = response.data;
       const result = {
         tokenUsage: getResponsesTokenUsage({ usage }, false),
-        cost: calculateOpenRouterResponseCost({ usage }, config, 'responses'),
+        cost: calculateOpenRouterResponseCost({ usage }, this.config, 'responses'),
         metadata: { model: response.data.model, ...getOpenRouterBillingMetadata({ usage }) },
         latencyMs,
       };

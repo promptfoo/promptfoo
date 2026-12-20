@@ -88,6 +88,8 @@ describe('OpenRouter Decisions', () => {
         config: {
           questions: { urgent: { type: 'noul', instructions: '{{question}}' } },
           apiBaseUrl: 'https://example.com',
+          provider: { id: 'openai:grader', config: { apiKey: 'private-grader-key' } },
+          trace: { metadata: { secret: 'private' } },
         },
       },
       vars: { question: 'Is this urgent?' },
@@ -102,6 +104,15 @@ describe('OpenRouter Decisions', () => {
     expect(new Headers(mockFetch.mock.calls[0][1]?.headers).get('Authorization')).toBe(
       'Bearer scoped-key',
     );
+  });
+
+  it('does not forward a test-level grader ID when no OpenRouter routing is configured', async () => {
+    const result = await provider().callApi('ticket', {
+      prompt: { raw: '', label: 'prompt', config: { provider: 'openai:grader' } },
+      vars: {},
+    });
+    expect(result.output).toEqual(answers);
+    expect(body()).not.toHaveProperty('provider');
   });
 
   it('does not mistake BYOK charges for total cost and respects explicit rates', async () => {
