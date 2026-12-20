@@ -1,0 +1,209 @@
+import { EventEmitter } from 'node:events';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import { GeminiProviderOptionsInputSchema } from '../../../src/contracts/providerConfig/google';
+import { GoogleLiveDuplexProvider } from '../../../src/providers/google/liveDuplex';
+import { mockProcessEnv } from '../../util/utils';
+
+vi.mock('ws', () => ({
+  default: Object.assign(vi.fn(), { OPEN: 1 }),
+}));
+
+const audio = (data: string, mimeType = 'audio/pcm;rate=16000') =>
+  JSON.stringify([{ role: 'user', parts: [{ inlineData: { mimeType, data } }] }]);
+const prompt = audio('AQI=');
+const provider = (config: Record<string, unknown> = {}) =>
+  new GoogleLiveDuplexProvider({
+    env: { GEMINI_API_KEY: 'scoped-key' },
+    config: { timeoutMs: 1200, responseWindowMs: 300, ...config },
+  });
+
+class Peer extends EventEmitter {
+  readyState = 1;
+  sent: Record<string, unknown>[] = [];
+  send(raw: string, callback?: () => void) {
+    this.sent.push(JSON.parse(raw));
+    callback?.();
+  }
+  terminate() {
+    this.readyState = 3;
+    this.emit('close');
+  }
+  event(event_type: string, fields = {}) {
+    this.emit('message', Buffer.from(JSON.stringify({ event_type, ...fields })));
+  }
+  start() {
+    this.emit('open');
+    this.event('interaction.created', { interaction_id: 'test' });
+  }
+}
+
+describe('Gemini Live Duplex 1', () => {
+  let peer: Peer;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    peer = new Peer();
+    vi.mocked(WebSocket).mockImplementation(function () {
+      return peer as unknown as WebSocket;
+    });
+    return mockProcessEnv({}, { clearPrefixes: ['GEMINI_', 'GOOGLE_', 'PALM_'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('paces audio and silence, separates speakers and waits for confirmed completion', async () => {
+    const chunk = Buffer.alloc(3200, 1);
+    const bytes = Buffer.concat([chunk, Buffer.from([1, 2])]);
+    const result = provider({
+      systemInstruction: 'Answer briefly.',
+      generationConfig: {
+        thinkingConfig: { thinkingLevel: 'HIGH' },
+        speechConfig: { voiceConfig: { voice: 'Fola' } },
+      },
+    }).callApi(audio(bytes.toString('base64')));
+    expect(WebSocket).toHaveBeenCalledWith(
+      'wss://generativelanguage.googleapis.com/v1beta/interactions/live',
+      expect.objectContaining({
+        headers: { 'x-goog-api-key': 'scoped-key' },
+        followRedirects: false,
+      }),
+    );
+    peer.emit('open');
+    expect(peer.sent).toEqual([
+      {
+        event_type: 'interaction.create',
+        model: 'gemini-live-duplex-1',
+        store: false,
+        system_instruction: 'Answer briefly.',
+        generation_config: {
+          thinking_level: 'high',
+          audio_config: { input_stream: 'audio/pcm;rate=16000' },
+          speech_config: [{ voice: 'Fola' }],
+        },
+      },
+    ]);
+    peer.event('interaction.created', { interaction_id: 'test' });
+    vi.advanceTimersByTime(99);
+    expect(peer.sent.slice(1)).toEqual([
+      { event_type: 'input.audio.append', data: chunk.toString('base64') },
+    ]);
+    peer.event('output.transcript.start', { transcript_id: 'm', source: 'model' });
+    peer.event('output.transcript.start', { transcript_id: 'u', source: 'user' });
+    peer.event('output.transcript.delta', { transcript_id: 'u', text: 'Question' });
+    peer.event('output.transcript.delta', {
+      transcript_id: 'm',
+      transcription_type: 'interim',
+      text: 'Fife',
+    });
+    peer.event('output.audio.start', { mime_type: 'audio/pcm;rate=24000' });
+    peer.event('output.audio.append', { data: 'AwQ=' });
+    peer.event('output.audio.stop');
+    peer.event('interaction.status_update', { status: 'idle' });
+    vi.advanceTimersByTime(101);
+    expect(peer.sent.slice(2)).toEqual([
+      { event_type: 'input.audio.append', data: 'AQI=' },
+      { event_type: 'input.audio.append', data: Buffer.alloc(3200).toString('base64') },
+    ]);
+    vi.advanceTimersByTime(300);
+    expect(peer.sent.at(-1)).toEqual({ event_type: 'interaction.complete' });
+    expect(peer.readyState).toBe(1);
+    peer.event('output.transcript.delta', {
+      transcript_id: 'm',
+      transcription_type: 'final',
+      text: 'Five.',
+    });
+    peer.event('output.transcript.stop', { transcript_id: 'm' });
+    peer.event('interaction.completed', { usage: { total_audio_seconds: 1 } });
+    const response = await result;
+    expect(response).toMatchObject({
+      output: { text: 'Five.' },
+      metadata: { usage: { total_audio_seconds: 1 } },
+    });
+    expect(response.cost).toBeUndefined();
+    const wav = Buffer.from(response.audio!.data!, 'base64');
+    expect(wav.readUInt32LE(24)).toBe(24000);
+    expect(wav.subarray(44)).toEqual(Buffer.from([3, 4]));
+    expect(peer.readyState).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    'text',
+    '[{"role":]',
+    audio('AQI=', 'audio/pcm;rate=8000'),
+    audio('AQI=', 'audio/wav'),
+    audio(''),
+    audio('bad!'),
+    audio('AQ=='),
+  ])('rejects invalid input before connecting', async (input) => {
+    expect((await provider().callApi(input)).error).toContain('requires');
+    expect(WebSocket).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL' } } },
+    { tools: [] },
+    { apiHost: 'example.org' },
+    { store: true },
+    { timeoutMs: 200 },
+  ])('rejects incompatible settings', async (settings) => {
+    expect((await provider(settings).callApi(prompt)).error).toBeTruthy();
+    expect(WebSocket).not.toHaveBeenCalled();
+  });
+
+  it('requires a key and excludes Duplex from GenerateContent', async () => {
+    expect(
+      GeminiProviderOptionsInputSchema.safeParse({ id: 'google:gemini-live-duplex-1' }).success,
+    ).toBe(false);
+    expect((await new GoogleLiveDuplexProvider().callApi(prompt)).error).toContain(
+      'GEMINI_API_KEY',
+    );
+    expect(WebSocket).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'error',
+    'interaction.cancelled',
+    'interaction.requires_reconnection',
+    'interaction.completed',
+    'malformed',
+    'close',
+    'timeout',
+    'empty',
+  ])('fails closed on %s without returning credentials', async (event) => {
+    const pending = provider().callApi(prompt);
+    peer.start();
+    if (event === 'malformed') {
+      peer.emit('message', Buffer.from('malformed'));
+    } else if (event === 'close') {
+      peer.terminate();
+    } else if (event === 'timeout') {
+      vi.advanceTimersByTime(1200);
+    } else if (event === 'empty') {
+      vi.advanceTimersByTime(400);
+      peer.event('interaction.completed');
+    } else {
+      peer.event(event, { error: { message: 'scoped-key' } });
+    }
+    const result = await pending;
+    expect(result.error).toBeTruthy();
+    expect(JSON.stringify(result)).not.toContain('scoped-key');
+    expect(peer.readyState).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels active inference and propagates the caller abort', async () => {
+    const controller = new AbortController();
+    const pending = provider().callApi(prompt, undefined, { abortSignal: controller.signal });
+    peer.start();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(peer.sent.at(-1)).toEqual({ event_type: 'interaction.cancel' });
+    expect(peer.readyState).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

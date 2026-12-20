@@ -88,6 +88,11 @@ export const googleProviderFactories: ProviderFactory[] = [
           throw new Error('Missing model name. Use vertex:live:<model>.');
         }
         validateGoogleModelRoute(modelName, firstPart);
+        if (modelName === 'gemini-live-duplex-1') {
+          throw new Error(
+            'Gemini Duplex requires the native Gemini API. Use google:live:gemini-live-duplex-1.',
+          );
+        }
         const { VertexLiveProvider } = await import('../google/vertexLive');
         return new VertexLiveProvider(modelName, providerOptions);
       }
@@ -250,6 +255,13 @@ export const googleProviderFactories: ProviderFactory[] = [
             },
           });
         } else if (route.explicitService && route.api === 'live') {
+          if (modelName === 'gemini-live-duplex-1') {
+            const { GoogleLiveDuplexProvider } = await import('../google/liveDuplex');
+            return new GoogleLiveDuplexProvider({
+              ...providerOptions,
+              id: providerOptions.id ?? providerPath,
+            });
+          }
           // This is a Live API request
           const { GoogleLiveProvider } = await import('../google/live');
           return new GoogleLiveProvider(modelName, providerOptions);

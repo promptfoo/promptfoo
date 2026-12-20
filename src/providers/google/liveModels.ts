@@ -15,6 +15,7 @@ export function isLiveOnlyModel(modelName: string): boolean {
   return (
     modelName === GEMINI_4_LIVE_MODEL ||
     isLiveTranslateModel(modelName) ||
+    modelName === 'gemini-live-duplex-1' ||
     GEMINI_LIVE_TRANSCRIPTION_MODELS.has(modelName) ||
     modelName.startsWith('gemini-robotics-er-2-streaming-')
   );
