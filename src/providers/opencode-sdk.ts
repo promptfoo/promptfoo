@@ -260,6 +260,8 @@ export interface OpenCodeSDKConfig {
    * Falls back to provider-specific environment variables
    */
   apiKey?: string;
+  /** Require a key visible to Promptfoo before starting the eval. */
+  apiKeyRequired?: boolean;
 
   /**
    * LLM provider ID (e.g., 'anthropic', 'openai', 'google', 'ollama')
@@ -920,6 +922,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
 
   id(): string {
     return this.providerId;
+  }
+
+  requiresApiKey(): boolean {
+    // OpenCode can use its own stored credentials or a model that needs no key.
+    return this.config.apiKeyRequired === true;
   }
 
   /**
