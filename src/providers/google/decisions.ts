@@ -306,7 +306,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
       };
     }
     let secret: string | undefined;
-    const redactSecret = (value: unknown) =>
+    const redactApiKey = (value: unknown) =>
       secret ? String(value).split(secret).join('[REDACTED]') : String(value);
     try {
       const endpoint = await this.getEndpoint(signal);
@@ -334,12 +334,12 @@ export class GoogleDecisionsProvider implements ApiProvider {
       );
       if (data?.prompt_feedback?.block_reason) {
         return {
-          error: `Gemini Decisions input blocked: ${redactSecret(data.prompt_feedback.block_reason)}`,
+          error: `Gemini Decisions input blocked: ${redactApiKey(data.prompt_feedback.block_reason)}`,
         };
       }
       if (status < 200 || status >= 300 || data?.error) {
         return {
-          error: `Gemini Decisions API error (HTTP ${status}): ${redactSecret(data?.error?.message ?? statusText)}`,
+          error: `Gemini Decisions API error (HTTP ${status}): ${redactApiKey(data?.error?.message ?? statusText)}`,
         };
       }
       const response = parseDecisionsResponse(data, parsed.data, this.modelName);
@@ -379,12 +379,12 @@ export class GoogleDecisionsProvider implements ApiProvider {
       }
       if (error instanceof HttpRateLimitError) {
         return {
-          error: redactSecret(formatRateLimitErrorMessage(error)),
+          error: redactApiKey(formatRateLimitErrorMessage(error)),
           metadata: {
             rateLimitKind: error.kind,
             http: {
               status: error.status,
-              statusText: redactSecret(error.statusText),
+              statusText: redactApiKey(error.statusText),
               headers:
                 error.retryAfterMs === undefined
                   ? {}
@@ -394,7 +394,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
         };
       }
       return {
-        error: `Gemini Decisions API call failed: ${redactSecret(error)}`,
+        error: `Gemini Decisions API call failed: ${redactApiKey(error)}`,
       };
     }
   }
