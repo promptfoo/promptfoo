@@ -475,10 +475,23 @@ it('discovers late descriptions and legacy metrics, then writes rows before load
   expect(streamed).toBe(true);
 });
 
+it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
+  const record = await save(
+    [first],
+    [false, true, 0, null, { count: 0 }].map((output, testIdx) => ({
+      testIdx,
+      response: { output },
+    })),
+  );
+  for (const [, ...rows] of await bothExports(record)) {
+    expect(rows.map(([value]) => value)).toEqual(['false', 'true', '0', '', '{"count":0}']);
+  }
+});
+
 it('keeps structured vars as JSON in streamed and buffered CSV', async () => {
   const ctx = { a: [1, 'a,b'] };
   const record = await save(
-    [createCompletedPrompt('Prompt', {})],
+    [first],
     [{ testCase: { vars: { ctx, text: 'plain' } }, response: { output: 'ok' } }],
     ['ctx', 'text'],
   );
