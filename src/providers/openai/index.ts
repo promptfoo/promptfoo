@@ -89,6 +89,7 @@ export class OpenAiGenericProvider implements ApiProvider {
       : this.getOrganization();
     return {
       ...this.config,
+      modelName: this.modelName,
       ...(apiBaseUrl !== this.getApiUrlDefault() && { apiBaseUrl }),
       ...(organization && { organization }),
     };

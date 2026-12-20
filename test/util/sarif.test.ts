@@ -67,6 +67,20 @@ describe('createSarifLog', () => {
     await expect(createSarifLog(record)).rejects.toThrow(/incomplete/i);
   });
 
+  it('rejects incomplete results after saving and reopening the evaluation', async () => {
+    const record = await Eval.create({}, []);
+    const stale = await Eval.findById(record.id);
+    record.recordResultPersistenceFailure(createEvaluateResult(failedAssertion('equals')));
+    await record.save();
+    // A later duration update from another instance must preserve the failure.
+    stale!.setDurationMs(42);
+    await stale!.save();
+    const reopened = await Eval.findById(record.id);
+    expect(reopened?.durationMs).toBe(42);
+    expect(reopened?.resultPersistenceFailed).toBe(false);
+    await expect(createSarifLog(reopened!)).rejects.toThrow(/incomplete/i);
+  });
+
   it.each([false, true])('identifies row provider overrides (persisted: %s)', async (persisted) => {
     const record = persisted ? await Eval.create({}, []) : new Eval({});
     const suite = { id: () => 'echo', callApi: vi.fn() };
@@ -146,6 +160,10 @@ describe('createSarifLog', () => {
         new ScriptCompletionProvider('node script.js', {
           config: { model, basePath: `/checkout/${index}` },
         }),
+    ],
+    [
+      'OpenAI model with a shared provider ID',
+      (model: string) => new OpenAiChatCompletionProvider(model, { id: 'app' }),
     ],
     [
       'OpenAI endpoint',

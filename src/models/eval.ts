@@ -386,6 +386,13 @@ export default class Eval {
   runtimeOptions?: EvalRuntimeOptions;
   _shared: boolean = false;
   resultPersistenceFailed: boolean = false;
+  // Retry and JSONL recovery use resultPersistenceFailed for the current run only.
+  private previousResultPersistenceFailure = false;
+
+  get hasIncompleteResults(): boolean {
+    return this.previousResultPersistenceFailure || this.resultPersistenceFailed;
+  }
+
   /**
    * The first non-transient HTTP status among the rows added in this run. It stands in for
    * the database when that cannot be queried afterwards.
@@ -483,6 +490,8 @@ export default class Eval {
       generationDurationMs,
       evaluationDurationMs,
     });
+    evalInstance.previousResultPersistenceFailure =
+      resultsObj?.['resultPersistenceFailed'] === true;
     if (eval_.results && 'table' in eval_.results) {
       evalInstance.oldResults = eval_.results as EvaluateSummaryV2;
     }
@@ -694,11 +703,12 @@ export default class Eval {
       invariant(this.oldResults, 'Old results not found');
       updateObj.results = this.oldResults;
     } else if (
+      this.resultPersistenceFailed ||
       this.durationMs !== undefined ||
       this.generationDurationMs !== undefined ||
       this.evaluationDurationMs !== undefined
     ) {
-      // For V4 evals, atomically merge duration fields into the results column
+      // For V4 evals, atomically merge run metadata into the results column
       // using json_set so concurrent save() calls don't clobber each other's keys.
       // Guard against malformed or non-object JSON (arrays, strings, null) in legacy rows.
       let expr: SQL = sql`CASE WHEN json_valid(${evalsTable.results}) AND json_type(${evalsTable.results}) = 'object' THEN ${evalsTable.results} ELSE '{}' END`;
@@ -710,6 +720,10 @@ export default class Eval {
       }
       if (this.evaluationDurationMs !== undefined) {
         expr = sql`json_set(${expr}, '$.evaluationDurationMs', ${this.evaluationDurationMs})`;
+      }
+      // Only set the marker. A concurrent save cannot certify that missing rows were restored.
+      if (this.resultPersistenceFailed) {
+        expr = sql`json_set(${expr}, '$.resultPersistenceFailed', json('true'))`;
       }
       updateObj.results = expr;
     }

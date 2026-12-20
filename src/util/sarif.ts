@@ -315,7 +315,7 @@ export async function createSarifLog(
   evalRecord: Eval,
   options: SarifOutputOptions = {},
 ): Promise<SarifLog> {
-  if (evalRecord.resultPersistenceFailed) {
+  if (evalRecord.hasIncompleteResults) {
     throw new Error('Cannot write SARIF because the evaluation results are incomplete.');
   }
   const rules = new Map<string, SarifReportingDescriptor>();
