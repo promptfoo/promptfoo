@@ -268,7 +268,7 @@ export class AssertionsResult {
     const isRedteamGuardrail =
       result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
 
-    if (isRedteamGuardrail && !result.pass) {
+    if (isRedteamGuardrail && !result.pass && !result.metadata?.graderError) {
       this.failedContentSafetyChecks = true;
     }
 
@@ -312,12 +312,16 @@ export class AssertionsResult {
     }
   }
 
-  async testResult(scoringFunction?: ScoringFunction): Promise<GradingResult> {
+  async testResult(
+    scoringFunction?: ScoringFunction,
+    initialScore?: number,
+  ): Promise<GradingResult> {
     if (this.result) {
       return this.result;
     }
 
-    const score = normalizeWeightedScore(this.totalScore.total, this.totalWeight.total);
+    const score =
+      initialScore ?? normalizeWeightedScore(this.totalScore.total, this.totalWeight.total);
 
     // An empty explanation still records a failed assertion.
     let pass = this.failedReason === undefined;

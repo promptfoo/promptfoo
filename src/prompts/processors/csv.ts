@@ -58,7 +58,10 @@ function buildCsvPrompts(
  * non-empty line as a prompt, skipping a leading `prompt` header if present.
  */
 function processCsvLines(content: string, basePrompt: Partial<Prompt>): Prompt[] {
-  const lines = content.split(/\r?\n/).filter((line) => line.trim());
+  const lines = content
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((line) => line.trim());
 
   const startIndex = lines[0]?.toLowerCase().trim() === 'prompt' ? 1 : 0;
   const promptLines = lines.slice(startIndex);
