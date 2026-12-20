@@ -1070,6 +1070,36 @@ describe('createSarifLog', () => {
     },
   );
 
+  it.each([false, true])(
+    'fingerprints the effective output transform before storage (persisted: %s)',
+    async (persisted) => {
+      const record = persisted ? await Eval.create({}, [privateRow.prompt]) : new Eval({});
+      const first = 'JSON.parse(output).first';
+      const second = 'JSON.parse(output).second';
+      const options = [
+        { transform: first },
+        { transform: second },
+        { postprocess: first },
+        { transform: first, postprocess: second },
+        { transform: () => 'private-first' },
+        { transform: () => 'private-second' },
+      ];
+      for (const [testIdx, value] of options.entries()) {
+        await add(record, failedAssertion('equals', { testIdx, testCase: { options: value } }));
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes[0]).not.toBe(hashes[1]);
+      expect(hashes[0]).toBe(hashes[2]);
+      expect(hashes[0]).toBe(hashes[3]);
+      expect(hashes[4]).not.toBe(hashes[5]);
+      expect(new Set(hashes).size).toBe(4);
+      for (const value of [first, second, 'private-first', 'private-second']) {
+        expect(JSON.stringify(log)).not.toContain(value);
+      }
+    },
+  );
+
   it('keeps the same fingerprint when only grading or scheduling options change', async () => {
     const record = new Eval({});
     await add(record, failedAssertion('equals'));

@@ -4,10 +4,10 @@ import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
 import {
-  getPromptAffixes,
   getPromptIdentity,
   getTargetDefaults,
   getTargetOverrides,
+  getTestOptionsIdentity,
   stableStringify,
 } from './json';
 
@@ -143,8 +143,11 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
   const testVarsHash = needsSarifFields
     ? getInputHash(stored?.testVarsHash, result.testCase?.vars ?? null)
     : undefined;
-  const affixes = needsSarifFields ? getPromptAffixes(result.testCase?.options) : undefined;
-  const testOptionsHash = affixes ? getInputHash(stored?.testOptionsHash, affixes) : undefined;
+  const options = needsSarifFields ? getTestOptionsIdentity(result.testCase?.options) : undefined;
+  const testOptionsHash =
+    needsSarifFields && (options || typeof stored?.testOptionsHash === 'string')
+      ? getInputHash(stored?.testOptionsHash, options)
+      : undefined;
   const providerOutputHash =
     needsSarifFields &&
     (typeof stored?.providerOutputHash === 'string' ||

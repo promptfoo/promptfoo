@@ -595,6 +595,22 @@ export function getPromptAffixes(options: { prefix?: string; suffix?: string } |
   return prefix === undefined && suffix === undefined ? undefined : { prefix, suffix };
 }
 
+// Match transformRunEvalResponse: postprocess is the legacy fallback.
+export function getTestOptionsIdentity(options: EvaluateResult['testCase']['options']) {
+  const affixes = getPromptAffixes(options);
+  const transform = options?.transform || options?.postprocess;
+  if (!transform) {
+    return affixes;
+  }
+  return {
+    ...affixes,
+    transform:
+      typeof transform === 'function'
+        ? { functionSourceHash: sha256(Function.prototype.toString.call(transform)) }
+        : transform,
+  };
+}
+
 // Provider loading injects the checkout directory into the top-level config.
 // Preserve nested fields with the same name, which can be part of a request body.
 export function getTargetDefaults(config: unknown) {

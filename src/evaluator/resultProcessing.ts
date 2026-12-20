@@ -18,6 +18,7 @@ import {
   getPromptIdentity,
   getTargetDefaults,
   getTargetOverrides,
+  getTestOptionsIdentity,
   safeJsonStringify,
   stableStringify,
 } from '../util/json';
@@ -889,9 +890,13 @@ export function sanitizeResultInputs({
       stableStringify(sanitizeForDb(testCase.providerOutput) ?? null),
     );
   }
-  const affixes = getPromptAffixes(testCase?.options);
-  if (affixes && !isDeepStrictEqual(affixes, getPromptAffixes(sanitized?.options))) {
-    hashes.testOptionsHash = hash('sha256', stableStringify(affixes));
+  const options = getTestOptionsIdentity(testCase?.options);
+  if (
+    options &&
+    typeof metadata?.__promptfoo?.testOptionsHash !== 'string' &&
+    !isDeepStrictEqual(options, getTestOptionsIdentity(sanitized?.options))
+  ) {
+    hashes.testOptionsHash = hash('sha256', stableStringify(options));
   }
   if (Object.keys(hashes).length === 0) {
     return { prompt: sanitizedPrompt, provider: sanitizedProvider, testCase: sanitized, metadata };
