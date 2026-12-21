@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, Mocked, vi } from 'vitest';
+import { beforeEach, describe, expect, it, Mocked, vi } from 'vitest';
 import WebSocket from 'ws';
 import { importModule } from '../../../src/esm';
 import { GoogleLiveProvider } from '../../../src/providers/google/live';
-import { getGoogleAccessToken } from '../../../src/providers/google/util';
 import {
   isPrivateRangeGuardContextActive,
   withPrivateRangeGuard,
@@ -23,17 +22,6 @@ const createTextResponseModalities = () => ({
 
 const mockFetchWithProxy = vi.mocked(fetchModule.fetchWithProxy);
 
-const originalSetTimeout = global.setTimeout;
-// Mock Python startup delays during each test, then restore the global timer.
-const mockSetTimeout = vi.fn((callback: any, delay?: number, ...args: any[]) => {
-  // For delays of 1000ms (Python startup), execute immediately
-  if (delay === 1000) {
-    return originalSetTimeout(callback, 0, ...args);
-  }
-  // For other delays, use the original setTimeout
-  return originalSetTimeout(callback, delay, ...args);
-});
-
 vi.mock('ws');
 vi.mock('../../../src/esm', async (importOriginal) => {
   return {
@@ -41,33 +29,14 @@ vi.mock('../../../src/esm', async (importOriginal) => {
     importModule: vi.fn(),
   };
 });
-vi.mock('../../../src/python/pythonUtils', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    validatePythonPath: vi.fn().mockImplementation(async function (pythonPath) {
-      return pythonPath;
-    }),
-  };
-});
-vi.mock('child_process', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    spawn: vi.fn(() => ({
-      stdout: { on: vi.fn() },
-      stderr: { on: vi.fn() },
-      on: vi.fn((event, callback) => {
-        if (event === 'close') {
-          // Use immediate callback instead of setTimeout
-          setImmediate(callback);
-        }
-      }),
-      kill: vi.fn(),
-      killed: false,
-    })),
-  };
-});
+vi.mock('../../../src/python/pythonUtils', async (importOriginal) => ({
+  ...(await importOriginal()),
+  validatePythonPath: vi.fn(),
+}));
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal()),
+  spawn: vi.fn(),
+}));
 vi.mock('../../../src/util/fetch/index', async (importOriginal) => {
   return {
     ...(await importOriginal()),
@@ -79,7 +48,7 @@ vi.mock('../../../src/providers/google/util', async (importOriginal) => {
     ...(await importOriginal()),
     // Mock getGoogleAccessToken to return undefined (no OAuth2 credentials)
     // This prevents the test from actually trying to authenticate with Google
-    getGoogleAccessToken: vi.fn().mockResolvedValue(undefined),
+    getGoogleAccessToken: vi.fn(),
   };
 });
 
@@ -129,35 +98,8 @@ describe('GoogleLiveProvider', () => {
   let mockWs: Mocked<WebSocket>;
   let provider: GoogleLiveProvider;
 
-  beforeEach(async () => {
-    global.setTimeout = mockSetTimeout as unknown as typeof setTimeout;
-    mockSetTimeout.mockClear();
-
-    // Reset mocks that hold call history or implementations across tests so
-    // shuffled-order runs see a clean slate. clearAllMocks in afterEach clears
-    // call history but preserves implementations, and async work scheduled by
-    // a prior test can still record calls before the next test runs.
-    mockFetchWithProxy.mockReset();
-    mockImportModule.mockReset();
-    vi.mocked(getGoogleAccessToken).mockReset().mockResolvedValue(undefined);
-
-    const spawnMock = vi.mocked((await import('child_process')).spawn);
-    spawnMock.mockReset();
-    spawnMock.mockImplementation(
-      () =>
-        ({
-          stdout: { on: vi.fn() },
-          stderr: { on: vi.fn() },
-          on: vi.fn((event, callback) => {
-            if (event === 'close') {
-              setImmediate(callback);
-            }
-          }),
-          kill: vi.fn(),
-          killed: false,
-        }) as any,
-    );
-
+  beforeEach(() => {
+    vi.resetAllMocks();
     mockWs = {
       on: vi.fn(),
       send: vi.fn(),
@@ -171,20 +113,7 @@ describe('GoogleLiveProvider', () => {
       return mockWs;
     });
 
-    // Reset validatePythonPath mock for each test
-    vi.mocked(
-      (await import('../../../src/python/pythonUtils')).validatePythonPath,
-    ).mockImplementation(async function (pythonPath: string) {
-      return pythonPath;
-    });
-
     provider = new GoogleLiveProvider('gemini-2.0-flash-exp', createTextLiveOptions());
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    global.setTimeout = originalSetTimeout;
-    vi.clearAllMocks();
   });
 
   it('checks stateful tool overrides before looking up Python or opening a socket', async () => {
@@ -194,7 +123,6 @@ describe('GoogleLiveProvider', () => {
       config: { ...options.config, functionToolStatefulApi: stubApi },
     });
     const { validatePythonPath } = await import('../../../src/python/pythonUtils');
-    vi.mocked(validatePythonPath).mockClear();
 
     for (const functionToolStatefulApi of [
       { ...stubApi, file: 'fixture-worker.py', pythonExecutable: 'fixture-python' },

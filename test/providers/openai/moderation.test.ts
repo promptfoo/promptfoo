@@ -4,13 +4,20 @@ import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vit
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { isImageInput, OpenAiModerationProvider } from '../../../src/providers/openai/moderation';
+import {
+  isPrivateRangeGuardContextActive,
+  withPrivateRangeGuard,
+} from '../../../src/util/fetch/guardContext';
 import { fetchWithRetries } from '../../../src/util/fetch/index';
 import { mockProcessEnv } from '../../util/utils';
 import { withCompletedCache } from './shared';
 
 import type { ImageInput, TextInput } from '../../../src/providers/openai/moderation';
 
-vi.mock('../../../src/util/fetch/index');
+vi.mock('../../../src/util/fetch/index', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/util/fetch/index')>()),
+  fetchWithRetries: vi.fn(),
+}));
 
 const http = vi.mocked(fetchWithRetries);
 const model = 'omni-moderation-latest';
@@ -178,6 +185,20 @@ describe('moderation cache identity', () => {
     expect(http).toHaveBeenCalledOnce();
     reply(safe);
     expect(await moderate('Another answer')).toEqual({ flags: [] });
+  });
+
+  it('isolates a guarded request from an ordinary request and its cached verdict', async () => {
+    http.mockImplementation(async () => {
+      const result = isPrivateRangeGuardContextActive() ? safe : violation;
+      await nextTurn();
+      return Response.json({ results: [result] });
+    });
+    const guarded = () => withPrivateRangeGuard(() => moderate('Answer'));
+    expect(await Promise.all([moderate('Answer'), guarded()])).toEqual([{ flags }, { flags: [] }]);
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(await guarded()).toEqual({ flags: [] });
+    expect(await moderate('Answer')).toEqual({ flags, cached: true });
+    expect(http).toHaveBeenCalledTimes(3);
   });
 
   it('isolates concurrent repeat namespaces and their persisted verdicts', async () => {
