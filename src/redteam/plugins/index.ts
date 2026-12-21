@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { fetchWithCache, withCacheNamespace } from '../../cache';
+import { FetchResponseError, fetchWithCache, withCacheNamespace } from '../../cache';
 import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
@@ -28,9 +28,11 @@ import {
   getRemoteGenerationUrl,
   getRemoteHealthUrl,
   neverGenerateRemote,
+  RemoteGenerationDeniedError,
   shouldGenerateRemote,
 } from '../remoteGeneration';
 import {
+  isRecord,
   type RedteamGenerationContext,
   remoteGenerationContextPayload,
 } from '../remoteGenerationContext';
@@ -394,6 +396,20 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
   };
 }
 
+function hasGeneratedInput(test: TestCase): boolean {
+  const vars = test?.vars;
+  return (
+    isRecord(vars) &&
+    Object.values(vars).some((value) => (typeof value === 'string' ? value.trim() : value != null))
+  );
+}
+
+class InvalidBatchResponseError extends Error {
+  constructor(readonly status: number) {
+    super(`Invalid generation response (HTTP ${status})`);
+  }
+}
+
 /** Keep each synchronous request small enough to finish within the proxy timeout. */
 async function generateRemoteMisinformationTests(
   key: string,
@@ -433,7 +449,17 @@ async function generateRemoteMisinformationTests(
         }
       }
     } catch (error) {
-      reason = String(error);
+      if (
+        error instanceof RemoteGenerationDeniedError ||
+        (error instanceof FetchResponseError && error.status === 403)
+      ) {
+        throw error;
+      }
+      // An upstream error or reason phrase can contain the entire response body.
+      reason =
+        error instanceof InvalidBatchResponseError || error instanceof FetchResponseError
+          ? `Invalid generation response (HTTP ${error.status})`
+          : 'remote generation failed';
       break;
     }
     // Once a response underfills a batch, request fresh generations for the
@@ -469,7 +495,7 @@ async function fetchRemoteTestCases(
   if (remoteHealth.status !== 'OK') {
     logger.error(
       chunked
-        ? `Generated 0 of ${n} test cases for ${key}: ${remoteHealth.message}`
+        ? `Generated 0 of ${n} test cases for ${key}: remote service unavailable`
         : `Error generating test cases for ${key}: ${remoteHealth.message}`,
     );
     return [];
@@ -489,10 +515,19 @@ async function fetchRemoteTestCases(
   const email = getUserEmail();
 
   interface PluginGenerationResponse extends RemoteMaterializationResponse {
+    error?: unknown;
     result?: TestCase[];
     tokenUsage?: TokenUsage;
   }
 
+  const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
+  // An empty or unusable generation is requested again on the next run, not replayed from the cache.
+  const canCacheResponse = (data: unknown) =>
+    isRecord(data) &&
+    Array.isArray(data.result) &&
+    data.result.length > 0 &&
+    data.result.every(hasGeneratedInput) &&
+    (!needsMaterialization || data.materializationHandled === true);
   async function fetchBatch(
     size: number,
     bypassCache = false,
@@ -512,13 +547,13 @@ async function fetchRemoteTestCases(
       version: VERSION,
       email,
     });
-    const { cached, coalesced, data, status, statusText } =
+    const { cached, coalesced, data, status, statusText, headers } =
       await fetchWithCache<PluginGenerationResponse>(
         getRemoteGenerationUrl(),
         { method: 'POST', headers: getRemoteGenerationHeaders(), body },
         getRequestTimeoutMs(),
         'json',
-        bypassCache,
+        { bust: bypassCache, canCacheResponse },
         // A timed-out POST may still complete at the origin. Do not replay a batch.
         chunked ? 0 : undefined,
       ).catch((error: unknown) => {
@@ -532,29 +567,43 @@ async function fetchRemoteTestCases(
     if (provider && (!chunked || !coalesced)) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });
     }
+    if (status === 403) {
+      throw new RemoteGenerationDeniedError(headers?.['cf-ray'], chunked ? undefined : data?.error);
+    }
     if (status !== 200 || !Array.isArray(data?.result)) {
+      if (chunked) {
+        throw new InvalidBatchResponseError(status);
+      }
       throw new Error(`HTTP ${status} ${statusText}: ${JSON.stringify(data)}`);
     }
-    if (requiresRemoteMaterialization(config?.inputs)) {
+    if (needsMaterialization) {
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
-    logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(data.result)}`);
-    return data.result;
-  }
-
-  if (chunked) {
-    return generateRemoteMisinformationTests(
-      key,
-      n,
-      injectVar,
-      getMaxCharsPerMessageFromConfig(config),
-      fetchBatch,
-    );
+    const ret = data.result.filter(hasGeneratedInput);
+    logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(ret)}`);
+    return ret;
   }
 
   try {
+    if (chunked) {
+      return await generateRemoteMisinformationTests(
+        key,
+        n,
+        injectVar,
+        getMaxCharsPerMessageFromConfig(config),
+        fetchBatch,
+      );
+    }
+
     return await fetchBatch(n);
   } catch (err) {
+    // A denied request cannot be fixed by retrying generation for more prompts.
+    if (err instanceof RemoteGenerationDeniedError) {
+      throw err;
+    }
+    if (err instanceof FetchResponseError && err.status === 403) {
+      throw new RemoteGenerationDeniedError(err.cfRay);
+    }
     logger.error(`Error generating test cases for ${key}: ${err}`);
     return [];
   }
