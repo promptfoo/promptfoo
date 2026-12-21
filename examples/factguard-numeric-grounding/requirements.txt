@@ -1,1 +1,2 @@
-factguard-check>=0.2.1
+--only-binary=:all:
+factguard-check==0.2.1 --hash=sha256:a8a18d6cc90abf927d05bc451f5c45b60955bf392e2de6d0d0f3ec77a69d3fe6
