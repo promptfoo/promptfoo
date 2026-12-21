@@ -330,6 +330,8 @@ derivedMetrics:
 
 Threshold-based `cost` assertions, including `not-cost`, continue to report binary pass/fail scores.
 
+A failure reason shows the cost to two significant digits. If that rounding would print the threshold itself, for example a cost of 0.00203 against a threshold of 0.002, the reason adds digits until the two differ (`Cost 0.00203 is greater than threshold 0.002`). The pass/fail check always uses the unrounded cost.
+
 ### Equality
 
 The `equals` assertion checks if the LLM output is equal to the expected value.
@@ -1093,6 +1095,8 @@ assert:
 :::warning
 Perplexity requires the LLM API to output `logprobs`. Currently only more recent versions of OpenAI GPT and Azure OpenAI GPT APIs support this.
 :::
+
+Failure reasons for `perplexity` and `perplexity-score` show the value to two decimal places. If that rounding would print the threshold itself, for example a perplexity of 1.503 against a threshold of 1.5, the reason adds digits until the two differ (`Perplexity 1.503 is greater than threshold 1.5`). The pass/fail check always uses the unrounded value.
 
 #### Comparing different outputs from the same LLM
 
