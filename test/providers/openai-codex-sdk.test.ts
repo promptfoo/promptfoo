@@ -180,7 +180,7 @@ describe('OpenAICodexSDKProvider', () => {
         '0.154.0',
         '0.156.0',
         '0.166.0-beta.1',
-        '0.173.0',
+        '0.175.0',
         '1.0.0',
         'invalid',
         null,
@@ -189,9 +189,9 @@ describe('OpenAICodexSDKProvider', () => {
         expect(available()).toBe(false);
         const { error } = await call();
         expect(error).toContain(
-          'requires @openai/codex-sdk@>=0.156.1 <0.173.0 (found ' + (version ?? 'unknown') + ')',
+          'requires @openai/codex-sdk@>=0.156.1 <0.175.0 (found ' + (version ?? 'unknown') + ')',
         );
-        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"');
+        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.175.0"');
       }
       expect(fs.existsSync(imported)).toBe(false);
       cliState.basePath = install('malformed', '0.156.1');
@@ -205,6 +205,8 @@ describe('OpenAICodexSDKProvider', () => {
         '0.170.0',
         '0.171.0',
         '0.172.0',
+        '0.173.0',
+        '0.174.0',
       ]) {
         const name = 'supported-' + version;
         cliState.basePath = install(name, version);
@@ -265,6 +267,7 @@ describe('OpenAICodexSDKProvider', () => {
         'gpt-5.6-luna',
         'gpt-6.1-sol',
         'gpt-6.1-terra',
+        'gpt-6.3-astra',
         'gpt-6.2-astra',
         'gpt-6.2-sol',
         'gpt-6-astra',
@@ -649,6 +652,7 @@ describe('OpenAICodexSDKProvider', () => {
 
   describe('turn configuration', () => {
     it.each([
+      ['gpt-6.3-astra', 'max'],
       ['gpt-6.2-astra', 'ultra'],
       ['gpt-6.2-sol', 'max'],
     ] as const)('forwards %s reasoning effort %s to the CLI', async (model, effort) => {
@@ -1453,7 +1457,7 @@ describe('OpenAICodexSDKProvider', () => {
         status: 'completed',
         input: '{"password":"secret","query":"quantum computing"}',
       } as const;
-      const plain = { ...completed, id: 'plain', input: email };
+      const plain = { ...completed, id: 'plain', input: email, error: null };
       const fallback = { ...legacy, id: 'fallback', input: email };
       const result = await runStream([
         { type: 'item.started', item: start },
@@ -1461,6 +1465,7 @@ describe('OpenAICodexSDKProvider', () => {
         { type: 'item.started', item: { ...legacy, id: 'legacy' } },
         { type: 'item.completed', item: { ...completed, id: 'legacy' } },
         { type: 'item.started', item: { ...start, id: 'plain' } },
+        // @ts-expect-error The CLI serializes a missing error as null, outside the SDK type.
         { type: 'item.completed', item: plain },
         { type: 'item.started', item: fallback },
         {
@@ -1477,6 +1482,8 @@ describe('OpenAICodexSDKProvider', () => {
       ]);
       expect(result.error).toBeUndefined();
       const tools = spans.filter((s) => s.attributes['codex.item.type'] === 'mcp_tool_call');
+      expect(tools[2].status.code).toBe(SpanStatusCode.OK);
+      expect(tools[3].status.code).toBe(SpanStatusCode.ERROR);
       expect(tools.map((s) => s.attributes)).toMatchObject([
         {
           'codex.status': 'completed',
