@@ -2585,7 +2585,7 @@ export function isNunjucksGlobal(name: string): boolean {
   // getGlobal throws for an unknown name. Read the same table directly so
   // ordinary undefined variables stay on the non-exceptional path.
   const { globals } = globalsEngine as unknown as { globals: Record<string, unknown> };
-  return globals[name] !== undefined;
+  return Object.prototype.hasOwnProperty.call(globals, name) && globals[name] !== undefined;
 }
 
 function isNunjucksFilter(name: string | undefined): boolean {
@@ -2691,6 +2691,8 @@ export function extractVariablesFromTemplate(template: string): string[] {
   // backtracking through an unterminated comment.
   template = stripClosedComments(template);
 
+  // Whitespace controls affect rendered spacing, not variable identity.
+  template = template.replace(/(\{\{|\{%)-|-(\}\}|%\})/g, '$1$2');
   // Scan tags directly instead of using a body-wide `.*?`. Close positions are
   // cached across malformed nested openers, so an unterminated long tag is one
   // linear pass rather than quadratic regex backtracking.
@@ -2739,7 +2741,7 @@ export function extractVariablesFromTemplate(template: string): string[] {
 
   // Handle for loops separately
   let match;
-  const forLoopRegex = /\{%[\s]*for[\s]+(\w+)[\s]+in[\s]+(\w+)[\s]*%\}/g;
+  const forLoopRegex = /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+(\p{ID_Continue}+)[\s]*%\}/gu;
   while ((match = forLoopRegex.exec(template)) !== null) {
     variableSet.delete(match[1]); // Remove loop variable
     variableSet.add(match[2]); // Add the iterated variable
