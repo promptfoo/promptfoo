@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PageContainer } from '@app/components/layout/PageContainer';
 import { PageHeader } from '@app/components/layout/PageHeader';
@@ -270,6 +270,12 @@ export default function Media() {
     setSearchParams(params, { replace: !isUserSelection });
   }, [typeFilter, evalFilter, selectedItem, sort, setSearchParams, hashParam]);
 
+  // Appending unrelated items should not restart a pending deep-link lookup.
+  const linkedItem = useMemo(
+    () => (hashParam ? items.find((item) => item.hash === hashParam) : undefined),
+    [hashParam, items],
+  );
+
   // Handle hash param for deep linking (external navigation)
   useEffect(() => {
     if (!hashParam) {
@@ -303,10 +309,9 @@ export default function Media() {
     }
 
     // First check if item is in loaded items
-    const item = items.find((i) => i.hash === hashParam);
-    if (item) {
+    if (linkedItem) {
       lastResolvedDeepLinkRef.current = hashParam;
-      setSelectedItem(item);
+      setSelectedItem(linkedItem);
       setDeepLinkError(null);
       return;
     }
@@ -319,7 +324,7 @@ export default function Media() {
       deepLinkRequestGenerationRef.current += 1;
       setIsDeepLinkLoading(false);
     };
-  }, [hashParam, items, isLoading, resolveDeepLinkByHash]);
+  }, [hashParam, linkedItem, isLoading, resolveDeepLinkByHash]);
 
   const handleTypeFilterChange = useCallback(
     (type: MediaTypeFilter) => {

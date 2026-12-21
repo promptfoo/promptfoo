@@ -1,6 +1,6 @@
 # provider-mlflow-gateway (MLflow AI Gateway)
 
-This example demonstrates how to use [MLflow AI Gateway](https://mlflow.org/docs/latest/genai/governance/ai-gateway/) as an LLM provider in promptfoo.
+Use [MLflow AI Gateway](https://mlflow.org/docs/latest/genai/governance/ai-gateway/) as an LLM provider in promptfoo.
 
 To get started:
 
