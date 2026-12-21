@@ -1,3 +1,5 @@
+import { sanitizeUrlAttribute } from '../logger';
+
 export interface AttributeSanitizationOptions {
   redactAttributes?: string[];
   sanitizeSensitiveAttributes?: boolean;
@@ -53,12 +55,13 @@ export function sanitizeTraceAttributes(
     ),
   ];
 
-  const sanitizeValue = (value: any): any => {
+  const sanitizeValue = (key: string, value: any): any => {
     if (typeof value === 'string') {
-      return truncateValues && value.length > 400 ? `${value.slice(0, 400)}…` : value;
+      const text = sanitizeUrlAttribute(key, value);
+      return truncateValues && text.length > 400 ? `${text.slice(0, 400)}…` : text;
     }
     if (Array.isArray(value)) {
-      return value.map(sanitizeValue);
+      return value.map((item) => sanitizeValue(key, item));
     }
     if (value && typeof value === 'object') {
       return sanitizeTraceAttributes(value as Record<string, any>, options);
@@ -68,21 +71,20 @@ export function sanitizeTraceAttributes(
 
   const sanitized: Record<string, any> = {};
   for (const [key, value] of Object.entries(attributes)) {
-    if (customPatterns.some((pattern) => key.toLowerCase().includes(pattern))) {
+    const lowerKey = key.toLowerCase();
+    if (customPatterns.some((pattern) => lowerKey.includes(pattern))) {
       sanitized[key] = '[REDACTED]';
       continue;
     }
-    if (sanitizeSensitiveAttributes) {
-      const lowerKey = key.toLowerCase();
-      if (
-        !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
-        SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
-      ) {
-        sanitized[key] = '<redacted>';
-        continue;
-      }
+    if (
+      sanitizeSensitiveAttributes &&
+      !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
+      SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
+    ) {
+      sanitized[key] = '<redacted>';
+      continue;
     }
-    sanitized[key] = sanitizeValue(value);
+    sanitized[key] = sanitizeValue(lowerKey, value);
   }
 
   return sanitized;

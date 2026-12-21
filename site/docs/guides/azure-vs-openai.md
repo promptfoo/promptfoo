@@ -6,7 +6,7 @@ description: Compare OpenAI vs Azure OpenAI performance across speed, cost, and 
 
 # OpenAI vs Azure: How to benchmark
 
-Whether you use GPT through the OpenAI or Azure APIs, the results are pretty similar. But there are some key differences:
+Compare the same GPT model through OpenAI and Azure on:
 
 - Speed of inference
 - Frequency of model updates (Azure tends to move more slowly here) and therefore variation between models
@@ -15,9 +15,7 @@ Whether you use GPT through the OpenAI or Azure APIs, the results are pretty sim
 - Ease of integration
 - Compliance with data regulations
 
-This guide will walk you through a systematic approach to comparing these models using the `promptfoo` CLI tool.
-
-The end result will be a side-by-side comparison view that looks like this, which includes timing information and outputs.
+Use Promptfoo to compare outputs and timing side by side.
 
 ![openai and azure comparison](/img/docs/openai-vs-azure-comparison.png)
 
@@ -44,17 +42,23 @@ npx promptfoo@latest init --example openai-azure-comparison
 cd openai-azure-comparison
 ```
 
-Open the `promptfooconfig.yaml` and configure both OpenAI and Azure OpenAI as providers. In this example, we'll compare the same model on both services.
+To compare the same model through the Responses API on both services, set the OpenAI model ID and its Azure deployment name in `promptfooconfig.yaml`.
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5-mini
-  - id: azure:chat:my-gpt-5-mini-deployment
+  - id: openai:responses:gpt-5.4
+    config:
+      store: false
+      omitDefaults: true
+  - id: azure:responses:my-gpt-5.4-deployment
     config:
       apiHost: myazurehost.openai.azure.com
+      apiVersion: v1
+      store: false
+      omitDefaults: true
 ```
 
-Make sure to replace the above with the actual host and deployment name for your Azure OpenAI instances.
+Replace `apiHost` and the Azure deployment name with the values for your GPT-5.4 deployment. Both providers use the model’s sampling defaults with response storage disabled. Confirm that your Azure region supports [Responses](https://learn.microsoft.com/azure/foundry/openai/how-to/responses#supported-regions).
 
 ## Step 2: Create prompts and test cases
 
