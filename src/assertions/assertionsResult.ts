@@ -448,7 +448,11 @@ function retainedCopyEntryIndexes(
 // assembled outside this module, whose copies the registry cannot
 // recognize. The walk follows the entries summaries visit: retained
 // copies are not descended into, and a shared entry is recorded at
-// the first path that reaches it.
+// every retained path that reaches it, because persistence expands
+// each occurrence into its own object with its own index path. A
+// cycle back to an ancestor is not descended into again, and a
+// subtree holding no recordable list is pruned by identity, so a
+// shared raw subtree is not rewalked at every occurrence.
 // Every entry whose subtree holds a changed component list, found by
 // propagating the changed owners up the reachable parent edges.
 function changedSubtreeOwners(
@@ -591,6 +595,100 @@ function resolveNestedCopyCandidates(
   }
 }
 
+// Which distinct entries hold a recordable list in their subtree,
+// following only the children the recording walk descends into, so a
+// shared raw subtree is pruned by identity instead of rewalked at
+// every occurrence. Copy indexes are cached per entry, since a
+// shared wrapper holds the same list at every occurrence.
+function recordableSubtrees(
+  scoringComponents: GradingResult[],
+  rootCopies: Set<number> | undefined,
+  subtreeChanged: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
+): {
+  recordable: Set<GradingResult>;
+  hasRecordable: Set<GradingResult>;
+  copyEntryIndexesFor: (node: GradingResult, components: GradingResult[]) => number[];
+} {
+  // Which distinct entries hold a recordable list in their subtree,
+  // following only the children the recording walk descends into.
+  // Copy indexes are cached per entry, since a shared wrapper holds
+  // the same list at every occurrence.
+  const recordable = new Set<GradingResult>();
+  const copyIndexesCache = new Map<GradingResult, number[]>();
+  const copyEntryIndexesFor = (node: GradingResult, components: GradingResult[]): number[] => {
+    let indexes = copyIndexesCache.get(node);
+    if (!indexes) {
+      indexes = retainedCopyEntryIndexes(
+        components,
+        (entry) => flattenedCopyOriginals.has(entry),
+        resolveIdentity,
+      );
+      copyIndexesCache.set(node, indexes);
+    }
+    return indexes;
+  };
+  const parents = new Map<GradingResult, Set<GradingResult>>();
+  const graphSeen = new Set<GradingResult>();
+  const graphStack: GradingResult[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    if (!rootCopies?.has(index)) {
+      graphStack.push(scoringComponents[index]);
+    }
+  }
+  while (graphStack.length > 0) {
+    const node = graphStack.pop()!;
+    if (!node || typeof node !== 'object' || graphSeen.has(node)) {
+      continue;
+    }
+    graphSeen.add(node);
+    const components = node.componentResults;
+    if (!Array.isArray(components)) {
+      continue;
+    }
+    const recognizedCopy = components.some(
+      (component) =>
+        component &&
+        typeof component === 'object' &&
+        flattenedCopyOriginals.has(resolveIdentity(component)),
+    );
+    const isRecordable =
+      recognizedCopy ||
+      (node.metadata?.assertionSet != null && subtreeChanged.has(resolveIdentity(node)));
+    let indexes = components.map((_component, index) => index);
+    if (isRecordable) {
+      recordable.add(node);
+      const copies = new Set(copyEntryIndexesFor(node, components));
+      indexes = indexes.filter((index) => !copies.has(index));
+    }
+    for (const index of indexes) {
+      const child = components[index];
+      if (!child || typeof child !== 'object') {
+        continue;
+      }
+      let childParents = parents.get(child);
+      if (!childParents) {
+        childParents = new Set();
+        parents.set(child, childParents);
+      }
+      childParents.add(node);
+      graphStack.push(child);
+    }
+  }
+  const hasRecordable = new Set(recordable);
+  const recordableStack = [...recordable];
+  while (recordableStack.length > 0) {
+    const node = recordableStack.pop()!;
+    for (const parent of parents.get(node) ?? []) {
+      if (!hasRecordable.has(parent)) {
+        hasRecordable.add(parent);
+        recordableStack.push(parent);
+      }
+    }
+  }
+  return { recordable, hasRecordable, copyEntryIndexesFor };
+}
+
 function nestedCopyEntryIndexes(
   scoringComponents: GradingResult[],
   rootCopyEntryIndexes: number[] | undefined,
@@ -605,31 +703,39 @@ function nestedCopyEntryIndexes(
 
   const nested: Record<string, number[]> = {};
   const candidates: NestedCopyCandidate[] = [];
-  const visited = new Set<GradingResult>();
+  const ancestors = new Set<GradingResult>();
   const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
-  const stack: { node: GradingResult; path: string }[] = [];
+  const { recordable, hasRecordable, copyEntryIndexesFor } = recordableSubtrees(
+    scoringComponents,
+    rootCopies,
+    subtreeChanged,
+    resolveIdentity,
+  );
+  const stack: { node: GradingResult; path: string; exit?: boolean }[] = [];
   for (let index = scoringComponents.length - 1; index >= 0; index--) {
     if (!rootCopies?.has(index)) {
       stack.push({ node: scoringComponents[index], path: `${index}` });
     }
   }
   while (stack.length > 0) {
-    const { node, path } = stack.pop()!;
-    if (!node || typeof node !== 'object' || visited.has(node)) {
+    const { node, path, exit } = stack.pop()!;
+    if (!node || typeof node !== 'object') {
       continue;
     }
-    visited.add(node);
+    if (exit) {
+      ancestors.delete(node);
+      continue;
+    }
+    if (ancestors.has(node) || !hasRecordable.has(node)) {
+      continue;
+    }
+    ancestors.add(node);
+    stack.push({ node, path, exit: true });
     const components = node.componentResults;
     if (!Array.isArray(components)) {
       continue;
     }
     let canonicalIndexes: number[] | undefined;
-    const recognizedCopy = components.some(
-      (component) =>
-        component &&
-        typeof component === 'object' &&
-        flattenedCopyOriginals.has(resolveIdentity(component)),
-    );
     // A recognized copy needs its roles recorded wherever the list
     // now sits, including under a fresh wrapper a scorer returned
     // around the flattened list, which summaries would otherwise
@@ -638,15 +744,8 @@ function nestedCopyEntryIndexes(
     // recorded roles replace the copy quotas summaries would infer
     // there. Any other list keeps its existing reading, so the
     // recording walk is skipped entirely.
-    if (
-      recognizedCopy ||
-      (node.metadata?.assertionSet != null && subtreeChanged.has(resolveIdentity(node)))
-    ) {
-      const copyEntryIndexes = retainedCopyEntryIndexes(
-        components,
-        (entry) => flattenedCopyOriginals.has(entry),
-        resolveIdentity,
-      );
+    if (recordable.has(node)) {
+      const copyEntryIndexes = copyEntryIndexesFor(node, components);
       // A copy the list-local lookup left canonical may still be a
       // copy of an evaluation surviving outside this list; those
       // candidates are resolved against the whole retained tree
@@ -668,7 +767,7 @@ function nestedCopyEntryIndexes(
           });
         }
       });
-      nested[path] = copyEntryIndexes;
+      nested[path] = [...copyEntryIndexes];
       const copies = new Set(copyEntryIndexes);
       canonicalIndexes = components.flatMap((_component, index) =>
         copies.has(index) ? [] : [index],
@@ -832,7 +931,12 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
     const id = provenanceId(node);
     const original =
       stamped.get(node) ?? (id === undefined ? undefined : stamped.get(issued.get(id)!));
-    if (!original || !node.metadata || !(COMPONENT_RESULT_PROVENANCE_KEY in node.metadata)) {
+    if (
+      !original ||
+      !node.metadata ||
+      (typeof node.metadata !== 'object' && typeof node.metadata !== 'function') ||
+      !(COMPONENT_RESULT_PROVENANCE_KEY in node.metadata)
+    ) {
       return;
     }
     try {

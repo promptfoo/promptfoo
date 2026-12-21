@@ -1329,6 +1329,114 @@ describe('calculateGraderCalibration', () => {
     }
   });
 
+  it('preserves primitive component metadata through custom scoring', async () => {
+    // A grader can return truthy primitive metadata, which the result
+    // check accepts. Provenance stamping cannot add a key to it, and
+    // cleanup must leave it unchanged rather than throw, whether the
+    // scorer returns normally or throws.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    for (const scorer of [
+      async () => ({ pass: true, score: 1, reason: 'custom scoring' }),
+      async () => {
+        throw new Error('scorer failed');
+      },
+    ]) {
+      const parent = new AssertionsResult({});
+      parent.addResult({
+        index: 0,
+        result: {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          metadata: 'tag',
+          componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+        } as unknown as GradingResult,
+      });
+      parent.addResult({
+        index: 1,
+        result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+      });
+      const result = await parent.testResult(scorer);
+      expect(result.componentResults?.[0].metadata).toBe('tag');
+      expect(JSON.stringify(result)).not.toContain('componentResultProvenance');
+      const summary = calculateGraderCalibration([{ gradingResult: result }]);
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
+  it('records nested copy roles at every occurrence of a repeated wrapper', async () => {
+    // A scorer returning the same wrapper twice, each holding the
+    // flattened list it received, retains two occurrences. Copy roles
+    // belong to each index path, because JSON persistence expands the
+    // shared wrapper into distinct objects: the correct classifier in
+    // its group and the incorrect standalone classifier count under
+    // each wrapper, 4 scored at accuracy 1 / 2, not 5 at 3 / 5.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const result = await parent.testResult(async (_scores, context) => {
+      const wrapper: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: context!.componentResults,
+      };
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [wrapper, wrapper],
+      };
+    });
+    expect(result.metadata?.componentResultsNestedCopyEntries).toEqual({ '0': [1], '1': [1] });
+    for (const candidate of [JSON.parse(JSON.stringify(result))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(4);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
   it('scores a scorer-added sibling in a mixed root list without double counting copies', async () => {
     // A scorer that keeps the flattened entries it received and adds a
     // genuine identical sibling holds three evaluations: the group
