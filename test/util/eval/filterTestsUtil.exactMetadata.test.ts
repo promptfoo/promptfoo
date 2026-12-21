@@ -3,8 +3,10 @@ import Eval from '../../../src/models/eval';
 import { ResultFailureReason } from '../../../src/types/index';
 import {
   filterTestsByResults,
+  isStoredProviderAllowed,
   topLevelResultMatchContext,
 } from '../../../src/util/eval/filterTestsUtil';
+import { providerDeclarations } from '../../../src/util/gradingProvider';
 import * as util from '../../../src/util/index';
 
 import type {
@@ -1695,6 +1697,141 @@ describe('filterTestsUtil', () => {
       );
       expect(selected).toHaveLength(1);
       expect(selected[0]).toEqual(authoredTest);
+    });
+    it('resolves saved provider columns through declared aliases with runtime identity precedence', () => {
+      const aliasedProvider = {
+        id: () => 'runtime-primary',
+        label: 'Primary',
+        callApi: vi.fn(),
+      };
+      providerDeclarations.set(aliasedProvider, {
+        ids: ['declared-adapter'],
+        defaultHeaders: new Map(),
+      });
+      const testSuite: TestSuite = {
+        prompts: [],
+        providers: [aliasedProvider],
+        tests: [
+          {
+            vars: { id: 'shared' },
+            metadata: { group: 'common' },
+            providers: ['declared-adapter'],
+          },
+        ],
+      };
+      const result = (provider: { id: string; label: string }) =>
+        ({
+          vars: { id: 'shared' },
+          success: false,
+          failureReason: ResultFailureReason.ASSERT,
+          provider,
+          metadata: { __promptfoo: { evalOrigin: 'top-level' } },
+          testCase: {
+            vars: { id: 'shared' },
+            metadata: { group: 'common' },
+            providers: ['declared-adapter'],
+          },
+        }) as unknown as EvaluateResult;
+      const aliasedColumn = result({ id: 'runtime-primary', label: 'Primary' });
+      expect(
+        isStoredProviderAllowed(aliasedColumn, ['declared-adapter'], testSuite.providers),
+      ).toBe(true);
+
+      const competingProvider = {
+        id: () => 'declared-adapter',
+        label: 'Competing runtime target',
+        callApi: vi.fn(),
+      };
+      const suiteWithCompetingRuntimeId = {
+        ...testSuite,
+        providers: [...testSuite.providers, competingProvider],
+      };
+      const competingResult = result({ id: 'declared-adapter', label: 'Competing runtime target' });
+      expect(
+        isStoredProviderAllowed(
+          aliasedColumn,
+          ['declared-adapter'],
+          suiteWithCompetingRuntimeId.providers,
+        ),
+      ).toBe(false);
+      expect(
+        isStoredProviderAllowed(
+          competingResult,
+          ['declared-adapter'],
+          suiteWithCompetingRuntimeId.providers,
+        ),
+      ).toBe(true);
+
+      const labelConflictSuite: TestSuite = {
+        ...testSuite,
+        providers: [
+          {
+            id: () => 'runtime-A',
+            label: 'A',
+            callApi: async () => ({ output: 'unused' }),
+          },
+          {
+            id: () => 'runtime-B',
+            label: 'B',
+            callApi: async () => ({ output: 'unused' }),
+          },
+        ],
+      };
+      expect(
+        isStoredProviderAllowed(
+          result({ id: 'runtime-B', label: 'A' }),
+          ['runtime-B'],
+          labelConflictSuite.providers,
+        ),
+      ).toBe(false);
+
+      const narrowSuite: TestSuite = {
+        ...testSuite,
+        providers: [
+          {
+            id: () => 'alpha:child',
+            label: 'Current alpha child',
+            callApi: async () => ({ output: 'unused' }),
+          },
+        ],
+        tests: [
+          {
+            vars: { id: 'shared' },
+            metadata: { group: 'common' },
+            providers: ['alpha:child'],
+          },
+        ],
+      };
+      const prefixOnlyResult = result({ id: 'alpha', label: 'Old alpha target' });
+      expect(
+        isStoredProviderAllowed(prefixOnlyResult, ['alpha:child'], narrowSuite.providers),
+      ).toBe(false);
+
+      const removedTargetResult = result({ id: 'removed-runtime', label: 'Removed target' });
+      expect(
+        isStoredProviderAllowed(removedTargetResult, ['declared-adapter'], testSuite.providers),
+      ).toBe(false);
+
+      const ambiguousAliasProvider = {
+        id: () => 'second-runtime',
+        label: 'Second alias target',
+        callApi: async () => ({ output: 'unused' }),
+      };
+      providerDeclarations.set(ambiguousAliasProvider, {
+        ids: ['declared-adapter'],
+        defaultHeaders: new Map(),
+      });
+      const ambiguousAliasSuite = {
+        ...testSuite,
+        providers: [...testSuite.providers, ambiguousAliasProvider],
+      };
+      expect(
+        isStoredProviderAllowed(
+          competingResult,
+          ['declared-adapter'],
+          ambiguousAliasSuite.providers,
+        ),
+      ).toBe(false);
     });
     it('does not extract another prompt excluded by the current authored allowlist', async () => {
       const { resultIsForTestCase: realResultIsForTestCase } =

@@ -77,7 +77,7 @@ import {
 } from '../util/index';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { isPromptAllowed } from '../util/promptMatching';
-import { checkProviderApiKeys, isProviderAllowed } from '../util/provider';
+import { checkProviderApiKeys, createTestProviderFilter } from '../util/provider';
 import { mapTestProviderRefs } from '../util/sanitizer';
 import { shouldShareResults } from '../util/sharing';
 import { readTest, resolveTestsWatchPaths } from '../util/testCaseReader';
@@ -415,6 +415,7 @@ function createExactHistoricalSelector({
     }
   });
   return async (candidates, suite, preparedSyntheticSignatures) => {
+    const isCurrentProviderAllowed = createTestProviderFilter(suite.providers, true);
     const resultLoadCache = new Map<string, Promise<StoredResults | undefined>>();
     const topCandidates: PreparedHistoricalCandidate[] = [];
     const scenarioCandidates = new Map<string, PreparedHistoricalCandidate[]>();
@@ -605,13 +606,16 @@ function createExactHistoricalSelector({
           ) {
             return false;
           }
-          return (
-            isStoredProviderAllowed(
-              result,
-              currentTarget?.test.providers ?? currentSelectors.providers,
-            ) &&
-            isStoredPromptAllowed(result, currentTarget?.test.prompts ?? currentSelectors.prompts)
+          const providerAllowed = isStoredProviderAllowed(
+            result,
+            currentTarget?.test.providers ?? currentSelectors.providers,
+            suite.providers,
           );
+          const promptAllowed = isStoredPromptAllowed(
+            result,
+            currentTarget?.test.prompts ?? currentSelectors.prompts,
+          );
+          return providerAllowed && promptAllowed;
         },
         bindMatchedTest: (copy, authored) => {
           const candidate = byTest.get(authored);
@@ -701,7 +705,7 @@ function createExactHistoricalSelector({
               suite.providers,
               test.providers,
               currentTarget?.test.providers ?? currentSelectors.providers,
-              isProviderAllowed,
+              isCurrentProviderAllowed,
               (provider) => [provider.label, provider.id()],
             ),
             prompts: intersectHistoricalSelectors(

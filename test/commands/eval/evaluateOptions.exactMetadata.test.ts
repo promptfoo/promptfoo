@@ -12,6 +12,8 @@ import { doEval } from '../../../src/node/doEval';
 import * as retryModule from '../../../src/node/retry';
 import { ResultFailureReason } from '../../../src/types/index';
 import * as configLoadModule from '../../../src/util/config/load';
+import { providerDeclarations } from '../../../src/util/gradingProvider';
+import { createTestProviderFilter } from '../../../src/util/provider';
 
 import type { EvaluateOptions, TestCase, TestSuite } from '../../../src/types/index';
 import type {
@@ -907,12 +909,14 @@ describe('evaluateOptions behavior', () => {
           },
         ],
       };
-      const overlap = (await selection.select([], overlappingSuite))[0];
-      expect(overlap.test.providers).toEqual(['provider-A']);
-      expect(overlap.test.prompts).toEqual(['prompt-A']);
+      // The saved runtime ID now uniquely identifies provider-B, conflicting with
+      // the saved provider-A label. Do not silently rebind this row by label.
+      expect(await selection.select([], overlappingSuite)).toEqual([]);
 
       // A shared prompt label cannot represent just one prompt; its unique ID can.
       const stored = JSON.parse(fs.readFileSync(resultsPath, 'utf8'));
+      stored.results.results[0].provider.id =
+        'https://example.invalid/target?api_key=qa-fake-secret';
       stored.results.results[0].prompt = {
         raw: 'A runtime',
         label: 'shared',
@@ -1003,6 +1007,99 @@ describe('evaluateOptions behavior', () => {
         })),
       };
       expect(await selection.select([], noneSuite)).toEqual([]);
+    });
+    it('intersects historical provider selectors with runtime-first suite matching', async () => {
+      const configFile = writeTempConfig(tmpDir, 'exact-history-runtime-first-provider.yaml', {
+        providers: [
+          {
+            id: 'echo',
+            label: 'adapter-path',
+          },
+          {
+            id: 'echo',
+            label: 'secondary',
+          },
+        ],
+        prompts: [
+          {
+            raw: 'Hello {{input}}',
+            label: 'prompt',
+          },
+        ],
+        scenarios: [
+          {
+            config: [
+              {
+                metadata: { role: 'keep' },
+                providers: ['adapter-path'],
+                prompts: ['prompt'],
+              },
+            ],
+            tests: [],
+          },
+        ],
+      });
+      const resultsPath = path.join(tmpDir, 'exact-history-runtime-first-provider.json');
+      fs.writeFileSync(
+        resultsPath,
+        JSON.stringify({
+          results: {
+            results: [
+              {
+                success: false,
+                failureReason: ResultFailureReason.ASSERT,
+                vars: { input: 'runtime' },
+                provider: { id: 'adapter-path', label: 'primary' },
+                prompt: { raw: 'Hello runtime', label: 'prompt' },
+                metadata: { __promptfoo: { evalOrigin: 'scenario' } },
+                testCase: {
+                  vars: { input: 'runtime' },
+                  metadata: { role: 'keep', conversationId: '__scenario_0__' },
+                  providers: ['primary', 'secondary'],
+                  prompts: ['prompt'],
+                },
+              },
+            ],
+          },
+        }),
+      );
+      await doEval(
+        {
+          table: false,
+          write: false,
+          config: [configFile],
+          filterMetadataExact: 'role=keep',
+          filterFailing: resultsPath,
+        },
+        {},
+        undefined,
+        {},
+      );
+      const suite = evaluateMock.mock.calls.at(-1)?.[0] as TestSuite;
+      const selection = (evaluateMock.mock.calls.at(-1)?.[2] as InternalEvaluateOptions)
+        .exactHistoricalSelection!;
+      const [configuredPrimary, configuredSecondary] = suite.providers;
+      const primary = { ...configuredPrimary, id: () => 'adapter-path', label: 'primary' };
+      const secondary = {
+        ...configuredSecondary,
+        id: () => 'secondary-runtime',
+        label: 'secondary',
+      };
+      providerDeclarations.set(secondary, {
+        ids: ['adapter-path'],
+        defaultHeaders: new Map(),
+      });
+      const currentSuite: TestSuite = {
+        ...suite,
+        providers: [primary, secondary],
+      };
+
+      const selected = await selection.select([], currentSuite);
+      expect(selected).toHaveLength(1);
+      expect(selected[0].test.providers).toEqual(['adapter-path']);
+      const allowsSelectedProvider = createTestProviderFilter(currentSuite.providers, true);
+      expect(allowsSelectedProvider(primary, selected[0].test.providers)).toBe(true);
+      expect(allowsSelectedProvider(secondary, selected[0].test.providers)).toBe(false);
     });
     it('keeps synthetic top-level routing within current default selectors', async () => {
       const configFile = writeTempConfig(tmpDir, 'exact-history-synthetic-default-routing.yaml', {

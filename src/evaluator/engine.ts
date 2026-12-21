@@ -1121,7 +1121,8 @@ function assertPreparedHistoryStripPolicy(suiteEnv?: EnvOverrides, storedEnv?: E
       flags.shouldStripTestVars ||
       flags.shouldStripMetadata ||
       flags.shouldStripPromptText ||
-      flags.shouldStripResponseOutput
+      flags.shouldStripResponseOutput ||
+      flags.shouldStripGradingResult
     );
   };
   if (stripsProtectedData(suiteEnv) || stripsProtectedData(storedEnv)) {

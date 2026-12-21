@@ -838,6 +838,7 @@ describeEvaluator('evaluator runtime ports', () => {
       'PROMPTFOO_STRIP_METADATA',
       'PROMPTFOO_STRIP_PROMPT_TEXT',
       'PROMPTFOO_STRIP_RESPONSE_OUTPUT',
+      'PROMPTFOO_STRIP_GRADING_RESULT',
     ] as const) {
       for (const envSource of ['current suite', 'stored config'] as const) {
         const env = {

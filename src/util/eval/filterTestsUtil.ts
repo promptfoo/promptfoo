@@ -9,11 +9,13 @@ import { PROMPTFOO_METADATA_KEY } from '../../models/evalResult';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
 import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
+import { providerDeclarations } from '../gradingProvider';
 import { isPromptAllowed } from '../promptMatching';
-import { isProviderAllowed, providerToIdentifier } from '../provider';
+import { createTestProviderFilter, isProviderAllowed, providerToIdentifier } from '../provider';
 import { canonicalizeProviderId } from '../providerRef';
 
 import type {
+  ApiProvider,
   EvaluateResult,
   Scenario,
   TestCase,
@@ -22,6 +24,19 @@ import type {
 } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
+const suiteProviderFilterCache = new WeakMap<
+  ApiProvider[],
+  ReturnType<typeof createTestProviderFilter>
+>();
+
+function getSuiteProviderFilter(providers: ApiProvider[]) {
+  let filter = suiteProviderFilterCache.get(providers);
+  if (!filter) {
+    filter = createTestProviderFilter(providers, true);
+    suiteProviderFilterCache.set(providers, filter);
+  }
+  return filter;
+}
 
 export class InvalidResultsFileError extends Error {}
 
@@ -587,6 +602,7 @@ type AuthoredTargetCandidate = {
 function conflictsWithAuthoredTarget(
   result: EvaluateResult,
   candidates: AuthoredTargetCandidate[],
+  suiteProviders: ApiProvider[],
 ) {
   const stored = targetIdentity(result.testCase?.provider);
   const matching = candidates.filter(
@@ -603,6 +619,7 @@ function conflictsWithAuthoredTarget(
         false,
         false,
         true,
+        suiteProviders,
       ),
   );
   if (matching.length === 0) {
@@ -667,6 +684,7 @@ function matchesScenarioCandidate(
   ignoreConversationId = false,
   ignoreColumnSelectors = false,
   ignoreTestProvider = false,
+  suiteProviders?: ApiProvider[],
 ): boolean {
   const resultMetadata = result.testCase?.metadata;
   const knownTarget = knownTargetMatch(
@@ -696,7 +714,8 @@ function matchesScenarioCandidate(
         ? { ...effective, provider: undefined }
         : effective,
     ) &&
-    (ignoreColumnSelectors || isStoredProviderAllowed(result, effective.providers)) &&
+    (ignoreColumnSelectors ||
+      isStoredProviderAllowed(result, effective.providers, suiteProviders)) &&
     (ignoreColumnSelectors || isStoredPromptAllowed(result, effective.prompts)) &&
     conversationMatches &&
     metadataKeys.every(
@@ -710,6 +729,7 @@ function matchesScenarioCandidate(
 export function isStoredProviderAllowed(
   result: EvaluateResult,
   allowedProviders: string[] | undefined,
+  suiteProviders?: ApiProvider[],
 ) {
   if (!Array.isArray(allowedProviders)) {
     return true;
@@ -721,6 +741,46 @@ export function isStoredProviderAllowed(
     id: () => result.provider?.id ?? '',
     label: result.provider?.label,
   } as Parameters<typeof isProviderAllowed>[0];
+  if (suiteProviders?.length) {
+    const storedId = result.provider?.id;
+    const storedLabel = result.provider?.label;
+    const idMatches =
+      storedId === undefined
+        ? []
+        : suiteProviders.filter(
+            (provider) =>
+              canonicalizeProviderId(storedId) === canonicalizeProviderId(provider.id()),
+          );
+    const labelMatches =
+      storedLabel === undefined
+        ? []
+        : suiteProviders.filter((provider) => storedLabel === provider.label);
+    if (idMatches.length > 0 && labelMatches.some((provider) => !idMatches.includes(provider))) {
+      return false;
+    }
+    const runtimeMatches =
+      idMatches.length === 1
+        ? idMatches
+        : idMatches.length > 1
+          ? idMatches.filter(
+              (provider) => storedLabel !== undefined && storedLabel === provider.label,
+            )
+          : labelMatches;
+    const hasRuntimeIdentity = idMatches.length > 0 || labelMatches.length > 0;
+    const resolvedProviders = hasRuntimeIdentity
+      ? runtimeMatches
+      : suiteProviders.filter(
+          (provider) =>
+            storedId !== undefined &&
+            providerDeclarations
+              .get(provider)
+              ?.ids.some((id) => canonicalizeProviderId(id) === canonicalizeProviderId(storedId)),
+        );
+    if (resolvedProviders.length !== 1) {
+      return false;
+    }
+    return getSuiteProviderFilter(suiteProviders)(resolvedProviders[0], allowedProviders);
+  }
   return isProviderAllowed(columnProvider, allowedProviders);
 }
 
@@ -746,6 +806,7 @@ export function createScenarioResultClassifier(
   globalScenarioOffset = 0,
   expansionContext?: ExpansionContext,
 ) {
+  const suiteProviders = suite.providers ?? [];
   const defaults = scenarioDefaultTest(suite);
   const variantMetadataKeys = [
     ...new Set([
@@ -778,7 +839,7 @@ export function createScenarioResultClassifier(
     if (cached !== undefined) {
       return cached;
     }
-    const conflict = conflictsWithAuthoredTarget(result, authoredTargetCandidates);
+    const conflict = conflictsWithAuthoredTarget(result, authoredTargetCandidates, suiteProviders);
     targetConflictCache.set(result, conflict);
     return conflict;
   };
@@ -842,6 +903,10 @@ export function createScenarioResultClassifier(
         candidate.metadata,
         candidate.metadataKeys,
         `__scenario_${globalScenarioOffset + index}__`,
+        false,
+        false,
+        false,
+        suiteProviders,
       ),
     );
   const signatureMatch = (result: EvaluateResult, index: number) => {
@@ -867,12 +932,14 @@ export function createScenarioResultClassifier(
         `__scenario_${globalScenarioOffset + index}__`,
         false,
         true,
+        false,
+        suiteProviders,
       );
     });
     if (expandedMatches.length > 0) {
       return expandedMatches.some(
         (candidate) =>
-          isStoredProviderAllowed(result, candidate.effective.providers) &&
+          isStoredProviderAllowed(result, candidate.effective.providers, suiteProviders) &&
           isStoredPromptAllowed(result, candidate.effective.prompts),
       );
     }
@@ -887,8 +954,10 @@ export function createScenarioResultClassifier(
             `__scenario_${globalScenarioOffset + index}__`,
             false,
             true,
+            false,
+            suiteProviders,
           ) &&
-          (!isStoredProviderAllowed(result, candidate.effective.providers) ||
+          (!isStoredProviderAllowed(result, candidate.effective.providers, suiteProviders) ||
             !isStoredPromptAllowed(result, candidate.effective.prompts)),
       )
     ) {
@@ -909,6 +978,9 @@ export function createScenarioResultClassifier(
           candidate.metadataKeys,
           `__scenario_${globalScenarioOffset + index}__`,
           true,
+          false,
+          false,
+          suiteProviders,
         );
       if (
         explicitConversationCandidates[index].some(matchesIgnoringConversation) &&
@@ -925,7 +997,7 @@ export function createScenarioResultClassifier(
         : deepEqual(storedConversationId, expectedConversationId);
     return (
       conversationMatches &&
-      isStoredProviderAllowed(result, signatures[index].providers) &&
+      isStoredProviderAllowed(result, signatures[index].providers, suiteProviders) &&
       isStoredPromptAllowed(result, signatures[index].prompts) &&
       knownSignatureTarget !== false &&
       (knownSignatureTarget === true ||
@@ -998,6 +1070,10 @@ export function createScenarioResultClassifier(
           declaredScenarioMetadata(suite, scenario.config[index], test),
           metadataKeys,
           `__scenario_${globalScenarioOffset + index}__`,
+          false,
+          false,
+          false,
+          suiteProviders,
         ),
     }),
   };
@@ -1011,6 +1087,7 @@ export function topLevelResultMatchContext(
   suite: TestSuite,
   expansionContext?: ExpansionContext,
 ): ResultMatchContext {
+  const suiteProviders = suite.providers ?? [];
   const authoredTestByMatch = new WeakMap<TestCase, TestCase>();
   const bindMatchedTest = (test: TestCase, authoredTest: TestCase) => {
     authoredTestByMatch.set(test, authoredTest);
@@ -1037,7 +1114,7 @@ export function topLevelResultMatchContext(
     if (cached !== undefined) {
       return cached;
     }
-    const conflict = conflictsWithAuthoredTarget(result, topLevelCandidates);
+    const conflict = conflictsWithAuthoredTarget(result, topLevelCandidates, suiteProviders);
     targetConflictCache.set(result, conflict);
     return conflict;
   };
@@ -1068,6 +1145,11 @@ export function topLevelResultMatchContext(
           candidate.effective,
           candidate.metadata,
           candidate.metadataKeys,
+          undefined,
+          false,
+          false,
+          false,
+          suiteProviders,
         ),
       );
       if (
@@ -1082,8 +1164,10 @@ export function topLevelResultMatchContext(
               undefined,
               false,
               true,
+              false,
+              suiteProviders,
             ) &&
-            (!isStoredProviderAllowed(result, candidate.effective.providers) ||
+            (!isStoredProviderAllowed(result, candidate.effective.providers, suiteProviders) ||
               !isStoredPromptAllowed(result, candidate.effective.prompts)),
         )
       ) {
@@ -1119,6 +1203,11 @@ export function topLevelResultMatchContext(
               candidate.effective,
               candidate.metadata,
               candidate.metadataKeys,
+              undefined,
+              false,
+              false,
+              false,
+              suiteProviders,
             ),
         )
       ) {
@@ -1136,6 +1225,11 @@ export function topLevelResultMatchContext(
         effectiveScenarioTest(suite, topLevelVariant, test),
         metadata,
         topLevelMetadataKeys,
+        undefined,
+        false,
+        false,
+        false,
+        suiteProviders,
       );
     },
   };
