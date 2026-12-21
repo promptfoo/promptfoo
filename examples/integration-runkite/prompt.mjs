@@ -7,6 +7,6 @@ export default function ({ vars }) {
 
   return JSON.stringify({
     tool: process.env.RUNKITE_AGENT_ID,
-    args: { message: vars.question, run_id: `promptfoo-${randomUUID()}` },
+    args: { message: '{{question}}', run_id: `promptfoo-${randomUUID()}` },
   });
 }
