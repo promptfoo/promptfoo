@@ -76,7 +76,20 @@ async function hasConfiguredRuntimeEndpoint(): Promise<boolean> {
   }
 }
 
+const AGENTCORE_PREFIX = /^bedrock[-:]agentcore:/;
+
 export const awsProviderFactories: ProviderFactory[] = [
+  {
+    // Precedes `bedrock:`, which would otherwise claim the `bedrock:agentcore:` alias.
+    test: (providerPath: string) => AGENTCORE_PREFIX.test(providerPath),
+    create: async (providerPath, providerOptions) => {
+      const { AwsBedrockAgentCoreProvider } = await import('../bedrock/agentcore');
+      return new AwsBedrockAgentCoreProvider(
+        providerPath.replace(AGENTCORE_PREFIX, ''),
+        providerOptions,
+      );
+    },
+  },
   {
     test: (providerPath: string) => providerPath.startsWith('bedrock:'),
     create: async (providerPath, providerOptions) => {

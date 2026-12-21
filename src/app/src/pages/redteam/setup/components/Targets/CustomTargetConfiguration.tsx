@@ -83,6 +83,11 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
       helpText:
         'Replace the agent ID and agentAliasId with your deployed agent and alias. Configure AWS credentials and the agent region.',
     },
+    'bedrock-agentcore': {
+      title: 'AWS Bedrock AgentCore',
+      helpText:
+        'Replace the ARN with your agent runtime ARN and shape payload as your agent expects. Configure AWS credentials allowed to call bedrock-agentcore:InvokeAgentRuntime.',
+    },
     fal: {
       title: 'fal.ai Images',
       helpText:

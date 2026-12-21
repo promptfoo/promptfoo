@@ -270,6 +270,16 @@ const providerCatalog: ProviderTypeOption[] = [
     editor: 'custom',
   },
   {
+    value: 'bedrock-agentcore',
+    label: 'AWS Bedrock AgentCore',
+    description: 'Agents hosted on AgentCore Runtime',
+    tag: 'agents',
+    defaultId:
+      'bedrock-agentcore:arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/your-runtime-id',
+    createConfig: () => ({ payload: { prompt: '{{prompt}}' } }),
+    editor: 'custom',
+  },
+  {
     value: 'mcp',
     label: 'MCP Server',
     description: 'Model Context Protocol for tool use',
@@ -670,6 +680,9 @@ export function getProviderEditorType(
   }
   if (id.startsWith('bedrock:agents:')) {
     return 'bedrock-agent';
+  }
+  if (id.startsWith('bedrock:agentcore:')) {
+    return 'bedrock-agentcore';
   }
   if (
     id === 'anthropic:claude-agent-sdk' ||

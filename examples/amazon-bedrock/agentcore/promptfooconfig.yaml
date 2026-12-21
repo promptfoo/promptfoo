@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Bedrock AgentCore Runtime agent
+prompts:
+  - '{{query}}'
+providers:
+  - id: bedrock-agentcore:{{env.AGENTCORE_RUNTIME_ARN}}
+    config:
+      # The AgentCore starter toolkit reads `prompt` and returns {"result": "..."}.
+      payload:
+        prompt: '{{prompt}}'
+      transformResponse: output.result
+tests:
+  - vars:
+      query: In one sentence, what can you help me with?
+    assert:
+      - type: regex
+        value: '\S'
