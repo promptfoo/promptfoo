@@ -384,10 +384,10 @@ export class GraderCalibrationCalculator {
       return;
     }
     // Component results can nest (e.g. assert-set); walk the whole tree, as
-    // repeatStability does for its cached response check. The visited set
-    // guards shared references in the in-memory tree, which JSON storage
-    // would break up anyway.
-    const visited = new Set<GraderCalibrationGradingResult>();
+    // repeatStability does for its cached response check. A shared
+    // reference is a genuine occurrence at every index that holds it,
+    // exactly as JSON storage expands it, so only a cycle back to an
+    // ancestor is guarded against.
     this.subtreeIds = new Map();
     this.internedIds = new Map();
     // The root grading result is the aggregation AssertionsResult
@@ -401,7 +401,6 @@ export class GraderCalibrationCalculator {
     // that merely matches a classifier inside a nested group.
     this.visitComponent(
       result.gradingResult,
-      visited,
       undefined,
       result.gradingResult.metadata?.componentResultsFlattened !== false,
       recordedIndexSet(result.gradingResult.metadata?.componentResultsRawEntries),
@@ -527,7 +526,6 @@ export class GraderCalibrationCalculator {
   // the stack on its way to being summarized.
   private visitComponent(
     root: GraderCalibrationGradingResult,
-    visited: Set<GraderCalibrationGradingResult>,
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
     childrenFlattened = false,
     rawEntryIndexes?: Set<number>,
@@ -535,8 +533,10 @@ export class GraderCalibrationCalculator {
     path = '',
     nestedCopyEntries?: Map<string, Set<number>>,
   ): void {
+    const ancestors = new Set<GraderCalibrationGradingResult>();
     const stack: {
       node: GraderCalibrationGradingResult;
+      exit?: boolean;
       inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
       childrenFlattened: boolean;
       rawEntryIndexes?: Set<number>;
@@ -557,6 +557,7 @@ export class GraderCalibrationCalculator {
     while (stack.length > 0) {
       const {
         node,
+        exit,
         inheritedAssertion: inherited,
         childrenFlattened: flattened,
         rawEntryIndexes: rawIndexes,
@@ -564,10 +565,27 @@ export class GraderCalibrationCalculator {
         path: nodePath,
         nestedCopyEntries: nestedEntries,
       } = stack.pop()!;
-      if (!node || typeof node !== 'object' || visited.has(node)) {
+      if (!node || typeof node !== 'object') {
         continue;
       }
-      visited.add(node);
+      if (exit) {
+        ancestors.delete(node);
+        continue;
+      }
+      if (ancestors.has(node)) {
+        continue;
+      }
+      ancestors.add(node);
+      stack.push({
+        node,
+        exit: true,
+        inheritedAssertion: inherited,
+        childrenFlattened: flattened,
+        rawEntryIndexes: rawIndexes,
+        copyEntryIndexes: copyIndexes,
+        path: nodePath,
+        nestedCopyEntries: nestedEntries,
+      });
       this.scoreComponentResult(node, inherited);
       const components = node.componentResults;
       if (!Array.isArray(components)) {
@@ -582,13 +600,7 @@ export class GraderCalibrationCalculator {
       // evaluation: applying quotas there discards an independent
       // sibling that merely matches a classifier inside a nested group.
       const canonical = flattened
-        ? this.flattenedCanonicalComponents(
-            components,
-            visited,
-            childInherited,
-            rawIndexes,
-            copyIndexes,
-          )
+        ? this.flattenedCanonicalComponents(components, childInherited, rawIndexes, copyIndexes)
         : components.map((component, index) => ({ component, index }));
       for (let i = canonical.length - 1; i >= 0; i--) {
         const { component, index } = canonical[i];
@@ -645,11 +657,11 @@ export class GraderCalibrationCalculator {
   }
 
   // The genuine occurrences in a list aggregation flattened, in list
-  // order, with the flattened copies marked visited so they are not
-  // scored again through another reference.
+  // order. Copies are skipped by index, never by object identity: the
+  // same object held at a genuine index elsewhere is a genuine
+  // occurrence there.
   private flattenedCanonicalComponents(
     components: GraderCalibrationGradingResult[],
-    visited: Set<GraderCalibrationGradingResult>,
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
     rawEntryIndexes?: Set<number>,
     copyEntryIndexes?: Set<number>,
@@ -660,7 +672,7 @@ export class GraderCalibrationCalculator {
     // retained groups would consume an independent identical sibling
     // when the scorer filtered the copy itself out of the list.
     if (copyEntryIndexes) {
-      return this.recordedCopyCanonicalComponents(components, visited, copyEntryIndexes);
+      return this.recordedCopyCanonicalComponents(components, copyEntryIndexes);
     }
     // AssertionsResult.testResult() flattens each nested result into the
     // list that holds it: the nested result is followed by a shallow copy
@@ -684,7 +696,7 @@ export class GraderCalibrationCalculator {
     // from the copy would wrongly skip a separate genuine assertion
     // carrying the same result.
     const flattenedCopies = new Map<number, number>();
-    const flattenedCopyComponents = new Set<GraderCalibrationGradingResult>();
+    const flattenedCopyIndexes = new Set<number>();
     for (const [index, component] of components.entries()) {
       if (!component || typeof component !== 'object' || rawEntryIndexes?.has(index)) {
         // A scorer-added entry in a mixed list is a genuine evaluation:
@@ -700,7 +712,7 @@ export class GraderCalibrationCalculator {
         // This occurrence is itself a flattened copy of an earlier group:
         // consume one quota, remember it, and register nothing from it.
         flattenedCopies.set(key, copies - 1);
-        flattenedCopyComponents.add(component);
+        flattenedCopyIndexes.add(index);
         continue;
       }
       const children = component?.componentResults;
@@ -720,15 +732,14 @@ export class GraderCalibrationCalculator {
     }
     const canonical: { component: GraderCalibrationGradingResult; index: number }[] = [];
     for (const [index, component] of components.entries()) {
-      if (!component || typeof component !== 'object' || visited.has(component)) {
+      if (!component || typeof component !== 'object') {
         continue;
       }
       if (rawEntryIndexes?.has(index)) {
         canonical.push({ component, index });
         continue;
       }
-      if (flattenedCopyComponents.has(component)) {
-        visited.add(component);
+      if (flattenedCopyIndexes.has(index)) {
         continue;
       }
       // The identity must use the assertion the node is scored with, so
@@ -739,7 +750,6 @@ export class GraderCalibrationCalculator {
       const copies = flattenedCopies.get(key) ?? 0;
       if (copies > 0) {
         flattenedCopies.set(key, copies - 1);
-        visited.add(component);
         continue;
       }
       canonical.push({ component, index });
@@ -749,16 +759,11 @@ export class GraderCalibrationCalculator {
 
   private recordedCopyCanonicalComponents(
     components: GraderCalibrationGradingResult[],
-    visited: Set<GraderCalibrationGradingResult>,
     copyEntryIndexes: Set<number>,
   ): { component: GraderCalibrationGradingResult; index: number }[] {
     const canonical: { component: GraderCalibrationGradingResult; index: number }[] = [];
     for (const [index, component] of components.entries()) {
-      if (!component || typeof component !== 'object' || visited.has(component)) {
-        continue;
-      }
-      if (copyEntryIndexes.has(index)) {
-        visited.add(component);
+      if (!component || typeof component !== 'object' || copyEntryIndexes.has(index)) {
         continue;
       }
       canonical.push({ component, index });

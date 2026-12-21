@@ -547,11 +547,52 @@ function markCandidatesResolved(
   }
 }
 
+function markCandidatesFromCanonicalTree(
+  scoringComponents: GradingResult[],
+  rootCopies: Set<number> | undefined,
+  nestedCopies: Map<string, Set<number>>,
+  resolvedPaths: Set<string>,
+  byCanonical: Map<GradingResult, NestedCopyCandidate[]>,
+  resolveIdentity: ResolveIdentity,
+): void {
+  const expandedUnder = new Map<GradingResult, number>();
+  const stack: { node: GradingResult; path: string }[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    if (!rootCopies?.has(index)) {
+      stack.push({ node: scoringComponents[index], path: `${index}` });
+    }
+  }
+  while (stack.length > 0) {
+    const { node, path } = stack.pop()!;
+    if (!node || typeof node !== 'object' || resolvedPaths.has(path)) {
+      continue;
+    }
+    const resolvedNode = resolveIdentity(node);
+    if (!flattenedCopyOriginals.has(resolvedNode)) {
+      markCandidatesResolved(byCanonical, node, path, resolveIdentity);
+    }
+    const expansions = expandedUnder.get(resolvedNode) ?? 0;
+    if (expansions >= 2) {
+      continue;
+    }
+    expandedUnder.set(resolvedNode, expansions + 1);
+    if (Array.isArray(node.componentResults)) {
+      const skippedIndexes = nestedCopies.get(path);
+      for (let index = node.componentResults.length - 1; index >= 0; index--) {
+        if (!skippedIndexes?.has(index)) {
+          stack.push({ node: node.componentResults[index], path: `${path}.${index}` });
+        }
+      }
+    }
+  }
+}
+
 function resolveNestedCopyCandidates(
   scoringComponents: GradingResult[],
   rootCopyEntryIndexes: number[] | undefined,
   candidates: NestedCopyCandidate[],
   resolveIdentity: ResolveIdentity,
+  nestedCopyEntries: Record<string, number[]>,
 ): void {
   if (candidates.length === 0) {
     return;
@@ -565,33 +606,41 @@ function resolveNestedCopyCandidates(
     }
     group.push(candidate);
   }
-  const expandedUnder = new Map<GradingResult, number>();
   const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
-  const stack: { node: GradingResult; path: string }[] = [];
-  for (let index = scoringComponents.length - 1; index >= 0; index--) {
-    if (!rootCopies?.has(index)) {
-      stack.push({ node: scoringComponents[index], path: `${index}` });
+  const nestedCopies = new Map(
+    Object.entries(nestedCopyEntries).map(([path, indexes]) => [path, new Set(indexes)]),
+  );
+  // Occurrences count only where calibration will actually traverse:
+  // an entry recorded as a copy in its parent list, at the root or
+  // nested under a wrapper a scorer returned, is skipped with its
+  // whole subtree, so a classifier surviving only inside such a
+  // skipped group copy does not make the copy outside it redundant.
+  // A candidate resolved as a copy is likewise skipped, which can
+  // withdraw the only occurrence supporting another candidate, so
+  // resolution repeats until the resolved set stops shrinking.
+  let resolvedPaths = new Set<string>();
+  for (;;) {
+    for (const candidate of candidates) {
+      candidate.resolved = false;
     }
-  }
-  while (stack.length > 0) {
-    const { node, path } = stack.pop()!;
-    if (!node || typeof node !== 'object') {
-      continue;
+    markCandidatesFromCanonicalTree(
+      scoringComponents,
+      rootCopies,
+      nestedCopies,
+      resolvedPaths,
+      byCanonical,
+      resolveIdentity,
+    );
+    const nextResolvedPaths = new Set(
+      candidates.filter((candidate) => candidate.resolved).map((candidate) => candidate.entryPath),
+    );
+    if (
+      nextResolvedPaths.size === resolvedPaths.size &&
+      [...nextResolvedPaths].every((path) => resolvedPaths.has(path))
+    ) {
+      return;
     }
-    const resolvedNode = resolveIdentity(node);
-    if (!flattenedCopyOriginals.has(resolvedNode)) {
-      markCandidatesResolved(byCanonical, node, path, resolveIdentity);
-    }
-    const expansions = expandedUnder.get(resolvedNode) ?? 0;
-    if (expansions >= 2) {
-      continue;
-    }
-    expandedUnder.set(resolvedNode, expansions + 1);
-    if (Array.isArray(node.componentResults)) {
-      for (let index = node.componentResults.length - 1; index >= 0; index--) {
-        stack.push({ node: node.componentResults[index], path: `${path}.${index}` });
-      }
-    }
+    resolvedPaths = nextResolvedPaths;
   }
 }
 
@@ -779,7 +828,13 @@ function nestedCopyEntryIndexes(
       stack.push({ node: components[index], path: `${path}.${index}` });
     }
   }
-  resolveNestedCopyCandidates(scoringComponents, rootCopyEntryIndexes, candidates, resolveIdentity);
+  resolveNestedCopyCandidates(
+    scoringComponents,
+    rootCopyEntryIndexes,
+    candidates,
+    resolveIdentity,
+    nested,
+  );
   for (const candidate of candidates) {
     if (candidate.resolved) {
       nested[candidate.setPath].push(candidate.index);
@@ -806,11 +861,24 @@ function nestedCopyEntryIndexes(
 // a reordered list reaches first, both are the received entry, not
 // scorer additions. A returned entry beyond that count is a scorer
 // duplicate and adds a genuine evaluation, as does an entry with no
-// issued id. The stamps are stripped
-// from every returned and retained entry before the result is
-// stored, restoring any value the key held before, so provenance
+// issued id. Concurrent aggregations can share a nested entry, so an
+// entry carries every active call's stamp at once and each call
+// removes only its own: no call overwrites or restores away another
+// call's stamp while that call is still in flight. The stamps are
+// stripped from every returned and retained entry before the result
+// is stored, restoring any value the key held before, so provenance
 // never reaches a stored result.
 const COMPONENT_RESULT_PROVENANCE_KEY = 'componentResultProvenance';
+
+// Stamps currently active on an entry, across every aggregation in
+// flight that received it, with the value the provenance key held
+// before the first of them stamped it. Weak keys keep the registry
+// from retaining results.
+const activeProvenanceIds = new Set<string>();
+const activeProvenanceStamps = new WeakMap<
+  GradingResult,
+  { hadMetadata: boolean; hadKey: boolean; originalValue: unknown; ids: Set<string> }
+>();
 
 interface ComponentProvenance {
   // Builds the clone resolution map from the tree the scorer left
@@ -870,6 +938,87 @@ function receivedOccurrences(
   return occurrences;
 }
 
+type ActiveProvenanceStamp = {
+  hadMetadata: boolean;
+  hadKey: boolean;
+  originalValue: unknown;
+  ids: Set<string>;
+};
+
+function provenanceIdsInValue(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return [value];
+  }
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+}
+
+function hasStampableMetadata(node: GradingResult): boolean {
+  return (
+    node.metadata == null ||
+    typeof node.metadata === 'object' ||
+    typeof node.metadata === 'function'
+  );
+}
+
+function setProvenanceStampValue(node: GradingResult, ids: Set<string>): void {
+  node.metadata = {
+    ...node.metadata,
+    [COMPONENT_RESULT_PROVENANCE_KEY]: ids.size === 1 ? [...ids][0] : [...ids],
+  };
+}
+
+// The value the provenance key held before stamping. A fresh copy of
+// an entry another in-flight call already stamped inherits that stamp
+// through the shared metadata object; it is not a pre-stamp value to
+// restore later.
+function captureProvenanceOriginal(node: GradingResult): ActiveProvenanceStamp {
+  const hadMetadata = node.metadata != null;
+  const present = hadMetadata && COMPONENT_RESULT_PROVENANCE_KEY in node.metadata!;
+  const presentValue = present ? node.metadata![COMPONENT_RESULT_PROVENANCE_KEY] : undefined;
+  const inheritedIds = provenanceIdsInValue(presentValue).filter((entry) =>
+    activeProvenanceIds.has(entry),
+  );
+  const onlyInherited =
+    inheritedIds.length > 0 &&
+    (typeof presentValue === 'string' ||
+      (Array.isArray(presentValue) && inheritedIds.length === presentValue.length));
+  const hadKey = present && !onlyInherited;
+  return {
+    hadMetadata,
+    hadKey,
+    originalValue: hadKey ? presentValue : undefined,
+    ids: new Set(),
+  };
+}
+
+function restoreProvenanceOriginalValue(
+  node: GradingResult,
+  original: { hadMetadata: boolean; hadKey: boolean; originalValue: unknown },
+): void {
+  if (
+    !node.metadata ||
+    !hasStampableMetadata(node) ||
+    !(COMPONENT_RESULT_PROVENANCE_KEY in node.metadata)
+  ) {
+    return;
+  }
+  try {
+    if (original.hadKey) {
+      node.metadata[COMPONENT_RESULT_PROVENANCE_KEY] = original.originalValue;
+    } else {
+      delete node.metadata[COMPONENT_RESULT_PROVENANCE_KEY];
+      if (Object.keys(node.metadata).length === 0 && !original.hadMetadata) {
+        delete node.metadata;
+      }
+    }
+  } catch {
+    // A frozen returned entry keeps its stamp; it cannot be
+    // rewritten here, and the id is meaningless outside this call.
+  }
+}
+
 function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
   const token =
     globalThis.crypto?.randomUUID?.() ??
@@ -877,7 +1026,7 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
   const issued = new Map<string, GradingResult>();
   const stamped = new Map<
     GradingResult,
-    { hadMetadata: boolean; hadKey: boolean; originalValue: unknown }
+    { hadMetadata: boolean; hadKey: boolean; originalValue: unknown; id?: string }
   >();
   const rootOccurrences = new Map<GradingResult, number>();
   for (const root of roots) {
@@ -893,14 +1042,29 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       continue;
     }
     const id = `${token}:${issued.size}`;
+    let active: ActiveProvenanceStamp | undefined;
     try {
-      const hadMetadata = node.metadata != null;
-      const hadKey = hadMetadata && COMPONENT_RESULT_PROVENANCE_KEY in node.metadata!;
-      const originalValue = hadKey ? node.metadata![COMPONENT_RESULT_PROVENANCE_KEY] : undefined;
-      node.metadata = { ...node.metadata, [COMPONENT_RESULT_PROVENANCE_KEY]: id };
-      stamped.set(node, { hadMetadata, hadKey, originalValue });
+      if (!hasStampableMetadata(node)) {
+        throw new TypeError('primitive metadata cannot carry a provenance stamp');
+      }
+      active = activeProvenanceStamps.get(node);
+      if (!active) {
+        active = captureProvenanceOriginal(node);
+        activeProvenanceStamps.set(node, active);
+      }
+      active.ids.add(id);
+      activeProvenanceIds.add(id);
+      setProvenanceStampValue(node, active.ids);
+      stamped.set(node, { ...active, id });
       issued.set(id, node);
     } catch {
+      if (active) {
+        active.ids.delete(id);
+        activeProvenanceIds.delete(id);
+        if (active.ids.size === 0) {
+          activeProvenanceStamps.delete(node);
+        }
+      }
       // A frozen entry cannot be stamped; identity still resolves it
       // for an in-process scorer, and a serialized clone of it reads
       // as the scorer's own entry.
@@ -919,38 +1083,52 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
   }
   const occurrences = receivedOccurrences(rootOccurrences, childOccurrences, stamped.keys());
 
+  function provenanceIds(node: GradingResult): string[] {
+    return provenanceIdsInValue(node?.metadata?.[COMPONENT_RESULT_PROVENANCE_KEY]);
+  }
+
   function provenanceId(node: GradingResult): string | undefined {
-    const value = node?.metadata?.[COMPONENT_RESULT_PROVENANCE_KEY];
-    return typeof value === 'string' && issued.has(value) ? value : undefined;
+    return provenanceIds(node).find((id) => issued.has(id));
   }
 
   // A stamped entry itself is restored whatever the scorer did to
   // its stamp value; a returned clone is restored through the issued
-  // id it carries.
+  // id it carries. Only this call's stamp is removed: stamps other
+  // in-flight aggregations placed on the same entry stay until those
+  // calls strip them, and the pre-stamp value returns with the last.
   function restoreStamp(node: GradingResult): void {
-    const id = provenanceId(node);
-    const original =
-      stamped.get(node) ?? (id === undefined ? undefined : stamped.get(issued.get(id)!));
-    if (
-      !original ||
-      !node.metadata ||
-      (typeof node.metadata !== 'object' && typeof node.metadata !== 'function') ||
-      !(COMPONENT_RESULT_PROVENANCE_KEY in node.metadata)
-    ) {
+    const own = stamped.get(node);
+    const active = activeProvenanceStamps.get(node);
+    if (active && (own?.id !== undefined || provenanceId(node) !== undefined)) {
+      if (own?.id === undefined) {
+        for (const id of provenanceIds(node)) {
+          if (issued.has(id)) {
+            active.ids.delete(id);
+            activeProvenanceIds.delete(id);
+          }
+        }
+      } else {
+        active.ids.delete(own.id);
+        activeProvenanceIds.delete(own.id);
+      }
+      if (active.ids.size > 0) {
+        try {
+          if (hasStampableMetadata(node)) {
+            setProvenanceStampValue(node, active.ids);
+          }
+        } catch {
+          // A frozen entry keeps the remaining stamps as they stand.
+        }
+        return;
+      }
+      activeProvenanceStamps.delete(node);
+      restoreProvenanceOriginalValue(node, active);
       return;
     }
-    try {
-      if (original.hadKey) {
-        node.metadata[COMPONENT_RESULT_PROVENANCE_KEY] = original.originalValue;
-      } else {
-        delete node.metadata[COMPONENT_RESULT_PROVENANCE_KEY];
-        if (Object.keys(node.metadata).length === 0 && !original.hadMetadata) {
-          delete node.metadata;
-        }
-      }
-    } catch {
-      // A frozen returned entry keeps its stamp; it cannot be
-      // rewritten here, and the id is meaningless outside this call.
+    const id = provenanceId(node);
+    const original = own ?? (id === undefined ? undefined : stamped.get(issued.get(id)!));
+    if (original) {
+      restoreProvenanceOriginalValue(node, original);
     }
   }
 
