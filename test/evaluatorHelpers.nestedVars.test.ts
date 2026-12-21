@@ -46,20 +46,6 @@ vi.mock('path', async () => {
     resolve: (...paths: string[]) => mockPathResolve(...paths),
   };
 });
-vi.mock('proxy-agent', () => ({
-  ProxyAgent: vi.fn().mockImplementation(() => ({})),
-}));
-vi.mock('glob/raw', () => ({
-  globSync: vi.fn(),
-}));
-vi.mock('node:module', () => {
-  const mockRequire: NodeJS.Require = {
-    resolve: vi.fn() as unknown as NodeJS.RequireResolve,
-  } as unknown as NodeJS.Require;
-  return {
-    createRequire: vi.fn().mockReturnValue(mockRequire),
-  };
-});
 vi.mock('fs', () => ({
   ...fsMocks,
   promises: {
@@ -71,19 +57,6 @@ vi.mock('fs/promises', () => ({
     readFile: fsMocks.readFileSync,
   },
   readFile: fsMocks.readFileSync,
-}));
-const mockGetText = vi.fn().mockResolvedValue({
-  text: 'Extracted PDF text',
-});
-const mockDestroy = vi.fn().mockResolvedValue(undefined);
-vi.mock('pdf-parse', () => ({
-  __esModule: true,
-  PDFParse: vi.fn().mockImplementation(function () {
-    return {
-      getText: mockGetText,
-      destroy: mockDestroy,
-    };
-  }),
 }));
 vi.mock('../src/esm', () => ({
   getDirectory: () => '/test/dir',
@@ -106,12 +79,6 @@ vi.mock('../src/esm', () => ({
     // Return a mock path for the package (matches what dynamic module mocks expect)
     return `/node_modules/${packageName}/index.js`;
   }),
-}));
-vi.mock('../src/database', () => ({
-  getDb: vi.fn(),
-}));
-vi.mock('../src/util/transform', () => ({
-  transform: vi.fn(),
 }));
 vi.mock('../src/python/pythonUtils', () => ({
   runPython: vi.fn(),
