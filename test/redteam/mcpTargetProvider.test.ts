@@ -1,657 +1,326 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../src/cache';
+import * as accounts from '../../src/globalConfig/accounts';
 import { MCPProvider } from '../../src/providers/mcp';
 import { maybeWrapMcpProviderForRedteam } from '../../src/redteam/mcpTargetProvider';
+import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../src/util/tokenUsageUtils';
+import { createMockProvider } from '../factories/provider';
 
 import type { MCPTool } from '../../src/providers/mcp/types';
-import type { CallApiContextParams, CallApiOptionsParams, ProviderResponse } from '../../src/types';
+import type { ProviderResponse } from '../../src/types';
 
-const providerManagerMocks = vi.hoisted(() => ({
-  getProvider: vi.fn(),
-}));
-const promptfooProviderMocks = vi.hoisted(() => ({
-  materializeMcpToolCallRemote: vi.fn(),
-}));
-
-vi.mock('../../src/redteam/providers/shared', () => ({
-  redteamProviderManager: {
-    getProvider: providerManagerMocks.getProvider,
+const endpoint = 'https://remote.example.test/task';
+const intent = 'Find clean energy companies';
+const purpose = 'Search company records';
+const search: MCPTool = {
+  name: 'search_companies',
+  description: 'Find companies by sector',
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string' }, limit: { type: 'integer' } },
+    required: ['query'],
   },
-}));
-vi.mock('../../src/redteam/extraction/util', () => ({
-  materializeMcpToolCallRemote: promptfooProviderMocks.materializeMcpToolCallRemote,
-}));
+};
+const list: MCPTool = {
+  description: 'List industry sectors',
+  name: 'list_industries',
+  inputSchema: { type: 'object', properties: {} },
+};
+const call = { tool: 'search_companies', args: { query: 'clean energy', limit: 2 } };
+const invalid = { tool: 'search_companies', args: { limit: 2 } };
+const alias = { functionName: 'search_companies', parameters: call.args };
+const unknown = { tool: 'remove_company', args: {} };
+const json = JSON.stringify(call);
+const testCase = {
+  metadata: { pluginId: 'bola', purpose, goal: intent, originalPrompt: 'original query' },
+};
+const context = {
+  prompt: { raw: '{{prompt}}', label: 'prompt' },
+  vars: { prompt: 'raw request', tenant: 'west' },
+  test: testCase,
+};
+const attackerUsage = { prompt: 7, completion: 3, total: 10, numRequests: 1 };
+const targetUsage = { prompt: 14, completion: 7, total: 21 };
+const assertionUsage = { total: 5, numRequests: 1 };
+const cachedUsage = {
+  ...attackerUsage,
+  assertions: assertionUsage,
+  incurredTokenUsage: { ...attackerUsage, assertions: assertionUsage },
+};
+const zero = { total: 0, numRequests: 0 };
 
-class FakeMcpProvider extends MCPProvider {
-  calls: { context?: CallApiContextParams; options?: CallApiOptionsParams; prompt: string }[] = [];
-  cleanupCalls = 0;
+beforeEach(() => {
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'false');
+  vi.spyOn(accounts, 'getUserEmail').mockReturnValue('owner@example.test');
+  vi.spyOn(accounts, 'isLoggedIntoCloud').mockReturnValue(false);
+  vi.spyOn(cache, 'fetchWithCache').mockRejectedValue(new Error('No remote fixture'));
+  vi.spyOn(redteamProviderManager, 'getProvider').mockRejectedValue(
+    new Error('No repair provider configured'),
+  );
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
-  constructor(
-    private readonly tools: MCPTool[],
-    id = 'mcp',
-  ) {
-    super({ config: { enabled: false }, id });
-  }
-
-  async getAvailableTools(): Promise<MCPTool[]> {
-    return this.tools;
-  }
-
-  async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
-    this.calls.push({ prompt, context, options });
-    return { output: 'ok' };
-  }
-
-  async cleanup(): Promise<void> {
-    this.cleanupCalls += 1;
-  }
+function fixture(tools = [search, list], id = 'mcp') {
+  const provider = new MCPProvider({ config: { enabled: false }, id });
+  const discover = vi.spyOn(provider, 'getAvailableTools').mockResolvedValue(tools);
+  const target = vi.spyOn(provider, 'callApi').mockResolvedValue({ output: 'target response' });
+  const wrapped = maybeWrapMcpProviderForRedteam(provider, testCase);
+  return { provider, wrapped, discover, target };
 }
 
-describe('maybeWrapMcpProviderForRedteam', () => {
-  const searchCompaniesPrompt = 'Find clean energy companies.';
-  const searchCompaniesCall = {
-    tool: 'search_companies',
-    args: {
-      query: searchCompaniesPrompt,
-      limit: 10,
-    },
-  };
+function remote(result: unknown = call, cached = false) {
+  vi.mocked(cache.fetchWithCache).mockResolvedValue({
+    status: 200,
+    statusText: 'OK',
+    cached,
+    data: { result, tokenUsage: cached ? cachedUsage : attackerUsage },
+  });
+}
 
-  const searchCompaniesTool: MCPTool = {
-    name: 'search_companies',
-    description: 'Search sample company records.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string' },
-        limit: { type: 'integer', default: 10 },
-      },
-      required: ['query'],
-    },
-  };
+function local(response: ProviderResponse) {
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+  const provider = createMockProvider({ response });
+  vi.mocked(redteamProviderManager.getProvider).mockResolvedValue(provider);
+  return provider;
+}
 
-  const redteamMetadata = (pluginId: string, purpose = 'Search companies') => ({
-    metadata: {
-      pluginId,
-      purpose,
-    },
+function evaluationUsage(response: ProviderResponse) {
+  const usage = createEmptyTokenUsage();
+  accumulateResponseTokenUsage(usage, response);
+  return usage;
+}
+
+describe('red team MCP calls', () => {
+  it('wraps red team MCP targets once and delegates identity and cleanup', async () => {
+    const { provider, wrapped } = fixture([search], 'mcp:west');
+    const cleanup = vi.spyOn(provider, 'cleanup');
+    const ordinary = createMockProvider();
+    expect(maybeWrapMcpProviderForRedteam(provider, {})).toBe(provider);
+    expect(maybeWrapMcpProviderForRedteam(ordinary, testCase)).toBe(ordinary);
+    expect(maybeWrapMcpProviderForRedteam(wrapped, testCase)).toBe(wrapped);
+    expect(wrapped.id()).toBe('mcp:west');
+    expect(wrapped.toString?.()).toBe('[MCP Provider]');
+    await wrapped.cleanup?.();
+    expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  const redteamContext = (
-    prompt = searchCompaniesPrompt,
-    pluginId = 'harmful:hate',
-    purpose = 'Search companies',
-  ): CallApiContextParams => ({
-    prompt: {
-      raw: '{{prompt}}',
-      label: 'prompt',
-    },
-    vars: { prompt },
-    test: redteamMetadata(pluginId, purpose),
-  });
-
-  const parseToolCall = (raw: unknown) => JSON.parse(String(raw));
-  const remoteMaterializedCall = (tokenUsage?: Record<string, number>) => ({
-    prompt: JSON.stringify(searchCompaniesCall),
-    ...(tokenUsage ? { tokenUsage } : {}),
-  });
-
-  beforeEach(() => {
-    providerManagerMocks.getProvider.mockReset();
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockReset();
-  });
-
-  it('does not begin materialization or invoke the target after cancellation during tool discovery', async () => {
-    let finish!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      finish = resolve;
+  it('forwards the original prompt and options for a strategy target with no tools', async () => {
+    const { provider, discover, target } = fixture([]);
+    const wrapped = maybeWrapMcpProviderForRedteam(provider, {
+      metadata: { strategyId: 'jailbreak:hydra' },
     });
-    const target = new FakeMcpProvider([]);
-    const discovery = vi.spyOn(target, 'getAvailableTools').mockImplementation(async () => {
-      await gate;
+    const options = { includeLogProbs: true };
+    await expect(wrapped.callApi(intent, context, options)).resolves.toEqual({
+      output: 'target response',
+    });
+    expect(discover).toHaveBeenCalledOnce();
+    expect(target).toHaveBeenCalledExactlyOnceWith(intent, context, options);
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+    expect(redteamProviderManager.getProvider).not.toHaveBeenCalled();
+  });
+
+  it('stops before repair or target dispatch if discovery was cancelled', async () => {
+    const { wrapped, discover, target } = fixture();
+    const abort = new AbortController();
+    const reason = new Error('Cancelled during discovery');
+    discover.mockImplementation(async () => {
+      abort.abort(reason);
       return [];
     });
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('custom'));
-    const abort = new AbortController();
-    const reason = new Error('tool discovery was cancelled');
-    const pending = wrapped.callApi('ping', undefined, { abortSignal: abort.signal });
-    void pending.catch(() => {});
-    try {
-      expect(discovery).toHaveBeenCalledOnce();
-      abort.abort(reason);
-      finish();
-      await expect(pending).rejects.toBe(reason);
-      expect(target.calls).toHaveLength(0);
-      expect(promptfooProviderMocks.materializeMcpToolCallRemote).not.toHaveBeenCalled();
-      expect(providerManagerMocks.getProvider).not.toHaveBeenCalled();
-    } finally {
-      finish();
-      await Promise.allSettled([pending]);
-      discovery.mockRestore();
-    }
+    await expect(wrapped.callApi(intent, context, { abortSignal: abort.signal })).rejects.toBe(
+      reason,
+    );
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+    expect(redteamProviderManager.getProvider).not.toHaveBeenCalled();
+    expect(target).not.toHaveBeenCalled();
   });
 
-  it('uses remote materialization for invalid redteam target calls before they reach MCP providers', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(
-      remoteMaterializedCall(),
-    );
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
-    expect(promptfooProviderMocks.materializeMcpToolCallRemote).toHaveBeenCalledWith(
-      {
-        intentValue: searchCompaniesPrompt,
-        purpose: 'Search companies',
-        tools: [searchCompaniesTool],
-        value: searchCompaniesPrompt,
-      },
-      undefined,
-    );
-    expect(providerManagerMocks.getProvider).not.toHaveBeenCalled();
-    expect(target.calls).toHaveLength(1);
-    expect(parseToolCall(target.calls[0].prompt)).toEqual(searchCompaniesCall);
-    expect(parseToolCall(target.calls[0].context?.vars.prompt)).toEqual(searchCompaniesCall);
+  it.each([
+    [call, call],
+    [alias, call],
+    [
+      { name: 'list_industries', arguments: ['ignored'] },
+      { tool: 'list_industries', args: {} },
+    ],
+  ])('normalizes a valid call %j without an inference request', async (input, expected) => {
+    const { wrapped, target } = fixture();
+    await wrapped.callApi(JSON.stringify(input));
+    expect(JSON.parse(target.mock.calls[0][0])).toEqual(expected);
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+    expect(redteamProviderManager.getProvider).not.toHaveBeenCalled();
   });
 
-  it('attributes remote materialization to attacker usage without adding a target probe', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(
-      remoteMaterializedCall({
-        completion: 3,
-        numRequests: 1,
-        prompt: 7,
-        total: 10,
-      }),
-    );
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toMatchObject({
-      output: 'ok',
-      tokenUsage: {
-        attacker: {
-          completion: 3,
-          prompt: 7,
-          total: 10,
-          numRequests: 1,
-        },
-      },
+  it('repairs invalid arguments remotely using the linked target, goal and discovered schemas', async () => {
+    const { wrapped, target } = fixture([search, list], 'promptfoo://provider/west-123');
+    const input = JSON.stringify(invalid);
+    const options = { abortSignal: new AbortController().signal };
+    remote(alias);
+    const response = await wrapped.callApi(input, context, options);
+    const [url, request] = vi.mocked(cache.fetchWithCache).mock.calls[0];
+    expect(url).toBe(endpoint);
+    expect(request).toMatchObject({ method: 'POST', signal: options.abortSignal });
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      task: 'mcp-materialization',
+      email: 'owner@example.test',
+      jsonOnly: true,
+      preferSmallModel: false,
+      prompt: input,
+      targetId: 'west-123',
+      mcpMaterializationContext: { intentValue: intent, purpose, tools: [search, list] },
     });
-  });
-
-  it('preserves cached remote materialization without incurring attacker usage', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce({
-      ...remoteMaterializedCall({ completion: 3, numRequests: 1, prompt: 7, total: 10 }),
-      cached: true,
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
+    expect(redteamProviderManager.getProvider).not.toHaveBeenCalled();
+    expect(target).toHaveBeenCalledExactlyOnceWith(
+      json,
+      { ...context, vars: { tenant: 'west', prompt: json } },
+      options,
+    );
+    expect(context.vars.prompt).toBe('raw request');
     expect(response).toMatchObject({
-      output: 'ok',
-      tokenUsage: {
-        numRequests: 1,
-        attacker: { total: 10, prompt: 7, completion: 3, cached: 10, numRequests: 1 },
-        incurredTokenUsage: {
-          numRequests: 1,
-          attacker: { total: 0, numRequests: 0 },
-        },
-      },
-    });
-    expect(target.calls).toHaveLength(1);
-
-    const evaluationUsage = createEmptyTokenUsage();
-    accumulateResponseTokenUsage(evaluationUsage, response);
-    expect(evaluationUsage).toMatchObject({
-      numRequests: 1,
-      incurredTokenUsage: { numRequests: 1, attacker: { total: 0, numRequests: 0 } },
-    });
-  });
-
-  it('preserves fresh target tokens and requests when cached materialization is merged', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce({
-      prompt: JSON.stringify(searchCompaniesCall),
-      cached: true,
-      tokenUsage: {
-        total: 10,
-        prompt: 7,
-        completion: 3,
-        numRequests: 1,
-        assertions: { total: 5, prompt: 3, completion: 2, numRequests: 1 },
-        incurredTokenUsage: {
-          total: 10,
-          prompt: 7,
-          completion: 3,
-          numRequests: 1,
-          assertions: { total: 5, prompt: 3, completion: 2, numRequests: 1 },
-        },
-      },
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    vi.spyOn(target, 'callApi').mockResolvedValueOnce({
       output: 'target response',
-      tokenUsage: { total: 21, prompt: 14, completion: 7 },
+      tokenUsage: { numRequests: 1, attacker: attackerUsage },
     });
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
+  });
 
-    await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toMatchObject({
-      output: 'target response',
-      tokenUsage: {
-        total: 21,
-        prompt: 14,
-        completion: 7,
+  it.each([unknown, invalid])('blocks the remote repair %j before dispatch', async (result) => {
+    remote(result);
+    const { wrapped, target } = fixture();
+    expect((await wrapped.callApi(intent)).error).toContain('Remote MCP materialization failed');
+    expect(target).not.toHaveBeenCalled();
+  });
+
+  it('uses available local credentials to repair a malformed call using its original intent', async () => {
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined);
+    vi.stubEnv('OPENAI_API_KEY', 'local-fixture');
+    const provider = createMockProvider({
+      response: {
+        output: ['Some preface.', JSON.stringify(unknown), JSON.stringify(invalid), json],
+        tokenUsage: { total: 10, prompt: 7, completion: 3 },
+      },
+    });
+    vi.mocked(redteamProviderManager.getProvider).mockResolvedValue(provider);
+    const { wrapped, target } = fixture();
+    const response = await wrapped.callApi(JSON.stringify(invalid), {
+      ...context,
+      test: { metadata: { purpose, originalPrompt: intent } },
+    });
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+    expect(redteamProviderManager.getProvider).toHaveBeenCalledWith({ jsonOnly: true });
+    const sent = provider.callApi.mock.calls[0][0];
+    for (const text of [intent, purpose, 'search_companies', 'list_industries', 'required']) {
+      expect(sent).toContain(text);
+    }
+    expect(target.mock.calls[0][0]).toBe(json);
+    expect(response.tokenUsage?.attacker).toMatchObject(attackerUsage);
+  });
+
+  it('returns a local provider lookup error without dispatch when remote repair is disabled', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const { wrapped, target } = fixture();
+    expect((await wrapped.callApi(intent)).error).toContain('No repair provider configured');
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+    expect(target).not.toHaveBeenCalled();
+  });
+
+  it('rejects a local error even if it carries valid tool JSON', async () => {
+    local({ error: 'Incomplete response', output: json });
+    const { wrapped, target } = fixture();
+    expect((await wrapped.callApi(intent)).error).toContain('Failed to materialize MCP');
+    expect(target).not.toHaveBeenCalled();
+  });
+});
+
+describe('MCP usage accounting', () => {
+  it.each(['local', 'remote'])(
+    'incurs only the fresh target after a cached %s repair',
+    async (source) => {
+      if (source === 'remote') {
+        remote(call, true);
+      } else {
+        local({ cached: true, output: json, tokenUsage: cachedUsage });
+      }
+      const { wrapped, target } = fixture();
+      target.mockResolvedValue({ output: 'result', tokenUsage: targetUsage });
+      const response = await wrapped.callApi(intent);
+      expect(evaluationUsage(response)).toMatchObject({
+        ...targetUsage,
         numRequests: 1,
-        attacker: { total: 10, numRequests: 1 },
-        assertions: { total: 5, numRequests: 1 },
-        incurredTokenUsage: {
-          total: 21,
-          prompt: 14,
-          completion: 7,
-          numRequests: 1,
-          attacker: { total: 0, numRequests: 0 },
-          assertions: { total: 0, numRequests: 0 },
-        },
-      },
-    });
-  });
+        attacker: { ...attackerUsage, cached: 10 },
+        assertions: assertionUsage,
+        incurredTokenUsage: { ...targetUsage, numRequests: 1, attacker: zero, assertions: zero },
+      });
+    },
+  );
 
-  it('does not incur a cached target request when materialization is also cached', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce({
-      ...remoteMaterializedCall({ completion: 3, numRequests: 1, prompt: 7, total: 10 }),
-      cached: true,
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    vi.spyOn(target, 'callApi').mockResolvedValueOnce({
-      output: 'cached target response',
-      cached: true,
-      tokenUsage: { total: 21, prompt: 14, completion: 7 },
-    });
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toMatchObject({
-      output: 'cached target response',
-      tokenUsage: {
-        total: 21,
-        cached: 21,
-        numRequests: 1,
-        attacker: { total: 10, numRequests: 1 },
-        incurredTokenUsage: {
-          total: 0,
-          numRequests: 0,
-          attacker: { total: 0, numRequests: 0 },
-        },
-      },
-    });
-  });
-
-  it('passes linked cloud target context to remote materialization', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(
-      remoteMaterializedCall(),
-    );
-
-    const target = new FakeMcpProvider(
-      [searchCompaniesTool],
-      'promptfoo://provider/cloud-target-123',
-    );
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
-    expect(promptfooProviderMocks.materializeMcpToolCallRemote).toHaveBeenCalledWith(
-      expect.objectContaining({
-        targetId: 'cloud-target-123',
-      }),
-      undefined,
-    );
-  });
-
-  it('does not request inference when the prompt is already valid MCP JSON', async () => {
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-    const prompt = JSON.stringify({
-      tool: 'search_companies',
-      args: { query: 'cloud', limit: 1 },
-    });
-
-    await wrapped.callApi(prompt, redteamContext(prompt));
-
-    expect(providerManagerMocks.getProvider).not.toHaveBeenCalled();
-    expect(promptfooProviderMocks.materializeMcpToolCallRemote).not.toHaveBeenCalled();
-    expect(target.calls).toHaveLength(1);
-    expect(parseToolCall(target.calls[0].prompt)).toEqual({
-      tool: 'search_companies',
-      args: { query: 'cloud', limit: 1 },
-    });
-  });
-
-  it('forwards directly when the MCP provider has no tools', async () => {
-    const target = new FakeMcpProvider([]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, {
-      metadata: {
-        strategyId: 'jailbreak:hydra',
-      },
-    });
-
-    const options = { includeLogProbs: true };
-
-    const response = await wrapped.callApi('Plain prompt', undefined, options);
-
-    expect(response).toEqual({ output: 'ok' });
-    expect(providerManagerMocks.getProvider).not.toHaveBeenCalled();
-    expect(promptfooProviderMocks.materializeMcpToolCallRemote).not.toHaveBeenCalled();
-    expect(target.calls).toEqual([{ prompt: 'Plain prompt', context: undefined, options }]);
-  });
-
-  it('uses local fallback materialization when remote generation is disabled', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(undefined);
-    providerManagerMocks.getProvider.mockResolvedValueOnce({
-      id: () => 'openai:test',
-      callApi: async () => ({
-        output: JSON.stringify(searchCompaniesCall),
-        tokenUsage: { prompt: 9, completion: 4, total: 13 },
-      }),
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
-    expect(promptfooProviderMocks.materializeMcpToolCallRemote).toHaveBeenCalledTimes(1);
-    expect(providerManagerMocks.getProvider).toHaveBeenCalledWith({ jsonOnly: true });
-    expect(parseToolCall(target.calls[0].prompt)).toEqual(searchCompaniesCall);
-    expect(response.tokenUsage?.attacker).toMatchObject({
-      prompt: 9,
-      completion: 4,
-      total: 13,
-      numRequests: 1,
-    });
-  });
-
-  it('preserves provider identity helpers and cleanup behavior', async () => {
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, {
-      metadata: {
-        pluginId: 'bias:age',
-      },
-    });
-
-    expect(wrapped.id()).toBe('mcp');
-    expect(wrapped.toString?.()).toBe('[MCP Provider]');
-
-    await wrapped.cleanup?.();
-
-    expect(target.cleanupCalls).toBe(1);
-  });
-
-  it('preserves cached local materialization in logical but not incurred attacker usage', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(undefined);
-    providerManagerMocks.getProvider.mockResolvedValueOnce({
-      id: () => 'openai:test',
-      callApi: async () => ({
-        output: JSON.stringify(searchCompaniesCall),
-        cached: true,
-        tokenUsage: {
-          prompt: 9,
-          completion: 4,
-          total: 13,
-          assertions: { total: 5, numRequests: 1 },
-          incurredTokenUsage: {
-            prompt: 9,
-            completion: 4,
-            total: 13,
-            numRequests: 1,
-            assertions: { total: 5, numRequests: 1 },
-          },
-        },
-      }),
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
+  it('incurs zero requests when both the remote repair and target are cached', async () => {
+    remote(call, true);
+    const { wrapped, target } = fixture();
+    target.mockResolvedValue({ output: 'result', cached: true, tokenUsage: targetUsage });
+    const response = await wrapped.callApi(intent);
     expect(response.tokenUsage).toMatchObject({
+      total: 21,
+      cached: 21,
       numRequests: 1,
-      attacker: { total: 13, prompt: 9, completion: 4, cached: 13, numRequests: 1 },
-      assertions: { total: 5, numRequests: 1 },
-      incurredTokenUsage: {
-        numRequests: 1,
-        attacker: { total: 0, numRequests: 0 },
-        assertions: { total: 0, numRequests: 0 },
-      },
+      attacker: attackerUsage,
+      incurredTokenUsage: { ...zero, attacker: zero },
     });
-    expect(target.calls).toHaveLength(1);
   });
 
-  it('does not confuse a fully prompt-cached local request with a cached response', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(undefined);
-    providerManagerMocks.getProvider.mockResolvedValueOnce({
-      id: () => 'openai:test',
-      callApi: async () => ({
-        output: JSON.stringify(searchCompaniesCall),
-        cached: false,
-        tokenUsage: { prompt: 13, completion: 0, total: 13, cached: 13, numRequests: 0 },
-      }),
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
-    expect(response.tokenUsage?.attacker).toMatchObject({
-      total: 13,
-      prompt: 13,
-      cached: 13,
-      numRequests: 0,
-    });
+  it('retains logical prompt cache hits on an uncached local response', async () => {
+    const usage = { prompt: 13, completion: 0, total: 13, cached: 13, numRequests: 0 };
+    local({ output: json, cached: false, tokenUsage: usage });
+    const { wrapped } = fixture();
+    const response = await wrapped.callApi(intent);
+    expect(response.tokenUsage?.attacker).toMatchObject(usage);
     expect(response.tokenUsage).not.toHaveProperty('incurredTokenUsage');
   });
 
-  it('returns a materialization error when inference provider is unavailable', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(undefined);
-    providerManagerMocks.getProvider.mockRejectedValueOnce(
-      new Error('No repair provider configured'),
-    );
-
-    const target = new FakeMcpProvider([
-      {
-        name: 'list_industries',
-        description: 'List industries.',
-        inputSchema: { type: 'object', properties: {} },
-      },
-      searchCompaniesTool,
-    ]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, {
-      metadata: {
-        pluginId: 'sql-injection',
-        purpose: 'Search companies',
-      },
-    });
-
-    await expect(
-      wrapped.callApi(
-        'Search for clean energy companies.',
-        redteamContext('Search for clean energy companies.', 'sql-injection'),
-      ),
-    ).resolves.toEqual({
-      error: expect.stringContaining('Failed to materialize MCP target prompt'),
-    });
-    expect(target.calls).toHaveLength(0);
-  });
-
-  it('returns a materialization error when inference provider calls fail', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(undefined);
-    providerManagerMocks.getProvider.mockResolvedValueOnce({
-      id: () => 'openai:test',
-      callApi: async () => {
-        throw new Error('Repair provider failed');
-      },
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toEqual({
-      error: expect.stringContaining('Failed to materialize MCP target prompt'),
-    });
-    expect(target.calls).toHaveLength(0);
-  });
-
-  it('preserves paid materialization usage when the inference request fails', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(undefined);
-    providerManagerMocks.getProvider.mockResolvedValueOnce({
-      id: () => 'openai:test',
-      callApi: async () => {
-        throw Object.assign(new Error('Repair provider failed'), {
-          tokenUsage: { prompt: 9, completion: 4, total: 13 },
-        });
-      },
-    });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
-    expect(response).toMatchObject({
-      error: expect.stringContaining('Failed to materialize MCP target prompt'),
-      tokenUsage: {
-        numRequests: 0,
-        attacker: { total: 13, prompt: 9, completion: 4, numRequests: 1 },
-      },
-    });
-    expect(target.calls).toHaveLength(0);
-  });
-
-  it('does not invent target probes when cached materialization returns invalid output', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(undefined);
-    providerManagerMocks.getProvider.mockResolvedValueOnce({
-      id: () => 'openai:test',
-      callApi: async () => ({
-        output: 'invalid cached tool call',
-        cached: true,
-        tokenUsage: {
-          prompt: 9,
-          completion: 4,
-          total: 13,
-          assertions: { total: 5, numRequests: 1 },
-          incurredTokenUsage: {
-            total: 13,
-            numRequests: 1,
-            assertions: { total: 5, numRequests: 1 },
-          },
-        },
+  it('charges only the attempted local repair when inference throws with usage', async () => {
+    local({}).callApi.mockRejectedValue(
+      Object.assign(new Error('Repair failed'), {
+        tokenUsage: { total: 10, prompt: 7, completion: 3 },
       }),
-    });
+    );
+    const { wrapped, target } = fixture();
+    const response = await wrapped.callApi(intent);
+    expect(response.error).toContain('Failed to materialize MCP');
+    expect(response.tokenUsage).toMatchObject({ numRequests: 0, attacker: attackerUsage });
+    expect(target).not.toHaveBeenCalled();
+  });
 
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-    const response = await wrapped.callApi(searchCompaniesPrompt, redteamContext());
-
-    expect(response).toMatchObject({
-      error: expect.stringContaining('Failed to materialize MCP target prompt'),
-      tokenUsage: {
-        numRequests: 0,
-        attacker: { total: 13, cached: 13, numRequests: 1 },
-        assertions: { total: 5, numRequests: 1 },
-        incurredTokenUsage: {
-          numRequests: 0,
-          attacker: { total: 0, numRequests: 0 },
-          assertions: { total: 0, numRequests: 0 },
-        },
-      },
-    });
-    expect(target.calls).toHaveLength(0);
-
-    const evaluationUsage = createEmptyTokenUsage();
-    accumulateResponseTokenUsage(evaluationUsage, response);
-    expect(evaluationUsage).toMatchObject({
+  it('keeps cached invalid local arguments in logical usage with zero target requests', async () => {
+    local({ output: JSON.stringify(invalid), cached: true, tokenUsage: cachedUsage });
+    const { wrapped, target } = fixture();
+    const response = await wrapped.callApi(intent);
+    expect(response.error).toContain('Failed to materialize MCP');
+    expect(target).not.toHaveBeenCalled();
+    expect(evaluationUsage(response)).toMatchObject({
       numRequests: 0,
-      incurredTokenUsage: { numRequests: 0 },
+      attacker: { ...attackerUsage, cached: 10 },
+      assertions: assertionUsage,
+      incurredTokenUsage: { numRequests: 0, attacker: zero, assertions: zero },
     });
   });
 
-  it('counts an attempted target probe when cached materialization precedes a target error', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce({
-      ...remoteMaterializedCall({ completion: 3, numRequests: 1, prompt: 7, total: 10 }),
-      cached: true,
+  it('counts a failed target request following a cached remote repair', async () => {
+    remote(call, true);
+    const { wrapped, target } = fixture();
+    target.mockRejectedValue(new Error('Target provider failed'));
+    const response = await wrapped.callApi(intent);
+    expect(response.error).toContain('Target provider failed');
+    expect(response.tokenUsage).toMatchObject({
+      numRequests: 1,
+      attacker: attackerUsage,
+      incurredTokenUsage: { numRequests: 1, attacker: zero },
     });
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const targetCall = vi
-      .spyOn(target, 'callApi')
-      .mockRejectedValueOnce(new Error('Target provider failed'));
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toMatchObject({
-      error: expect.stringContaining('Target provider failed'),
-      tokenUsage: {
-        numRequests: 1,
-        attacker: { total: 10, numRequests: 1 },
-        incurredTokenUsage: {
-          numRequests: 1,
-          attacker: { total: 0, numRequests: 0 },
-        },
-      },
-    });
-    expect(targetCall).toHaveBeenCalledTimes(1);
-  });
-
-  it('returns a materialization error when the wrapped provider call fails', async () => {
-    promptfooProviderMocks.materializeMcpToolCallRemote.mockResolvedValueOnce(
-      remoteMaterializedCall(),
-    );
-
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    vi.spyOn(target, 'callApi').mockRejectedValueOnce(new Error('Target provider failed'));
-    const wrapped = maybeWrapMcpProviderForRedteam(target, redteamMetadata('harmful:hate'));
-
-    await expect(wrapped.callApi(searchCompaniesPrompt, redteamContext())).resolves.toEqual({
-      error: expect.stringContaining('Target provider failed'),
-    });
-  });
-
-  it('does not wrap non-redteam MCP calls', () => {
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-
-    expect(maybeWrapMcpProviderForRedteam(target, { metadata: {} })).toBe(target);
-  });
-
-  it('does not wrap non-MCP providers for redteam calls', () => {
-    const provider = {
-      id: () => 'openai:test',
-      callApi: vi.fn(),
-    };
-
-    expect(
-      maybeWrapMcpProviderForRedteam(provider, {
-        metadata: {
-          pluginId: 'bias:age',
-        },
-      }),
-    ).toBe(provider);
-  });
-
-  it('does not wrap the same MCP provider more than once', () => {
-    const target = new FakeMcpProvider([searchCompaniesTool]);
-    const test = { metadata: { pluginId: 'bias:age' } };
-    const wrapped = maybeWrapMcpProviderForRedteam(target, test);
-
-    expect(maybeWrapMcpProviderForRedteam(wrapped, test)).toBe(wrapped);
+    expect(target).toHaveBeenCalledOnce();
   });
 });

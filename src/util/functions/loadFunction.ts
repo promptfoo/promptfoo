@@ -7,6 +7,8 @@ import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
 import { isJavascriptFile, JAVASCRIPT_EXTENSIONS, parseFileUrl } from '../fileExtensions';
 
+export { localFilePath, parsePromptScriptPath } from '../fileExtensions';
+
 export { parseFileUrl };
 
 export const functionCache: Record<string, Function> = {};

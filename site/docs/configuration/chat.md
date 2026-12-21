@@ -306,9 +306,9 @@ This has the effect of including the conversation history _within_ the prompt co
 
 ## Using `storeOutputAs`
 
-The `storeOutputAs` option makes it possible to reference previous outputs in multi-turn conversations. When set, it records the LLM output as a variable that can be used in subsequent chats.
+Use `storeOutputAs` to save a provider output for later turns. It preserves the original value, including `0`, `false`, and the empty string. A missing or null output leaves the previous value in place.
 
-Stored output is treated as data. A `file://` path returned by the model is passed as literal text, including paths to local media. For a local attachment, declare the file in the test configuration. A provider that supports inline media can also consume the media bytes directly.
+Stored outputs cannot select local files. A returned `file://` URL stays literal unless the current test declares the exact same media URL under the stored variable name. For example, to use a local recording with `storeOutputAs: audio`, declare its URL in the next test's `vars.audio`. Providers that support inline media can also use a data URL directly.
 
 Here's an example:
 
