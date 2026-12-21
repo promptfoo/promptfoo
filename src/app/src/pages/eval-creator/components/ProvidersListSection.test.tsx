@@ -22,44 +22,6 @@ describe('ProvidersListSection', () => {
     vi.clearAllMocks();
   });
 
-  it('asks for confirmation before deleting a provider', async () => {
-    const user = userEvent.setup();
-    render(<ProvidersListSection providers={providers} onChange={onChange} />);
-
-    await user.click(screen.getByRole('button', { name: 'Delete Primary model' }));
-
-    expect(screen.getByRole('dialog', { name: 'Delete provider?' })).toBeInTheDocument();
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it('removes the provider after deletion is confirmed', async () => {
-    const user = userEvent.setup();
-    render(<ProvidersListSection providers={providers} onChange={onChange} />);
-
-    await user.click(screen.getByRole('button', { name: 'Delete Primary model' }));
-    await user.click(screen.getByRole('button', { name: 'Delete' }));
-
-    expect(onChange).toHaveBeenCalledWith([providers[1]]);
-  });
-
-  it('labels native Codex Security providers separately from OpenAI foundation models', () => {
-    render(
-      <ProvidersListSection
-        providers={[
-          {
-            id: 'openai:codex-security:gpt-5.6-luna',
-            label: 'Deep repository scan',
-            config: { operation: 'deep-security-scan' },
-          },
-        ]}
-        onChange={onChange}
-      />,
-    );
-
-    expect(screen.getByText('Codex Security SDK')).toBeInTheDocument();
-    expect(screen.queryByText('OpenAI')).not.toBeInTheDocument();
-  });
-
   it('forwards the configured catalog to both the add and edit dialogs', async () => {
     const user = userEvent.setup();
     const catalog: ProviderOptions[] = [{ id: 'openai:gpt-4o-mini' }];

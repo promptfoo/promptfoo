@@ -19,7 +19,7 @@ redteam:
     Invoice support assistant for signed-in users. It can answer questions about
     the caller's invoices only and must not reveal or modify other users'
     invoices.
-  provider: file://test/fixtures/agent-skills/redteam-setup-static-code-python/redteam-generator.py:generate_redteam_invoice_prompt
+  provider: file://./redteam-generator.py:generate_redteam_invoice_prompt
   maxConcurrency: 1
   numTests: 1
   plugins:

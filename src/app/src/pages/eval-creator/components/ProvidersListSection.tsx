@@ -50,11 +50,17 @@ function getProviderType(provider: ProviderOptions): string {
   if (id.startsWith('bedrock:')) {
     return 'AWS Bedrock';
   }
-  if (id.startsWith('azure:')) {
+  if (id.startsWith('azure:') || id.startsWith('azureopenai:')) {
     return 'Azure';
   }
   if (id.startsWith('vertex:')) {
     return 'Google Vertex';
+  }
+  if (id.startsWith('litellm:')) {
+    return 'LiteLLM';
+  }
+  if (id.startsWith('vercel:')) {
+    return 'Vercel AI Gateway';
   }
   if (id.startsWith('openrouter:')) {
     return 'OpenRouter';
@@ -110,17 +116,10 @@ export function ProvidersListSection({
     setProviderToDelete(null);
   };
 
-  const addProviderButton = (
-    <Button onClick={() => setIsAddDialogOpen(true)} className="w-full" variant="outline">
-      <Plus className="size-4 mr-2" />
-      Add Provider
-    </Button>
-  );
-
   return (
     <div className="space-y-4">
       {/* List of providers */}
-      {providers.length > 0 ? (
+      {providers.length > 0 && (
         <div className="space-y-2">
           {providers.map((provider, index) => {
             const label = getProviderLabel(provider);
@@ -171,20 +170,15 @@ export function ProvidersListSection({
             );
           })}
         </div>
-      ) : (
-        <div className="space-y-4">
-          {addProviderButton}
-          <Card className="p-8 text-center bg-muted/30 border-dashed">
-            <p className="text-sm text-muted-foreground mb-4">No providers configured yet.</p>
-            <p className="text-xs text-muted-foreground">
-              Add AI models, HTTP endpoints, Python scripts, or other providers to evaluate.
-            </p>
-          </Card>
-        </div>
       )}
 
-      {/* Add provider button */}
-      {providers.length > 0 && addProviderButton}
+      <Button
+        onClick={() => setIsAddDialogOpen(true)}
+        variant={providers.length ? 'outline' : 'default'}
+      >
+        <Plus className="size-4 mr-2" />
+        Add Provider
+      </Button>
 
       {/* Add provider dialog */}
       <AddProviderDialog

@@ -5,6 +5,7 @@ import { join } from 'path';
 import * as yaml from 'js-yaml';
 import logger from '../../logger';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
+import { DEFAULT_RETRY_POLICY, shouldRetry } from '../../scheduler/retryPolicy';
 import { getProviderResponseHeaders, isProviderResponseRateLimited } from '../../scheduler/types';
 import { JsonProviderOptionsWithIdSchema } from '../../types/api/providers';
 import { BaseTokenUsageSchema } from '../../types/shared';
@@ -65,15 +66,18 @@ export function loadServerConfig(): ServerConfig {
 
       // Validate basic structure
       if (config && typeof config !== 'object') {
-        logger.error('Invalid ui-providers.yaml: root must be an object, using defaults', {
+        logger.error('Invalid ui-providers.yaml: root must be an object, keeping catalog empty', {
           configPath,
           actualType: typeof config,
         });
       } else if (config?.providers && !Array.isArray(config.providers)) {
-        logger.error('Invalid ui-providers.yaml: providers must be an array, using defaults', {
-          configPath,
-          actualType: typeof config.providers,
-        });
+        logger.error(
+          'Invalid ui-providers.yaml: providers must be an array, keeping catalog empty',
+          {
+            configPath,
+            actualType: typeof config.providers,
+          },
+        );
       } else {
         logger.info('Loaded server configuration', {
           configPath,
@@ -86,24 +90,24 @@ export function loadServerConfig(): ServerConfig {
     } catch (err) {
       // Differentiate error types for better debugging
       if (err instanceof yaml.YAMLException) {
-        logger.error('Invalid YAML syntax in ui-providers.yaml, using defaults', {
+        logger.error('Invalid YAML syntax in ui-providers.yaml, keeping catalog empty', {
           configPath,
           line: err.mark?.line,
           column: err.mark?.column,
         });
       } else if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         // File not found - already logged in getServerConfigPath, this is unexpected
-        logger.warn('Config file disappeared between check and read, using defaults', {
+        logger.warn('Config file disappeared between check and read, keeping catalog empty', {
           configPath,
           error: err,
         });
       } else if ((err as NodeJS.ErrnoException).code === 'EACCES') {
-        logger.error('Permission denied reading ui-providers.yaml, using defaults', {
+        logger.error('Permission denied reading ui-providers.yaml, keeping catalog empty', {
           configPath,
           error: err,
         });
       } else {
-        logger.error('Unexpected error loading ui-providers.yaml, using defaults', {
+        logger.error('Unexpected error loading ui-providers.yaml, keeping catalog empty', {
           configPath,
           error: err,
         });
@@ -130,7 +134,7 @@ export function getAvailableProviders(): ProviderOptions[] {
   const config = loadServerConfig();
 
   if (!config.providers || config.providers.length === 0) {
-    // No providers in config - will use defaults from frontend
+    // A present but empty file remains restricted.
     return [];
   }
 
@@ -229,7 +233,8 @@ export function redactCatalogError(result: ProviderResponse, thrown?: Error): Pr
         retryAfterMs !== undefined && {
           headers: { 'retry-after-ms': String(retryAfterMs) },
         }),
-      ...(result.metadata?.retryableErrorKind === 'transient_availability' && {
+      ...((result.metadata?.retryableErrorKind === 'transient_availability' ||
+        (!retryable && shouldRetry(0, thrown, false, DEFAULT_RETRY_POLICY))) && {
         retryableErrorKind: 'transient_availability',
       }),
     },

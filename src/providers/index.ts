@@ -10,6 +10,7 @@ import {
   isCloudProvider,
   validateLinkedTargetId,
 } from '../util/cloud';
+import { providerDeclarations, publicCatalogReferences } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -20,8 +21,17 @@ import {
   UI_CATALOG_PROVIDER_PREFIX,
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
-import { sanitizeObject } from '../util/sanitizer';
+import {
+  isCredentialHeader,
+  isSecretEnvVarName,
+  isSecretField,
+  REDACTED,
+  sanitizeObject,
+} from '../util/sanitizer';
+import { getProviderEnvLayers, resolveProviderEnv } from './env';
 import { getProviderFactories, mergeProviderEnv } from './registry';
+import { shouldBustProviderCache } from './shared';
+import { hasWebSearchCapability } from './webSearchUtils';
 
 import type { EnvOverrides } from '../types/env';
 import type { LoadApiProviderContext, TestSuiteConfig } from '../types/index';
@@ -109,6 +119,84 @@ export async function loadApiProvider(
   );
 }
 
+function registerProviderDeclaration(
+  provider: ApiProvider,
+  ids: string[],
+  config?: Record<string, unknown>,
+  env?: ProviderOptions['env'],
+): void {
+  if (config) {
+    // Snapshot only defaults that the same adapter can reconstruct. The live
+    // config (including its nested headers) can change after loading.
+    const selector = provider.config?.apiKeyEnvar;
+    const defaultApiKeyEnvar =
+      typeof selector === 'string' && !Object.prototype.hasOwnProperty.call(config, 'apiKeyEnvar')
+        ? selector
+        : undefined;
+    const scopedApiKey =
+      defaultApiKeyEnvar &&
+      getProviderEnvLayers(env).some((layer) => layer?.[defaultApiKeyEnvar] !== undefined)
+        ? defaultApiKeyEnvar
+        : undefined;
+    const defaultKey = defaultApiKeyEnvar
+      ? resolveProviderEnv(env, [defaultApiKeyEnvar])?.value
+      : undefined;
+    const authoredHeaders = new Set(
+      Object.keys(config.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const defaultHeaders = new Map<string, string>();
+    for (const [name, value] of Object.entries(provider.config?.headers ?? {})) {
+      if (
+        typeof value === 'string' &&
+        !authoredHeaders.has(name.toLowerCase()) &&
+        (!isCredentialHeader(name, value) || value === defaultKey)
+      ) {
+        defaultHeaders.set(name, value);
+      }
+    }
+    providerDeclarations.set(provider, {
+      ids,
+      defaultApiKeyEnvar,
+      defaultHeaders,
+      scopedApiKey,
+    });
+  } else {
+    // Cloud resolution already registered the underlying adapter.
+    providerDeclarations.get(provider)?.ids.push(...ids);
+  }
+}
+
+// Preloaded providers are replayed from sanitized snapshots. Only a new
+// explicit credential can replace a redaction, never an ambient process key.
+function resolveReplayCredentials(
+  options: ProviderOptions = {},
+  env?: EnvOverrides,
+): ProviderOptions {
+  if (
+    Object.entries(options.config ?? {}).some(
+      ([key, value]) => value === REDACTED && isSecretField(key),
+    ) ||
+    Object.entries(options.config?.headers ?? {}).some(
+      ([key, value]) => value === REDACTED && isCredentialHeader(key, value),
+    )
+  ) {
+    throw new Error('Replace redacted provider credentials before replaying.');
+  }
+  let overrides = options.env;
+  for (const [key, value] of Object.entries(options.env ?? {})) {
+    if (value === REDACTED && isSecretEnvVarName(key)) {
+      const replacement = env?.[key];
+      if (!replacement || replacement === REDACTED) {
+        throw new Error(
+          'Supply the redacted provider credential in the evaluation environment before replaying.',
+        );
+      }
+      overrides = { ...overrides, [key]: replacement };
+    }
+  }
+  return overrides === options.env ? options : { ...options, env: overrides };
+}
+
 async function createUiCatalogProvider(
   reference: string,
   promptSelectors?: string[],
@@ -119,11 +207,15 @@ async function createUiCatalogProvider(
     throw new Error('Unknown configured provider. Select it again from the provider catalog.');
   }
   // The selected configuration, including its environment and endpoint, belongs to the server.
-  const provider = await loadApiProvider(selected.id, {
-    options: selected,
-    basePath: process.cwd(),
-    env: {},
-  }).catch(() => {
+  const providerId = selected.id;
+  const basePath = process.cwd();
+  const inCatalogScope = <T>(invoke: () => T): T =>
+    cliState.withEnvFileOverrides(undefined, () =>
+      cliState.withBasePath(basePath, () => cliState.withEnv(selected.env ?? {}, invoke)),
+    );
+  const provider = await inCatalogScope(() =>
+    loadApiProvider(providerId, { options: selected, basePath, env: {} }),
+  ).catch(() => {
     throw new Error('Could not initialize the selected provider catalog entry.');
   });
   async function callWithCatalogEnv<T extends ProviderResponse>(
@@ -131,8 +223,17 @@ async function createUiCatalogProvider(
     signal?: AbortSignal,
   ): Promise<T | ProviderResponse> {
     try {
-      const result = await cliState.withEnv(selected?.env ?? {}, invoke);
-      return result.error ? redactCatalogError(result) : result;
+      const result = await inCatalogScope(invoke);
+      if (result.error) {
+        return redactCatalogError(result);
+      }
+      // A server-side response transform may intentionally omit fields from the raw envelope.
+      if ('raw' in result) {
+        const publicResult = { ...result };
+        delete publicResult.raw;
+        return publicResult;
+      }
+      return result;
     } catch (error) {
       signal?.throwIfAborted();
       return redactCatalogError({}, error instanceof Error ? error : undefined);
@@ -148,8 +249,14 @@ async function createUiCatalogProvider(
     typeof rawRetries === 'string' && /^\d+$/.test(rawRetries.trim())
       ? Number(rawRetries)
       : rawRetries;
-  return {
+  const publicReference = (): ProviderOptions => ({
+    id: reference,
+    label: selected.label,
+    ...(promptSelectors && { prompts: [...promptSelectors] }),
+  });
+  const wrapper: ApiProvider = {
     id: () => reference,
+    toJSON: publicReference,
     ...(typeof maxRetries === 'number' &&
       Number.isSafeInteger(maxRetries) &&
       maxRetries >= 0 && {
@@ -183,21 +290,60 @@ async function createUiCatalogProvider(
     inputs: provider.inputs,
     getSessionId: provider.getSessionId?.bind(provider),
     getAudioInputFormat: provider.getAudioInputFormat?.bind(provider),
+    getImageInputFormat: provider.getImageInputFormat?.bind(provider),
+    hasWebSearchCapability: () => hasWebSearchCapability(provider),
     cleanup: provider.cleanup?.bind(provider),
     cleanupAfterEvaluation: provider.cleanupAfterEvaluation?.bind(provider),
     callApi(prompt, ctx, options) {
       const callContext = ctx && {
         ...ctx,
+        bustCache: shouldBustProviderCache(ctx),
         debug: false,
         prompt: { ...ctx.prompt, config: undefined },
       };
-      return callWithCatalogEnv(
-        () =>
-          provider.callApi(prompt, callContext, { ...options, protectCatalogCredentials: true }),
-        options?.abortSignal,
-      );
+      return callWithCatalogEnv(async () => {
+        const protectedOptions = { ...options, protectCatalogCredentials: true };
+        if (!provider.config?.copy_working_dir) {
+          return provider.callApi(prompt, callContext, protectedOptions);
+        }
+        // Create the copy privately. Neither the source directory nor its selection
+        // may come from the browser's row overrides or template variables.
+        const { createAgentWorkspaceForConfig } = await import('./agentWorkspace');
+        const { copy_working_dir, working_dir } = provider.config;
+        if (typeof working_dir !== 'string' || /\{[{%]/.test(working_dir)) {
+          throw new Error('Catalog workspaces require a fixed directory.');
+        }
+        const workspace = await createAgentWorkspaceForConfig(
+          { copy_working_dir, working_dir },
+          {},
+          options?.abortSignal,
+        );
+        if (!workspace) {
+          throw new Error('Catalog workspace unavailable.');
+        }
+        try {
+          return await provider.callApi(
+            prompt,
+            {
+              vars: {},
+              ...callContext,
+              prompt: {
+                raw: prompt,
+                label: prompt,
+                ...callContext?.prompt,
+                config: { working_dir: workspace.dir },
+              },
+            },
+            protectedOptions,
+          );
+        } finally {
+          await workspace.remove();
+        }
+      }, options?.abortSignal);
     },
   };
+  publicCatalogReferences.set(wrapper, publicReference);
+  return wrapper;
 }
 
 async function createApiProvider(
@@ -210,7 +356,8 @@ async function createApiProvider(
     return createUiCatalogProvider(providerPath, context.options?.prompts);
   }
 
-  const { options = {}, basePath, env } = context;
+  const { basePath, env } = context;
+  const options = resolveReplayCredentials(context.options, env);
 
   // Merge environment overrides: context.env (test suite level) is base,
   // options.env (provider-specific) takes precedence for per-provider customization
@@ -228,6 +375,10 @@ async function createApiProvider(
   // like {{ vars.* }} for per-test customization at callApi() time
   const renderedConfig = options.config ? renderTemplate(options.config) : undefined;
   const renderedId = options.id ? renderTemplate(options.id) : undefined;
+  const ids =
+    renderedId && renderedId !== renderedProviderPath
+      ? [renderedProviderPath, renderedId]
+      : [renderedProviderPath];
   const mergedEnv = mergeProviderEnv(
     { id: renderedProviderPath, config: renderedConfig },
     env,
@@ -260,6 +411,13 @@ async function createApiProvider(
     },
     env: mergedEnv,
   };
+
+  // Extra names from a saved evaluation are selectors only, never adapter settings.
+  const aliases = providerOptions.config.__promptfooProviderAliases;
+  if (Array.isArray(aliases)) {
+    ids.push(...aliases.filter((id) => typeof id === 'string'));
+    delete providerOptions.config.__promptfooProviderAliases;
+  }
 
   // Validate linkedTargetId if present (Promptfoo Cloud feature)
   if (providerOptions.config?.linkedTargetId) {
@@ -325,6 +483,7 @@ async function createApiProvider(
     // Preserve the target already fetched above for per-evaluation grading context.
     provider.config ??= {};
     provider.config.linkedTargetId ??= renderedProviderPath;
+    registerProviderDeclaration(provider, ids);
     return provider;
   }
 
@@ -391,6 +550,7 @@ async function createApiProvider(
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );
+      registerProviderDeclaration(ret, ids, renderedConfig ?? {}, mergedEnv);
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;

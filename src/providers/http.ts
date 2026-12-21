@@ -21,10 +21,7 @@ import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
-import {
-  createDecompressionInterceptor,
-  stripDecompressionHeaders,
-} from '../util/fetch/decompress';
+import { createDecompressionInterceptor } from '../util/fetch/decompress';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -59,6 +56,7 @@ import {
   type TransformResponseContext,
 } from './httpTransforms';
 import {
+  checkCatalogOrigin,
   getRequestTimeoutMs,
   type ToolFormat,
   transformToolChoice,
@@ -163,7 +161,7 @@ function preprocessSignatureAuthConfig(signatureAuth: any): any {
         if (certificateContent && !processedAuth.pfxContent) {
           processedAuth.pfxContent = certificateContent;
         }
-        if (certificatePassword && !processedAuth.pfxPassword) {
+        if (certificatePassword != null && processedAuth.pfxPassword == null) {
           processedAuth.pfxPassword = certificatePassword;
         }
         if (certificateFilename && !processedAuth.pfxPath) {
@@ -337,14 +335,19 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
   }
 }
 
-/**
- * Detects if a string is likely base64-encoded
- */
-function isBase64(str: string): boolean {
-  // Check for common base64 patterns
-  // Must be divisible by 4, only contain valid base64 chars, and optionally end with padding
-  const base64Regex = /^[A-Za-z0-9+/]*={0,2}$/;
-  return str.length % 4 === 0 && base64Regex.test(str) && str.length > 100;
+function decodeInlinePfx(pfx: string | Buffer): string | Buffer {
+  if (typeof pfx !== 'string') {
+    return pfx;
+  }
+  let binary: string;
+  try {
+    // atob accepts line breaks and omitted padding, and rejects stray characters.
+    binary = atob(pfx);
+  } catch {
+    // Leave raw strings for the TLS implementation to parse.
+    return pfx;
+  }
+  return Buffer.from(binary, 'latin1');
 }
 
 /**
@@ -516,11 +519,11 @@ export async function generateSignature(
         if (hasPfxPath || hasPfxContent) {
           // Check for PFX password in config first, then fallback to environment variable
           const pfxPassword =
-            signatureAuth.pfxPassword ||
-            signatureAuth.certificatePassword ||
+            signatureAuth.pfxPassword ??
+            signatureAuth.certificatePassword ??
             getEnvString('PROMPTFOO_PFX_PASSWORD');
 
-          if (!pfxPassword) {
+          if (pfxPassword == null) {
             throw new Error(
               'PFX certificate password is required. Provide it via config pfxPassword/certificatePassword or PROMPTFOO_PFX_PASSWORD environment variable',
             );
@@ -1619,22 +1622,8 @@ async function createHttpsAgent(
 
   // Load PFX certificate
   if (tlsConfig.pfx) {
-    // Handle inline PFX content
-    if (typeof tlsConfig.pfx === 'string') {
-      // Check if it's base64-encoded (common for embedding binary data in config files)
-      if (isBase64(tlsConfig.pfx)) {
-        tlsOptions.pfx = Buffer.from(tlsConfig.pfx, 'base64');
-        logger.debug(`[HTTP Provider] Using base64-encoded inline PFX certificate`);
-      } else {
-        // Assume it's already in the correct format
-        tlsOptions.pfx = tlsConfig.pfx;
-        logger.debug(`[HTTP Provider] Using inline PFX certificate`);
-      }
-    } else {
-      // It's already a Buffer
-      tlsOptions.pfx = tlsConfig.pfx;
-      logger.debug(`[HTTP Provider] Using inline PFX certificate buffer`);
-    }
+    tlsOptions.pfx = decodeInlinePfx(tlsConfig.pfx);
+    logger.debug(`[HTTP Provider] Using inline PFX certificate`);
   } else if (pfxResult) {
     tlsOptions.pfx = pfxResult.contents;
     logger.debug(`[HTTP Provider] Loaded PFX certificate from ${pfxResult.resolved}`);
@@ -1668,14 +1657,9 @@ async function createHttpsAgent(
 
   logger.debug(`[HTTP Provider] Creating HTTPS agent with TLS configuration`);
 
-  // Compose the decompress interceptor like the shared pooled agents do — on
-  // Node 26 undici no longer auto-decompresses, so without this a gzip/br
-  // response body comes back to callers as raw compressed bytes.
   return new Agent({
     connect: tlsOptions,
-  })
-    .compose(createDecompressionInterceptor())
-    .compose(stripDecompressionHeaders());
+  }).compose(createDecompressionInterceptor());
 }
 
 export class HttpProvider implements ApiProvider {
@@ -1738,13 +1722,6 @@ export class HttpProvider implements ApiProvider {
 
     if (this.config.request) {
       this.config.request = maybeLoadFromExternalFile(this.config.request) as string;
-    } else {
-      invariant(
-        this.config.body || this.config.multipart || this.config.method === 'GET',
-        `Expected HTTP provider ${this.url} to have a config containing {body}, but instead got ${safeJsonStringify(
-          this.config,
-        )}`,
-      );
     }
 
     // Process body to resolve file:// references
@@ -1793,6 +1770,7 @@ export class HttpProvider implements ApiProvider {
 
   private async refreshOAuthTokenIfNeeded(
     vars: Record<string, any> = {},
+    protectCatalogCredentials?: boolean,
   ): Promise<CachedAuthToken> {
     if (!this.config.auth || this.config.auth.type !== 'oauth') {
       logger.debug('[HTTP Provider Auth]: No OAuth auth configured');
@@ -1828,6 +1806,7 @@ export class HttpProvider implements ApiProvider {
               : undefined,
           }
         : baseConfig;
+    checkCatalogOrigin(this.config.auth.tokenUrl, oauthConfig.tokenUrl, protectCatalogCredentials);
     const cacheKey = getOAuthTokenCacheKey(oauthConfig);
     const cachedToken = this.getValidCachedToken(cacheKey);
     if (cachedToken) {
@@ -1837,7 +1816,7 @@ export class HttpProvider implements ApiProvider {
 
     logger.debug('[HTTP Provider Auth]: Starting or waiting for OAuth token refresh');
     return this.refreshTokenWithLock(cacheKey, () =>
-      this.performTokenRefresh(oauthConfig, cacheKey),
+      this.performTokenRefresh(oauthConfig, cacheKey, protectCatalogCredentials),
     );
   }
 
@@ -1852,6 +1831,7 @@ export class HttpProvider implements ApiProvider {
       password?: string;
     },
     cacheKey: string,
+    protectCatalogCredentials?: boolean,
   ): Promise<CachedAuthToken> {
     try {
       // Prepare the token request body
@@ -1885,6 +1865,7 @@ export class HttpProvider implements ApiProvider {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: tokenRequestBody.toString(),
+        ...(protectCatalogCredentials && { redirect: 'error' }),
       };
 
       if (httpsAgent) {
@@ -2137,7 +2118,10 @@ export class HttpProvider implements ApiProvider {
    * @param vars - Variables including potential sessionId from context
    * @returns The session ID to use, or undefined if no session endpoint is configured
    */
-  private async resolveSessionId(vars: Record<string, any>): Promise<string | undefined> {
+  private async resolveSessionId(
+    vars: Record<string, any>,
+    protectCatalogCredentials?: boolean,
+  ): Promise<string | undefined> {
     if (!this.config.session || !this.sessionEndpointParser) {
       return undefined;
     }
@@ -2154,7 +2138,7 @@ export class HttpProvider implements ApiProvider {
 
     // Otherwise, fetch a new session from the endpoint
     logger.debug('[HTTP Provider Session]: Fetching new session from endpoint');
-    const newSessionId = await this.fetchSessionFromEndpoint(vars);
+    const newSessionId = await this.fetchSessionFromEndpoint(vars, protectCatalogCredentials);
     this.fetchedSessions.add(newSessionId);
     logger.debug(`[HTTP Provider Session]: Fetched new session: ${newSessionId}`);
     return newSessionId;
@@ -2163,7 +2147,10 @@ export class HttpProvider implements ApiProvider {
   /**
    * Fetches a session ID from the configured session endpoint.
    */
-  private async fetchSessionFromEndpoint(vars: Record<string, any>): Promise<string> {
+  private async fetchSessionFromEndpoint(
+    vars: Record<string, any>,
+    protectCatalogCredentials?: boolean,
+  ): Promise<string> {
     invariant(this.config.session, 'Session config should be defined');
     invariant(this.sessionEndpointParser, 'Session endpoint parser should be defined');
 
@@ -2196,6 +2183,7 @@ export class HttpProvider implements ApiProvider {
       }
     }
 
+    checkCatalogOrigin(sessionConfig.url, url, protectCatalogCredentials, headers);
     const method = sessionConfig.method || 'POST';
 
     logger.debug(`[HTTP Provider Session]: Calling session endpoint ${method} ${sanitizeUrl(url)}`);
@@ -2206,6 +2194,7 @@ export class HttpProvider implements ApiProvider {
     const fetchOptions: any = {
       method,
       headers,
+      ...(protectCatalogCredentials && { redirect: 'error' }),
     };
 
     if (body) {
@@ -2312,7 +2301,7 @@ export class HttpProvider implements ApiProvider {
         }
       } catch {
         logger.warn(
-          `[HTTP Provider] Content-Type is application/json, but body is a string. This is likely to cause unexpected results. It should be an object or array. Body: ${body} headers: ${safeJsonStringify(headers)}`,
+          '[HTTP Provider] Content-Type is application/json, but body is a string. This is likely to cause unexpected results. It should be an object or array.',
         );
       }
     }
@@ -2419,7 +2408,10 @@ export class HttpProvider implements ApiProvider {
     } as Record<string, any>;
 
     if (this.config.auth?.type === 'oauth') {
-      const authToken = await this.refreshOAuthTokenIfNeeded(vars);
+      const authToken = await this.refreshOAuthTokenIfNeeded(
+        vars,
+        options?.protectCatalogCredentials,
+      );
 
       if (hasOwnProperty(vars, 'token')) {
         logger.warn(
@@ -2464,7 +2456,10 @@ export class HttpProvider implements ApiProvider {
 
     // Resolve session ID from session endpoint if configured
     if (this.config.session) {
-      const resolvedSessionId = await this.resolveSessionId(vars);
+      const resolvedSessionId = await this.resolveSessionId(
+        vars,
+        options?.protectCatalogCredentials,
+      );
       if (resolvedSessionId) {
         vars.sessionId = resolvedSessionId;
       }
@@ -2474,7 +2469,8 @@ export class HttpProvider implements ApiProvider {
       return this.callApiWithRawRequest(vars, context, options);
     }
 
-    const defaultHeaders = this.getDefaultHeaders(this.config.body);
+    const body = this.config.body === '' ? undefined : this.config.body;
+    const defaultHeaders = this.getDefaultHeaders(body);
     const headers = await this.getHeaders(defaultHeaders, vars);
 
     // Add W3C Trace Context headers if provided
@@ -2489,7 +2485,7 @@ export class HttpProvider implements ApiProvider {
     if (this.config.multipart) {
       removeMultipartContentType(headers);
     } else {
-      this.validateContentTypeAndBody(headers, this.config.body);
+      this.validateContentTypeAndBody(headers, body);
     }
 
     // Transform prompt using request transform
@@ -2503,14 +2499,10 @@ export class HttpProvider implements ApiProvider {
         vars,
       ),
       headers,
-      body: this.config.multipart
-        ? undefined
-        : determineRequestBody(
-            contentTypeIsJson(headers),
-            transformedPrompt,
-            this.config.body,
-            vars,
-          ),
+      body:
+        body === undefined
+          ? undefined
+          : determineRequestBody(contentTypeIsJson(headers), transformedPrompt, body, vars),
       queryParams: (() => {
         const baseQueryParams = this.config.queryParams
           ? Object.fromEntries(
@@ -2543,6 +2535,7 @@ export class HttpProvider implements ApiProvider {
 
     // Template the base URL first, then construct URL with query parameters
     let url = renderedConfig.url as string;
+    checkCatalogOrigin(this.url, url, options?.protectCatalogCredentials, headers);
     if (renderedConfig.queryParams) {
       try {
         const urlObj = new URL(url);
@@ -2744,8 +2737,13 @@ export class HttpProvider implements ApiProvider {
     const protocol = this.url.startsWith('https') || this.config.useHttps ? 'https' : 'http';
     const origin = new URL(`${protocol}://${parsedRequest.headers.host}`);
     const rawTarget = new URL(parsedRequest.url, origin);
-    if (options?.protectCatalogCredentials && rawTarget.origin !== origin.origin) {
-      return { error: 'The raw request target must use the configured host.' };
+    if (options?.protectCatalogCredentials) {
+      // The rendered Host can itself contain caller data. Pin it to the literal catalog header.
+      const headers = normalizeHttpLineEndings(this.config.request.trim()).split('\r\n\r\n', 1)[0];
+      const host = /^Host:[ \t]*([^\r\n]+)/im.exec(headers)?.[1].trim();
+      if (!host || host !== parsedRequest.headers.host || rawTarget.origin !== origin.origin) {
+        return { error: 'The raw request target must use the configured host.' };
+      }
     }
     let url = rawTarget.toString();
 
@@ -2968,19 +2966,6 @@ export class HttpProvider implements ApiProvider {
   }
 
   /**
-   * Extracts completion text from parsed output with fallback to raw text
-   */
-  private getCompletionText(parsedOutput: any, rawText: string): string {
-    if (typeof parsedOutput === 'string') {
-      return parsedOutput;
-    }
-    if (parsedOutput?.output && typeof parsedOutput.output === 'string') {
-      return parsedOutput.output;
-    }
-    return rawText;
-  }
-
-  /**
    * Processes response and adds token estimation if enabled
    */
   private async processResponseWithTokenEstimation(
@@ -2999,15 +2984,16 @@ export class HttpProvider implements ApiProvider {
       typeof originalResponse.tokenUsage === 'object'
         ? (originalResponse.tokenUsage as Partial<TokenUsage>)
         : undefined;
+    const normalizedOutput = normalizeResponseTransformResult(parsedOutput);
     // Estimate tokens if enabled
     let estimatedTokenUsage: Partial<TokenUsage> | undefined;
     if (this.config.tokenEstimation?.enabled) {
       const promptText = typeof transformedPrompt === 'string' ? transformedPrompt : prompt;
-      const completionText = this.getCompletionText(parsedOutput, rawText);
+      const completionText =
+        typeof normalizedOutput.output === 'string' ? normalizedOutput.output : rawText;
       estimatedTokenUsage = await this.estimateTokenUsage(promptText, completionText);
     }
 
-    const normalizedOutput = normalizeResponseTransformResult(parsedOutput);
     const result = {
       ...ret,
       ...normalizedOutput,

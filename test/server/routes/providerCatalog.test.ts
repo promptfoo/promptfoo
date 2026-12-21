@@ -1,9 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { toSerializableProviderRef } from '../../../src/evaluator/resultProcessing';
 import { loadApiProvider } from '../../../src/providers';
 import { createApp } from '../../../src/server/server';
 import { setConfigDirectoryPath } from '../../../src/util/config/manage';
@@ -46,13 +47,29 @@ describe('UI provider catalog credentials', () => {
     redirectedHost = `127.0.0.1:${sinkAddress.port}`;
     directory = await mkdtemp(path.join(tmpdir(), 'provider-catalog-'));
     setConfigDirectoryPath(directory);
+    const source = path.join(directory, 'source');
+    await mkdir(source);
+    await writeFile(path.join(source, 'marker'), 'workspace');
     const fixtureModule = path.join(directory, 'fixture.cjs');
     await writeFile(
       fixtureModule,
       `module.exports = class {
       constructor(options) { this.config = options.config; }
       id() { return 'fixture'; }
-      async callApi() { return {
+      getImageInputFormat() { return 'google'; }
+      hasWebSearchCapability() { return true; }
+      async callApi(prompt, ctx) {
+        if (prompt === 'success') {
+          const dir = ctx.prompt.config.working_dir;
+          if (dir === this.config.working_dir || !require('node:fs').existsSync(dir + '/marker')) {
+            throw new Error('Missing isolated workspace');
+          }
+          return {output: !ctx.debug && ctx.bustCache ? 'refreshed' : 'stale', raw: 'synthetic-secret'};
+        }
+        if (prompt === 'reset') {
+          throw new Error('WebSocket request timed out after 500ms synthetic-secret');
+        }
+        return {
         error: 'synthetic-secret', tokenUsage: { total: 9, secret: 'synthetic-secret' },
         cost: 0.25, incurredCost: 0.125, cached: false,
         metadata: { http: { status: 429, headers: { 'retry-after': '2', authorization: 'synthetic-secret' } } },
@@ -95,9 +112,70 @@ describe('UI provider catalog credentials', () => {
               ].join('\r\n'),
             },
           },
-          { id: 'file://' + fixtureModule, label: 'Metered fixture', config: { maxRetries: '0' } },
+          {
+            id: 'file://' + fixtureModule,
+            label: 'Metered fixture',
+            config: { maxRetries: '0', copy_working_dir: true, working_dir: source },
+            inputs: { fixture: 'private input description' },
+            transform: 'output /* private transform */',
+          },
           'data:text/plain,fixture-private-catalog-payload',
           'vbscript:fixture-private-catalog-payload',
+          {
+            id: 'http',
+            label: 'Templated token endpoint',
+            config: {
+              url: target,
+              auth: {
+                type: 'oauth',
+                grantType: 'client_credentials',
+                tokenUrl: 'http://{{ hostname }}/token',
+                clientId: 'fixture',
+                clientSecret: 'private token',
+              },
+            },
+          },
+          {
+            id: 'http',
+            label: 'Templated session endpoint',
+            config: {
+              url: target,
+              session: {
+                url: 'http://{{ hostname }}/session',
+                headers: { Authorization: authorization },
+                responseParser: 'json.id',
+              },
+            },
+          },
+          {
+            id: 'http',
+            label: 'Templated origin',
+            config: { url: 'http://{{ hostname }}/', headers: { Authorization: authorization } },
+          },
+          {
+            id: 'websocket',
+            label: 'Templated socket',
+            config: {
+              url: 'ws://{{ hostname }}/',
+              headers: { Authorization: authorization },
+              messageTemplate: '{{ prompt }}',
+            },
+          },
+          {
+            id: 'http',
+            label: 'Templated virtual host',
+            config: {
+              url: target,
+              headers: { Host: '{{ hostname }}', Authorization: authorization },
+            },
+          },
+          {
+            id: 'http',
+            label: 'Templated Host',
+            config: {
+              request: `GET / HTTP/1.1\r\nHost: {{ hostname }}\r\nAuthorization: ${authorization}\r\n\r\n`,
+            },
+          },
         ],
       }),
     );
@@ -148,6 +226,12 @@ describe('UI provider catalog credentials', () => {
         { id: expect.stringMatching(/^ui-catalog:/), label: 'Metered fixture' },
         { id: expect.stringMatching(/^ui-catalog:/), label: 'Configured provider 4' },
         { id: expect.stringMatching(/^ui-catalog:/), label: 'Configured provider 5' },
+        { id: expect.stringMatching(/^ui-catalog:/), label: 'Templated token endpoint' },
+        { id: expect.stringMatching(/^ui-catalog:/), label: 'Templated session endpoint' },
+        { id: expect.stringMatching(/^ui-catalog:/), label: 'Templated origin' },
+        { id: expect.stringMatching(/^ui-catalog:/), label: 'Templated socket' },
+        { id: expect.stringMatching(/^ui-catalog:/), label: 'Templated virtual host' },
+        { id: expect.stringMatching(/^ui-catalog:/), label: 'Templated Host' },
       ],
     });
     expect(catalog.text).not.toContain(authorization);
@@ -224,6 +308,44 @@ describe('UI provider catalog credentials', () => {
       'The configured catalog provider could not complete the request.',
     );
     expect(rawResult.text).not.toContain(authorization);
+  });
+
+  it('prevents runtime variables from selecting the credential destination', async () => {
+    const catalog = await api.get('/api/providers').expect(200);
+    for (const { id } of catalog.body.data.providers.slice(5)) {
+      const provider = await loadApiProvider(id);
+      const result = await provider.callApi('hello', {
+        vars: { hostname: redirectedHost },
+        prompt: { raw: 'hello', label: 'hello' },
+      });
+      expect(result.error).toContain('could not complete');
+    }
+    expect(redirectedRequests).toEqual([]);
+  });
+
+  it('forwards grading capabilities and cache bypass without private response or debug data', async () => {
+    const catalog = await api.get('/api/providers').expect(200);
+    const provider = await loadApiProvider(catalog.body.data.providers[2].id);
+    expect(provider.getImageInputFormat?.()).toBe('google');
+    expect(provider.hasWebSearchCapability?.()).toBe(true);
+    const response = await provider.callApi('success', {
+      vars: {},
+      prompt: { raw: 'success', label: 'success', config: { working_dir: '/ignored' } },
+      debug: true,
+    });
+    expect(response).toEqual({ output: 'refreshed' });
+    const failure = await provider.callApi('reset');
+    expect(failure.metadata?.retryableErrorKind).toBe('transient_availability');
+    expect(JSON.stringify(failure)).not.toContain('synthetic-secret');
+  });
+
+  it('persists only public catalog references and user-selected prompts', async () => {
+    const catalog = await api.get('/api/providers').expect(200);
+    const entry = catalog.body.data.providers[2];
+    const provider = await loadApiProvider(entry.id, { options: { prompts: ['Visible'] } });
+    expect(provider.transform).toContain('private transform');
+    expect(JSON.parse(JSON.stringify(provider))).toEqual({ ...entry, prompts: ['Visible'] });
+    expect(toSerializableProviderRef(provider)).toEqual({ ...entry, prompts: ['Visible'] });
   });
 
   it('preserves safe failure accounting and retry settings for catalog calls', async () => {
