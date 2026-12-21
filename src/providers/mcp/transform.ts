@@ -76,6 +76,65 @@ export function transformMCPToolsToAnthropic(tools: MCPTool[]): Anthropic.Tool[]
   });
 }
 
+// Gemini's parameters schema drops $ref and definition tables. Inline named local
+// references before sanitizing, without changing the schema used by other providers.
+function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
+  if (!root.$defs && !root.definitions) {
+    return root;
+  }
+
+  const active = new Set<string>();
+  // Bound total expansion too: even an acyclic definition can reuse another many times.
+  let remaining = 128;
+
+  function visit(node: MCPToolInputSchema): MCPToolInputSchema {
+    if (!node || typeof node !== 'object' || Array.isArray(node) || (node !== root && node.$id)) {
+      return node;
+    }
+
+    const ref = node.$ref;
+    if (typeof ref === 'string') {
+      const match = /^#\/(\$defs|definitions)\/([\w.-]+)$/.exec(ref);
+      const table = match && root[match[1]];
+      if (!match || !table || !Object.hasOwn(table, match[2]) || active.has(ref)) {
+        return node;
+      }
+      // Don't replace schemas that impose sibling constraints alongside the reference.
+      if (Object.keys(node).some((key) => key !== '$ref' && key !== 'description')) {
+        return node;
+      }
+      const target = table[match[2]];
+      if (!target || typeof target !== 'object' || Array.isArray(target)) {
+        return node;
+      }
+      remaining--;
+      if (remaining < 0) {
+        return node;
+      }
+      active.add(ref);
+      const expanded = visit(target);
+      active.delete(ref);
+      return node.description === undefined
+        ? expanded
+        : { ...expanded, description: node.description };
+    }
+
+    const result = { ...node };
+    if (node.properties && typeof node.properties === 'object') {
+      result.properties = Object.fromEntries(
+        Object.entries(node.properties).map(([name, value]) => [name, visit(value)]),
+      );
+    }
+    if (node.items) {
+      result.items = visit(node.items);
+    }
+    return result;
+  }
+
+  const expanded = visit(root);
+  return remaining < 0 ? root : expanded;
+}
+
 export function transformMCPToolsToGoogle(tools: MCPTool[]): GoogleTool[] {
   const functionDeclarations: GoogleFunctionDeclaration[] = tools.map((tool) => {
     const schema: MCPToolInputSchema = tool.inputSchema;
@@ -86,7 +145,7 @@ export function transformMCPToolsToGoogle(tools: MCPTool[]): GoogleTool[] {
       // - Removes unsupported properties (additionalProperties, $schema, default, etc.)
       // - Converts types to uppercase (string → STRING)
       // - Recursively processes nested schemas
-      parameters = sanitizeSchemaForGemini(schema) as GoogleSchema;
+      parameters = sanitizeSchemaForGemini(inlineGoogleToolRefs(schema)) as GoogleSchema;
 
       // Ensure type is OBJECT at root level for function parameters
       if (!parameters.type) {

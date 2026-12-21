@@ -1,5 +1,51 @@
 import { describe, expect, it } from 'vitest';
-import { transformMCPConfigToClaudeCode } from '../../../src/providers/mcp/transform';
+import {
+  transformMCPConfigToClaudeCode,
+  transformMCPToolsToGoogle,
+} from '../../../src/providers/mcp/transform';
+
+describe('Google MCP tool references', () => {
+  it('stops at recursive, unresolved and external references without mutating the tool', () => {
+    const child = { $ref: '#/$defs/Node' };
+    const inputSchema = {
+      type: 'object',
+      properties: {
+        tree: child,
+        missing: { $ref: '#/$defs/Missing' },
+        remote: { $ref: 'https://example.org/schema#/$defs/Node' },
+      },
+      $defs: { Node: { type: 'object', properties: { child, value: { type: 'string' } } } },
+    };
+    const original = structuredClone(inputSchema);
+    const tools = transformMCPToolsToGoogle([{ name: 'read', description: 'Read', inputSchema }]);
+    expect(tools[0].functionDeclarations?.[0].parameters?.properties).toEqual({
+      tree: { type: 'OBJECT', properties: { child: {}, value: { type: 'STRING' } } },
+      missing: {},
+      remote: {},
+    });
+    expect(inputSchema).toEqual(original);
+  });
+
+  it('falls back to the original sanitizer for excessive fan-out', () => {
+    const leaf = { $ref: '#/$defs/Leaf' };
+    const inputSchema = {
+      type: 'object',
+      properties: { list: { $ref: '#/$defs/List' }, count: { type: 'integer' } },
+      $defs: {
+        List: {
+          type: 'object',
+          properties: Object.fromEntries(Array.from({ length: 500 }, (_, i) => [i, leaf])),
+        },
+        Leaf: { type: 'string' },
+      },
+    };
+    const tools = transformMCPToolsToGoogle([{ name: 'list', description: 'List', inputSchema }]);
+    expect(tools[0].functionDeclarations?.[0].parameters?.properties).toEqual({
+      list: {},
+      count: { type: 'INTEGER' },
+    });
+  });
+});
 
 describe('Claude Agent SDK MCP validation', () => {
   const url = 'https://h.example.com/mcp?token=secret';
