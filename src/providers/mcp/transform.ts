@@ -84,55 +84,69 @@ function inlineGoogleToolRefs(root: MCPToolInputSchema): MCPToolInputSchema {
   }
 
   const active = new Set<string>();
-  // Bound total expansion too: even an acyclic definition can reuse another many times.
-  let remaining = 128;
+  // Acyclic definitions can multiply in breadth or concatenate deeply nested schemas.
+  let expansions = 0;
+  let exceeded = false;
 
-  function visit(node: MCPToolInputSchema): MCPToolInputSchema {
-    if (!node || typeof node !== 'object' || Array.isArray(node) || (node !== root && node.$id)) {
+  function lookup(node: MCPToolInputSchema): MCPToolInputSchema | undefined {
+    const ref = node.$ref;
+    if (typeof ref !== 'string' || active.has(ref)) {
+      return;
+    }
+    const match = /^#\/(\$defs|definitions)\/([\w.-]+)$/.exec(ref);
+    const table = match && root[match[1]];
+    if (!match || !table || !Object.prototype.hasOwnProperty.call(table, match[2])) {
+      return;
+    }
+    // Don't replace schemas that impose sibling constraints alongside the reference.
+    if (Object.keys(node).some((key) => key !== '$ref' && key !== 'description')) {
+      return;
+    }
+    const target = table[match[2]];
+    return target && typeof target === 'object' && !Array.isArray(target) ? target : undefined;
+  }
+
+  function visit(node: MCPToolInputSchema, depth: number, local = true): MCPToolInputSchema {
+    if (exceeded || depth > 64) {
+      exceeded = true;
+      return node;
+    }
+    if (!node || typeof node !== 'object' || Array.isArray(node)) {
       return node;
     }
 
-    const ref = node.$ref;
-    if (typeof ref === 'string') {
-      const match = /^#\/(\$defs|definitions)\/([\w.-]+)$/.exec(ref);
-      const table = match && root[match[1]];
-      if (!match || !table || !Object.hasOwn(table, match[2]) || active.has(ref)) {
+    const inScope = local && (node === root || node.$id === undefined);
+    const target = inScope && lookup(node);
+    if (target) {
+      expansions++;
+      if (expansions > 128) {
+        exceeded = true;
         return node;
       }
-      // Don't replace schemas that impose sibling constraints alongside the reference.
-      if (Object.keys(node).some((key) => key !== '$ref' && key !== 'description')) {
-        return node;
-      }
-      const target = table[match[2]];
-      if (!target || typeof target !== 'object' || Array.isArray(target)) {
-        return node;
-      }
-      remaining--;
-      if (remaining < 0) {
-        return node;
-      }
-      active.add(ref);
-      const expanded = visit(target);
-      active.delete(ref);
+      active.add(node.$ref);
+      const expanded = visit(target, depth + 1);
+      active.delete(node.$ref);
       return node.description === undefined
         ? expanded
         : { ...expanded, description: node.description };
     }
 
+    // Still count nesting below a new resource or unhandled reference.
+    const descend = (child: MCPToolInputSchema) => visit(child, depth + 1, inScope && !node.$ref);
     const result = { ...node };
     if (node.properties && typeof node.properties === 'object') {
       result.properties = Object.fromEntries(
-        Object.entries(node.properties).map(([name, value]) => [name, visit(value)]),
+        Object.entries(node.properties).map(([name, value]) => [name, descend(value)]),
       );
     }
     if (node.items) {
-      result.items = visit(node.items);
+      result.items = descend(node.items);
     }
     return result;
   }
 
-  const expanded = visit(root);
-  return remaining < 0 ? root : expanded;
+  const expanded = visit(root, 0);
+  return exceeded ? root : expanded;
 }
 
 export function transformMCPToolsToGoogle(tools: MCPTool[]): GoogleTool[] {

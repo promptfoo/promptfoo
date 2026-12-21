@@ -11,6 +11,8 @@ describe('Google MCP tool references', () => {
       type: 'object',
       properties: {
         tree: child,
+        constrained: { ...child, type: 'string' },
+        scoped: { $id: 'nested', properties: { local: child } },
         missing: { $ref: '#/$defs/Missing' },
         remote: { $ref: 'https://example.org/schema#/$defs/Node' },
       },
@@ -20,10 +22,48 @@ describe('Google MCP tool references', () => {
     const tools = transformMCPToolsToGoogle([{ name: 'read', description: 'Read', inputSchema }]);
     expect(tools[0].functionDeclarations?.[0].parameters?.properties).toEqual({
       tree: { type: 'OBJECT', properties: { child: {}, value: { type: 'STRING' } } },
+      constrained: { type: 'STRING' },
+      scoped: { properties: { local: {} } },
       missing: {},
       remote: {},
     });
     expect(inputSchema).toEqual(original);
+  });
+
+  it('falls back for long expansions even with few references', () => {
+    const $defs: Record<string, unknown> = { Leaf: { type: 'string' } };
+    let ref = '#/$defs/Leaf';
+    for (let i = 0; i < 36; i++) {
+      $defs[`Level${i}`] = {
+        type: 'object',
+        properties: { children: { type: 'array', items: { $ref: ref } } },
+      };
+      ref = `#/$defs/Level${i}`;
+    }
+    const inputSchema = {
+      type: 'object',
+      properties: { label: { $ref: '#/$defs/Leaf' }, tree: { $ref: ref } },
+      $defs,
+    };
+    const tools = transformMCPToolsToGoogle([{ name: 'read', description: 'Read', inputSchema }]);
+    expect(tools[0].functionDeclarations?.[0].parameters?.properties).toEqual({
+      label: {},
+      tree: {},
+    });
+  });
+
+  it('counts depth inside a referenced schema that changes scope', () => {
+    let items: Record<string, unknown> = { type: 'string' };
+    for (let i = 0; i < 65; i++) {
+      items = { type: 'array', items };
+    }
+    const inputSchema = {
+      type: 'object',
+      properties: { list: { $ref: '#/$defs/List' } },
+      $defs: { List: { $id: 'nested', type: 'array', items } },
+    };
+    const tools = transformMCPToolsToGoogle([{ name: 'read', description: 'Read', inputSchema }]);
+    expect(tools[0].functionDeclarations?.[0].parameters?.properties).toEqual({ list: {} });
   });
 
   it('falls back to the original sanitizer for excessive fan-out', () => {
