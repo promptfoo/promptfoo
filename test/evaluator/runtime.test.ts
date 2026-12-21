@@ -1,35 +1,51 @@
-import './setup';
-
-import { randomUUID } from 'node:crypto';
-
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
 import {
   type InMemoryEvaluation,
   InMemoryEvaluationStore,
 } from '../../src/evaluator/inMemoryStore';
-import { runExtensionHook } from '../../src/evaluatorHelpers';
 import logger from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import { EvalEvaluationStore } from '../../src/node/evaluationStore';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
+import { providerRegistry } from '../../src/providers/providerRegistry';
 import { generatePrompts } from '../../src/suggestions';
-import { ResultFailureReason, type TestSuite } from '../../src/types/index';
+import { ResultFailureReason } from '../../src/types/index';
 import { promptYesNo } from '../../src/util/readline';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
-import { transform } from '../../src/util/transform';
 import { createEvaluateResult } from '../factories/eval';
-import { mockApiProvider, toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { createMockProvider } from '../factories/provider';
+import { toPrompt } from './helpers';
 
-import type { EvaluationStore, EvaluatorRuntime } from '../../src/evaluator/runtime';
-import type EvalResult from '../../src/models/evalResult';
-import type { ApiProvider, EvaluateResult, Prompt } from '../../src/types/index';
+import type { CompletedPrompt, Prompt, TestSuite } from '../../src/types/index';
 
 vi.mock('../../src/suggestions', () => ({ generatePrompts: vi.fn() }));
 vi.mock('../../src/util/readline', () => ({ promptYesNo: vi.fn() }));
+beforeAll(() => runDbMigrations());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+  cliState.resume = false;
+  cliState.retryMode = false;
+  delete cliState._retryErrorResultIds;
+});
+
+const echo = (label?: string) =>
+  createMockProvider({
+    id: 'echo',
+    label,
+    callApi: async (input) => ({ output: input }),
+  });
+const target = echo();
+const original = toPrompt('original');
+const authored = { raw: 'hello', label: 'shared', id: 'first' };
+const other = { ...authored, id: 'second' };
+const singleStep = () => ({ prompts: [original], providers: [target], tests: [{}] });
 
 function createResultWriter() {
   return {
@@ -38,1792 +54,652 @@ function createResultWriter() {
   };
 }
 
-function createRuntime(resultWriters = [createResultWriter()]): EvaluatorRuntime<Eval, EvalResult> {
-  return {
-    createEvaluationStore: vi.fn((evaluation) => new EvalEvaluationStore(evaluation)),
-    createResultWriters: vi.fn().mockReturnValue(resultWriters),
-  };
+function streaming(...additionalWriters: ReturnType<typeof createResultWriter>[]) {
+  const writer = createResultWriter();
+  const record = new Eval({ outputPath: 'results.jsonl' });
+  const createResultWriters = vi.fn(() => [writer, ...additionalWriters]);
+  const run = (options: Options = {}) =>
+    evaluate(singleStep(), record, options, {
+      createEvaluationStore: (evaluation: Eval) => new EvalEvaluationStore(evaluation),
+      createResultWriters,
+    });
+  return { writer, record, createResultWriters, run };
 }
 
-function createEvalRecord(): Eval {
-  return new Eval({ outputPath: 'results.jsonl' }, { id: randomUUID(), persisted: false });
-}
-
-function createInMemoryRuntime(
-  store: EvaluationStore<InMemoryEvaluation, EvaluateResult>,
-): EvaluatorRuntime<InMemoryEvaluation, EvaluateResult> {
-  return {
-    createEvaluationStore: vi.fn().mockReturnValue(store),
-    createResultWriters: vi.fn().mockReturnValue([]),
-  };
-}
-
-function createInMemoryEvaluation(overrides: Partial<InMemoryEvaluation> = {}): InMemoryEvaluation {
-  return {
+function memory(
+  prompts: CompletedPrompt[] = [],
+  persisted = true,
+  writers: ReturnType<typeof createResultWriter>[] = [],
+) {
+  const evaluation: InMemoryEvaluation = {
     id: 'in-memory-eval',
     config: {},
-    persisted: false,
-    prompts: [],
+    persisted,
+    prompts,
     results: [],
     vars: [],
     resultPersistenceFailed: false,
     finalResults: [],
     failedResults: [],
-    ...overrides,
   };
+  const store = new InMemoryEvaluationStore(evaluation);
+  const runtime = { createEvaluationStore: () => store, createResultWriters: vi.fn(() => writers) };
+  return { evaluation, store, runtime };
 }
 
-describeEvaluator('evaluator runtime ports', () => {
-  it.each([
-    { disableVarExpansion: false, expected: ['a!', 'b!'] },
-    { disableVarExpansion: true, expected: [['a!', 'b!']] },
-  ])(
-    'prepares current synthetic scenario signatures before selection (disable expansion: $disableVarExpansion)',
-    async ({ disableVarExpansion, expected }) => {
-      const evaluation = createInMemoryEvaluation();
-      vi.mocked(transform).mockImplementationOnce(async (_code, input) => {
-        const vars = input as { input: string[] };
-        return { ...vars, input: vars.input.map((value) => `${value}!`), added: 'current' };
-      });
-      const select = vi.fn(async (...args: unknown[]) => {
-        const signatures = args[2] as Array<{ test: { vars: { input: unknown; added: string } } }>;
-        expect(signatures?.[0]?.test).toMatchObject({
-          options: {
-            transformVars: '({ input: vars.input.map((value) => value + "!"), added: "current" })',
-          },
-        });
-        expect(signatures?.map(({ test }) => test.vars.input)).toEqual(expected);
-        expect(signatures?.map(({ test }) => test.vars.added)).toEqual(
-          expected.map(() => 'current'),
-        );
-        return [];
-      });
-      await evaluate(
-        {
-          providers: [mockApiProvider],
-          prompts: [toPrompt('Test {{input}}')],
-          tests: [],
-          defaultTest: {
-            options: {
-              transformVars:
-                '({ input: vars.input.map((value) => value + "!"), added: "current" })',
-            },
-          },
-          scenarios: [
-            {
-              config: [{ vars: { input: ['a', 'b'] }, options: { disableVarExpansion } }],
-              tests: [],
-            },
-          ],
-        },
-        evaluation,
-        {
-          exactHistoricalSelection: {
-            writeEnabled: false,
-            eligible: async (cases) => cases,
-            select,
-          },
-        },
-        createInMemoryRuntime(new InMemoryEvaluationStore(evaluation)),
-      );
-      expect(select).toHaveBeenCalledOnce();
-      expect(transform).toHaveBeenCalledOnce();
-      expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-    },
+const saved = (prompt: Prompt, provider = 'echo') => ({
+  ...prompt,
+  id: generateIdFromPrompt(prompt),
+  provider,
+});
+const restore = { restorePromptColumns: true };
+type Options = Parameters<typeof evaluate>[2];
+
+function resume(
+  columns: CompletedPrompt[],
+  changes: Partial<TestSuite>,
+  options: Options = restore,
+) {
+  cliState.resume = true;
+  const { evaluation, runtime } = memory(columns);
+  return evaluate({ ...singleStep(), ...changes }, evaluation, options, runtime);
+}
+const incompatible = 'saved provider/prompt columns differ. Start a new evaluation';
+async function expectRefused(
+  columns: CompletedPrompt[],
+  changes: Partial<TestSuite>,
+  message: string,
+  options: Options = restore,
+) {
+  cliState.resume = true;
+  const writer = createResultWriter();
+  const { evaluation, store, runtime } = memory(structuredClone(columns), true, [writer]);
+  const suite = { ...singleStep(), ...changes };
+  const writes = [
+    vi.spyOn(store, 'appendPrompts'),
+    vi.spyOn(store, 'appendResult'),
+    vi.spyOn(store, 'save'),
+    writer.write,
+  ];
+  await expect(evaluate(suite, evaluation, options, runtime)).rejects.toThrow(message);
+  for (const write of writes) {
+    expect(write).not.toHaveBeenCalled();
+  }
+  for (const provider of suite.providers) {
+    expect(provider.callApi).not.toHaveBeenCalled();
+  }
+  expect(writer.close).toHaveBeenCalledOnce();
+  expect(evaluation.prompts).toEqual(columns);
+  expect(evaluation.results).toEqual([]);
+}
+
+function extension(edit: (suite: TestSuite) => TestSuite) {
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeAll: ({ suite }: { suite: TestSuite }) => ({ suite: edit(suite) }),
+  });
+  return ['file://hook.js:beforeAll'];
+}
+
+function successfulIndices(evaluation: InMemoryEvaluation) {
+  for (const result of evaluation.results) {
+    expect(result.success).toBe(true);
+  }
+  return evaluation.results.map((r) => r.promptIdx);
+}
+
+async function expectDeadlineReleased() {
+  await vi.advanceTimersByTimeAsync(9999);
+  const abort = vi.spyOn(AbortController.prototype, 'abort');
+  vi.advanceTimersByTime(1);
+  expect(abort).not.toHaveBeenCalled();
+  abort.mockRestore();
+}
+
+it('resumes an in-memory evaluation without repeating completed calls or leaving its deadline armed', async () => {
+  vi.useFakeTimers();
+  const { evaluation, store, runtime } = memory([], false);
+  evaluation.config.outputPath = 'in-memory.jsonl';
+  const suite = singleStep();
+  if (false) {
+    // @ts-expect-error Custom evaluation records must provide their own runtime.
+    void evaluate(suite, evaluation, {});
+  }
+  await expect(evaluate(suite, evaluation, { maxEvalTimeMs: 10_000 }, runtime)).resolves.toBe(
+    evaluation,
   );
+  await expectDeadlineReleased();
+  expect(target.callApi.mock.calls[0][1]).toMatchObject({
+    evaluationId: 'in-memory-eval',
+    evaluationPersisted: false,
+  });
+  expect(runtime.createResultWriters).toHaveBeenCalledWith('in-memory.jsonl', { append: false });
+  expect(evaluation.prompts).toHaveLength(1);
+  expect(evaluation.results).toMatchObject([{ success: true, testIdx: 0, promptIdx: 0 }]);
+  await store.save();
+  cliState.resume = true;
+  await expect(evaluate(suite, evaluation, {}, runtime)).resolves.toBe(evaluation);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(evaluation.results).toMatchObject([{ success: true, testIdx: 0, promptIdx: 0 }]);
+});
 
-  it('rejects a required historical replay with no committed plan before provider calls', async () => {
-    const evaluation = createInMemoryEvaluation({
-      runtimeOptions: { exactHistoricalReplayRequired: true },
+const first = toPrompt('first');
+const second = toPrompt('second');
+const setting = (value: number) => ({ ...authored, config: { public: { setting: value } } });
+
+it('releases the deadline after refusing a retry with fewer selected columns', async () => {
+  vi.useFakeTimers();
+  cliState.retryMode = true;
+  await expectRefused(
+    [saved(first), saved(second)],
+    {
+      prompts: [first, second],
+      providers: [{ ...target, prompts: ['second'] }],
+    },
+    incompatible,
+    { maxEvalTimeMs: 10000 },
+  );
+  await expectDeadlineReleased();
+});
+
+it.each([
+  ['prompt labels', first, second, false],
+  [
+    'equal labels with different text',
+    { ...first, label: 'shared' },
+    { ...second, label: 'shared' },
+    true,
+  ],
+  ['equal text with different nested settings', setting(1), setting(2), true],
+] as const)('refuses to resume with reordered %s', async (_name, a, b, retry) => {
+  cliState.retryMode = retry;
+  await expectRefused([saved(a), saved(b)], { prompts: [b, a] }, incompatible, {});
+});
+
+it('refuses to resume under a different provider identity', () =>
+  expectRefused([saved(first, 'previous')], { prompts: [first] }, incompatible, {}));
+
+it.each([
+  {
+    name: 'same filtered column',
+    previous: { ...second, id: 'legacy' },
+    prompts: [first, second],
+    selectors: ['second'],
+  },
+  { name: 'equivalent nested settings', previous: setting(1), prompts: [setting(1)] },
+  {
+    name: 'empty label and a legacy ID',
+    previous: { raw: 'hello', label: '', id: 'custom' },
+    prompts: [{ raw: 'hello', label: '' }],
+  },
+])('resumes a matching route with $name', async ({ previous, prompts, selectors }) => {
+  const record = await resume(
+    [{ ...previous, provider: 'echo' }],
+    { prompts, providers: [{ ...target, prompts: selectors }] },
+    {},
+  );
+  expect(record.prompts).toMatchObject([{ raw: previous.raw, label: previous.label }]);
+  expect(record.results).toMatchObject([
+    { success: true, promptIdx: 0, response: { output: previous.raw } },
+  ]);
+  expect(target.callApi).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['changed', 'Original {{ name }}', 'Updated {{ name }}'],
+  ['added', undefined, 'Updated {{ name }}'],
+  ['removed', 'Original {{ name }}', undefined],
+  ['empty', '', 'Updated {{ name }}'],
+] as const)(
+  'uses the saved template for both providers when it was %s',
+  async (_, previous, current) => {
+    const prompt = { raw: 'Hello {{ name }}', label: 'greeting', id: 'authored' };
+    const providers = [echo(), echo()];
+    const column = { ...saved(prompt), template: previous };
+    const record = await resume([column, { ...column }], {
+      providers,
+      prompts: [{ ...prompt, template: current }],
+      tests: [{ vars: { name: 'world' }, prompts: ['authored'] }],
     });
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: { input: 'a' } }],
-    };
-
-    await expect(
-      evaluate(
-        suite,
-        evaluation,
-        {},
-        createInMemoryRuntime(new InMemoryEvaluationStore(evaluation)),
-      ),
-    ).rejects.toThrow('prepared exact historical');
-    expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('replays a bound synthetic scenario source with its current singular target', async () => {
-    const target: ApiProvider = {
-      id: () => 'qa-current-scenario-target',
-      callApi: vi.fn().mockResolvedValue({ output: 'current-target' }),
-    };
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test {{input}}')],
-      tests: [],
-      scenarios: [{ config: [{}], tests: [{ vars: { input: 'authored' }, provider: target }] }],
-    };
-    const initial = createInMemoryEvaluation();
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async (candidates) => {
-            const scenario = candidates.find((candidate) => candidate.source.kind === 'scenario')!;
-            return [
-              {
-                source: scenario.source,
-                test: { ...scenario.test, vars: { input: 'generated' }, provider: target },
-              },
-            ];
-          },
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-    const plan = initial.runtimeOptions?.exactHistoricalReplay;
-    expect(plan?.cases[0].source).toEqual({
-      kind: 'scenario',
-      scenarioIndex: 0,
-      variantIndex: 0,
-      testIndex: 0,
-    });
-    expect(plan?.cases[0].providerIdentity).toMatchObject({ id: 'qa-current-scenario-target' });
-    expect(target.callApi).toHaveBeenCalledOnce();
-
-    vi.mocked(target.callApi).mockClear();
-    const resumed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await evaluate(suite, resumed, {}, createInMemoryRuntime(new InMemoryEvaluationStore(resumed)));
-    expect(target.callApi).toHaveBeenCalledOnce();
-    expect(resumed.results[0].testCase.vars).toEqual({ input: 'generated' });
-  });
-
-  it('restores a synthetic scenario variant provider on resume without authored tests', async () => {
-    const target: ApiProvider = {
-      id: () => 'qa-current-variant-provider',
-      callApi: vi.fn().mockResolvedValue({ output: 'current-variant' }),
-    };
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test {{input}}')],
-      defaultTest: { provider: { id: 'file:///nonexistent/qa-irrelevant-default.cjs' } },
-      tests: [],
-      scenarios: [{ config: [{ provider: target }], tests: [] }],
-    };
-    const initial = createInMemoryEvaluation();
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async () => [
-            {
-              source: { kind: 'scenario', scenarioIndex: 0, variantIndex: 0, testIndex: -1 },
-              test: { vars: { input: 'generated' }, provider: target },
-            },
-          ],
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-    const plan = initial.runtimeOptions?.exactHistoricalReplay;
-    expect(plan?.cases[0].providerIdentity).toMatchObject({ id: 'qa-current-variant-provider' });
-    expect(target.callApi).toHaveBeenCalledOnce();
-
-    vi.mocked(target.callApi).mockClear();
-    vi.mocked(mockApiProvider.callApi).mockClear();
-    const resumed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await evaluate(suite, resumed, {}, createInMemoryRuntime(new InMemoryEvaluationStore(resumed)));
-    expect(target.callApi).toHaveBeenCalledOnce();
-    expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-
-    vi.mocked(target.callApi).mockClear();
-    const changed: ApiProvider = {
-      id: () => 'qa-changed-variant-provider',
-      callApi: vi.fn().mockResolvedValue({ output: 'changed' }),
-    };
-    const changedSuite: TestSuite = {
-      ...suite,
-      scenarios: [{ config: [{ provider: changed }], tests: [] }],
-    };
-    const rejected = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await expect(
-      evaluate(
-        changedSuite,
-        rejected,
-        {},
-        createInMemoryRuntime(new InMemoryEvaluationStore(rejected)),
-      ),
-    ).rejects.toThrow('Could not resolve a prepared historical provider');
-    expect(target.callApi).not.toHaveBeenCalled();
-    expect(changed.callApi).not.toHaveBeenCalled();
-  });
-
-  it('retains the default provider for a synthetic scenario without a variant override', async () => {
-    const target: ApiProvider = {
-      id: () => 'qa-default-synthetic-provider',
-      callApi: vi.fn().mockResolvedValue({ output: 'default-target' }),
-    };
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test {{input}}')],
-      defaultTest: { provider: target },
-      tests: [],
-      scenarios: [{ config: [{}], tests: [] }],
-    };
-    const initial = createInMemoryEvaluation();
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async () => [
-            {
-              source: { kind: 'scenario', scenarioIndex: 0, variantIndex: 0, testIndex: -1 },
-              test: { vars: { input: 'generated' }, provider: target },
-            },
-          ],
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-    const plan = initial.runtimeOptions?.exactHistoricalReplay;
-    expect(target.callApi).toHaveBeenCalledOnce();
-
-    vi.mocked(target.callApi).mockClear();
-    const resumed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await evaluate(suite, resumed, {}, createInMemoryRuntime(new InMemoryEvaluationStore(resumed)));
-    expect(target.callApi).toHaveBeenCalledOnce();
-  });
-
-  it('saves effective defaults in a prepared plan and does not remerge changed defaults on replay', async () => {
-    const initial = createInMemoryEvaluation();
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      defaultTest: { options: { prefix: 'old-', transformVars: 'return vars' } },
-      tests: [{ vars: { input: 'a' }, metadata: { role: 'keep' } }],
-    };
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async (candidates) => candidates,
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-    const plan = initial.runtimeOptions?.exactHistoricalReplay;
-    expect(plan?.cases).toHaveLength(1);
-    expect(plan?.cases[0].test.options).toMatchObject({ prefix: 'old-' });
-    expect(plan?.cases[0].test.options?.transformVars).toBeUndefined();
-
-    const resumed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await evaluate(
-      {
-        ...suite,
-        defaultTest: { options: { prefix: 'new-', transformVars: 'throw Error("again")' } },
-      },
-      resumed,
-      {},
-      createInMemoryRuntime(new InMemoryEvaluationStore(resumed)),
-    );
-    expect(resumed.results[0].prompt.raw).toBe('old-Test prompt');
-    expect(resumed.results[0].testCase.vars).toEqual({ input: 'a' });
-  });
-
-  it('does not load a newly configured scorer while restoring a prepared case', async () => {
-    const initial = createInMemoryEvaluation();
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: { input: 'a' } }],
-    };
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async (candidates) => candidates,
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-
-    const resumed = createInMemoryEvaluation({
-      runtimeOptions: { exactHistoricalReplay: initial.runtimeOptions?.exactHistoricalReplay },
-    });
-    await evaluate(
-      {
-        ...suite,
-        defaultTest: { assertScoringFunction: 'file://./missing-current-scorer.js' },
-      },
-      resumed,
-      {},
-      createInMemoryRuntime(new InMemoryEvaluationStore(resumed)),
-    );
-    expect(resumed.results).toHaveLength(1);
-    expect(resumed.results[0].testCase.assertScoringFunction).toBeUndefined();
-  });
-
-  it('keeps the saved plan unchanged when beforeEach mutates nested test values', async () => {
-    const initial = createInMemoryEvaluation();
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: { input: 'original' }, metadata: { role: 'keep' } }],
-    };
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async (candidates) => candidates,
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-    const plan = initial.runtimeOptions?.exactHistoricalReplay;
-    const resumed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-      if (hook === 'beforeEach' && 'test' in context) {
-        context.test.vars!.input = 'mutated';
-        context.test.metadata!.role = 'changed';
-      }
-      return context;
-    });
-
-    await evaluate(suite, resumed, {}, createInMemoryRuntime(new InMemoryEvaluationStore(resumed)));
-
-    expect(resumed.results[0].vars.input).toBe('mutated');
-    expect(plan?.cases[0].test.vars).toEqual({ input: 'original' });
-    expect(plan?.cases[0].test.metadata).toEqual({ role: 'keep' });
-  });
-
-  it('restores the current default target for a synthetic historical case', async () => {
-    const target: ApiProvider = {
-      id: () => 'current-default-target',
-      callApi: vi.fn(async () => ({ output: 'ok' })),
-    };
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [],
-      defaultTest: { provider: target },
-    };
-    const initial = createInMemoryEvaluation();
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async () => [
-            {
-              source: { kind: 'top-level', testIndex: -1 },
-              test: { vars: { input: 'a' } },
-            },
-          ],
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-    const plan = initial.runtimeOptions?.exactHistoricalReplay;
-    expect(plan?.cases[0].providerIdentity).toEqual({ id: 'current-default-target' });
-    const resumed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await evaluate(suite, resumed, {}, createInMemoryRuntime(new InMemoryEvaluationStore(resumed)));
-    expect(target.callApi).toHaveBeenCalledTimes(2);
-
-    const changed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await expect(
-      evaluate(
-        { ...suite, defaultTest: { provider: { ...target, id: () => 'changed-target' } } },
-        changed,
-        {},
-        createInMemoryRuntime(new InMemoryEvaluationStore(changed)),
-      ),
-    ).rejects.toThrow('Could not resolve a prepared historical provider for replay');
-    expect(target.callApi).toHaveBeenCalledTimes(2);
-
-    const removed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await expect(
-      evaluate(
-        { ...suite, defaultTest: undefined },
-        removed,
-        {},
-        createInMemoryRuntime(new InMemoryEvaluationStore(removed)),
-      ),
-    ).rejects.toThrow('Could not resolve a prepared historical provider for replay');
-
-    const withoutDefault = createInMemoryEvaluation();
-    await evaluate(
-      { ...suite, defaultTest: undefined },
-      withoutDefault,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async () => [
-            { source: { kind: 'top-level', testIndex: -1 }, test: { vars: { input: 'a' } } },
-          ],
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(withoutDefault)),
-    );
-    expect(
-      withoutDefault.runtimeOptions?.exactHistoricalReplay?.cases[0].providerIdentity,
-    ).toBeUndefined();
-    const added = createInMemoryEvaluation({
-      runtimeOptions: {
-        exactHistoricalReplay: withoutDefault.runtimeOptions?.exactHistoricalReplay,
-      },
-    });
-    await expect(
-      evaluate(suite, added, {}, createInMemoryRuntime(new InMemoryEvaluationStore(added))),
-    ).rejects.toThrow('Prepared historical provider changed before replay');
-    expect(target.callApi).toHaveBeenCalledTimes(2);
-  });
-
-  it('rejects malformed prepared plans and prompt generation before provider calls', async () => {
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: { input: 'a' } }],
-    };
-    const malformed = createInMemoryEvaluation({
-      runtimeOptions: { exactHistoricalReplay: { version: 2, cases: [] } as any },
-    });
-    await expect(
-      evaluate(suite, malformed, {}, createInMemoryRuntime(new InMemoryEvaluationStore(malformed))),
-    ).rejects.toThrow('Invalid prepared exact historical replay plan');
-    expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-
-    const fresh = createInMemoryEvaluation();
-    await expect(
-      evaluate(
-        suite,
-        fresh,
-        {
-          generateSuggestions: true,
-          exactHistoricalSelection: {
-            writeEnabled: true,
-            eligible: async (candidates) => candidates,
-            select: async (candidates) => candidates,
-          },
-        },
-        createInMemoryRuntime(new InMemoryEvaluationStore(fresh)),
-      ),
-    ).rejects.toThrow('Prompt suggestions cannot run');
-    expect(generatePrompts).not.toHaveBeenCalled();
-    expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-  });
-
-  it('refuses to save a plan that the persisted strip policy would remove', async () => {
-    const record = new Eval(
-      { env: { PROMPTFOO_STRIP_TEST_VARS: 'true' } },
-      { id: randomUUID(), persisted: false },
-    );
-    const store = new EvalEvaluationStore(record);
-    await expect(store.saveExactHistoricalReplay({ version: 1, cases: [] })).rejects.toThrow(
-      'Could not safely save the prepared exact historical selection',
-    );
-    expect(record.runtimeOptions?.exactHistoricalReplay).toBeUndefined();
-  });
-
-  it('keeps an existing plan when a strip policy is enabled before replay', async () => {
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: { input: 'a' } }],
-    };
-    const initial = createInMemoryEvaluation();
-    await evaluate(
-      suite,
-      initial,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: true,
-          eligible: async (candidates) => candidates,
-          select: async (candidates) => candidates,
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(initial)),
-    );
-    const plan = initial.runtimeOptions?.exactHistoricalReplay;
-    expect(plan?.cases).toHaveLength(1);
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-
-    for (const flag of [
-      'PROMPTFOO_STRIP_TEST_VARS',
-      'PROMPTFOO_STRIP_METADATA',
-      'PROMPTFOO_STRIP_PROMPT_TEXT',
-      'PROMPTFOO_STRIP_RESPONSE_OUTPUT',
-    ] as const) {
-      for (const envSource of ['current suite', 'stored config'] as const) {
-        const env = { [flag]: 'true' };
-        const resumed = createInMemoryEvaluation({
-          config: envSource === 'stored config' ? { env } : {},
-          runtimeOptions: { exactHistoricalReplay: plan },
-        });
-        await expect(
-          evaluate(
-            envSource === 'current suite' ? { ...suite, env } : suite,
-            resumed,
-            {},
-            createInMemoryRuntime(new InMemoryEvaluationStore(resumed)),
-          ),
-        ).rejects.toThrow('Could not safely save the prepared exact historical selection');
-        expect(mockApiProvider.callApi).toHaveBeenCalledTimes(1);
-        expect(resumed.runtimeOptions?.exactHistoricalReplay).toEqual(plan);
-      }
+    for (const p of providers) {
+      expect(p.callApi).toHaveBeenCalledOnce();
+      const [input, context] = p.callApi.mock.calls[0];
+      expect(input).toBe('Hello world');
+      expect(context?.prompt.template).toBe(previous ?? prompt.raw);
     }
+    expect(record.prompts.map((p) => p.template)).toEqual([previous, previous]);
+    expect(successfulIndices(record).sort()).toEqual([0, 1]);
+  },
+);
 
-    const retried = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await evaluate(suite, retried, {}, createInMemoryRuntime(new InMemoryEvaluationStore(retried)));
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(2);
-    expect(retried.runtimeOptions?.exactHistoricalReplay).toEqual(plan);
+it.each(['text', 'template'])('loads saved %s for both extension and provider', async (change) => {
+  const callback = () => 'callback result';
+  const previous = {
+    raw: 'saved',
+    label: 'saved',
+    config: { public: { setting: 'old' }, callback },
+    template: 'old template',
+  };
+  const current = {
+    ...(change === 'text' ? setting(2) : previous),
+    id: 'authored',
+    template: 'edited template',
+  };
+  const extensions = extension((suite) => {
+    expect(suite.prompts).toMatchObject([previous]);
+    const prompt = suite.prompts[0];
+    expect(prompt.config.callback()).toBe('callback result');
+    const selectors = [prompt.id ?? prompt.label];
+    suite.providerPromptMap!.echo = selectors;
+    suite.tests = [{ prompts: selectors, assert: [{ type: 'equals', value: prompt.raw }] }];
+    return suite;
   });
+  const record = await resume([saved(previous)], { prompts: [current], extensions, tests: [] });
+  expect(successfulIndices(record)).toEqual([0]);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  const [input, context] = target.callApi.mock.calls[0];
+  expect(input).toBe('saved');
+  expect(context?.prompt).toMatchObject({ template: previous.template, config: previous.config });
+  expect(current.template).toBe('edited template');
+  expect(record.prompts).toMatchObject([previous]);
+});
 
-  it('checks strip flags applied by beforeAll before replaying a prepared plan', async () => {
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ vars: { input: 'a' } }],
-      extensions: ['file://./before-all.js'],
-    };
-    const plan = {
-      version: 1 as const,
-      cases: [
-        { source: { kind: 'top-level' as const, testIndex: 0 }, test: { vars: { input: 'a' } } },
-      ],
-    };
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) =>
-      hook === 'beforeAll' && 'suite' in context
-        ? {
-            ...context,
-            suite: {
-              ...context.suite,
-              env: { PROMPTFOO_STRIP_TEST_VARS: 'true' } as TestSuite['env'],
-            },
-          }
-        : context,
-    );
-    const resumed = createInMemoryEvaluation({ runtimeOptions: { exactHistoricalReplay: plan } });
-    await expect(
-      evaluate(suite, resumed, {}, createInMemoryRuntime(new InMemoryEvaluationStore(resumed))),
-    ).rejects.toThrow('Could not safely save the prepared exact historical selection');
-    expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-    expect(resumed.runtimeOptions?.exactHistoricalReplay).toEqual(plan);
-  });
-
-  it('rejects ambiguous current provider identities even when one case would be selected', async () => {
-    const makeTarget = (marker: string): ApiProvider => ({
-      id: () => 'same-target',
-      label: 'same-label',
-      callApi: vi.fn(async () => ({ output: marker })),
-    });
-    const first = makeTarget('first');
-    const second = makeTarget('second');
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        { vars: { input: 'first' }, provider: first },
-        { vars: { input: 'second' }, provider: second },
-      ],
-    };
-    const evaluation = createInMemoryEvaluation();
-    await expect(
-      evaluate(
-        suite,
-        evaluation,
-        {
-          exactHistoricalSelection: {
-            writeEnabled: true,
-            eligible: async (candidates) => candidates,
-            select: async (candidates) => candidates.slice(0, 1),
-          },
-        },
-        createInMemoryRuntime(new InMemoryEvaluationStore(evaluation)),
-      ),
-    ).rejects.toThrow('distinct providers with the same id and label');
-    expect(first.callApi).not.toHaveBeenCalled();
-    expect(second.callApi).not.toHaveBeenCalled();
-
-    const noWrite = createInMemoryEvaluation();
-    await evaluate(
-      suite,
-      noWrite,
-      {
-        exactHistoricalSelection: {
-          writeEnabled: false,
-          eligible: async (candidates) => candidates,
-          select: async (candidates) => candidates.slice(0, 1),
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(noWrite)),
-    );
-    expect(first.callApi).toHaveBeenCalledTimes(1);
-    expect(second.callApi).not.toHaveBeenCalled();
-  });
-
-  it('applies the global range to the suite after beforeAll adds a scenario', async () => {
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-      if (hook === 'beforeAll' && 'suite' in context) {
-        return {
-          ...context,
-          suite: {
-            ...context.suite,
-            scenarios: [{ config: [{}], tests: [{ vars: { input: 'C' } }] }],
-          },
-        };
-      }
-      return context;
-    });
-    const evaluation = createInMemoryEvaluation();
-    await evaluate(
-      {
-        providers: [mockApiProvider],
-        prompts: [toPrompt('{{input}}')],
-        tests: [{ vars: { input: 'A' } }, { vars: { input: 'B' } }],
-        extensions: ['file://./before-all.js'],
-      },
-      evaluation,
-      {
-        filterRange: '1:3',
-        exactHistoricalSelection: {
-          writeEnabled: false,
-          eligible: async (candidates) => candidates,
-          select: async (candidates) => candidates,
-        },
-      },
-      createInMemoryRuntime(new InMemoryEvaluationStore(evaluation)),
-    );
-    expect(evaluation.results.map((result) => result.vars.input)).toEqual(['B', 'C']);
-  });
-
-  it('marks a normal row when its target label will be sanitized on persistence', async () => {
-    const evaluation = createInMemoryEvaluation();
-    const target: ApiProvider = {
-      id: () => 'safe-target',
-      label: 'sk-proj-QAFakeOnlyOpaqueSecret1234567890',
-      callApi: vi.fn(async () => ({ output: 'ok' })),
-    };
-
-    await evaluate(
-      {
-        providers: [mockApiProvider],
-        prompts: [toPrompt('Test prompt')],
-        tests: [{ provider: target }],
-      },
-      evaluation,
-      {},
-      createInMemoryRuntime(new InMemoryEvaluationStore(evaluation)),
-    );
-
-    expect(evaluation.results).toHaveLength(1);
-    expect(evaluation.results[0].success).toBe(true);
-    expect(evaluation.results[0].metadata?.__promptfoo).toMatchObject({
-      evalOrigin: 'top-level',
-      targetIdentityRedacted: true,
-    });
-  });
-
-  it('persists top-level and scenario origins when beforeEach replaces test objects', async () => {
-    const evaluation = createInMemoryEvaluation();
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-      if (hook === 'beforeEach' && 'test' in context) {
-        return {
-          ...context,
-          test: Object.freeze(Object.fromEntries(Object.entries(context.test))),
-        };
-      }
-      if (hook === 'afterEach' && 'result' in context) {
-        return {
-          ...context,
-          result: {
-            ...context.result,
-            metadata: { ...context.result.metadata, __promptfoo: { targetIdentityRedacted: true } },
-          },
-        };
-      }
-      return context;
-    });
-
-    await evaluate(
-      {
-        providers: [mockApiProvider],
-        prompts: [toPrompt('Test prompt')],
-        tests: [{ vars: { caseId: 'top' } }],
-        scenarios: [{ config: [{}], tests: [{ vars: { caseId: 'scenario' } }] }],
-        extensions: ['local hook'],
-      },
-      evaluation,
-      {},
-      createInMemoryRuntime(new InMemoryEvaluationStore(evaluation)),
-    );
-
-    expect(evaluation.results.map((result) => result.metadata?.__promptfoo?.evalOrigin)).toEqual([
-      'top-level',
-      'scenario',
-    ]);
-    expect(evaluation.results[1].testCase.metadata?.conversationId).toBe('__scenario_0__');
-    expect(
-      evaluation.results.every(
-        (result) => result.metadata?.__promptfoo?.targetIdentityRedacted === undefined,
-      ),
-    ).toBe(true);
-  });
-
-  it.each([undefined, 10000])(
-    'evaluates with an in-memory store and preserves identity with deadline %s',
-    async (maxEvalTimeMs) => {
-      if (maxEvalTimeMs) {
-        vi.useFakeTimers();
-      }
-      const timeoutSpy = maxEvalTimeMs ? vi.spyOn(globalThis, 'setTimeout') : undefined;
-      const clearTimeoutSpy = maxEvalTimeMs ? vi.spyOn(globalThis, 'clearTimeout') : undefined;
-      const evaluation = createInMemoryEvaluation();
-      const store = new InMemoryEvaluationStore(evaluation);
-      const runtime = createInMemoryRuntime(store);
-      const testSuite: TestSuite = {
-        providers: [mockApiProvider],
-        prompts: [toPrompt('Test prompt')],
-        tests: [{}],
-      };
-
-      await expect(evaluate(testSuite, evaluation, { maxEvalTimeMs }, runtime)).resolves.toBe(
-        evaluation,
-      );
-
-      expect(evaluation.results).toHaveLength(1);
-      expect(evaluation.results[0]).toMatchObject({
-        success: true,
-        testIdx: 0,
-        promptIdx: 0,
-      });
-      expect(evaluation.prompts).toHaveLength(1);
-      if (timeoutSpy && clearTimeoutSpy) {
-        const deadlineCalls = timeoutSpy.mock.calls
-          .map(([, delay], index) => ({ delay, index }))
-          .filter(({ delay }) => delay === maxEvalTimeMs);
-        expect(deadlineCalls).toHaveLength(1);
-        expect(clearTimeoutSpy).toHaveBeenCalledWith(
-          timeoutSpy.mock.results[deadlineCalls[0].index].value,
-        );
-        timeoutSpy.mockRestore();
-        clearTimeoutSpy.mockRestore();
-      }
-    },
-  );
-
-  it('does not inherit Node suite resolution when an explicit runtime omits it', async () => {
-    const resolver = vi
-      .spyOn(nodeEvaluatorRuntime, 'resolveRuntimeTestSuite')
-      .mockImplementation(() => {
-        throw new Error('Unexpected Node resolver fallback');
-      });
-    try {
-      const evaluation = createInMemoryEvaluation();
-      const runtime = createInMemoryRuntime(new InMemoryEvaluationStore(evaluation));
-      await expect(
-        evaluate(
-          {
-            providers: [mockApiProvider],
-            prompts: [toPrompt('Test prompt')],
-            tests: [{}],
-          },
-          evaluation,
-          {},
-          runtime,
-        ),
-      ).resolves.toBe(evaluation);
-      expect(resolver).not.toHaveBeenCalled();
-    } finally {
-      resolver.mockRestore();
-    }
-  });
-
-  it.each([false, true])(
-    'preserves step order on resume (lookup fails: %s)',
-    async (lookupFails) => {
-      const evaluation = createInMemoryEvaluation({
-        persisted: true,
-        results: [createEvaluateResult({ testIdx: 1 })],
-      });
-      const store = new InMemoryEvaluationStore(evaluation);
-      const readCompletedIndexPairs = vi.spyOn(store, 'readCompletedIndexPairs');
-      if (lookupFails) {
-        readCompletedIndexPairs.mockRejectedValue(new Error('lookup failed'));
-      }
-      const testSuite: TestSuite = {
-        providers: [mockApiProvider],
-        prompts: [toPrompt('Test prompt')],
-        tests: [{}, {}, {}],
-      };
-      cliState.resume = true;
-
-      await evaluate(testSuite, evaluation, { maxConcurrency: 1 }, createInMemoryRuntime(store));
-
-      expect(readCompletedIndexPairs).toHaveBeenCalledWith({ excludeErrors: false });
-      expect(evaluation.results.map((row) => row.testIdx)).toEqual(
-        lookupFails ? [1, 0, 1, 2] : [1, 0, 2],
-      );
-    },
-  );
-
-  it.each<{
-    name: string;
-    savedPrompts: Prompt[];
-    prompts: Prompt[];
-    providerPrompts?: string[];
-    savedProvider?: string;
-    retryMode: boolean;
-    maxEvalTimeMs?: number;
-  }>([
-    {
-      name: 'newly filtered columns',
-      savedPrompts: [toPrompt('first'), toPrompt('second')],
-      prompts: [toPrompt('first'), toPrompt('second')],
-      providerPrompts: ['second'],
-      retryMode: true,
-    },
-    {
-      name: 'newly filtered columns with a deadline',
-      savedPrompts: [toPrompt('first'), toPrompt('second')],
-      prompts: [toPrompt('first'), toPrompt('second')],
-      providerPrompts: ['second'],
-      retryMode: true,
-      maxEvalTimeMs: 10000,
-    },
-    {
-      name: 'reordered columns',
-      savedPrompts: [toPrompt('first'), toPrompt('second')],
-      prompts: [toPrompt('second'), toPrompt('first')],
-      retryMode: false,
-    },
-    {
-      name: 'reordered raw prompts with a shared label',
-      savedPrompts: [
-        { raw: 'first', label: 'shared' },
-        { raw: 'second', label: 'shared' },
-      ],
-      prompts: [
-        { raw: 'second', label: 'shared' },
-        { raw: 'first', label: 'shared' },
-      ],
-      retryMode: true,
-    },
-    {
-      name: 'reordered settings on equal-label and equal-text prompts',
-      savedPrompts: [
-        { raw: 'same', label: 'shared', config: { public: { setting: 1 } } },
-        { raw: 'same', label: 'shared', config: { public: { setting: 2 } } },
-      ],
-      prompts: [
-        { raw: 'same', label: 'shared', config: { public: { setting: 2 } } },
-        { raw: 'same', label: 'shared', config: { public: { setting: 1 } } },
-      ],
-      retryMode: true,
-    },
-    {
-      name: 'changed provider identity',
-      savedPrompts: [toPrompt('first')],
-      prompts: [toPrompt('first')],
-      savedProvider: 'previous-provider',
-      retryMode: false,
-    },
-  ])(
-    'rejects changed saved column routing before writes: $name',
-    async ({ savedPrompts, prompts, providerPrompts, savedProvider, retryMode, maxEvalTimeMs }) => {
-      if (maxEvalTimeMs) {
-        vi.useFakeTimers();
-      }
-      const timeoutSpy = maxEvalTimeMs ? vi.spyOn(globalThis, 'setTimeout') : undefined;
-      const clearTimeoutSpy = maxEvalTimeMs ? vi.spyOn(globalThis, 'clearTimeout') : undefined;
-      const provider: ApiProvider = { ...mockApiProvider, prompts: providerPrompts };
-      const evaluation = createInMemoryEvaluation({
-        persisted: true,
-        prompts: savedPrompts.map((prompt) => ({
-          ...prompt,
-          provider: savedProvider ?? provider.id(),
-        })),
-      });
-      const savedColumns = structuredClone(evaluation.prompts);
-      const store = new InMemoryEvaluationStore(evaluation);
-      const appendPrompts = vi.spyOn(store, 'appendPrompts');
-      const appendResult = vi.spyOn(store, 'appendResult');
-      const save = vi.spyOn(store, 'save');
-      const readCompletedIndexPairs = vi.spyOn(store, 'readCompletedIndexPairs');
-      const writer = createResultWriter();
-      const runtime = createInMemoryRuntime(store);
-      vi.mocked(runtime.createResultWriters).mockReturnValue([writer]);
-      cliState.resume = true;
-      cliState.retryMode = retryMode;
-
-      await expect(
-        evaluate(
-          { providers: [provider], prompts, tests: [{}] },
-          evaluation,
-          { maxEvalTimeMs },
-          runtime,
-        ),
-      ).rejects.toThrow('saved provider/prompt columns differ. Start a new evaluation');
-
-      expect(appendPrompts).not.toHaveBeenCalled();
-      expect(appendResult).not.toHaveBeenCalled();
-      expect(save).not.toHaveBeenCalled();
-      expect(readCompletedIndexPairs).not.toHaveBeenCalled();
-      expect(writer.write).not.toHaveBeenCalled();
-      expect(writer.close).toHaveBeenCalledOnce();
-      expect(provider.callApi).not.toHaveBeenCalled();
-      expect(evaluation.prompts).toEqual(savedColumns);
-      expect(evaluation.results).toEqual([]);
-      if (timeoutSpy && clearTimeoutSpy) {
-        const deadlineCalls = timeoutSpy.mock.calls
-          .map(([, delay], index) => ({ delay, index }))
-          .filter(({ delay }) => delay === maxEvalTimeMs);
-        expect(deadlineCalls).toHaveLength(1);
-        expect(clearTimeoutSpy).toHaveBeenCalledWith(
-          timeoutSpy.mock.results[deadlineCalls[0].index].value,
-        );
-        timeoutSpy.mockRestore();
-        clearTimeoutSpy.mockRestore();
-      }
-    },
-  );
-
-  it.each([
-    {
-      name: 'matching filtered columns',
-      saved: { ...toPrompt('second'), id: 'previous-id' },
-      prompts: [toPrompt('first'), toPrompt('second')],
-      providerPrompts: ['second'],
-    },
-    {
-      name: 'identical nested prompt settings',
-      saved: { raw: 'hello', label: 'shared', config: { public: { setting: 1 } } },
-      prompts: [{ raw: 'hello', label: 'shared', config: { public: { setting: 1 } } }],
-      providerPrompts: undefined,
-    },
-    {
-      name: 'an unchanged empty-label prompt with a legacy custom ID',
-      saved: { raw: 'hello', label: '', id: 'previous-custom-id' },
-      prompts: [{ raw: 'hello', label: '' }],
-      providerPrompts: undefined,
-    },
-  ])(
-    'resumes $name without changing column routing',
-    async ({ saved, prompts, providerPrompts }) => {
-      const provider: ApiProvider = { ...mockApiProvider, prompts: providerPrompts };
-      const evaluation = createInMemoryEvaluation({
-        persisted: true,
-        prompts: [{ ...saved, provider: provider.id() }],
-      });
-      const store = new InMemoryEvaluationStore(evaluation);
-      const runtime = createInMemoryRuntime(store);
-      cliState.resume = true;
-
-      await evaluate({ providers: [provider], prompts, tests: [{}] }, evaluation, {}, runtime);
-
-      expect(provider.callApi).toHaveBeenCalledOnce();
-      expect(evaluation.results).toHaveLength(1);
-      expect(evaluation.results[0]).toMatchObject({ success: true, promptIdx: 0 });
-      expect(evaluation.prompts[0]).toMatchObject({ raw: saved.raw, label: saved.label });
-    },
-  );
-
-  it.each(
-    [
-      { name: 'changed', savedTemplate: 'Original {{ name }}', template: 'Updated {{ name }}' },
-      { name: 'added', savedTemplate: undefined, template: 'Updated {{ name }}' },
-      { name: 'removed', savedTemplate: 'Original {{ name }}', template: undefined },
-      { name: 'empty', savedTemplate: '', template: 'Updated {{ name }}' },
-    ].flatMap((scenario) => [1, 2].map((providerCount) => ({ ...scenario, providerCount }))),
-  )(
-    'restores the saved template when the current template is $name for $providerCount providers',
-    async ({ savedTemplate, template, providerCount }) => {
-      const saved = { raw: 'Hello {{ name }}', label: 'greeting', template: savedTemplate };
-      const providers = Array.from({ length: providerCount }, () => ({ ...mockApiProvider }));
-      const evaluation = createInMemoryEvaluation({
-        persisted: true,
-        prompts: providers.map((provider) => ({
-          ...saved,
-          id: generateIdFromPrompt(saved),
-          provider: provider.id(),
-        })),
-      });
-      const store = new InMemoryEvaluationStore(evaluation);
-      cliState.resume = true;
-
-      await evaluate(
-        {
-          providers,
-          prompts: [{ ...saved, id: 'authored-greeting', template }],
-          tests: [{ vars: { name: 'world' }, prompts: ['authored-greeting'] }],
-        },
-        evaluation,
-        { restorePromptColumns: true },
-        createInMemoryRuntime(store),
-      );
-
-      expect(mockApiProvider.callApi).toHaveBeenCalledTimes(providerCount);
-      for (const [prompt, context] of vi.mocked(mockApiProvider.callApi).mock.calls) {
-        expect(prompt).toBe('Hello world');
-        expect(context?.prompt.template).toBe(savedTemplate ?? saved.raw);
-      }
-      expect(evaluation.prompts.map((prompt) => prompt.template)).toEqual(
-        providers.map(() => savedTemplate),
-      );
-      expect(evaluation.results).toHaveLength(providerCount);
-      expect(evaluation.results.every((result) => result.success)).toBe(true);
-      expect(evaluation.results.map((result) => result.promptIdx).sort()).toEqual(
-        providers.map((_, index) => index),
-      );
-    },
-  );
-
-  it.each(['saved text', 'saved template'] as const)(
-    'gives recovery hooks the %s used by provider execution',
-    async (change) => {
-      const callback = () => 'ordinary callback result';
-      const saved = {
-        raw: 'saved text',
-        label: 'saved label',
-        template: 'saved template',
-        config: { public: { setting: 'saved' }, callback },
-      };
-      const authored = {
-        ...saved,
-        id: 'authored',
-        ...(change === 'saved text'
-          ? { raw: 'edited text', label: 'edited label', config: { public: { setting: 'edited' } } }
-          : {}),
-        template: 'edited template',
-      };
-      const evaluation = createInMemoryEvaluation({
-        persisted: true,
-        prompts: [{ ...saved, id: generateIdFromPrompt(saved), provider: mockApiProvider.id() }],
-      });
-      const store = new InMemoryEvaluationStore(evaluation);
-      vi.mocked(mockApiProvider.callApi).mockImplementation(async (text) => ({ output: text }));
-      vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-        if (hook === 'beforeAll') {
-          const { suite } = context as { suite: TestSuite };
-          expect(suite.prompts).toHaveLength(1);
-          const prompt = suite.prompts[0];
-          expect(prompt).toMatchObject(saved);
-          expect(prompt.config.callback).toBe(callback);
-          expect(prompt.config.callback()).toBe('ordinary callback result');
-          suite.providerPromptMap![mockApiProvider.id()] = [prompt.id ?? prompt.label];
-          suite.tests = [
-            {
-              prompts: [prompt.id ?? prompt.label],
-              assert: [{ type: 'equals', value: prompt.raw }],
-            },
-          ];
-        }
-        return context;
-      });
-      cliState.resume = true;
-
-      await evaluate(
-        { providers: [mockApiProvider], prompts: [authored], extensions: ['local hook'] },
-        evaluation,
-        { restorePromptColumns: true },
-        createInMemoryRuntime(store),
-      );
-
-      expect(evaluation.results).toHaveLength(1);
-      expect(evaluation.results[0]).toMatchObject({ success: true, promptIdx: 0 });
-      expect(mockApiProvider.callApi).toHaveBeenCalledOnce();
-      const [input, context] = vi.mocked(mockApiProvider.callApi).mock.calls[0];
-      expect(input).toBe(saved.raw);
-      expect(context?.prompt.template).toBe(saved.template);
-      expect(context?.prompt.config.callback).toBe(callback);
-      expect(authored.template).toBe('edited template');
-      expect(evaluation.prompts[0]).toMatchObject(saved);
-    },
-  );
-
-  it('keeps one live callable slot visible to recovery hooks across duplicate providers', async () => {
-    const callable = vi.fn(async () => 'live output');
-    const prompt = {
-      id: 'authored',
-      raw: 'callable source',
-      label: 'callable',
-      function: callable,
-    };
-    const providers = [{ ...mockApiProvider }, { ...mockApiProvider }];
-    const evaluation = createInMemoryEvaluation({
-      persisted: true,
-      prompts: providers.map((provider) => ({
-        raw: prompt.raw,
-        label: prompt.label,
-        id: generateIdFromPrompt(prompt),
-        provider: provider.id(),
-      })),
-    });
-    const store = new InMemoryEvaluationStore(evaluation);
-    vi.mocked(mockApiProvider.callApi).mockImplementation(async (text) => ({ output: text }));
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-      if (hook === 'beforeAll') {
-        const { suite } = context as { suite: TestSuite };
-        expect(suite.prompts).toHaveLength(1);
-        expect(suite.prompts[0]).toMatchObject({ id: 'authored', function: callable });
-        suite.tests = [
-          { prompts: [suite.prompts[0].id!], assert: [{ type: 'equals', value: 'live output' }] },
-        ];
-      }
-      return context;
-    });
-    cliState.resume = true;
-
-    await evaluate(
-      { providers, prompts: [prompt], extensions: ['local hook'] },
-      evaluation,
-      { restorePromptColumns: true },
-      createInMemoryRuntime(store),
-    );
-
-    expect(callable).toHaveBeenCalledTimes(2);
-    expect(evaluation.results.map((result) => result.promptIdx)).toEqual([0, 1]);
-    expect(evaluation.results.every((result) => result.prompt.id === 'authored')).toBe(true);
-    expect(evaluation.results.every((result) => result.success)).toBe(true);
-  });
-
-  it.each(['unchanged', 'instance', 'ID map', 'label map'] as const)(
-    'gives recovery hooks distinct saved templates with %s provider selectors',
-    async (selectorSource) => {
-      const prompt = {
-        id: 'authored',
-        raw: 'hello',
-        label: 'shared',
-        template: 'current template',
-      };
-      const providers: ApiProvider[] = [
-        { ...mockApiProvider, label: 'saved target' },
-        { ...mockApiProvider, label: 'saved target' },
-      ];
-      const templates = ['first saved template', 'second saved template'];
-      const evaluation = createInMemoryEvaluation({
-        persisted: true,
-        prompts: providers.map((provider, index) => ({
-          ...prompt,
-          id: generateIdFromPrompt(prompt),
-          provider: provider.label!,
-          template: templates[index],
-        })),
-      });
-      const store = new InMemoryEvaluationStore(evaluation);
-      vi.mocked(mockApiProvider.callApi).mockImplementation(async (text) => ({ output: text }));
-      vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-        if (hook === 'beforeAll') {
-          const { suite } = context as { suite: TestSuite };
-          expect(suite.prompts.map((entry) => entry.template)).toEqual(templates);
-          expect(suite.prompts.map((entry) => entry.id)).toEqual(['authored', 'authored']);
-          if (selectorSource === 'instance') {
-            for (const provider of suite.providers) {
-              provider.prompts = ['authored'];
-            }
-          } else if (selectorSource !== 'unchanged') {
-            const key = selectorSource === 'ID map' ? mockApiProvider.id() : 'saved target';
-            suite.providerPromptMap![key] = ['authored'];
-          }
-          suite.tests = [{ prompts: ['authored'], assert: [{ type: 'equals', value: 'hello' }] }];
-        }
-        return context;
-      });
-      cliState.resume = true;
-
-      await evaluate(
-        { providers, prompts: [prompt], extensions: ['local hook'] },
-        evaluation,
-        { restorePromptColumns: true },
-        createInMemoryRuntime(store),
-      );
-
-      expect(evaluation.results.map((result) => result.promptIdx)).toEqual([0, 1]);
-      expect(evaluation.results.every((result) => result.success)).toBe(true);
-      expect(
-        vi
-          .mocked(mockApiProvider.callApi)
-          .mock.calls.map(([, context]) => context?.prompt.template),
-      ).toEqual(templates);
-      expect(evaluation.prompts.map((entry) => entry.template)).toEqual(templates);
-      expect(prompt.template).toBe('current template');
-    },
-  );
-
-  it('validates saved providers and effective selectors after recovery hooks', async () => {
-    const prompt = { id: 'authored', raw: 'hello', label: 'shared' };
-    const other: ApiProvider = {
-      id: () => 'other',
-      callApi: vi.fn(async (text) => ({ output: text })),
-    };
-    const evaluation = createInMemoryEvaluation({
-      persisted: true,
-      prompts: [{ ...prompt, id: generateIdFromPrompt(prompt), provider: mockApiProvider.id() }],
-    });
-    const store = new InMemoryEvaluationStore(evaluation);
-    vi.mocked(mockApiProvider.callApi).mockImplementation(async (text) => ({ output: text }));
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-      if (hook === 'beforeAll') {
-        const { suite } = context as { suite: TestSuite };
-        suite.providers.push(mockApiProvider);
-        suite.defaultTest = { prompts: [suite.prompts[0].id!] };
-        suite.tests = [{ assert: [{ type: 'equals', value: suite.prompts[0].raw }] }];
-      }
-      return context;
-    });
-    cliState.resume = true;
-
-    await evaluate(
-      {
-        providers: [other],
-        prompts: [prompt],
-        defaultTest: { prompts: ['old default selector'] },
-        tests: [{ prompts: ['old test selector'] }],
-        extensions: ['local hook'],
-      },
-      evaluation,
-      { restorePromptColumns: true },
-      createInMemoryRuntime(store),
-    );
-
-    expect(other.callApi).not.toHaveBeenCalled();
-    expect(mockApiProvider.callApi).toHaveBeenCalledOnce();
-    expect(evaluation.results).toHaveLength(1);
-    expect(evaluation.results[0]).toMatchObject({ success: true, promptIdx: 0 });
-  });
-
-  it('checks hook-edited saved definitions before appending recovery results', async () => {
-    const saved = { ...toPrompt('saved'), config: { public: { setting: 'saved' } } };
-    const evaluation = createInMemoryEvaluation({
-      persisted: true,
-      prompts: [{ ...saved, provider: mockApiProvider.id() }],
-    });
-    const store = new InMemoryEvaluationStore(evaluation);
-    const appendPrompts = vi.spyOn(store, 'appendPrompts');
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, hook, context) => {
-      if (hook === 'beforeAll') {
-        const { suite } = context as { suite: TestSuite };
-        suite.prompts[0].config.public.setting = 'changed';
-      }
-      return context;
-    });
-    cliState.resume = true;
-
-    await expect(
-      evaluate(
-        { providers: [mockApiProvider], prompts: [toPrompt('edited')], extensions: ['local hook'] },
-        evaluation,
-        { restorePromptColumns: true },
-        createInMemoryRuntime(store),
-      ),
-    ).rejects.toThrow('beforeAll changed saved prompt definitions');
-
-    expect(appendPrompts).not.toHaveBeenCalled();
-    expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-    expect(evaluation.prompts[0].config.public.setting).toBe('saved');
-  });
-
-  it('generates initial suggestions when CLI recovery has no saved columns', async () => {
-    const evaluation = createInMemoryEvaluation({ persisted: true });
-    const store = new InMemoryEvaluationStore(evaluation);
-    cliState.resume = true;
-    vi.mocked(generatePrompts).mockResolvedValueOnce({
-      prompts: ['generated'],
-      tokensUsed: createEmptyTokenUsage(),
-    });
-    vi.mocked(promptYesNo).mockResolvedValueOnce(true);
-    try {
-      await evaluate(
-        { providers: [mockApiProvider], prompts: [toPrompt('original')], tests: [{}] },
-        evaluation,
-        { restorePromptColumns: true, generateSuggestions: true },
-        createInMemoryRuntime(store),
-      );
-      expect(generatePrompts).toHaveBeenCalledWith('original', 1, undefined);
-      expect(evaluation.prompts.map((prompt) => prompt.raw)).toEqual(['original', 'generated']);
-      expect(evaluation.results).toHaveLength(2);
-      expect(evaluation.results.every((result) => result.success)).toBe(true);
-    } finally {
-      vi.mocked(generatePrompts).mockReset();
-      vi.mocked(promptYesNo).mockReset();
-    }
-  });
-
-  it.each(['missing', 'reordered', 'duplicate', 'function'] as const)(
-    'rejects incompatible CLI saved columns before writes: %s',
-    async (change) => {
-      const labels = change === 'duplicate' ? ['same', 'same'] : ['first', 'second'];
-      const providers: ApiProvider[] = labels.map((label) => ({
-        id: () => 'echo',
-        label,
-        callApi: vi.fn().mockResolvedValue({ output: 'hello' }),
-      }));
-      const saved = (change === 'duplicate' ? ['same'] : labels).map((provider) => ({
-        raw: 'hello',
-        label: 'prompt',
-        provider,
-      }));
-      if (change === 'missing') {
-        providers.pop();
-      } else if (change === 'reordered') {
-        providers.reverse();
-      }
-      const prompt: Prompt = {
-        raw: change === 'function' ? 'changed live source' : 'hello',
-        label: 'prompt',
-        ...(change === 'function' && { function: async () => 'live output' }),
-      };
-      const evaluation = createInMemoryEvaluation({ persisted: true, prompts: saved });
-      const before = structuredClone(saved);
-      const store = new InMemoryEvaluationStore(evaluation);
-      const appendPrompts = vi.spyOn(store, 'appendPrompts');
-      const appendResult = vi.spyOn(store, 'appendResult');
-      const save = vi.spyOn(store, 'save');
-      cliState.resume = true;
-      await expect(
-        evaluate(
-          { providers, prompts: [prompt], tests: [{}] },
-          evaluation,
-          { restorePromptColumns: true },
-          createInMemoryRuntime(store),
-        ),
-      ).rejects.toThrow('Cannot resume evaluation');
-      expect(appendPrompts).not.toHaveBeenCalled();
-      expect(appendResult).not.toHaveBeenCalled();
-      expect(save).not.toHaveBeenCalled();
-      expect(evaluation.prompts).toEqual(before);
-      expect(evaluation.results).toEqual([]);
-      for (const provider of providers) {
-        expect(provider.callApi).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it.each([
-    {
-      name: 'callable source with a changed working-directory label',
-      savedLabel: 'saved',
-      authored: [
-        { raw: 'hello', label: 'saved' },
-        { raw: 'hello', label: '../prompt.js', function: async () => 'live output' },
-      ],
-    },
-    {
-      name: 'a callable label with changed source',
-      savedLabel: 'saved',
-      authored: [
-        { raw: 'hello', label: 'saved' },
-        { raw: 'changed source', label: 'saved', function: async () => 'live output' },
-      ],
-    },
-    {
-      name: 'an unknown snapshot in a suite containing callables',
-      savedLabel: 'saved',
-      authored: [
-        { raw: 'different text', label: 'text' },
-        { raw: 'changed source', label: '../prompt.js', function: async () => 'live output' },
-      ],
-    },
-    {
-      name: 'an empty callable label with changed source',
-      savedLabel: '',
-      authored: [
-        { raw: 'hello', label: '' },
-        { raw: 'changed source', label: '', function: async () => 'live output' },
-      ],
-    },
-  ])('does not interpret $name as saved text', async ({ authored, savedLabel }) => {
-    const saved = { raw: 'hello', label: savedLabel, provider: mockApiProvider.id() };
-    const evaluation = createInMemoryEvaluation({ persisted: true, prompts: [saved] });
-    const store = new InMemoryEvaluationStore(evaluation);
-    const appendPrompts = vi.spyOn(store, 'appendPrompts');
-    const appendResult = vi.spyOn(store, 'appendResult');
-    const save = vi.spyOn(store, 'save');
-    cliState.resume = true;
-
-    await expect(
-      evaluate(
-        { providers: [mockApiProvider], prompts: authored, tests: [{}] },
-        evaluation,
-        { restorePromptColumns: true },
-        createInMemoryRuntime(store),
-      ),
-    ).rejects.toThrow('saved provider/prompt columns differ. Start a new evaluation');
-
-    expect(appendPrompts).not.toHaveBeenCalled();
-    expect(appendResult).not.toHaveBeenCalled();
-    expect(save).not.toHaveBeenCalled();
-    expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-    expect(evaluation.prompts).toEqual([saved]);
-    expect(evaluation.results).toEqual([]);
-  });
-
-  it.each([
-    { name: 'positional duplicate identities', savedCount: 2, selector: 'second', expected: [1] },
-    {
-      name: 'a uniquely indexed filtered identity',
-      savedCount: 1,
-      distinct: true,
-      selector: 'first',
-      expected: [0],
-    },
-    {
-      name: 'ambiguous identities selected by their label',
-      savedCount: 1,
-      selector: 'shared',
-      expected: [0],
-    },
-    { name: 'an unrelated empty selector', savedCount: 1, selector: '', expected: [] },
-    {
-      name: 'an excluded provider with an ID selector',
-      savedCount: 1,
-      selector: 'first',
-      excludedProvider: true,
-      expected: [],
-    },
-  ])('restores authored-ID routing for $name', async (scenario) => {
-    const authored = [
-      { id: 'first', raw: 'hello', label: 'shared' },
-      {
-        id: 'second',
-        raw: scenario.distinct ? 'other' : 'hello',
-        label: scenario.distinct ? 'other' : 'shared',
-      },
+it('recovers one live callable after a JSON hook and executes it for both providers', async () => {
+  const callable = vi.fn(async () => 'live output');
+  const extensions = extension((suite) => {
+    expect(suite.prompts).toMatchObject([{ id: 'first', function: callable }]);
+    suite.tests = [
+      { prompts: [suite.prompts[0].id!], assert: [{ type: 'equals', value: 'live output' }] },
     ];
-    const headers = authored.slice(0, scenario.savedCount).map((prompt) => ({
-      ...prompt,
-      id: generateIdFromPrompt(prompt),
-      provider: mockApiProvider.id(),
-    }));
-    const evaluation = createInMemoryEvaluation({ persisted: true, prompts: headers });
-    const store = new InMemoryEvaluationStore(evaluation);
-    cliState.resume = true;
-
-    await evaluate(
-      {
-        providers: [mockApiProvider],
-        prompts: authored,
-        tests: [
-          {
-            prompts: [scenario.selector],
-            providers: scenario.excludedProvider ? ['other'] : undefined,
-          },
-        ],
-      },
-      evaluation,
-      { restorePromptColumns: true },
-      createInMemoryRuntime(store),
-    );
-
-    expect(evaluation.prompts).toMatchObject(headers);
-    expect(evaluation.results.map((result) => result.promptIdx)).toEqual(scenario.expected);
-    expect(evaluation.results.every((result) => result.success)).toBe(true);
-    expect(mockApiProvider.callApi).toHaveBeenCalledTimes(scenario.expected.length);
+    return JSON.parse(JSON.stringify(suite));
   });
+  const record = await resume([saved(authored), saved(authored)], {
+    prompts: [{ ...authored, function: callable }],
+    providers: [echo(), echo()],
+    extensions,
+    tests: [],
+  });
+  expect(callable).toHaveBeenCalledTimes(2);
+  expect(successfulIndices(record)).toEqual([0, 1]);
+});
 
-  it.each(['test', 'default', 'scenario', 'missing-id', 'generated'] as const)(
-    'rejects unresolved authored-ID routing before writes: %s',
-    async (source) => {
-      const authored: Prompt[] = [
-        { id: 'first', raw: 'hello', label: 'shared' },
-        { id: source === 'missing-id' ? undefined : 'second', raw: 'hello', label: 'shared' },
-      ];
-      if (source === 'generated') {
-        authored.pop();
+it.each(['echo', 'saved target'])(
+  'restores distinct templates when the hook overrides the %s selector',
+  async (mapKey) => {
+    const label = 'saved target';
+    const providers = [echo(label), echo(label)];
+    const templates = ['first saved', 'second saved'];
+    const extensions = extension((suite) => {
+      expect(suite.prompts.map((p) => [p.id, p.template])).toEqual([
+        ['first', 'first saved'],
+        ['first', 'second saved'],
+      ]);
+      for (const provider of suite.providers) {
+        provider.prompts = ['excluded'];
       }
-      const saved = [
-        { raw: 'hello', label: 'shared' },
-        ...(source === 'generated' ? [{ raw: 'generated', label: 'generated' }] : []),
-      ].map((prompt) => ({
-        ...prompt,
-        id: generateIdFromPrompt(prompt),
-        provider: mockApiProvider.id(),
-      }));
-      const testSuite: TestSuite = { providers: [mockApiProvider], prompts: authored, tests: [{}] };
-      if (source === 'default') {
-        testSuite.defaultTest = { prompts: ['first'] };
-      } else if (source === 'scenario') {
-        testSuite.tests = [];
-        testSuite.scenarios = [{ config: [{ prompts: ['first'] }], tests: [{}] }];
-      } else {
-        testSuite.tests = [{ prompts: ['first'] }];
-      }
-      const evaluation = createInMemoryEvaluation({ persisted: true, prompts: saved });
-      const store = new InMemoryEvaluationStore(evaluation);
-      const appendPrompts = vi.spyOn(store, 'appendPrompts');
-      const appendResult = vi.spyOn(store, 'appendResult');
-      const save = vi.spyOn(store, 'save');
-      cliState.resume = true;
+      suite.providerPromptMap = { [mapKey]: ['first'] };
+      suite.tests = [{ prompts: ['first'], assert: [{ type: 'equals', value: 'hello' }] }];
+      return suite;
+    });
+    const columns = templates.map((template) => ({ ...saved(authored, label), template }));
+    const record = await resume(columns, {
+      providers,
+      prompts: [{ ...authored, template: 'current' }],
+      extensions,
+      tests: [],
+    });
+    expect(successfulIndices(record)).toEqual([0, 1]);
+    expect(providers.map((p) => p.callApi.mock.calls[0][1]?.prompt.template)).toEqual(templates);
+  },
+);
 
-      await expect(
-        evaluate(
-          testSuite,
-          evaluation,
-          { restorePromptColumns: true },
-          createInMemoryRuntime(store),
-        ),
-      ).rejects.toThrow(
-        'saved prompt IDs cannot be matched to test filters. Start a new evaluation',
-      );
+it('refuses to send a saved prompt excluded by the provider', () =>
+  expectRefused(
+    [saved(authored)],
+    { prompts: [authored], providers: [{ ...target, prompts: ['second'] }] },
+    'provider prompt selectors exclude saved columns',
+  ));
 
-      expect(appendPrompts).not.toHaveBeenCalled();
-      expect(appendResult).not.toHaveBeenCalled();
-      expect(save).not.toHaveBeenCalled();
-      expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-      expect(evaluation.prompts).toEqual(saved);
-      expect(evaluation.results).toEqual([]);
-    },
+it('selects the saved provider and effective default after the beforeAll hook', async () => {
+  const unrelated = createMockProvider({ id: 'other' });
+  const extensions = extension((suite) => {
+    suite.providers.push(target);
+    suite.defaultTest = { prompts: [suite.prompts[0].id!] };
+    suite.tests = [{ assert: [{ type: 'equals', value: suite.prompts[0].raw }] }];
+    return suite;
+  });
+  const record = await resume([saved(authored)], {
+    prompts: [authored],
+    providers: [unrelated],
+    extensions,
+    defaultTest: { prompts: ['ignored'] },
+    tests: [{ prompts: ['old'] }],
+  });
+  expect(unrelated.callApi).not.toHaveBeenCalled();
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(successfulIndices(record)).toEqual([0]);
+});
+
+it('refuses to write a hook-edited saved definition', () => {
+  const extensions = extension((suite) => {
+    suite.prompts[0].config.public.setting = 2;
+    return suite;
+  });
+  return expectRefused(
+    [saved(setting(1))],
+    { extensions },
+    'beforeAll changed saved prompt definitions',
   );
+});
 
-  it('persists comparison updates through an explicit in-memory runtime', async () => {
-    const evaluation = createInMemoryEvaluation({ persisted: true });
-    const store = new InMemoryEvaluationStore(evaluation);
-    const runtime = createInMemoryRuntime(store);
-    const maxScoreProvider: ApiProvider = {
-      id: () => 'max-score-provider',
-      callApi: vi.fn().mockResolvedValue({ output: 'hello world' }),
-    };
-    const testSuite: TestSuite = {
-      providers: [maxScoreProvider],
-      prompts: [toPrompt('Prompt A'), toPrompt('Prompt B')],
-      tests: [
-        {
-          assert: [{ type: 'contains', value: 'hello' }, { type: 'max-score' }],
-        },
-      ],
-    };
+it('generates initial suggestions before any columns were saved', async () => {
+  vi.mocked(generatePrompts).mockResolvedValueOnce({
+    prompts: ['generated'],
+    tokensUsed: createEmptyTokenUsage(),
+  });
+  vi.mocked(promptYesNo).mockResolvedValueOnce(true);
+  const record = await resume([], {}, { ...restore, generateSuggestions: true });
+  expect(generatePrompts).toHaveBeenCalledWith('original', 1, undefined);
+  expect(record.prompts.map((p) => p.raw)).toEqual(['original', 'generated']);
+  expect(successfulIndices(record)).toEqual([0, 1]);
+});
 
-    await evaluate(testSuite, evaluation, {}, runtime);
+const providerA = echo('a');
+const providerB = echo('b');
+const paired = [saved(authored, 'a'), saved(authored, 'b')];
+const callable = async () => 'live output';
+it.each([
+  { name: 'removed provider', columns: paired, providers: [providerA] },
+  { name: 'reversed providers', columns: paired, providers: [providerB, providerA] },
+  {
+    name: 'extra provider with the same label',
+    columns: [paired[0]],
+    providers: [providerA, echo('a')],
+  },
+  {
+    name: 'changed live function',
+    columns: paired,
+    providers: [providerA, providerB],
+    prompt: { ...authored, raw: 'changed', function: callable },
+  },
+])('refuses a CLI replay with $name', ({ columns, providers, prompt }) =>
+  expectRefused(columns, { providers, prompts: [prompt ?? authored] }, 'Cannot resume evaluation'),
+);
 
-    const results = [...evaluation.results].sort((left, right) => left.promptIdx - right.promptIdx);
-    expect(results).toHaveLength(2);
-    expect(results[0].success).toBe(true);
-    expect(results[1]).toMatchObject({
+const fromFile = { raw: 'hello', label: '../prompt.js', function: callable };
+const changed = { ...authored, raw: 'changed', function: callable };
+const unlabeled = { ...authored, label: '' };
+it.each([
+  { name: 'working-directory label', previous: authored, prompts: [authored, fromFile] },
+  { name: 'changed function text', previous: authored, prompts: [authored, changed] },
+  {
+    name: 'unknown snapshot',
+    previous: authored,
+    prompts: [original, { ...fromFile, raw: 'changed' }],
+  },
+  {
+    name: 'changed function with empty label',
+    previous: unlabeled,
+    prompts: [unlabeled, { ...changed, label: '' }],
+  },
+])('refuses to interpret a callable with $name as saved text', ({ previous, prompts }) =>
+  expectRefused(
+    [{ raw: previous.raw, label: previous.label, provider: 'echo' }],
+    { prompts },
+    incompatible,
+  ),
+);
+
+const same = [authored, other];
+const selector = { prompts: ['first'] };
+const column = saved(authored);
+it.each([
+  {
+    name: 'duplicate prompts by position',
+    columns: [column, saved(other)],
+    test: { prompts: ['second'] },
+    expected: [1],
+  },
+  {
+    name: 'unique saved text next to an excluded callable',
+    prompts: [authored, { ...original, id: 'second', function: callable }],
+    test: selector,
+    expected: [0],
+  },
+  {
+    name: 'ambiguous prompts by label',
+    test: { prompts: ['shared'] },
+    expected: [0],
+  },
+  {
+    name: 'empty selector',
+    test: { prompts: [''] },
+    expected: [],
+  },
+  {
+    name: 'excluded provider',
+    test: { ...selector, providers: ['other'] },
+    expected: [],
+  },
+])(
+  'routes $name to its saved indices',
+  async ({ columns = [column], prompts = same, test, expected }) => {
+    const headers = structuredClone(columns);
+    const record = await resume(headers, { prompts, tests: [test] });
+    expect(record.prompts).toMatchObject(columns);
+    expect(successfulIndices(record)).toEqual(expected);
+    expect(target.callApi).toHaveBeenCalledTimes(expected.length);
+  },
+);
+
+it.each([
+  { name: 'test selector', suite: { tests: [selector] } },
+  { name: 'default selector', suite: { defaultTest: selector } },
+  {
+    name: 'scenario selector',
+    suite: { tests: [], scenarios: [{ config: [selector], tests: [{}] }] },
+  },
+  {
+    name: 'missing authored ID',
+    suite: { prompts: [authored, { ...other, id: undefined }], tests: [selector] },
+  },
+  {
+    name: 'generated column',
+    suite: { prompts: [authored], tests: [selector] },
+    columns: [column, saved(original)],
+  },
+])('refuses an unresolved authored ID from $name', ({ suite, columns }) =>
+  expectRefused(
+    columns ?? [column],
+    { prompts: same, ...suite },
+    'saved prompt IDs cannot be matched to test filters',
+  ),
+);
+
+it('commits the winning comparison through the supplied store', async () => {
+  const { evaluation, runtime } = memory();
+  await evaluate(
+    {
+      providers: [target],
+      prompts: [toPrompt('hello A'), toPrompt('hello B')],
+      tests: [{ assert: [{ type: 'contains', value: 'hello' }, { type: 'max-score' }] }],
+    },
+    evaluation,
+    {},
+    runtime,
+  );
+  const rows = [...evaluation.results].sort((a, b) => a.promptIdx - b.promptIdx);
+  expect(rows).toMatchObject([
+    { promptIdx: 0, response: { output: 'hello A' }, success: true },
+    {
+      promptIdx: 1,
+      response: { output: 'hello B' },
       success: false,
       failureReason: ResultFailureReason.ASSERT,
-    });
+    },
+  ]);
+});
+
+it.each([false, true])('streams the row before closing its writer (resume: %s)', async (resume) => {
+  cliState.resume = resume;
+  const { writer, record, run, createResultWriters } = streaming();
+  writer.write.mockImplementation(async () => {
+    expect(record.results).toMatchObject([{ response: { output: 'original' } }]);
+    expect(writer.close).not.toHaveBeenCalled();
   });
 
-  it('requires an explicit runtime for non-default evaluation records', () => {
-    if (false) {
-      // @ts-expect-error Custom evaluation records must provide their own runtime.
-      void evaluate({} as TestSuite, createInMemoryEvaluation(), {});
+  await run();
+  expect(createResultWriters).toHaveBeenCalledWith('results.jsonl', { append: resume });
+  expect(writer.write).toHaveBeenCalledOnce();
+  expect(writer.write.mock.calls[0][0].response.output).toBe('original');
+  expect(writer.close).toHaveBeenCalledOnce();
+});
+
+it('rejects output failures after closing writers', async () => {
+  const { writer, run } = streaming();
+  writer.write.mockRejectedValue(new Error('output unavailable'));
+  await expect(run()).rejects.toThrow('output unavailable');
+  expect(writer.close).toHaveBeenCalledOnce();
+});
+
+it('warns after a close failure with saved rows and finishes closing writers and registered resources', async () => {
+  const healthy = createResultWriter();
+  const { writer: failing, record, run } = streaming(healthy);
+  failing.close.mockRejectedValue(new Error('close unavailable'));
+  const resource = { shutdown: vi.fn(async () => {}) };
+  target.callApi.mockImplementationOnce(async () => {
+    providerRegistry.register(resource);
+    return { output: 'saved' };
+  });
+  const warn = vi.spyOn(logger, 'warn');
+  try {
+    await run();
+    expect(record.results).toMatchObject([{ response: { output: 'saved' } }]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('close unavailable'));
+    expect(failing.close).toHaveBeenCalledOnce();
+    expect(healthy.close).toHaveBeenCalledOnce();
+    expect(resource.shutdown).toHaveBeenCalledOnce();
+  } finally {
+    warn.mockRestore();
+    providerRegistry.unregister(resource);
+  }
+});
+
+it.each([true, false])(
+  'still streams the row after persistence failure and surfaces a close failure (close fails: %s)',
+  async (closeFails) => {
+    const { writer, record, run } = streaming();
+    if (closeFails) {
+      writer.close.mockRejectedValue(new Error('close unavailable'));
     }
-  });
-
-  it('delegates result side effects and closes writers during cleanup', async () => {
-    const resultWriter = createResultWriter();
-    const runtime = createRuntime([resultWriter]);
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-    const evalRecord = createEvalRecord();
-    const appendResult = vi.spyOn(evalRecord, 'addResult');
-
-    await evaluate(testSuite, evalRecord, {}, runtime);
-
-    expect(runtime.createEvaluationStore).toHaveBeenCalledWith(evalRecord);
-    expect(runtime.createResultWriters).toHaveBeenCalledWith('results.jsonl', { append: false });
-    expect(appendResult).toHaveBeenCalledOnce();
-    expect(resultWriter.write).toHaveBeenCalledOnce();
-    expect(appendResult.mock.invocationCallOrder[0]).toBeLessThan(
-      resultWriter.write.mock.invocationCallOrder[0],
-    );
-    expect(resultWriter.close).toHaveBeenCalledOnce();
-  });
-
-  it('passes resume append semantics to result writers', async () => {
-    const runtime = createRuntime([]);
-    const testSuite: TestSuite = {
-      providers: [],
-      prompts: [],
-      tests: [],
-    };
-    cliState.resume = true;
-
-    await evaluate(testSuite, createEvalRecord(), {}, runtime);
-
-    expect(runtime.createResultWriters).toHaveBeenCalledWith('results.jsonl', { append: true });
-  });
-
-  it('continues streaming output when result persistence fails', async () => {
-    const resultWriter = createResultWriter();
-    const runtime = createRuntime([resultWriter]);
-    const evalRecord = createEvalRecord();
-    vi.spyOn(evalRecord, 'addResult').mockRejectedValue(new Error('database unavailable'));
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    await expect(evaluate(testSuite, evalRecord, {}, runtime)).resolves.toBeDefined();
-
-    expect(resultWriter.write).toHaveBeenCalledOnce();
-    expect(resultWriter.close).toHaveBeenCalledOnce();
-  });
-
-  it('rejects output failures after closing writers', async () => {
-    const resultWriter = createResultWriter();
-    resultWriter.write.mockRejectedValue(new Error('output unavailable'));
-    const runtime = createRuntime([resultWriter]);
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    await expect(evaluate(testSuite, createEvalRecord(), {}, runtime)).rejects.toThrow(
-      'output unavailable',
-    );
-
-    expect(resultWriter.close).toHaveBeenCalledOnce();
-  });
-
-  it('attempts every writer and recovers a close failure when results persisted', async () => {
-    const failingWriter = createResultWriter();
-    failingWriter.close.mockRejectedValue(new Error('close unavailable'));
-    const healthyWriter = createResultWriter();
-    const runtime = createRuntime([failingWriter, healthyWriter]);
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    try {
-      // Results persisted to the DB, so the post-run rewrite regenerates the JSONL from it;
-      // a close error is logged, not fatal to an otherwise-successful run.
-      await expect(evaluate(testSuite, createEvalRecord(), {}, runtime)).resolves.toBeDefined();
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('close unavailable'));
-    } finally {
-      warnSpy.mockRestore();
+    vi.spyOn(record, 'addResult').mockRejectedValue(new Error('database unavailable'));
+    const pending = run();
+    if (closeFails) {
+      await expect(pending).rejects.toThrow('close unavailable');
+    } else {
+      await pending;
     }
+    expect(record.resultPersistenceFailed).toBe(true);
+    expect(writer.write).toHaveBeenCalledOnce();
+    expect(writer.write.mock.calls[0][0].response.output).toBe('original');
+    expect(writer.close).toHaveBeenCalledOnce();
+  },
+);
 
-    expect(failingWriter.close).toHaveBeenCalledOnce();
-    expect(healthyWriter.close).toHaveBeenCalledOnce();
-  });
-
-  it('surfaces a close failure when result persistence also failed', async () => {
-    const failingWriter = createResultWriter();
-    failingWriter.close.mockRejectedValue(new Error('close unavailable'));
-    const runtime = createRuntime([failingWriter]);
-    const evalRecord = createEvalRecord();
-    // Persistence failed, so the streamed JSONL is the only copy of the results and a
-    // close error (possible truncation) must not be swallowed.
-    vi.spyOn(evalRecord, 'addResult').mockRejectedValue(new Error('database unavailable'));
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{}],
-    };
-
-    await expect(evaluate(testSuite, evalRecord, {}, runtime)).rejects.toThrow('close unavailable');
-
-    expect(failingWriter.close).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    { name: 'safe target', id: 'slow-provider', label: undefined, redacted: false },
-    {
-      name: 'unsafe label',
-      id: 'slow-provider',
-      label: 'https://example.invalid?api_key=fake-secret',
-      redacted: true,
-    },
-    {
-      name: 'unsafe ID',
-      id: 'https://example.invalid?api_key=fake-secret',
-      label: 'safe-label',
-      redacted: true,
-    },
-    {
-      name: 'opaque secret label',
-      id: 'slow-provider',
-      label: 'sk-proj-QAFakeOnlyOpaqueSecret1234567890',
-      redacted: true,
-    },
-    {
-      name: 'opaque secret ID',
-      id: 'sk-proj-QAFakeOnlyOpaqueSecret1234567890',
-      label: 'safe-label',
-      redacted: true,
-    },
-  ])('persists per-call timeout rows without streaming them for $name', async (target) => {
-    vi.useFakeTimers();
-    const resultWriter = createResultWriter();
-    const runtime = createRuntime([resultWriter]);
-    const evalRecord = createEvalRecord();
-    const appendResult = vi.spyOn(evalRecord, 'addResult');
-    const slowProvider: ApiProvider = {
-      id: () => target.id,
-      label: target.label,
-      callApi: vi.fn<ApiProvider['callApi']>((_prompt, _context, options) => {
-        return new Promise<never>((_resolve, reject) => {
-          const rejectAbort = () => {
-            const error = new Error('Operation aborted');
-            error.name = 'AbortError';
-            reject(error);
-          };
-          if (options?.abortSignal?.aborted) {
-            rejectAbort();
-            return;
-          }
-          options?.abortSignal?.addEventListener('abort', rejectAbort, { once: true });
+it('persists per-call timeout rows without streaming them', async () => {
+  vi.useFakeTimers();
+  const { writer, record, run } = streaming();
+  target.callApi.mockImplementationOnce(
+    (_prompt, _ctx, options) =>
+      new Promise((_resolve, reject) => {
+        options?.abortSignal?.addEventListener('abort', () => reject(options.abortSignal?.reason), {
+          once: true,
         });
       }),
-    };
-    const testSuite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [{ provider: slowProvider }],
-    };
+  );
+  const pending = run({ timeoutMs: 10 });
+  await vi.advanceTimersByTimeAsync(10);
+  await pending;
+  expect(record.results).toMatchObject([
+    { success: false, error: expect.stringContaining('timed out after 10ms') },
+  ]);
+  expect(writer.write).not.toHaveBeenCalled();
+  expect(writer.close).toHaveBeenCalledOnce();
+});
 
-    try {
-      const evaluation = evaluate(testSuite, evalRecord, { timeoutMs: 10 }, runtime);
-      await vi.advanceTimersByTimeAsync(10);
-      await evaluation;
+it('does not inherit Node suite resolution when an explicit runtime omits it', async () => {
+  const resolver = vi
+    .spyOn(nodeEvaluatorRuntime, 'resolveRuntimeTestSuite')
+    .mockImplementation(() => {
+      throw new Error('Unexpected Node resolver fallback');
+    });
+  const { evaluation, runtime } = memory([], false);
+  await expect(evaluate(singleStep(), evaluation, {}, runtime)).resolves.toBe(evaluation);
+  expect(resolver).not.toHaveBeenCalled();
+});
 
-      expect(appendResult).toHaveBeenCalledOnce();
-      const saved = appendResult.mock.calls[0][0];
-      expect(saved.metadata?.__promptfoo?.targetIdentityRedacted).toBe(
-        target.redacted || undefined,
-      );
-      expect(saved.testCase.provider).toEqual(
-        target.id.includes('api_key') || target.id.startsWith('sk-proj-')
-          ? undefined
-          : { id: target.id, ...(target.label && !target.redacted && { label: target.label }) },
-      );
-      expect(JSON.stringify(saved)).not.toContain('fake-secret');
-      expect(JSON.stringify(saved)).not.toContain('QAFakeOnlyOpaqueSecret');
-      expect(resultWriter.write).not.toHaveBeenCalled();
-      expect(resultWriter.close).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+it('excludes errors recorded after retry began', async () => {
+  const { evaluation, runtime } = memory();
+  const error = { failureReason: ResultFailureReason.ERROR, success: false };
+  evaluation.results.push(
+    createEvaluateResult({ id: 'selected', testIdx: 0, ...error }),
+    createEvaluateResult({ id: 'new', testIdx: 1, ...error }),
+  );
+  cliState.resume = true;
+  cliState.retryMode = true;
+  cliState._retryErrorResultIds = ['selected'];
+  await evaluate({ ...singleStep(), tests: [{}, {}] }, evaluation, {}, runtime);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(evaluation.results.map((row) => row.testIdx)).toEqual([0, 1, 0]);
+});
+
+it('refuses to retry if a selected error disappeared during setup', async () => {
+  const { evaluation, runtime } = memory();
+  cliState.resume = true;
+  cliState.retryMode = true;
+  cliState._retryErrorResultIds = ['missing'];
+  await expect(evaluate(singleStep(), evaluation, {}, runtime)).rejects.toThrow(
+    'ERROR rows changed',
+  );
+  expect(target.callApi).not.toHaveBeenCalled();
+});
+
+it('retries only recorded errors, leaving genuinely pending pairs for resume', async () => {
+  const { evaluation, runtime } = memory();
+  const error = { failureReason: ResultFailureReason.ERROR, success: false };
+  evaluation.results.push(
+    createEvaluateResult({ testIdx: 0, ...error }),
+    createEvaluateResult({ testIdx: 1, ...error }),
+    createEvaluateResult({ testIdx: 1 }),
+  );
+  cliState.resume = true;
+  cliState.retryMode = true;
+  await evaluate({ ...singleStep(), tests: [{}, {}, {}] }, evaluation, {}, runtime);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(evaluation.results.map((row) => row.testIdx)).toEqual([0, 1, 1, 0]);
+});
+
+it.each([false, true])(
+  'refuses to replay without a reliable result index (retry: %s)',
+  async (retry) => {
+    const { evaluation, store, runtime } = memory();
+    vi.spyOn(store, 'readCompletedIndexPairs').mockRejectedValue(new Error('lookup failed'));
+    cliState.resume = true;
+    cliState.retryMode = retry;
+    await expect(evaluate(singleStep(), evaluation, {}, runtime)).rejects.toThrow('lookup failed');
+    expect(target.callApi).not.toHaveBeenCalled();
+  },
+);
+
+it('preserves step order on resume', async () => {
+  const { evaluation, store, runtime } = memory();
+  evaluation.results.push(createEvaluateResult({ testIdx: 1 }));
+  const readCompletedIndexPairs = vi.spyOn(store, 'readCompletedIndexPairs');
+  cliState.resume = true;
+  cliState.retryMode = false;
+
+  const suite = { ...singleStep(), tests: [{}, {}, {}] };
+  await evaluate(suite, evaluation, { maxConcurrency: 1 }, runtime);
+
+  expect(readCompletedIndexPairs).toHaveBeenCalledWith({ excludeErrors: false });
+  expect(evaluation.results.map((row) => row.testIdx)).toEqual([1, 0, 2]);
 });

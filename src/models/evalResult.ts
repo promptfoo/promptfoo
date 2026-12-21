@@ -1,7 +1,8 @@
-import { and, eq, gte, inArray, lt, ne } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { extractAndStoreBinaryData, isBlobStorageEnabled } from '../blobs/extractor';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
+import { getResultIndexKey } from '../evaluator/resultIndex';
 import {
   getStripFlags,
   persistRepeatMetadata,
@@ -23,6 +24,7 @@ import {
 import { hashPrompt } from '../prompts/utils';
 import {
   type AtomicTestCase,
+  type CompletedPrompt,
   type EvaluateResult,
   type GradingResult,
   isResultFailureReason,
@@ -31,6 +33,7 @@ import {
   type ProviderResponse,
   ResultFailureReason,
 } from '../types/index';
+import { updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { getCurrentTimestamp } from '../util/time';
 import {
   accumulateGradingTokenUsage,
@@ -220,11 +223,31 @@ export default class EvalResult {
           eq(evalResultsTable.evalId, evalId),
           testIndices.length === 1
             ? eq(evalResultsTable.testIdx, testIndices[0])
-            : inArray(evalResultsTable.testIdx, testIndices),
+            : inArray(
+                evalResultsTable.testIdx,
+                // Full exports can exceed SQLite's bound parameter limit.
+                sql`(SELECT value FROM json_each(${JSON.stringify(testIndices)}))`,
+              ),
         ),
       );
 
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
+  }
+
+  /** Only the identifiers needed to scope retries and clean up replaced errors. */
+  static async getErrorIndexRows(evalId: string) {
+    const db = await getDb();
+    const { id, testIdx, promptIdx } = evalResultsTable;
+    return db
+      .select({ id, testIdx, promptIdx })
+      .from(evalResultsTable)
+      .where(
+        and(
+          eq(evalResultsTable.evalId, evalId),
+          eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+        ),
+      )
+      .all();
   }
 
   /**
@@ -233,10 +256,12 @@ export default class EvalResult {
    *
    * @param evalId - The evaluation ID to query
    * @param opts.excludeErrors - If true, excludes results with ERROR failureReason (used in retry mode)
+   * @param opts.restoreOutcomesFor - On resume, replace pass, fail and error counts in the
+   * supplied prompts for columns with saved rows. Rows can commit before prompt metrics flush.
    */
   static async getCompletedIndexPairs(
     evalId: string,
-    opts?: { excludeErrors?: boolean },
+    opts?: { excludeErrors?: boolean; restoreOutcomesFor?: CompletedPrompt[] },
   ): Promise<Set<string>> {
     const db = await getDb();
     const whereClause = opts?.excludeErrors
@@ -248,13 +273,31 @@ export default class EvalResult {
         )
       : eq(evalResultsTable.evalId, evalId);
 
+    const { testIdx, promptIdx, success, failureReason } = evalResultsTable;
     const rows = await db
-      .select({ testIdx: evalResultsTable.testIdx, promptIdx: evalResultsTable.promptIdx })
+      .select({ testIdx, promptIdx, success, failureReason })
       .from(evalResultsTable)
       .where(whereClause);
     const ret = new Set<string>();
-    for (const r of rows) {
-      ret.add(`${r.testIdx}:${r.promptIdx}`);
+    const restored = new Set<number>();
+    for (const row of rows) {
+      ret.add(getResultIndexKey(row));
+      const metrics = opts?.restoreOutcomesFor?.[row.promptIdx]?.metrics;
+      if (!metrics) {
+        continue;
+      }
+      if (!restored.has(row.promptIdx)) {
+        restored.add(row.promptIdx);
+        metrics.testPassCount = 0;
+        metrics.testFailCount = 0;
+        metrics.testErrorCount = 0;
+      }
+      updatePromptResultCounts(metrics, {
+        success: row.success,
+        failureReason: isResultFailureReason(row.failureReason)
+          ? row.failureReason
+          : ResultFailureReason.NONE,
+      });
     }
     return ret;
   }
@@ -420,7 +463,7 @@ export default class EvalResult {
     invalidateEvaluationCache(this.evalId);
   }
 
-  toEvaluateResult(stripFlags = getStripFlags()): EvaluateResult {
+  toEvaluateResult(stripFlags = getStripFlags(), { forExport = false } = {}): EvaluateResult {
     const {
       shouldStripPromptText,
       shouldStripResponseOutput,
@@ -429,7 +472,10 @@ export default class EvalResult {
       shouldStripMetadata,
     } = stripFlags;
 
-    const response = projectProviderResponse(this.response, {
+    // In-memory results bypass DB redaction. Keep original headers for runtime hooks,
+    // but redact the response and its metadata copies together before projecting output.
+    const fields = forExport && !this.persisted ? redactSensitiveResultFieldsForDb(this) : this;
+    const response = projectProviderResponse(fields.response, {
       stripMetadata: shouldStripMetadata,
       stripOutput: shouldStripResponseOutput,
     });
@@ -464,7 +510,7 @@ export default class EvalResult {
       error: this.error || undefined,
       gradingResult: shouldStripGradingResult
         ? null
-        : projectGradingResult(this.gradingResult, shouldStripPromptText),
+        : projectGradingResult(fields.gradingResult, shouldStripPromptText),
       id: this.id,
       latencyMs: this.latencyMs,
       namedScores: this.namedScores,
@@ -488,9 +534,9 @@ export default class EvalResult {
       metadata: shouldStripMetadata
         ? {}
         : projectOutputMetadata(
-            this.metadata,
+            fields.metadata,
             shouldStripResponseOutput,
-            this.response?.metadata,
+            fields.response?.metadata,
             this.testCase.metadata,
           ),
       failureReason: this.failureReason,
@@ -506,7 +552,6 @@ export function asEvaluateResult(
   return 'toEvaluateResult' in result ? result.toEvaluateResult(stripFlags) : result;
 }
 
-export { getResultIndexKey } from '../evaluator/resultIndex';
 // Compatibility exports for existing source consumers. New callers use evaluator/resultProcessing.
 export {
   assertUnambiguousHistoricalProviders,
@@ -525,3 +570,5 @@ export {
   toSerializableProviderRef,
   validateExactHistoricalReplayPlan,
 } from '../evaluator/resultProcessing';
+
+export { getResultIndexKey };

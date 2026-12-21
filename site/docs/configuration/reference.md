@@ -2,7 +2,7 @@
 sidebar_position: 2
 sidebar_label: Reference
 title: Configuration Reference - Complete API Documentation
-description: Comprehensive reference for all promptfoo configuration options, properties, and settings. Complete API documentation for evaluation setup.
+description: Look up Promptfoo configuration fields for prompts, providers, tests, assertions, transforms, hooks, and eval options. See types and examples for each field.
 keywords:
   [
     promptfoo reference,
@@ -61,7 +61,7 @@ A test case represents a single example input that is fed into all prompts and p
 | description                    | string                                                            | No       | Description of what you're testing                                                                                                                                                                                              |
 | vars                           | Record\<string, [VarValue](#varvalue)\> \| string \| string[]     | No       | Key-value pairs to substitute in the prompt. If `vars` is a string or string array, promptfoo loads test vars from those file paths. See [Test Case Configuration](/docs/configuration/test-cases) for loading vars from files. |
 | provider                       | string \| ProviderOptions \| ApiProvider                          | No       | Override the default [provider](/docs/providers) for this specific test case                                                                                                                                                    |
-| providers                      | string[]                                                          | No       | Filter which providers this test runs against. Supports labels, IDs, and wildcards (e.g., `openai:*`). See [filtering tests by provider](/docs/configuration/test-cases#filtering-tests-by-provider).                           |
+| providers                      | string[]                                                          | No       | Select providers by label, configured ID, or ID from results. Supports namespaces (`openai`) and wildcards (`openai:*`). [Filtering tests by provider](/docs/configuration/test-cases#filtering-tests-by-provider)              |
 | prompts                        | string[]                                                          | No       | Filter this test to run only with specific prompts (by label or ID). Supports wildcards like `Math:*`. See [Filtering Tests by Prompt](/docs/configuration/test-cases#filtering-tests-by-prompt).                               |
 | providerOutput                 | string \| Record\<string, unknown\>                               | No       | Precomputed provider output. When set, promptfoo skips calling the provider and runs assertions directly against this output.                                                                                                   |
 | assert                         | ([Assertion](#assertion) \| [Assertion Set](#assertion-set))[]    | No       | List of automatic checks to run on the LLM output. See [assertions & metrics](/docs/configuration/expected-outputs) for all available types.                                                                                    |
@@ -142,7 +142,7 @@ More details on using assertions, including examples [here](/docs/configuration/
 | Property         | Type                                                              | Required | Description                                                                                                                                                                                                                                                                                                          |
 | ---------------- | ----------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | type             | string                                                            | Yes      | Type of assertion. See [assertion types](/docs/configuration/expected-outputs#assertion-types) for all available types. `not-` prefixes are supported for most base assertion types.                                                                                                                                 |
-| value            | string \| string[] \| number \| object \| function                | No       | The expected value, if applicable                                                                                                                                                                                                                                                                                    |
+| value            | string \| string[] \| number \| boolean \| object \| function     | No       | The expected value, if applicable                                                                                                                                                                                                                                                                                    |
 | config           | Record\<string, any\>                                             | No       | Extra configuration passed to the assertion or assertion value function                                                                                                                                                                                                                                              |
 | threshold        | number                                                            | No       | The threshold value, applicable only to certain types such as [`similar`](/docs/configuration/expected-outputs/similar), [`cost`](/docs/configuration/expected-outputs/deterministic#cost), [`javascript`](/docs/configuration/expected-outputs/javascript), [`python`](/docs/configuration/expected-outputs/python) |
 | weight           | number                                                            | No       | Weight of this assertion compared to other assertions in the test case. Defaults to 1                                                                                                                                                                                                                                |
@@ -169,12 +169,14 @@ An assertion set groups multiple assertions and can define its own threshold, me
 
 Set default values for command-line options. These defaults will be used unless overridden by command-line arguments.
 
+For output files, `-o` takes precedence, followed by a nonempty top-level `outputPath` and then `commandLineOptions.output`.
+
 | Property                 | Type               | Description                                                                                                                                                                                         |
 | ------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Basic Configuration**  |                    |                                                                                                                                                                                                     |
 | description              | string             | Description of what your LLM is trying to do                                                                                                                                                        |
 | config                   | string[]           | Path(s) to configuration files                                                                                                                                                                      |
-| envPath                  | string \| string[] | Path(s) to .env file(s). When multiple files are specified, later files override earlier values.                                                                                                    |
+| envPath                  | string \| string[] | Paths to env files. Later files override earlier ones. This setting loads files after config resolution. Use the CLI flag `--env-file` for values needed in config templates.                       |
 | **Input Files**          |                    |                                                                                                                                                                                                     |
 | prompts                  | string[]           | One or more paths to [prompt files](/docs/configuration/prompts)                                                                                                                                    |
 | providers                | string[]           | One or more [LLM provider](/docs/providers) identifiers                                                                                                                                             |
@@ -576,7 +578,7 @@ async function extensionHook(hookName, context) {
 module.exports = extensionHook;
 ```
 
-These hooks provide powerful extensibility to your promptfoo evaluations, allowing you to implement custom logic for setup, teardown, logging, or integration with other systems. The extension function receives the `hookName` and a `context` object, which contains relevant data for each hook type. You can use this information to perform actions specific to each stage of the evaluation process.
+Use hooks for setup, teardown, logging, or integrations. The extension function receives the `hookName` and a `context` object specific to that hook.
 
 The `beforeAll`, `beforeEach`, and `afterEach` hooks may mutate specific properties of their respective `context` arguments in order to modify evaluation state. To persist these changes, the hook must return the modified context.
 
@@ -644,7 +646,7 @@ For a custom target, set `flagged` explicitly. `flaggedInput: true` or `flaggedO
 
 ## Transformation Pipeline
 
-Understanding the transformation pipeline is crucial for complex evaluations, especially for [RAG systems](/docs/guides/evaluate-rag) which require [context-based assertions](/docs/configuration/expected-outputs/model-graded#context-based). Here's how transforms are applied:
+Transforms run in the order below. For [RAG evals](/docs/guides/evaluate-rag), this order determines which data reaches [context-based assertions](/docs/configuration/expected-outputs/model-graded#context-based).
 
 ### Execution Flow
 
@@ -854,6 +856,10 @@ interface ProviderResponse {
   images?: ImageOutput[];
 }
 ```
+
+If a provider returns an `error` after usage details are available, keep `cost`, `tokenUsage`,
+and `metadata` on the same response. Promptfoo preserves those fields for structured results
+and accounting on provider error rows.
 
 ### ProviderEmbeddingResponse
 

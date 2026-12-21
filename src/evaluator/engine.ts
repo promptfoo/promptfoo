@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
 import chalk from 'chalk';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
   getAssertionBaseType,
@@ -37,7 +37,9 @@ import { type ProviderCallQueue, ProviderGroupedCallQueue } from '../scheduler/p
 import { generatePrompts } from '../suggestions';
 import telemetry from '../telemetry';
 import {
+  beginInMemoryTracing,
   isOtlpReceiverStarted,
+  isTracingEnabledForSuite,
   startOtlpReceiverIfNeeded,
   stopOtlpReceiverIfNeeded,
 } from '../tracing/evaluatorTracing';
@@ -65,7 +67,7 @@ import {
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
-import { filterByRange } from '../util/filterRange';
+import { filterByRange, parseFilterRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
 import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
 import {
@@ -79,11 +81,11 @@ import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedM
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import {
+  createTestProviderFilter,
   getProviderIdentifier,
   isAnthropicProvider,
   isGoogleProvider,
   isOpenAiProvider,
-  isProviderAllowed,
   providerToIdentifier,
   sanitizeProviderIdForLog,
 } from '../util/provider';
@@ -123,10 +125,12 @@ import {
   ABORTED_GRADING_PREFIX,
   applyGradingError,
   CONVERSATION_VAR_NAME,
+  type CompletedRunWork,
   deferredGradingPromises,
   getRepeatCacheNamespace,
   isGradingAbort,
   promptUsesConversationVariable,
+  retainTimedOutWork,
   runEvalInternal,
 } from './runEval';
 
@@ -828,6 +832,7 @@ function buildCompletedPrompts(
   store: EvaluationStore,
   restorePromptColumns: boolean,
   tests: AtomicTestCase[],
+  isProviderAllowed: ReturnType<typeof createTestProviderFilter>,
   recovery?: PreparedPromptRecovery,
 ): { prompts: CompletedPrompt[]; columnsByProvider: ProviderColumns[] } {
   const providerIndices = new Map(
@@ -1298,6 +1303,7 @@ async function applyInputTransform(
 }
 
 async function buildRunEvalOptions({
+  isProviderAllowed,
   alreadyExpanded,
   alreadyNormalized,
   concurrency,
@@ -1323,9 +1329,9 @@ async function buildRunEvalOptions({
   registers: EvalRegisters;
   testSuite: TestSuite;
   tests: AtomicTestCase[];
+  isProviderAllowed: ReturnType<typeof createTestProviderFilter>;
 }): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
-  const configuredProviderMap = buildConfiguredProviderMap(testSuite.providers);
 
   let testIdx = 0;
   for (let index = 0; index < tests.length; index++) {
@@ -1333,7 +1339,6 @@ async function buildRunEvalOptions({
     if (!alreadyNormalized) {
       await prepareTestCaseForEval(testSuite, testCase, index);
     }
-    resolveRuntimeGradingProviderReferences(testCase, configuredProviderMap);
     testIdx = appendRunEvalOptionsForTestCase({
       alreadyExpanded,
       concurrency,
@@ -1341,7 +1346,11 @@ async function buildRunEvalOptions({
       evalId,
       nextTestIdx: testIdx,
       options,
-      columnsByProvider,
+      columnsByProvider: testCase.providers
+        ? columnsByProvider.filter(({ provider }) =>
+            isProviderAllowed(provider, testCase.providers),
+          )
+        : columnsByProvider,
       providerAbortSignal,
       rateLimitRegistry,
       registers,
@@ -1453,8 +1462,8 @@ function appendRunEvalOptionsForTestCase({
   testCaseIndex: number;
   testSuite: TestSuite;
 }) {
-  const promptPrefix = testCase.options?.prefix || getDefaultTest(testSuite)?.options?.prefix || '';
-  const promptSuffix = testCase.options?.suffix || getDefaultTest(testSuite)?.options?.suffix || '';
+  const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
+  const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
   const varCombinations =
     alreadyExpanded ||
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') ||
@@ -1535,9 +1544,6 @@ function appendRunEvalOptionsForVars({
   vars: Vars | undefined;
 }) {
   for (const { provider, columns } of columnsByProvider) {
-    if (!isProviderAllowed(provider, testCase.providers)) {
-      continue;
-    }
     appendRunEvalOptionsForProvider({
       columns,
       concurrency,
@@ -1984,28 +1990,53 @@ function buildRepeatCacheContextByTestIdx(runEvalOptions: RunEvalOptions[]) {
 async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
+  retryErrorResultIds: ReadonlySet<string>,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
   }
 
-  let pending = runEvalOptions;
-  try {
-    const completedPairs = await store.readCompletedIndexPairs({
-      excludeErrors: cliState.retryMode,
-    });
-    if (completedPairs.size === 0) {
-      return runEvalOptions;
+  // Never fall back to a full run when the saved scope cannot be read.
+  if (cliState.retryMode) {
+    // Limit retries to the same ERROR rows selected for cleanup. Previously
+    // excluded or unstarted pairs have no row and must never become eligible.
+    const errorRows = store.readErrorIndexRows
+      ? await store.readErrorIndexRows()
+      : (await store.readResults())
+          .filter((row) => row.failureReason === ResultFailureReason.ERROR)
+          .map((row) => store.toEvaluateResult(row));
+    const errors = new Set<string>();
+    let selectedRows = 0;
+    for (const row of errorRows) {
+      if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
+        errors.add(getResultIndexKey(row));
+        selectedRows++;
+      }
     }
-    pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
-    const skipped = runEvalOptions.length - pending.length;
-    if (skipped > 0) {
-      logger.info(`Resuming: skipping ${skipped} previously completed cases`);
-    }
-  } catch (err) {
-    logger.warn(
-      `Resume: failed to load completed results. Running full evaluation. ${String(err)}`,
+    invariant(
+      !retryErrorResultIds.size || selectedRows === retryErrorResultIds.size,
+      'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
     );
+    // A previous retry may have committed replacements before cleanup failed.
+    const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
+    for (const key of errors) {
+      if (completedPairs.has(key)) {
+        errors.delete(key);
+      }
+    }
+    const pending = runEvalOptions.filter((step) => errors.delete(getResultIndexKey(step)));
+    invariant(
+      errors.size === 0,
+      'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
+    );
+    return pending;
+  }
+
+  const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: false });
+  const pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
+  const skipped = runEvalOptions.length - pending.length;
+  if (skipped > 0) {
+    logger.info(`Resuming: skipping ${skipped} previously completed cases`);
   }
   return pending;
 }
@@ -2048,6 +2079,7 @@ function adjustConcurrencyForSerialFeatures({
 }
 
 interface ProcessEvalStepOptions {
+  completedWork?: CompletedRunWork;
   deferGrading?: boolean;
   onRowsReady?: () => void;
   precomputedRows?: EvaluateResult[];
@@ -2589,6 +2621,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     {
       deferGrading = false,
       onRowsReady,
+      completedWork,
       precomputedRows,
       providerCallQueue,
       shouldSkipStaleRows,
@@ -2604,6 +2637,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
             deferGrading,
             deferredGradingAbortSignal: context.deferredGradingAbortSignal,
             onRowsReady,
+            completedWork,
             providerCallQueue,
             testSuite: context.testSuite,
           }));
@@ -2622,12 +2656,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       deferGrading,
       deferredGradingAbortSignal,
       onRowsReady,
+      completedWork,
       providerCallQueue,
       testSuite,
     }: {
       deferGrading: boolean;
       deferredGradingAbortSignal?: AbortSignal;
       onRowsReady?: () => void;
+      completedWork?: CompletedRunWork;
       providerCallQueue?: ProviderCallQueue;
       testSuite: TestSuite;
     },
@@ -2652,6 +2688,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         SCENARIO_RESULT_SOURCE
       ];
     }
+    // Resolve graders after the hook: Python hooks get the test as JSON, which strips
+    // provider instances down to plain objects.
+    resolveRuntimeGradingProviderReferences(
+      evalStep.test,
+      buildConfiguredProviderMap(testSuite.providers),
+    );
 
     const rows = await runEvalInternal(
       {
@@ -2659,7 +2701,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         deferGrading,
         providerCallQueue: deferGrading ? providerCallQueue : undefined,
       },
-      { abortSignal: deferredGradingAbortSignal, pauseSignal: this.options.pauseSignal },
+      {
+        abortSignal: deferredGradingAbortSignal,
+        pauseSignal: this.options.pauseSignal,
+        evaluationPersisted: this.store.persisted,
+        completedWork,
+      },
     );
     onRowsReady?.();
     return rows;
@@ -2816,7 +2863,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     };
 
     let timeoutId: NodeJS.Timeout | undefined;
-    let didTimeout = false;
+    const completedWork: CompletedRunWork = { attemptTargetStart: 0, targets: [] };
     const clearEvalStepTimeout = () => {
       if (timeoutId) {
         clearTimeout(timeoutId);
@@ -2832,24 +2879,32 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           {
             deferGrading,
             onRowsReady: clearEvalStepTimeout,
+            completedWork,
             providerCallQueue,
-            shouldSkipStaleRows: () => didTimeout,
+            shouldSkipStaleRows: () => completedWork.deadlineReached === true,
           },
           context,
         ),
         new Promise<void>((_, reject) => {
           timeoutId = setTimeout(() => {
-            didTimeout = true;
+            completedWork.deadlineReached = true;
             abortController.abort();
             reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
           }, timeoutMs);
         }),
       ]);
     } catch (error) {
-      if (!didTimeout) {
+      if (!completedWork.deadlineReached) {
         throw error;
       }
-      await this.addEvalStepTimeoutResult(evalStep, index, timeoutMs, error, context);
+      await this.addEvalStepTimeoutResult(
+        evalStepWithSignal,
+        index,
+        timeoutMs,
+        error,
+        context,
+        completedWork,
+      );
     } finally {
       evalStep.test = evalStepWithSignal.test;
       clearEvalStepTimeout();
@@ -2862,6 +2917,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     timeoutMs: number,
     error: unknown,
     context: EvalProcessingContext,
+    completedWork: CompletedRunWork,
   ) {
     const sanitizedTestCase = { ...evalStep.test };
     delete (sanitizedTestCase as Partial<AtomicTestCase>).provider;
@@ -2886,15 +2942,33 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       timeoutMs,
       error,
     );
+    // A pending transform or extension may redact provider output. Never persist
+    // raw payloads if their normal publication path has unfinished processing.
+    // select-best compares every stored output for the test, so a payload kept on
+    // this error row would compete with, and could displace, a completed winner.
+    const preservePayload = !(
+      evalStep.provider.transform ||
+      (isApiProvider(evalStep.test.provider) && evalStep.test.provider.transform) ||
+      evalStep.test.options?.transform ||
+      evalStep.test.options?.postprocess ||
+      context.testSuite.extensions?.length ||
+      evalStep.test.assert?.some((assertion) => assertion.type === 'select-best')
+    );
+    retainTimedOutWork(timeoutResult, completedWork, preservePayload);
     stampResultSource(timeoutResult, evalStep.test, targetIdentityRedacted);
     this.trackFinalJsonlResult(timeoutResult);
     await this.store.appendResult(timeoutResult);
-    this.stats.errors++;
+    this.trackRowStats(timeoutResult);
 
     const { metrics } = context.prompts[evalStep.promptIdx];
     if (metrics) {
-      metrics.testErrorCount += 1;
-      metrics.totalLatencyMs += timeoutMs;
+      this.updatePromptMetricsForRow({
+        derivedMetrics: context.derivedMetrics,
+        evalStep,
+        metrics,
+        row: timeoutResult,
+        promptEvalCount: reservePromptEvalCount(context, timeoutResult.promptIdx),
+      });
     }
 
     context.numComplete++;
@@ -3477,7 +3551,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       };
 
       const repeatCacheContext = repeatCacheContextByTestIdx.get(testIdx);
-      const outputs = resultsToCompare.map((r) => r.response?.output || '');
+      const outputs = resultsToCompare.map((r) => r.response?.output ?? '');
       gradingResults = await withCacheNamespace(
         repeatCacheContext
           ? getRepeatCacheNamespace(
@@ -3685,20 +3759,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           ),
       );
     }
-    if (!this.store.resultPersistenceFailed) {
-      return base;
+    // Include unsaved rows so they can still win and receive final grades.
+    let unsaved: TResult[] = [];
+    if (this.store.resultPersistenceFailed) {
+      const failed = await this.store.readFailedResultsByTestIdx(testIdx);
+      const seen = new Set(base.map(getResultIndexKey));
+      unsaved = failed.filter((r) => !seen.has(getResultIndexKey(r)));
     }
-    // A row that failed to persist is absent from the database (and from `results`), so it
-    // would otherwise be excluded from the comparison — skewing the winner for its siblings
-    // and leaving the failed row with stale, pre-comparison grading. Merge it back in.
-    const failed = await this.store.readFailedResultsByTestIdx(testIdx);
-    if (failed.length === 0) {
-      return base;
-    }
-    const seen = new Set(base.map(getResultIndexKey));
-    return [...base, ...failed.filter((r) => !seen.has(getResultIndexKey(r)))].sort(
-      (a, b) => a.promptIdx - b.promptIdx,
-    );
+    // Partial saves can reorder rows. Use column order for grader inputs and tie breaks.
+    return base.concat(unsaved).sort((a, b) => a.promptIdx - b.promptIdx);
   }
 
   private getComparisonCallApiContext(
@@ -4048,6 +4117,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const { options } = this;
     let { testSuite } = this;
 
+    // Resume and retry reload all plain tests. Restore their limit before scenarios
+    // are appended so an excluded test cannot take a saved scenario's index.
+    const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
+    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+      // The range below precedes first-N only for suites without scenarios.
+      const offset =
+        !testSuite.scenarios?.length && options.filterRange
+          ? parseFilterRange(options.filterRange).start
+          : 0;
+      testSuite = { ...testSuite, tests: testSuite.tests.slice(0, offset + firstN) };
+    }
+
     const processedIndices = new Set<number>();
 
     const targetErrorAbortController = new AbortController();
@@ -4104,6 +4185,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (recovery) {
       testSuite = { ...testSuite, prompts: recovery.hookPrompts };
     }
+    const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
@@ -4205,11 +4287,22 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (!historicalSelection && !replayPlan) {
       tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
     }
+    // Unversioned saved runs predate declared-path matching. Error-only retries
+    // have a separate, explicit allowlist of previously attempted pairs.
+    const isProviderAllowed = createTestProviderFilter(
+      testSuite.providers,
+      !cliState.resume ||
+        !this.store.persisted ||
+        cliState.retryMode === true ||
+        this.store.evaluation.runtimeOptions?.providerSelectorMode === 'runtime-first',
+      originalProviders,
+    );
     const { prompts, columnsByProvider } = buildCompletedPrompts(
       testSuite,
       this.store,
       restorePromptColumns,
       tests,
+      isProviderAllowed,
       recovery,
     );
     await this.store.appendPrompts(prompts);
@@ -4268,6 +4361,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
     let runEvalOptions = await buildRunEvalOptions({
+      isProviderAllowed,
       concurrency,
       conversations: this.conversations,
       evalId: this.store.id,
@@ -4283,14 +4377,22 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
+      const providerMap = buildConfiguredProviderMap(testSuite.providers);
       for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
-          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(step.test));
+          // Steps resolve graders after their beforeEach hook, which completed rows skip.
+          const test = { ...step.test };
+          resolveRuntimeGradingProviderReferences(test, providerMap);
+          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
         }
       }
     }
     const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
-    runEvalOptions = await filterCompletedResumeSteps(runEvalOptions, this.store);
+    runEvalOptions = await filterCompletedResumeSteps(
+      runEvalOptions,
+      this.store,
+      this.retryErrorResultIds,
+    );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
@@ -4553,14 +4655,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   }
 
   private async evaluateWithResources(deadline: EvaluationDeadline): Promise<TEvaluation> {
-    // Initialize OTEL SDK if tracing is enabled
-    // Check env flag, test suite level, and default test metadata
-    const tracingEnabled =
-      getEnvBool('PROMPTFOO_TRACING_ENABLED', false) ||
-      this.testSuite.tracing?.enabled === true ||
-      (typeof this.testSuite.defaultTest === 'object' &&
-        this.testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
-      this.testSuite.tests?.some((t) => t.metadata?.tracingEnabled === true);
+    const tracingEnabled = isTracingEnabledForSuite(this.testSuite);
+    let endInMemoryTracing: (() => void) | undefined;
     let otelInitialized = false;
     let otlpReceiverAcquired = false;
 
@@ -4571,6 +4667,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           providerRegistry.useProvider(provider, deadline.providerAbortSignal),
         ),
       );
+      if (tracingEnabled && !this.store.persisted) {
+        endInMemoryTracing = await beginInMemoryTracing(this.store.evaluation);
+      }
       otlpReceiverAcquired = await this.acquireOtlpReceiver(deadline.providerAbortSignal);
       deadline.providerAbortSignal?.throwIfAborted();
       if (tracingEnabled) {
@@ -4643,6 +4742,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         cleanupError = error;
         throw error;
       } finally {
+        endInMemoryTracing?.();
         if (writerCloseErrors.length > 0) {
           logger.error('[Evaluator] Error closing JSONL output', { errors: writerCloseErrors });
           // Only surface a writer-close failure when nothing else failed, so the original

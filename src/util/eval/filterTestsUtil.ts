@@ -1,9 +1,13 @@
+import path from 'node:path';
+
 import deepEqual from 'fast-deep-equal';
-import { globSync } from 'glob';
+import { globSync } from 'glob/raw';
+import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { PROMPTFOO_METADATA_KEY } from '../../models/evalResult';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 import { isPromptAllowed } from '../promptMatching';
 import { isProviderAllowed, providerToIdentifier } from '../provider';
@@ -18,6 +22,8 @@ import type {
 } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
+
+export class InvalidResultsFileError extends Error {}
 
 /**
  * Predicate function for filtering test results
@@ -193,9 +199,26 @@ async function loadStoredResults(
   pathOrId: string,
   includeProvenance: boolean,
 ): Promise<StoredResults | undefined> {
+  const json = pathOrId.toLowerCase().endsWith('.json');
   try {
-    if (pathOrId.endsWith('.json')) {
-      const output = await readOutput(pathOrId);
+    // Only mixed-case JSON names can be both reports and stored IDs.
+    let useFile = pathOrId.endsWith('.json');
+    if (json && !useFile) {
+      const explicit =
+        path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+      useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+    }
+    const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
+    if (json && !eval_) {
+      const output = readOutput(pathOrId);
+      const { results } = output;
+      if (
+        !Array.isArray(results?.results) ||
+        results.results.some((row) => typeof row?.success !== 'boolean')
+      ) {
+        throw new Error('Invalid results array');
+      }
+
       return {
         results: includeProvenance
           ? restoreStoredPromptIds(output.results.results, output.config)
@@ -210,7 +233,6 @@ async function loadStoredResults(
       };
     }
 
-    const eval_ = await Eval.findById(pathOrId);
     if (!eval_) {
       logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
       return undefined;
@@ -228,6 +250,11 @@ async function loadStoredResults(
     }
     logger.debug('[filterTestsByResults] No results in evaluation summary');
   } catch (error) {
+    if (json) {
+      throw new InvalidResultsFileError(
+        `Could not load evaluation results from "${pathOrId}". Provide a readable Promptfoo JSON export.`,
+      );
+    }
     logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
   }
   return undefined;
@@ -445,9 +472,6 @@ export async function filterTestsByResults(
     if (matchedResultKeys.has(matchedResultKey(result))) {
       continue;
     }
-    if (resultMatchContext?.shouldExtractResult?.(result) === false) {
-      continue;
-    }
 
     // Skip if no testCase data available
     if (!result.testCase) {
@@ -456,6 +480,10 @@ export async function filterTestsByResults(
     }
 
     if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
+      continue;
+    }
+
+    if (resultMatchContext?.shouldExtractResult?.(result) === false) {
       continue;
     }
 

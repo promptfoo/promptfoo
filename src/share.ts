@@ -23,7 +23,7 @@ import {
 } from './util/cloud';
 import { fetchWithProxy } from './util/fetch/index';
 import { createBlobInlineCache, inlineBlobRefsForShare } from './util/inlineBlobsForShare';
-import { sanitizeConfigForOutput } from './util/sanitizer';
+import { portableRuntimeOptions, sanitizeConfigForOutput } from './util/sanitizer';
 
 import type Eval from './models/eval';
 import type EvalResult from './models/evalResult';
@@ -279,6 +279,7 @@ async function sendEvalRecord(
   const { oldResults: _oldResults, ...evalFields } = evalRecord;
   let evalData: Record<string, unknown> = {
     ...evalFields,
+    runtimeOptions: portableRuntimeOptions(evalRecord.runtimeOptions),
     config: redactedConfig,
     prompts: evalRecord.prompts.map((prompt) =>
       stripPromptPaths(projectPrompt(prompt, stripFlags.shouldStripPromptText)),
@@ -777,7 +778,10 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
   }
 
   evalRecord.author = email;
-  await evalRecord.save();
+  // Saving flips an in-memory eval to database reads and loses its results and traces.
+  if (evalRecord.persisted) {
+    await evalRecord.save();
+  }
 }
 
 async function getApiConfig(evalRecord: Eval): Promise<{

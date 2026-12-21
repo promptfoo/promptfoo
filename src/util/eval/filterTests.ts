@@ -291,7 +291,6 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
     logger.debug(`Before metadata filter: ${tests.length} tests`);
 
     // Preserve legacy-only behavior; mixed mode skips nullish values as exact mode requires.
-    const skipNullLegacyValues = options.metadataExact !== undefined;
     metadataFilter = (test) => {
       if (!test.metadata) {
         logger.debug(`Test has no metadata: ${test.description || 'unnamed test'}`);
@@ -300,24 +299,14 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 
       // Every filter must match, including separate filters for the same key.
       for (const { key, values } of parsedFilters) {
+        if (!Object.prototype.hasOwnProperty.call(test.metadata, key)) {
+          return false;
+        }
         const testValue = test.metadata[key];
-        const matches = values.some((value) => {
-          if (Array.isArray(testValue)) {
-            // For array metadata, check if any value includes the search term
-            return testValue.some((v) => {
-              if (skipNullLegacyValues && (v === null || v === undefined)) {
-                return false;
-              }
-              return v.toString().includes(value);
-            });
-          }
-          // For single value metadata, check if it includes the search term
-          return (
-            testValue !== undefined &&
-            !(skipNullLegacyValues && testValue === null) &&
-            testValue.toString().includes(value)
-          );
-        });
+        const metadataValues = Array.isArray(testValue) ? testValue : [testValue];
+        const matches = values.some((value) =>
+          metadataValues.some((entry) => entry?.toString().includes(value)),
+        );
 
         if (!matches) {
           logger.debug('Test did not match a legacy metadata condition');
@@ -499,4 +488,20 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
   }
 
   return tests;
+}
+
+// Scenario tests are already filtered in the saved config or when loading retry -c.
+// Restore plain test selection before the evaluator assigns indices to both groups.
+export async function restoreTestPattern(testSuite: TestSuite, pattern?: string) {
+  if (pattern === undefined) {
+    return;
+  }
+  if (typeof pattern !== 'string' || !pattern) {
+    throw new Error('Invalid stored --filter-pattern');
+  }
+  testSuite.tests = await filterTests(testSuite, { pattern });
+  if (!testSuite.tests.length) {
+    // An implicit test could otherwise take the place of a missing error row.
+    testSuite.scenarios ??= [];
+  }
 }

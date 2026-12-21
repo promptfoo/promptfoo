@@ -3,7 +3,7 @@
  * Uses a custom recursive approach for reliable deep object sanitization.
  */
 import deepEqual from 'fast-deep-equal';
-import safeStringify from 'fast-safe-stringify';
+import { createCircularReplacer } from './circularReplacer';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
 
 import type { EvalRuntimeOptions, UnifiedConfig } from '../types';
@@ -167,6 +167,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'anthropicapikey',
   'awsbearertokenbedrock',
   'azurestorageconnectionstring',
+  'xiapikey', // ElevenLabs xi_api_key field in the streaming TTS WebSocket init message
 
   // AWS SigV4 credentials. Both spellings are needed: normalizeFieldName strips
   // underscores, so the env var AWS_SECRET_ACCESS_KEY collapses to
@@ -201,6 +202,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'xportkeyawsaccesskeyid', // x-portkey-aws-access-key-id
   'xportkeyawssecretaccesskey', // x-portkey-aws-secret-access-key
   'xportkeyawssessiontoken', // x-portkey-aws-session-token
+  'cfaigtoken', // Cloudflare AI Gateway cfAigToken config field
   'xsessiondata', // x-session-data
   'csrftoken', // csrf-token
   'sessionid', // session-id
@@ -339,6 +341,7 @@ export function sanitizeRuntimeOptions(
     shouldStripMetadata?: boolean;
     shouldStripPromptText?: boolean;
     shouldStripResponseOutput?: boolean;
+    shouldStripGradingResult?: boolean;
   },
 ): EvalRuntimeOptions | undefined {
   if (!options) {
@@ -362,7 +365,8 @@ export function sanitizeRuntimeOptions(
       stripFlags?.shouldStripTestVars ||
       stripFlags?.shouldStripMetadata ||
       stripFlags?.shouldStripPromptText ||
-      stripFlags?.shouldStripResponseOutput
+      stripFlags?.shouldStripResponseOutput ||
+      stripFlags?.shouldStripGradingResult
     ) {
       delete sanitized.exactHistoricalReplay;
     } else {
@@ -376,6 +380,21 @@ export function sanitizeRuntimeOptions(
   }
 
   return sanitized;
+}
+
+/** Keep prepared cases and their local execution settings out of portable records. */
+export function portableRuntimeOptions(
+  options?: EvalRuntimeOptions,
+): EvalRuntimeOptions | undefined {
+  if (!options) {
+    return undefined;
+  }
+  const { exactHistoricalReplay, ...portable } = options;
+  if (exactHistoricalReplay !== undefined) {
+    // An imported copy must fail closed on replay instead of running different cases.
+    portable.exactHistoricalReplayRequired = true;
+  }
+  return sanitizeRuntimeOptions(portable);
 }
 
 /**
@@ -734,17 +753,20 @@ export function stripProviderPromptSelectors<T>(providers: T): T {
       return provider;
     }
     const record = provider as Record<string, unknown>;
-    // Serialize live providers before copying so prototype serializers remain effective.
+    // Let the sanitizer invoke even prototype and accessor serializers. If one
+    // throws, redact this provider without losing siblings or exposing runtime fields.
     const projected =
-      typeof record.id === 'function' || typeof record.toJSON === 'function'
+      'toJSON' in record || typeof record.id === 'function'
         ? sanitizeObject(provider, {
             context: 'provider output',
             sanitizeUrls: true,
             maxDepth: Number.POSITIVE_INFINITY,
-            throwOnError: true,
           })
         : record;
-    if (!projected || typeof projected !== 'object' || Array.isArray(projected)) {
+    if (Array.isArray(projected)) {
+      return projected.map(stripProviderPromptSelectors);
+    }
+    if (!projected || typeof projected !== 'object') {
       return projected;
     }
     const { prompts: _prompts, ...rest } = projected;
@@ -762,6 +784,7 @@ export function stripProviderPromptSelectors<T>(providers: T): T {
   // Runtime serialization can remove id() and absent selectors from an options object.
   const isOptions = [
     'id',
+    'toJSON',
     'label',
     'config',
     'env',
@@ -1398,6 +1421,14 @@ function sanitizePlainObject(
     ) {
       key = `${redactedKey}#${++keySuffix}`;
     }
+    if (key === '__proto__') {
+      Object.defineProperty(sanitized, key, {
+        value: undefined,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
     if (isSecretKey(key)) {
       sanitized[key] = REDACTED;
     } else if (key.toLowerCase() === 'headers' && value && typeof value === 'object') {
@@ -1543,28 +1574,11 @@ export function sanitizeObject(
       return obj;
     }
 
-    // Use safeStringify only to handle circular references
-    // Custom replacer to handle Error objects which don't serialize properly
-    // (Error objects have no enumerable properties, so JSON.stringify returns "{}")
-    const safeObj = JSON.parse(
-      safeStringify(
-        obj,
-        (_key, val) => {
-          if (val instanceof Error) {
-            return {
-              name: val.name,
-              message: val.message,
-            };
-          }
-          return val;
-        },
-        undefined,
-        {
-          depthLimit: Number.MAX_SAFE_INTEGER,
-          edgesLimit: Number.MAX_SAFE_INTEGER,
-        },
-      ),
+    // Error fields are not enumerable. Retain the name and message for redaction.
+    const replacer = createCircularReplacer('[Circular]', (value) =>
+      value instanceof Error ? { name: value.name, message: value.message } : value,
     );
+    const safeObj = JSON.parse(JSON.stringify(obj, replacer));
 
     // Apply recursive sanitization with depth limiting
     return recursiveSanitize(safeObj, 0, maxDepth, sanitizeUrls);
@@ -1574,7 +1588,8 @@ export function sanitizeObject(
     }
 
     // Can't use logger here as it would create circular dependency
-    console.error(`Error sanitizing ${context}:`, error);
+    // Getters and toJSON can throw errors containing the secret being redacted.
+    console.error(`Error sanitizing ${context}`);
 
     return REDACTED;
   }
