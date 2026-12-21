@@ -9,6 +9,7 @@ import {
   carryRuntimeVars,
   collectFileMetadata,
   markRuntimeVar,
+  opaqueRegisterKeys,
   renderPrompt,
   runtimeVarKeys,
   withVariableSources,
@@ -1435,7 +1436,8 @@ export async function runEval(options: RunEvalOptions): Promise<EvaluateResult[]
 }
 
 export function runEvalInternal(...args: Parameters<typeof runEvalRow>): Promise<EvaluateResult[]> {
-  return withVariableSources([args[0].test], Object.keys(args[0].registers ?? {}), () =>
+  const { test, registers } = args[0];
+  return withVariableSources([test], opaqueRegisterKeys(test, registers), () =>
     runEvalRow(...args),
   );
 }

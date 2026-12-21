@@ -308,6 +308,8 @@ This has the effect of including the conversation history _within_ the prompt co
 
 Use `storeOutputAs` to save a provider output for later turns. It preserves the original value, including `0`, `false`, and the empty string. A missing or null output leaves the previous value in place.
 
+Stored outputs cannot select local files. A returned `file://` URL stays literal unless the current test declares the exact same media URL under the stored variable name. For example, to use a local recording with `storeOutputAs: audio`, declare its URL in the next test's `vars.audio`. Providers that support inline media can also use a data URL directly.
+
 Here's an example:
 
 ```yaml title="promptfooconfig.yaml"

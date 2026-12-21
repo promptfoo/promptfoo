@@ -256,19 +256,26 @@ describe('Gemini media requests', () => {
   describe.each(routes)('%s registers', (route) => {
     it.each([
       ['stored.m4a', 'mp42', 'audio/mp4'],
+      ['configured.m4a', 'mp42', 'audio/mp4'],
       ['clip.mp4', 'isom', 'video/mp4'],
       ['raw', 'mp42', 'video/mp4'],
+      ['data URL', 'mp42', 'audio/mp4'],
     ])(
       'uses a preceding evaluation’s %s output before loading stale variables',
       async (name, brand, mime) => {
         const provider = await load(route);
         const registers = {};
         const { file, encoded } = recording(bmff(brand), name);
-        const stored = name === 'raw' ? encoded : file;
+        const stored =
+          name === 'raw' ? encoded : name === 'data URL' ? `data:${mime};base64,${encoded}` : file;
         const alias = mime === 'audio/mp4';
         const vars: Vars = alias
           ? { alias: '{{audio}}' }
           : { audio: `file://${path.join(dir, 'absent.m4a')}` };
+        const configured = name === 'configured.m4a';
+        if (configured) {
+          vars.audio = file;
+        }
         const test = { vars: { ...vars } };
         const run = async (raw: string, test: RunEvalOptions['test'], testIdx: number) => {
           const [result] = await runEval({
@@ -289,10 +296,14 @@ describe('Gemini media requests', () => {
         await body(route);
         reply(chunk('ok'));
         const result = await run(alias ? '{{alias}}' : '{{audio}}', test, 1);
-        expect(await parts(route)).toEqual([inline(mime, encoded)]);
+        // A provider can return inline media. Local files must come from configured variables.
+        expect(await parts(route)).toEqual([
+          stored === file && !configured ? text(stored) : inline(mime, encoded),
+        ]);
         expect(test).toEqual({ vars });
+        const rendered = configured ? encoded : stored;
         expect(JSON.parse(JSON.stringify(result)).vars).toEqual(
-          alias ? { alias: encoded, audio: encoded } : { audio: encoded },
+          alias ? { alias: rendered, audio: rendered } : { audio: rendered },
         );
       },
     );

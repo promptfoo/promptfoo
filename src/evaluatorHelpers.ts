@@ -435,6 +435,26 @@ function externalVars(test: VariableCase): boolean {
   return Boolean(test.metadata?.__promptfoo?.remote || test.metadata?.__promptfoo?.replayedVars);
 }
 
+// A stored output cannot authorize a file read. A media URL already declared
+// on this row under the same name can still be loaded from the configuration.
+export function opaqueRegisterKeys(
+  test: VariableCase,
+  registers: Record<string, VarValue> = {},
+): string[] {
+  return Object.keys(registers).filter((key) => {
+    const value = registers[key];
+    return !(
+      typeof value === 'string' &&
+      value.startsWith('file://') &&
+      Object.prototype.hasOwnProperty.call(test.vars ?? {}, key) &&
+      test.vars?.[key] === value &&
+      !externalVars(test) &&
+      !isRuntimeSource(key, value) &&
+      (isAudioFile(value) || isImageFile(value) || isVideoFile(value))
+    );
+  });
+}
+
 export function withVariableSources<T>(
   tests: VariableCase[],
   registerNames: string[],
