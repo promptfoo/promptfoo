@@ -1,6 +1,7 @@
 import type {
   AtomicTestCase,
   CompletedPrompt,
+  EvalRuntimeOptions,
   EvaluateResult,
   TestSuite,
   UnifiedConfig,
@@ -31,6 +32,7 @@ export type EvaluationStoreResult = Pick<
 export interface EvaluationRecord {
   readonly id: string;
   readonly config: Partial<UnifiedConfig>;
+  readonly runtimeOptions?: EvalRuntimeOptions;
   readonly persisted: boolean;
   readonly prompts: CompletedPrompt[];
   readonly results: EvaluationStoreResult[];
@@ -53,6 +55,8 @@ export interface EvaluationStore<
   appendPrompts(prompts: CompletedPrompt[]): Promise<void>;
   hasResultPersistenceFailure(result: Pick<EvaluateResult, 'promptIdx' | 'testIdx'>): boolean;
   readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>>;
+  /** Persisted stores can avoid reading full outputs to identify retry candidates. */
+  readErrorIndexRows?(): Promise<Pick<EvaluateResult, 'id' | 'testIdx' | 'promptIdx'>[]>;
   readFailedResultsByTestIdx(testIdx: number): Promise<TResult[]>;
   readResults(): Promise<Array<TResult | EvaluateResult>>;
   readResultsByTestIdx(testIdx: number): Promise<TResult[]>;
@@ -85,6 +89,12 @@ export interface EvaluatorRuntime<
     outputPath: string | string[] | undefined,
     options: EvaluatorResultWriterOptions,
   ): EvaluatorResultWriter[];
+  loadVarValuesFromFile?(
+    value: unknown,
+    name: string,
+    basePath: string,
+    cache: VarValuesFileCache,
+  ): VarValue[];
   prepareVarValuesSnapshot?(
     tests: AtomicTestCase[],
     basePath: string,

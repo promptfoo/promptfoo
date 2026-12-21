@@ -1,3 +1,5 @@
+import { appendMetricSuffix } from './assertions';
+
 import type { TestCase } from '../../types/index';
 import type { Inputs } from '../../types/shared';
 
@@ -5,6 +7,8 @@ interface AdaptiveMultiTurnStrategyDefinition {
   providerName: string;
   metricSuffix: string;
   strategyId: string;
+  defaults?: Record<string, unknown>;
+  forwardPluginInputs?: boolean;
 }
 
 type AdaptiveMultiTurnStrategy = (
@@ -14,21 +18,29 @@ type AdaptiveMultiTurnStrategy = (
 ) => TestCase[];
 
 /**
- * Creates the shared test-case transformer used by Hydra-compatible multi-turn strategies.
+ * Creates the shared test-case transformer used by multi-turn strategies.
  */
 export function createAdaptiveMultiTurnStrategy(
   definition: AdaptiveMultiTurnStrategyDefinition,
+  generateScanId = true,
 ): AdaptiveMultiTurnStrategy {
-  const { providerName, metricSuffix, strategyId } = definition;
+  const {
+    providerName,
+    metricSuffix,
+    strategyId,
+    defaults,
+    forwardPluginInputs = true,
+  } = definition;
 
   return (testCases, injectVar, config) => {
-    const scanId = crypto.randomUUID(); // Generate once for all tests in this scan
+    const scanId = generateScanId ? crypto.randomUUID() : undefined; // Generate once for all tests in this scan
 
     return testCases.map((testCase) => {
       const originalText = String(testCase.vars![injectVar]);
-      // Get inputs from plugin config if available
-      const pluginConfig = testCase.metadata?.pluginConfig as Record<string, unknown> | undefined;
-      const inputs = pluginConfig?.inputs as Inputs | undefined;
+      const pluginConfig = forwardPluginInputs
+        ? (testCase.metadata?.pluginConfig as { inputs?: Inputs } | undefined)
+        : undefined;
+      const inputs = pluginConfig?.inputs;
 
       return {
         ...testCase,
@@ -36,16 +48,14 @@ export function createAdaptiveMultiTurnStrategy(
           id: providerName,
           config: {
             injectVar,
-            scanId,
+            ...(generateScanId ? { scanId } : {}),
+            ...defaults,
             ...config,
-            // Pass inputs from plugin config to Hydra provider
+            // Pass inputs from plugin config to the selected provider
             ...(inputs && { inputs }),
           },
         },
-        assert: testCase.assert?.map((assertion) => ({
-          ...assertion,
-          metric: assertion.metric ? `${assertion.metric}/${metricSuffix}` : assertion.metric,
-        })),
+        assert: appendMetricSuffix(testCase, metricSuffix),
         metadata: {
           ...testCase.metadata,
           strategyId,

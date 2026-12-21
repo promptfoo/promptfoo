@@ -1,448 +1,214 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { aroundEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { withCacheEnabled } from '../../../../src/cache';
 import cliState from '../../../../src/cliState';
-import { AnthropicMessagesProvider } from '../../../../src/providers/anthropic/messages';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { formatEvaluationResults } from '../../../../src/commands/mcp/lib/resultFormatter';
+import { runDbMigrations } from '../../../../src/migrate';
+import { createEvaluateResult, createEvaluateSummaryV2 } from '../../../factories/eval';
+import { mockHttp } from '../../../providers/mockHttp';
+import { clearEvalTables } from '../../../util/evalDb';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../../util/utils';
+import { mcpSession } from '../session';
 
-vi.mock('../../../../src/telemetry', () => ({
-  default: { record: vi.fn() },
-}));
+const tool = 'run_evaluation';
+const topic = 'garden bed'.repeat(50);
+const config = {
+  prompts: [{ raw: '{{topic}}', label: 'prompt1' }],
+  providers: ['echo'],
+  tests: [{ vars: { topic }, assert: [{ type: 'equals', value: topic }] }],
+};
 
-// Mock dependencies before importing the module
-vi.mock('../../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}));
-
-vi.mock('../../../../src/util/config/default', () => ({
-  loadDefaultConfig: vi.fn().mockResolvedValue({
-    defaultConfig: {},
-    defaultConfigPath: 'promptfooconfig.yaml',
-  }),
-}));
-
-vi.mock('../../../../src/util/config/load', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../../src/util/config/load')>()),
-  resolveConfigs: vi.fn().mockResolvedValue({
-    config: {},
-    testSuite: {
-      prompts: [{ label: 'test-prompt', raw: 'What is 2+2?' }],
-      providers: [{ id: 'test-provider' }],
-      tests: [{ vars: { input: 'test' } }],
-    },
-  }),
-}));
-
-vi.mock('../../../../src/node/doEval', () => ({
-  doEval: vi.fn().mockResolvedValue({
-    id: 'test-eval-123',
-    toEvaluateSummary: vi.fn().mockResolvedValue({
-      version: 3,
-      stats: { successes: 1, failures: 0, errors: 0 },
-      results: [
-        {
-          testCase: { description: 'test case 1', assert: [] },
-          vars: { input: 'test' },
-          prompt: { label: 'test-prompt', raw: 'What is 2+2?' },
-          provider: { id: 'test-provider', label: 'Test Provider' },
-          response: { output: 'The answer is 4' },
-          success: true,
-          score: 1,
-          namedScores: {},
-          tokenUsage: { total: 10 },
-          cost: 0.001,
-          latencyMs: 100,
-        },
-      ],
-      prompts: [{ label: 'test-prompt', provider: 'test-provider', metrics: {} }],
-    }),
-  }),
-}));
-
-describe('runEvaluation tool', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+describe('running evaluations over MCP', () => {
+  const session = mcpSession();
+  const send = mockHttp('ANTHROPIC_');
+  let configPath: string;
+  beforeAll(async () => {
+    await runDbMigrations();
   });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
+  aroundEach((run) => withCacheEnabled(false, run));
+  beforeEach(async () => {
+    await clearEvalTables();
+    const dir = createTempDir();
+    configPath = join(dir, 'config.json');
+    const { basePath, config, selectedProviderConfigs } = cliState;
+    const restore = mockProcessEnv({
+      ANTHROPIC_API_KEY: 'key',
+      PROMPTFOO_DISABLE_TELEMETRY: 'true',
+    });
+    const previousExitCode = process.exitCode;
+    return async () => {
+      process.exitCode = previousExitCode;
+      restore();
+      Object.assign(cliState, { basePath, config, selectedProviderConfigs });
+      removeTempDir(dir);
+      await clearEvalTables();
+    };
   });
+  function save(overrides: Record<string, unknown> = {}) {
+    writeFileSync(configPath, JSON.stringify({ ...config, ...overrides }));
+  }
+  const run = (args: Record<string, unknown> = {}) => session.call(tool, { configPath, ...args });
 
   it.each([false, true])(
-    'keeps the actual Anthropic provider when using its advertised filter (mixed: %s)',
+    'selects the advertised Anthropic model (also selecting echo: %s)',
     async (mixed) => {
-      const { resolveConfigs } = await import('../../../../src/util/config/load');
-      const actualConfig = await vi.importActual<typeof import('../../../../src/util/config/load')>(
-        '../../../../src/util/config/load',
+      save({ providers: ['anthropic:messages:claude-sonnet-5', 'echo'] });
+      const advertised = await session.anthropicExample(tool, 'providerFilter');
+      send.mockResolvedValueOnce(
+        Response.json({
+          content: [{ type: 'text', text: topic }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+          stop_reason: 'end_turn',
+        }),
       );
-      vi.mocked(resolveConfigs).mockImplementationOnce(actualConfig.resolveConfigs);
-      const { runDbMigrations } = await import('../../../../src/migrate');
-      await runDbMigrations();
-      const callApi = vi
-        .spyOn(AnthropicMessagesProvider.prototype, 'callApi')
-        .mockResolvedValue({ output: 'offline fixture' });
-      const { registerRunEvaluationTool } = await import(
-        '../../../../src/commands/mcp/tools/runEvaluation'
-      );
-      const tool = vi.fn();
-      registerRunEvaluationTool({ tool } as unknown as McpServer);
-      const [, schema, handler] = tool.mock.calls[0];
-      const advertisedMatch = schema.providerFilter.description.match(/"(anthropic:[^"]+)"/);
-      expect(advertisedMatch).not.toBeNull();
-      const advertisedFilter = advertisedMatch![1];
-      const tempDir = await mkdtemp(path.join(os.tmpdir(), 'mcp-provider-filter-'));
-      const originalState = {
-        basePath: cliState.basePath,
-        config: cliState.config,
-        selectedProviderConfigs: cliState.selectedProviderConfigs,
-      };
-      try {
-        const configPath = path.join(tempDir, 'config.json');
-        await writeFile(
-          configPath,
-          JSON.stringify({
-            prompts: ['{{topic}}'],
-            providers: ['anthropic:messages:claude-sonnet-4-6', 'echo'],
-            tests: [
-              {
-                vars: { topic: 'offline fixture' },
-                assert: [{ type: 'equals', value: 'offline fixture' }],
-              },
-            ],
-          }),
-        );
-
-        const result = await handler({
-          configPath,
-          providerFilter: mixed ? ['echo', advertisedFilter] : advertisedFilter,
-          cache: false,
-          write: false,
-          share: false,
-        });
-        const response = JSON.parse(result.content[0].text);
-        const expectedProviders = mixed
-          ? ['anthropic:claude-sonnet-4-6', 'echo']
-          : ['anthropic:claude-sonnet-4-6'];
-
-        expect(result.isError).toBe(false);
-        expect(response.success).toBe(true);
-        expect(response.data.configuration.providers.ids).toEqual(expectedProviders);
-        expect(response.data.results.stats).toMatchObject({
-          successes: expectedProviders.length,
-          failures: 0,
-          errors: 0,
-        });
-        expect(callApi).toHaveBeenCalledTimes(1);
-        const actualProvider = callApi.mock.contexts[0] as AnthropicMessagesProvider;
-        expect(actualProvider).toBeInstanceOf(AnthropicMessagesProvider);
-        expect(actualProvider.id()).toBe('anthropic:claude-sonnet-4-6');
-        expect(actualProvider.modelName).toBe('claude-sonnet-4-6');
-      } finally {
-        Object.assign(cliState, originalState);
-        await rm(tempDir, { recursive: true, force: true });
-      }
+      const result = await run({ providerFilter: mixed ? ['echo', advertised] : advertised });
+      const ids = mixed ? ['anthropic:claude-sonnet-5', 'echo'] : ['anthropic:claude-sonnet-5'];
+      expect(result.configuration.providers.ids).toEqual(ids);
+      expect(result.results.stats).toMatchObject({ successes: ids.length, failures: 0, errors: 0 });
+      expect(result.results.results[0].prompt.raw).toBe(topic.slice(0, 97) + '...');
+      expect(send).toHaveBeenCalledOnce();
+      const request = send.mock.calls[0][0];
+      expect(request.url).toBe('https://api.anthropic.com/v1/messages');
+      expect((await request.json()).model).toBe('claude-sonnet-5');
     },
   );
 
-  describe('result formatting', () => {
-    it('should use shared formatter for pagination', async () => {
-      const { formatEvaluationResults } = await import(
-        '../../../../src/commands/mcp/lib/resultFormatter'
-      );
-
-      const mockSummary = {
-        version: 3,
-        stats: { successes: 5, failures: 2, errors: 0 },
-        results: Array.from({ length: 10 }, (_, i) => ({
-          testCase: { description: `test case ${i}`, assert: [] },
-          vars: { index: i },
-          prompt: { label: 'test', raw: 'prompt text' },
-          provider: { id: 'provider', label: 'Provider' },
-          response: { output: `response ${i}` },
-          success: i < 5,
-          score: i < 5 ? 1 : 0,
-          namedScores: {},
-          cost: 0.001,
-          latencyMs: 100,
-        })),
-        prompts: [],
-      };
-
-      // Test default pagination
-      const result = formatEvaluationResults(mockSummary as any);
-      expect(result.pagination.totalResults).toBe(10);
-      expect(result.pagination.limit).toBe(20);
-      expect(result.pagination.offset).toBe(0);
-      expect(result.pagination.hasMore).toBe(false);
-      expect(result.results.length).toBe(10);
+  it.each([
+    { indices: 0, outputs: ['Hello gardening'] },
+    { indices: [2, 0], outputs: ['Hello third', 'Hello gardening'] },
+    { indices: { start: 1, end: 2 }, outputs: ['Hello second'] },
+  ])('runs the selected tests $indices', async ({ indices, outputs }) => {
+    save({
+      providers: [
+        { id: 'echo', label: 'modelXv1' },
+        { id: 'echo', label: 'model.v1' },
+      ],
+      prompts: ['unused', 'Hello {{topic}}'],
+      tests: ['gardening', 'second', 'third'].map((name) => ({ vars: { topic: name } })),
     });
-
-    it('should respect custom pagination options', async () => {
-      const { formatEvaluationResults } = await import(
-        '../../../../src/commands/mcp/lib/resultFormatter'
-      );
-
-      const mockSummary = {
-        version: 3,
-        stats: { successes: 100, failures: 0, errors: 0 },
-        results: Array.from({ length: 100 }, (_, i) => ({
-          testCase: { description: `test case ${i}`, assert: [] },
-          vars: { index: i },
-          prompt: { label: 'test', raw: 'prompt text' },
-          provider: { id: 'provider', label: 'Provider' },
-          response: { output: `response ${i}` },
-          success: true,
-          score: 1,
-          namedScores: {},
-          cost: 0.001,
-          latencyMs: 100,
-        })),
-        prompts: [],
-      };
-
-      // Test custom limit and offset
-      const result = formatEvaluationResults(mockSummary as any, {
-        resultLimit: 10,
-        resultOffset: 20,
-      });
-      expect(result.pagination.totalResults).toBe(100);
-      expect(result.pagination.limit).toBe(10);
-      expect(result.pagination.offset).toBe(20);
-      expect(result.pagination.hasMore).toBe(true);
-      expect(result.pagination.returnedCount).toBe(10);
-      expect(result.results.length).toBe(10);
-      expect(result.results[0].index).toBe(20);
+    const { results } = await run({
+      providerFilter: 'model.v1',
+      promptFilter: '1',
+      testCaseIndices: indices,
+      maxConcurrency: 1,
     });
-
-    it('should limit results to max 100', async () => {
-      const { formatEvaluationResults } = await import(
-        '../../../../src/commands/mcp/lib/resultFormatter'
-      );
-
-      const mockSummary = {
-        version: 3,
-        stats: { successes: 200, failures: 0, errors: 0 },
-        results: Array.from({ length: 200 }, (_, i) => ({
-          testCase: { description: `test case ${i}`, assert: [] },
-          vars: { index: i },
-          prompt: { label: 'test', raw: 'prompt text' },
-          provider: { id: 'provider', label: 'Provider' },
-          response: { output: `response ${i}` },
-          success: true,
-          score: 1,
-          namedScores: {},
-          cost: 0.001,
-          latencyMs: 100,
-        })),
-        prompts: [],
-      };
-
-      // Even if requesting 200, should cap at 100
-      const result = formatEvaluationResults(mockSummary as any, {
-        resultLimit: 200,
-      });
-      expect(result.pagination.limit).toBe(100);
-      expect(result.results.length).toBe(100);
-    });
-
-    it('should truncate long text fields', async () => {
-      const { formatEvaluationResults } = await import(
-        '../../../../src/commands/mcp/lib/resultFormatter'
-      );
-
-      const longText = 'x'.repeat(500);
-      const mockSummary = {
-        version: 3,
-        stats: { successes: 1, failures: 0, errors: 0 },
-        results: [
-          {
-            testCase: { description: 'test', assert: [] },
-            vars: {},
-            prompt: { label: 'test', raw: longText },
-            provider: { id: 'provider', label: 'Provider' },
-            response: { output: longText },
-            success: true,
-            score: 1,
-            namedScores: {},
-          },
-        ],
-        prompts: [],
-      };
-
-      const result = formatEvaluationResults(mockSummary as any);
-      expect(result.results[0].prompt.raw.length).toBeLessThan(200);
-      expect(result.results[0].prompt.raw).toContain('...');
-      expect(result.results[0].response.output!.length).toBeLessThan(300);
-      expect(result.results[0].response.output).toContain('...');
+    expect(results.results).toMatchObject(
+      outputs.map((output) => ({ provider: { label: 'model.v1' }, response: { output } })),
+    );
+    expect(results.pagination).toEqual({
+      totalResults: outputs.length,
+      limit: 20,
+      offset: 0,
+      hasMore: false,
+      returnedCount: outputs.length,
     });
   });
 
-  describe('prompts summary formatting', () => {
-    it('should format prompts summary for version 3', async () => {
-      const { formatPromptsSummary } = await import(
-        '../../../../src/commands/mcp/lib/resultFormatter'
-      );
-
-      const mockSummary = {
-        version: 3,
-        stats: { successes: 1, failures: 0, errors: 0 },
-        results: [],
-        prompts: [
-          { label: 'prompt1', provider: 'openai', metrics: { avgScore: 0.95 } },
-          { label: 'prompt2', provider: 'anthropic', metrics: { avgScore: 0.88 } },
-        ],
-      };
-
-      const result = formatPromptsSummary(mockSummary as any);
-      expect(result.length).toBe(2);
-      expect(result[0].label).toBe('prompt1');
-      expect(result[0].provider).toBe('openai');
-      expect(result[0].metrics).toEqual({ avgScore: 0.95 });
+  it('paginates the full run and formats a failed assertion and its truncated output', async () => {
+    save({
+      tests: [
+        ...config.tests,
+        { vars: { topic: 'x'.repeat(201) }, assert: [{ type: 'equals', value: 'expected' }] },
+        { vars: { topic: 'last' } },
+      ],
     });
-
-    it('should return empty array for non-version 3 summaries', async () => {
-      const { formatPromptsSummary } = await import(
-        '../../../../src/commands/mcp/lib/resultFormatter'
-      );
-
-      const mockSummary = {
-        version: 2,
-        stats: { successes: 1, failures: 0, errors: 0 },
-        results: [],
-      };
-
-      const result = formatPromptsSummary(mockSummary as any);
-      expect(result).toEqual([]);
+    const data = await run({ resultLimit: 1, resultOffset: 1, maxConcurrency: 1 });
+    expect(data.results.pagination).toEqual({
+      totalResults: 3,
+      offset: 1,
+      limit: 1,
+      returnedCount: 1,
+      hasMore: true,
     });
-  });
-
-  describe('promptFilter validation', () => {
-    it('should error on mixed numeric and non-numeric filters', async () => {
-      const { registerRunEvaluationTool } = await import(
-        '../../../../src/commands/mcp/tools/runEvaluation'
-      );
-
-      let toolHandler: any;
-      const mockServer = {
-        tool: vi.fn((_name, _schema, handler) => {
-          toolHandler = handler;
-        }),
-      } as any;
-
-      registerRunEvaluationTool(mockServer);
-
-      const result = await toolHandler({
-        configPath: 'test.yaml',
-        promptFilter: ['0', 'morning.*'],
-      });
-
-      expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('Cannot mix numeric indices and regex patterns');
-    });
-
-    it('should return error when all prompts are filtered out', async () => {
-      const { resolveConfigs } = await import('../../../../src/util/config/load');
-
-      vi.mocked(resolveConfigs).mockResolvedValueOnce({
-        config: {},
-        testSuite: {
-          prompts: [{ label: 'test-prompt', raw: 'test' }],
-          providers: [{ id: 'test-provider' }],
-          tests: [{ vars: { input: 'test' } }],
+    expect(data.results.results).toMatchObject([
+      {
+        index: 1,
+        provider: { id: 'echo' },
+        response: { output: 'x'.repeat(197) + '...' },
+        eval: { success: false, score: 0, failureReason: 'assertion_failed' },
+        assertions: {
+          totalAssertions: 1,
+          passedAssertions: 0,
+          failedAssertions: 1,
+          componentResults: [{ type: 'equals', pass: false }],
         },
-      } as any);
-
-      const { registerRunEvaluationTool } = await import(
-        '../../../../src/commands/mcp/tools/runEvaluation'
-      );
-
-      let toolHandler: any;
-      registerRunEvaluationTool({
-        tool: vi.fn((_name, _schema, handler) => {
-          toolHandler = handler;
-        }),
-      } as any);
-
-      const result = await toolHandler({
-        configPath: 'test.yaml',
-        promptFilter: 'nonexistent.*',
-      });
-
-      expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('No prompts found after applying filter');
-    });
-
-    it('should return error when all providers are filtered out', async () => {
-      const { resolveConfigs } = await import('../../../../src/util/config/load');
-
-      vi.mocked(resolveConfigs).mockResolvedValueOnce({
-        config: {},
-        testSuite: {
-          prompts: [{ label: 'test-prompt', raw: 'test' }],
-          providers: [
-            { id: () => 'openai:gpt-4', callApi: async () => ({ output: 'test' }) },
-          ] as any,
-          tests: [{ vars: { input: 'test' } }],
-        },
-      } as any);
-
-      const { registerRunEvaluationTool } = await import(
-        '../../../../src/commands/mcp/tools/runEvaluation'
-      );
-
-      let toolHandler: any;
-      registerRunEvaluationTool({
-        tool: vi.fn((_name, _schema, handler) => {
-          toolHandler = handler;
-        }),
-      } as any);
-
-      const result = await toolHandler({
-        configPath: 'test.yaml',
-        providerFilter: 'nonexistent',
-      });
-
-      expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('No providers matched filter');
-    });
-
-    it('should return an error when config resolution fails instead of terminating the host', async () => {
-      const { ConfigResolutionError, resolveConfigs } = await import(
-        '../../../../src/util/config/load'
-      );
-
-      vi.mocked(resolveConfigs).mockRejectedValueOnce(
-        new ConfigResolutionError('You must provide at least 1 prompt'),
-      );
-
-      const { registerRunEvaluationTool } = await import(
-        '../../../../src/commands/mcp/tools/runEvaluation'
-      );
-
-      let toolHandler: any;
-      registerRunEvaluationTool({
-        tool: vi.fn((_name, _schema, handler) => {
-          toolHandler = handler;
-        }),
-      } as any);
-
-      const result = await toolHandler({
-        configPath: 'test.yaml',
-        promptFilter: 'anything',
-      });
-
-      expect(result.isError).toBe(true);
-      const logger = (await import('../../../../src/logger')).default;
-      expect(logger.error).toHaveBeenCalledWith(
-        'Evaluation execution failed: You must provide at least 1 prompt',
-      );
-    });
+      },
+    ]);
+    expect(data.prompts).toMatchObject([
+      { label: 'prompt1', provider: 'echo', metrics: { testPassCount: 2, testFailCount: 1 } },
+    ]);
   });
+
+  it.each([
+    [{ promptFilter: ['0', 'topic'] }, 'Cannot mix numeric indices'],
+    [{ promptFilter: 'missing.*' }, 'No prompts found after applying filter'],
+    [{ providerFilter: 'not-configured' }, 'No providers matched filter'],
+    [{ resultLimit: 101 }, '100'],
+  ])('diagnoses invalid selection %j', async (args, message) => {
+    save({ providers: ['anthropic:messages:claude-sonnet-5'] });
+    expect(await session.error(tool, { configPath, ...args })).toContain(message);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the session usable after failing to resolve a config', async () => {
+    save({ prompts: [] });
+    expect(await session.error(tool, { configPath, promptFilter: '0' })).toContain(
+      'You must provide at least 1 prompt',
+    );
+    save({ tests: Array.from({ length: 101 }, (_, topic) => ({ vars: { topic } })) });
+    const { results } = await run({ promptFilter: '0', resultLimit: 100 });
+    expect(results.stats.successes).toBe(101);
+    expect(results.pagination).toMatchObject({ limit: 100, hasMore: true });
+    expect(results.results).toHaveLength(100);
+  });
+
+  it('preserves assertion types and metrics in flattened assertion sets', async () => {
+    save({
+      tests: [
+        {
+          vars: { topic: 'answer' },
+          assert: [
+            {
+              type: 'assert-set',
+              metric: 'quality',
+              assert: [
+                { type: 'equals', value: 'expected', metric: 'exact_match' },
+                { type: 'regex', value: '^answer$' },
+              ],
+            },
+            { type: 'contains', value: 'answer', metric: 'coverage' },
+            {
+              type: 'assert-set',
+              metric: 'format',
+              assert: [{ type: 'starts-with', value: 'answer' }],
+            },
+          ],
+        },
+      ],
+    });
+    const { results } = await run();
+    expect(results.results[0].assertions?.componentResults).toMatchObject([
+      { index: 0, type: 'assert-set', metric: 'quality', pass: false },
+      { index: 1, type: 'equals', metric: 'exact_match', pass: false },
+      { index: 2, type: 'regex', pass: true },
+      { index: 3, type: 'contains', metric: 'coverage', pass: true },
+      { index: 4, type: 'assert-set', metric: 'format', pass: true },
+    ]);
+  });
+});
+
+it('preserves present falsy outputs and keeps absent outputs null', () => {
+  const results = [false, 0, '', null, undefined].map((output) =>
+    createEvaluateResult({ response: { output } }),
+  );
+  const formatted = formatEvaluationResults(createEvaluateSummaryV2({ results }));
+  expect(formatted.results.map(({ response }) => response.output)).toEqual([
+    'false',
+    '0',
+    '',
+    null,
+    null,
+  ]);
 });

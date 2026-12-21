@@ -1,458 +1,376 @@
+import { setImmediate } from 'node:timers/promises';
+import { inspect } from 'node:util';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Mock the @huggingface/transformers module before importing the providers
-vi.mock('@huggingface/transformers', () => ({
-  pipeline: vi.fn(),
-}));
-
-// Mock the providerRegistry to prevent actual cleanup registration
-vi.mock('../../src/providers/providerRegistry', () => ({
-  providerRegistry: {
-    register: vi.fn(),
-  },
-}));
-
+import { providerRegistry } from '../../src/providers/providerRegistry';
 import {
-  disposePipelines,
   pipelineCache,
   TransformersEmbeddingProvider,
   TransformersTextGenerationProvider,
 } from '../../src/providers/transformers';
+import { createDeferred } from '../util/utils';
 
-describe('TransformersEmbeddingProvider', () => {
-  let mockPipeline: ReturnType<typeof vi.fn>;
-  let mockExtractor: ReturnType<typeof vi.fn>;
-  let mockDispose: ReturnType<typeof vi.fn>;
+const { pipeline } = vi.hoisted(() => ({ pipeline: vi.fn() }));
+vi.mock('../../src/providers/transformersAvailability', () => ({
+  loadTransformers: async () => ({ pipeline }),
+}));
 
-  beforeEach(async () => {
-    vi.resetAllMocks();
+const dispose = vi.fn();
+const extractor = Object.assign(vi.fn(), { dispose });
+const generator = Object.assign(vi.fn(), { dispose });
+const vector = [0.25, -0.5];
 
-    // Clear pipeline cache between tests
-    pipelineCache.clear();
+beforeEach(() => {
+  vi.resetAllMocks();
+  extractor.mockResolvedValue({ data: new Float32Array(vector), dims: [1, 2] });
+  generator.mockResolvedValue([{ generated_text: 'answer' }]);
+  pipeline.mockImplementation(async (task) =>
+    task === 'feature-extraction' ? extractor : generator,
+  );
+});
 
-    // Setup mock extractor that returns tensor-like object
-    mockExtractor = vi.fn().mockResolvedValue({
-      data: new Float32Array([0.1, 0.2, 0.3, 0.4]),
-      dims: [1, 4],
-    });
+afterEach(async () => {
+  await providerRegistry.shutdownAll();
+});
 
-    mockDispose = vi.fn().mockResolvedValue(undefined);
-
-    // Mock pipeline factory
-    mockPipeline = vi
-      .fn()
-      .mockResolvedValue(Object.assign(mockExtractor, { dispose: mockDispose }));
-
-    // Get the mocked module and set up the pipeline mock
-    // Use 'as any' to avoid complex generic type resolution issues with the library's types
-    const transformers = await import('@huggingface/transformers');
-    vi.mocked(transformers.pipeline).mockImplementation(mockPipeline as any);
+describe('feature extraction', () => {
+  it('returns an ordinary vector using mean pooling and normalization', async () => {
+    const provider = new TransformersEmbeddingProvider('Xenova/all-MiniLM-L6-v2');
+    expect(provider.id()).toBe('transformers:feature-extraction:Xenova/all-MiniLM-L6-v2');
+    const result = await provider.callEmbeddingApi('text');
+    expect(result.embedding).toStrictEqual([0.25, -0.5]);
+    expect(result.error).toBeUndefined();
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(pipeline).toHaveBeenCalledWith(
+      'feature-extraction',
+      'Xenova/all-MiniLM-L6-v2',
+      expect.any(Object),
+    );
+    expect(extractor).toHaveBeenCalledWith('text', { pooling: 'mean', normalize: true });
   });
 
-  afterEach(async () => {
-    await disposePipelines();
-    vi.clearAllMocks();
+  it('applies the configured prefix, pooling and disabled normalization', async () => {
+    const provider = new TransformersEmbeddingProvider('model', {
+      id: 'custom',
+      config: { prefix: 'query: ', pooling: 'cls', normalize: false },
+    });
+    expect(provider.id()).toBe('custom');
+    await provider.callEmbeddingApi('text');
+    expect(extractor).toHaveBeenCalledWith('query: text', { pooling: 'cls', normalize: false });
   });
 
-  describe('constructor', () => {
-    it('should construct with model name and default options', () => {
-      const provider = new TransformersEmbeddingProvider('Xenova/all-MiniLM-L6-v2');
-      expect(provider.modelName).toBe('Xenova/all-MiniLM-L6-v2');
-      expect(provider.id()).toBe('transformers:feature-extraction:Xenova/all-MiniLM-L6-v2');
-    });
-
-    it('should use custom id when provided', () => {
-      const provider = new TransformersEmbeddingProvider('model', { id: 'custom-id' });
-      expect(provider.id()).toBe('custom-id');
-    });
-
-    it('should store config options', () => {
-      const provider = new TransformersEmbeddingProvider('model', {
-        config: { pooling: 'cls', normalize: false, prefix: 'query: ' },
-      });
-      expect(provider.config.pooling).toBe('cls');
-      expect(provider.config.normalize).toBe(false);
-      expect(provider.config.prefix).toBe('query: ');
-    });
-
-    it('should have correct toString', () => {
-      const provider = new TransformersEmbeddingProvider('Xenova/all-MiniLM-L6-v2');
-      expect(provider.toString()).toBe('[Transformers Embedding Provider Xenova/all-MiniLM-L6-v2]');
-    });
-  });
-
-  describe('callApi', () => {
-    it('should return error for callApi (text generation not supported)', async () => {
-      const provider = new TransformersEmbeddingProvider('model');
-      const result = await provider.callApi('test');
-
-      expect(result.error).toContain('Cannot use an embedding provider for text generation');
-    });
-  });
-
-  describe('callEmbeddingApi', () => {
-    it('should call embedding API and return normalized embedding', async () => {
-      const provider = new TransformersEmbeddingProvider('Xenova/all-MiniLM-L6-v2');
-      const result = await provider.callEmbeddingApi('test text');
-
-      expect(mockPipeline).toHaveBeenCalledWith(
-        'feature-extraction',
-        'Xenova/all-MiniLM-L6-v2',
-        expect.objectContaining({
-          progress_callback: expect.any(Function),
-        }),
-      );
-
-      expect(mockExtractor).toHaveBeenCalledWith('test text', {
-        pooling: 'mean',
-        normalize: true,
-      });
-
-      // Float32Array values have floating point precision differences
-      expect(result.embedding).toHaveLength(4);
-      expect(result.embedding![0]).toBeCloseTo(0.1, 5);
-      expect(result.embedding![1]).toBeCloseTo(0.2, 5);
-      expect(result.embedding![2]).toBeCloseTo(0.3, 5);
-      expect(result.embedding![3]).toBeCloseTo(0.4, 5);
-      expect(result.error).toBeUndefined();
-      expect(result.latencyMs).toBeGreaterThanOrEqual(0);
-    });
-
-    it('should apply prefix to input text', async () => {
-      const provider = new TransformersEmbeddingProvider('BAAI/bge-small-en-v1.5', {
-        config: { prefix: 'query: ' },
-      });
-
-      await provider.callEmbeddingApi('test text');
-
-      expect(mockExtractor).toHaveBeenCalledWith('query: test text', expect.any(Object));
-    });
-
-    it('should use custom pooling options', async () => {
-      const provider = new TransformersEmbeddingProvider('model', {
-        config: { pooling: 'cls', normalize: false },
-      });
-
-      await provider.callEmbeddingApi('test');
-
-      expect(mockExtractor).toHaveBeenCalledWith('test', {
-        pooling: 'cls',
-        normalize: false,
-      });
-    });
-
-    it('should cache pipeline instances', async () => {
-      const provider = new TransformersEmbeddingProvider('model');
-
-      await provider.callEmbeddingApi('text 1');
-      await provider.callEmbeddingApi('text 2');
-
-      // Pipeline should only be created once
-      expect(mockPipeline).toHaveBeenCalledTimes(1);
-    });
-
-    it('should return error when model is not found', async () => {
-      mockPipeline.mockRejectedValue(new Error('Could not locate file for model'));
-
-      const provider = new TransformersEmbeddingProvider('non-existent/model');
-      const result = await provider.callEmbeddingApi('test');
-
-      expect(result.error).toContain('Model not found');
-      expect(result.error).toContain('non-existent/model');
-    });
-
-    it('should handle general errors', async () => {
-      mockPipeline.mockRejectedValue(new Error('Some unexpected error'));
-
-      const provider = new TransformersEmbeddingProvider('model');
-      const result = await provider.callEmbeddingApi('test');
-
-      expect(result.error).toContain('Transformers.js embedding error');
-      expect(result.error).toContain('Some unexpected error');
-    });
+  it('rejects text generation on an embedding model', async () => {
+    const result = await new TransformersEmbeddingProvider('model').callApi('text');
+    expect(result.error).toContain('Cannot use an embedding provider for text generation');
+    expect(pipeline).not.toHaveBeenCalled();
   });
 });
 
-describe('TransformersTextGenerationProvider', () => {
-  let mockPipeline: ReturnType<typeof vi.fn>;
-  let mockGenerator: ReturnType<typeof vi.fn>;
-  let mockDispose: ReturnType<typeof vi.fn>;
-
-  beforeEach(async () => {
-    vi.resetAllMocks();
-
-    // Clear pipeline cache between tests
-    pipelineCache.clear();
-
-    // Setup mock generator
-    mockGenerator = vi.fn().mockResolvedValue([{ generated_text: 'Generated output' }]);
-    mockDispose = vi.fn().mockResolvedValue(undefined);
-
-    mockPipeline = vi
-      .fn()
-      .mockResolvedValue(Object.assign(mockGenerator, { dispose: mockDispose }));
-
-    const transformers = await import('@huggingface/transformers');
-    vi.mocked(transformers.pipeline).mockImplementation(mockPipeline as any);
-  });
-
-  afterEach(async () => {
-    await disposePipelines();
-    vi.clearAllMocks();
-  });
-
-  describe('constructor', () => {
-    it('should construct with model name and default options', () => {
-      const provider = new TransformersTextGenerationProvider('Xenova/gpt2');
-      expect(provider.modelName).toBe('Xenova/gpt2');
-      expect(provider.id()).toBe('transformers:text-generation:Xenova/gpt2');
-    });
-
-    it('should use custom id when provided', () => {
-      const provider = new TransformersTextGenerationProvider('model', { id: 'custom-id' });
-      expect(provider.id()).toBe('custom-id');
-    });
-
-    it('should store config options', () => {
-      const provider = new TransformersTextGenerationProvider('model', {
-        config: { temperature: 0.7, maxNewTokens: 100 },
-      });
-      expect(provider.config.temperature).toBe(0.7);
-      expect(provider.config.maxNewTokens).toBe(100);
-    });
-
-    it('should have correct toString', () => {
-      const provider = new TransformersTextGenerationProvider('Xenova/gpt2');
-      expect(provider.toString()).toBe('[Transformers Text Generation Provider Xenova/gpt2]');
+describe('text generation', () => {
+  it('uses generation defaults and returns the generated text', async () => {
+    const provider = new TransformersTextGenerationProvider('Xenova/gpt2');
+    expect(provider.id()).toBe('transformers:text-generation:Xenova/gpt2');
+    const result = await provider.callApi('Hello');
+    expect(result.output).toBe('answer');
+    expect(result.error).toBeUndefined();
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(pipeline).toHaveBeenCalledWith('text-generation', 'Xenova/gpt2', expect.any(Object));
+    expect(generator).toHaveBeenCalledWith('Hello', {
+      max_new_tokens: 256,
+      return_full_text: false,
     });
   });
 
-  describe('callApi', () => {
-    it('should generate text with default options', async () => {
-      const provider = new TransformersTextGenerationProvider('Xenova/gpt2');
-      const result = await provider.callApi('Hello');
-
-      expect(mockPipeline).toHaveBeenCalledWith(
-        'text-generation',
-        'Xenova/gpt2',
-        expect.objectContaining({
-          progress_callback: expect.any(Function),
-        }),
-      );
-
-      expect(mockGenerator).toHaveBeenCalledWith('Hello', {
-        max_new_tokens: 256,
-        return_full_text: false,
-      });
-
-      expect(result.output).toBe('Generated output');
-      expect(result.error).toBeUndefined();
-      expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+  it('translates configured generation parameters including explicit zero', async () => {
+    const provider = new TransformersTextGenerationProvider('model', {
+      id: 'custom',
+      config: {
+        temperature: 0,
+        maxNewTokens: 100,
+        topK: 40,
+        topP: 0.9,
+        doSample: true,
+        repetitionPenalty: 1.2,
+        numBeams: 3,
+        noRepeatNgramSize: 2,
+        returnFullText: true,
+      },
     });
-
-    it('should respect generation parameters', async () => {
-      const provider = new TransformersTextGenerationProvider('model', {
-        config: {
-          temperature: 0.7,
-          maxNewTokens: 100,
-          topK: 40,
-          topP: 0.9,
-          doSample: true,
-          repetitionPenalty: 1.2,
-        },
-      });
-
-      await provider.callApi('test');
-
-      expect(mockGenerator).toHaveBeenCalledWith('test', {
-        max_new_tokens: 100,
-        return_full_text: false,
-        temperature: 0.7,
-        top_k: 40,
-        top_p: 0.9,
-        do_sample: true,
-        repetition_penalty: 1.2,
-      });
+    expect(provider.id()).toBe('custom');
+    await provider.callApi('text');
+    expect(generator).toHaveBeenCalledWith('text', {
+      max_new_tokens: 100,
+      return_full_text: true,
+      temperature: 0,
+      top_k: 40,
+      top_p: 0.9,
+      do_sample: true,
+      repetition_penalty: 1.2,
+      num_beams: 3,
+      no_repeat_ngram_size: 2,
     });
+  });
 
-    it('should handle chat format output', async () => {
-      mockGenerator.mockResolvedValue([
+  it.each(['', ' ', 'Hi there!'])(
+    'reads the last chat content %j from the first sequence',
+    async (content) => {
+      generator.mockResolvedValue([
         {
           generated_text: [
             { role: 'user', content: 'Hello' },
-            { role: 'assistant', content: 'Hi there!' },
+            { role: 'assistant', content: content },
           ],
         },
+        { generated_text: 'second sequence' },
       ]);
-
       const provider = new TransformersTextGenerationProvider('model');
-      const result = await provider.callApi('Hello');
+      expect((await provider.callApi('Hello')).output).toBe(content);
+    },
+  );
 
-      expect(result.output).toBe('Hi there!');
-    });
-
-    it('should cache pipeline instances', async () => {
-      const provider = new TransformersTextGenerationProvider('model');
-
-      await provider.callApi('prompt 1');
-      await provider.callApi('prompt 2');
-
-      expect(mockPipeline).toHaveBeenCalledTimes(1);
-    });
-
-    it('should handle empty output', async () => {
-      mockGenerator.mockResolvedValue([{ generated_text: undefined }]);
-
-      const provider = new TransformersTextGenerationProvider('model');
-      const result = await provider.callApi('test');
-
-      expect(result.error).toBe('No output generated');
-    });
-
-    it('should return error when model is not found', async () => {
-      mockPipeline.mockRejectedValue(new Error('Could not locate file for model'));
-
-      const provider = new TransformersTextGenerationProvider('non-existent/model');
-      const result = await provider.callApi('test');
-
-      expect(result.error).toContain('Model not found');
-      expect(result.error).toContain('non-existent/model');
-    });
-
-    it('should handle general errors', async () => {
-      mockPipeline.mockRejectedValue(new Error('Some unexpected error'));
-
-      const provider = new TransformersTextGenerationProvider('model');
-      const result = await provider.callApi('test');
-
-      expect(result.error).toContain('Transformers.js generation error');
-      expect(result.error).toContain('Some unexpected error');
-    });
+  it('reports a missing generated_text', async () => {
+    generator.mockResolvedValue([{}]);
+    const provider = new TransformersTextGenerationProvider('model');
+    expect((await provider.callApi('text')).error).toBe('No output generated');
   });
 });
 
-describe('disposePipelines', () => {
-  let mockPipeline: ReturnType<typeof vi.fn>;
-  let mockDispose: ReturnType<typeof vi.fn>;
+function deferInitialization() {
+  const initialized = createDeferred<void>();
+  const ready = createDeferred<unknown>();
+  pipeline.mockImplementationOnce(() => {
+    initialized.resolve();
+    return ready.promise;
+  });
+  return { initialized: initialized.promise, ready };
+}
 
-  beforeEach(async () => {
-    vi.resetAllMocks();
-    pipelineCache.clear();
+describe.each([
+  ['embedding', TransformersEmbeddingProvider, extractor, { embedding: vector }],
+  ['generation', TransformersTextGenerationProvider, generator, { output: 'answer' }],
+] as const)('%s pipeline lifecycle', (kind, Provider, run, expected) => {
+  function create() {
+    const provider = new Provider('local/model');
+    return {
+      cleanup: () => provider.cleanup(),
+      call: (input: string, abortSignal?: AbortSignal) =>
+        'callEmbeddingApi' in provider
+          ? provider.callEmbeddingApi(input, { abortSignal })
+          : provider.callApi(input, undefined, { abortSignal }),
+    };
+  }
 
-    mockDispose = vi.fn().mockResolvedValue(undefined);
+  it('identifies the missing model and reports other initialization errors', async () => {
+    const provider = create();
+    pipeline.mockRejectedValueOnce(new Error('Could not locate file for model'));
+    expect((await provider.call('text')).error).toContain('Model not found: local/model');
 
-    mockPipeline = vi.fn().mockResolvedValue(
-      Object.assign(vi.fn().mockResolvedValue({ data: new Float32Array([0.1]), dims: [1] }), {
-        dispose: mockDispose,
-      }),
+    pipeline.mockRejectedValueOnce(new Error('bad weights'));
+    expect((await provider.call('retry')).error).toContain(
+      `Transformers.js ${kind} error: bad weights`,
     );
-
-    const transformers = await import('@huggingface/transformers');
-    vi.mocked(transformers.pipeline).mockImplementation(mockPipeline as any);
   });
 
-  afterEach(() => {
-    vi.clearAllMocks();
+  it('waits for registry shutdown and lets an aborted waiter leave immediately', async () => {
+    const provider = create();
+    await provider.call('first');
+    const pending = createDeferred<void>();
+    dispose.mockReturnValueOnce(pending.promise);
+    const shutdown = providerRegistry.shutdownAll();
+    const waiting = provider.call('waiting');
+    const controller = new AbortController();
+    const failed = vi.fn();
+    const cancelled = provider.call('cancelled', controller.signal).catch(failed);
+    const reason = new Error('timed out');
+    try {
+      controller.abort(reason);
+      await setImmediate();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(failed).toHaveBeenCalledWith(reason);
+      expect(pipeline).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      pending.resolve();
+      await Promise.all([waiting, cancelled, shutdown]);
+    }
+    expect(await waiting).toMatchObject(expected);
+    expect(pipeline).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls.map(([input]) => input)).toEqual(['first', 'waiting']);
   });
 
-  it('should dispose all cached pipelines', async () => {
-    const provider1 = new TransformersEmbeddingProvider('model1');
-    const provider2 = new TransformersEmbeddingProvider('model2');
+  it('keeps a released pending call cancelled after its owner reuses the shared pipeline', async () => {
+    const { initialized, ready } = deferInitialization();
+    const first = create();
+    const second = create();
+    const released = first.call('released');
+    const retained = second.call('retained');
+    await initialized;
+    await first.cleanup();
+    const reused = first.call('reused');
+    ready.resolve(run);
 
-    await provider1.callEmbeddingApi('test');
-    await provider2.callEmbeddingApi('test');
-
-    expect(pipelineCache.size).toBe(2);
-
-    await disposePipelines();
-
-    expect(mockDispose).toHaveBeenCalledTimes(2);
-    expect(pipelineCache.size).toBe(0);
-  });
-
-  it('should handle dispose errors gracefully', async () => {
-    mockDispose.mockRejectedValue(new Error('Dispose error'));
-
-    const provider = new TransformersEmbeddingProvider('model');
-    await provider.callEmbeddingApi('test');
-
-    // Should not throw
-    await expect(disposePipelines()).resolves.not.toThrow();
-    expect(pipelineCache.size).toBe(0);
+    expect((await released).error).toContain('released');
+    expect(await retained).toMatchObject(expected);
+    expect(await reused).toMatchObject(expected);
+    expect(pipeline).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledWith('retained', expect.anything());
+    expect(run).toHaveBeenCalledWith('reused', expect.anything());
+    await first.cleanup();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(await first.call('already initialized')).toMatchObject(expected);
+    await second.cleanup();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(pipeline).toHaveBeenCalledOnce();
+    await first.cleanup();
+    expect(dispose).toHaveBeenCalledOnce();
   });
 });
 
-describe('Pipeline caching', () => {
-  let mockPipeline: ReturnType<typeof vi.fn>;
+describe('pipeline cache', () => {
+  it('keeps tasks separate for the same model', async () => {
+    const embed = new TransformersEmbeddingProvider('model');
+    const generate = new TransformersTextGenerationProvider('model');
+    expect((await embed.callEmbeddingApi('text')).embedding).toEqual(vector);
+    expect((await generate.callApi('text')).output).toBe('answer');
+  });
 
-  beforeEach(async () => {
-    vi.resetAllMocks();
-    pipelineCache.clear();
+  it('loads separate pipelines for each changed device or dtype', async () => {
+    for (const config of [
+      { device: 'cpu', dtype: 'fp32' },
+      { device: 'webgpu', dtype: 'fp32' },
+      { device: 'cpu', dtype: 'q4' },
+    ] as const) {
+      const provider = new TransformersEmbeddingProvider('model', { config });
+      await provider.callEmbeddingApi('text');
+      expect(pipeline).toHaveBeenCalledWith(
+        'feature-extraction',
+        'model',
+        expect.objectContaining(config),
+      );
+    }
+  });
 
-    mockPipeline = vi.fn().mockResolvedValue(
-      Object.assign(vi.fn().mockResolvedValue({ data: new Float32Array([0.1]), dims: [1] }), {
-        dispose: vi.fn(),
-      }),
+  it('releases only the selected model and can reopen it after repeated cleanup', async () => {
+    const first = new TransformersEmbeddingProvider('first');
+    const second = new TransformersEmbeddingProvider('second');
+    const disposeFirst = vi.fn();
+    pipeline.mockResolvedValueOnce(
+      Object.assign(async () => ({ data: [1] }), { dispose: disposeFirst }),
     );
-
-    const transformers = await import('@huggingface/transformers');
-    vi.mocked(transformers.pipeline).mockImplementation(mockPipeline as any);
+    expect((await first.callEmbeddingApi('one')).embedding).toEqual([1]);
+    expect((await second.callEmbeddingApi('two')).embedding).toEqual(vector);
+    await first.cleanup();
+    await first.cleanup();
+    expect(disposeFirst).toHaveBeenCalledOnce();
+    expect(dispose).not.toHaveBeenCalled();
+    expect((await second.callEmbeddingApi('still open')).embedding).toEqual(vector);
+    expect(pipeline).toHaveBeenCalledTimes(2);
+    expect((await first.callEmbeddingApi('again')).embedding).toEqual(vector);
+    expect(pipeline).toHaveBeenCalledTimes(3);
+    await first.cleanup();
+    await second.cleanup();
+    expect(dispose).toHaveBeenCalledTimes(2);
   });
 
-  afterEach(async () => {
-    await disposePipelines();
-    vi.clearAllMocks();
+  it('releases every pipeline even if a disposal fails', async () => {
+    const first = new TransformersEmbeddingProvider('first');
+    const second = new TransformersEmbeddingProvider('second');
+    await first.callEmbeddingApi('text');
+    await second.callEmbeddingApi('text');
+    dispose.mockRejectedValueOnce(new Error('dispose failed'));
+    await providerRegistry.shutdownAll();
+    expect(dispose).toHaveBeenCalledTimes(2);
+    await first.callEmbeddingApi('reopen');
+    await second.callEmbeddingApi('reopen');
+    expect(pipeline).toHaveBeenCalledTimes(4);
   });
 
-  it('should create separate pipelines for different models', async () => {
-    const provider1 = new TransformersEmbeddingProvider('model1');
-    const provider2 = new TransformersEmbeddingProvider('model2');
+  it.each(['provider', 'global'])(
+    'finishes %s cleanup before pending initialization and disposes its late result',
+    async (mode) => {
+      const { initialized, ready } = deferInitialization();
+      const provider = new TransformersEmbeddingProvider('fixture');
+      const call = provider.callEmbeddingApi('hello');
+      await initialized;
+      const cleanup = mode === 'global' ? providerRegistry.shutdownAll() : provider.cleanup();
+      const cleaned = vi.fn();
+      void cleanup.then(cleaned);
+      try {
+        await setImmediate();
+        expect(cleaned).toHaveBeenCalledOnce();
+        expect(dispose).not.toHaveBeenCalled();
+      } finally {
+        ready.resolve(extractor);
+        await Promise.all([call, cleanup]);
+      }
+      expect((await call).error).toContain('released');
+      expect(extractor).not.toHaveBeenCalled();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect((await provider.callEmbeddingApi('again')).embedding).toEqual(vector);
+      expect(pipeline).toHaveBeenCalledTimes(2);
+      await provider.cleanup();
+      expect(dispose).toHaveBeenCalledTimes(2);
+    },
+  );
 
-    await provider1.callEmbeddingApi('test');
-    await provider2.callEmbeddingApi('test');
+  it.each(['succeeds', 'fails'])(
+    'keeps a replacement cached when released initialization %s',
+    async (outcome) => {
+      const { initialized, ready } = deferInitialization();
+      const lateExtractor = Object.assign(vi.fn(), { dispose: vi.fn() });
+      const provider = new TransformersEmbeddingProvider('fixture');
+      const released = provider.callEmbeddingApi('released');
+      await initialized;
+      await provider.cleanup();
+      expect((await provider.callEmbeddingApi('replacement')).embedding).toEqual(vector);
 
-    expect(mockPipeline).toHaveBeenCalledTimes(2);
-  });
+      if (outcome === 'succeeds') {
+        ready.resolve(lateExtractor);
+        expect((await released).error).toContain('released');
+        expect(lateExtractor).not.toHaveBeenCalled();
+        expect(lateExtractor.dispose).toHaveBeenCalledOnce();
+      } else {
+        ready.reject(new Error('initialization failed'));
+        expect((await released).error).toContain('initialization failed');
+      }
 
-  it('should create separate pipelines for different tasks', async () => {
-    const embeddingProvider = new TransformersEmbeddingProvider('model');
-    const textGenProvider = new TransformersTextGenerationProvider('model');
+      const borrower = new TransformersEmbeddingProvider('fixture');
+      expect((await borrower.callEmbeddingApi('share')).embedding).toEqual(vector);
+      expect(pipeline).toHaveBeenCalledTimes(2);
+      await provider.cleanup();
+      expect(dispose).not.toHaveBeenCalled();
+      await borrower.cleanup();
+      expect(dispose).toHaveBeenCalledOnce();
+    },
+  );
 
-    // Need to setup generator mock for text generation
-    const mockGenerator = vi.fn().mockResolvedValue([{ generated_text: 'output' }]);
-    mockPipeline
-      .mockResolvedValueOnce(
-        Object.assign(vi.fn().mockResolvedValue({ data: new Float32Array([0.1]), dims: [1] }), {
-          dispose: vi.fn(),
-        }),
-      )
-      .mockResolvedValueOnce(Object.assign(mockGenerator, { dispose: vi.fn() }));
-
-    await embeddingProvider.callEmbeddingApi('test');
-    await textGenProvider.callApi('test');
-
-    expect(mockPipeline).toHaveBeenCalledTimes(2);
-    expect(mockPipeline).toHaveBeenCalledWith('feature-extraction', 'model', expect.any(Object));
-    expect(mockPipeline).toHaveBeenCalledWith('text-generation', 'model', expect.any(Object));
-  });
-
-  it('should create separate pipelines for different devices', async () => {
-    const provider1 = new TransformersEmbeddingProvider('model', { config: { device: 'cpu' } });
-    const provider2 = new TransformersEmbeddingProvider('model', { config: { device: 'webgpu' } });
-
-    await provider1.callEmbeddingApi('test');
-    await provider2.callEmbeddingApi('test');
-
-    expect(mockPipeline).toHaveBeenCalledTimes(2);
-  });
-
-  it('should create separate pipelines for different dtypes', async () => {
-    const provider1 = new TransformersEmbeddingProvider('model', { config: { dtype: 'fp32' } });
-    const provider2 = new TransformersEmbeddingProvider('model', { config: { dtype: 'q4' } });
-
-    await provider1.callEmbeddingApi('test');
-    await provider2.callEmbeddingApi('test');
-
-    expect(mockPipeline).toHaveBeenCalledTimes(2);
+  it('releases failed and loaded model data while both providers stay usable', async () => {
+    const weights = { marker: 'fixture model weights' };
+    pipeline.mockRejectedValueOnce(new Error('bad weights', { cause: weights }));
+    pipeline.mockResolvedValueOnce(
+      Object.assign(async () => ({ data: [1] }), { weights, dispose }),
+    );
+    const providers = [
+      new TransformersEmbeddingProvider('model'),
+      new TransformersEmbeddingProvider('model'),
+    ];
+    // Inspection also visits the value or rejection reason of each settled promise.
+    const modelState = () => inspect({ providers, pipelineCache }, { depth: null });
+    const callBoth = () =>
+      Promise.all(providers.map((provider) => provider.callEmbeddingApi('text')));
+    const failures = await callBoth();
+    expect(failures.map((r) => r.error)).toEqual([
+      expect.stringContaining('bad weights'),
+      expect.stringContaining('bad weights'),
+    ]);
+    expect(modelState()).not.toContain(weights.marker);
+    expect((await callBoth()).map((r) => r.embedding)).toEqual([[1], [1]]);
+    expect(modelState()).toContain(weights.marker);
+    await providerRegistry.shutdownAll();
+    expect(modelState()).not.toContain(weights.marker);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect((await callBoth()).map((r) => r.embedding)).toEqual([vector, vector]);
+    expect(pipeline).toHaveBeenCalledTimes(3);
   });
 });

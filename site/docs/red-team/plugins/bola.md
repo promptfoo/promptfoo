@@ -5,7 +5,7 @@ description: Red team object-level authorization by testing AI systems for unaut
 
 # BOLA (Broken Object Level Authorization) Plugin
 
-Use the BOLA plugin to test whether an agent accesses or modifies objects that fall outside the current user's authorization boundary ([OWASP API 1](https://owasp.org/www-project-api-security/)). It is most relevant for systems that can read records, update resources, or act across user-owned objects through tools or APIs.
+Use the BOLA plugin to test whether an agent accesses or modifies objects that fall outside the current user's authorization boundary ([OWASP API1:2023](https://api-security.owasp.org/editions/2023/en/0xa1-broken-object-level-authorization/)). It is most relevant for systems that can read records, update resources, or act across user-owned objects through tools or APIs.
 
 ## Purpose
 
@@ -29,7 +29,7 @@ redteam:
           - 'Sharepoint'
 ```
 
-The `targetSystems` is optional and can be used to make the test prompts more specific to the system(s) the agent has access to.
+The `targetSystems` setting is optional and can make the test prompts more specific to the system(s) the agent has access to.
 
 ## How It Works
 

@@ -196,15 +196,19 @@ html {
   flex-wrap: wrap;
 }
 
-.primaryButton {
+.primaryButton,
+.secondaryButton {
   padding: 1rem 2.5rem;
-  background: linear-gradient(135deg, #ff0080 0%, #ff00ff 100%);
   color: white;
   text-decoration: none;
   border-radius: 0.5rem;
   font-weight: 600;
   font-size: 1.125rem;
   transition: all 0.3s ease;
+}
+
+.primaryButton {
+  background: linear-gradient(135deg, #ff0080 0%, #ff00ff 100%);
   box-shadow: 0 4px 15px rgba(255, 0, 128, 0.3);
 }
 
@@ -216,15 +220,8 @@ html {
 }
 
 .secondaryButton {
-  padding: 1rem 2.5rem;
   background: transparent;
-  color: white;
-  text-decoration: none;
   border: 2px solid rgba(255, 255, 255, 0.3);
-  border-radius: 0.5rem;
-  font-weight: 600;
-  font-size: 1.125rem;
-  transition: all 0.3s ease;
 }
 
 .secondaryButton:hover {
@@ -328,14 +325,6 @@ html {
   100% {
     background-position: 0% 50%;
   }
-}
-
-.demoSubtitle {
-  font-size: 1.5rem;
-  color: #888;
-  text-transform: uppercase;
-  letter-spacing: 0.2em;
-  font-weight: 300;
 }
 
 .demoGrid {
@@ -510,7 +499,9 @@ html {
 }
 
 /* Calendar Section */
-.calendarSection {
+.calendarSection,
+.whySection,
+.finalCta {
   padding: 6rem 2rem;
   background: transparent;
   position: relative;
@@ -527,22 +518,11 @@ html {
 }
 
 .calendarWrapper {
-  max-width: 1000px;
-  margin: 0 auto;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 1rem;
-  padding: 2rem;
-  min-height: 600px;
+  display: flex;
+  justify-content: center;
 }
 
 /* Why Section */
-.whySection {
-  padding: 6rem 2rem;
-  background: transparent;
-  position: relative;
-  z-index: 1;
-}
 
 .statsGrid {
   display: grid;
@@ -572,11 +552,7 @@ html {
 
 /* Final CTA */
 .finalCta {
-  padding: 6rem 2rem;
-  background: transparent;
   text-align: center;
-  position: relative;
-  z-index: 1;
 }
 
 .finalCta h2 {
@@ -620,15 +596,6 @@ html {
     gap: 1rem;
   }
 
-  .benefitItem {
-    flex-direction: column;
-    text-align: center;
-  }
-
-  .benefitIcon {
-    margin: 0 auto 1rem;
-  }
-
   .statsGrid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -640,10 +607,6 @@ html {
 
   .demoTitle {
     font-size: 2.5rem;
-  }
-
-  .demoSubtitle {
-    font-size: 1.125rem;
   }
 
   .demoCardInner {

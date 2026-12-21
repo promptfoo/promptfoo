@@ -1,6 +1,6 @@
 # xai/chat (xAI Grok Models Evaluation)
 
-This example demonstrates how to evaluate xAI's Grok models across their main capabilities: text generation with reasoning, image creation, and server-side search tools.
+This example evaluates Grok text generation, image creation, and server-side search. On xAI, `xai:grok-4.3` and the other current text models in this config use Responses by default. Use `xai:chat:<model>` to run the same prompts through Chat Completions. See the [xAI provider guide](https://www.promptfoo.dev/docs/providers/xai/#choosing-a-text-api).
 
 You can run this example with:
 
@@ -32,11 +32,13 @@ promptfoo view
 
 This example includes configurations to test different Grok capabilities:
 
-- **Text Generation** (`promptfooconfig.yaml`) - Mathematical reasoning with Grok 4.3 and Grok 4.20, plus an opt-in Grok 4.5 provider
+- **Text Generation** (`promptfooconfig.yaml`) - Grok 4.3 and Grok 4.20, with optional Grok 4.7 Chat and Responses, Grok 4.6, and Grok 4.5
 - **Image Generation** (`promptfooconfig.images.yaml`) - Artistic image creation using Grok's image models
 - **Search Tools** (`promptfooconfig.search.yaml`) - Real-time web and X search using the Responses API
 - **Agent Tools (Responses API)** (`promptfooconfig.responses.yaml`) - Autonomous web and X search using Agent Tools
 - **Search Demo** (`promptfooconfig.promptfoo-search.yaml`) - Responses API search with assertions example
+
+For a follow-up turn with a recorded function result, use a message prompt with matching `tool_calls[].id` and `tool_call_id` values. [Runnable weather example](https://www.promptfoo.dev/docs/providers/xai/#function-calling)
 
 ## Run Individual Tests
 
@@ -59,33 +61,39 @@ promptfoo eval -c promptfooconfig.promptfoo-search.yaml
 
 ## Featured Models
 
+### Grok 4.7
+
+xAI's current flagship supports text and image input with a 500K context window:
+
+- `xai:grok-4.7` uses Responses. Set `reasoning.effort` to `low`, `medium`, `high` (default), or `xhigh`.
+- `xai:chat:grok-4.7` uses Chat Completions. Set `reasoning_effort` to the same values.
+
+Uncomment the Grok 4.7 blocks in `promptfooconfig.yaml` to compare the two endpoints. Both read `effort` from the test case, so they use the same reasoning setting.
+
 ### Grok 4.6
 
-xAI's latest flagship model for coding, agentic tasks, and knowledge work (500K context):
+xAI's previous flagship model for coding, agentic tasks, and knowledge work (500K context):
 
-- `xai:grok-4.6` - Latest reasoning model recommended by xAI's catalog
-- `reasoning_effort` - Supports `low`, `medium`, and `high` in chat configs (defaults to `high`; `none` is not accepted)
-- `xai:responses:grok-4.6` - Recommended form for server-side tools
+- `xai:grok-4.6` - Previous flagship reasoning model
+- `reasoning.effort` - Supports `low`, `medium`, `high`, and `xhigh` (defaults to `high`)
 
 xAI publishes no aliases for this model, so use the exact `grok-4.6` id.
 
 ### Grok 4.5
 
-The previous flagship, still available (500K context):
+An earlier flagship, still available (500K context):
 
 - `xai:grok-4.5` - Flagship reasoning model
-- `reasoning_effort` - Supports `low`, `medium`, and `high` in chat configs (defaults to `high`; `none` is not accepted)
-- `xai:responses:grok-4.5` - Recommended form for server-side tools
+- `reasoning.effort` - Supports `low`, `medium`, and `high` (defaults to `high`)
 
-xAI currently excludes Grok 4.5 from the EU API Console and has not published EU availability for Grok 4.6, so both provider blocks are commented out by default. Non-EU users can opt in by uncommenting them in `promptfooconfig.yaml`; EU users can run the example unchanged with the included Grok 4.3 and Grok 4.20 providers.
+The main example keeps these flagship provider blocks optional. xAI has announced Grok 4.5 availability in the EU API Console; check your account for Grok 4.6 and 4.7 availability in other regions. The main config runs unchanged with Grok 4.3 and Grok 4.20.
 
 ### Grok 4.3
 
 A general-purpose alternative for text workflows:
 
 - `xai:grok-4.3` - General-purpose reasoning model
-- `reasoning_effort` - Supports `none`, `low`, `medium`, and `high` in chat configs
-- `xai:responses:grok-4.3` - Responses API form for server-side tools
+- `reasoning.effort` - Supports `none`, `low`, `medium`, and `high`
 
 ### Grok 4.20
 

@@ -1,17 +1,22 @@
 import { type ChildProcess, spawn } from 'child_process';
 
-import { getEnvString } from '../../envars';
+import { getEnvString, getProcessEnv } from '../../envars';
 import logger from '../../logger';
 import { validatePythonPath } from '../../python/pythonUtils';
 import { fetchWithProxy } from '../../util/fetch/index';
-import {
-  CallbackPathTraversalError,
-  loadCallbackFromFileUrl,
-  wrapError,
-} from '../../util/functions/loadFunction';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
+import { resolveProviderApiKey } from '../credentials';
+import { loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
+import { encodePcmToWav } from '../pcm';
 import { withGenAIToolSpan } from '../tracing';
+import {
+  GEMINI_4_LIVE_MODEL,
+  GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
+  isLiveOnlyModel,
+  isLiveTranslateModel,
+} from './liveModels';
 import { GOOGLE_MODELS } from './shared';
+import { GEMINI_LIVE_TRANSCRIPTION_MODELS, isGeminiTranscribe1 } from './transcription';
 import {
   calculateGoogleCost,
   geminiFormatAndSystemInstructions,
@@ -32,32 +37,261 @@ import type {
   ProviderOptions,
   ProviderResponse,
 } from '../../types/index';
-import type { CompletionOptions, FunctionCall } from './types';
+import type {
+  CompletionOptions,
+  FunctionCall,
+  FunctionDeclaration,
+  GoogleProviderConfig,
+  GoogleThinkingConfigInput,
+  Tool,
+} from './types';
 import type { GeminiFormat } from './util';
+
+const ROBOTICS_TEXT_MODALITY_ERROR =
+  'Gemini Robotics ER 2 Streaming only supports TEXT response modality. Omit generationConfig.response_modalities/responseModalities to use the TEXT default, or set it to ["TEXT"].';
+const LIVE_TRANSLATE_AUDIO_MODALITY_ERROR =
+  'Gemini Live Translate only supports AUDIO response modality. Omit generationConfig.response_modalities/responseModalities to use the AUDIO default, or set it to ["AUDIO"].';
+const ROBOTICS_CODE_EXECUTION_ERROR =
+  'Gemini Robotics ER 2 Streaming does not support code execution. Use function calling or Google Search instead.';
+const ROBOTICS_FILE_SEARCH_OR_COMPUTER_USE_ERROR =
+  'Gemini Robotics ER 2 Streaming does not support file search or computer use.';
+const ROBOTICS_GROUNDING_ERROR =
+  'Gemini Robotics ER 2 Streaming does not support Google Maps or URL context grounding. Use Google Search instead.';
+const ROBOTICS_STRUCTURED_OUTPUT_ERROR =
+  'Gemini Robotics ER 2 Streaming does not support structured output. Remove responseSchema and generationConfig response schema/MIME type options.';
+const LIVE_TRANSLATE_STRUCTURED_OUTPUT_ERROR =
+  'Gemini Live Translate does not support structured output. Remove responseSchema and generationConfig response schema/MIME type options.';
+const ROBOTICS_UNSUPPORTED_TOOL_ERROR =
+  'Gemini Robotics ER 2 Streaming only supports function declarations and Google Search tools.';
+const ROBOTICS_API_VERSION_ERROR =
+  'Gemini Robotics ER 2 Streaming requires apiVersion v1beta; remove the override or set apiVersion to v1beta.';
+const ROBOTICS_SUPPORTED_TOOL_FIELDS = new Set(['functionDeclarations', 'googleSearch']);
+const LIVE_TRANSLATE_SILENCE_PEAK_THRESHOLD = 32;
+
+function hasStructuredOutputConfiguration(config: CompletionOptions): boolean {
+  const generationConfig = config.generationConfig as
+    | (NonNullable<CompletionOptions['generationConfig']> & {
+        responseSchema?: unknown;
+        responseMimeType?: unknown;
+      })
+    | undefined;
+  return (
+    config.responseSchema !== undefined ||
+    generationConfig?.response_schema !== undefined ||
+    generationConfig?.response_mime_type !== undefined ||
+    generationConfig?.responseSchema !== undefined ||
+    generationConfig?.responseMimeType !== undefined
+  );
+}
+
+function hasCodeExecutionTool(tools: Tool[]): boolean {
+  return tools.some(
+    (tool) =>
+      tool.codeExecution !== undefined ||
+      (tool as Tool & { code_execution?: unknown }).code_execution !== undefined,
+  );
+}
+
+function hasUnsupportedRoboticsGroundingTool(tools: Tool[]): boolean {
+  return tools.some((tool) => {
+    const groundingTool = tool as Tool & {
+      googleMaps?: unknown;
+      google_maps?: unknown;
+      urlContext?: unknown;
+      url_context?: unknown;
+    };
+    return (
+      groundingTool.googleMaps !== undefined ||
+      groundingTool.google_maps !== undefined ||
+      groundingTool.urlContext !== undefined ||
+      groundingTool.url_context !== undefined
+    );
+  });
+}
+
+function hasUnsupportedRoboticsFileSearchOrComputerUseTool(tools: Tool[]): boolean {
+  return tools.some((tool) => {
+    const unsupportedTool = tool as Tool & {
+      computerUse?: unknown;
+      computer_use?: unknown;
+      fileSearch?: unknown;
+      file_search?: unknown;
+    };
+    return (
+      unsupportedTool.computerUse !== undefined ||
+      unsupportedTool.computer_use !== undefined ||
+      unsupportedTool.fileSearch !== undefined ||
+      unsupportedTool.file_search !== undefined
+    );
+  });
+}
+
+function hasUnsupportedRoboticsTool(tools: Tool[]): boolean {
+  return tools.some((tool) => {
+    const fields = Object.keys(tool);
+    return (
+      fields.length === 0 || fields.some((field) => !ROBOTICS_SUPPORTED_TOOL_FIELDS.has(field))
+    );
+  });
+}
+
+function getRoboticsConfigError(
+  isRoboticsStreamingModel: boolean,
+  config: CompletionOptions,
+  responseModalities: string[] | undefined,
+  tools: Tool[],
+): string | undefined {
+  if (!isRoboticsStreamingModel) {
+    return undefined;
+  }
+  if (
+    responseModalities !== undefined &&
+    (responseModalities.length !== 1 || responseModalities[0] !== 'TEXT')
+  ) {
+    return ROBOTICS_TEXT_MODALITY_ERROR;
+  }
+  if (hasStructuredOutputConfiguration(config)) {
+    return ROBOTICS_STRUCTURED_OUTPUT_ERROR;
+  }
+  if (hasCodeExecutionTool(tools)) {
+    return ROBOTICS_CODE_EXECUTION_ERROR;
+  }
+  if (hasUnsupportedRoboticsFileSearchOrComputerUseTool(tools)) {
+    return ROBOTICS_FILE_SEARCH_OR_COMPUTER_USE_ERROR;
+  }
+  if (hasUnsupportedRoboticsGroundingTool(tools)) {
+    return ROBOTICS_GROUNDING_ERROR;
+  }
+  return hasUnsupportedRoboticsTool(tools) ? ROBOTICS_UNSUPPORTED_TOOL_ERROR : undefined;
+}
+
+function hasUnsupportedSpeechToolsOrInstructions(
+  config: CompletionOptions,
+  systemInstruction: unknown,
+): boolean {
+  const hasTools = Array.isArray(config.tools) ? config.tools.length > 0 : Boolean(config.tools);
+  return (
+    hasTools ||
+    config.tool_choice !== undefined ||
+    config.toolConfig !== undefined ||
+    config.tool_config !== undefined ||
+    config.mcp?.enabled ||
+    Boolean(config.functionToolCallbacks || config.functionToolStatefulApi) ||
+    Boolean(systemInstruction)
+  );
+}
+
+function hasUnsupportedLiveTranslateThinkingConfig(config: CompletionOptions): boolean {
+  const generationConfig = config.generationConfig as GoogleThinkingConfigInput | undefined;
+  return (
+    generationConfig?.thinkingConfig !== undefined ||
+    generationConfig?.thinking_config !== undefined
+  );
+}
+
+function getLiveServiceTier(
+  mergedConfig: CompletionOptions,
+  promptConfig?: Partial<CompletionOptions>,
+): unknown {
+  const providerPassthrough = mergedConfig.passthrough as
+    | { service_tier?: unknown; serviceTier?: unknown }
+    | undefined;
+  const promptPassthrough = promptConfig?.passthrough as
+    | { service_tier?: unknown; serviceTier?: unknown }
+    | undefined;
+  const providerServiceTier =
+    providerPassthrough?.service_tier ??
+    providerPassthrough?.serviceTier ??
+    mergedConfig.service_tier;
+  const promptServiceTier =
+    promptPassthrough?.service_tier ?? promptPassthrough?.serviceTier ?? promptConfig?.service_tier;
+  return promptServiceTier ?? providerServiceTier;
+}
+
+function hasMeaningfulPcm(audio: Buffer): boolean {
+  // Live Translate returns signed 16-bit little-endian PCM. A small noise floor
+  // prevents near-zero trailing samples from keeping a finite request alive.
+  for (let offset = 0; offset + 1 < audio.length; offset += 2) {
+    if (Math.abs(audio.readInt16LE(offset)) > LIVE_TRANSLATE_SILENCE_PEAK_THRESHOLD) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getUnsupportedLiveTranslateConfigurationError(
+  config: CompletionOptions,
+  systemInstruction: unknown,
+  responseModalities: string[] | undefined,
+  serviceTier: unknown,
+  isPreview: boolean,
+): string | undefined {
+  if (
+    responseModalities !== undefined &&
+    (responseModalities.length !== 1 || responseModalities[0] !== 'AUDIO')
+  ) {
+    return LIVE_TRANSLATE_AUDIO_MODALITY_ERROR;
+  }
+  if (hasUnsupportedSpeechToolsOrInstructions(config, isPreview ? systemInstruction : undefined)) {
+    return isPreview
+      ? 'Gemini 3.5 Live Translate does not support tools or instructions.'
+      : 'Gemini Live Translate does not support tools.';
+  }
+  const speechConfig = config.generationConfig?.speechConfig ?? config.speechConfig;
+  if (!isPreview && speechConfig?.voiceConfig?.voice) {
+    return 'Gemini Live Translate accepts preset voices only. Set speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName or omit speechConfig to mirror the speaker.';
+  }
+  if (hasStructuredOutputConfiguration(config)) {
+    return LIVE_TRANSLATE_STRUCTURED_OUTPUT_ERROR;
+  }
+  if (serviceTier !== undefined && serviceTier !== 'standard') {
+    return 'Gemini Live Translate does not support non-standard inference tiers. Remove service_tier/serviceTier or set it to standard.';
+  }
+  return undefined;
+}
+
+type LiveMedia = { mimeType: string; data: string } | { mime_type: string; data: string };
+
+// Normalize both spellings once for validation, activity detection and WebSocket messages.
+function getLiveMedia(part: { inlineData?: LiveMedia; inline_data?: LiveMedia }) {
+  const media = part.inlineData ?? part.inline_data;
+  if (!media) {
+    return undefined;
+  }
+  const mimeType = 'mimeType' in media ? media.mimeType : media.mime_type;
+  if (typeof mimeType !== 'string') {
+    return undefined;
+  }
+  return { mimeType: mimeType.toLowerCase(), data: media.data };
+}
 
 const formatContentMessages = (
   contents: GeminiFormat,
   contentIndex: number,
   useRealtimeTextInput = false,
+  useManualAudioActivity = false,
+  useClientContentText = false,
 ) => {
   if (contents[contentIndex].role !== 'user') {
     throw new Error('Can only take user role inputs.');
   }
   const parts = contents[contentIndex].parts;
 
+  // Vertex 2.5 accepts clientContent text turns. Realtime text is a contextual
+  // hint there and can produce an empty turn instead of an answer. Newer
+  // dialogue models use realtimeInput.text.
+  if (useClientContentText && parts.every((part) => typeof part.text === 'string')) {
+    return [{ clientContent: { turns: [{ role: 'user', parts }], turnComplete: true } }];
+  }
+
   if (useRealtimeTextInput) {
     const mappedMessages = parts.map((part) => {
-      const userPart = part as {
-        text?: string;
-        inlineData?: { mimeType: string; data: string };
-        inline_data?: { mime_type: string; data: string };
-      };
-      if (userPart.text !== undefined) {
-        return { realtimeInput: { text: userPart.text } };
+      if (part.text !== undefined) {
+        return { realtimeInput: { text: part.text } };
       }
-      const inlineData = userPart.inlineData ?? userPart.inline_data;
+      const inlineData = getLiveMedia(part);
       if (inlineData) {
-        const mimeType = 'mimeType' in inlineData ? inlineData.mimeType : inlineData.mime_type;
+        const { mimeType } = inlineData;
         if (mimeType.startsWith('video/')) {
           throw new Error(
             'Google Live video input must be sent as individual image/jpeg or image/png frames (maximum 1 frame per second).',
@@ -86,6 +320,24 @@ const formatContentMessages = (
     });
     const textMessages = mappedMessages.filter((message) => 'text' in message.realtimeInput);
     const contentMessages = mappedMessages.filter((message) => !('text' in message.realtimeInput));
+    if (useClientContentText && textMessages.length > 0) {
+      const text = textMessages.map((message) => message.realtimeInput.text).join('\n');
+      const hasAudio = contentMessages.some((message) => 'audio' in message.realtimeInput);
+      const clientContent = {
+        clientContent: { turns: [{ role: 'user', parts: [{ text }] }], turnComplete: !hasAudio },
+      };
+      if (hasAudio) {
+        // Supply text as context before the recording. Sending realtimeInput.text
+        // during an audio activity can interrupt it on Vertex 2.5.
+        return [
+          clientContent,
+          { realtimeInput: { activityStart: {} } },
+          ...contentMessages,
+          { realtimeInput: { activityEnd: {} } },
+        ];
+      }
+      return [...contentMessages, clientContent];
+    }
     if (textMessages.length > 0) {
       contentMessages.push({
         realtimeInput: {
@@ -94,6 +346,13 @@ const formatContentMessages = (
       } as any);
     }
     if (contentMessages.some((message) => 'audio' in message.realtimeInput)) {
+      if (useManualAudioActivity) {
+        return [
+          { realtimeInput: { activityStart: {} } },
+          ...contentMessages,
+          { realtimeInput: { activityEnd: {} } },
+        ];
+      }
       contentMessages.push({ realtimeInput: { audioStreamEnd: true } } as any);
     } else if (
       contentMessages.some((message) => 'video' in message.realtimeInput) &&
@@ -140,6 +399,60 @@ const getTokenCount = (...values: unknown[]): number => {
   return typeof value === 'number' ? Math.max(value, 0) : 0;
 };
 
+// Read both spellings accepted by the provider schema. The same normalized level
+// must determine the WebSocket setup, tool behavior, and completion signal.
+function normalizeLiveThinking(
+  generationConfig: NonNullable<CompletionOptions['generationConfig']>,
+) {
+  const { thinking_config, thinkingConfig, ...rest } = generationConfig as typeof generationConfig &
+    GoogleThinkingConfigInput;
+  const thinking = thinkingConfig ?? thinking_config;
+  if (!thinking) {
+    return generationConfig;
+  }
+  const level = thinking.thinkingLevel ?? thinking.thinking_level;
+  return {
+    ...rest,
+    thinkingConfig: {
+      thinkingLevel:
+        typeof level === 'string' ? (level.toUpperCase() as Uppercase<typeof level>) : level,
+      thinkingBudget: thinking.thinkingBudget ?? thinking.thinking_budget,
+      includeThoughts: thinking.includeThoughts ?? thinking.include_thoughts,
+    },
+  };
+}
+
+function getLiveDialogueConfigError(
+  modelName: string,
+  generationConfig: CompletionOptions['generationConfig'],
+): string | undefined {
+  const thinking = generationConfig?.thinkingConfig;
+  if (modelName === 'gemini-3.8-live' && thinking) {
+    return 'gemini-3.8-live does not support thinkingConfig. Use gemini-3.8-live-extended-thinking instead.';
+  }
+  const unified = modelName === GEMINI_4_LIVE_MODEL;
+  const supportedLevels = unified ? 'MINIMAL, LOW, MEDIUM, or HIGH' : 'LOW, MEDIUM, or HIGH';
+  if (thinking?.thinkingBudget !== undefined) {
+    return `${modelName} does not support thinkingBudget. Use thinkingLevel ${supportedLevels}.`;
+  }
+  const level = thinking?.thinkingLevel;
+  if (
+    level !== undefined &&
+    !(unified && level === 'MINIMAL') &&
+    !['LOW', 'MEDIUM', 'HIGH'].includes(level)
+  ) {
+    return `${modelName} supports thinkingLevel ${supportedLevels}.`;
+  }
+  const name = unified ? 'Gemini 4 Live' : 'Gemini 3.8 Live';
+  if (generationConfig?.enableAffectiveDialog !== undefined) {
+    return `${name} does not support enableAffectiveDialog.`;
+  }
+  if (generationConfig?.proactivity?.proactiveAudio === false) {
+    return `${name} has permanently enabled proactive audio; proactivity.proactiveAudio cannot be false.`;
+  }
+  return undefined;
+}
+
 /**
  * Helper function to fetch JSON with error handling
  */
@@ -181,13 +494,16 @@ export const tryGetThenPost = async <T = unknown>(url: string, data?: unknown): 
 };
 
 export class GoogleLiveProvider implements ApiProvider {
-  config: CompletionOptions;
+  config: GoogleProviderConfig;
   modelName: string;
+  readonly env?: ProviderOptions['env'];
+  protected readonly isVertex: boolean = false;
   private loadedFunctionCallbacks: Record<string, Function> = {};
 
   constructor(modelName: string, options: ProviderOptions) {
     this.modelName = modelName;
     this.config = options.config || {};
+    this.env = options.env;
   }
 
   validateFunctionToolCall(output: string | object, vars?: CallApiContextParams['vars']): void {
@@ -202,89 +518,271 @@ export class GoogleLiveProvider implements ApiProvider {
     return `[Google Live Provider ${this.modelName}]`;
   }
 
-  private convertPcmToWav(pcmBuffer: Buffer): string {
-    const wavBuffer = this.createWavHeader(pcmBuffer.length, 24000, 16, 1);
-    const wavData = Buffer.concat([wavBuffer, pcmBuffer]);
-    return wavData.toString('base64');
-  }
-
-  private createWavHeader(
-    dataLength: number,
-    sampleRate: number,
-    bitsPerSample: number,
-    channels: number,
-  ): Buffer {
-    const header = Buffer.alloc(44);
-    header.write('RIFF', 0);
-    header.writeUInt32LE(36 + dataLength, 4);
-    header.write('WAVE', 8);
-    header.write('fmt ', 12);
-    header.writeUInt32LE(16, 16);
-    header.writeUInt16LE(1, 20);
-    header.writeUInt16LE(channels, 22);
-    header.writeUInt32LE(sampleRate, 24);
-    header.writeUInt32LE((sampleRate * channels * bitsPerSample) / 8, 28);
-    header.writeUInt16LE((channels * bitsPerSample) / 8, 32);
-    header.writeUInt16LE(bitsPerSample, 34);
-    header.write('data', 36);
-    header.writeUInt32LE(dataLength, 40);
-    return header;
-  }
-
   getApiKey(): string | undefined {
     // Priority aligned with Python SDK: GOOGLE_API_KEY > GEMINI_API_KEY
-    return this.config.apiKey || getEnvString('GOOGLE_API_KEY') || getEnvString('GEMINI_API_KEY');
+    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
+      'GOOGLE_API_KEY',
+      'GEMINI_API_KEY',
+    ]);
   }
 
-  /**
-   * Gets an OAuth2 access token from Google credentials for the Generative Language API.
-   * Returns undefined if credentials are not available or if there's an error.
-   *
-   * Supports authentication via:
-   * - Service account JSON (via config.credentials or GOOGLE_APPLICATION_CREDENTIALS)
-   * - Application Default Credentials (via `gcloud auth application-default login`)
-   */
-  private async getAccessToken(): Promise<string | undefined> {
-    const credentials = loadCredentials(this.config.credentials);
+  private async getAccessToken(config: CompletionOptions): Promise<string | undefined> {
+    const credentials = loadCredentials(config.credentials);
     return getGoogleAccessToken(credentials);
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    // https://cloud.google.com/vertex-ai/docs/generative-ai/model-reference/gemini#gemini-pro
-
-    // Try OAuth2 first (required for WebSocket Live API - API keys are not supported)
-    // Fall back to API key only if OAuth2 is not available
-    const accessToken = await this.getAccessToken();
-    const apiKey = this.getApiKey();
-
+  protected async getConnection(config: CompletionOptions): Promise<{
+    url: string;
+    model: string;
+    apiVersion: string;
+    headers?: Record<string, string>;
+  }> {
+    // Cloud ADC often lacks Gemini API scopes. Do not let an incidental gcloud
+    // login override an API key; explicit OAuth credentials still take priority
+    // over environment API keys. Vertex overrides this method and uses only OAuth.
+    const apiKey = config.apiKey || (config.credentials ? undefined : this.getApiKey());
+    const accessToken = apiKey ? undefined : await this.getAccessToken(config);
     if (!accessToken && !apiKey) {
       throw new Error(
-        'Google authentication is not configured. The Live API requires OAuth2 authentication.\n\n' +
-          'Either:\n' +
-          '1. Set up Application Default Credentials:\n' +
-          '   gcloud auth application-default login --client-id-file=client_secret.json ' +
-          '--scopes="https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/generative-language.retriever"\n' +
-          '2. Set GOOGLE_APPLICATION_CREDENTIALS to a service account key file, or\n' +
-          '3. Add `credentials` to the provider config with service account JSON\n\n' +
-          'Note: GOOGLE_API_KEY is NOT supported for the Live API WebSocket endpoint.\n' +
-          'For OAuth2 setup instructions, see: https://ai.google.dev/gemini-api/docs/oauth\n' +
-          'These options require the google-auth-library package to be installed.',
+        'Google authentication is not configured. For the Live API, set apiKey in the provider ' +
+          'config, GOOGLE_API_KEY, or GEMINI_API_KEY. Alternatively, configure OAuth2 credentials; ' +
+          'see https://ai.google.dev/gemini-api/docs/oauth.',
       );
     }
+    const prefersV1beta =
+      isLiveOnlyModel(this.modelName) ||
+      this.modelName.startsWith('gemini-3.1-flash-live') ||
+      this.modelName.startsWith('gemini-2.5-flash-native-audio-') ||
+      this.modelName.startsWith('gemini-live-2.5-flash-preview-native-audio-');
+    const apiVersion = config.apiVersion || (prefersV1beta ? 'v1beta' : 'v1alpha');
+    const auth = accessToken ? `access_token=${accessToken}` : `key=${apiKey}`;
+    return {
+      url: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContent?${auth}`,
+      model: `models/${this.modelName}`,
+      apiVersion,
+    };
+  }
 
-    const config = mergeGoogleCompletionOptions(
-      this.config,
-      context?.prompt?.config as Partial<CompletionOptions> | undefined,
-    );
+  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+    const isUnifiedLive = this.modelName === GEMINI_4_LIVE_MODEL;
+    const isExtendedThinking = this.modelName === 'gemini-3.8-live-extended-thinking';
+    const isLiveDialogue =
+      isUnifiedLive || isExtendedThinking || this.modelName === 'gemini-3.8-live';
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
+    const config = mergeGoogleCompletionOptions(this.config, promptConfig);
+    if (isUnifiedLive && config.generationConfig) {
+      config.generationConfig = normalizeLiveThinking(config.generationConfig);
+    }
+    const level = config.generationConfig?.thinkingConfig?.thinkingLevel;
+    const usesInteractionStatus =
+      isExtendedThinking || (isUnifiedLive && level !== undefined && level !== 'MINIMAL');
+    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
+    const isLiveTranscribe = GEMINI_LIVE_TRANSCRIPTION_MODELS.has(this.modelName);
+    const isSmartTranscription =
+      isLiveTranscribe && config.generationConfig?.inputAudioTranscription?.mode === 'SMART';
+    const isRoboticsStreaming = this.modelName.startsWith('gemini-robotics-er-2-streaming-');
+    const supportsTextResponse = isLiveTranscribe || isRoboticsStreaming;
+    const isLiveTranslate = isLiveTranslateModel(this.modelName);
+    const isTranslatePreview = this.modelName === GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL;
+    const isSpeechStream = isLiveTranscribe || isLiveTranslate;
+    const configuredResponseModalities = (
+      config.generationConfig?.response_modalities ?? config.generationConfig?.responseModalities
+    )?.map((modality) => modality.toUpperCase());
+    if (isLiveDialogue) {
+      const error = getLiveDialogueConfigError(this.modelName, config.generationConfig);
+      if (error) {
+        return { error };
+      }
+    }
+
+    // Resolve authentication before starting tool processes or opening a socket.
+    const connection = await this.getConnection(config);
+    const usesRealtimeTextInput =
+      isLiveDialogue || connection.apiVersion === 'v1beta' || this.isVertex;
+
     const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
 
     const { contents, systemInstruction } = geminiFormatAndSystemInstructions(
       prompt,
       context?.vars,
       config.systemInstruction,
-      { useAssistantRole: config.useAssistantRole },
+      {
+        basePath:
+          promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
+        useAssistantRole: config.useAssistantRole,
+      },
     );
+    // Eval audio inputs are finite recordings, so mark their boundaries explicitly
+    // instead of relying on voice activity detection to find trailing silence.
+    const useManualAudioActivity =
+      (isLiveDialogue || isSmartTranscription || (this.isVertex && !isSpeechStream)) &&
+      contents.some((content) =>
+        content.parts.some((part) => getLiveMedia(part)?.mimeType?.startsWith('audio/')),
+      );
     let contentIndex = 0;
+
+    if (isLiveTranslate) {
+      const translationConfig = config.generationConfig?.translationConfig;
+      if (!translationConfig) {
+        return {
+          error:
+            'Gemini Live Translate requires generationConfig.translationConfig (targetLanguageCode defaults to en).',
+        };
+      }
+      if (
+        translationConfig.targetLanguageCode !== undefined &&
+        (typeof translationConfig.targetLanguageCode !== 'string' ||
+          translationConfig.targetLanguageCode.trim().length === 0)
+      ) {
+        return {
+          error:
+            'Gemini Live Translate requires a non-empty targetLanguageCode in generationConfig.translationConfig when provided.',
+        };
+      }
+      if (translationConfig.targetLanguageCode === undefined) {
+        config.generationConfig = {
+          ...config.generationConfig,
+          translationConfig: {
+            ...translationConfig,
+            targetLanguageCode: 'en',
+          },
+        };
+      }
+      if (hasUnsupportedLiveTranslateThinkingConfig(config)) {
+        return {
+          error:
+            'Gemini Live Translate does not support generationConfig.thinkingConfig or generationConfig.thinking_config.',
+        };
+      }
+      if (!this.isVertex && config.apiVersion && config.apiVersion !== 'v1beta') {
+        return {
+          error:
+            'Gemini Live Translate requires apiVersion v1beta. Remove the override or set apiVersion to v1beta.',
+        };
+      }
+      const unsupportedConfigurationError = getUnsupportedLiveTranslateConfigurationError(
+        config,
+        systemInstruction,
+        configuredResponseModalities,
+        getLiveServiceTier(config, promptConfig),
+        isTranslatePreview,
+      );
+      if (unsupportedConfigurationError) {
+        return { error: unsupportedConfigurationError };
+      }
+    }
+
+    if (isLiveTranscribe) {
+      if (
+        configuredResponseModalities &&
+        (configuredResponseModalities.length !== 1 || configuredResponseModalities[0] !== 'TEXT')
+      ) {
+        return { error: 'Gemini Live transcription requires the TEXT response modality.' };
+      }
+      if (
+        config.generationConfig?.outputAudioTranscription ||
+        config.speechConfig ||
+        config.generationConfig?.speechConfig
+      ) {
+        return {
+          error:
+            'Gemini Live transcription produces text. Remove output audio transcription and speech settings.',
+        };
+      }
+      if (hasUnsupportedSpeechToolsOrInstructions(config, systemInstruction)) {
+        return {
+          error: 'Gemini Live transcription accepts audio without tools or system instructions.',
+        };
+      }
+      const serviceTier = getLiveServiceTier(config, promptConfig);
+      if (serviceTier !== undefined && serviceTier !== 'standard') {
+        return { error: 'Gemini Live transcription supports only the Standard service tier.' };
+      }
+    }
+    if (isSpeechStream) {
+      const supportsTelephony = isGeminiTranscribe1(this.modelName);
+      const hasOnlySupportedPcmAudio =
+        contents.length > 0 &&
+        contents.every(
+          (content) =>
+            content.role === 'user' &&
+            content.parts.length > 0 &&
+            content.parts.every((part) => {
+              const inlineData = getLiveMedia(part);
+              const mimeType = inlineData?.mimeType;
+              return (
+                part.text === undefined &&
+                (mimeType === 'audio/pcm;rate=16000' ||
+                  (supportsTelephony && mimeType === 'audio/pcm;rate=8000')) &&
+                typeof inlineData?.data === 'string' &&
+                inlineData.data.trim().length > 0
+              );
+            }),
+        );
+      if (!hasOnlySupportedPcmAudio) {
+        return {
+          error: isLiveTranscribe
+            ? `Gemini Live transcription requires raw 16-bit mono PCM audio at audio/pcm;rate=16000${supportsTelephony ? ' or audio/pcm;rate=8000' : ''}.`
+            : 'Gemini Live Translate only supports raw PCM audio input with MIME type audio/pcm;rate=16000 (16-bit mono) and non-empty base64 data.',
+        };
+      }
+    }
+
+    // Load and validate tools before starting the stateful worker or creating a WebSocket.
+    // Disabled mode removes executable Python/JS tool refs before loading so non-function
+    // tools stay available without executing user code.
+    const configTools = toolsDisabled
+      ? stripExecutableToolFileReferences(config.tools, context?.vars)
+      : config.tools;
+    const fileTools = configTools
+      ? await maybeLoadToolsFromExternalFile(configTools, context?.vars)
+      : [];
+    const normalizedTools = fileTools
+      ? normalizeTools(Array.isArray(fileTools) ? fileTools : [fileTools])
+      : [];
+    const requestTools = toolsDisabled
+      ? removeGoogleFunctionDeclarations(normalizedTools)
+      : normalizedTools;
+    if (
+      supportsTextResponse &&
+      !this.isVertex &&
+      config.apiVersion &&
+      config.apiVersion !== 'v1beta'
+    ) {
+      return {
+        error: isLiveTranscribe
+          ? 'Gemini Live transcription requires apiVersion v1beta.'
+          : ROBOTICS_API_VERSION_ERROR,
+      };
+    }
+    const roboticsConfigError = getRoboticsConfigError(
+      isRoboticsStreaming,
+      config,
+      configuredResponseModalities,
+      requestTools,
+    );
+    if (roboticsConfigError) {
+      return { error: roboticsConfigError };
+    }
+
+    if (usesInteractionStatus) {
+      for (const tool of requestTools) {
+        if (
+          tool.functionDeclarations?.some(
+            (declaration: FunctionDeclaration) => declaration.behavior === 'BLOCKING',
+          )
+        ) {
+          return {
+            error: `${this.modelName} requires NON_BLOCKING function declarations.`,
+          };
+        }
+        if (tool.functionDeclarations) {
+          tool.functionDeclarations = tool.functionDeclarations.map(
+            (declaration: FunctionDeclaration) => ({ ...declaration, behavior: 'NON_BLOCKING' }),
+          );
+        }
+      }
+    }
 
     let statefulApi: ChildProcess | undefined;
     if (!toolsDisabled && config.functionToolStatefulApi?.file) {
@@ -297,7 +795,9 @@ export class GoogleLiveProvider implements ApiProvider {
           !!config.functionToolStatefulApi.pythonExecutable || !!getEnvString('PROMPTFOO_PYTHON'),
         );
         logger.debug(`Spawning API with Python executable: ${pythonPath}`);
-        statefulApi = spawn(pythonPath, [config.functionToolStatefulApi.file]);
+        statefulApi = spawn(pythonPath, [config.functionToolStatefulApi.file], {
+          env: getProcessEnv(),
+        });
 
         // Add error handling for the Python process
         statefulApi.on('error', (err) => {
@@ -320,61 +820,43 @@ export class GoogleLiveProvider implements ApiProvider {
       }
     }
 
-    // Load tools before creating WebSocket Promise. Disabled mode removes executable
-    // Python/JS tool refs before loading so non-function tools stay available without
-    // executing user code.
-    const configTools = toolsDisabled
-      ? stripExecutableToolFileReferences(config.tools, context?.vars)
-      : config.tools;
-    const fileTools = configTools
-      ? await maybeLoadToolsFromExternalFile(configTools, context?.vars)
-      : [];
-    const normalizedTools = Array.isArray(fileTools)
-      ? normalizeTools(fileTools)
-      : fileTools
-        ? [fileTools]
-        : [];
-    const requestTools = toolsDisabled
-      ? removeGoogleFunctionDeclarations(normalizedTools)
-      : normalizedTools;
-
     // Lazy-load the `ws` implementation so merely importing this module stays cheap;
     // the Live provider is itself dynamically imported by the Google provider family.
     const WebSocketCtor = (await import('ws')).default;
 
     return new Promise<ProviderResponse>((resolve) => {
       const isNativeAudioModel = this.modelName.includes('native-audio');
-      const prefersV1beta =
-        this.modelName.startsWith('gemini-3.1-flash-live') ||
-        this.modelName.startsWith('gemini-2.5-flash-native-audio-') ||
-        this.modelName.startsWith('gemini-live-2.5-flash-preview-native-audio-');
       let isResolved = false;
+      let speechCompletionTimeout: ReturnType<typeof setTimeout> | undefined;
+      let liveTranslateHardTimeout: ReturnType<typeof setTimeout> | undefined;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let cancelFinalStateRetrieval: ((reason: Error) => void) | undefined;
+      let statefulApiCleanupStarted = false;
+      let armSpeechCompletion = () => {};
+      let armLiveTranslateHardTimeout = () => {};
 
       const safeResolve = (response: ProviderResponse) => {
         if (!isResolved) {
           isResolved = true;
+          clearTimeout(timeout);
+          clearTimeout(speechCompletionTimeout);
+          clearTimeout(liveTranslateHardTimeout);
+          cancelFinalStateRetrieval?.(new Error('Final state retrieval cancelled'));
+          if (statefulApi && !statefulApiCleanupStarted) {
+            statefulApiCleanupStarted = true;
+            try {
+              statefulApi.kill('SIGTERM');
+            } catch (error) {
+              logger.error('Failed to terminate stateful API process', { error });
+            }
+          }
           resolve(response);
         }
       };
 
-      let { apiVersion } = config;
-      if (!apiVersion) {
-        apiVersion = prefersV1beta ? 'v1beta' : 'v1alpha';
-      }
-      const usesRealtimeTextInput = apiVersion === 'v1beta';
-
-      // Construct WebSocket URL with OAuth2 token (required) or API key (fallback, likely won't work)
-      let url: string;
-      if (accessToken) {
-        url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContent?access_token=${accessToken}`;
-        logger.debug('Using OAuth2 access token for Google Live API authentication');
-      } else {
-        // Note: API keys are likely to be rejected by the Live API WebSocket endpoint
-        url = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContent?key=${apiKey}`;
-        logger.debug('Using API key for Google Live API authentication (may not be supported)');
-      }
-
-      const ws = new WebSocketCtor(url);
+      const ws = connection.headers
+        ? new WebSocketCtor(connection.url, { headers: connection.headers })
+        : new WebSocketCtor(connection.url);
 
       let response_text_total = '';
       const responseAudioChunks: Buffer[] = [];
@@ -387,18 +869,25 @@ export class GoogleLiveProvider implements ApiProvider {
       let completedGenerations = 0;
       let completedTurns = 0;
       let hasPendingToolFollowup = false;
+      let receivedMessageIndex = 0;
+      let lastToolResponseMessageIndex = 0;
       let lastVideoFrameSentAt = 0;
       let hasFinalized = false;
+      let speechInputEnded = false;
+      let hasPendingInputTranscription = false;
+      let finalRecordingComplete = false;
 
-      const configuredResponseModalities = (
-        config.generationConfig?.response_modalities ?? config.generationConfig?.responseModalities
-      )?.map((modality) => modality.toUpperCase());
       const requestedText = configuredResponseModalities?.includes('TEXT') ?? false;
-      const responseModalities = usesRealtimeTextInput
-        ? configuredResponseModalities?.filter((modality) => modality !== 'TEXT')
-        : configuredResponseModalities;
+      const responseModalities =
+        usesRealtimeTextInput && !supportsTextResponse
+          ? configuredResponseModalities?.filter((modality) => modality !== 'TEXT')
+          : configuredResponseModalities;
       const effectiveResponseModalities =
-        usesRealtimeTextInput && !responseModalities?.length ? ['AUDIO'] : responseModalities;
+        supportsTextResponse && responseModalities === undefined
+          ? ['TEXT']
+          : usesRealtimeTextInput && !supportsTextResponse && !responseModalities?.length
+            ? ['AUDIO']
+            : responseModalities;
       if (requestedText && !effectiveResponseModalities?.includes('TEXT')) {
         logger.warn(
           `[Google Live] ${this.modelName} does not support TEXT response modality; requesting AUDIO with output transcription instead. Audio output is billed at audio rates.`,
@@ -411,6 +900,12 @@ export class GoogleLiveProvider implements ApiProvider {
       let hasAudioStreamEnded = !isAudioExpected;
 
       const sendContentMessages = async (contentMessages: any[]) => {
+        if (isSpeechStream) {
+          speechInputEnded = false;
+          hasPendingInputTranscription = false;
+          clearTimeout(liveTranslateHardTimeout);
+          liveTranslateHardTimeout = undefined;
+        }
         for (const contentMessage of contentMessages) {
           if (contentMessage.realtimeInput?.video) {
             const delayMs = Math.max(lastVideoFrameSentAt + 1_000 - Date.now(), 0);
@@ -423,22 +918,31 @@ export class GoogleLiveProvider implements ApiProvider {
             lastVideoFrameSentAt = Date.now();
           }
           ws.send(JSON.stringify(contentMessage));
+          if (
+            isSpeechStream &&
+            (contentMessage.realtimeInput?.audioStreamEnd ||
+              contentMessage.realtimeInput?.activityEnd)
+          ) {
+            speechInputEnded = true;
+            if (!isLiveTranscribe) {
+              armLiveTranslateHardTimeout();
+            }
+          }
         }
       };
 
-      // Extract transcription config for use in message handler
+      // Use one decision for the setup request and the response completion checks.
       const hasOutputTranscription =
         !!config.generationConfig?.outputAudioTranscription ||
-        (usesRealtimeTextInput && requestedText);
+        isLiveDialogue ||
+        (this.isVertex && !isLiveTranscribe) ||
+        (usesRealtimeTextInput && !supportsTextResponse && requestedText);
 
       const videoFrameCount = contents.reduce(
         (total, content) =>
           total +
           content.parts.filter((part) => {
-            const inlineData =
-              (part as { inlineData?: { mimeType?: string; mime_type?: string } }).inlineData ??
-              (part as { inline_data?: { mimeType?: string; mime_type?: string } }).inline_data;
-            const mimeType = inlineData?.mimeType ?? inlineData?.mime_type;
+            const mimeType = getLiveMedia(part)?.mimeType;
             return mimeType === 'image/jpeg' || mimeType === 'image/png';
           }).length,
         0,
@@ -450,9 +954,21 @@ export class GoogleLiveProvider implements ApiProvider {
       // stream that stalls — before or after partial output — still errors out. The frame
       // pacing allowance keeps the guard alive while outbound video frames are rate-limited.
       const effectiveTimeoutMs = (config.timeoutMs || 30000) + framePacingAllowanceMs;
-      let timeout: ReturnType<typeof setTimeout> | undefined;
+      // Google's finite-input Live Translate sample allows four seconds for trailing output.
+      // Keep that grace below the caller's idle timeout so a partial translation can still win.
+      const speechCompletionGraceMs = Math.min(
+        4_000,
+        Math.max(1, Math.floor(effectiveTimeoutMs / 2)),
+      );
+      // The idle timeout can be extended indefinitely by incoming silent audio. Bound the whole
+      // finite-input translation while still leaving enough room for a response that begins near
+      // the idle limit to finish its trailing-output grace period.
+      const liveTranslateHardDeadlineMs = effectiveTimeoutMs + speechCompletionGraceMs;
       const armIdleTimeout = () => {
         clearTimeout(timeout);
+        if (isResolved || hasFinalized) {
+          return;
+        }
         timeout = setTimeout(() => {
           logger.error(
             `WebSocket connection timed out after ${effectiveTimeoutMs}ms of inactivity`,
@@ -465,13 +981,55 @@ export class GoogleLiveProvider implements ApiProvider {
       };
       armIdleTimeout();
 
+      armLiveTranslateHardTimeout = () => {
+        clearTimeout(liveTranslateHardTimeout);
+        liveTranslateHardTimeout = setTimeout(() => {
+          liveTranslateHardTimeout = undefined;
+          logger.error(
+            `WebSocket request timed out after ${liveTranslateHardDeadlineMs}ms waiting for Live Translate output`,
+          );
+          ws.close();
+          safeResolve({
+            error: `WebSocket request timed out after ${liveTranslateHardDeadlineMs}ms waiting for Live Translate output`,
+          });
+        }, liveTranslateHardDeadlineMs);
+      };
+
+      const sendNextContentMessages = async (isMultiTurn = false) => {
+        if (contentIndex >= contents.length) {
+          return;
+        }
+        clearTimeout(speechCompletionTimeout);
+        speechCompletionTimeout = undefined;
+        const contentMessages = formatContentMessages(
+          contents,
+          contentIndex,
+          usesRealtimeTextInput,
+          useManualAudioActivity,
+          this.isVertex && !isLiveDialogue,
+        );
+        contentIndex += 1;
+        armIdleTimeout();
+        logger.debug(isMultiTurn ? 'WebSocket sent (multi-turn)' : 'WebSocket sent', {
+          messageCount: contentMessages.length,
+        });
+        await sendContentMessages(contentMessages);
+      };
+
       const finalizeResponse = async () => {
         // Prevent multiple calls to finalizeResponse
-        if (hasFinalized) {
-          logger.debug('finalizeResponse already called, skipping duplicate call');
+        if (hasFinalized || isResolved) {
+          logger.debug('Response already finalized or resolved, skipping finalization');
           return;
         }
         hasFinalized = true;
+        clearTimeout(speechCompletionTimeout);
+        clearTimeout(liveTranslateHardTimeout);
+
+        if (pendingUsageMetadata) {
+          usageMetadata.push(pendingUsageMetadata);
+          pendingUsageMetadata = undefined;
+        }
 
         if (ws.readyState === WebSocketCtor.OPEN) {
           ws.close();
@@ -483,17 +1041,45 @@ export class GoogleLiveProvider implements ApiProvider {
         // onclose/timeout) — the caller has moved on and won't read the
         // result.
         if (!isResolved && !toolsDisabled && config.functionToolStatefulApi) {
+          const controller = new AbortController();
+          const finalStateTimeoutMs = config.timeoutMs || 30_000;
+          let finalStateTimeout: ReturnType<typeof setTimeout> | undefined;
+          // Bound headers and JSON consumption, even if an aborted fetch wrapper settles late.
+          const cancelled = new Promise<never>((_, reject) => {
+            cancelFinalStateRetrieval = (reason) => {
+              clearTimeout(finalStateTimeout);
+              reject(reason);
+              controller.abort();
+            };
+            finalStateTimeout = setTimeout(() => {
+              cancelFinalStateRetrieval?.(
+                new Error(`Final state retrieval timed out after ${finalStateTimeoutMs}ms`),
+              );
+            }, finalStateTimeoutMs);
+          });
           try {
             const url = new URL('get_state', config.functionToolStatefulApi.url).href;
-            statefulApiState = await fetchJson(url);
+            const state = await Promise.race([
+              fetchJson(url, { signal: controller.signal }),
+              cancelled,
+            ]);
+            if (isResolved) {
+              return;
+            }
+            statefulApiState = state;
             logger.debug(`Stateful api state: ${JSON.stringify(statefulApiState)}`);
           } catch (err) {
-            logger.error(`Error retrieving final state of api: ${JSON.stringify(err)}`);
+            if (!isResolved) {
+              logger.error('Error retrieving final state of api', { error: err });
+            }
+          } finally {
+            clearTimeout(finalStateTimeout);
+            cancelFinalStateRetrieval = undefined;
           }
         }
 
-        if (statefulApi) {
-          statefulApi.kill();
+        if (isResolved) {
+          return;
         }
 
         // Determine final output text and thinking
@@ -574,31 +1160,43 @@ export class GoogleLiveProvider implements ApiProvider {
 
             return total + responseTokenCount + (thoughtsIncluded ? 0 : thoughtsTokenCount);
           }, 0);
-          const audioPromptTokens = usageMetadata.reduce(
-            (total, usage) =>
+          const audioPromptTokens = usageMetadata.reduce((total, usage) => {
+            const details = usage.promptTokensDetails ?? usage.prompt_tokens_details;
+            if (isLiveTranslate && (!Array.isArray(details) || details.length === 0)) {
+              return (
+                total +
+                getTokenCount(usage.promptTokenCount, usage.prompt_token_count) +
+                getTokenCount(usage.toolUsePromptTokenCount, usage.tool_use_prompt_token_count)
+              );
+            }
+            return (
               total +
-              getModalityTokenCount(
-                usage.promptTokensDetails ?? usage.prompt_tokens_details,
-                'AUDIO',
-              ) +
+              getModalityTokenCount(details, 'AUDIO') +
               getModalityTokenCount(
                 usage.toolUsePromptTokensDetails ?? usage.tool_use_prompt_tokens_details,
                 'AUDIO',
-              ),
-            0,
-          );
-          const audioCompletionTokens = usageMetadata.reduce(
-            (total, usage) =>
-              total +
-              getModalityTokenCount(
-                usage.responseTokensDetails ??
-                  usage.candidatesTokensDetails ??
-                  usage.response_tokens_details ??
-                  usage.candidates_tokens_details,
-                'AUDIO',
-              ),
-            0,
-          );
+              )
+            );
+          }, 0);
+          const audioCompletionTokens = usageMetadata.reduce((total, usage) => {
+            const details =
+              usage.responseTokensDetails ??
+              usage.candidatesTokensDetails ??
+              usage.response_tokens_details ??
+              usage.candidates_tokens_details;
+            if (isLiveTranslate && (!Array.isArray(details) || details.length === 0)) {
+              return (
+                total +
+                getTokenCount(
+                  usage.responseTokenCount,
+                  usage.candidatesTokenCount,
+                  usage.response_token_count,
+                  usage.candidates_token_count,
+                )
+              );
+            }
+            return total + getModalityTokenCount(details, 'AUDIO');
+          }, 0);
           const imagePromptTokens = usageMetadata.reduce(
             (total, usage) =>
               total +
@@ -693,12 +1291,22 @@ export class GoogleLiveProvider implements ApiProvider {
             ...(cachedPromptTokens > 0 ? { cached: cachedPromptTokens } : {}),
             ...(thoughtTokens > 0 ? { completionDetails: { reasoning: thoughtTokens } } : {}),
           };
+          // Live Translate is billed only for input and output audio tokens. Its
+          // usage payload may also include internal text context, which remains
+          // visible in tokenUsage but must not contribute to cost. Audio-only
+          // fallback is applied per turn when optional modality details are absent.
+          const costPromptTokens = isLiveTranslate
+            ? audioPromptTokens
+            : Math.max(promptTokens - (billVideoPerSecond ? videoPromptTokens : 0), 0);
+          const costCompletionTokens = isLiveTranslate
+            ? audioCompletionTokens
+            : billableCompletionTokens;
           const tokenCost = calculateGoogleCost(
             this.modelName,
             config,
-            Math.max(promptTokens - (billVideoPerSecond ? videoPromptTokens : 0), 0),
-            billableCompletionTokens,
-            false,
+            costPromptTokens,
+            costCompletionTokens,
+            this.isVertex,
             audioPromptTokens,
             audioCompletionTokens,
             undefined,
@@ -716,16 +1324,48 @@ export class GoogleLiveProvider implements ApiProvider {
 
         // `hasAudioContent` is also set when only a transcription arrives on an
         // audio-expected stream, so gate the WAV on actual PCM bytes — otherwise
-        // convertPcmToWav emits a bare 44-byte header with no samples. The
+        // an empty buffer would produce a bare 44-byte header. The
         // transcript is still preserved as the response output text above.
         if (hasAudioContent && responseAudioChunks.length > 0) {
           result.audio = {
-            data: this.convertPcmToWav(Buffer.concat(responseAudioChunks)),
+            data: encodePcmToWav(Buffer.concat(responseAudioChunks), 24_000).toString('base64'),
             format: 'wav',
             transcript: response_audio_transcript || response_text_total || undefined,
           };
         }
         safeResolve(result);
+      };
+
+      armSpeechCompletion = () => {
+        if (!isSpeechStream || !speechInputEnded || hasFinalized || isResolved) {
+          return;
+        }
+        // Once output has started, the inactivity timeout and trailing-output grace timer
+        // provide the bounds. Keeping the no-output deadline armed would cut off a healthy
+        // translation that streams longer than the initial response window.
+        clearTimeout(liveTranslateHardTimeout);
+        liveTranslateHardTimeout = undefined;
+        clearTimeout(speechCompletionTimeout);
+        speechCompletionTimeout = setTimeout(() => {
+          speechCompletionTimeout = undefined;
+          void (async () => {
+            if (contentIndex < contents.length) {
+              if (isLiveTranscribe) {
+                completedTurns += 1;
+                if (pendingUsageMetadata) {
+                  usageMetadata.push(pendingUsageMetadata);
+                  pendingUsageMetadata = undefined;
+                }
+              }
+              await sendNextContentMessages(true);
+              return;
+            }
+            await finalizeResponse();
+          })().catch((err) => {
+            logger.error(`Error advancing speech response: ${err}`);
+            safeResolve({ error: `Error advancing speech response: ${err}` });
+          });
+        }, speechCompletionGraceMs);
       };
 
       ws.onopen = () => {
@@ -734,33 +1374,37 @@ export class GoogleLiveProvider implements ApiProvider {
           speechConfig: generationSpeechConfig,
           response_modalities: _responseModalities,
           responseModalities: _camelResponseModalities,
-          outputAudioTranscription: configuredOutputAudioTranscription,
-          inputAudioTranscription,
+          outputAudioTranscription = hasOutputTranscription ? {} : undefined,
+          inputAudioTranscription = isLiveTranscribe ? {} : undefined,
           enableAffectiveDialog,
           proactivity,
           ...restGenerationConfig
         } = config.generationConfig || {};
         const speechConfig = generationSpeechConfig ?? config.speechConfig;
-        const outputAudioTranscription =
-          configuredOutputAudioTranscription ??
-          (usesRealtimeTextInput && requestedText ? {} : undefined);
+        const transcription = {
+          [usesRealtimeTextInput ? 'inputAudioTranscription' : 'input_audio_transcription']:
+            inputAudioTranscription,
+          [usesRealtimeTextInput ? 'outputAudioTranscription' : 'output_audio_transcription']:
+            outputAudioTranscription,
+        };
 
-        let formattedSpeechConfig;
-        if (speechConfig) {
-          formattedSpeechConfig = {
-            ...(speechConfig.voiceConfig && {
-              [usesRealtimeTextInput ? 'voiceConfig' : 'voice_config']: {
-                [usesRealtimeTextInput ? 'prebuiltVoiceConfig' : 'prebuilt_voice_config']: {
-                  [usesRealtimeTextInput ? 'voiceName' : 'voice_name']:
-                    speechConfig.voiceConfig.prebuiltVoiceConfig?.voiceName,
-                },
-              },
-            }),
-            ...(speechConfig.languageCode && {
-              [usesRealtimeTextInput ? 'languageCode' : 'language_code']: speechConfig.languageCode,
-            }),
-          };
-        }
+        const voice = speechConfig?.voiceConfig;
+        const formattedSpeechConfig = speechConfig && {
+          ...(voice && {
+            [usesRealtimeTextInput ? 'voiceConfig' : 'voice_config']:
+              isUnifiedLive && voice.voice
+                ? { voice: voice.voice }
+                : {
+                    [usesRealtimeTextInput ? 'prebuiltVoiceConfig' : 'prebuilt_voice_config']: {
+                      [usesRealtimeTextInput ? 'voiceName' : 'voice_name']:
+                        voice.prebuiltVoiceConfig?.voiceName,
+                    },
+                  },
+          }),
+          ...(speechConfig.languageCode && {
+            [usesRealtimeTextInput ? 'languageCode' : 'language_code']: speechConfig.languageCode,
+          }),
+        };
 
         let formattedProactivity;
         if (proactivity && !usesRealtimeTextInput) {
@@ -769,7 +1413,13 @@ export class GoogleLiveProvider implements ApiProvider {
 
         const setupMessage = {
           setup: {
-            model: `models/${this.modelName}`,
+            model: connection.model,
+            ...(isUnifiedLive && proactivity?.proactiveVideo
+              ? { proactivity: { proactiveAudio: true, proactiveVideo: true } }
+              : {}),
+            ...(useManualAudioActivity
+              ? { realtimeInputConfig: { automaticActivityDetection: { disabled: true } } }
+              : {}),
             [usesRealtimeTextInput ? 'generationConfig' : 'generation_config']: {
               context: config.context,
               examples: config.examples,
@@ -779,6 +1429,14 @@ export class GoogleLiveProvider implements ApiProvider {
               topP: config.topP,
               topK: config.topK,
               ...restGenerationConfig,
+              ...(usesInteractionStatus
+                ? {
+                    thinkingConfig: {
+                      thinkingLevel: 'LOW',
+                      ...restGenerationConfig.thinkingConfig,
+                    },
+                  }
+                : {}),
               ...(effectiveResponseModalities
                 ? {
                     [usesRealtimeTextInput ? 'responseModalities' : 'response_modalities']:
@@ -795,23 +1453,13 @@ export class GoogleLiveProvider implements ApiProvider {
                 ? { enable_affective_dialog: enableAffectiveDialog }
                 : {}),
               ...(formattedProactivity ? { proactivity: formattedProactivity } : {}),
+              // Only the translation preview nests transcripts in generationConfig.
+              ...(isTranslatePreview && transcription),
             },
             ...(toolConfig ? { toolConfig } : {}),
             ...(requestTools.length > 0 ? { tools: requestTools } : {}),
             ...(systemInstruction ? { systemInstruction } : {}),
-            ...(outputAudioTranscription
-              ? {
-                  [usesRealtimeTextInput
-                    ? 'outputAudioTranscription'
-                    : 'output_audio_transcription']: outputAudioTranscription,
-                }
-              : {}),
-            ...(inputAudioTranscription
-              ? {
-                  [usesRealtimeTextInput ? 'inputAudioTranscription' : 'input_audio_transcription']:
-                    inputAudioTranscription,
-                }
-              : {}),
+            ...(!isTranslatePreview && transcription),
           },
         };
 
@@ -823,7 +1471,7 @@ export class GoogleLiveProvider implements ApiProvider {
         ws.send(JSON.stringify(setupMessage));
       };
 
-      ws.onmessage = async (event) => {
+      const processMessage = async (event: WebSocket.MessageEvent, messageIndex: number) => {
         // Once the request has been resolved (e.g. by an early onclose or
         // timeout), drop any in-flight messages so they don't trigger side
         // effects like stateful-API fetches after the caller has moved on.
@@ -844,8 +1492,12 @@ export class GoogleLiveProvider implements ApiProvider {
             hasAudioContent = true;
             const audioBuffer = Buffer.isBuffer(event.data) ? event.data : Buffer.from(event.data);
             responseAudioChunks.push(audioBuffer);
+            hasPendingToolFollowup = false;
             if (isAudioExpected) {
               hasAudioStreamEnded = false;
+            }
+            if (!isLiveTranscribe && hasMeaningfulPcm(audioBuffer)) {
+              armSpeechCompletion();
             }
             return;
           }
@@ -866,12 +1518,26 @@ export class GoogleLiveProvider implements ApiProvider {
             return;
           }
           const response = JSON.parse(responseText);
+          // Live dialogue may interleave empty frames with streamed audio. They do
+          // not signal completion and must not trigger the legacy fallback.
+          if ((isLiveDialogue || this.isVertex) && Object.keys(response).length === 0) {
+            return;
+          }
+          const interactionStatus =
+            response.interactionStatus ??
+            response.interaction_status ??
+            response.serverContent?.interactionStatus ??
+            response.serverContent?.interaction_status;
+          const interactionComplete = usesInteractionStatus && interactionStatus === 'IDLE';
 
           const frameUsageMetadata = response.usageMetadata ?? response.usage_metadata;
           if (frameUsageMetadata) {
             pendingUsageMetadata = frameUsageMetadata;
           }
-          if ((response.serverContent?.turnComplete || response.toolCall) && pendingUsageMetadata) {
+          if (
+            (response.serverContent?.turnComplete || response.toolCall || interactionComplete) &&
+            pendingUsageMetadata
+          ) {
             usageMetadata.push(pendingUsageMetadata);
             pendingUsageMetadata = undefined;
           }
@@ -901,36 +1567,70 @@ export class GoogleLiveProvider implements ApiProvider {
           );
 
           if (response.setupComplete) {
-            const contentMessages = formatContentMessages(
-              contents,
-              contentIndex,
-              usesRealtimeTextInput,
-            );
-            contentIndex += 1;
-            logger.debug('WebSocket sent', { messageCount: contentMessages.length });
-            await sendContentMessages(contentMessages);
-          } else if (response.serverContent) {
-            const { serverContent } = response;
+            await sendNextContentMessages();
+          } else if (response.serverContent || interactionComplete) {
+            const serverContent = response.serverContent ?? {};
+            let hasMeaningfulLiveTranslateOutput = false;
+            // Only IDLE ends an Extended Thinking input; an earlier queued IDLE may
+            // describe the state before the latest tool response.
+            // Input transcripts can follow turnComplete; their quiet timer advances recordings.
+            const inputComplete =
+              !isLiveTranscribe &&
+              (usesInteractionStatus
+                ? interactionComplete && messageIndex > lastToolResponseMessageIndex
+                : serverContent.turnComplete);
             const hasModelOutput =
               Boolean(serverContent.modelTurn?.parts?.length) ||
               Boolean(serverContent.outputTranscription?.text) ||
-              Boolean(serverContent.generationComplete);
+              (!isLiveDialogue && !this.isVertex && Boolean(serverContent.generationComplete));
             if (hasModelOutput) {
               hasPendingToolFollowup = false;
-            } else if (serverContent.turnComplete && hasPendingToolFollowup) {
+            } else if (
+              !usesInteractionStatus &&
+              serverContent.turnComplete &&
+              hasPendingToolFollowup
+            ) {
               hasPendingToolFollowup = false;
               logger.debug('Ignoring Gemini Live bookkeeping turnComplete after a tool response.');
               return;
             }
 
+            if (isLiveTranscribe) {
+              const { inputTranscription, interimInputTranscription, turnComplete } = serverContent;
+              if (turnComplete && speechInputEnded && contentIndex === contents.length) {
+                finalRecordingComplete = true;
+              }
+              // Final segments replace interim hypotheses, including an empty final on silence.
+              if (inputTranscription) {
+                hasPendingInputTranscription = false;
+                // SMART returns the entire edited document, including an absent text on deletion.
+                if (isSmartTranscription) {
+                  response_text_total = inputTranscription.text ?? '';
+                } else if (inputTranscription.text) {
+                  response_text_total +=
+                    (response_text_total ? '\n' : '') + inputTranscription.text;
+                }
+              } else if (interimInputTranscription?.text) {
+                hasPendingInputTranscription = true;
+                clearTimeout(speechCompletionTimeout);
+              }
+              if (!hasPendingInputTranscription && (inputTranscription || turnComplete)) {
+                armSpeechCompletion();
+              }
+            }
             if (serverContent.modelTurn?.parts) {
               for (const part of serverContent.modelTurn.parts) {
                 if (part.text) {
                   response_text_total += part.text;
+                  hasMeaningfulLiveTranslateOutput = true;
                 }
                 if (part.inlineData?.mimeType?.includes('audio')) {
                   hasAudioContent = true;
-                  responseAudioChunks.push(Buffer.from(part.inlineData.data, 'base64'));
+                  const audioChunk = Buffer.from(part.inlineData.data, 'base64');
+                  responseAudioChunks.push(audioChunk);
+                  if (hasMeaningfulPcm(audioChunk)) {
+                    hasMeaningfulLiveTranslateOutput = true;
+                  }
                   if (isAudioExpected) {
                     hasAudioStreamEnded = false;
                   }
@@ -938,6 +1638,7 @@ export class GoogleLiveProvider implements ApiProvider {
               }
               if (serverContent.outputTranscription?.text) {
                 response_audio_transcript += serverContent.outputTranscription.text;
+                hasMeaningfulLiveTranslateOutput = true;
                 if (isAudioExpected) {
                   hasAudioContent = true;
                 }
@@ -945,6 +1646,7 @@ export class GoogleLiveProvider implements ApiProvider {
             } else if (serverContent.outputTranscription?.text) {
               // Handle transcription-only messages when transcription arrives separately.
               response_audio_transcript += serverContent.outputTranscription.text;
+              hasMeaningfulLiveTranslateOutput = true;
               if (isAudioExpected) {
                 hasAudioContent = true;
               }
@@ -963,22 +1665,19 @@ export class GoogleLiveProvider implements ApiProvider {
               }
             }
 
-            if (serverContent.turnComplete && contentIndex < contents.length) {
+            if (!isLiveTranscribe && hasMeaningfulLiveTranslateOutput) {
+              armSpeechCompletion();
+            }
+
+            if (inputComplete && contentIndex < contents.length) {
               completedTurns += 1;
-              const contentMessages = formatContentMessages(
-                contents,
-                contentIndex,
-                usesRealtimeTextInput,
-              );
-              contentIndex += 1;
-              logger.debug('WebSocket sent (multi-turn)', { messageCount: contentMessages.length });
               hasTextStreamEnded = !isTextExpected;
               hasAudioStreamEnded = !isAudioExpected;
-              await sendContentMessages(contentMessages);
+              await sendNextContentMessages(true);
               return;
             }
 
-            if (serverContent.turnComplete && contentIndex >= contents.length) {
+            if (inputComplete && contentIndex >= contents.length) {
               completedTurns += 1;
               logger.debug(
                 `Turn complete received - text expected: ${isTextExpected}, text ended: ${hasTextStreamEnded}, audio expected: ${isAudioExpected}, audio ended: ${hasAudioStreamEnded}, has audio: ${hasAudioContent}, has transcription: ${!!response_audio_transcript}`,
@@ -992,7 +1691,7 @@ export class GoogleLiveProvider implements ApiProvider {
             }
 
             if (
-              serverContent.turnComplete &&
+              inputComplete &&
               Math.max(completedGenerations, completedTurns) >= contents.length &&
               hasTextStreamEnded &&
               hasAudioStreamEnded &&
@@ -1031,6 +1730,7 @@ export class GoogleLiveProvider implements ApiProvider {
                   const toolMessage = usesRealtimeTextInput
                     ? { toolResponse: { functionResponses: [functionResponse] } }
                     : { tool_response: { function_responses: functionResponse } };
+                  lastToolResponseMessageIndex = receivedMessageIndex;
                   ws.send(JSON.stringify(toolMessage));
                 }
               }
@@ -1097,10 +1797,13 @@ export class GoogleLiveProvider implements ApiProvider {
                     ? { toolResponse: { functionResponses: [functionResponse] } }
                     : { tool_response: { function_responses: functionResponse } };
                   logger.debug(`WebSocket sent: ${JSON.stringify(toolMessage)}`);
+                  lastToolResponseMessageIndex = receivedMessageIndex;
                   ws.send(JSON.stringify(toolMessage));
                 }
               }
             }
+          } else if (frameUsageMetadata) {
+            logger.debug('Usage metadata update received.');
           } else if (response.sessionResumptionUpdate) {
             logger.debug(
               `Session resumption update received: ${JSON.stringify(response.sessionResumptionUpdate)}`,
@@ -1110,6 +1813,7 @@ export class GoogleLiveProvider implements ApiProvider {
               if (chunk.mimeType?.includes('audio')) {
                 hasAudioContent = true;
                 responseAudioChunks.push(Buffer.from(chunk.data, 'base64'));
+                hasPendingToolFollowup = false;
               }
             }
           } else if (response.candidates?.[0]?.content?.parts) {
@@ -1117,6 +1821,7 @@ export class GoogleLiveProvider implements ApiProvider {
               if (part.inlineData?.mimeType?.includes('audio')) {
                 hasAudioContent = true;
                 responseAudioChunks.push(Buffer.from(part.inlineData.data, 'base64'));
+                hasPendingToolFollowup = false;
               }
             }
           } else if (
@@ -1129,6 +1834,7 @@ export class GoogleLiveProvider implements ApiProvider {
             !response.setupComplete &&
             !response.serverContent &&
             !response.toolCall &&
+            !interactionStatus &&
             !response.realtimeInput &&
             !response.candidates &&
             !response.streamingCustomOp
@@ -1138,6 +1844,8 @@ export class GoogleLiveProvider implements ApiProvider {
             );
             if (
               hasOutputTranscription &&
+              !isLiveDialogue &&
+              !this.isVertex &&
               hasAudioContent &&
               isAudioExpected &&
               !hasAudioStreamEnded
@@ -1164,8 +1872,27 @@ export class GoogleLiveProvider implements ApiProvider {
         }
       };
 
+      // WebSocket does not await async handlers. Preserve processing order and
+      // receipt order so queued pre-tool-response IDLE frames remain stale.
+      let messageQueue = Promise.resolve();
+      ws.onmessage = (event) => {
+        if (isResolved) {
+          return;
+        }
+        const messageIndex = ++receivedMessageIndex;
+        if (!isLiveDialogue && !isSpeechStream && !this.isVertex) {
+          return processMessage(event, messageIndex);
+        }
+        armIdleTimeout();
+        messageQueue = messageQueue.then(() => processMessage(event, messageIndex));
+        return messageQueue;
+      };
+
       ws.onerror = (err) => {
-        logger.error(`WebSocket error for model ${this.modelName}: ${JSON.stringify(err)}`);
+        // ws error events can retain the socket and its authentication headers.
+        // Never serialize the event object into logs or exported eval errors.
+        const message = err.message || 'Connection failed';
+        logger.error('Google Live WebSocket error', { model: this.modelName, message });
         if (isNativeAudioModel) {
           logger.error(
             `Native audio model ${this.modelName} may not be available or may require different configuration`,
@@ -1174,25 +1901,35 @@ export class GoogleLiveProvider implements ApiProvider {
         clearTimeout(timeout);
         ws.close();
         safeResolve({
-          error: `WebSocket error for model ${this.modelName}: ${JSON.stringify(err)}`,
+          error: `WebSocket error for model ${this.modelName}: ${message}`,
         });
       };
 
-      ws.onclose = (event: WebSocket.CloseEvent) => {
+      ws.onclose = async (event: WebSocket.CloseEvent) => {
         logger.debug(
           `WebSocket connection closed. Code: ${event.code}, Reason: ${event.reason}, Clean: ${event.wasClean}`,
         );
-        if (statefulApi && !statefulApi.killed) {
-          statefulApi.kill('SIGTERM');
+        // Finalization closes the socket before awaiting final state. That expected
+        // close must leave both the result and the stateful worker to the finalizer.
+        if (hasFinalized || isResolved) {
+          return;
         }
-        clearTimeout(timeout);
-        // If the promise hasn't been resolved yet and the closure was unexpected, resolve with error.
-        // This is a fallback; most paths should resolve the promise earlier.
-        if (!isResolved) {
-          safeResolve({
-            error: `WebSocket connection closed unexpectedly. Code: ${event.code}, Reason: ${event.reason}`,
-          });
+        if (isLiveTranscribe && speechInputEnded && event.code === 1000 && event.wasClean) {
+          // The close can arrive while earlier transcript frames are still queued.
+          try {
+            await messageQueue;
+            if (finalRecordingComplete && !hasPendingInputTranscription) {
+              await finalizeResponse();
+              return;
+            }
+          } catch (err) {
+            safeResolve({ error: `Error finalizing response: ${err}` });
+            return;
+          }
         }
+        safeResolve({
+          error: `WebSocket connection closed unexpectedly. Code: ${event.code}, Reason: ${event.reason}`,
+        });
       };
     });
   }
@@ -1202,15 +1939,8 @@ export class GoogleLiveProvider implements ApiProvider {
    * @param fileRef The file reference in the format 'file://path/to/file:functionName'
    * @returns The loaded function
    */
-  private async loadExternalFunction(fileRef: string): Promise<Function> {
-    try {
-      return await loadCallbackFromFileUrl(fileRef);
-    } catch (error) {
-      if (error instanceof CallbackPathTraversalError) {
-        throw error;
-      }
-      throw wrapError(`Error loading function from ${fileRef}: ${(error as Error).message}`, error);
-    }
+  private loadExternalFunction(fileRef: string): Promise<Function> {
+    return loadProviderCallbackFromFileUrl(fileRef);
   }
 
   /**

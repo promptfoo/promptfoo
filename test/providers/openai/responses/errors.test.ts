@@ -1,324 +1,193 @@
-// Load-bearing: registers shared vi.mock / beforeEach hooks before any
-// module-under-test import below. See ./setup.ts for details.
-import './setup';
-
 import { describe, expect, it, vi } from 'vitest';
-import * as cache from '../../../../src/cache';
-import logger from '../../../../src/logger';
-import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
-import { getOpenAiMissingApiKeyMessage } from '../shared';
+import { BedrockRuntimeResponsesProvider } from '../../../../src/providers/bedrock/runtimeOpenai';
+import { createResponseMessage } from '../../../factories/literalFixtures';
+import { getOpenAiMissingApiKeyMessage, withCompletedCache } from '../shared';
+import { http, reply, responses } from './setup';
 
-describe('OpenAiResponsesProvider error handling', () => {
-  it('should handle JSON schema validation errors correctly', async () => {
-    const mockApiResponse = {
-      error: {
-        message: 'The response format is invalid. Cannot parse as JSON schema.',
-        type: 'invalid_response_format',
-        code: 'json_schema_validation_error',
-        param: 'response_format',
-      },
-      status: 400,
-      statusText: 'Bad Request',
-    };
+describe('Responses errors', () => {
+  it.each([undefined, 'CUSTOM_RESPONSES_API_KEY'])(
+    'names the required key when apiKeyEnvar is %s',
+    async (apiKeyEnvar) => {
+      vi.stubEnv(apiKeyEnvar ?? 'OPENAI_API_KEY', undefined);
+      const provider = responses({ apiKey: undefined, apiKeyEnvar });
+      await expect(provider.callApi('Question')).rejects.toThrow(
+        getOpenAiMissingApiKeyMessage(apiKeyEnvar),
+      );
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
 
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: mockApiResponse,
-      cached: false,
-      status: 400,
-      statusText: 'Bad Request',
-    });
+  const usage = {
+    input_tokens: 100,
+    output_tokens: 20,
+    total_tokens: 120,
+    input_tokens_details: { cached_tokens: 40 },
+  };
+  const rates = { inputCost: 0.01, outputCost: 0.02 };
+  const expected = { prompt: 100, completion: 20, total: 120 };
+  const noResponse = { status: 0, statusText: 'Error', headers: {} };
 
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: 'InvalidSchema',
-            strict: true,
-            schema: {
-              type: 'object',
-              properties: {
-                result: { type: 'string' },
-              },
-              // The API will complain about something even though the schema is valid
-              required: ['missing_field'],
-              additionalProperties: false,
-            },
+  it.each([
+    ['response.in_progress', 'in_progress', true],
+    ['response.completed', 'in_progress', true],
+    ['response.in_progress', 'in_progress', false],
+    ['response.completed', 'completed', true],
+  ] as const)(
+    'retains foreground HTTP metadata for %s with %s and usage %s on Bedrock Runtime',
+    async (type, status, reported) => {
+      const headers = { 'x-fixture-response': 'stream', 'content-type': 'text/event-stream' };
+      const response = {
+        id: 'resp_stream',
+        status,
+        output: [createResponseMessage('READY')],
+        ...(reported && { usage }),
+      };
+      const metadata = { status: 201, statusText: 'Created', headers };
+      const stream = 'data: ' + JSON.stringify({ type, response }) + '\n\n';
+      http.mockResolvedValueOnce(new Response(stream, metadata));
+      const provider = new BedrockRuntimeResponsesProvider('us.xai.grok-4.6', {
+        config: { apiKey: 'fixture', stream: true, ...rates },
+      });
+      const result = await provider.callApi('Question');
+      expect(result.metadata?.http).toMatchObject(metadata);
+      if (status === 'completed') {
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe('READY');
+      } else {
+        expect(result.error).toContain('before a terminal response event');
+        expect(result.output).toBeUndefined();
+      }
+      if (reported) {
+        expect(result.tokenUsage).toMatchObject(expected);
+        expect(result.cost).toBeCloseTo(1.4, 10);
+      } else {
+        expect(result.tokenUsage).toBeUndefined();
+        expect(result.cost).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'returns status zero before a response arrives (stream %s)',
+    async (stream) => {
+      http.mockRejectedValueOnce(new Error('Connection closed'));
+      const result = await responses({ maxRetries: 0, stream }).callApi('Question');
+      expect(result.error).toMatch(/API call error:.*Connection closed/);
+      expect(result.metadata?.http).toEqual(noResponse);
+      expect(result.tokenUsage).toBeUndefined();
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
+  it('does not reuse a creation status after a background poll transport failure', async () => {
+    reply(
+      { id: 'resp_poll', status: 'queued', output: [] },
+      { status: 201, statusText: 'Created' },
+    );
+    http.mockRejectedValueOnce(new Error('Poll failed'));
+    const result = await responses({ maxRetries: 0, background: true }).callApi('Question');
+    expect(http.mock.calls.map(([request]) => request.method)).toEqual(['POST', 'GET']);
+    expect(http.mock.lastCall![0].url).toBe('https://api.openai.com/v1/responses/resp_poll');
+    expect(result.error).toContain('Poll failed');
+    expect(result.metadata?.http).toMatchObject({ status: 0, statusText: 'Error' });
+    expect(result.tokenUsage).toBeUndefined();
+    expect(result.cost).toBeUndefined();
+  });
+
+  const zero = {
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    input_tokens_details: { cached_tokens: 0 },
+  };
+  it.each([
+    ['reported usage', usage, 'gpt-4.1', 1.4],
+    ['zero usage', zero, 'gpt-4.1', 0],
+    ['unknown price', usage, 'uncatalogued-fixture-model', undefined],
+    ['missing usage', undefined, 'gpt-4.1', undefined],
+  ] as const)(
+    'retains failure accounting for %s and retries without executing the failed tool',
+    (_label, counts, model, cost) =>
+      withCompletedCache(async () => {
+        const tool = {
+          type: 'function_call',
+          name: 'lookup',
+          arguments: '{"value":"partial"}',
+          status: 'completed',
+        };
+        const lookup = vi.fn(async () => 'Callback result');
+        const provider = responses(
+          { ...(model === 'gpt-4.1' && rates), functionToolCallbacks: { lookup } },
+          model,
+        );
+        const metadata = {
+          status: 200,
+          statusText: 'OK',
+          headers: { 'x-fixture-response': 'failed' },
+        };
+        reply(
+          {
+            id: 'resp_failed',
+            status: 'failed',
+            error: { code: 'server_error', message: 'Generation failed' },
+            output: [tool],
+            usage: counts,
           },
-        },
-      },
-    });
+          metadata,
+        );
+        const result = await provider.callApi('Question');
+        expect(result.error).toContain('Generation failed');
+        expect(result.output).toBeUndefined();
+        expect(lookup).not.toHaveBeenCalled();
+        expect(result.metadata?.http).toMatchObject(metadata);
+        if (counts) {
+          const tokens = counts === zero ? { prompt: 0, completion: 0, total: 0 } : expected;
+          expect(result.tokenUsage).toMatchObject(tokens);
+          expect(result.cached).toBe(false);
+        } else {
+          expect(result.tokenUsage).toBeUndefined();
+        }
+        if (cost === undefined) {
+          expect(result.cost).toBeUndefined();
+        } else {
+          expect(result.cost).toBeCloseTo(cost, 10);
+        }
+        reply({ status: 'completed', output: [createResponseMessage('Recovered')], usage });
+        expect(await provider.callApi('Question')).toMatchObject({
+          output: 'Recovered',
+          cached: false,
+        });
+        expect(await provider.callApi('Question')).toMatchObject({
+          output: 'Recovered',
+          cached: true,
+        });
+        expect(http).toHaveBeenCalledTimes(2);
+      }),
+  );
 
-    // Call the API
-    const result = await provider.callApi('Test prompt');
+  it.each([{ output: undefined }, { output: 'not-an-array' }, { output: [] }])(
+    'diagnoses malformed output $output',
+    async ({ output }) => {
+      reply({ id: 'resp_malformed', status: 'completed', output });
+      const result = await responses().callApi('Question');
+      expect(result.error).toContain('Invalid response format: Missing output array');
+      expect(result.error).toContain('resp_malformed');
+      expect(result.output).toBeUndefined();
+      expect(result.raw).toBeUndefined();
+      expect(result.tokenUsage).toBeUndefined();
+      expect(result.finishReason).toBeUndefined();
+    },
+  );
 
-    // Assert error is present
-    expect(result.error).toContain('json_schema_validation_error');
-  });
-
-  it('should handle API errors correctly', async () => {
-    // Setup mock for fetchWithCache to return an error
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: {
-        error: {
-          message: 'Invalid request',
-          type: 'invalid_request_error',
-          code: 'invalid_api_key',
-        },
-      },
-      cached: false,
-      status: 400,
-      statusText: 'Bad Request',
-    });
-
-    // Initialize the provider
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'invalid-key',
-      },
-    });
-
-    // Call the API
-    const result = await provider.callApi('Test prompt');
-
-    // Assertions
-    expect(result.error).toContain('API error');
-    expect(result.output).toBeUndefined();
-  });
-
-  it('should throw error when API key is not set', async () => {
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {},
-    });
-
-    vi.spyOn(provider, 'getApiKey').mockReturnValue(undefined);
-
-    await expect(provider.callApi('Test prompt')).rejects.toThrow(getOpenAiMissingApiKeyMessage());
-  });
-
-  it('should use custom apiKeyEnvar in missing API key errors', async () => {
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKeyEnvar: 'CUSTOM_RESPONSES_API_KEY',
-      },
-    });
-
-    vi.spyOn(provider, 'getApiKey').mockReturnValue(undefined);
-
-    await expect(provider.callApi('Test prompt')).rejects.toThrow(
-      getOpenAiMissingApiKeyMessage('CUSTOM_RESPONSES_API_KEY'),
-    );
-  });
-
-  it('should handle error in API response data correctly', async () => {
-    const mockApiResponse = {
-      error: {
-        message: 'Content policy violation',
-        type: 'content_policy_violation',
-        code: 'content_filter',
-      },
-    };
-
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: mockApiResponse,
-      cached: false,
-      status: 400,
-      statusText: 'Bad Request',
-    });
-
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-      },
-    });
-
-    const result = await provider.callApi('Test prompt');
-
-    expect(result.error).toContain('content_policy_violation');
-  });
-
-  it('should handle missing output array correctly', async () => {
-    const mockApiResponse = {
-      id: 'resp_abc123',
+  it('returns empty text for a message with null content', async () => {
+    const data = {
       status: 'completed',
-      model: 'gpt-4o',
-      // No output array
-      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
+      output: [{ type: 'message', role: 'assistant', content: null }],
     };
-
-    // Setup mock for fetchWithCache
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: mockApiResponse,
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    // Initialize the provider
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-      },
-    });
-
-    // Call the API
-    const result = await provider.callApi('Test prompt');
-
-    // Verify error about missing output array
-    expect(result.error).toContain('Invalid response format: Missing output array');
-  });
-
-  it('should handle successful JSON response payloads correctly', async () => {
-    // Mock API response
-    const mockApiResponse = {
-      id: 'resp_abc123',
-      status: 'completed',
-      model: 'gpt-4o',
-      output: [
-        {
-          type: 'message',
-          role: 'assistant',
-          content: [
-            {
-              type: 'output_text',
-              text: 'Test response',
-            },
-          ],
-        },
-      ],
-      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
-    };
-
-    // Initialize the provider
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-      },
-    });
-
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: mockApiResponse,
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    // Ensure we get output without error
-    const result = await provider.callApi('Test prompt');
-
-    // Verify the API was called successfully
-    expect(cache.fetchWithCache).toHaveBeenCalledWith(
-      expect.stringContaining('/responses'),
-      expect.anything(),
-      expect.anything(),
-      'json',
-      undefined,
-      undefined,
-    );
-    expect(result.output).toBe('Test response');
-    expect(result.error).toBeUndefined();
-  });
-
-  it('should handle null content in message output', async () => {
-    // Mock API response with content that will cause error during processing
-    const mockApiResponse = {
-      id: 'resp_abc123',
-      status: 'completed',
-      model: 'gpt-4o',
-      output: [
-        {
-          type: 'message',
-          role: 'assistant',
-          content: null, // Will cause TypeError when trying to iterate
-        },
-      ],
-      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
-    };
-
-    // Setup mock for fetchWithCache
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: mockApiResponse,
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    // Initialize the provider
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-      },
-    });
-
-    // Call the API - since there's no content, it should return an empty string
-    const result = await provider.callApi('Test prompt');
-
-    // Verify we get a result with empty output
+    reply(data);
+    const result = await responses().callApi('Question');
     expect(result.output).toBe('');
-    expect(result.raw).toEqual(mockApiResponse);
-
-    // Error is not set since this is treated as an empty response, not an error
+    expect(result.raw).toEqual(data);
     expect(result.error).toBeUndefined();
-  });
-
-  it('should handle error processing results with non-array output', async () => {
-    // Setup mock for fetchWithCache to return data that will trigger a processing error
-    const mockApiResponse = {
-      id: 'resp_abc123',
-      status: 'completed',
-      model: 'gpt-4o',
-      output: 'not-an-array', // This will cause an error when trying to process as an array
-      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
-    };
-
-    vi.mocked(cache.fetchWithCache).mockResolvedValue({
-      data: mockApiResponse,
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    // Initialize the provider
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-      },
-    });
-
-    // Call the API
-    const result = await provider.callApi('Test prompt');
-
-    // This should have returned an invalid format error
-    expect(result.error).toBeTruthy();
-    expect(result.error).toContain('Invalid response format');
-    expect(result.output).toBeUndefined();
-
-    // The implementation doesn't include raw data when format is invalid
-    // So we shouldn't test for it
-  });
-
-  // Test for lines 169-174: Testing when fetch throws an error (not just returns error status)
-
-  it('should handle network errors correctly', async () => {
-    // Setup mock to throw an error
-    vi.mocked(cache.fetchWithCache).mockRejectedValue(new Error('Network error'));
-
-    // Initialize the provider
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-      },
-    });
-
-    // Call the API
-    const result = await provider.callApi('Test prompt');
-
-    // Verify error is handled correctly
-    expect(result.error).toContain('API call error:');
-    expect(result.error).toContain('Network error');
-
-    // Expect logger to be called with the error
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Network error'));
   });
 });

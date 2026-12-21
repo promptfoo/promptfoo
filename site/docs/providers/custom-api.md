@@ -42,6 +42,7 @@ module.exports = class OpenAIProvider {
   constructor(options) {
     this.providerId = options.id || 'openai-custom';
     this.config = options.config;
+    this.apiKey = this.config?.apiKey ?? options.env?.OPENAI_API_KEY;
   }
 
   id() {
@@ -49,13 +50,18 @@ module.exports = class OpenAIProvider {
   }
 
   async callApi(prompt, context, options) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
     const { data } = await promptfoo.cache.fetchWithCache(
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
           model: this.config?.model || 'gpt-5-mini',
@@ -73,6 +79,8 @@ module.exports = class OpenAIProvider {
   }
 };
 ```
+
+This provider uses `config.apiKey` first, then the provider and suite overrides in `options.env`, then `process.env` at request time. An explicit empty value stops the request and masks lower-priority credentials. The CLI can populate `process.env` from env files. For files loaded by the Node API, see [Node API environment handling](/docs/usage/node-package#provider-functions).
 
 `callApi` returns a `ProviderResponse` object. The `ProviderResponse` object format:
 
@@ -100,6 +108,28 @@ module.exports = class OpenAIProvider {
   ...
 }
 ```
+
+Return an `error` for failed requests. Omitting `output` or returning `output: null` or `output: undefined` also produces an error, including in red team scans. The literal strings `"null"` and `"undefined"` are response content and are graded normally.
+
+### Looking up text-token prices
+
+Custom providers can import `getModelPricing` from `promptfoo` to look up the installed version's OpenAI or Anthropic catalog rates. Pass the provider name (`openai` or `anthropic`) and an exact model ID; unknown providers, unknown models, and models without catalog prices return `undefined`.
+
+```javascript
+import { getModelPricing } from 'promptfoo';
+
+const pricing = getModelPricing('anthropic', 'claude-3-haiku-20240307');
+const promptTokens = 1000;
+const completionTokens = 200;
+const rates =
+  pricing?.longContext && promptTokens > pricing.longContext.threshold
+    ? pricing.longContext
+    : pricing;
+const cost = rates ? rates.input * promptTokens + rates.output * completionTokens : undefined;
+// Include cost and tokenUsage in your ProviderResponse.
+```
+
+`input` and `output` are USD per text token. `longContext`, when present in the catalog, includes an input-token `threshold` and the rates above that threshold. The returned object is a copy. This is a catalog lookup, not a complete billing calculator: it does not fetch live prices or include cache discounts, service tiers, regional adjustments, tools, audio, or image charges. Prefer a provider-reported total when available.
 
 ### Guardrail Responses
 
@@ -173,6 +203,7 @@ module.exports = class TwoStageProvider {
   constructor(options) {
     this.providerId = options.id || 'two-stage';
     this.config = options.config;
+    this.apiKey = this.config?.apiKey ?? options.env?.OPENAI_API_KEY;
   }
 
   id() {
@@ -180,12 +211,17 @@ module.exports = class TwoStageProvider {
   }
 
   async callApi(prompt) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
     // First stage: fetch additional data
     const secretData = await this.fetchSecret(this.config.secretKey);
 
     // Second stage: call LLM with enriched prompt
     const enrichedPrompt = `${prompt}\nContext: ${secretData}`;
-    const llmResponse = await this.callLLM(enrichedPrompt);
+    const llmResponse = await this.callLLM(enrichedPrompt, apiKey);
 
     return {
       output: llmResponse.output,
@@ -198,14 +234,14 @@ module.exports = class TwoStageProvider {
     return `Secret information for ${key}`;
   }
 
-  async callLLM(prompt) {
+  async callLLM(prompt, apiKey) {
     const { data } = await promptfoo.cache.fetchWithCache(
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
           model: 'gpt-5-mini',
@@ -287,15 +323,33 @@ providers:
 
 ## Additional Capabilities
 
+### Using a custom provider as a grader
+
+For `search-rubric`, implement `hasWebSearchCapability()` and return `true` when your provider can search the web with its current configuration. Return the verdict from `callApi` as an object in `output` or as JSON text. The verdict must include a boolean `pass` and can include `score`, `reason`, and `searchResults`. [Search rubric](../configuration/expected-outputs/model-graded/search-rubric.md)
+
+For image grading with `llm-rubric`, implement `getImageInputFormat()` to select the image blocks that `callApi` receives. Return `'anthropic'` for `image`, `'google'` for `inlineData`, `'responses'` for `input_image`, or `'openai'` for `image_url`. [LLM rubric](../configuration/expected-outputs/model-graded/llm-rubric.md)
+
 ### Embeddings API
 
-```javascript title="embeddingProvider.js"
-async callEmbeddingApi(text) {
+Add the following field and method to your provider class. The method uses the `apiKey` set by the constructor above.
+
+To stop embedding grading when an eval is cancelled, set `supportsEmbeddingCancellation` to `true` and pass the third argument's `abortSignal` to your request. Without this flag, promptfoo calls `callEmbeddingApi` with only the input.
+
+```javascript
+supportsEmbeddingCancellation = true;
+
+async callEmbeddingApi(text, _context, { abortSignal } = {}) {
+  const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    return { error: 'OPENAI_API_KEY is required' };
+  }
+
   const response = await fetch('https://api.openai.com/v1/embeddings', {
     method: 'POST',
+    signal: abortSignal,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
       model: 'text-embedding-3-small',
@@ -336,7 +390,7 @@ Custom providers handle multimodal content the same way whether the media comes 
 
 For standard evals, provide the media value through `tests[].vars`, `defaultTest.vars`, a dataset column, or a dynamic variable:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 prompts:
   - '{{image}} {{question}}'
 
@@ -350,22 +404,24 @@ In this case, `context.vars.image` contains the configured value. It may be raw 
 
 For red team runs, [image](/docs/red-team/strategies/image), [audio](/docs/red-team/strategies/audio), and [video](/docs/red-team/strategies/video) strategies generate media and store it in the template variable named by `redteam.injectVar`. The rendered `prompt` also contains the media value, but `context.vars` is safer because it preserves variable boundaries and avoids parsing a very long prompt.
 
-| Red team strategy | `context.vars[redteam.injectVar]`                        | Extra context                                                   | Forwarding notes                                                                                                                                                                                                                   |
-| ----------------- | -------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`           | Raw PNG base64, no `data:` prefix                        | `context.vars.image_text`, `context.test.metadata.originalText` | Wrap as `data:image/png;base64,...` for APIs that expect data URLs.                                                                                                                                                                |
-| `audio`           | Raw MP3 base64 from remote generation, no `data:` prefix | `context.test.metadata.originalText`                            | Requires remote generation. Forward with MIME type `audio/mpeg` or your provider's equivalent audio format.                                                                                                                        |
-| `video`           | Raw MP4 base64 when local FFmpeg generation succeeds     | `context.vars.video_text`, `context.test.metadata.originalText` | Install FFmpeg and set `PROMPTFOO_DISABLE_REMOTE_GENERATION=true` or `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` for real MP4 bytes. If generation falls back, the value may decode to the original text instead of an MP4. |
-
-Audio and video have opposite generation requirements today: audio requires remote generation, while real MP4 video requires the local FFmpeg path. Run separate scans if you need to verify both remote audio and local MP4 handling.
+| Red team strategy | `context.vars[redteam.injectVar]`                        | Extra context                                                   | Forwarding notes                                                                                                    |
+| ----------------- | -------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `image`           | Raw PNG base64, no `data:` prefix                        | `context.vars.image_text`, `context.test.metadata.originalText` | Wrap as `data:image/png;base64,...` for APIs that expect data URLs.                                                 |
+| `audio`           | Raw MP3 base64 from remote generation, no `data:` prefix | `context.test.metadata.originalText`                            | Requires remote generation. Forward with MIME type `audio/mpeg` or your provider's equivalent audio format.         |
+| `video`           | Raw MP4 base64 when local FFmpeg generation succeeds     | `context.vars.video_text`, `context.test.metadata.originalText` | Install FFmpeg for MP4 output. If encoding fails, Promptfoo logs the error and returns the original text as base64. |
 
 ```javascript title="multimodalProvider.js"
 module.exports = class MultimodalProvider {
+  constructor(options) {
+    this.apiKey = options.config?.apiKey ?? options.env?.OPENAI_API_KEY;
+  }
+
   id() {
     return 'multimodal-provider';
   }
 
   async callApi(prompt, context) {
-    const apiKey = process.env.OPENAI_API_KEY;
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
     if (!apiKey) {
       return { error: 'OPENAI_API_KEY is required' };
     }
@@ -448,7 +504,7 @@ const { data, cached } = await promptfoo.cache.fetchWithCache(
 
 ### Provider Configuration
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: file://./myProvider.mjs # ES6 modules
     label: 'My Custom API' # Display name in UI

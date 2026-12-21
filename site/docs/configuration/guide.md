@@ -23,14 +23,14 @@ Assertions are _optional_. Many people get value out of reviewing outputs manual
 
 ## Example
 
-Let's imagine we're building an app that does language translation. This config runs each prompt through GPT-5 mini and Gemini, substituting `language` and `input` variables:
+Let's imagine we're building an app that does language translation. This config runs each prompt through GPT-6 Luna and Gemini, substituting `language` and `input` variables:
 
 ```yaml
 prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-6-luna
   - id: vertex:gemini-3.5-flash
     config:
       region: global
@@ -60,7 +60,7 @@ prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-6-luna
   - id: vertex:gemini-3.5-flash
     config:
       region: global
@@ -86,7 +86,7 @@ prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-6-luna
   - id: vertex:gemini-3.5-flash
     config:
       region: global
@@ -128,9 +128,11 @@ providers:
 Where the provider file looks like this:
 
 ```yaml
-id: openai:gpt-5-mini
+id: openai:gpt-6-luna
 label: Foo bar
 config:
+  reasoning:
+    effort: none
   temperature: 0.9
 ```
 
@@ -140,7 +142,7 @@ The `tests` config property takes a list of paths to files or directories. For e
 
 ```yaml
 prompts: file://prompts.txt
-providers: openai:gpt-5-mini
+providers: openai:gpt-6-luna
 
 # Load & runs all test cases matching these filepaths
 tests:
@@ -197,7 +199,9 @@ tests:
 ### Load matrix values from files
 
 Use `$values` to expand a top-level YAML or JSON array into separate variable values. Paths are
-resolved relative to the config file that starts the eval.
+resolved relative to the config that declares the test, including external datasets and defaults.
+Use trusted local configs only. On resume or retry, changes to matrix inputs or selected row
+variables require a new evaluation.
 
 ```yaml title="languages.yaml"
 - English
@@ -302,7 +306,7 @@ prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-6-luna
   - id: vertex:gemini-3.5-flash
     config:
       region: global
@@ -329,12 +333,12 @@ tests:
         threshold: 0.6
 ```
 
-You can also use `defaultTest` to override the model used for each test. This can be useful for [model-graded evals](/docs/configuration/expected-outputs/model-graded):
+To choose the judge for [model-graded assertions](/docs/configuration/expected-outputs/model-graded), set `defaultTest.options.provider`. Keep the models being tested in the top-level `providers` list:
 
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-6-luna
 ```
 
 Set `options.disableDefaultAsserts: true` on a test case when that test should define its own assertions without inheriting `defaultTest.assert`. Other `defaultTest` fields, such as `vars`, `metadata`, `threshold`, and `options`, still apply:
@@ -389,7 +393,7 @@ prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-6-luna
   - id: vertex:gemini-3.5-flash
     config:
       region: global
@@ -417,6 +421,10 @@ assertionTemplates:
 // highlight-end
 ```
 
+HTTP(S) `$ref` downloads are limited to 50 MiB per response, including decompressed content. Private and loopback network destinations are blocked. Use a local reference or split larger documents if a remote reference exceeds this limit.
+
+A document downloaded over HTTP(S) cannot use `$ref` to read local files, including files already loaded by another reference. Changing `$id` does not grant filesystem access; references to resources embedded in that document still work.
+
 :::info
 `tools` and `functions` values in providers config are _not_ dereferenced. This is because they are standalone JSON schemas that may contain their own internal references.
 :::
@@ -430,8 +438,8 @@ For example:
 ```yaml
 prompts: file://prompts.txt
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-6-luna
+  - openai:gpt-6-sol
 tests:
   - vars:
       // highlight-start
@@ -602,13 +610,13 @@ tests:
       headline: 'Articles about {{ env.TOPIC }}'
 ```
 
-Environment variables are resolved at config load time (not runtime) and can control file paths and API keys—only use them in trusted environments.
+Environment references in config templates are resolved when the config loads. Built-in providers also read environment settings when they run. Only use trusted environment values in templates, which can set file paths and credentials.
 
 :::warning
 
 Avoid copying secrets into `config.env` with templates like `ANTHROPIC_API_KEY: '{{ env.ANTHROPIC_API_KEY }}'`. This resolves the secret into the eval config object and may appear in exported results.
 
-If a secret is already present in your shell environment (or loaded via `--env-file`), prefer reading it directly from process env and keep `config.env` for non-sensitive flags.
+Use `config.env` for non-sensitive settings. The CLI can load credentials from an env file into the process environment. The [Node API scopes env files to the invocation](/docs/usage/node-package#provider-functions).
 
 :::
 
@@ -630,11 +638,11 @@ For example, for Claude:
 
 ```yaml
 providers:
-  - id: anthropic:messages:claude-sonnet-4-5-20250929
+  - id: anthropic:messages:claude-sonnet-5
     config:
       thinking:
-        type: 'enabled'
-        budget_tokens: 16000
+        type: 'adaptive'
+      effort: high # Reasoning depth; replaces budget_tokens on Claude 5 models
       showThinking: false # Exclude thinking content from output
 ```
 
@@ -663,27 +671,7 @@ For test transforms specifically:
 
 Note that only one transform is applied at the test case level - either from `defaultTest` or the individual test case, not both.
 
-The `TestCase.options.transform` field is a Javascript snippet that modifies the LLM output before it is run through the test assertions.
-
-It is a function that takes a string output and a context object:
-
-```typescript
-transformFn: (output: string, context: {
-  prompt: {
-    // ID of the prompt, if assigned
-    id?: string;
-    // Raw prompt as provided in the test case, without {{variable}} substitution.
-    raw?: string;
-    // Prompt as sent to the LLM API and assertions.
-    display?: string;
-  };
-  vars?: Record<string, any>;
-  // Metadata returned in the provider response.
-  metadata?: Record<string, any>;
-}) => void;
-```
-
-This is useful if you need to somehow transform or clean LLM output before running an eval.
+Use `options.transform` to change the provider output before assertions run. The transform receives the output (for example, a string or object) and a context with `vars`, `prompt`, and optional provider `metadata`. Return the value to pass to assertions, either directly or as a promise. Returning `null` or `undefined` causes an error.
 
 For example:
 
@@ -731,7 +719,7 @@ tests:
 ```
 
 :::tip
-Use `defaultTest` apply a transform option to every test case in your test suite.
+Use `defaultTest` to apply a transform option to every test case in your test suite.
 :::
 
 :::tip
@@ -900,6 +888,21 @@ or
 promptfoo eval -c config1.yaml -c config2.yaml -c config3.yaml
 ```
 
+To give each config its own eval ID and JSON report, run `promptfoo eval` once per file. This Bash script continues after failures and exits with a nonzero status if any eval fails or no YAML files match.
+
+```bash
+mkdir -p results || exit 1
+status=0
+found=0
+for config in my_configs/*.yaml; do
+  [[ -f "$config" ]] || continue
+  found=1
+  name=${config##*/}
+  promptfoo eval -c "$config" -o "results/${name%.yaml}.json" || status=1
+done
+(( found && status == 0 ))
+```
+
 ## Loading tests from CSV
 
 YAML is nice, but some organizations maintain their LLM tests in spreadsheets for ease of collaboration. promptfoo supports a special [CSV file format](/docs/configuration/test-cases#csv-format).
@@ -909,7 +912,7 @@ prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-6-luna
   - id: vertex:gemini-3.5-flash
     config:
       region: global
@@ -924,7 +927,7 @@ prompts:
   - file://prompt1.txt
   - file://prompt2.txt
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-6-luna
   - id: vertex:gemini-3.5-flash
     config:
       region: global

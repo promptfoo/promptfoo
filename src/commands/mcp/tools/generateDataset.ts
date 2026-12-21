@@ -43,7 +43,7 @@ export function registerGenerateDatasetTool(server: McpServer) {
         .describe(
           dedent`
             AI provider to use for generation.
-            Examples: "openai:gpt-4o", "anthropic:claude-sonnet-4-6"
+            Examples: "openai:gpt-5.6", "anthropic:claude-sonnet-5"
             Defaults to configured default provider.
           `,
         ),
@@ -58,9 +58,7 @@ export function registerGenerateDatasetTool(server: McpServer) {
 
       try {
         // Validate security constraints
-        if (outputPath) {
-          validateFilePath(outputPath);
-        }
+        const destination = outputPath && validateFilePath(outputPath);
 
         if (provider) {
           validateProviderId(provider);
@@ -98,11 +96,11 @@ export function registerGenerateDatasetTool(server: McpServer) {
         const dataset = results.map((vars: any) => ({ vars }));
 
         // Save to file if outputPath is provided
-        if (outputPath) {
+        if (destination) {
           const fs = await import('fs/promises');
           const yaml = await import('js-yaml');
           const yamlContent = yaml.dump({ tests: dataset });
-          await fs.writeFile(outputPath, yamlContent);
+          await fs.writeFile(destination, yamlContent);
         }
 
         // Extract useful information from the result
@@ -132,10 +130,7 @@ export function registerGenerateDatasetTool(server: McpServer) {
           return createToolResponse(
             'generate_dataset',
             false,
-            {
-              originalError: errorMessage,
-              suggestion: 'Check that the provider is properly configured with valid credentials',
-            },
+            undefined,
             'Failed to load AI provider for dataset generation',
           );
         }
@@ -144,10 +139,7 @@ export function registerGenerateDatasetTool(server: McpServer) {
           return createToolResponse(
             'generate_dataset',
             false,
-            {
-              originalError: errorMessage,
-              suggestion: 'Try reducing numSamples or wait before retrying',
-            },
+            undefined,
             'Rate limit exceeded while generating dataset',
           );
         }
@@ -156,11 +148,7 @@ export function registerGenerateDatasetTool(server: McpServer) {
           return createToolResponse(
             'generate_dataset',
             false,
-            {
-              originalError: errorMessage,
-              suggestion:
-                'Ensure your provider API keys are correctly configured and the provider is reachable',
-            },
+            undefined,
             'Dataset generation timed out',
           );
         }

@@ -1,41 +1,42 @@
 import React from 'react';
 
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import BlogPostGrid from './BlogPostGrid';
+import { render, screen, within } from '@testing-library/react';
+import { expect, it } from 'vitest';
+import BlogListPage from '../../theme/BlogListPage';
+import type { Props } from '@theme/BlogListPage';
 
-vi.mock('./BlogPostCard', () => ({
-  default: () => null,
-}));
+function post(title: string, featured: boolean) {
+  const frontMatter = { featured };
+  const metadata = {
+    title,
+    frontMatter,
+    permalink: `/blog/${title.toLowerCase()}/`,
+    tags: [{ label: 'ai-security' }],
+    authors: [],
+    date: '2026-01-02',
+  };
+  return { content: { frontMatter, metadata } };
+}
 
-describe('BlogPostGrid', () => {
-  it('renders the latest posts heading on the first page', () => {
-    render(<BlogPostGrid posts={[]} />);
+it.each([
+  [1, 'Latest Posts'],
+  [3, 'Older Posts 3'],
+] as const)('lists each post once on page %i under "%s"', (page, heading) => {
+  const props = {
+    metadata: { page },
+    items: [post('Guide', true), post('Announcement', false)],
+  } as unknown as Props;
+  render(<BlogListPage {...props} />);
 
-    expect(screen.getByRole('heading', { level: 2, name: 'Latest Posts' })).toBeInTheDocument();
-  });
-
-  it('separates the heading from the page number on paginated pages', () => {
-    render(<BlogPostGrid posts={[]} title="Archive • Page 2" isPaginated />);
-
-    expect(screen.getByRole('heading', { level: 2, name: 'Archive 2' })).toHaveAttribute(
-      'data-is-paginated',
-      'true',
-    );
-  });
-
-  it('renders the paginated heading without a page number when the separator is missing', () => {
-    render(<BlogPostGrid posts={[]} title="Older Posts" isPaginated />);
-
-    expect(screen.getByRole('heading', { level: 2, name: 'Older Posts' })).toBeInTheDocument();
-  });
-
-  it('leaves the title unparsed when the page is not paginated', () => {
-    render(<BlogPostGrid posts={[]} title="Older Posts • Page 2" />);
-
-    expect(screen.getByRole('heading', { level: 2, name: 'Older Posts • Page 2' })).toHaveAttribute(
-      'data-is-paginated',
-      'false',
-    );
-  });
+  expect(screen.getByRole('heading', { name: heading })).toHaveAttribute(
+    'data-is-paginated',
+    String(page > 1),
+  );
+  const guide = screen.getByRole('link', { name: /Guide/ });
+  expect(guide).toHaveAttribute('href', '/blog/guide/');
+  expect(within(guide).getByText('AI Security')).toBeInTheDocument();
+  expect(within(guide).queryByText('Featured') !== null).toBe(page === 1);
+  const announcement = screen.getByRole('link', { name: /Announcement/ });
+  expect(announcement).toHaveAttribute('href', '/blog/announcement/');
+  expect(within(announcement).queryByText('Featured')).not.toBeInTheDocument();
 });

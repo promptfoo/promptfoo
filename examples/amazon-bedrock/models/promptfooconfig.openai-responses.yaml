@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: 'GPT OSS on Bedrock Mantle Responses'
+
+# Set AWS_BEARER_TOKEN_BEDROCK or use AWS credentials with @aws/bedrock-token-generator.
+# To run the 20B model, use bedrock:openai.gpt-oss-20b.
+
+prompts:
+  - 'Answer concisely: {{question}}'
+
+providers:
+  - id: bedrock:openai.gpt-oss-120b
+    config:
+      region: us-east-1
+      reasoning_effort: medium
+      max_output_tokens: 1024
+      store: false
+
+tests:
+  - vars:
+      question: What is the capital of France? Reply with only the city name.
+    assert:
+      - type: equals
+        value: Paris

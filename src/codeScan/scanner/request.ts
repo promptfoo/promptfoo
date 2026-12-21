@@ -5,6 +5,7 @@
  */
 
 import logger from '../../logger';
+import { type AgentClient, createAgentClient } from '../../util/agent/agentClient';
 import { sleepWithAbort } from '../../util/time';
 import type ora from 'ora';
 
@@ -14,8 +15,8 @@ import type {
   PullRequestContext,
   ScanRequest,
   ScanResponse,
+  SocketAuthCredentials,
 } from '../../types/codeScan';
-import type { AgentClient } from '../../util/agent/agentClient';
 import type { Config } from '../config/schema';
 
 // Capacity error detection and retry configuration
@@ -25,18 +26,15 @@ const MAX_CAPACITY_ATTEMPTS = 7;
 const MAX_MCP_TIMEOUT_ATTEMPTS = 2;
 const BASE_DELAY_MS = 1000;
 
-interface RetryPolicy {
-  key: string;
-  maxAttempts: number;
-  status: string;
-  waitStatus: string;
+/** Connect the hosted code scanner using the credentials selected by the runner. */
+export function connectScanClient(host: string | undefined, auth: SocketAuthCredentials) {
+  return createAgentClient({ agent: 'code-scan', host: host || 'https://api.promptfoo.app', auth });
 }
 
 /**
  * Options for scan execution
  */
 export interface ScanExecutionOptions {
-  showSpinner: boolean;
   spinner?: ReturnType<typeof ora>;
   abortController: AbortController;
 }
@@ -73,151 +71,73 @@ export function buildScanRequest(
   };
 }
 
-/**
- * Execute scan request via agent client
- *
- * Uses the agent lifecycle protocol:
- * - client.start(request) → emits agent:start
- * - client.onComplete(cb) → listens agent:complete
- * - client.onError(cb) → listens agent:error
- * - client.cancel() → emits agent:cancel
- *
- * @param client - Connected agent client
- * @param request - Scan request to send
- * @param options - Execution options
- * @returns Promise resolving to scan response
- * @throws Error if scan fails, connection lost, or user cancels
- */
+function startHeartbeat(spinner: ReturnType<typeof ora>) {
+  let timer: NodeJS.Timeout;
+  const pulse = () => {
+    spinner.text = 'Still scanning...';
+    timer = setTimeout(() => {
+      if (spinner.isSpinning) {
+        spinner.text = 'Scanning...';
+      }
+      timer = setTimeout(pulse, 8000);
+    }, 4000);
+  };
+  spinner.text = 'Scanning...';
+  timer = setTimeout(pulse, 8000);
+  return () => clearTimeout(timer);
+}
+
+/** Submit one attempt and release its listeners before a retry can start. */
 export async function executeScanRequest(
   client: AgentClient,
   request: ScanRequest,
   options: ScanExecutionOptions,
 ): Promise<ScanResponse> {
-  const { showSpinner, spinner, abortController } = options;
-
-  // Update spinner
-  if (showSpinner && spinner) {
-    spinner.text = 'Scanning...';
+  const { spinner, abortController } = options;
+  const { signal } = abortController;
+  const { socket } = client;
+  if (signal.aborted) {
+    throw new Error('cancelled by user');
   }
 
-  // Add heartbeat to show progress during long scans
-  let heartbeatInterval: NodeJS.Timeout | undefined;
-  let firstPulseTimeout: NodeJS.Timeout | undefined;
-  if (showSpinner && spinner) {
-    const pulse = () => {
-      // Show "Still scanning..." for 4 seconds
-      spinner!.text = 'Still scanning...';
-      setTimeout(() => {
-        if (spinner?.isSpinning) {
-          spinner.text = 'Scanning...';
-        }
-      }, 4000);
+  return new Promise<ScanResponse>((resolve, reject) => {
+    const stopHeartbeat = spinner && startHeartbeat(spinner);
+    const cleanup = () => {
+      stopHeartbeat?.();
+      signal.removeEventListener('abort', onAbort);
+      socket.io.off('reconnect_failed', onReconnectFailed);
+      socket.off('agent:complete', onComplete);
+      socket.off('agent:error', onError);
+      socket.off('agent:cancelled', onCancelled);
     };
-
-    // First pulse at 8 seconds
-    firstPulseTimeout = setTimeout(() => {
-      pulse();
-      // Then pulse every 12 seconds (8s "Scanning..." + 4s "Still scanning...")
-      heartbeatInterval = setInterval(pulse, 12000);
-    }, 8000);
-  }
-
-  // Send scan request and wait for response
-  const scanResponse: ScanResponse = await new Promise((resolve, reject) => {
-    const cleanupTimers = () => {
-      if (firstPulseTimeout) {
-        clearTimeout(firstPulseTimeout);
-      }
-      if (heartbeatInterval) {
-        clearInterval(heartbeatInterval);
-      }
-    };
-
-    // Set up event listeners using agent lifecycle
-    client.onComplete((response: unknown) => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
+    const onComplete = (response: unknown) => {
+      cleanup();
       resolve(response as ScanResponse);
-    });
-
-    client.onError((error: { type: string; message: string }) => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
-      reject(new Error(error.message || error.type));
-    });
-
-    client.onCancelled(() => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
-      reject(new Error('Scan cancelled by server'));
-    });
-
-    const onReconnectFailed = () => {
-      cleanupTimers();
-      abortController.signal.removeEventListener('abort', onAbort);
-      reject(new Error('Lost connection to server during scan'));
     };
-
+    const fail = (error: unknown) => {
+      cleanup();
+      reject(error);
+    };
+    const onError: Parameters<AgentClient['onError']>[0] = ({ message, type }) =>
+      fail(new Error(message || type));
+    const onCancelled = () => fail(new Error('Scan cancelled by server'));
+    const onReconnectFailed = () => fail(new Error('Lost connection to server during scan'));
     const onAbort = () => {
-      // Emit cancellation to server
+      fail(new Error('cancelled by user'));
       client.cancel();
-      cleanupTimers();
-      client.socket.io.off('reconnect_failed', onReconnectFailed);
-      abortController.signal.removeEventListener('abort', onAbort);
-      reject(new Error('cancelled by user'));
     };
 
-    // reconnect_failed is emitted by the Socket.IO Manager, not the Socket instance
-    client.socket.io.once('reconnect_failed', onReconnectFailed);
-    abortController.signal.addEventListener('abort', onAbort);
-
-    // Emit scan request using agent lifecycle
-    client.start(request);
+    try {
+      client.onComplete(onComplete);
+      client.onError(onError);
+      client.onCancelled(onCancelled);
+      socket.io.once('reconnect_failed', onReconnectFailed);
+      signal.addEventListener('abort', onAbort);
+      client.start(request);
+    } catch (error) {
+      fail(error);
+    }
   });
-
-  return scanResponse;
-}
-
-/**
- * Check if error is a server capacity error
- */
-function isCapacityError(error: unknown): boolean {
-  if (error instanceof Error) {
-    return error.message.includes(CAPACITY_ERROR_MESSAGE);
-  }
-  return false;
-}
-
-function isMcpRequestTimeout(error: unknown): boolean {
-  if (error instanceof Error) {
-    return error.message.includes(MCP_REQUEST_TIMEOUT_ERROR_MESSAGE);
-  }
-  return false;
-}
-
-function getRetryPolicy(error: unknown): RetryPolicy | undefined {
-  if (isCapacityError(error)) {
-    return {
-      key: 'capacity',
-      maxAttempts: MAX_CAPACITY_ATTEMPTS,
-      status: 'Server busy',
-      waitStatus: 'Server busy',
-    };
-  }
-
-  if (isMcpRequestTimeout(error)) {
-    return {
-      key: 'mcp_timeout',
-      maxAttempts: MAX_MCP_TIMEOUT_ATTEMPTS,
-      status: 'Code scan timed out waiting for repository access',
-      waitStatus: 'Repository access timed out',
-    };
-  }
-
-  return undefined;
 }
 
 /**
@@ -242,7 +162,7 @@ export async function executeScanRequestWithRetry(
   request: ScanRequest,
   options: ScanExecutionOptions,
 ): Promise<ScanResponse> {
-  const { showSpinner, spinner } = options;
+  const { spinner } = options;
 
   const attemptsByPolicy = new Map<string, number>();
 
@@ -250,7 +170,29 @@ export async function executeScanRequestWithRetry(
     try {
       return await executeScanRequest(client, request, options);
     } catch (error) {
-      const retryPolicy = getRetryPolicy(error);
+      const getRetryPolicy = () => {
+        if (error instanceof Error && error.message.includes(CAPACITY_ERROR_MESSAGE)) {
+          return {
+            key: 'capacity',
+            maxAttempts: MAX_CAPACITY_ATTEMPTS,
+            status: 'Server busy',
+            waitStatus: 'Server busy',
+          };
+        }
+
+        if (error instanceof Error && error.message.includes(MCP_REQUEST_TIMEOUT_ERROR_MESSAGE)) {
+          return {
+            key: 'mcp_timeout',
+            maxAttempts: MAX_MCP_TIMEOUT_ATTEMPTS,
+            status: 'Code scan timed out waiting for repository access',
+            waitStatus: 'Repository access timed out',
+          };
+        }
+
+        return undefined;
+      };
+
+      const retryPolicy = getRetryPolicy();
 
       // Only retry known transient scanner errors, not other failures.
       if (!retryPolicy) {
@@ -266,15 +208,14 @@ export async function executeScanRequestWithRetry(
       }
 
       // Exponential backoff with jitter: base * 2^(per-policy attempt) * (0.7 to 1.3)
-      const jitter = 0.7 + 0.6 * Math.random();
-      const delay = BASE_DELAY_MS * Math.pow(2, policyAttempts - 1) * jitter;
+      const delay = BASE_DELAY_MS * Math.pow(2, policyAttempts - 1) * (0.7 + 0.6 * Math.random());
 
       logger.debug(
         `${retryPolicy.status}, retrying in ${Math.round(delay / 1000)}s (attempt ${policyAttempts}/${retryPolicy.maxAttempts})`,
       );
 
       // Update spinner during retry wait (abort-aware)
-      if (showSpinner && spinner) {
+      if (spinner) {
         const originalText = spinner.text;
         spinner.text = `${retryPolicy.waitStatus}, retrying in ${Math.round(delay / 1000)}s...`;
         await sleepWithAbort(delay, options.abortController.signal);

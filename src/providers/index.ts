@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import dedent from 'dedent';
 import cliState from '../cliState';
+import { getExplicitProviderEnv, setExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
 import { isApiProvider } from '../types/providers';
 import {
@@ -9,6 +10,7 @@ import {
   isCloudProvider,
   validateLinkedTargetId,
 } from '../util/cloud';
+import { providerDeclarations } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -18,7 +20,14 @@ import {
   readProviderConfigFile,
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
-import { sanitizeObject } from '../util/sanitizer';
+import {
+  isCredentialHeader,
+  isSecretEnvVarName,
+  isSecretField,
+  REDACTED,
+  sanitizeObject,
+} from '../util/sanitizer';
+import { getProviderEnvLayers, resolveProviderEnv } from './env';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -32,10 +41,11 @@ import type {
 } from '../types/providers';
 
 type ProviderFunctionWithMetadata = ProviderFunction &
-  Pick<ApiProvider, 'label' | 'transform' | 'delay' | 'inputs' | 'config'>;
+  Pick<ApiProvider, 'label' | 'prompts' | 'transform' | 'delay' | 'inputs' | 'config'>;
 
 const FORWARDED_PROVIDER_METADATA_KEYS = [
   'label',
+  'prompts',
   'transform',
   'delay',
   'inputs',
@@ -45,10 +55,13 @@ const FORWARDED_PROVIDER_METADATA_KEYS = [
 function createProviderFromFunction(
   provider: ProviderFunctionWithMetadata,
   id: string,
+  env: EnvOverrides | undefined,
 ): ApiProvider {
   const apiProvider: ApiProvider = {
     id: () => provider.label ?? id,
-    callApi: provider,
+    callApi(...args) {
+      return cliState.withEnv(env, () => provider.apply(this, args));
+    },
   };
   // Only forward defined metadata so we don't overwrite downstream defaults
   // (e.g. a `config ?? {}` merge) with an explicit `undefined` key.
@@ -84,33 +97,168 @@ export async function loadApiProvider(
   providerPath: string,
   context: LoadApiProviderContext = {},
 ): Promise<ApiProvider> {
-  const { options = {}, basePath, env } = context;
+  const suiteEnv = context.env ?? cliState.env;
+  const env = suiteEnv && { ...suiteEnv };
+  setExplicitProviderEnv(env, undefined);
+  const basePath = context.basePath ?? cliState.basePath;
+  return cliState.withBasePath(basePath, () =>
+    cliState.withEnv(env, () =>
+      createApiProvider(
+        providerPath,
+        { ...context, basePath, env },
+        undefined,
+        context.env ? env : undefined,
+      ),
+    ),
+  );
+}
+
+function registerProviderDeclaration(
+  provider: ApiProvider,
+  ids: string[],
+  config?: Record<string, unknown>,
+  env?: ProviderOptions['env'],
+): void {
+  if (config) {
+    // Snapshot only defaults that the same adapter can reconstruct. The live
+    // config (including its nested headers) can change after loading.
+    const selector = provider.config?.apiKeyEnvar;
+    const defaultApiKeyEnvar =
+      typeof selector === 'string' && !Object.prototype.hasOwnProperty.call(config, 'apiKeyEnvar')
+        ? selector
+        : undefined;
+    const scopedApiKey =
+      defaultApiKeyEnvar &&
+      getProviderEnvLayers(env).some((layer) => layer?.[defaultApiKeyEnvar] !== undefined)
+        ? defaultApiKeyEnvar
+        : undefined;
+    const defaultKey = defaultApiKeyEnvar
+      ? resolveProviderEnv(env, [defaultApiKeyEnvar])?.value
+      : undefined;
+    const authoredHeaders = new Set(
+      Object.keys(config.headers ?? {}).map((name) => name.toLowerCase()),
+    );
+    const defaultHeaders = new Map<string, string>();
+    for (const [name, value] of Object.entries(provider.config?.headers ?? {})) {
+      if (
+        typeof value === 'string' &&
+        !authoredHeaders.has(name.toLowerCase()) &&
+        (!isCredentialHeader(name, value) || value === defaultKey)
+      ) {
+        defaultHeaders.set(name, value);
+      }
+    }
+    providerDeclarations.set(provider, {
+      ids,
+      defaultApiKeyEnvar,
+      defaultHeaders,
+      scopedApiKey,
+    });
+  } else {
+    // Cloud resolution already registered the underlying adapter.
+    providerDeclarations.get(provider)?.ids.push(...ids);
+  }
+}
+
+// Preloaded providers are replayed from sanitized snapshots. Only a new
+// explicit credential can replace a redaction, never an ambient process key.
+function resolveReplayCredentials(
+  options: ProviderOptions = {},
+  env?: EnvOverrides,
+): ProviderOptions {
+  if (
+    Object.entries(options.config ?? {}).some(
+      ([key, value]) => value === REDACTED && isSecretField(key),
+    ) ||
+    Object.entries(options.config?.headers ?? {}).some(
+      ([key, value]) => value === REDACTED && isCredentialHeader(key, value),
+    )
+  ) {
+    throw new Error('Replace redacted provider credentials before replaying.');
+  }
+  let overrides = options.env;
+  for (const [key, value] of Object.entries(options.env ?? {})) {
+    if (value === REDACTED && isSecretEnvVarName(key)) {
+      const replacement = env?.[key];
+      if (!replacement || replacement === REDACTED) {
+        throw new Error(
+          'Supply the redacted provider credential in the evaluation environment before replaying.',
+        );
+      }
+      overrides = { ...overrides, [key]: replacement };
+    }
+  }
+  return overrides === options.env ? options : { ...options, env: overrides };
+}
+
+async function createApiProvider(
+  providerPath: string,
+  context: LoadApiProviderContext,
+  completeTemplateEnv?: EnvOverrides,
+  callerEnv?: EnvOverrides,
+): Promise<ApiProvider> {
+  const { basePath, env } = context;
+  const options = resolveReplayCredentials(context.options, env);
 
   // Merge environment overrides: context.env (test suite level) is base,
   // options.env (provider-specific) takes precedence for per-provider customization
-  const renderedProviderPath = renderEnvOnlyInObject(providerPath, { ...env, ...options.env });
-  const mergedEnv: EnvOverrides | undefined = mergeProviderEnv(
-    renderedProviderPath,
-    env,
-    options.env,
-  );
+  // Explicit templates address named variables, so they need the complete map.
+  // Alias precedence is only for implicit provider environment lookup.
+  const templateEnv =
+    completeTemplateEnv ??
+    mergeProviderEnv({ id: providerPath, preserveAliases: true }, env, options.env);
+  const renderTemplate = <T>(value: T): T =>
+    cliState.withEnv(templateEnv, () => renderEnvOnlyInObject(value, templateEnv));
+  const renderedProviderPath = renderTemplate(providerPath);
 
   // Render ONLY environment variable templates at load time (e.g., {{ env.AZURE_ENDPOINT }})
   // This allows constructors to access real env values while preserving runtime templates
   // like {{ vars.* }} for per-test customization at callApi() time
-  const renderedConfig = options.config
-    ? renderEnvOnlyInObject(options.config, mergedEnv)
-    : undefined;
-  const renderedId = options.id ? renderEnvOnlyInObject(options.id, mergedEnv) : undefined;
+  const renderedConfig = options.config ? renderTemplate(options.config) : undefined;
+  const renderedId = options.id ? renderTemplate(options.id) : undefined;
+  const ids =
+    renderedId && renderedId !== renderedProviderPath
+      ? [renderedProviderPath, renderedId]
+      : [renderedProviderPath];
+  const mergedEnv = mergeProviderEnv(
+    { id: renderedProviderPath, config: renderedConfig },
+    env,
+    options.env,
+  );
+
+  // Named selectors use the complete namespace, not implicit native-alias pruning.
+  const apiKeyEnvar = renderedConfig?.apiKeyEnvar;
+  if (
+    mergedEnv &&
+    templateEnv &&
+    typeof apiKeyEnvar === 'string' &&
+    Object.prototype.hasOwnProperty.call(templateEnv, apiKeyEnvar)
+  ) {
+    mergedEnv[apiKeyEnvar] = templateEnv[apiKeyEnvar];
+    const explicit = getExplicitProviderEnv(templateEnv);
+    if (explicit?.[apiKeyEnvar] !== undefined) {
+      setExplicitProviderEnv(mergedEnv, {
+        ...getExplicitProviderEnv(mergedEnv),
+        [apiKeyEnvar]: explicit[apiKeyEnvar],
+      });
+    }
+  }
 
   const providerOptions: ProviderOptions = {
     id: renderedId,
     config: {
+      ...(basePath !== undefined && { basePath }),
       ...renderedConfig,
-      basePath,
     },
     env: mergedEnv,
   };
+
+  // Extra names from a saved evaluation are selectors only, never adapter settings.
+  const aliases = providerOptions.config.__promptfooProviderAliases;
+  if (Array.isArray(aliases)) {
+    ids.push(...aliases.filter((id) => typeof id === 'string'));
+    delete providerOptions.config.__promptfooProviderAliases;
+  }
 
   // Validate linkedTargetId if present (Promptfoo Cloud feature)
   if (providerOptions.config?.linkedTargetId) {
@@ -120,18 +268,22 @@ export async function loadApiProvider(
   if (isCloudProvider(renderedProviderPath)) {
     const cloudDatabaseId = getCloudDatabaseId(renderedProviderPath);
 
-    const cloudProvider = await getProviderFromCloud(cloudDatabaseId);
+    const cloudProvider = await getProviderFromCloud(cloudDatabaseId, options);
     if (isCloudProvider(cloudProvider.id)) {
       throw new Error(
         `This cloud provider ${cloudDatabaseId} points to another cloud provider: ${cloudProvider.id}. This is not allowed. A cloud provider should point to a specific provider, not another cloud provider.`,
       );
     }
 
-    const resolvedCloudPath = renderEnvOnlyInObject(cloudProvider.id, {
-      ...env,
-      ...cloudProvider.env,
-      ...options.env,
-    });
+    const cloudTemplateEnv = mergeProviderEnv(
+      { id: cloudProvider.id, preserveAliases: true },
+      templateEnv,
+      cloudProvider.env,
+      options.env,
+    );
+    const resolvedCloudPath = cliState.withEnv(cloudTemplateEnv, () =>
+      renderEnvOnlyInObject(cloudProvider.id, cloudTemplateEnv),
+    );
 
     // Merge local config overrides with cloud provider config
     // Local config takes precedence to allow per-eval customization
@@ -148,7 +300,12 @@ export async function loadApiProvider(
       prompts: options.prompts ?? cloudProvider.prompts,
       inputs: options.inputs ?? cloudProvider.inputs,
       // Merge all three env sources: context (base) -> cloud -> local (highest priority)
-      env: mergeProviderEnv(resolvedCloudPath, env, cloudProvider.env, options.env),
+      env: mergeProviderEnv(
+        { id: resolvedCloudPath, config: { ...cloudProvider.config, ...renderedConfig } },
+        env,
+        cloudProvider.env,
+        options.env,
+      ),
     };
 
     logger.debug(
@@ -161,7 +318,14 @@ export async function loadApiProvider(
       env: mergedOptions.env,
     };
 
-    return loadApiProvider(resolvedCloudPath, mergedContext);
+    const provider = await cliState.withEnv(mergedOptions.env, () =>
+      createApiProvider(cloudProvider.id, mergedContext, cloudTemplateEnv),
+    );
+    // Preserve the target already fetched above for per-evaluation grading context.
+    provider.config ??= {};
+    provider.config.linkedTargetId ??= renderedProviderPath;
+    registerProviderDeclaration(provider, ids);
+    return provider;
   }
 
   if (isProviderConfigFileReference(renderedProviderPath)) {
@@ -179,42 +343,60 @@ export async function loadApiProvider(
       );
     }
 
-    invariant(fileContent.id, `Provider config ${relativePath} must have an id`);
+    const fileProviderId = fileContent.id;
+    invariant(fileProviderId, `Provider config ${relativePath} must have an id`);
     logger.info('Loaded provider from config file', {
       providerConfigPath: relativePath,
       providerId: fileContent.id,
     });
 
-    // Merge file's env with context.env - context.env takes precedence
-    // This allows callers to override file-defined defaults
-    const resolvedFilePath = renderEnvOnlyInObject(fileContent.id, {
-      ...fileContent.env,
-      ...env,
-      ...options.env,
-    });
-    const mergedFileEnv: EnvOverrides | undefined = mergeProviderEnv(
-      resolvedFilePath,
+    const fileTemplateEnv = mergeProviderEnv(
+      { id: fileProviderId, preserveAliases: true },
+      templateEnv,
       fileContent.env,
+      callerEnv,
+      options.env,
+    );
+    const resolvedFilePath = cliState.withEnv(fileTemplateEnv, () =>
+      renderEnvOnlyInObject(fileProviderId, fileTemplateEnv),
+    );
+    // Explicit callers override file defaults; inherited evaluation values remain below them.
+    const mergedFileEnv = mergeProviderEnv(
+      { id: resolvedFilePath, config: fileContent.config },
       env,
+      fileContent.env,
+      callerEnv,
       options.env,
     );
 
-    return loadApiProvider(resolvedFilePath, {
-      basePath,
-      options: {
-        ...fileContent,
-        env: mergedFileEnv,
-      },
-    });
+    return cliState.withEnv(mergedFileEnv, () =>
+      createApiProvider(
+        fileProviderId,
+        {
+          basePath,
+          env: mergedFileEnv,
+          options: {
+            ...fileContent,
+            prompts: options.prompts ?? fileContent.prompts,
+            env: mergedFileEnv,
+          },
+        },
+        fileTemplateEnv,
+      ),
+    );
   }
 
   for (const factory of await getProviderFactories(renderedProviderPath)) {
     if (factory.test(renderedProviderPath)) {
-      const ret = await factory.create(renderedProviderPath, providerOptions, context);
+      const ret = await cliState.withEnv(mergedEnv, () =>
+        factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
+      );
+      registerProviderDeclaration(ret, ids, renderedConfig ?? {}, mergedEnv);
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;
-      ret.label ||= renderEnvOnlyInObject(options.label || '', mergedEnv);
+      ret.label ||= renderTemplate(options.label || '');
+      ret.prompts = options.prompts;
       return ret;
     }
   }
@@ -229,26 +411,6 @@ export async function loadApiProvider(
   `;
   logger.error(errorMessage);
   throw new Error(errorMessage);
-}
-
-/**
- * Interface for loadApiProvider options that includes both required and optional properties
- */
-interface LoadApiProviderOptions {
-  options?: ProviderOptions;
-  env?: any;
-  basePath?: string;
-}
-
-function loadOptionsFromResolveContext(
-  context: { env?: any; basePath?: string },
-  options?: ProviderOptions,
-): LoadApiProviderOptions {
-  return {
-    ...(options && { options }),
-    ...(context.env && { env: context.env }),
-    ...(context.basePath && { basePath: context.basePath }),
-  };
 }
 
 /**
@@ -269,20 +431,24 @@ export async function resolveProvider(
     if (resolvedProviders[provider]) {
       return resolvedProviders[provider];
     }
-    return await loadApiProvider(provider, loadOptionsFromResolveContext(context));
+    return await loadApiProvider(provider, context);
   } else if (typeof provider === 'object') {
     const descriptor = normalizeProviderRef(provider);
     invariant(
       descriptor.kind === 'options' || descriptor.kind === 'map',
       `Provider object must have an 'id' field or be a ProviderOptionsMap (e.g. { "openai:responses:gpt-5.4": { config: ... } }). Got: ${describeInvalidProvider(provider)}`,
     );
-    return await loadApiProvider(
-      descriptor.loadProviderPath,
-      loadOptionsFromResolveContext(context, descriptor.loadOptions),
-    );
+    return await loadApiProvider(descriptor.loadProviderPath, {
+      ...context,
+      options: descriptor.loadOptions,
+    });
   } else if (typeof provider === 'function') {
     const descriptor = normalizeProviderRef(provider);
-    return createProviderFromFunction(provider as ProviderFunctionWithMetadata, descriptor.id);
+    return createProviderFromFunction(
+      provider as ProviderFunctionWithMetadata,
+      descriptor.id,
+      context.env ?? cliState.env,
+    );
   } else {
     throw new Error(
       `Invalid provider type. Expected a string (provider id), an object with an 'id' field, a ProviderOptionsMap, or a function. Got: ${typeof provider}`,
@@ -296,9 +462,8 @@ export async function resolveProvider(
  * so they can be properly handled by loadApiProviders.
  *
  * This is used to:
- * 1. Build the provider-prompt map (respecting `prompts` filters from external files)
- * 2. Enable --filter-providers to match resolved provider ids/labels from files
- * 3. Pass to loadApiProviders without re-reading files
+ * 1. Enable --filter-providers to match resolved provider ids/labels from files
+ * 2. Pass resolved options to loadApiProviders without re-reading files
  */
 export function resolveProviderConfigs(
   providerPaths: TestSuiteConfig['providers'],
@@ -385,13 +550,18 @@ export async function loadApiProviders(
     env?: EnvOverrides;
   } = {},
 ): Promise<ApiProvider[]> {
-  const { basePath } = options;
+  const env = options.env ?? cliState.env;
+  const basePath = options.basePath ?? cliState.basePath;
+  return cliState.withBasePath(basePath, () =>
+    cliState.withEnv(env, () => loadApiProvidersWithEnv(providerPaths, basePath, env)),
+  );
+}
 
-  const env = {
-    ...cliState.config?.env,
-    ...options.env,
-  };
-
+async function loadApiProvidersWithEnv(
+  providerPaths: ProvidersConfig,
+  basePath: string | undefined,
+  env: EnvOverrides | undefined,
+): Promise<ApiProvider[]> {
   if (typeof providerPaths === 'string') {
     // Check if the string path points to a file
     if (isProviderConfigFileReference(providerPaths)) {
@@ -403,7 +573,7 @@ export async function loadApiProviders(
     // label-derived id here too, matching the array-element branch below.
     const descriptor = normalizeProviderRef(providerPaths);
     return [
-      createProviderFromFunction(providerPaths as ProviderFunctionWithMetadata, descriptor.id),
+      createProviderFromFunction(providerPaths as ProviderFunctionWithMetadata, descriptor.id, env),
     ];
   } else if (isApiProvider(providerPaths)) {
     return [providerPaths];
@@ -425,7 +595,11 @@ export async function loadApiProviders(
             // symmetric with the single-function branch above and with the
             // `getProviderIds` array branch below.
             return [
-              createProviderFromFunction(provider as ProviderFunctionWithMetadata, descriptor.id),
+              createProviderFromFunction(
+                provider as ProviderFunctionWithMetadata,
+                descriptor.id,
+                env,
+              ),
             ];
           case 'options':
           case 'map':
@@ -440,10 +614,6 @@ export async function loadApiProviders(
             throw new Error(
               `Invalid provider at index ${idx}: expected a provider id string, ProviderOptions with an 'id' field, or a ProviderOptionsMap (e.g. { "openai:responses:gpt-5.4": { config: ... } }). Got: ${describeInvalidProvider(provider)}`,
             );
-          default: {
-            const _exhaustive: never = descriptor;
-            throw new Error(`Unhandled provider kind: ${(_exhaustive as any).kind}`);
-          }
         }
       }),
     );

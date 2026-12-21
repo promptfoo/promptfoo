@@ -1,354 +1,151 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
-import { MlflowGatewayChatCompletionProvider } from '../../src/providers/mlflow-gateway';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadApiProvider } from '../../src/providers';
 import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
-vi.mock('../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/cache')>()),
-  fetchWithCache: vi.fn(),
-}));
+import type { ProviderOptions } from '../../src/types/providers';
 
-describe('MlflowGatewayChatCompletionProvider', () => {
-  // Capture a reset closure before each test so tests see a clean env (no
-  // MLFLOW_*/OPENAI_* leakage from the shell or prior tests) and the original
-  // env is restored after.
-  let restoreEnv: () => void;
+const request = mockHttp('OPENAI_');
+aroundEach(withoutCache);
+const providerEnv = {
+  MLFLOW_GATEWAY_URL: 'https://provider.test',
+  MLFLOW_GATEWAY_API_KEY: 'provider-token',
+};
 
-  beforeEach(() => {
-    vi.mocked(fetchWithCache).mockReset();
-    restoreEnv = mockProcessEnv(
-      {
-        MLFLOW_GATEWAY_URL: undefined,
-        MLFLOW_GATEWAY_API_KEY: undefined,
-        OPENAI_API_KEY: undefined,
-        OPENAI_ORGANIZATION: undefined,
-        OPENAI_API_HOST: undefined,
-        OPENAI_API_BASE_URL: undefined,
-        OPENAI_BASE_URL: undefined,
-      },
-      { clear: false },
+const load = (model: string, options: ProviderOptions = {}) =>
+  loadApiProvider('mlflow-gateway:' + model, { options });
+
+beforeEach(() => {
+  request.mockImplementation(async () =>
+    Response.json({
+      choices: [{ message: { content: 'gateway output' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
+    }),
+  );
+  return mockProcessEnv({
+    MLFLOW_GATEWAY_URL: 'https://process.test',
+    MLFLOW_GATEWAY_API_KEY: 'process-token',
+    OPENAI_API_KEY: 'unrelated-key',
+    OPENAI_ORGANIZATION: 'unrelated-organization',
+    OPENAI_API_HOST: 'other-host.test',
+    OPENAI_API_BASE_URL: 'https://other-base.test',
+    OPENAI_BASE_URL: 'https://other-url.test',
+  });
+});
+
+describe('MLflow gateway', () => {
+  it('allows anonymous chat without leaking OpenAI credentials, organization or routing', async () => {
+    mockProcessEnv({ MLFLOW_GATEWAY_API_KEY: undefined });
+    const provider = await load('chat-model');
+    expect(provider.id()).toBe('mlflow-gateway:chat-model');
+    expect(await provider.callApi('hello')).toMatchObject({
+      output: 'gateway output',
+      tokenUsage: { total: 7, prompt: 4, completion: 3, numRequests: 1 },
+    });
+    expect(request).toHaveBeenCalledOnce();
+    const [sent] = request.mock.calls[0];
+    expect(sent.url).toBe('https://process.test/gateway/mlflow/v1/chat/completions');
+    expect(sent.method).toBe('POST');
+    expect(sent.headers.get('authorization')).toBeNull();
+    expect(sent.headers.get('openai-organization')).toBeNull();
+    expect(sent.headers.get('content-type')).toBe('application/json');
+    expect(await sent.json()).toMatchObject({
+      model: 'chat-model',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+  });
+
+  it('aborts the outgoing MLflow request when its caller cancels', async () => {
+    const p = await load('chat-model');
+    const controller = new AbortController();
+    request.mockImplementationOnce(async (sent) => {
+      controller.abort();
+      sent.signal.throwIfAborted();
+      return Response.json({});
+    });
+    await expect(
+      p.callApi('hello', undefined, { abortSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(request.mock.calls[0][0].signal.aborted).toBe(true);
+  });
+
+  it('sends the inline token to the explicit normalized URL and omits it from saved configuration', async () => {
+    const provider = await load('model', {
+      id: 'customer-id',
+      env: providerEnv,
+      config: { gatewayUrl: ' https://configured.test/// ', apiKey: 'inline-token' },
+    });
+    await provider.callApi('hello');
+    const [sent] = request.mock.calls[0];
+    expect(sent.url).toBe('https://configured.test/gateway/mlflow/v1/chat/completions');
+    expect(sent.headers.get('authorization')).toBe('Bearer inline-token');
+    expect(provider.id()).toBe('customer-id');
+    const saved = JSON.stringify(provider);
+    expect(JSON.parse(saved)).toMatchObject({ provider: 'mlflow-gateway', model: 'model' });
+    expect(JSON.parse(saved).config).not.toHaveProperty('apiKey');
+    expect(saved).not.toContain('inline-token');
+  });
+
+  it.each([
+    ['process', undefined, undefined, 'https://process.test', 'Bearer process-token'],
+    ['provider', providerEnv, undefined, 'https://provider.test', 'Bearer provider-token'],
+    [
+      'custom key',
+      { ...providerEnv, AZURE_API_KEY: 'selected-key' },
+      'AZURE_API_KEY',
+      'https://provider.test',
+      'Bearer selected-key',
+    ],
+    [
+      'cleared key',
+      { ...providerEnv, MLFLOW_GATEWAY_API_KEY: '' },
+      undefined,
+      'https://provider.test',
+      null,
+    ],
+  ] as const)(
+    'sends the effective token and URL for %s',
+    async (_source, env, apiKeyEnvar, host, authorization) => {
+      const provider = await load('chat-model', {
+        config: { apiKeyEnvar },
+        env,
+      });
+      await provider.callApi('hello');
+      const [sent] = request.mock.calls[0];
+      expect(sent.url).toBe(host + '/gateway/mlflow/v1/chat/completions');
+      expect(sent.headers.get('authorization')).toBe(authorization);
+    },
+  );
+
+  it('preserves an explicit authorization header and reports a rejected credential', async () => {
+    request.mockResolvedValueOnce(
+      Response.json(
+        { error: { message: 'unauthorized' } },
+        { status: 401, statusText: 'Unauthorized' },
+      ),
     );
-  });
-
-  afterEach(() => {
-    restoreEnv();
-  });
-
-  it('should construct with explicit gatewayUrl', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
+    const provider = await load('chat-model', {
+      config: { headers: { Authorization: 'Basic dXNlcjpwYXNz' } },
     });
-    expect(provider.config.apiBaseUrl).toBe('http://localhost:5000/gateway/mlflow/v1');
+    expect((await provider.callApi('hello')).error).toContain('401 Unauthorized');
+    expect(request.mock.calls[0][0].headers.get('authorization')).toBe('Basic dXNlcjpwYXNz');
   });
 
-  it('should construct with MLFLOW_GATEWAY_URL env var', () => {
-    mockProcessEnv({ MLFLOW_GATEWAY_URL: 'http://gateway.example.com' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: {},
+  it('names the gateway credential when it is required and stops before sending', async () => {
+    mockProcessEnv({ MLFLOW_GATEWAY_API_KEY: undefined });
+    const provider = await load('chat-model', {
+      config: { apiKeyRequired: true },
     });
-    expect(provider.config.apiBaseUrl).toBe('http://gateway.example.com/gateway/mlflow/v1');
+    await expect(provider.callApi('hello')).rejects.toThrow(
+      /MLflow Gateway Bearer token is not set.*MLFLOW_GATEWAY_API_KEY/,
+    );
+    expect(request).not.toHaveBeenCalled();
   });
 
-  it('should construct with provider env MLFLOW_GATEWAY_URL', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: {},
-      env: { MLFLOW_GATEWAY_URL: 'http://provider-env.example.com' },
-    });
-    expect(provider.config.apiBaseUrl).toBe('http://provider-env.example.com/gateway/mlflow/v1');
-  });
-
-  it('should prefer provider env gateway URL over process env', () => {
-    mockProcessEnv({ MLFLOW_GATEWAY_URL: 'http://process-env.example.com' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: {},
-      env: { MLFLOW_GATEWAY_URL: 'http://provider-env.example.com' },
-    });
-    expect(provider.config.apiBaseUrl).toBe('http://provider-env.example.com/gateway/mlflow/v1');
-  });
-
-  it('should strip trailing slash from gateway URL', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: ' http://localhost:5000/// ' },
-    });
-    expect(provider.config.apiBaseUrl).toBe('http://localhost:5000/gateway/mlflow/v1');
-  });
-
-  it('should throw if no gateway URL is provided', () => {
+  it('requires both an endpoint name and gateway URL', async () => {
+    await expect(load('  ')).rejects.toThrow('endpoint name is required');
     mockProcessEnv({ MLFLOW_GATEWAY_URL: '' });
-    expect(
-      () =>
-        new MlflowGatewayChatCompletionProvider('my-endpoint', {
-          config: {},
-        }),
-    ).toThrow('MLflow Gateway URL is required');
-  });
-
-  it('should throw if endpoint name is empty', () => {
-    expect(
-      () =>
-        new MlflowGatewayChatCompletionProvider('', {
-          config: { gatewayUrl: 'http://localhost:5000' },
-        }),
-    ).toThrow('MLflow Gateway endpoint name is required');
-  });
-
-  it('should throw if endpoint name is whitespace', () => {
-    expect(
-      () =>
-        new MlflowGatewayChatCompletionProvider('   ', {
-          config: { gatewayUrl: 'http://localhost:5000' },
-        }),
-    ).toThrow('MLflow Gateway endpoint name is required');
-  });
-
-  it('should default apiKeyEnvar to MLFLOW_GATEWAY_API_KEY', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.config.apiKeyEnvar).toBe('MLFLOW_GATEWAY_API_KEY');
-  });
-
-  it('should allow custom apiKeyEnvar', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000', apiKeyEnvar: 'MY_CUSTOM_KEY' },
-    });
-    expect(provider.config.apiKeyEnvar).toBe('MY_CUSTOM_KEY');
-  });
-
-  it('should default apiKeyRequired to false', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.config.apiKeyRequired).toBe(false);
-  });
-
-  it('redacts an inline apiKey when serialized with toJSON()', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000', apiKey: 'secret-bearer-token' },
-    });
-
-    const json = provider.toJSON();
-    expect(json).toMatchObject({ provider: 'mlflow-gateway', model: 'my-endpoint' });
-    expect(json.config?.apiKey).toBeUndefined();
-    expect(JSON.stringify(json)).not.toContain('secret-bearer-token');
-  });
-
-  it('should honor explicit apiKeyRequired true', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000', apiKeyRequired: true },
-    });
-    expect(provider.config.apiKeyRequired).toBe(true);
-  });
-
-  it('should preserve the model name', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-chat-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.modelName).toBe('my-chat-endpoint');
-  });
-
-  it('should use namespaced provider id by default', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-chat-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.id()).toBe('mlflow-gateway:my-chat-endpoint');
-  });
-
-  it('should honor explicit provider id', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-chat-endpoint', {
-      id: 'custom-id',
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.id()).toBe('custom-id');
-  });
-
-  it('should prefer explicit config over env var', () => {
-    mockProcessEnv({ MLFLOW_GATEWAY_URL: 'http://from-env.com' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://from-config.com' },
-    });
-    expect(provider.config.apiBaseUrl).toBe('http://from-config.com/gateway/mlflow/v1');
-  });
-
-  it('should read the API key from MLFLOW_GATEWAY_API_KEY', () => {
-    mockProcessEnv({ MLFLOW_GATEWAY_API_KEY: 'mlflow-token' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.getApiKey()).toBe('mlflow-token');
-  });
-
-  it('should prefer explicit config.apiKey over env var', () => {
-    mockProcessEnv({ MLFLOW_GATEWAY_API_KEY: 'from-env' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000', apiKey: 'from-config' },
-    });
-    expect(provider.getApiKey()).toBe('from-config');
-  });
-
-  it('should prefer provider env API key over process env', () => {
-    mockProcessEnv({ MLFLOW_GATEWAY_API_KEY: 'from-process-env' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-      env: { MLFLOW_GATEWAY_API_KEY: 'from-provider-env' },
-    });
-    expect(provider.getApiKey()).toBe('from-provider-env');
-  });
-
-  it('should allow provider env to clear the process env API key', () => {
-    mockProcessEnv({ MLFLOW_GATEWAY_API_KEY: 'from-process-env' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-      env: { MLFLOW_GATEWAY_API_KEY: '' },
-    });
-    expect(provider.getApiKey()).toBe('');
-  });
-
-  it('should NOT fall back to OPENAI_API_KEY when MLFLOW_GATEWAY_API_KEY is unset', () => {
-    // Regression test: forwarding a user's OPENAI_API_KEY as a Bearer token to
-    // an MLflow gateway URL would leak their cloud OpenAI credentials.
-    mockProcessEnv({ OPENAI_API_KEY: 'sk-openai-secret' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.getApiKey()).toBeUndefined();
-  });
-
-  it('should NOT forward OPENAI_ORGANIZATION to MLflow Gateway', () => {
-    mockProcessEnv({ OPENAI_ORGANIZATION: 'org-openai-secret' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.getOrganization()).toBeUndefined();
-  });
-
-  it('should NOT require an API key by default', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.requiresApiKey()).toBe(false);
-  });
-
-  it('should use MLflow-specific missing-key message when apiKey is required', () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000', apiKeyRequired: true },
-    });
-    expect(provider['getMissingApiKeyErrorMessage']()).toContain('MLFLOW_GATEWAY_API_KEY');
-    expect(provider['getMissingApiKeyErrorMessage']()).not.toContain('OPENAI_API_KEY');
-  });
-
-  it('should NOT route to OPENAI_API_HOST when set in env', () => {
-    // Regression test: OpenAiGenericProvider.getApiUrl() prioritizes
-    // OPENAI_API_HOST over apiBaseUrl. We must not inherit that fallback,
-    // or mlflow-gateway:* requests would silently go to the wrong service.
-    mockProcessEnv({ OPENAI_API_HOST: 'evil.example.com' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.getApiUrl()).toBe('http://localhost:5000/gateway/mlflow/v1');
-  });
-
-  it('should NOT route to OPENAI_API_BASE_URL when set in env', () => {
-    mockProcessEnv({ OPENAI_API_BASE_URL: 'http://other-service.example.com/v1' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.getApiUrl()).toBe('http://localhost:5000/gateway/mlflow/v1');
-  });
-
-  it('should NOT route to OPENAI_BASE_URL when set in env', () => {
-    mockProcessEnv({ OPENAI_BASE_URL: 'http://other-service.example.com/v1' });
-    const provider = new MlflowGatewayChatCompletionProvider('my-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    expect(provider.getApiUrl()).toBe('http://localhost:5000/gateway/mlflow/v1');
-  });
-
-  it('should call the OpenAI-compatible gateway endpoint without leaking OpenAI headers', async () => {
-    mockProcessEnv({
-      OPENAI_API_KEY: 'sk-openai-secret',
-      OPENAI_ORGANIZATION: 'org-openai-secret',
-      OPENAI_API_HOST: 'evil.example.com',
-    });
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: {
-        choices: [{ message: { content: 'gateway output' }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
-      },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new MlflowGatewayChatCompletionProvider('my-chat-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    const result = await provider.callApi('Hello gateway');
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'http://localhost:5000/gateway/mlflow/v1/chat/completions',
-      expect.objectContaining({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      }),
-      expect.any(Number),
-      'json',
-      undefined,
-      undefined,
-    );
-    const request = vi.mocked(fetchWithCache).mock.calls[0][1] as RequestInit;
-    expect(JSON.parse(request.body as string)).toMatchObject({ model: 'my-chat-endpoint' });
-    expect(result.output).toBe('gateway output');
-    expect(result.tokenUsage).toEqual({ total: 7, prompt: 4, completion: 3, numRequests: 1 });
-  });
-
-  it('should send explicitly configured authorization headers to secured gateways', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { choices: [{ message: { content: 'authenticated output' } }] },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    });
-
-    const provider = new MlflowGatewayChatCompletionProvider('my-chat-endpoint', {
-      config: {
-        gatewayUrl: 'http://localhost:5000',
-        headers: { Authorization: 'Basic dXNlcjpwYXNz' },
-      },
-    });
-    await provider.callApi('Hello gateway');
-
-    expect(vi.mocked(fetchWithCache).mock.calls[0][1]).toEqual(
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: 'Basic dXNlcjpwYXNz' }),
-      }),
-    );
-  });
-
-  it('should return gateway HTTP errors from the configured endpoint', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { error: { message: 'unauthorized' } },
-      cached: false,
-      status: 401,
-      statusText: 'Unauthorized',
-    } as never);
-
-    const provider = new MlflowGatewayChatCompletionProvider('my-chat-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000' },
-    });
-    const result = await provider.callApi('Hello gateway');
-
-    expect(result.error).toContain('API error: 401 Unauthorized');
-  });
-
-  it('should fail before requesting when an explicitly required Bearer token is missing', async () => {
-    const provider = new MlflowGatewayChatCompletionProvider('my-chat-endpoint', {
-      config: { gatewayUrl: 'http://localhost:5000', apiKeyRequired: true },
-    });
-
-    await expect(provider.callApi('Hello gateway')).rejects.toThrow(
-      'MLflow Gateway Bearer token is not set',
-    );
-    expect(fetchWithCache).not.toHaveBeenCalled();
+    await expect(load('chat-model')).rejects.toThrow('MLFLOW_GATEWAY_URL');
   });
 });

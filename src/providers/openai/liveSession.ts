@@ -1,10 +1,10 @@
 import type { IncomingMessage } from 'node:http';
 
 import { ProxyAgent } from 'proxy-agent';
-import { getProxyForUrl } from 'proxy-from-env';
 import WebSocket from 'ws';
 import { isSecretField, REDACTED, sanitizeObject } from '../../util/sanitizer';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
+import { getProviderProxyForUrl } from '../proxy';
 import { convertG711ToPcm16, convertPcm16ToWav } from './audio';
 import { calculateOpenAIUsageCost } from './billing';
 import { getOpenAICompletionTokenDetails, resolveMaxToolIterations } from './util';
@@ -133,7 +133,7 @@ function describeApiError({ code, type, message }: LiveApiError): string {
 function decodeBase64(value: string): Buffer | undefined {
   const bytes = Buffer.from(value, 'base64');
   const canonical = bytes.toString('base64');
-  return value === canonical || value === canonical.replace(/=+$/, '') ? bytes : undefined;
+  return value === canonical || value === canonical.replace(/={1,2}$/, '') ? bytes : undefined;
 }
 
 function readErrorMessage(body: string): string | undefined {
@@ -202,7 +202,7 @@ export class LiveSession {
     return new Promise((resolve) => {
       this.resolve = resolve;
       // Apply HTTP(S)_PROXY and NO_PROXY to the WebSocket upgrade request.
-      const proxyUrl = getProxyForUrl(this.options.url.replace(/^ws/, 'http'));
+      const proxyUrl = getProviderProxyForUrl(this.options.url.replace(/^ws/, 'http'));
       if (proxyUrl) {
         this.proxyAgent = new ProxyAgent({ getProxyForUrl: () => proxyUrl });
       }
@@ -1033,6 +1033,7 @@ export class LiveSession {
         completionDetails: details,
       });
       const cost = calculateOpenAIUsageCost(model, this.options.config, usage, {
+        createdAt: response.created_at,
         serviceTier:
           response.service_tier ??
           (config?.type === 'responses' ? config.responses.service_tier : undefined),

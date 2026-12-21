@@ -6,14 +6,14 @@ import { Card, CardContent } from '@app/components/ui/card';
 import { AddIcon, HistoryIcon, SecurityIcon } from '@app/components/ui/icons';
 import { MODEL_AUDIT_ROUTES } from '@app/constants/routes';
 import { callApi } from '@app/utils/api';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink } from 'react-router';
 import { LatestScanSkeleton } from '../model-audit/components/ModelAuditSkeleton';
 import ResultsTab from '../model-audit/components/ResultsTab';
 import ScannedFilesDialog from '../model-audit/components/ScannedFilesDialog';
 import ScanResultHeader from '../model-audit/components/ScanResultHeader';
 import { useSeverityCounts } from '../model-audit/hooks';
 import { useModelAuditConfigStore } from '../model-audit/stores';
-import { hasModelAuditFindings } from '../model-audit/utils';
+import { getCheckSummary } from '../model-audit/utils';
 
 import type { HistoricalScan } from '../model-audit/stores';
 
@@ -76,9 +76,6 @@ export default function ModelAuditResultLatestPage() {
   }, [fetchLatestScan]);
 
   const severityCounts = useSeverityCounts(latestScan?.results?.issues);
-  const hasFindings = latestScan
-    ? latestScan.hasErrors || hasModelAuditFindings(latestScan.results)
-    : false;
 
   if (isLoading) {
     return (
@@ -167,7 +164,7 @@ export default function ModelAuditResultLatestPage() {
         modelPath={latestScan.modelPath}
         createdAt={new Date(latestScan.createdAt).toISOString()}
         severityCounts={severityCounts}
-        hasFindings={hasFindings}
+        isClean={latestScan.results && getCheckSummary(latestScan.results, latestScan).allPassed}
         size="sm"
       />
 
@@ -198,6 +195,7 @@ export default function ModelAuditResultLatestPage() {
                 totalChecks={latestScan.totalChecks}
                 passedChecks={latestScan.passedChecks}
                 failedChecks={latestScan.failedChecks}
+                hasErrors={latestScan.hasErrors}
               />
             )}
           </CardContent>

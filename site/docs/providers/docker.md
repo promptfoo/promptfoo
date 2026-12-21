@@ -6,7 +6,7 @@ description: Run and evaluate AI models locally with Docker Model Runner for con
 
 # Docker Model Runner
 
-[Docker Model Runner](https://docs.docker.com/ai/model-runner/) makes it easy to manage, run, and deploy AI models using Docker. Designed for developers, Docker Model Runner streamlines the process of pulling, running, and serving large language models (LLMs) and other AI models directly from Docker Hub or any OCI-compliant registry.
+[Docker Model Runner](https://docs.docker.com/ai/model-runner/) lets you manage, run, and deploy AI models using Docker. Docker Model Runner pulls, runs, and serves large language models (LLMs) and other AI models directly from Docker Hub or any OCI-compliant registry.
 
 ## Quick Start
 
@@ -55,8 +55,7 @@ docker:hf.co/<model_name>             # Defaults to chat
 
 Configure the provider in your promptfoo configuration file:
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+```yaml
 providers:
   - id: docker:ai/smollm3:Q4_K_M
     config:
@@ -67,7 +66,7 @@ providers:
 
 Supported environment variables:
 
-- `DOCKER_MODEL_RUNNER_BASE_URL` - (optional) protocol, host name, and port. Defaults to `http://localhost:12434`. Set to `http://model-runner.docker.internal` when running within a container.
+- `DOCKER_MODEL_RUNNER_BASE_URL` - (optional) protocol, host name, and port. Defaults to `http://localhost:12434`; a trailing slash is optional. Set to `http://model-runner.docker.internal` when running within a container.
 - `DOCKER_MODEL_RUNNER_API_KEY` - (optional) api key that is passed as the Bearer token in the Authorization Header when calling the API. Defaults to `dmr` to satisfy OpenAI API validation (not used by Docker Model Runner).
 
 Standard OpenAI parameters are supported:
@@ -84,4 +83,4 @@ Standard OpenAI parameters are supported:
 
 ## Notes
 
-- To conserve system resources, consider running evaluations serially with `promptfoo eval -j 1`.
+- To conserve system resources, consider running evals serially with `promptfoo eval -j 1`.

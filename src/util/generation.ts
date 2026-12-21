@@ -1,6 +1,22 @@
 import logger from '../logger';
 import { PoliciesById, type PolicyObject, RedteamPluginObject } from '../redteam/types';
 import { getPoliciesFromCloud } from '../util/cloud';
+import type { SingleBar } from 'cli-progress';
+
+export async function withGenerationProgress<T>(
+  generate: (progressBar?: SingleBar) => Promise<T>,
+): Promise<T> {
+  if (logger.level === 'debug') {
+    return generate();
+  }
+  const { SingleBar, Presets } = await import('cli-progress');
+  const progressBar = new SingleBar({ gracefulExit: true }, Presets.shades_classic);
+  try {
+    return await generate(progressBar);
+  } finally {
+    progressBar.stop();
+  }
+}
 
 /**
  * Retries an operation with deduplication until the target count is reached or max retries are exhausted.
@@ -48,18 +64,19 @@ export async function retryWithDeduplication<T>(
   return allItems;
 }
 
-/**
- * Randomly samples n items from an array.
- * If n is greater than the length of the array, the entire array is returned.
- *
- * @param array The array to sample from
- * @param n The number of items to sample
- * @returns A new array with n randomly sampled items
- */
+/** Sample without replacement. Counts below one or NaN return an empty array. */
 export function sampleArray<T>(array: T[], n: number): T[] {
   logger.debug(`Sampling ${n} items from array of length ${array.length}`);
-  const shuffled = array.slice().sort(() => 0.5 - Math.random());
-  return shuffled.slice(0, Math.min(n, array.length));
+  if (!(n >= 1)) {
+    return [];
+  }
+  // Fisher-Yates shuffle.
+  const shuffled = array.slice();
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled.slice(0, n);
 }
 
 /**

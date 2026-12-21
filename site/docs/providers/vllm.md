@@ -104,6 +104,7 @@ calling, the tool flags are optional for ordinary model-graded assertions; keep
 ## Use vLLM as the target model
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{{question}}'
 
@@ -127,6 +128,8 @@ tests:
 For completions models, use `openai:completion:<served-model-name>` instead of
 `openai:chat:<served-model-name>`.
 
+Match the ID after `openai:chat:` to the name returned by `/v1/models`. For [Inkling Small](https://recipes.vllm.ai/thinkingmachines/Inkling-Small), start vLLM with `--reasoning-parser inkling`. For [Muse Glimmer 30B](https://recipes.vllm.ai/meta-models/Muse-Glimmer-30B), use `--reasoning-parser muse_glimmer`. Set `showThinking: false` in Promptfoo to grade just the final answer.
+
 You can also put the endpoint in an environment variable:
 
 ```bash
@@ -140,6 +143,7 @@ Model-graded assertions call a separate grading provider. Configure that provide
 `defaultTest.options.provider` when every model-graded assertion should use the same vLLM judge:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - '{{answer}}'
 
@@ -151,7 +155,7 @@ defaultTest:
   options:
     provider:
       id: openai:chat:llm_judge
-      label: Judge: llm_judge @ vLLM
+      label: 'Judge: llm_judge @ vLLM'
       config:
         apiBaseUrl: http://localhost:8000/v1
         apiKey: token-abc123

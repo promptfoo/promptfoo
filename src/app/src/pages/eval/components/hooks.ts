@@ -70,31 +70,31 @@ export function useTestCounts(): MetricValue[] {
   }, [table, filteredMetrics]);
 }
 
-/**
- * Returns the pass rate for each prompt, with both total and filtered rates.
- *
- * @returns An array of MetricValue objects (percentages), one for each prompt. Returns an empty array if the table is not defined.
- */
-export function usePassRates(): MetricValue[] {
-  const numTests = useTestCounts();
-  const numPassing = usePassingTestCounts();
+const passRate = (passed: number, count: number) => (count === 0 ? 0 : (passed / count) * 100);
 
-  return useMemo(
+/** Returns the counts and pass rate for each prompt, including active filtered metrics. */
+export function usePromptPassMetrics() {
+  const testCounts = useTestCounts();
+  const passingTestCounts = usePassingTestCounts();
+  const passRates = useMemo(
     () =>
-      numTests.map((testCount, idx) => {
-        const passingCount = numPassing[idx];
+      testCounts.map(({ total, filtered }, index) => {
+        const passing = passingTestCounts[index];
         return {
-          total: testCount.total === 0 ? 0 : (passingCount.total / testCount.total) * 100,
+          total: passRate(passing.total, total),
           filtered:
-            testCount.filtered !== null && passingCount.filtered !== null
-              ? testCount.filtered === 0
-                ? 0
-                : (passingCount.filtered / testCount.filtered) * 100
+            filtered !== null && passing.filtered !== null
+              ? passRate(passing.filtered, filtered)
               : null,
         };
       }),
-    [numPassing, numTests],
+    [testCounts, passingTestCounts],
   );
+  return { testCounts, passingTestCounts, passRates };
+}
+
+export function usePassRates(): MetricValue[] {
+  return usePromptPassMetrics().passRates;
 }
 
 /**
@@ -153,20 +153,23 @@ export function useApplyFilterFromMetric() {
   return useCallback(
     (value: string) => {
       const asPolicy = isPolicyMetric(value);
+      // Let the store inherit the current operator; keep OR for the first metric.
+      const logicOperator =
+        filters?.values && Object.keys(filters.values).length > 0 ? undefined : ('or' as const);
       const filter = asPolicy
         ? {
             type: 'policy' as const,
             operator: 'equals' as const,
             value: deserializePolicyIdFromMetric(value),
             field: undefined,
-            logicOperator: 'or' as const,
+            logicOperator,
           }
         : {
             type: 'metric' as const,
             operator: 'is_defined' as const,
             value: '',
             field: value,
-            logicOperator: 'or' as const,
+            logicOperator,
           };
 
       // If this filter is already applied, do not re-apply it.
@@ -177,7 +180,6 @@ export function useApplyFilterFromMetric() {
             f.type === filter.type &&
             f.value === filter.value &&
             f.operator === filter.operator &&
-            f.logicOperator === filter.logicOperator &&
             f.field === filter.field,
         )
       ) {

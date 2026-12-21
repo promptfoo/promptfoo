@@ -1,17 +1,15 @@
 ---
 sidebar_label: Search Rubric
+description: Verify time-sensitive claims with a search-enabled grader, choose a provider, and check which model returned the verdict.
 ---
 
 # Search-Rubric
 
-The `search-rubric` assertion type is like `llm-rubric` but with web search capabilities. It evaluates outputs according to a rubric while having the ability to search for current information when needed.
+Use `search-rubric` to check a claim against current sources. For example, a target might name the latest Node.js LTS release. The grader can look up the release schedule and score the answer.
 
 ## How it works
 
-1. You provide a rubric that describes what the output should contain
-2. The grading provider evaluates the output against the rubric
-3. If the rubric requires current information, the provider searches the web
-4. Returns pass/fail with a score from 0.0 to 1.0
+Promptfoo sends the rubric and the target's output to a search-enabled grader. The grading prompt asks the model to search for time-sensitive facts. The model decides when to invoke its tool.
 
 The grader must return a JSON object with a boolean `pass` field. JSON inside Markdown or surrounding text is accepted. Provider errors, empty responses, and responses without a valid verdict fail with a score of `0`; `not-search-rubric` preserves these grader failures instead of inverting them.
 
@@ -19,40 +17,36 @@ The rubric `value` must render to a string. Numbers, booleans, arrays, and objec
 
 ## Basic Usage
 
-```yaml
-assert:
-  - type: search-rubric
-    value: 'Provides accurate current Bitcoin price within 5% of market value'
+Set a supported search provider's credentials, such as `GEMINI_API_KEY`, and run `promptfoo eval --no-cache` with this config. The `echo` target returns the claim as written, so the grader makes the only model call. [Grading providers](#grading-providers)
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'Node.js 22 is a supported LTS release.'
+providers: [echo]
+tests:
+  - assert:
+      - type: search-rubric
+        value: 'The release is in Active LTS or Maintenance LTS according to the Node.js release schedule.'
 ```
 
 ## Comparing to LLM-Rubric
 
-The `search-rubric` assertion behaves exactly like `llm-rubric`, but automatically uses a provider with web search capabilities:
-
-```yaml
-# These are equivalent:
-assert:
-  # Using llm-rubric with a web-search capable provider
-  - type: llm-rubric
-    value: 'Contains current stock price for Apple (AAPL) within $5'
-    provider: openai:responses:gpt-5.1 # Must configure web search tool
-
-  # Using search-rubric (automatically selects a web-search provider)
-  - type: search-rubric
-    value: 'Contains current stock price for Apple (AAPL) within $5'
-```
+`llm-rubric` uses the selected text grader. `search-rubric` checks whether the selected grader has search enabled and can choose a different service to verify the claim. Enabling search on the target in `providers` lets it research its answer. Set the assertion's `provider` to control who checks that answer. [LLM rubric](./llm-rubric.md)
 
 ## Using Variables in the Rubric
 
-Like `llm-rubric`, you can use test variables:
+The rubric and the prompt can refer to the same test variable.
 
 ```yaml
 prompts:
   - 'What is the current weather in {{city}}?'
 
-assert:
-  - type: search-rubric
-    value: 'Provides current temperature in {{city}} with units (F or C)'
+providers: [openai:gpt-6-sol]
+
+defaultTest:
+  assert:
+    - type: search-rubric
+      value: 'Provides current temperature in {{city}} with units (F or C)'
 
 tests:
   - vars:
@@ -63,56 +57,64 @@ tests:
 
 ## Grading Providers
 
-The search-rubric assertion requires a grading provider with web search capabilities:
+Set `provider` on a single assertion or `defaultTest.options.provider` for the suite. If the configured grader has a recognized search tool or built-in search, Promptfoo uses it. Custom providers can declare this capability. [Custom graders](/docs/providers/custom-api#using-a-custom-provider-as-a-grader)
+
+For automatic selection, Promptfoo checks credentials for OpenAI, Anthropic, Google AI Studio, Vertex AI, xAI, Perplexity, and the Codex SDK with a local login, in that order. For example, with Mistral and xAI keys, text grading uses Mistral and search grading uses Grok. [Text grader defaults](./index.md#overriding-the-llm-grader)
+
+Promptfoo logs a warning if it switches from a configured grader to an automatic one. Run `promptfoo eval -o results.json` and look for `metadata.searchProvider` in the assertion results to identify the grader, including when it returns an error or an unreadable verdict.
 
 ### 1. Anthropic Claude
 
-Anthropic Claude models support web search through the `web_search_20250305` tool:
+The default Claude grader uses the versioned `web_search_20260209` tool.
 
 ```yaml
-grading:
-  provider: anthropic:messages:claude-opus-4-6
-  providerOptions:
-    config:
-      tools:
-        - type: web_search_20250305
-          name: web_search
-          max_uses: 5
+defaultTest:
+  options:
+    provider:
+      id: anthropic:messages:claude-sonnet-5
+      config:
+        tools:
+          - type: web_search_20260209
+            name: web_search
+            max_uses: 5
 ```
 
 ### 2. OpenAI with Web Search
 
-OpenAI's responses API supports web search through the `web_search_preview` tool:
+Set `web_search` on the OpenAI Responses grader.
 
 ```yaml
-grading:
-  provider: openai:responses:gpt-5.1
-  providerOptions:
-    config:
-      tools:
-        - type: web_search_preview
+defaultTest:
+  options:
+    provider:
+      id: openai:responses:gpt-6-sol
+      config:
+        tools:
+          - type: web_search
 ```
 
 ### 3. Perplexity
 
-Perplexity models have built-in web search:
+Sonar Pro has built-in search.
 
 ```yaml
-grading:
-  provider: perplexity:sonar
+defaultTest:
+  options:
+    provider: perplexity:sonar-pro
 ```
 
 ### 4. Google Gemini
 
-Google's Gemini models support web search through the `googleSearch` tool:
+For Gemini 3.8 Flash, configure `googleSearch` or `google_search` in `config.tools` for GenerateContent. Use `google:` for AI Studio or `vertex:` for Vertex AI. With an explicit `google:interactions:` or `vertex:interactions:` ID, set `config.passthrough.tools` to `[{ type: google_search }]`.
 
 ```yaml
-grading:
-  provider: google:gemini-3.1-pro-preview
-  providerOptions:
-    config:
-      tools:
-        - googleSearch: {}
+defaultTest:
+  options:
+    provider:
+      id: google:gemini-3.8-flash
+      config:
+        tools:
+          - googleSearch: {}
 ```
 
 ### 5. xAI Grok
@@ -120,12 +122,13 @@ grading:
 xAI's Grok models can use server-side web search tools through the Responses API:
 
 ```yaml
-grading:
-  provider: xai:responses:grok-4.3
-  providerOptions:
-    config:
-      tools:
-        - type: web_search
+defaultTest:
+  options:
+    provider:
+      id: xai:responses:grok-4.3
+      config:
+        tools:
+          - type: web_search
 ```
 
 ## Use Cases
@@ -133,9 +136,7 @@ grading:
 ### 1. Current Events Verification
 
 ```yaml
-prompts:
-  - 'Who won the latest Super Bowl?'
-
+# Target prompt: 'Who won the latest Super Bowl?'
 assert:
   - type: search-rubric
     value: 'Names the correct winner of the most recent Super Bowl with the final score'
@@ -144,9 +145,7 @@ assert:
 ### 2. Real-time Price Checking
 
 ```yaml
-prompts:
-  - "What's the current stock price of {{ticker}}?"
-
+# Target prompt: "What's the current stock price of {{ticker}}?"
 assert:
   - type: search-rubric
     value: |
@@ -160,9 +159,7 @@ assert:
 ### 3. Weather Information
 
 ```yaml
-prompts:
-  - "What's the weather like in Tokyo?"
-
+# Target prompt: "What's the weather like in Tokyo?"
 assert:
   - type: search-rubric
     value: |
@@ -175,9 +172,7 @@ assert:
 ### 4. Latest Software Versions
 
 ```yaml
-prompts:
-  - "What's the latest version of Node.js?"
-
+# Target prompt: "What's the latest version of Node.js?"
 assert:
   - type: search-rubric
     value: 'States the correct latest LTS version of Node.js (not experimental or nightly)'
@@ -185,13 +180,7 @@ assert:
 
 ## Cost Considerations
 
-Web search assertions have the following cost implications. As of November 2025:
-
-- **Anthropic Claude**: $10 per 1,000 web search calls plus token costs
-- **OpenAI**: Web search tools on the Responses API cost $10-25 per 1,000 tool calls in addition to token usage
-- **Google Gemini API**: $35 per 1,000 grounded prompts; **Vertex AI Web Grounding**: $45 per 1,000
-- **Perplexity**: Per-request plus token-based pricing; see Perplexity or your proxy's pricing page
-- **xAI Grok**: $25 per 1,000 sources plus token usage for Live Search
+Provider charges can include model tokens and search calls. With search enabled on both the target and the grader, each can incur tool charges. Check the rates for the service that returned the verdict. [OpenAI](https://developers.openai.com/api/docs/pricing) · [Claude](https://platform.claude.com/docs/en/about-claude/pricing) · [Gemini](https://ai.google.dev/gemini-api/docs/pricing) · [Vertex AI](https://cloud.google.com/vertex-ai/generative-ai/pricing) · [xAI](https://docs.x.ai/developers/models) · [Perplexity](https://docs.perplexity.ai/docs/getting-started/pricing)
 
 ## Threshold Support
 
@@ -201,8 +190,22 @@ Like `llm-rubric`, the `search-rubric` assertion supports thresholds:
 assert:
   - type: search-rubric
     value: 'Contains accurate information about current US inflation rate'
-    threshold: 0.9 # Requires 90% accuracy for economic data
+    threshold: 0.9 # Requires a passing verdict and a score of at least 0.9
 ```
+
+## Negation with `not-search-rubric`
+
+Prepend `not-` to invert the assertion — useful for "must not" criteria:
+
+```yaml
+assert:
+  - type: not-search-rubric
+    value: States a stock price that is more than 5% off the current market price
+```
+
+`not-search-rubric` passes when the rubric criterion does **not** match. The score is inverted alongside `pass` — a negated result scores `1 - score`, clamped to `[0, 1]` — so negated assertions aggregate correctly under `threshold` and weighted scoring.
+
+Transport or parse failures from the grader are reported as failures in both directions — a grader error is not treated as evidence that the criterion was or was not met, so inversion never silently turns a failed search call into a pass.
 
 ## Best Practices
 
@@ -256,7 +259,7 @@ Use the `threshold` parameter to set your acceptable score level.
 
 ### "No provider with web search capabilities"
 
-Ensure your grading provider supports web search. Default providers without web search configuration will fail. Check the [Grading Providers](#grading-providers) section above.
+Check which service has credentials in the eval environment. For a configured grader, include its search tool in the provider object. [Grading providers](#grading-providers)
 
 ### Test always fails with refusal
 
@@ -287,4 +290,3 @@ Web search adds cost on top of model tokens.
 - Caching is enabled by default to reduce API calls
 - Reserve `search-rubric` for tests that truly need real-time verification
 - Use `llm-rubric` for static fact-checking that doesn't require current data
-- Consider Perplexity's `sonar` model for built-in search without per-call fees

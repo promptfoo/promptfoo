@@ -1,199 +1,166 @@
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { processExecutableFile } from '../../../src/prompts/processors/executable';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../../src/cache';
+import cliState from '../../../src/cliState';
+import { readPrompts } from '../../../src/prompts';
+import { getConfiguredPythonPath, validatePythonPath } from '../../../src/python/pythonUtils';
+import { createMockProvider } from '../../factories/provider';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
-import type { ApiProvider } from '../../../src/types/index';
+let directory: string;
+const config = { temperature: 0 };
+const vars = { name: 'Zoë said "hello"' };
+const provider = createMockProvider({ id: 'model', label: 'Display', config: { private: true } });
+const context = { provider, vars };
+const expectedContext = { provider: { id: 'model', label: 'Display' }, vars, config };
+beforeEach(() => {
+  directory = createTempDir();
+});
+afterEach(() => {
+  removeTempDir(directory);
+  vi.unstubAllEnvs();
+});
+function write(file: string, source: string) {
+  writeFileSync(path.join(directory, file), source);
+}
+const load = (input: Parameters<typeof readPrompts>[0]) => readPrompts(input, directory, '');
 
-vi.mock('../../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    error: vi.fn(),
-  },
-}));
-
-vi.mock('../../../src/cache', () => ({
-  getCache: vi.fn(() => ({
-    get: vi.fn(),
-    set: vi.fn(),
-  })),
-  isCacheEnabled: vi.fn(() => false),
-}));
-
-describe('processExecutableFile', () => {
-  const mockProvider = {
-    id: vi.fn(() => 'test-provider'),
-    label: 'Test Provider',
-    callApi: vi.fn(),
-  } as ApiProvider;
-
-  afterEach(() => {
-    vi.clearAllMocks();
+describe('JavaScript prompts', () => {
+  it('invokes the named export in each matching module with only the prompt context', async () => {
+    write('one.cjs', 'exports.create = context => ({source:"first", context})');
+    write('two.cjs', 'exports.create = context => ({source:"second", context})');
+    const prompts = await load([{ id: 'file://*.cjs:create', config }]);
+    prompts.sort((a, b) => a.label.localeCompare(b.label));
+    expect(prompts.map(({ label, config }) => ({ label, config }))).toEqual([
+      { label: 'one.cjs:create', config },
+      { label: 'two.cjs:create', config },
+    ]);
+    expect(await Promise.all(prompts.map((p) => p.function!(context)))).toEqual([
+      { source: 'first', context: expectedContext },
+      { source: 'second', context: expectedContext },
+    ]);
   });
 
-  const describeUnix = process.platform === 'win32' ? describe.skip : describe;
-
-  // Cross-platform tests
-  it('should process a script with exec: prefix', async () => {
-    const scriptPath =
-      process.platform === 'win32' ? 'cmd.exe /c echo "test"' : '/usr/bin/echo "test"';
-    const prompts = await processExecutableFile(scriptPath, {});
-
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0].label).toBe(scriptPath);
-    expect(prompts[0].raw).toBe(scriptPath);
-    expect(typeof prompts[0].function).toBe('function');
+  it('loads a default export with an authored label and empty config', async () => {
+    write('prompt.mjs', 'export default ctx => ctx');
+    const [prompt] = await load([{ id: 'prompt.mjs', label: 'Custom' }]);
+    expect(prompt.label).toBe('Custom');
+    expect(await prompt.function!(context)).toEqual({ ...expectedContext, config: {} });
+    const invokeWithoutProvider = async () => prompt.function!({ vars });
+    await expect(invokeWithoutProvider()).rejects.toThrow(/provider/i);
   });
 
-  it('should use custom label when provided', async () => {
-    const scriptPath = process.platform === 'win32' ? 'cmd.exe' : '/bin/echo';
-    const prompts = await processExecutableFile(scriptPath, { label: 'Custom Label' });
-
-    expect(prompts[0].label).toBe('Custom Label');
+  it('recognizes a bare filename with a function suffix and keeps its source for display', async () => {
+    write('prompt.js', 'exports.create = () => "authored text"');
+    const [prompt] = await load('prompt.js:create');
+    expect(prompt.raw).toContain('authored text');
+    expect(prompt.label).toBe('prompt.js:create');
+    expect(await prompt.function!(context)).toBe('authored text');
   });
 
-  it('should handle binary executables', async () => {
-    const scriptPath =
-      process.platform === 'win32' ? 'C:\\Windows\\System32\\cmd.exe' : '/usr/bin/ls';
-    const prompts = await processExecutableFile(scriptPath, {});
+  it('surfaces a broken prompt module during loading', async () => {
+    write('broken.cjs', 'throw Error("missing dependency")');
+    await expect(load('broken.cjs')).rejects.toThrow(/missing dependency/);
+  });
+});
 
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0].label).toBe(scriptPath);
-    // Binary files should not be read as raw content
-    expect(prompts[0].raw).toBe(scriptPath);
+describe('Python prompts', () => {
+  it('preserves a named function through glob expansion and passes structured context to Python', async () => {
+    const source = 'def create(context):\n    return context\n';
+    write('prompt.py', source);
+    const [prompt] = await load([{ id: 'file://*.py:create', config }]);
+    expect(prompt).toMatchObject({ raw: source, label: 'prompt.py:create', config });
+    expect(await prompt.function!(context)).toEqual(expectedContext);
   });
 
-  it('should handle non-existent files gracefully', async () => {
-    const scriptPath = '/non/existent/script.sh';
-    const prompts = await processExecutableFile(scriptPath, {});
+  it('executes a legacy script with one JSON argument and preserves multiline stdout', async () => {
+    vi.stubEnv('PYTHONIOENCODING', 'utf-8');
+    const source = 'import sys\nprint("context")\nprint(sys.argv[1])';
+    write('legacy.py', source);
+    const [generated] = await load('legacy.py');
+    expect(generated.label).toBe('legacy.py: ' + source);
+    const configured = getConfiguredPythonPath();
+    const python = await validatePythonPath(configured ?? 'python', Boolean(configured));
+    const [prompt] = await load([{ id: 'legacy.py', label: 'Legacy', config }]);
+    expect(prompt).toMatchObject({ label: 'Legacy', config });
+    const output = await cliState.withEnv({ PROMPTFOO_PYTHON: python }, () =>
+      prompt.function!(context),
+    );
+    const [header, body] = output.split('\n');
+    expect(header).toBe('context');
+    expect(JSON.parse(body)).toEqual(expectedContext);
+  });
+});
 
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0].label).toBe(scriptPath);
-    expect(prompts[0].raw).toBe(scriptPath);
+describe('executable prompts', () => {
+  async function runNode(source: string) {
+    write('prompt file.cjs', source);
+    const [prompt] = await readPrompts([
+      {
+        id: 'exec:node "prompt file.cjs" "user argument"',
+        config: { ...config, basePath: directory },
+      },
+    ]);
+    return prompt.function!(context);
+  }
+
+  it('runs a quoted argument list in the configured directory and appends context as JSON', async () => {
+    const output = await runNode(
+      'console.error("progress"); console.log(JSON.stringify([process.argv[2], JSON.parse(process.argv[3])]))',
+    );
+    expect(JSON.parse(output)).toEqual([
+      'user argument',
+      { ...expectedContext, config: { ...config, basePath: directory } },
+    ]);
   });
 
-  // Unix-specific tests
-  describeUnix('Unix shell script tests', () => {
-    let sharedPrompts: Awaited<ReturnType<typeof processExecutableFile>>;
-    let tempDir: string;
-    let scriptPath: string;
-
-    beforeAll(async () => {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-executable-test-'));
-      scriptPath = path.join(tempDir, 'shared-test-script.sh');
-      fs.writeFileSync(
-        scriptPath,
-        `#!/bin/sh
-context="$1"
-case "$context" in
-  *'"mode":"args"'*)
-    printf '%s\\n' "Context received: $context"
-    ;;
-  *'"mode":"config"'*)
-    printf '%s\\n' "Test output"
-    ;;
-  *'"mode":"stderr"'*)
-    printf '%s\\n' "Error message" >&2
-    printf '%s\\n' "Normal output"
-    ;;
-  *'"mode":"error"'*)
-    printf '%s\\n' "Error only" >&2
-    exit 1
-    ;;
-  *'"mode":"relative"'*)
-    printf '%s\\n' "Relative path works"
-    ;;
-  *)
-    printf '%s\\n' "Hello from shell script"
-    ;;
-esac
-`,
-      );
-      fs.chmodSync(scriptPath, 0o755);
-      sharedPrompts = await processExecutableFile(scriptPath, {});
-    });
-
-    afterAll(() => {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    });
-
-    it('should process a simple shell script', async () => {
-      expect(sharedPrompts).toHaveLength(1);
-      expect(sharedPrompts[0].label).toBe(scriptPath);
-      expect(sharedPrompts[0].raw).toContain('#!/bin/sh');
-      expect(typeof sharedPrompts[0].function).toBe('function');
-
-      const result = await sharedPrompts[0].function!({
-        vars: { test: 'value' },
-        provider: mockProvider,
-      });
-
-      expect(result).toBe('Hello from shell script');
-    });
-
-    it('should handle scripts with arguments', async () => {
-      const result = await sharedPrompts[0].function!({
-        vars: { mode: 'args', name: 'test' },
-        provider: mockProvider,
-      });
-
-      // The script should receive the context as JSON
-      expect(result).toContain('Context received:');
-      expect(result).toContain('"vars"');
-      expect(result).toContain('"name":"test"');
-    });
-
-    it('should pass config to the function', async () => {
-      const config = { temperature: 0.5 };
-      const prompts = await processExecutableFile(scriptPath, { config });
-
-      expect(prompts[0].config).toEqual(config);
-
-      const result = await prompts[0].function!({
-        vars: { mode: 'config' },
-        provider: mockProvider,
-      });
-
-      expect(result).toBe('Test output');
-    });
-
-    it('should handle scripts that output to stderr', async () => {
-      const result = await sharedPrompts[0].function!({
-        vars: { mode: 'stderr' },
-        provider: mockProvider,
-      });
-
-      // Should return stdout even if there's stderr
-      expect(result).toBe('Normal output');
-    });
-
-    it('should reject when script fails with no stdout', async () => {
-      await expect(
-        sharedPrompts[0].function!({
-          vars: { mode: 'error' },
-          provider: mockProvider,
-        }),
-      ).rejects.toThrow();
-    });
-
-    it('should resolve relative paths from prompt.config.basePath', async () => {
-      const relativeScriptPath = `.${path.sep}${path.basename(scriptPath)}`;
-      const prompts = await processExecutableFile(relativeScriptPath, {
-        config: { basePath: tempDir },
-      });
-
-      expect(prompts).toHaveLength(1);
-      expect(prompts[0].label).toBe(relativeScriptPath);
-      expect(typeof prompts[0].function).toBe('function');
-
-      const result = await prompts[0].function!({
-        vars: { mode: 'relative' },
-        provider: mockProvider,
-      });
-
-      expect(result).toBe('Relative path works');
-    });
+  it.each([
+    ['stderr alone', 'console.error("no prompt")', /no prompt/],
+    ['nonzero exit with stdout', 'console.log("partial"); process.exitCode=2', /command failed/i],
+  ])('rejects %s', async (_case, source, message) => {
+    await expect(runNode(source)).rejects.toThrow(message);
   });
+
+  it('passes scoped env-file values to overlapping executable prompts', async () => {
+    const key = 'PROMPTFOO_EXEC_TEST';
+    vi.stubEnv(key, 'host');
+    write('env.cjs', 'console.log(process.env.PROMPTFOO_EXEC_TEST)');
+    const [prompt] = await readPrompts([
+      { id: 'exec:node env.cjs', config: { basePath: directory } },
+    ]);
+    const values = await Promise.all(
+      ['first', 'second'].map((value) =>
+        cliState.withEnvFileOverrides({ [key]: value }, () => prompt.function!(context)),
+      ),
+    );
+    expect(values).toEqual(['first', 'second']);
+    expect(process.env[key]).toBe('host');
+  });
+
+  it('uses the display path for an unreadable executable and for a small binary', async () => {
+    write('binary.exe', '\0binary');
+    const prompts = await load(['missing.sh', { id: 'binary.exe', label: 'Binary' }]);
+    expect(prompts.map(({ raw, label }) => ({ raw, label }))).toEqual([
+      { raw: 'missing.sh', label: 'missing.sh' },
+      { raw: 'binary.exe', label: 'Binary' },
+    ]);
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'recognizes an extensionless executable and invalidates its cache when the script changes',
+    async () => {
+      const file = path.join(directory, 'prompt');
+      const source = '#!/bin/sh\necho first';
+      writeFileSync(file, source, { mode: 0o755 });
+      const [prompt] = await load('file://prompt');
+      expect(prompt).toMatchObject({ raw: source, label: 'prompt' });
+      await withCacheEnabled(true, async () => {
+        expect(await prompt.function!(context)).toBe('first');
+        writeFileSync(file, '#!/bin/sh\necho second');
+        expect(await prompt.function!(context)).toBe('second');
+      });
+    },
+  );
 });

@@ -1,118 +1,25 @@
-import { mockBrowserProperty } from '@app/tests/browserMocks';
-import { renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mockMatchMedia } from '@app/tests/browserMocks';
+import { act, renderHook } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
 import { useIsPrinting } from './useIsPrinting';
 
-describe('useIsPrinting', () => {
-  let mockMediaQueryList: {
-    matches: boolean;
-    addEventListener: ReturnType<typeof vi.fn>;
-    removeEventListener: ReturnType<typeof vi.fn>;
-  };
+it('starts in print mode when the print query already matches', () => {
+  mockMatchMedia({ matches: (query) => query === 'print' });
+  expect(renderHook(useIsPrinting).result.current).toBe(true);
+});
 
-  beforeEach(() => {
-    // Reset the mock before each test
-    mockMediaQueryList = {
-      matches: false,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    };
-
-    mockBrowserProperty(
-      window,
-      'matchMedia',
-      vi.fn().mockImplementation((query: string) => {
-        if (query === 'print') {
-          return mockMediaQueryList;
-        }
-        return {
-          matches: false,
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-        };
-      }) as typeof window.matchMedia,
-    );
-  });
-
-  it('should return false when not in print mode', () => {
-    mockMediaQueryList.matches = false;
-
-    const { result } = renderHook(() => useIsPrinting());
-
-    expect(result.current).toBe(false);
-  });
-
-  it('should return true when in print mode', () => {
-    mockMediaQueryList.matches = true;
-
-    const { result } = renderHook(() => useIsPrinting());
-
-    expect(result.current).toBe(true);
-  });
-
-  it('should add event listener on mount', () => {
-    renderHook(() => useIsPrinting());
-
-    expect(mockMediaQueryList.addEventListener).toHaveBeenCalledWith(
-      'change',
-      expect.any(Function),
-    );
-  });
-
-  it('should remove event listener on unmount', () => {
-    const { unmount } = renderHook(() => useIsPrinting());
-
-    unmount();
-
-    expect(mockMediaQueryList.removeEventListener).toHaveBeenCalledWith(
-      'change',
-      expect.any(Function),
-    );
-  });
-
-  it('should update when print mode changes', () => {
-    mockMediaQueryList.matches = false;
-
-    const { result, rerender } = renderHook(() => useIsPrinting());
-
-    expect(result.current).toBe(false);
-
-    // Get the change handler that was registered
-    const changeHandler = mockMediaQueryList.addEventListener.mock.calls[0][1];
-
-    // Simulate entering print mode
-    mockMediaQueryList.matches = true;
-    changeHandler({ matches: true } as MediaQueryListEvent);
-
-    rerender();
-
-    expect(result.current).toBe(true);
-
-    // Simulate exiting print mode
-    mockMediaQueryList.matches = false;
-    changeHandler({ matches: false } as MediaQueryListEvent);
-
-    rerender();
-
-    expect(result.current).toBe(false);
-  });
-
-  it('should handle MediaQueryList object in handleChange', () => {
-    mockMediaQueryList.matches = false;
-
-    const { result, rerender } = renderHook(() => useIsPrinting());
-
-    expect(result.current).toBe(false);
-
-    // Get the change handler that was registered
-    const changeHandler = mockMediaQueryList.addEventListener.mock.calls[0][1];
-
-    // Simulate change with MediaQueryList object (not MediaQueryListEvent)
-    const mediaQueryListObj = { matches: true };
-    changeHandler(mediaQueryListObj as MediaQueryList);
-
-    rerender();
-
-    expect(result.current).toBe(true);
-  });
+it('follows the print query through preview and releases its listener on unmount', () => {
+  const match = mockMatchMedia();
+  const { result, unmount } = renderHook(useIsPrinting);
+  expect(match).toHaveBeenCalledExactlyOnceWith('print');
+  expect(result.current).toBe(false);
+  const media = match.mock.results[0].value;
+  const [event, listener] = vi.mocked(media.addEventListener).mock.calls[0];
+  expect(event).toBe('change');
+  act(() => media.dispatchEvent(Object.assign(new Event('change'), { matches: true })));
+  expect(result.current).toBe(true);
+  act(() => media.dispatchEvent(Object.assign(new Event('change'), { matches: false })));
+  expect(result.current).toBe(false);
+  unmount();
+  expect(media.removeEventListener).toHaveBeenCalledWith('change', listener);
 });

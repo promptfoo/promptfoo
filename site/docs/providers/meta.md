@@ -1,37 +1,36 @@
 ---
 sidebar_label: Meta Model API
-description: Configure Meta's Model API to evaluate Muse Spark reasoning models with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
+description: Configure Meta's Model API to evaluate Muse Ember and Muse Spark models with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
 ---
 
 # Meta Model API
 
-The [Meta Model API](https://dev.meta.ai/) (public preview) serves Meta Superintelligence Labs' Muse Spark models through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
+The [Meta Model API](https://dev.meta.ai/) serves [Muse models](https://dev.meta.ai/docs/models) through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
 
 :::note
 
-This provider is for the Meta **Model** API at `api.meta.ai` (Muse models), which supersedes Meta's [Llama API](/docs/providers/llamaApi.md) (`api.llama.com`) as Meta's hosted inference service — the Llama API Public Preview was retired on July 6, 2026.
+This provider uses the Meta Model API at `api.meta.ai` for Muse models. Meta retired the separate [Llama API](/docs/providers/llamaApi.md) at `api.llama.com` on July 6, 2026.
 
 :::
 
 ## Setup
 
 1. Create an API key from the API keys tab on the [Meta Model API dashboard](https://dev.meta.ai/).
-2. Set the `MODEL_API_KEY` environment variable — Meta's official variable, the same one its SDKs and quickstart use — or specify `apiKey` (or a custom `apiKeyEnvar`) in your config.
+2. Set the `MODEL_API_KEY` environment variable, or specify `apiKey` or a custom `apiKeyEnvar` in your config.
 
 ```yaml
 providers:
-  - id: meta:muse-spark-1.3
+  - id: meta:muse-ember-1.1
 ```
 
-`meta:<model>` defaults to the [Responses API](#responses-api) — Meta's full-feature surface and the one its docs recommend. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api). If you omit the model, the provider defaults to `muse-spark-1.1`; select `muse-spark-1.3` explicitly to use the latest model.
+`meta:<model>` uses the [Responses API](#responses-api) by default. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api).
 
 ## Available Models
 
-Check the [models page](https://dev.meta.ai/docs/models) for the live list. As of writing:
-
-- `muse-spark-1.3` — latest model for coding and agentic workflows, with a 1,048,576-token context window, text/image/video/PDF input, tool calling, structured output, and search grounding.
+- [`muse-ember-1.1`](https://dev.meta.ai/docs/muse-ember) — supports Responses, Chat Completions, and Messages. Input rates stay flat across context lengths.
+- `muse-spark-1.3` — supports a 1,048,576-token context window, text/image/video/PDF input, tool calling, structured output, and search grounding.
 - `muse-spark-1.3-contributor` — the same model with discounted pricing. Selecting this ID permits Meta to use your prompts and completions to train future models.
-- `muse-spark-1.1` — original Muse Spark model, still supported.
+- `muse-spark-1.1` — the default when you omit the model ID.
 
 Both 1.3 IDs work with the Responses, Chat Completions, and Messages APIs. Meta notes that audio understanding in 1.3 is not fully supported and may produce degraded responses.
 
@@ -50,7 +49,7 @@ providers:
 
 The provider accepts compatible [OpenAI provider](/docs/providers/openai/) options. Notable behavior:
 
-- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. When omitted, the model picks its own reasoning depth. Muse Spark does not support `none`; the provider rejects it with a clear error. Reasoning tokens bill at the output rate and count toward the output cap.
+- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. `muse-ember-1.1` and `muse-spark-1.3` also accept `max`. Omit this option to use the [model’s default](https://dev.meta.ai/docs/reasoning). Reasoning tokens bill at the output rate and count toward the output cap.
 - `max_completion_tokens` — caps generation on the chat endpoint (Meta accepts `max_tokens` only as a deprecated alias; if you set it, the provider forwards it as the canonical `max_completion_tokens`). On the [Responses API](#responses-api) the cap is `max_output_tokens`, and the provider maps `max_completion_tokens`/`max_tokens` onto it. When unset, no cap is sent so reasoning can use the full output budget.
 - `temperature` — supported (0–2, API default 1.0). Promptfoo sends its deterministic default of `0` unless you override it.
 - `response_format` — structured output with guaranteed JSON schema matching.
@@ -62,12 +61,7 @@ On Chat Completions and Responses, promptfoo rejects `logprobs`, `n > 1`, `stop`
 
 ### Cost Tracking
 
-Promptfoo computes token cost from Meta's [published pricing](https://dev.meta.ai/docs/pricing-rate-limits), including the discounted rate for cached input:
-
-| Model                              | Input / 1M | Cached input / 1M | Output / 1M |
-| ---------------------------------- | ---------- | ----------------- | ----------- |
-| `muse-spark-1.3`, `muse-spark-1.1` | $1.25      | $0.15             | $4.25       |
-| `muse-spark-1.3-contributor`       | $0.10      | $0.002            | $0.20       |
+Promptfoo estimates token costs from [Meta's pricing](https://dev.meta.ai/docs/pricing-rate-limits), including cached input.
 
 Contributor pricing requires opting into Meta's training data terms by selecting the Contributor model ID. Override token prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` (USD per token) for custom rates. Token cost excludes web-search charges.
 
@@ -84,7 +78,7 @@ providers:
         - type: web_search
 ```
 
-With `web_search`, the model grounds answers in real-time web results with inline citations. Web search bills separately ($2.50 per 1,000 queries) and is not included in promptfoo's computed token cost.
+With `web_search`, the model grounds answers in real-time web results with inline citations. Meta bills web search separately.
 
 ## Messages API
 
@@ -186,5 +180,5 @@ npx promptfoo@latest init --example provider-meta
 ## See Also
 
 - [OpenAI Provider](/docs/providers/openai/) — compatible configuration options
-- [Llama API Provider](/docs/providers/llamaApi.md) — Meta's hosted Llama models
+- [Llama API migration guide](/docs/providers/llamaApi.md)
 - [Meta Model API docs](https://dev.meta.ai/docs/overview) and [pricing](https://dev.meta.ai/docs/pricing-rate-limits)

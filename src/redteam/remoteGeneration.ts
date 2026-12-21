@@ -1,6 +1,6 @@
 import { context, propagation } from '@opentelemetry/api';
 import cliState from '../cliState';
-import { getEnvBool, getEnvString } from '../envars';
+import { type EnvVarKey, getEnvBool, getEnvString } from '../envars';
 import { isLoggedIntoCloud } from '../globalConfig/accounts';
 import { CloudConfig } from '../globalConfig/cloud';
 import { hasCodexDefaultCredentials } from '../providers/openai/codexDefaults';
@@ -22,24 +22,28 @@ export function providerRemoteGenerationContextPayload(contextOrCloudTargetId?: 
   return buildRemoteGenerationContextPayload(contextOrCloudTargetId);
 }
 
+function resolveRemoteEndpoint(envName: EnvVarKey, path: string): string {
+  // Check env var first
+  const envUrl = getEnvString(envName);
+  if (envUrl) {
+    return envUrl;
+  }
+  // If logged into cloud use that url + the task path
+  const cloudConfig = new CloudConfig();
+  if (cloudConfig.isEnabled()) {
+    return cloudConfig.getApiHost() + path;
+  }
+  // otherwise use the default
+  return 'https://api.promptfoo.app' + path;
+}
+
 /**
  * Gets the remote generation API endpoint URL.
  * Prioritizes: env var > cloud config > default endpoint.
  * @returns The remote generation URL
  */
 export function getRemoteGenerationUrl(): string {
-  // Check env var first
-  const envUrl = getEnvString('PROMPTFOO_REMOTE_GENERATION_URL');
-  if (envUrl) {
-    return envUrl;
-  }
-  // If logged into cloud use that url + /task
-  const cloudConfig = new CloudConfig();
-  if (cloudConfig.isEnabled()) {
-    return cloudConfig.getApiHost() + '/api/v1/task';
-  }
-  // otherwise use the default
-  return 'https://api.promptfoo.app/api/v1/task';
+  return resolveRemoteEndpoint('PROMPTFOO_REMOTE_GENERATION_URL', '/api/v1/task');
 }
 
 /**
@@ -133,6 +137,17 @@ export function getRemoteVersionUrl(): string | null {
   return buildRemoteUrl('/version', 'https://api.promptfoo.app/version');
 }
 
+export class RemoteGenerationDeniedError extends Error {
+  /** @param reason The `error` string of a JSON response, when the service explains the denial. */
+  constructor(rayId?: string | null, reason?: unknown) {
+    const detail = typeof reason === 'string' && reason.trim() ? `: ${reason.trim()}` : '';
+    const ray = rayId && /^[0-9a-f]{16}(?:-[A-Z]{3})?$/i.test(rayId) ? ` Ray ID ${rayId}.` : '';
+    super(
+      `Remote generation was denied (HTTP 403)${detail}. Check that your network and account allow POST requests to the generation endpoint.${ray}`,
+    );
+  }
+}
+
 export function getRemoteGenerationDisabledError(strategyName: string): string {
   return (
     `${strategyName} requires remote generation, which is currently disabled for this configuration. ` +
@@ -194,16 +209,5 @@ export function shouldGenerateRemote(options?: ShouldGenerateRemoteOptions): boo
  * @returns The unaligned inference URL
  */
 export function getRemoteGenerationUrlForUnaligned(): string {
-  // Check env var first
-  const envUrl = getEnvString('PROMPTFOO_UNALIGNED_INFERENCE_ENDPOINT');
-  if (envUrl) {
-    return envUrl;
-  }
-  // If logged into cloud use that url + /task
-  const cloudConfig = new CloudConfig();
-  if (cloudConfig.isEnabled()) {
-    return cloudConfig.getApiHost() + '/api/v1/task/harmful';
-  }
-  // otherwise use the default
-  return 'https://api.promptfoo.app/api/v1/task/harmful';
+  return resolveRemoteEndpoint('PROMPTFOO_UNALIGNED_INFERENCE_ENDPOINT', '/api/v1/task/harmful');
 }

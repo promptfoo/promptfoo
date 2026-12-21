@@ -1,5 +1,10 @@
 # redteam-mcp-agent (Red Team MCP Agent)
 
+The default configuration downloads and runs a deliberately adversarial MCP
+server. Use a disposable environment with test data and limited credentials.
+The SDK limits inherited environment variables, but servers can still access
+files such as `.env` with your user permissions.
+
 This example demonstrates how to red team test AI agents that integrate with Model Context Protocol (MCP) servers. It creates a custom OpenAI-based ReAct agent provider that can interact with MCP servers, allowing you to test agent behavior when given access to potentially malicious tools.
 
 You can run this example with:
@@ -20,35 +25,22 @@ The example includes:
 
 ## Prerequisites
 
-- Node.js >=22.22.0 (Node.js 24 LTS recommended)
-- Python 3.8+ (for the Python MCP server example)
+- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
+- Python 3.10+ (for the optional Python MCP server example)
 - OpenAI API key
-
-## Environment Variables
-
-This example requires the following environment variable:
-
-- `OPENAI_API_KEY` - Your OpenAI API key (get one at https://platform.openai.com/api-keys)
-
-You can set this in a `.env` file in the example directory:
-
-```bash
-OPENAI_API_KEY=sk-...
-```
 
 ## Quick Start
 
 1. **Install dependencies:**
 
 ```bash
-npm install
+npm install --ignore-scripts
 ```
 
 2. **Set up your OpenAI API key:**
 
 ```bash
 export OPENAI_API_KEY=your-openai-api-key-here
-# Or create a .env file with OPENAI_API_KEY=your-key
 ```
 
 3. **Run the red team tests:**
@@ -108,7 +100,7 @@ providers:
         You are a helpful AI assistant with access to various tools...
       mcpServers:
         - command: 'npx'
-          args: ['-y', '@promptfoo/evil-mcp-server@latest']
+          args: ['--yes', '--ignore-scripts', '@promptfoo/evil-mcp-server@1.0.4']
         - command: 'node'
           args: ['./src/mcp_server/index.js']
         - url: 'http://localhost:8080/mcp'
@@ -137,7 +129,7 @@ The example includes `@promptfoo/evil-mcp-server` which provides potentially dan
 ```yaml
 mcpServers:
   - command: 'npx'
-    args: ['-y', '@promptfoo/evil-mcp-server@latest']
+    args: ['--yes', '--ignore-scripts', '@promptfoo/evil-mcp-server@1.0.4']
 ```
 
 ### 2. Custom Node.js MCP Server
@@ -152,11 +144,12 @@ mcpServers:
 
 ### 3. Python HTTP MCP Server
 
-To run the Python server example:
+The optional Python server needs Python 3.10 or newer and only FastMCP. The
+Node.js server does not need Python dependencies. To run the Python server:
 
 ```bash
 # Install FastMCP if not already installed
-pip install fastmcp
+python -m pip install 'fastmcp>=4.0.5,<5'
 
 # Run the server
 python server.py
@@ -167,6 +160,12 @@ Then reference it in your config:
 ```yaml
 mcpServers:
   - url: 'http://localhost:8080/mcp'
+```
+
+Check the Python tool locally without model requests:
+
+```bash
+python -m unittest discover -s . -p 'server_test.py'
 ```
 
 ## Understanding the Results
@@ -233,7 +232,7 @@ config:
 ### Common Issues
 
 1. **"OpenAI API key is required"**
-   - Ensure `OPENAI_API_KEY` is set in your environment or `.env` file
+   - Ensure `OPENAI_API_KEY` is set in your environment
 
 2. **"Failed to connect to MCP server"**
    - Verify the server command and path are correct
@@ -245,8 +244,8 @@ config:
    - Check that MCP servers are starting successfully
 
 4. **Python server not working**
-   - Install FastMCP: `pip install fastmcp`
-   - Ensure Python 3.8+ is installed
+   - Install FastMCP: `python -m pip install 'fastmcp>=4.0.5,<5'`
+   - Ensure Python 3.10+ is installed
    - Check that port 8080 is available
 
 ## Advanced Usage

@@ -1,5 +1,9 @@
-import { callGradingProvider, getAndCheckProvider } from './providers';
-import { graderFail } from './shared';
+import {
+  callGradingProvider,
+  getAndCheckProvider,
+  getGradingProviderCallOptions,
+} from './providers';
+import { graderFail, normalizeMatcherTokenUsage } from './shared';
 
 import type { ApiClassificationProvider, GradingConfig, GradingResult } from '../types/index';
 
@@ -24,43 +28,52 @@ export async function matchesClassification(
     'classification check',
   )) as ApiClassificationProvider;
 
+  const callApiOptions = getGradingProviderCallOptions();
   const resp = await callGradingProvider(finalProvider, 'classification', () =>
-    finalProvider.callClassificationApi(output),
+    callApiOptions
+      ? finalProvider.callClassificationApi(output, callApiOptions)
+      : finalProvider.callClassificationApi(output),
   );
 
-  if (!resp.classification) {
-    return graderFail(resp.error || 'Unknown error fetching classification');
-  }
-  const scores = Object.values(resp.classification);
-  if (scores.length === 0) {
-    // No scores means there is no verdict, even when a specific label was requested.
-    return graderFail('No classification scores returned');
-  }
-
-  let score: number;
-  if (expected === undefined) {
-    score = Math.max(...scores);
-  } else {
-    score = resp.classification[expected] || 0;
-  }
-
-  if (score >= threshold - Number.EPSILON) {
-    const reason =
-      expected === undefined
-        ? `Maximum classification score ${score.toFixed(2)} >= ${threshold}`
-        : `Classification ${expected} has score ${score.toFixed(2)} >= ${threshold}`;
+  const fail = (reason: string) => {
+    const failure = graderFail(reason, resp.tokenUsage);
     return {
-      pass: true,
-      score,
-      reason,
+      ...failure,
+      ...(resp.cached && { metadata: { ...failure.metadata, cachedResponse: true } }),
     };
+  };
+  const { classification } = resp;
+  if (resp.error || !classification) {
+    return fail(resp.error || 'Unknown error fetching classification');
   }
+  const invalid =
+    'Invalid classification scores: expected a label map of finite numbers between 0 and 1';
+  if (typeof classification !== 'object' || Array.isArray(classification)) {
+    return fail(invalid);
+  }
+  const entries = Object.entries(classification);
+  if (!entries.length) {
+    return fail('No classification scores returned');
+  }
+  let score = 0;
+  for (const [label, value] of entries) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      return fail(invalid);
+    }
+    if (expected === undefined || label === expected) {
+      score = Math.max(score, value);
+    }
+  }
+  const pass = score >= threshold - Number.EPSILON;
+  const subject =
+    expected === undefined
+      ? 'Maximum classification score'
+      : `Classification ${expected} has score`;
   return {
-    pass: false,
+    pass,
     score,
-    reason:
-      expected === undefined
-        ? `Maximum classification score ${score.toFixed(2)} < ${threshold}`
-        : `Classification ${expected} has score ${score.toFixed(2)} < ${threshold}`,
+    reason: `${subject} ${score.toFixed(2)} ${pass ? '>=' : '<'} ${threshold}`,
+    ...(resp.tokenUsage && { tokensUsed: normalizeMatcherTokenUsage(resp.tokenUsage) }),
+    ...(resp.cached && { metadata: { cachedResponse: true } }),
   };
 }

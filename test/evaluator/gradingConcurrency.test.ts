@@ -1,952 +1,334 @@
-import './setup';
-
-import { randomUUID } from 'crypto';
-
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { clearCache, getCache } from '../../src/cache';
-import { evaluate, runEval } from '../../src/evaluator';
+import { evaluate } from '../../src/evaluator';
+import * as hooks from '../../src/evaluatorHelpers';
+import logger from '../../src/logger';
+import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import {
-  type ApiProvider,
-  type RateLimitRegistryRef,
-  ResultFailureReason,
-  type TestSuite,
-} from '../../src/types/index';
-import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
-import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import telemetry from '../../src/telemetry';
+import { ResultFailureReason } from '../../src/types/index';
+import { createMockProvider } from '../factories/provider';
+import { evaluateSuite, toPrompt } from './helpers';
 
-describeEvaluator('evaluator grading concurrency', () => {
-  it('schedules model-graded assertion provider calls through the rate limit registry', async () => {
-    const abortController = new AbortController();
-    const execute = vi.fn(async (_provider: ApiProvider, callFn: () => Promise<unknown>) =>
-      callFn(),
+import type { ApiProvider, Assertion, TestSuite } from '../../src/types/index';
+
+beforeAll(() => runDbMigrations());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await clearCache();
+});
+
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+const serial = { maxConcurrency: 1 };
+const topics = ['alpha', 'beta'];
+const success = (reason = 'ok') => ({ output: JSON.stringify({ pass: true, score: 1, reason }) });
+
+function suite(assert: Assertion[], options: Partial<TestSuite> = {}): TestSuite {
+  return {
+    providers: [
+      createMockProvider({ id: 'target', callApi: async (prompt) => ({ output: prompt }) }),
+    ],
+    prompts: [toPrompt('{{topic}}')],
+    tests: topics.map((topic) => ({ vars: { topic }, assert })),
+    ...options,
+  };
+}
+
+function rubric(provider: ApiProvider): Assertion {
+  return { type: 'llm-rubric', value: 'valid', provider };
+}
+
+it('drains asynchronous judges by id across rows and nested assertions', async () => {
+  const order: string[] = [];
+  const info = vi.spyOn(logger, 'info');
+  const assertion = (id: string) =>
+    rubric(
+      createMockProvider({
+        id,
+        callApi: async (_prompt, ctx) => {
+          const reason = id + ':' + ctx?.vars.output;
+          order.push(reason);
+          await tick();
+          return success(reason);
+        },
+      }),
     );
-    const rateLimitRegistry = {
-      execute,
-      dispose: vi.fn(),
-    } as RateLimitRegistryRef;
-    const targetProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Test response',
-        tokenUsage: createEmptyTokenUsage(),
-      }),
-    };
-    const gradingProvider: ApiProvider = {
-      id: vi.fn().mockReturnValue('grading-provider'),
-      callApi: vi.fn().mockResolvedValue({
-        output: JSON.stringify({ pass: true, reason: 'Scheduled grading passed' }),
-        tokenUsage: createEmptyTokenUsage(),
-      }),
-    };
-
-    const results = await runEval({
-      delay: 0,
-      testIdx: 0,
-      promptIdx: 0,
-      repeatIndex: 0,
-      isRedteam: false,
-      provider: targetProvider,
-      prompt: { raw: 'Test prompt', label: 'test-label' },
-      test: {
-        assert: [
-          {
-            type: 'llm-rubric',
-            value: 'Output should be valid',
-            provider: gradingProvider,
-          },
-        ],
+  const judges = (): Assertion[] => [
+    {
+      ...assertion('one'),
+      // With parallel assertion dispatch the second judge can run before this input is ready.
+      transform: async (answer) => {
+        await tick();
+        return answer;
       },
-      conversations: {},
-      registers: {},
-      abortSignal: abortController.signal,
-      rateLimitRegistry,
-    });
-
-    expect(results[0].success).toBe(true);
-    expect(execute).toHaveBeenCalledTimes(2);
-    expect(execute.mock.calls.map(([provider]) => provider.id())).toEqual([
-      'target-provider',
-      'grading-provider',
-    ]);
-    expect(gradingProvider.callApi).toHaveBeenCalledWith(
-      expect.stringContaining('Output should be valid'),
-      expect.objectContaining({
-        prompt: { raw: expect.any(String), label: 'llm-rubric' },
-        vars: expect.objectContaining({
-          output: 'Test response',
-          rubric: 'Output should be valid',
-        }),
-      }),
-      { abortSignal: abortController.signal },
-    );
-  });
-
-  it('groups model-graded assertion calls by provider id when maxConcurrency is 1', async () => {
-    const callOrder: string[] = [];
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judgeOne: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge-one'),
-      callApi: vi.fn(async () => {
-        callOrder.push('judge-one');
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'judge one passed' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const judgeTwo: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge-two'),
-      callApi: vi.fn(async () => {
-        callOrder.push('judge-two');
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'judge two passed' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
+    },
+    assertion('two'),
+  ];
+  const saved = vi.spyOn(Eval.prototype, 'addResult');
+  const result = await evaluateSuite(
+    suite([], {
       tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [
-            { type: 'llm-rubric', value: 'Judge alpha one', provider: judgeOne },
-            { type: 'llm-rubric', value: 'Judge alpha two', provider: judgeTwo },
-          ],
-        },
-        {
-          vars: { topic: 'beta' },
-          assert: [
-            { type: 'llm-rubric', value: 'Judge beta one', provider: judgeOne },
-            { type: 'llm-rubric', value: 'Judge beta two', provider: judgeTwo },
-          ],
-        },
+        { vars: { topic: 'alpha' }, assert: judges() },
+        { vars: { topic: 'beta' }, assert: [{ type: 'assert-set', assert: judges() }] },
+        { vars: { topic: 'gamma' }, assert: [judges()[0]] },
       ],
-    };
+    }),
+    serial,
+  );
+  expect(result.getStats().successes).toBe(3);
+  expect(order).toEqual(['one:alpha', 'one:beta', 'one:gamma', 'two:alpha', 'two:beta']);
+  expect(saved.mock.calls.map(([row]) => row.testIdx)).toEqual([0, 1, 2]);
+  const betaGrades = [{ reason: 'one:beta' }, { reason: 'two:beta' }];
+  expect(await result.getResults()).toMatchObject([
+    {
+      testCase: { vars: { topic: 'alpha' } },
+      gradingResult: { componentResults: [{ reason: 'one:alpha' }, { reason: 'two:alpha' }] },
+    },
+    {
+      testCase: { vars: { topic: 'beta' } },
+      gradingResult: { componentResults: [{ componentResults: betaGrades }, ...betaGrades] },
+    },
+    {
+      testCase: { vars: { topic: 'gamma' } },
+      gradingResult: { componentResults: [{ reason: 'one:gamma' }] },
+    },
+  ]);
+  expect(info).toHaveBeenCalledWith(expect.stringContaining('Grouping model-graded'));
+});
 
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(2);
-    expect(callOrder).toEqual(['judge-one', 'judge-one', 'judge-two', 'judge-two']);
-  });
-
-  it('keeps model-graded assertions row-first when prompts use _conversation', async () => {
-    const callOrder: string[] = [];
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => {
-        const topic = prompt.endsWith('Current: alpha') ? 'alpha' : 'beta';
-        callOrder.push(`target:${topic}`);
-        return {
-          output: `Target output for ${topic}`,
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => {
-        callOrder.push('judge');
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'judge passed' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [
-        toPrompt(
-          '{% for turn in _conversation %}{{ turn.input }} => {{ turn.output }}\n{% endfor %}Current: {{topic}}',
-        ),
-      ],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-        {
-          vars: { topic: 'beta' },
-          assert: [{ type: 'llm-rubric', value: 'Judge beta', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(2);
-    expect(callOrder).toEqual(['target:alpha', 'judge', 'target:beta', 'judge']);
-  });
-
-  it('records deferred model-graded provider failures as row errors when maxConcurrency is 1', async () => {
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async (prompt: string) => {
-        if (prompt.includes('Judge alpha')) {
-          throw new Error('grader exploded');
-        }
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'judge passed' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-        {
-          vars: { topic: 'beta' },
-          assert: [{ type: 'llm-rubric', value: 'Judge beta', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-    const summary = await evalRecord.toEvaluateSummary();
-
-    const failedResult = summary.results.find((result) => result.vars.topic === 'alpha');
-    expect(summary.stats.errors).toBe(1);
-    expect(summary.stats.successes).toBe(1);
-    expect(summary.results).toHaveLength(2);
-    expect(failedResult?.failureReason).toBe(ResultFailureReason.ERROR);
-    expect(failedResult?.error).toContain('grader exploded');
-  });
-
-  it('stops grouped serial evals after a non-transient target status', async () => {
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        metadata: {
-          http: {
-            status: 403,
-            statusText: 'Forbidden',
-          },
-        },
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => ({
-        output: JSON.stringify({ pass: true, score: 1, reason: 'judge passed' }),
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-        {
-          vars: { topic: 'beta' },
-          assert: [{ type: 'llm-rubric', value: 'Judge beta', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(provider.callApi).toHaveBeenCalledTimes(1);
-    expect(judge.callApi).toHaveBeenCalledTimes(1);
-    expect(summary.results).toHaveLength(1);
-    expect(summary.results[0].vars.topic).toBe('alpha');
-  });
-
-  it('groups model-graded assert-set children by provider id when maxConcurrency is 1', async () => {
-    const callOrder: string[] = [];
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judgeOne: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge-one'),
-      callApi: vi.fn(async () => {
-        callOrder.push('judge-one');
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'judge one passed' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const judgeTwo: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge-two'),
-      callApi: vi.fn(async () => {
-        callOrder.push('judge-two');
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'judge two passed' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [
-            {
-              type: 'assert-set',
-              assert: [
-                { type: 'llm-rubric', value: 'Judge alpha one', provider: judgeOne },
-                { type: 'llm-rubric', value: 'Judge alpha two', provider: judgeTwo },
-              ],
-            },
-          ],
-        },
-        {
-          vars: { topic: 'beta' },
-          assert: [
-            {
-              type: 'assert-set',
-              assert: [
-                { type: 'llm-rubric', value: 'Judge beta one', provider: judgeOne },
-                { type: 'llm-rubric', value: 'Judge beta two', provider: judgeTwo },
-              ],
-            },
-          ],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(2);
-    expect(callOrder).toEqual(['judge-one', 'judge-one', 'judge-two', 'judge-two']);
-  });
-
-  it('keeps multi-call model-graded assertions grouped by provider id when maxConcurrency is 1', async () => {
-    const callOrder: string[] = [];
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const createJudge = (id: string): ApiProvider => ({
-      id: vi.fn().mockReturnValue(id),
-      callApi: vi.fn(async (_prompt: string, context?: { prompt?: { label?: string } }) => {
-        const label = context?.prompt?.label ?? 'unknown';
-        callOrder.push(`${id}:${label}`);
-
+it('drains all steps and scoring calls on one G-Eval judge before loading the next', async () => {
+  const order: string[] = [];
+  const assertions: Assertion[] = ['one', 'two'].map((id) => ({
+    type: 'g-eval',
+    value: 'clarity',
+    provider: createMockProvider({
+      id,
+      callApi: async (_prompt, ctx) => {
+        const label = ctx?.prompt.label;
+        order.push(id + ':' + label);
         return {
           output:
-            label === 'g-eval-steps'
-              ? JSON.stringify({ steps: ['Check the answer'] })
-              : JSON.stringify({ score: 10, reason: 'passed' }),
-          tokenUsage: createEmptyTokenUsage(),
+            label === 'g-eval-steps' ? '{"steps":["check clarity"]}' : '{"score":10,"reason":"ok"}',
         };
-      }),
-    });
-    const judgeOne = createJudge('judge-one');
-    const judgeTwo = createJudge('judge-two');
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [
-            { type: 'g-eval', value: 'Judge alpha one', provider: judgeOne },
-            { type: 'g-eval', value: 'Judge alpha two', provider: judgeTwo },
-          ],
-        },
-        {
-          vars: { topic: 'beta' },
-          assert: [
-            { type: 'g-eval', value: 'Judge beta one', provider: judgeOne },
-            { type: 'g-eval', value: 'Judge beta two', provider: judgeTwo },
-          ],
-        },
-      ],
-    };
+      },
+    }),
+  }));
+  const result = await evaluateSuite(suite(assertions), serial);
+  expect(result.getStats().successes).toBe(2);
+  expect(order).toEqual([
+    'one:g-eval-steps',
+    'one:g-eval-steps',
+    'one:g-eval',
+    'one:g-eval',
+    'two:g-eval-steps',
+    'two:g-eval-steps',
+    'two:g-eval',
+    'two:g-eval',
+  ]);
+});
 
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(2);
-    expect(callOrder).toEqual([
-      'judge-one:g-eval-steps',
-      'judge-one:g-eval-steps',
-      'judge-one:g-eval',
-      'judge-one:g-eval',
-      'judge-two:g-eval-steps',
-      'judge-two:g-eval-steps',
-      'judge-two:g-eval',
-      'judge-two:g-eval',
-    ]);
+it('finishes grading each conversation turn before invoking the next', async () => {
+  const order: string[] = [];
+  const info = vi.spyOn(logger, 'info');
+  const target = createMockProvider({
+    id: 'target',
+    callApi: async (prompt) => {
+      order.push(prompt);
+      return { output: 'previous answer' };
+    },
   });
-
-  it('isolates deferred grading cache entries by repeat index', async () => {
-    await clearCache();
-
-    const provider: ApiProvider = {
-      id: () => 'mock-provider',
-      callApi: vi.fn().mockResolvedValue({
-        cached: false,
-        output: 'target output',
-        tokenUsage: createEmptyTokenUsage(),
-      }),
-    };
-
-    let gradingCacheMissCount = 0;
-    const gradingProvider: ApiProvider = {
-      id: () => 'grading-provider',
-      callApi: vi.fn().mockImplementation(async () => {
-        const cache = getCache();
-        const cachedOutput = await cache.get<string>('deferred-grading-key');
-        if (cachedOutput) {
-          return {
-            cached: true,
-            output: cachedOutput,
-            tokenUsage: createEmptyTokenUsage(),
-          };
-        }
-
-        gradingCacheMissCount += 1;
-        const output = JSON.stringify({
-          pass: true,
-          reason: `grader-repeat-${gradingCacheMissCount}`,
-          score: 1,
-        });
-        await cache.set('deferred-grading-key', output);
-        return {
-          cached: false,
-          output,
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          assert: [{ type: 'llm-rubric', value: 'Output should pass', provider: gradingProvider }],
-        },
-      ],
-    };
-
-    const firstEval = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, firstEval, { maxConcurrency: 1, repeat: 2 });
-
-    expect(gradingCacheMissCount).toBe(2);
-
-    const secondEval = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, secondEval, { maxConcurrency: 1, repeat: 2 });
-
-    expect(gradingCacheMissCount).toBe(2);
-    expect(gradingProvider.callApi).toHaveBeenCalledTimes(4);
+  const judge = createMockProvider({
+    id: 'judge',
+    callApi: async () => {
+      order.push('judge');
+      return success();
+    },
   });
+  const result = await evaluateSuite(
+    suite([rubric(judge)], {
+      providers: [target],
+      prompts: [toPrompt('{% for turn in _conversation %}{{turn.output}} {% endfor %}{{topic}}')],
+    }),
+    serial,
+  );
+  expect(result.getStats().successes).toBe(2);
+  expect(order).toEqual(['alpha', 'judge', 'previous answer beta', 'judge']);
+  expect(info).toHaveBeenCalledWith(expect.stringMatching(/grouping disabled.*conversation/));
+});
 
-  it('serializes async assert-set judges when provider call queue is active', async () => {
-    // Regression: without forcing assertion concurrency to 1 when the grouping
-    // queue is active, async graders inside an assert-set would interleave
-    // judges across rows (judge-one row1, judge-two row1, judge-one row2, ...)
-    // and defeat the single-judge-drain guarantee.
-    const callOrder: string[] = [];
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const makeAsyncJudge = (id: string): ApiProvider => ({
-      id: vi.fn().mockReturnValue(id),
-      callApi: vi.fn(async () => {
-        // Intentionally yield through both microtask and macrotask queues so
-        // this regression test can expose the cross-row interleaving that
-        // assertion concurrency caused.
-        await Promise.resolve();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        callOrder.push(id);
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: `${id} passed` }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    });
-    const judgeOne = makeAsyncJudge('judge-one');
-    const judgeTwo = makeAsyncJudge('judge-two');
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [
-            {
-              type: 'assert-set',
-              assert: [
-                { type: 'llm-rubric', value: 'Judge alpha one', provider: judgeOne },
-                { type: 'llm-rubric', value: 'Judge alpha two', provider: judgeTwo },
-              ],
-            },
-          ],
-        },
-        {
-          vars: { topic: 'beta' },
-          assert: [
-            {
-              type: 'assert-set',
-              assert: [
-                { type: 'llm-rubric', value: 'Judge beta one', provider: judgeOne },
-                { type: 'llm-rubric', value: 'Judge beta two', provider: judgeTwo },
-              ],
-            },
-          ],
-        },
-        {
-          vars: { topic: 'gamma' },
-          assert: [
-            {
-              type: 'assert-set',
-              assert: [
-                { type: 'llm-rubric', value: 'Judge gamma one', provider: judgeOne },
-                { type: 'llm-rubric', value: 'Judge gamma two', provider: judgeTwo },
-              ],
-            },
-          ],
-        },
-      ],
-    };
+it('skips the model grouping announcement for local assertions', async () => {
+  const info = vi.spyOn(logger, 'info');
+  await evaluateSuite(suite([{ type: 'contains', value: 'a' }]), serial);
+  expect(info).not.toHaveBeenCalledWith(expect.stringContaining('Grouping model-graded'));
+});
 
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(summary.stats.successes).toBe(3);
-    expect(callOrder).toEqual([
-      'judge-one',
-      'judge-one',
-      'judge-one',
-      'judge-two',
-      'judge-two',
-      'judge-two',
-    ]);
+it('runs sibling assertions concurrently when grouping is disabled', async () => {
+  const events: string[] = [];
+  const grader = createMockProvider({
+    id: 'judge',
+    callApi: async () => {
+      events.push('start');
+      await tick();
+      events.push('end');
+      return success();
+    },
   });
-
-  it('does not log error-level message when deferred grading is aborted', async () => {
-    const { default: logger } = await import('../../src/logger');
-    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    const abortController = new AbortController();
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => {
-        abortController.abort();
-        const abortError = new Error('Aborted');
-        abortError.name = 'AbortError';
-        throw abortError;
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {
-      maxConcurrency: 1,
-      abortSignal: abortController.signal,
-    });
-
-    const gradingErrorLogs = errorSpy.mock.calls.filter(
-      ([message]) => typeof message === 'string' && message.includes('Assertion grading failed'),
-    );
-    expect(gradingErrorLogs).toHaveLength(0);
-
-    const failedResult = (await evalRecord.toEvaluateSummary()).results.find(
-      (result) => result.vars.topic === 'alpha',
-    );
-    expect(failedResult?.error).toMatch(/^Aborted: /);
-
-    errorSpy.mockRestore();
+  await evaluateSuite(suite([], { tests: [{ assert: [rubric(grader), rubric(grader)] }] }), {
+    maxConcurrency: 5,
   });
+  expect(events).toEqual(['start', 'start', 'end', 'end']);
+});
 
-  it('suppresses the error log when deferred grading throws AbortException under abort', async () => {
-    const { default: logger } = await import('../../src/logger');
-    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    const abortController = new AbortController();
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => {
-        abortController.abort();
-        const abortException = new Error('Python provider cancelled');
-        abortException.name = 'AbortException';
-        throw abortException;
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {
-      maxConcurrency: 1,
-      abortSignal: abortController.signal,
-    });
-
-    const gradingErrorLogs = errorSpy.mock.calls.filter(
-      ([message]) => typeof message === 'string' && message.includes('Assertion grading failed'),
-    );
-    expect(gradingErrorLogs).toHaveLength(0);
-
-    errorSpy.mockRestore();
+it('flushes the completed target row and its usage before stopping on HTTP 403', async () => {
+  const target = createMockProvider({
+    id: 'target',
+    response: {
+      output: 'answer',
+      metadata: { http: { status: 403, statusText: 'Forbidden' } },
+      tokenUsage: { prompt: 7, total: 7, numRequests: 1 },
+    },
   });
-
-  it('still logs error-level when abort-shaped error fires WITHOUT an aborted signal', async () => {
-    // Regression guard: third-party SDKs sometimes surface unrelated cancellation
-    // as AbortError. If the evaluator's abort signal is NOT tripped, these are
-    // real bugs and must still surface at error level.
-    const { default: logger } = await import('../../src/logger');
-    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => {
-        const sdkAbortLookalike = new Error('fetch aborted by keepalive');
-        sdkAbortLookalike.name = 'AbortError';
-        throw sdkAbortLookalike;
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-
-    const gradingErrorLogs = errorSpy.mock.calls.filter(
-      ([message]) => typeof message === 'string' && message.includes('Assertion grading failed'),
-    );
-    expect(gradingErrorLogs.length).toBeGreaterThanOrEqual(1);
-
-    const summary = await evalRecord.toEvaluateSummary();
-    expect(summary.stats.errors).toBe(1);
-    expect(summary.results[0].failureReason).toBe(ResultFailureReason.ERROR);
-    expect(summary.results[0].error).not.toMatch(/^Aborted: /);
-
-    errorSpy.mockRestore();
-  });
-
-  it('still logs error when a non-abort-shaped error fires during an unrelated abort', async () => {
-    // Regression guard: if abort is in flight but the caught error is a real
-    // bug (SyntaxError, TypeError, etc.), we must not silently suppress it.
-    const { default: logger } = await import('../../src/logger');
-    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
-
-    const abortController = new AbortController();
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => {
-        abortController.abort();
-        throw new SyntaxError('Unexpected token in grader output');
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, {
-      maxConcurrency: 1,
-      abortSignal: abortController.signal,
-    });
-
-    const gradingErrorLogs = errorSpy.mock.calls.filter(
-      ([message]) => typeof message === 'string' && message.includes('Assertion grading failed'),
-    );
-    expect(gradingErrorLogs.length).toBeGreaterThanOrEqual(1);
-
-    errorSpy.mockRestore();
-  });
-
-  it('logs grouping-active info when serial eval contains model-graded assertions', async () => {
-    const { default: logger } = await import('../../src/logger');
-    const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => ({
-        output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-
-    const groupingLogs = infoSpy.mock.calls.filter(
-      ([message]) =>
-        typeof message === 'string' &&
-        message.includes('Grouping model-graded assertions by provider'),
-    );
-    expect(groupingLogs).toHaveLength(1);
-
-    infoSpy.mockRestore();
-  });
-
-  it('does not log grouping info when there are no model-graded assertions', async () => {
-    const { default: logger } = await import('../../src/logger');
-    const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt {{topic}}')],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'contains', value: 'Target' }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-
-    const groupingLogs = infoSpy.mock.calls.filter(
-      ([message]) =>
-        typeof message === 'string' &&
-        (message.includes('Grouping model-graded assertions by provider') ||
-          message.includes('Serial grading grouping disabled')),
-    );
-    expect(groupingLogs).toHaveLength(0);
-
-    infoSpy.mockRestore();
-  });
-
-  it('logs grouping-disabled reason when conversation var forces per-row ordering', async () => {
-    const { default: logger } = await import('../../src/logger');
-    const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => logger);
-
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async () => ({
-        output: 'Target output',
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => ({
-        output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [
-        toPrompt('{% for turn in _conversation %}{{ turn.input }}{% endfor %}Current: {{topic}}'),
-      ],
-      tests: [
-        {
-          vars: { topic: 'alpha' },
-          assert: [{ type: 'llm-rubric', value: 'Judge alpha', provider: judge }],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 1 });
-
-    const disabledLogs = infoSpy.mock.calls.filter(
-      ([message]) =>
-        typeof message === 'string' &&
-        message.includes('Serial grading grouping disabled') &&
-        message.includes('conversation variables'),
-    );
-    expect(disabledLogs).toHaveLength(1);
-
-    infoSpy.mockRestore();
-  });
-
-  it('keeps parallel assertion dispatch when the grouping queue is NOT active', async () => {
-    // Regression guard for the `? 1 : ASSERTIONS_MAX_CONCURRENCY` ternary in
-    // runAssertions. Without the queue present (non-deferred concurrent eval),
-    // per-test assertions must still fan out so we don't silently 3x-throttle
-    // normal eval users.
-    let inFlight = 0;
-    let maxInFlight = 0;
-    const provider: ApiProvider = {
-      id: vi.fn().mockReturnValue('target-provider'),
-      callApi: vi.fn(async (prompt: string) => ({
-        output: `Target output for ${prompt}`,
-        tokenUsage: createEmptyTokenUsage(),
-      })),
-    };
-    // Concurrency barrier: hold every in-flight judge until at least two have
-    // started, then release all of them together. This makes maxInFlight
-    // observation independent of wall-clock pacing.
-    let releaseHold: (() => void) | undefined;
-    const holdPromise = new Promise<void>((resolve) => {
-      releaseHold = resolve;
-    });
-    const judge: ApiProvider = {
-      id: vi.fn().mockReturnValue('judge'),
-      callApi: vi.fn(async () => {
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        if (inFlight >= 2) {
-          releaseHold?.();
-        }
-        let resolveFallback!: () => void;
-        const fallback = new Promise<void>((r) => {
-          resolveFallback = r;
-        });
-        const fallbackHandle = setTimeout(() => resolveFallback(), 100);
-        try {
-          await Promise.race([holdPromise, fallback]);
-        } finally {
-          clearTimeout(fallbackHandle);
-        }
-        inFlight -= 1;
-        return {
-          output: JSON.stringify({ pass: true, score: 1, reason: 'ok' }),
-          tokenUsage: createEmptyTokenUsage(),
-        };
-      }),
-    };
-    const testSuite: TestSuite = {
-      providers: [provider],
-      prompts: [toPrompt('Test prompt')],
-      tests: [
-        {
-          assert: [
-            { type: 'llm-rubric', value: 'Judge one', provider: judge },
-            { type: 'llm-rubric', value: 'Judge two', provider: judge },
-            { type: 'llm-rubric', value: 'Judge three', provider: judge },
-          ],
-        },
-      ],
-    };
-
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-    // maxConcurrency > 1 takes the non-grouped path where the queue is absent.
-    await evaluate(testSuite, evalRecord, { maxConcurrency: 5 });
-
-    expect(inFlight).toBe(0);
-    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+  const judge = createMockProvider({ id: 'judge', response: success() });
+  const result = await evaluateSuite(suite([rubric(judge)], { providers: [target] }), serial);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(judge.callApi).toHaveBeenCalledOnce();
+  expect(await result.getResults()).toMatchObject([
+    { testCase: { vars: { topic: 'alpha' } }, success: true },
+  ]);
+  expect(result.prompts[0].metrics).toMatchObject({
+    testPassCount: 1,
+    tokenUsage: { prompt: 7, numRequests: 1 },
   });
 });
+
+it('replays each deferred grade from its own repeat cache', async () => {
+  let misses = 0;
+  const judge = createMockProvider({
+    id: 'judge',
+    callApi: async () => {
+      const cache = getCache();
+      let output = await cache.get<string>('repeat-grade');
+      if (!output) {
+        output = success('answer ' + ++misses).output;
+        await cache.set('repeat-grade', output);
+      }
+      return { output };
+    },
+  });
+  const input = suite([], { tests: [{ assert: [rubric(judge)] }] });
+  for (const phase of ['compute', 'replay']) {
+    const result = await evaluateSuite(input, { ...serial, repeat: 2, cache: true });
+    const reasons = (await result.getResults()).map(
+      (row) => row.gradingResult?.componentResults?.[0].reason,
+    );
+    expect(reasons, phase).toEqual(['answer 1', 'answer 2']);
+  }
+  expect(misses).toBe(2);
+});
+
+it('keeps an ordinary grader failure on its original row and still grades its sibling', async () => {
+  const grader = createMockProvider({
+    id: 'judge',
+    callApi: async (_prompt, ctx) => {
+      if (ctx?.vars.output === 'alpha') {
+        throw new Error('grader exploded');
+      }
+      return success();
+    },
+  });
+  const record = await evaluateSuite(suite([rubric(grader)]), serial);
+  const { stats, results } = await record.toEvaluateSummary();
+  expect(stats).toMatchObject({ errors: 1, successes: 1 });
+  expect(results).toMatchObject([
+    {
+      vars: { topic: 'alpha' },
+      failureReason: ResultFailureReason.ERROR,
+      error: expect.stringContaining('grader exploded'),
+    },
+    { vars: { topic: 'beta' }, success: true },
+  ]);
+});
+
+it.each([
+  ['AbortError', true, true],
+  ['AbortException', true, true],
+  ['AbortError', false, false],
+  ['SyntaxError', true, false],
+] as const)(
+  'classifies %s from a judge when the caller cancelled=%s',
+  async (name, cancel, aborted) => {
+    const error = vi.spyOn(logger, 'error');
+    const controller = new AbortController();
+    const judge = createMockProvider({
+      id: 'judge',
+      callApi: async () => {
+        if (cancel) {
+          controller.abort();
+        }
+        throw Object.assign(new Error('judge failed'), { name });
+      },
+    });
+    const record = await evaluateSuite(suite([], { tests: [{ assert: [rubric(judge)] }] }), {
+      ...serial,
+      abortSignal: controller.signal,
+    });
+    const [row] = await record.getResults();
+    expect(row.failureReason).toBe(ResultFailureReason.ERROR);
+    expect(row.error).toContain('judge failed');
+    expect(row.error?.startsWith('Aborted:')).toBe(aborted);
+    const logged = error.mock.calls.some(([text]) =>
+      String(text).includes('Assertion grading failed'),
+    );
+    expect(logged).toBe(!aborted);
+  },
+);
+
+it.each(['grouped', 'serial', 'concurrent'])(
+  'preserves interruption in the last %s embedding grade and suppresses completion signals',
+  async (mode) => {
+    const controller = new AbortController();
+    const error = vi.spyOn(logger, 'error');
+    const provider = createMockProvider({
+      id: 'embedding',
+      supportsEmbeddingCancellation: true,
+      callEmbeddingApi: async (
+        _input: string,
+        _ctx?: unknown,
+        opts?: { abortSignal?: AbortSignal },
+      ) => {
+        controller.abort(new Error('custom embedding shutdown'));
+        opts?.abortSignal?.throwIfAborted();
+        throw new Error('missing signal');
+      },
+    });
+    const input = suite([], {
+      tests: [
+        {
+          vars: { topic: 'alpha' },
+          options: { runSerially: mode === 'serial' },
+          assert: [{ type: 'similar', value: 'expected', provider }],
+        },
+      ],
+      extensions: ['file://hook.js'],
+    });
+    const hook = vi
+      .spyOn(hooks, 'runExtensionHook')
+      .mockImplementation(async (_extensions, _name, ctx) => ctx);
+    const events = vi.spyOn(telemetry, 'record');
+    const record = await Eval.create({}, input.prompts);
+    const save = vi.spyOn(record, 'save');
+    await evaluate(input, record, {
+      maxConcurrency: mode === 'grouped' ? 1 : 2,
+      abortSignal: controller.signal,
+    });
+    expect(await record.getResults()).toMatchObject([
+      { error: 'Aborted: custom embedding shutdown', response: { output: 'alpha' } },
+    ]);
+    const calls = hook.mock.calls.map((call) => call[1]);
+    expect(calls).toContain('beforeAll');
+    expect(calls).not.toContain('afterAll');
+    expect(events.mock.calls.map((call) => call[0])).not.toContain('eval_ran');
+    expect(save).not.toHaveBeenCalled();
+    expect(error.mock.calls.flat().join()).not.toContain('Assertion grading failed');
+  },
+);

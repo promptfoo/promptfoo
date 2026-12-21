@@ -1,3 +1,4 @@
+import { getProviderEditorType } from '@app/pages/redteam/setup/components/Targets/providerCatalog';
 // Import Prism for syntax highlighting in provider configurations
 import '@app/lib/prism';
 import '@app/pages/redteam/setup/components/Targets/syntax-highlighting.css';
@@ -35,7 +36,7 @@ export default function AddProviderDialog({
   const [step, setStep] = useState<'select' | 'configure'>('select');
   const [provider, setProvider] = useState<ProviderOptions | undefined>(initialProvider);
   const [providerType, setProviderType] = useState<string | undefined>(
-    initialProvider ? getProviderTypeFromId(initialProvider.id) : undefined,
+    initialProvider ? getProviderTypeFromId(initialProvider.id, initialProvider.config) : undefined,
   );
   const [error, setError] = useState<string | null>(null);
   const [shouldValidate, setShouldValidate] = useState(false);
@@ -55,12 +56,10 @@ export default function AddProviderDialog({
     if (open) {
       if (initialProvider) {
         setProvider(initialProvider);
-        setProviderType(getProviderTypeFromId(initialProvider.id));
+        setProviderType(getProviderTypeFromId(initialProvider.id, initialProvider.config));
         setStep('configure');
       } else {
-        // Use placeholder ID to prevent ProviderTypeSelector from auto-selecting HTTP
-        // The empty string is falsy and triggers the default, so use a truthy placeholder
-        setProvider({ id: '__selecting__', config: {} } as ProviderOptions);
+        setProvider(undefined);
         setProviderType(undefined);
         setStep('select');
       }
@@ -70,16 +69,12 @@ export default function AddProviderDialog({
   }, [open, initialProvider]);
 
   const handleProviderTypeSelect = (newProvider: ProviderOptions, type: string) => {
-    // Only move to configure step if user has made an explicit selection
-    // (not when ProviderTypeSelector auto-sets a default or we're using placeholder)
-    if (newProvider.id && newProvider.id !== '' && newProvider.id !== '__selecting__') {
-      validateRef.current = null;
-      setError(null);
-      setShouldValidate(false);
-      setProvider(newProvider);
-      setProviderType(type);
-      setStep('configure');
-    }
+    validateRef.current = null;
+    setError(null);
+    setShouldValidate(false);
+    setProvider(newProvider);
+    setProviderType(type);
+    setStep('configure');
   };
 
   const handleSave = () => {
@@ -100,13 +95,6 @@ export default function AddProviderDialog({
     } else {
       onClose();
     }
-  };
-
-  const getDisabledTooltip = () => {
-    if (error) {
-      return error;
-    }
-    return undefined;
   };
 
   return (
@@ -146,11 +134,7 @@ export default function AddProviderDialog({
               <div className="w-full">
                 <ProviderTypeSelector
                   provider={provider as RedteamProviderOptions | undefined}
-                  setProvider={
-                    handleProviderTypeSelect as (
-                      provider: RedteamProviderOptions | undefined,
-                    ) => void
-                  }
+                  setProvider={handleProviderTypeSelect}
                   providerType={providerType}
                 />
               </div>
@@ -182,9 +166,9 @@ export default function AddProviderDialog({
                     </Button>
                   </div>
                 </TooltipTrigger>
-                {getDisabledTooltip() && (
+                {error && (
                   <TooltipContent>
-                    <p>{getDisabledTooltip()}</p>
+                    <p>{error}</p>
                   </TooltipContent>
                 )}
               </Tooltip>
@@ -196,105 +180,9 @@ export default function AddProviderDialog({
   );
 }
 
-export function getProviderTypeFromId(id: string | undefined): string | undefined {
-  if (!id || typeof id !== 'string') {
-    return undefined;
-  }
-
-  if (id === 'openai:codex-security' || id.startsWith('openai:codex-security:')) {
-    return 'codex-security';
-  }
-  if (id.startsWith('openai:')) {
-    return 'openai';
-  }
-  if (id.startsWith('anthropic:')) {
-    return 'anthropic';
-  }
-  if (id.startsWith('bedrock:')) {
-    return 'bedrock';
-  }
-  if (id.startsWith('bedrock-agent:')) {
-    return 'bedrock-agent';
-  }
-  if (id.startsWith('azure:')) {
-    return 'azure';
-  }
-  if (id.startsWith('vertex:')) {
-    return 'vertex';
-  }
-  if (id.startsWith('google:')) {
-    return 'google';
-  }
-  if (id.startsWith('mistral:')) {
-    return 'mistral';
-  }
-  if (id.startsWith('openrouter:')) {
-    return 'openrouter';
-  }
-  if (id.startsWith('groq:')) {
-    return 'groq';
-  }
-  if (id.startsWith('deepseek:')) {
-    return 'deepseek';
-  }
-  if (id.startsWith('perplexity:')) {
-    return 'perplexity';
-  }
-  if (id === 'openinterpreter' || id.startsWith('openinterpreter:')) {
-    return 'openinterpreter';
-  }
-  if (id === 'http') {
-    return 'http';
-  }
-  if (id === 'websocket') {
-    return 'websocket';
-  }
-  if (id === 'browser') {
-    return 'browser';
-  }
-  if (id === 'mcp') {
-    return 'mcp';
-  }
-  if (id.startsWith('exec:')) {
-    return 'exec';
-  }
-  if (id.startsWith('file://')) {
-    if (id.includes('.py')) {
-      return 'python';
-    }
-    if (id.includes('.js')) {
-      return 'javascript';
-    }
-    if (id.includes('.go')) {
-      return 'go';
-    }
-    // Check for agent frameworks
-    if (id.includes('langchain')) {
-      return 'langchain';
-    }
-    if (id.includes('autogen')) {
-      return 'autogen';
-    }
-    if (id.includes('crewai')) {
-      return 'crewai';
-    }
-    if (id.includes('llamaindex')) {
-      return 'llamaindex';
-    }
-    if (id.includes('langgraph')) {
-      return 'langgraph';
-    }
-    if (id.includes('openai_agents') || id.includes('openai-agents')) {
-      return 'openai-agents-sdk';
-    }
-    if (id.includes('pydantic_ai') || id.includes('pydantic-ai')) {
-      return 'pydantic-ai';
-    }
-    if (id.includes('google_adk') || id.includes('google-adk')) {
-      return 'google-adk';
-    }
-    return 'generic-agent';
-  }
-
-  return 'custom';
+export function getProviderTypeFromId(
+  id: string | undefined,
+  config?: Record<string, unknown>,
+): string | undefined {
+  return getProviderEditorType(id, config);
 }

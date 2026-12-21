@@ -156,6 +156,7 @@ Direct guardrail testing does not exercise the LLM or your production applicatio
 
 Azure OpenAI content filtering and Azure AI Content Safety are separate products:
 
+- `azure:responses` sets `guardrails.flaggedInput` when Azure blocks the prompt and `guardrails.flaggedOutput` when a content filter interrupts generation. Both produce `finishReason: content_filter`. See the [Azure provider guide](/docs/providers/azure/).
 - The built-in `azure:chat`, `azure:completion`, and supported agent providers normalize selected Azure OpenAI content-filter signals automatically.
 - The standalone [Azure AI Content Safety](/docs/configuration/expected-outputs/moderation#azure-content-safety-moderation) service can be used as a `moderation` provider or wrapped as a custom target.
 
@@ -233,7 +234,7 @@ Use the built-in Bedrock provider to apply a guardrail during model inference:
 
 ```yaml
 providers:
-  - id: bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0
+  - id: bedrock:converse:us.anthropic.claude-sonnet-5
     config:
       region: us-east-1
       guardrailIdentifier: your-guardrail-id

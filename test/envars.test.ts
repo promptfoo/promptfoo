@@ -1,478 +1,248 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { afterEach, expect, it, vi } from 'vitest';
 import cliState from '../src/cliState';
 import {
   getEnvBool,
   getEnvFloat,
   getEnvInt,
   getEnvString,
+  getEvalTimeoutMs,
   getMaxEvalTimeMs,
+  getProcessEnv,
+  getProviderEnvString,
   isCI,
 } from '../src/envars';
-import { setEnvOverridesProvider } from '../src/envOverrides';
-import { mockProcessEnv } from './util/utils';
+import {
+  getEnvOverridesProvider,
+  setEnvOverridesProvider,
+  setExplicitProviderEnv,
+} from '../src/envOverrides';
+import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
 
 import type { EnvVarKey } from '../src/envars';
+import type { EnvOverrides } from '../src/types/env';
 
-describe('envars', () => {
-  const originalEnv = { ...process.env };
-  const originalCliState = { ...cliState };
+const registered = getEnvOverridesProvider();
+const key = 'CUSTOM_AUTH' as EnvVarKey;
+afterEach(() => {
+  setEnvOverridesProvider(registered);
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
-  beforeEach(() => {
-    vi.resetModules();
-    mockProcessEnv({ ...originalEnv }, { clear: true });
-    // Reset cliState to empty for each test
-    Object.keys(cliState).forEach((key) => {
-      delete cliState[key as keyof typeof cliState];
+it('uses the suite above file values while child processes inherit the file and host', () => {
+  vi.stubEnv(key, 'host');
+  vi.stubEnv('INHERITED', 'saved');
+  const file = { CUSTOM_AUTH: 'file', LOCAL: 'file-only', INHERITED: undefined };
+  cliState.withEnvFileOverrides(file, () => {
+    expect(getEnvString(key)).toBe('file');
+    cliState.withEnv({ CUSTOM_AUTH: 'suite', PRIVATE_SETTING: 'suite-only' }, () => {
+      expect(getEnvString(key)).toBe('suite');
+      expect(getProcessEnv()).toMatchObject({
+        CUSTOM_AUTH: 'file',
+        LOCAL: 'file-only',
+        INHERITED: 'saved',
+      });
+      expect(getProcessEnv().PRIVATE_SETTING).toBeUndefined();
+      expect(process.env.CUSTOM_AUTH).toBe('host');
     });
-    setEnvOverridesProvider(() => cliState.config?.env);
+    expect(getEnvString(key)).toBe('file');
   });
+  expect(getEnvString(key)).toBe('host');
+  expect(getProcessEnv().LOCAL).toBeUndefined();
+});
 
-  afterEach(() => {
-    // Clear the throwing cliState mock used by the "without importing cliState" test
-    // before the next test's beforeEach re-resolves modules.
+it('reads provider credentials in explicit, registered and retained order without ambient fallback', () => {
+  vi.stubEnv(key, 'ambient');
+  const retained = { CUSTOM_AUTH: 'retained' };
+  setExplicitProviderEnv(retained, undefined);
+  const read = (env?: EnvOverrides) => getProviderEnvString(env, key);
+  expect(read()).toBeUndefined();
+  expect(read(Object.create(retained))).toBeUndefined();
+  expect(read(retained)).toBe('retained');
+  setEnvOverridesProvider((layer) => ({ CUSTOM_AUTH: layer }), { providerLayer: true });
+  expect(read(retained)).toBe('provider');
+  expect(getEnvString(key)).toBe('provider');
+  expect(getProcessEnv()[key]).toBe('file');
+  setExplicitProviderEnv(retained, { CUSTOM_AUTH: 'explicit' });
+  expect(read(retained)).toBe('explicit');
+  expect(read({ CUSTOM_AUTH: undefined })).toBe('provider');
+  for (const [value, expected] of [
+    ['', ''],
+    [false, 'false'],
+    [null, 'null'],
+    [0, '0'],
+  ] as const) {
+    expect(read({ CUSTOM_AUTH: value } as unknown as EnvOverrides)).toBe(expected);
+  }
+});
+
+it('falls back to explicit values and host values when the registered reader throws', () => {
+  vi.stubEnv(key, 'host');
+  setEnvOverridesProvider(
+    () => {
+      throw new Error('reader unavailable');
+    },
+    { providerLayer: true },
+  );
+  expect(getEnvString(key)).toBe('host');
+  expect(getProcessEnv().CUSTOM_AUTH).toBe('host');
+  expect(getProviderEnvString({ CUSTOM_AUTH: 'explicit' }, key)).toBe('explicit');
+  expect(getProviderEnvString(undefined, key)).toBeUndefined();
+});
+
+it('uses defaults for missing and malformed numbers, preserving explicit zero and fractions', () => {
+  vi.stubEnv(key, undefined);
+  expect(getEnvString(key)).toBeUndefined();
+  expect(getEnvString(key, 'fallback')).toBe('fallback');
+  expect(getEnvInt(key)).toBeUndefined();
+  expect(getEnvFloat(key)).toBeUndefined();
+  for (const value of [undefined, '', 'bad']) {
+    vi.stubEnv(key, value);
+    expect(getEnvInt(key, 9)).toBe(9);
+    expect(getEnvFloat(key, 0.9)).toBe(0.9);
+  }
+  vi.stubEnv(key, '0');
+  expect(getEnvInt(key, 9)).toBe(0);
+  expect(getEnvFloat(key, 0.9)).toBe(0);
+  cliState.withEnv({ CUSTOM_AUTH: -2.5 } as unknown as EnvOverrides, () => {
+    expect(getEnvString(key)).toBe('-2.5');
+    expect(getEnvInt(key)).toBe(-2);
+    expect(getEnvFloat(key)).toBe(-2.5);
+  });
+});
+
+it('recognizes the supported affirmative strings and honors explicit negatives over a default', () => {
+  vi.stubEnv(key, undefined);
+  expect(getEnvBool(key)).toBe(false);
+  expect(getEnvBool(key, true)).toBe(true);
+  for (const value of ['1', 'TRUE', 'Yes', 'yup', 'yeppers']) {
+    vi.stubEnv(key, value);
+    expect(getEnvBool(key), value).toBe(true);
+  }
+  for (const value of ['false', '0', 'maybe']) {
+    cliState.withEnv({ CUSTOM_AUTH: value }, () =>
+      expect(getEnvBool(key, true), value).toBe(false),
+    );
+  }
+});
+
+it('keeps whole-evaluation and individual timeouts independent', () => {
+  expect(getMaxEvalTimeMs()).toBe(0);
+  vi.stubEnv('PROMPTFOO_MAX_EVAL_TIME_MS', '2000');
+  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '100');
+  cliState.withEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: '0' }, () => {
+    expect(getMaxEvalTimeMs(10)).toBe(0);
+    expect(getEvalTimeoutMs()).toBe(100);
+  });
+  expect(getMaxEvalTimeMs()).toBe(2000);
+});
+
+const ciVars = {
+  CI: 'true',
+  GITHUB_ACTIONS: 'true',
+  TRAVIS: 'true',
+  CIRCLECI: 'true',
+  JENKINS: 'true',
+  GITLAB_CI: 'true',
+  APPVEYOR: 'true',
+  TF_BUILD: 'True',
+  BUDDY: 'true',
+  BUILDKITE: 'true',
+  CODEBUILD_BUILD_ID: 'project:12',
+  BITBUCKET_COMMIT: 'abc123',
+  TEAMCITY_VERSION: '2026.1.2',
+  JENKINS_URL: 'https://jenkins.test',
+};
+it.each(Object.entries(ciVars))('detects %s=%s and honors explicit CI opt-outs', (name, value) => {
+  for (const variable of Object.keys(ciVars)) {
+    vi.stubEnv(variable, 'false');
+  }
+  vi.stubEnv(name, value);
+  expect(isCI()).toBe(true);
+  cliState.withEnv({ [name]: '0' }, () => expect(isCI()).toBe(false));
+  vi.stubEnv(name, 'false');
+  expect(isCI()).toBe(false);
+});
+
+it('reads injected values before the CLI state module is available', async () => {
+  vi.resetModules();
+  vi.doMock('../src/cliState', () => {
+    throw new Error('unexpected cliState import');
+  });
+  try {
+    const env = await import('../src/envars');
+    const overrides = await import('../src/envOverrides');
+    overrides.setEnvOverridesProvider(() => ({ CUSTOM_AUTH: 'injected' }));
+    expect(env.getEnvString(key)).toBe('injected');
+  } finally {
     vi.doUnmock('../src/cliState');
-  });
+    vi.resetModules();
+  }
+});
 
-  afterAll(() => {
-    mockProcessEnv(originalEnv, { clear: true });
-    // Restore original cliState
-    Object.keys(cliState).forEach((key) => {
-      delete cliState[key as keyof typeof cliState];
-    });
-    Object.assign(cliState, originalCliState);
-    // Symmetric teardown: leave the singleton "unregistered" rather than pointing
-    // at a closure owned by this test file.
-    setEnvOverridesProvider(undefined);
-  });
-
-  describe('getEnvar', () => {
-    it('should return the value of an existing environment variable', () => {
-      mockProcessEnv({ PROMPTFOO_AUTHOR: 'test value' });
-      expect(getEnvString('PROMPTFOO_AUTHOR')).toBe('test value');
-    });
-
-    it('should return undefined for a non-existing environment variable', () => {
-      expect(getEnvString('PROMPTFOO_AUTHOR')).toBeUndefined();
-    });
-
-    it('should return the default value for a non-existing environment variable', () => {
-      expect(getEnvString('PROMPTFOO_AUTHOR', 'default')).toBe('default');
-    });
-
-    it('should prioritize cliState.config.env over process.env', () => {
-      mockProcessEnv({ OPENAI_API_KEY: 'process-env-key' });
-      cliState.config = {
-        env: {
-          OPENAI_API_KEY: 'config-env-key',
-        },
-      };
-
-      expect(getEnvString('OPENAI_API_KEY')).toBe('config-env-key');
-    });
-
-    it('should convert non-string values from cliState.config.env to strings', () => {
-      cliState.config = {
-        env: {
-          OPENAI_TEMPERATURE: 0.7 as any,
-          PROMPTFOO_CACHE_ENABLED: true as any,
-        },
-      };
-
-      expect(getEnvString('OPENAI_TEMPERATURE')).toBe('0.7');
-      expect(getEnvString('PROMPTFOO_CACHE_ENABLED')).toBe('true');
-    });
-
-    it('should handle HTTP proxy environment variables', () => {
-      mockProcessEnv({ HTTP_PROXY: 'http://proxy.example.com:8080' });
-      mockProcessEnv({ HTTPS_PROXY: 'https://proxy.example.com:8443' });
-
-      expect(getEnvString('HTTP_PROXY')).toBe('http://proxy.example.com:8080');
-      expect(getEnvString('HTTPS_PROXY')).toBe('https://proxy.example.com:8443');
-    });
-
-    it('should handle provider-specific environment variables', () => {
-      mockProcessEnv({ CDP_DOMAIN: 'custom.domain' });
-      mockProcessEnv({ PORTKEY_API_BASE_URL: 'https://api.portkey.example.com' });
-
-      expect(getEnvString('CDP_DOMAIN')).toBe('custom.domain');
-      expect(getEnvString('PORTKEY_API_BASE_URL')).toBe('https://api.portkey.example.com');
-    });
-
-    it('should handle arbitrary string keys not defined in EnvVars type', () => {
-      mockProcessEnv({ CUSTOM_ENV_VAR: 'custom value' });
-      expect(getEnvString('CUSTOM_ENV_VAR' as EnvVarKey)).toBe('custom value');
-    });
-
-    it('should read injected env overrides without importing cliState', async () => {
+const probe = 'PROMPTFOO_DOTENV_PROBE';
+it.each([undefined, 'DOTENV_PATH', 'DOTENV_CONFIG_PATH', 'cleared'])(
+  'isolates repository imports and implicit setup from developer files (%s)',
+  async (selection) => {
+    const dir = createTempDir();
+    const file = path.join(dir, '.env');
+    fs.writeFileSync(file, probe + '=fixture');
+    vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    vi.stubEnv(probe, undefined);
+    vi.stubEnv('DOTENV_PATH', undefined);
+    const restore = selection === 'cleared' ? mockProcessEnv({}, { clear: true }) : undefined;
+    if (selection && selection !== 'cleared') {
+      vi.stubEnv(selection, file);
+    }
+    vi.resetModules();
+    try {
+      await import('../src/envars');
+      expect(process.env[probe]).toBeUndefined();
+      const { setupEnv } = await import('../src/util/env');
+      setupEnv(undefined);
+      expect(process.env[probe]).toBeUndefined();
+      setupEnv(file);
+      expect(process.env[probe]).toBe('fixture');
+    } finally {
+      restore?.();
       vi.resetModules();
-      vi.doMock('../src/cliState', () => {
-        throw new Error('cliState should not be imported by envars');
-      });
+      removeTempDir(dir);
+    }
+  },
+);
 
-      const [{ getEnvString }, { setEnvOverridesProvider }] = await Promise.all([
-        import('../src/envars'),
-        import('../src/envOverrides'),
-      ]);
-
-      setEnvOverridesProvider(() => ({ OPENAI_API_KEY: 'provider-env-key' }));
-
-      expect(getEnvString('OPENAI_API_KEY')).toBe('provider-env-key');
-    });
-
-    it('should fall through to process.env when no provider is registered', () => {
-      mockProcessEnv({ OPENAI_API_KEY: 'process-env-key' });
-      setEnvOverridesProvider(undefined);
-
-      expect(getEnvString('OPENAI_API_KEY')).toBe('process-env-key');
-    });
-
-    it('should fall through to process.env when the provider returns undefined', () => {
-      mockProcessEnv({ OPENAI_API_KEY: 'process-env-key' });
-      setEnvOverridesProvider(() => undefined);
-
-      expect(getEnvString('OPENAI_API_KEY')).toBe('process-env-key');
-    });
-
-    it('should fall through to process.env when the provider returns an empty record', () => {
-      mockProcessEnv({ OPENAI_API_KEY: 'process-env-key' });
-      setEnvOverridesProvider(() => ({}));
-
-      expect(getEnvString('OPENAI_API_KEY')).toBe('process-env-key');
-    });
-
-    it('should swallow provider exceptions and fall through to process.env', () => {
-      mockProcessEnv({ OPENAI_API_KEY: 'process-env-key' });
-      setEnvOverridesProvider(() => {
-        throw new Error('provider exploded');
-      });
-
-      expect(() => getEnvString('OPENAI_API_KEY')).not.toThrow();
-      expect(getEnvString('OPENAI_API_KEY')).toBe('process-env-key');
-    });
-
-    it('should auto-register the provider when cliState is imported', async () => {
-      vi.resetModules();
-
-      // Resolve pending mock cleanup before importing cliState again.
-      const dynEnvOverrides = await import('../src/envOverrides');
-      const dynCliState = await import('../src/cliState');
-
-      dynCliState.default.config = { env: { OPENAI_API_KEY: 'wired-key' } };
-
-      expect(dynEnvOverrides.getEnvOverrides()).toEqual({ OPENAI_API_KEY: 'wired-key' });
-    });
-  });
-
-  describe('getEnvBool', () => {
-    it('should return true for truthy string values', () => {
-      ['1', 'true', 'yes', 'yup'].forEach((value) => {
-        mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: value });
-        expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(true);
-      });
-    });
-
-    it('should explicitly treat "yeppers" as a truthy value', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: 'yeppers' });
-      expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(true);
-    });
-
-    it('should return false for falsy string values', () => {
-      ['0', 'false', 'no', 'nope'].forEach((value) => {
-        mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: value });
-        expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(false);
-      });
-    });
-
-    it('should return the default value for a non-existing environment variable', () => {
-      expect(getEnvBool('PROMPTFOO_CACHE_ENABLED', true)).toBe(true);
-      expect(getEnvBool('PROMPTFOO_CACHE_ENABLED', false)).toBe(false);
-    });
-
-    it('should return false for any other string values', () => {
-      ['maybe', 'enabled', 'on'].forEach((value) => {
-        mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: value });
-        expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(false);
-      });
-    });
-
-    it('should return true when the environment variable is set to "1"', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: '1' });
-      expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(true);
-    });
-
-    it('should return false when the environment variable is set to "0"', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: '0' });
-      expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(false);
-    });
-
-    it('should return false when no default value is provided and the environment variable is not set', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: undefined });
-      expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(false);
-    });
-
-    it('should prioritize cliState.config.env over process.env for boolean values', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: 'false' });
-      cliState.config = {
+it('keeps implicit file loading for downstream Vitest consumers', () => {
+  const dir = createTempDir();
+  fs.writeFileSync(path.join(dir, '.env'), probe + '=fixture');
+  const url = pathToFileURL(path.resolve(__dirname, '../src/envars.ts')).href;
+  const tsx = pathToFileURL(require.resolve('tsx')).href;
+  try {
+    const script =
+      'globalThis.__vitest_worker__={}; await import(' +
+      JSON.stringify(url) +
+      '); process.stdout.write(process.env.PROMPTFOO_DOTENV_PROBE ?? "missing");';
+    const output = execFileSync(
+      process.execPath,
+      ['--import', tsx, '--input-type=module', '--eval', script],
+      {
+        cwd: dir,
+        encoding: 'utf8',
         env: {
-          PROMPTFOO_CACHE_ENABLED: true as any,
+          VITEST: 'true',
+          SystemRoot: process.env.SystemRoot,
+          TEMP: dir,
+          TMP: dir,
+          TMPDIR: dir,
         },
-      };
-
-      expect(getEnvBool('PROMPTFOO_CACHE_ENABLED')).toBe(true);
-    });
-
-    it('should handle arbitrary string keys for boolean values', () => {
-      mockProcessEnv({ CUSTOM_BOOL_VAR: 'true' });
-      expect(getEnvBool('CUSTOM_BOOL_VAR' as EnvVarKey)).toBe(true);
-    });
-
-    it('should handle PROMPTFOO_DISABLE_OBJECT_STRINGIFY environment variable', () => {
-      expect(getEnvBool('PROMPTFOO_DISABLE_OBJECT_STRINGIFY')).toBe(false);
-
-      mockProcessEnv({ PROMPTFOO_DISABLE_OBJECT_STRINGIFY: 'true' });
-      expect(getEnvBool('PROMPTFOO_DISABLE_OBJECT_STRINGIFY')).toBe(true);
-
-      mockProcessEnv({ PROMPTFOO_DISABLE_OBJECT_STRINGIFY: 'false' });
-      expect(getEnvBool('PROMPTFOO_DISABLE_OBJECT_STRINGIFY')).toBe(false);
-
-      cliState.config = {
-        env: {
-          PROMPTFOO_DISABLE_OBJECT_STRINGIFY: true as any,
-        },
-      };
-      expect(getEnvBool('PROMPTFOO_DISABLE_OBJECT_STRINGIFY')).toBe(true);
-    });
-  });
-
-  describe('getEnvInt', () => {
-    it('should return the integer value of an existing environment variable', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '42' });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBe(42);
-    });
-
-    it('should return undefined for a non-numeric environment variable', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: 'not a number' });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBeUndefined();
-    });
-
-    it('should return the default value for a non-existing environment variable', () => {
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT', 100)).toBe(100);
-    });
-
-    it('should floor a floating-point number in the environment variable', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '42.7' });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBe(42);
-    });
-
-    it('should handle negative numbers', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '-42' });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBe(-42);
-    });
-
-    it('should return undefined for empty string', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '' });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBeUndefined();
-    });
-
-    it('should return the default value when the environment variable is undefined', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: undefined });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT', 100)).toBe(100);
-    });
-
-    it('should return undefined when no default value is provided and the environment variable is not set', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: undefined });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBeUndefined();
-    });
-
-    it('should prioritize cliState.config.env over process.env for integer values', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '100' });
-      cliState.config = {
-        env: {
-          PROMPTFOO_CACHE_MAX_FILE_COUNT: 42 as any,
-        },
-      };
-
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBe(42);
-    });
-
-    it('should handle arbitrary string keys for integer values', () => {
-      mockProcessEnv({ CUSTOM_INT_VAR: '123' });
-      expect(getEnvInt('CUSTOM_INT_VAR' as EnvVarKey)).toBe(123);
-    });
-
-    it('should return 0 when environment variable is set to "0"', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '0' });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT')).toBe(0);
-    });
-
-    it('should return 0 instead of default when environment variable is "0"', () => {
-      mockProcessEnv({ PROMPTFOO_CACHE_MAX_FILE_COUNT: '0' });
-      expect(getEnvInt('PROMPTFOO_CACHE_MAX_FILE_COUNT', 100)).toBe(0);
-    });
-  });
-
-  describe('getEnvFloat', () => {
-    it('should return the float value of an existing environment variable', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '3.14' });
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBe(3.14);
-    });
-
-    it('should return undefined for a non-numeric environment variable', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: 'not a number' });
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBeUndefined();
-    });
-
-    it('should return the default value for a non-existing environment variable', () => {
-      expect(getEnvFloat('OPENAI_TEMPERATURE', 2.718)).toBe(2.718);
-    });
-
-    it('should handle integer values', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '42' });
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBe(42);
-    });
-
-    it('should handle negative numbers', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '-3.14' });
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBe(-3.14);
-    });
-
-    it('should return undefined for empty string', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '' });
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBeUndefined();
-    });
-
-    it('should return the default value when the environment variable is undefined', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
-      expect(getEnvFloat('OPENAI_TEMPERATURE', 2.718)).toBe(2.718);
-    });
-
-    it('should return undefined when no default value is provided and the environment variable is not set', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: undefined });
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBeUndefined();
-    });
-
-    it('should return 0 when environment variable is set to "0"', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '0' });
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBe(0);
-    });
-
-    it('should return 0 instead of default when environment variable is "0"', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '0' });
-      expect(getEnvFloat('OPENAI_TEMPERATURE', 0.7)).toBe(0);
-    });
-
-    it('should prioritize cliState.config.env over process.env for float values', () => {
-      mockProcessEnv({ OPENAI_TEMPERATURE: '1.0' });
-      cliState.config = {
-        env: {
-          OPENAI_TEMPERATURE: 0.7 as any,
-        },
-      };
-
-      expect(getEnvFloat('OPENAI_TEMPERATURE')).toBe(0.7);
-    });
-
-    it('should handle arbitrary string keys for float values', () => {
-      mockProcessEnv({ CUSTOM_FLOAT_VAR: '3.14159' });
-      expect(getEnvFloat('CUSTOM_FLOAT_VAR' as EnvVarKey)).toBe(3.14159);
-    });
-  });
-
-  describe('isCI', () => {
-    const ciEnvironments = [
-      'CI',
-      'GITHUB_ACTIONS',
-      'TRAVIS',
-      'CIRCLECI',
-      'JENKINS',
-      'GITLAB_CI',
-      'APPVEYOR',
-      'CODEBUILD_BUILD_ID',
-      'TF_BUILD',
-      'BITBUCKET_COMMIT',
-      'BUDDY',
-      'BUILDKITE',
-      'TEAMCITY_VERSION',
-    ];
-
-    beforeEach(() => {
-      // Clear all CI-related environment variables before each test
-      ciEnvironments.forEach((env) => mockProcessEnv({ [env]: undefined }));
-    });
-
-    it('should return false when no CI environment variables are set', () => {
-      expect(isCI()).toBe(false);
-    });
-
-    ciEnvironments.forEach((env) => {
-      it(`should return true when ${env} is set to 'true'`, () => {
-        mockProcessEnv({ [env]: 'true' });
-        expect(isCI()).toBe(true);
-      });
-
-      it(`should return false when ${env} is set to 'false'`, () => {
-        mockProcessEnv({ [env]: 'false' });
-        expect(isCI()).toBe(false);
-      });
-    });
-
-    it('should return true if any CI environment variable is set to true', () => {
-      mockProcessEnv({ GITHUB_ACTIONS: 'true' });
-      mockProcessEnv({ TRAVIS: 'false' });
-      expect(isCI()).toBe(true);
-    });
-
-    it('should prioritize cliState.config.env over process.env for CI detection', () => {
-      mockProcessEnv({ CI: 'false' });
-      cliState.config = {
-        env: {
-          CI: 'true',
-        },
-      };
-
-      expect(isCI()).toBe(true);
-    });
-  });
-
-  describe('getMaxEvalTimeMs', () => {
-    it('should return default value when environment variable is not set', () => {
-      expect(getMaxEvalTimeMs()).toBe(0);
-      expect(getMaxEvalTimeMs(5000)).toBe(5000);
-    });
-
-    it('should return parsed integer value from environment variable', () => {
-      mockProcessEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: '10000' });
-      expect(getMaxEvalTimeMs()).toBe(10000);
-    });
-
-    it('should handle invalid values', () => {
-      mockProcessEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: 'invalid' });
-      expect(getMaxEvalTimeMs(5000)).toBe(5000);
-    });
-
-    it('should prioritize cliState.config.env over process.env', () => {
-      mockProcessEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: '5000' });
-      cliState.config = {
-        env: {
-          PROMPTFOO_MAX_EVAL_TIME_MS: 10000 as any,
-        },
-      };
-      expect(getMaxEvalTimeMs()).toBe(10000);
-    });
-
-    it('should floor floating point values', () => {
-      mockProcessEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: '1234.56' });
-      expect(getMaxEvalTimeMs()).toBe(1234);
-    });
-
-    it('should handle negative values', () => {
-      mockProcessEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: '-1000' });
-      expect(getMaxEvalTimeMs()).toBe(-1000);
-    });
-
-    it('should handle empty string', () => {
-      mockProcessEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: '' });
-      expect(getMaxEvalTimeMs(1000)).toBe(1000);
-    });
-  });
+      },
+    );
+    expect(output).toBe('fixture');
+  } finally {
+    removeTempDir(dir);
+  }
 });

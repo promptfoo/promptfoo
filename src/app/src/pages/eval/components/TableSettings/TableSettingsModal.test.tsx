@@ -1,148 +1,142 @@
-import { useState } from 'react';
-
-import { render, screen, waitFor } from '@testing-library/react';
+import { renderWithProviders } from '@app/utils/testutils';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useSettingsState } from './hooks/useSettingsState';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { useResultsViewSettingsStore as settings } from '../store';
 import TableSettingsModal from './TableSettingsModal';
 
-vi.mock('./hooks/useSettingsState', () => ({
-  useSettingsState: vi.fn(),
-}));
+const onClose = vi.fn();
+const zoom = vi.fn();
+const get = settings.getState;
 
-vi.mock('./components/SettingsPanel', () => ({
-  default: () => <div data-testid="mock-settings-panel"></div>,
-}));
+beforeEach(() => {
+  onClose.mockReset();
+  zoom.mockReset();
+  settings.setState(settings.getInitialState(), true);
+});
 
-describe('TableSettingsModal', () => {
-  const mockOnClose = vi.fn();
-  const mockResetToDefaults = vi.fn();
-  const mockOnResultsTableZoomChange = vi.fn();
-  const defaultProps = {
-    open: true,
-    onClose: mockOnClose,
-    resultsTableZoom: 1,
-    onResultsTableZoomChange: mockOnResultsTableZoomChange,
+const modal = (open = true) => (
+  <TableSettingsModal
+    open={open}
+    onClose={onClose}
+    resultsTableZoom={1.25}
+    onResultsTableZoomChange={zoom}
+  />
+);
+const checkbox = (name: string) => screen.getByRole('checkbox', { name });
+const button = (name: string) => screen.getByRole('button', { name });
+const lengthSlider = () => screen.getByRole('slider', { name: 'Max text length' });
+
+it('restores every display default while preserving comparison and column preferences', async () => {
+  const preferences = {
+    comparisonEvalIds: ['compare'],
+    hiddenVarNamesBySchema: { schema: ['owner'] },
   };
-
-  const mockSettingsState = (hasChanges: boolean) => {
-    vi.mocked(useSettingsState).mockReturnValue({
-      hasChanges,
-      resetToDefaults: mockResetToDefaults,
-      store: {} as any,
-      localMaxTextLength: 500,
-      setLocalMaxTextLength: vi.fn(),
-      handleSliderChange: vi.fn(),
-      handleSliderChangeCommitted: vi.fn(),
-    });
+  settings.setState({
+    ...preferences,
+    stickyHeader: false,
+    wordBreak: 'break-all',
+    renderMarkdown: false,
+    prettifyJson: false,
+    showPrompts: true,
+    showPassFail: false,
+    showPassReasons: true,
+    showMetricPills: false,
+    showInferenceDetails: false,
+    maxTextLength: 200,
+    maxImageWidth: 220,
+    maxImageHeight: 240,
+  });
+  renderWithProviders(modal());
+  const setter = vi.fn(get().setMaxTextLength);
+  act(() => settings.setState({ setMaxTextLength: setter }));
+  const defaults = {
+    ...preferences,
+    stickyHeader: true,
+    wordBreak: 'break-word',
+    renderMarkdown: true,
+    prettifyJson: true,
+    showPrompts: false,
+    showPassFail: true,
+    showPassReasons: false,
+    showMetricPills: true,
+    showInferenceDetails: true,
+    maxTextLength: 500,
+    maxImageWidth: 500,
+    maxImageHeight: 300,
   };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    mockSettingsState(false);
+  let stateAtZoom: ReturnType<typeof get> | undefined;
+  zoom.mockImplementation(() => {
+    stateAtZoom = get();
   });
+  await userEvent.click(button('Reset settings to defaults'));
+  expect(setter).toHaveBeenCalledExactlyOnceWith(500);
+  expect(zoom).toHaveBeenCalledExactlyOnceWith(1);
+  expect(stateAtZoom).toMatchObject(defaults);
+  expect(get()).toMatchObject(defaults);
+});
 
-  it("should not render the settings dialog when 'open' is false", () => {
-    render(<TableSettingsModal {...defaultProps} open={false} />);
+it.each([
+  ['Sticky header', 'stickyHeader', false],
+  ['Full prompts', 'showPrompts', true],
+  ['Inference details', 'showInferenceDetails', false],
+  ['Render Markdown', 'renderMarkdown', true],
+  ['Prettify JSON', 'prettifyJson', true],
+  ['Force line breaks', 'wordBreak', 'break-all'],
+] as const)('applies %s to its setting', async (label, key, expected) => {
+  renderWithProviders(modal());
+  const toggle = checkbox(label);
+  await userEvent.click(toggle);
+  expect(get()[key]).toBe(expected);
+  expect(toggle).toHaveAttribute('aria-checked', String(Boolean(expected)));
+});
 
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.queryByText('Table Settings')).not.toBeInTheDocument();
-  });
+it('disables pass reasons and metric pills while indicators are hidden', async () => {
+  renderWithProviders(modal());
+  const indicators = checkbox('Pass/fail indicators');
+  const reasons = checkbox('Pass reasons');
+  const pills = checkbox('Metrics pills');
+  await userEvent.click(indicators);
+  expect(get().showPassFail).toBe(false);
+  expect(reasons).toBeDisabled();
+  expect(pills).toBeDisabled();
+  await userEvent.click(screen.getByText('Pass reasons'));
+  expect(get().showPassReasons).toBe(false);
 
-  it("should render the settings dialog when 'open' is true", () => {
-    render(<TableSettingsModal {...defaultProps} />);
+  await userEvent.click(indicators);
+  await userEvent.click(reasons);
+  expect(get().showPassReasons).toBe(true);
+  await userEvent.click(pills);
+  expect(get().showMetricPills).toBe(false);
+});
 
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByText('Table Settings')).toBeInTheDocument();
-  });
+it('commits unlimited length at the slider endpoint and shows it on reopening', async () => {
+  settings.setState({ maxTextLength: 750 });
+  const { rerender } = renderWithProviders(modal());
+  expect(lengthSlider()).toHaveAttribute('aria-valuenow', '750');
+  lengthSlider().focus();
+  await userEvent.keyboard('{End}');
+  expect(get().maxTextLength).toBe(Infinity);
+  rerender(modal(false));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  rerender(modal());
+  expect(screen.getByText('Unlimited')).toBeVisible();
+  lengthSlider().focus();
+  await userEvent.keyboard('{ArrowLeft}');
+  expect(get().maxTextLength).toBe(1000);
+});
 
-  it('should call the onClose callback when the close button is clicked', async () => {
-    const user = userEvent.setup();
-    render(<TableSettingsModal {...defaultProps} />);
-    const closeButton = screen.getByRole('button', { name: 'Close' });
-    await user.click(closeButton);
-    expect(mockOnClose).toHaveBeenCalledTimes(1);
-  });
+it('forwards the chosen zoom factor', async () => {
+  renderWithProviders(modal());
+  const select = screen.getByRole('combobox', { name: 'Results zoom' });
+  expect(select).toHaveTextContent('125%');
+  await userEvent.click(select);
+  await userEvent.click(screen.getByRole('option', { name: '150%' }));
+  expect(zoom).toHaveBeenCalledWith(1.5);
+});
 
-  it('should call resetToDefaults when the "Reset to Defaults" button is clicked', async () => {
-    const user = userEvent.setup();
-    render(<TableSettingsModal {...defaultProps} />);
-
-    const resetButton = screen.getByRole('button', { name: 'Reset settings to defaults' });
-    await user.click(resetButton);
-
-    expect(mockResetToDefaults).toHaveBeenCalled();
-    expect(mockOnResultsTableZoomChange).toHaveBeenCalledWith(1);
-  });
-
-  it('should display "Done" button', () => {
-    render(<TableSettingsModal {...defaultProps} />);
-    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
-  });
-
-  it('should call useSettingsState with the correct initial open state', () => {
-    render(<TableSettingsModal {...defaultProps} />);
-    expect(useSettingsState).toHaveBeenCalledWith(true);
-  });
-
-  it('should call onClose when the Done button is clicked', async () => {
-    const user = userEvent.setup();
-    render(<TableSettingsModal {...defaultProps} />);
-    const mainActionButton = screen.getByRole('button', { name: 'Done' });
-    await user.click(mainActionButton);
-    expect(mockOnClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('should render the dialog with proper sizing', () => {
-    render(<TableSettingsModal {...defaultProps} />);
-
-    const dialog = screen.getByRole('dialog');
-
-    // The dialog uses Radix UI with Tailwind classes for sizing
-    expect(dialog).toHaveClass('max-h-[90vh]', 'max-w-[680px]', 'flex-col');
-  });
-
-  it('keeps the settings body scrollable while the footer stays visible', () => {
-    render(<TableSettingsModal {...defaultProps} />);
-
-    const settingsPanel = screen.getByTestId('mock-settings-panel');
-    expect(settingsPanel.parentElement).toHaveClass('min-h-0', 'overflow-y-auto');
-    expect(screen.getByRole('button', { name: 'Done' }).closest('div')).toHaveClass('shrink-0');
-  });
-
-  it('should call the onClose callback when the modal is closed unexpectedly with unsaved changes', async () => {
-    const user = userEvent.setup();
-    mockSettingsState(true);
-
-    render(<TableSettingsModal {...defaultProps} />);
-
-    const closeButton = screen.getByRole('button', { name: 'Close' });
-    await user.click(closeButton);
-
-    expect(mockOnClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('should handle prop changes while the modal is open', async () => {
-    const TestComponent = () => {
-      const [isOpen, setIsOpen] = useState(true);
-
-      setTimeout(() => {
-        setIsOpen(false);
-      }, 50);
-
-      return <TableSettingsModal {...defaultProps} open={isOpen} />;
-    };
-
-    render(<TestComponent />);
-
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    await waitFor(
-      () => {
-        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      },
-      { timeout: 300 },
-    );
-  });
+it.each(['Done', 'Close'])('dismisses with %s', async (name) => {
+  renderWithProviders(modal());
+  await userEvent.click(button(name));
+  expect(onClose).toHaveBeenCalledOnce();
 });

@@ -3,6 +3,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
+  callEmbeddingProvider,
   callGradingProvider,
   getAndCheckProvider,
   getRemoteGradingContext,
@@ -13,12 +14,14 @@ import {
   dotProduct,
   euclideanDistance,
   fail,
+  isValidEmbedding,
   normalizeMatcherTokenUsage,
 } from './shared';
 
 import type {
   ApiEmbeddingProvider,
   ApiSimilarityProvider,
+  CallApiContextParams,
   GradingConfig,
   GradingResult,
   TokenUsage,
@@ -53,50 +56,27 @@ function buildSimilarityResult(
   metric: SimilarityMetric,
   tokensUsed: TokenUsage,
 ): Omit<GradingResult, 'assertion'> {
-  if (metric === 'euclidean') {
-    // For distance metrics: lower is better, threshold is maximum distance
-    const distance = similarity;
-    const pass = inverse
-      ? distance >= threshold - Number.EPSILON
-      : distance <= threshold + Number.EPSILON;
-    // Convert distance to a 0-1 score: score = 1 / (1 + distance)
-    const normalizedScore = 1 / (1 + distance);
-    const score = inverse ? 1 - normalizedScore : normalizedScore;
-    const belowThresholdReason = `Distance ${distance.toFixed(2)} is less than or equal to threshold ${threshold}`;
-    const aboveThresholdReason = `Distance ${distance.toFixed(2)} is greater than threshold ${threshold}`;
-
-    return {
-      pass,
-      score,
-      reason: pass
-        ? inverse
-          ? aboveThresholdReason
-          : belowThresholdReason
-        : inverse
-          ? belowThresholdReason
-          : aboveThresholdReason,
-      tokensUsed,
-    };
+  if (!Number.isFinite(similarity)) {
+    return fail(`Invalid similarity score: ${similarity}`, tokensUsed);
   }
 
-  // For similarity metrics: higher is better, threshold is minimum similarity
-  const pass = inverse
+  const isDistance = metric === 'euclidean';
+  const matched = isDistance
     ? similarity <= threshold + Number.EPSILON
     : similarity >= threshold - Number.EPSILON;
-  const score = inverse ? 1 - similarity : similarity;
-  const greaterThanReason = `Similarity ${similarity.toFixed(2)} is greater than or equal to threshold ${threshold}`;
-  const lessThanReason = `Similarity ${similarity.toFixed(2)} is less than threshold ${threshold}`;
+  const score = isDistance ? 1 / (1 + similarity) : similarity;
+  const comparison = isDistance
+    ? matched
+      ? 'less than or equal to'
+      : 'greater than'
+    : matched
+      ? 'greater than or equal to'
+      : 'less than';
 
   return {
-    pass,
-    score,
-    reason: pass
-      ? inverse
-        ? lessThanReason
-        : greaterThanReason
-      : inverse
-        ? greaterThanReason
-        : lessThanReason,
+    pass: matched !== inverse,
+    score: inverse ? 1 - score : score,
+    reason: `${isDistance ? 'Distance' : 'Similarity'} ${similarity.toFixed(2)} is ${comparison} threshold ${threshold}`,
     tokensUsed,
   };
 }
@@ -107,10 +87,14 @@ async function calculateProviderSimilarity(
   output: string,
   metric: SimilarityMetric,
   tokensUsed: TokenUsage,
+  callContext?: CallApiContextParams,
 ): Promise<number | Omit<GradingResult, 'assertion'>> {
   if (metric === 'cosine' && 'callSimilarityApi' in finalProvider) {
-    const similarityResp = await callGradingProvider(finalProvider, 'similarity', () =>
-      finalProvider.callSimilarityApi(expected, output),
+    const similarityResp = await callGradingProvider(
+      finalProvider,
+      'similarity',
+      () => finalProvider.callSimilarityApi(expected, output),
+      { callContext },
     );
     accumulateTokenUsage(tokensUsed, similarityResp.tokenUsage);
     if (similarityResp.error) {
@@ -141,21 +125,19 @@ async function calculateProviderSimilarity(
     callGradingProvider(
       finalProvider,
       'similarity.embedding',
-      () => callEmbeddingApi.call(finalProvider, expected),
-      { operationName: 'embeddings' },
+      (context) => callEmbeddingProvider(finalProvider, expected, context),
+      { operationName: 'embeddings', callContext },
     ),
     callGradingProvider(
       finalProvider,
       'similarity.embedding',
-      () => callEmbeddingApi.call(finalProvider, output),
-      { operationName: 'embeddings' },
+      (context) => callEmbeddingProvider(finalProvider, output, context),
+      { operationName: 'embeddings', callContext },
     ),
   ]);
 
-  const mergedUsage = normalizeMatcherTokenUsage(undefined);
-  accumulateTokenUsage(mergedUsage, expectedEmbedding.tokenUsage);
-  accumulateTokenUsage(mergedUsage, outputEmbedding.tokenUsage);
-  accumulateTokenUsage(tokensUsed, mergedUsage);
+  accumulateTokenUsage(tokensUsed, expectedEmbedding.tokenUsage);
+  accumulateTokenUsage(tokensUsed, outputEmbedding.tokenUsage);
 
   if (expectedEmbedding.error || outputEmbedding.error) {
     return fail(
@@ -166,6 +148,13 @@ async function calculateProviderSimilarity(
 
   if (!expectedEmbedding.embedding || !outputEmbedding.embedding) {
     return fail('Embedding not found', tokensUsed);
+  }
+
+  if (
+    !isValidEmbedding(expectedEmbedding.embedding) ||
+    !isValidEmbedding(outputEmbedding.embedding, expectedEmbedding.embedding.length)
+  ) {
+    return fail('Invalid embedding: expected a non-empty vector of finite numbers', tokensUsed);
   }
 
   return calculateSimilarityScore(
@@ -183,6 +172,7 @@ export async function matchesSimilarity(
   inverse: boolean = false,
   grading?: GradingConfig,
   metric: SimilarityMetric = 'cosine',
+  callContext?: CallApiContextParams,
 ): Promise<Omit<GradingResult, 'assertion'>> {
   if (
     metric === 'cosine' &&
@@ -203,7 +193,7 @@ export async function matchesSimilarity(
     }
   }
 
-  const defaults = await getDefaultProviders();
+  const defaults = await getDefaultProviders(undefined, { needsEmbeddings: true });
   const finalProvider = (await getAndCheckProvider(
     'embedding',
     grading?.provider,
@@ -218,6 +208,7 @@ export async function matchesSimilarity(
     output,
     metric,
     tokensUsed,
+    callContext,
   );
 
   if (typeof similarity !== 'number') {

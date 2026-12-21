@@ -2,23 +2,26 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
   formatOpenAiError,
+  getOpenAiEffectiveServiceTier,
   getTokenUsage,
+  isOpenAiFirstPartyApiUrl,
+  normalizeOpenAiBillingModelName,
   OPENAI_COMPLETION_MODELS,
 } from './util';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderResponse,
 } from '../../types/index';
+import type { ProviderOptions } from '../../types/providers';
 import type { OpenAiCompletionOptions } from './types';
 
 export class OpenAiCompletionProvider extends OpenAiGenericProvider {
@@ -28,9 +31,16 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
 
   config: OpenAiCompletionOptions;
 
+  protected getBillingModelName(config: OpenAiCompletionOptions): string {
+    const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
+    return typeof passthroughModel === 'string'
+      ? passthroughModel
+      : super.getBillingModelName(config);
+  }
+
   constructor(
     modelName: string,
-    options: { config?: OpenAiCompletionOptions; id?: string; env?: EnvOverrides } = {},
+    options: Pick<ProviderOptions<OpenAiCompletionOptions>, 'config' | 'id' | 'env'> = {},
   ) {
     super(modelName, options);
     this.config = options.config || {};
@@ -47,6 +57,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    throwIfAborted(callApiOptions?.abortSignal);
     if (this.requiresApiKey() && !this.getApiKey()) {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
@@ -59,6 +70,15 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
     } catch (err) {
       throw new Error(`OPENAI_STOP is not a valid JSON string: ${err}`);
     }
+    const promptConfig = context?.prompt?.config as Partial<OpenAiCompletionOptions> | undefined;
+    const promptReplacesPassthrough =
+      promptConfig && Object.prototype.hasOwnProperty.call(promptConfig, 'passthrough');
+    const effectivePassthrough = promptReplacesPassthrough
+      ? promptConfig.passthrough
+      : this.config.passthrough;
+    const effectiveServiceTier = getOpenAiEffectiveServiceTier(this.config, promptConfig);
+    const isFirstPartyCompletionApi = isOpenAiFirstPartyApiUrl(this.getApiUrl());
+    const requestServiceTier = isFirstPartyCompletionApi ? undefined : effectiveServiceTier;
     const body = {
       model: this.modelName,
       prompt,
@@ -70,10 +90,15 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       frequency_penalty:
         this.config.frequency_penalty ?? getEnvFloat('OPENAI_FREQUENCY_PENALTY', 0),
       best_of: this.config.best_of ?? getEnvInt('OPENAI_BEST_OF', 1),
-      ...(callApiOptions?.includeLogProbs ? { logprobs: callApiOptions.includeLogProbs } : {}),
+      ...(callApiOptions?.includeLogProbs ? { logprobs: 0 } : {}),
       ...(stop ? { stop } : {}),
-      ...(this.config.passthrough || {}),
+      ...(effectivePassthrough || {}),
+      ...(requestServiceTier === undefined ? {} : { service_tier: requestServiceTier }),
     };
+    // OpenAI's legacy /v1/completions schema rejects service_tier. Custom gateways may support it.
+    if (isFirstPartyCompletionApi) {
+      delete body.service_tier;
+    }
     assertOpenAiApiModel(body.model, this.getApiUrl());
     const asNumber = (value: unknown): number | undefined =>
       typeof value === 'number' ? value : undefined;
@@ -103,7 +128,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         traceparent: context?.traceparent,
         requestBody: prompt,
       },
-      () => this.callApiInternal(body, context),
+      () => this.callApiInternal(body, context, callApiOptions?.abortSignal),
       extractProviderResponseAttributes,
     );
   }
@@ -111,6 +136,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
   private async callApiInternal(
     body: Record<string, unknown>,
     context?: CallApiContextParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     let data,
       cached = false,
@@ -126,6 +152,7 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
             ...this.getOpenAiRequestHeaders(),
           },
           body: JSON.stringify(body),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
@@ -133,26 +160,48 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         this.config.maxRetries,
       )) as unknown as any);
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       logger.error(`API call error: ${String(err)}`);
       return {
         error: `API call error: ${String(err)}`,
       };
     }
 
-    if (data.error) {
+    if (data?.error) {
       return {
         error: formatOpenAiError(data),
       };
     }
+    throwIfAborted(signal);
+    if (!data?.choices?.[0]) {
+      return {
+        error: `Malformed response data: ${JSON.stringify(data)}`,
+        cached,
+      };
+    }
     try {
+      const billingModelName = this.getBillingModelName({
+        ...this.config,
+        passthrough: { model: body.model },
+      });
+      const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
+      const tokenLogProbs: unknown = data.choices[0].logprobs?.token_logprobs;
       return {
         output: data.choices[0].text,
         tokenUsage: getTokenUsage(data, cached),
         cached,
         latencyMs,
-        cost: calculateOpenAIUsageCost(this.modelName, this.config, data.usage, {
+        // Compatible servers may omit or mis-shape this optional metadata.
+        // With echo, the first prompt token is represented as null.
+        logProbs:
+          Array.isArray(tokenLogProbs) &&
+          tokenLogProbs.every((value) => value === null || Number.isFinite(value))
+            ? tokenLogProbs.filter((value): value is number => value !== null)
+            : undefined,
+        cost: calculateOpenAIUsageCost(billingLookupModel, this.config, data.usage, {
           cachedResponse: cached,
-          serviceTier: data.service_tier ?? this.config.service_tier,
+          serviceTier: data.service_tier ?? body.service_tier,
+          apiUrl: this.getApiUrl(),
         }),
       };
     } catch (err) {

@@ -5,9 +5,10 @@
  */
 
 import { promises as fs } from 'fs';
+import path from 'path';
 
-import { getEnvString } from '../../../envars';
 import logger from '../../../logger';
+import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
 
 import type {
@@ -93,20 +94,11 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     });
 
     try {
-      // Read audio file
       const audioBuffer = await fs.readFile(audioFile);
-      const filename = audioFile.split('/').pop() || 'audio.mp3';
-
-      logger.debug('[ElevenLabs Alignment] Uploading audio for alignment', {
-        filename,
-        sizeBytes: audioBuffer.length,
-      });
-
-      // Upload and process alignment
       const response = await this.client.upload<AlignmentResponse>(
         '/forced-alignment',
         audioBuffer,
-        filename,
+        path.basename(audioFile) || 'audio.mp3',
         {
           text: transcript,
           include_character_alignments: context?.vars?.includeCharacterAlignments || false,
@@ -266,13 +258,7 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
    * Get API key from config or environment
    */
   private getApiKey(): string | undefined {
-    return (
-      this.config.apiKey ||
-      (this.config.apiKeyEnvar && this.env?.[this.config.apiKeyEnvar as keyof EnvOverrides]) ||
-      (this.config.apiKeyEnvar && getEnvString(this.config.apiKeyEnvar as any)) ||
-      this.env?.ELEVENLABS_API_KEY ||
-      getEnvString('ELEVENLABS_API_KEY')
-    );
+    return getElevenLabsApiKey(this, () => this.env);
   }
 
   /**

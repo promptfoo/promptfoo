@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { and, eq, inArray } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -7,26 +7,23 @@ import { evaluate } from '../evaluator';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
+import EvalResult from '../models/evalResult';
 import { createShareableUrl, isSharingEnabled } from '../share';
-import { ResultFailureReason } from '../types/index';
 import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
 import {
   filterProviders,
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { reapplyTestFilter } from '../util/eval/filterTests';
+import { reapplyTestFilter, restoreTestPattern } from '../util/eval/filterTests';
+import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
-import { getOutputFileFormat } from '../util/outputFormats';
+import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
-import {
-  accumulateGradingTokenUsage,
-  accumulateResponseTokenUsage,
-  createEmptyTokenUsage,
-} from '../util/tokenUsageUtils';
+import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { TokenUsage } from '../types/index';
+import type { PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -35,12 +32,6 @@ export interface RetryCommandOptions {
   maxConcurrency?: number;
   delay?: number;
   share?: boolean;
-}
-
-function getJsonlOutputPaths(outputPath: string | string[] | undefined): string[] {
-  return (Array.isArray(outputPath) ? outputPath : [outputPath]).filter(
-    (path): path is string => typeof path === 'string' && getOutputFileFormat(path) === 'jsonl',
-  );
 }
 
 function assertRetryProviderFilterMatched(
@@ -58,37 +49,10 @@ function assertRetryProviderFilterMatched(
   );
 }
 
-function getMatrixReplayOptions(
-  originalEval: Eval,
-  cmdObj: RetryCommandOptions,
-  resolvedBasePath: string,
-): Pick<
-  InternalEvaluateOptions,
-  'expectedMatrixValuesFingerprint' | 'matrixValuesFingerprintError' | 'varValuesBasePath'
-> {
-  const expectedFingerprint = originalEval.runtimeOptions?.matrixValuesFingerprint;
-  const varValuesBasePath = cmdObj.config
-    ? resolvedBasePath
-    : originalEval.runtimeOptions?.configBasePath || resolvedBasePath;
-  return {
-    expectedMatrixValuesFingerprint: expectedFingerprint ?? null,
-    ...(expectedFingerprint === undefined
-      ? {}
-      : {
-          matrixValuesFingerprintError: `The $values files used by evaluation ${originalEval.id} have changed. Restore the original files before retrying this evaluation. Existing ERROR results were preserved.`,
-        }),
-    varValuesBasePath: varValuesBasePath || process.cwd(),
-  };
-}
-
 async function resolveRetryConfigs(
   originalEval: Eval,
   cmdObj: RetryCommandOptions,
-): Promise<
-  Awaited<ReturnType<typeof resolveConfigs>> & {
-    varValuesFileCache: NonNullable<InternalEvaluateOptions['varValuesFileCache']>;
-  }
-> {
+): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
   const providerFilterOptions = getPersistedProviderFilterOptions(
     originalEval.runtimeOptions?.providerFilter,
   );
@@ -107,32 +71,39 @@ async function resolveRetryConfigs(
     );
   }
 
-  const configBasePath = originalEval.runtimeOptions?.configBasePath;
-  const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions }, {})
-    : configBasePath === undefined
-      ? await resolveConfigs(providerFilterOptions, originalEval.config)
-      : await resolveConfigs(providerFilterOptions, originalEval.config, undefined, {
-          basePath: configBasePath,
-        });
-
-  const varValuesFileCache = new Map();
+  const { filterFirstN, filterPattern, testFilter, configBasePath } =
+    originalEval.runtimeOptions ?? {};
+  const filters = testFilter
+    ? providerFilterOptions
+    : { ...providerFilterOptions, filterFirstN, filterPattern };
+  const args = cmdObj.config ? { config: [cmdObj.config], ...filters } : providerFilterOptions;
+  const config = cmdObj.config
+    ? {}
+    : configBasePath
+      ? { ...originalEval.config, basePath: configBasePath }
+      : originalEval.config;
+  // Saved scenarios already reflect selection. With -c, reapply the original filter once.
+  const configs = testFilter
+    ? await resolveConfigs(args, config, 'Replay')
+    : await resolveConfigs(args, config);
+  if (testFilter) {
+    await reapplyTestFilter(configs.testSuite, testFilter, Boolean(cmdObj.config));
+  } else {
+    await restoreTestPattern(configs.testSuite, filterPattern);
+  }
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider
   // set matches the original even when an instantiated id or label diverges from its
   // raw config reference.
   configs.testSuite.providers = filterProviders(configs.testSuite.providers, providerFilter);
-  if (originalEval.runtimeOptions?.testFilter) {
-    await reapplyTestFilter(configs.testSuite, originalEval.runtimeOptions.testFilter);
-  }
 
   assertRetryProviderFilterMatched(
     providerFilter,
     configs.testSuite.providers.length,
     cmdObj.config,
   );
-  return { ...configs, varValuesFileCache };
+  return configs;
 }
 
 async function restoreJsonlOutputsAfterPersistenceFailure(
@@ -162,39 +133,37 @@ async function restoreJsonlOutputsAfterPersistenceFailure(
  * Gets all ERROR results from an evaluation and returns their IDs
  */
 export async function getErrorResultIds(evalId: string): Promise<string[]> {
-  const db = await getDb();
-
-  const errorResults = await db
-    .select({ id: evalResultsTable.id })
-    .from(evalResultsTable)
-    .where(
-      and(
-        eq(evalResultsTable.evalId, evalId),
-        eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
-      ),
-    )
-    .all();
-
+  const errorResults = await EvalResult.getErrorIndexRows(evalId);
   return errorResults.map((r) => r.id);
 }
 
-/**
- * Deletes ERROR results after successful retry.
- * Uses batch delete for better performance.
- */
-export async function deleteErrorResults(resultIds: string[]): Promise<void> {
+/** Delete prior errors, keeping rows whose replacements failed to persist. */
+export async function deleteErrorResults(resultIds: string[], retried?: Eval): Promise<void> {
   if (resultIds.length === 0) {
     return;
   }
 
   const db = await getDb();
+  if (retried?.resultPersistenceFailed) {
+    const { id, testIdx, promptIdx } = evalResultsTable;
+    const previous = await db
+      .select({ id, testIdx, promptIdx })
+      .from(evalResultsTable)
+      .where(inArray(id, resultIds))
+      .all();
+    resultIds = previous
+      .filter((row) => !retried.hasResultPersistenceFailure(row))
+      .map((row) => row.id);
+    if (!resultIds.length) {
+      return;
+    }
+  }
   const affectedEvals = await db
     .selectDistinct({ evalId: evalResultsTable.evalId })
     .from(evalResultsTable)
     .where(inArray(evalResultsTable.id, resultIds))
     .all();
 
-  // Use batch delete with inArray for better performance
   await db.delete(evalResultsTable).where(inArray(evalResultsTable.id, resultIds)).run();
 
   for (const { evalId } of affectedEvals) {
@@ -219,41 +188,9 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
   let totalProcessed = 0;
 
   // Create a map to track metrics by promptIdx
-  const promptMetricsMap = new Map<
-    number,
-    {
-      score: number;
-      testPassCount: number;
-      testFailCount: number;
-      testErrorCount: number;
-      assertPassCount: number;
-      assertFailCount: number;
-      totalLatencyMs: number;
-      tokenUsage: TokenUsage;
-      namedScores: Record<string, number>;
-      namedScoresCount: Record<string, number>;
-      namedScoreWeights?: Record<string, number>;
-      cost: number;
-      incurredCost?: number;
-    }
-  >();
-
-  // Initialize metrics for each prompt
+  const promptMetricsMap = new Map<number, PromptMetrics>();
   for (const [promptIdx] of evalRecord.prompts.entries()) {
-    promptMetricsMap.set(promptIdx, {
-      score: 0,
-      testPassCount: 0,
-      testFailCount: 0,
-      testErrorCount: 0,
-      assertPassCount: 0,
-      assertFailCount: 0,
-      totalLatencyMs: 0,
-      tokenUsage: createEmptyTokenUsage(),
-      namedScores: {},
-      namedScoresCount: {},
-      namedScoreWeights: {},
-      cost: 0,
-    });
+    promptMetricsMap.set(promptIdx, createDefaultPromptMetrics());
   }
 
   // Stream results in batches to avoid OOM with large evaluations
@@ -274,14 +211,7 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
           continue;
         }
 
-        // Update test counts
-        if (result.success) {
-          metrics.testPassCount++;
-        } else if (result.failureReason === ResultFailureReason.ERROR) {
-          metrics.testErrorCount++;
-        } else {
-          metrics.testFailCount++;
-        }
+        updatePromptResultCounts(metrics, result);
 
         // Update scores and other metrics
         metrics.score += result.score ?? 0;
@@ -370,46 +300,49 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
   });
 }
 
-/**
- * Main retry function
- */
 export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) {
-  logger.info(`🔄 Retrying failed tests for evaluation: ${chalk.cyan(evalId)}`);
-
-  // Load the original evaluation
   const originalEval = await Eval.findById(evalId);
   if (!originalEval) {
     throw new Error(`Evaluation with ID ${evalId} not found`);
   }
 
-  // Get all ERROR result IDs - capture these BEFORE retry so we know what to delete on success
+  // Only delete these rows once their replacements have been saved.
   const errorResultIds = await getErrorResultIds(evalId);
   if (errorResultIds.length === 0) {
-    logger.info('✅ No ERROR results found in this evaluation');
     return originalEval;
   }
 
-  logger.info(`Found ${errorResultIds.length} ERROR results to retry`);
-
-  // Load configuration - from provided config file or from original evaluation
-  const { basePath, testSuite, commandLineOptions, config, varValuesFileCache } =
-    await resolveRetryConfigs(originalEval, cmdObj);
-
-  // CRITICAL: We do NOT delete ERROR results here anymore!
-  // Previously (before this fix), deletion happened before evaluate(), which caused data loss:
-  // - If retry failed (network error, API timeout, etc.), the ERROR results were already gone
-  // - User could not re-retry because the original ERROR results were permanently deleted
-  // Now we delete AFTER successful retry, so if retry fails, ERROR results are preserved
-  // and the user can simply run the retry command again.
-
   logger.info(
-    `🔄 Running evaluation with resume mode to retry ${errorResultIds.length} test cases...`,
+    `Retrying ${errorResultIds.length} error${errorResultIds.length === 1 ? '' : 's'} in evaluation ${chalk.cyan(evalId)}`,
   );
+  const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
+  return cliState.withConfig(
+    resolvedConfig.config,
+    () =>
+      cliState.withEnv(resolvedConfig.testSuite.env, () =>
+        retryWithConfig(originalEval, errorResultIds, cmdObj, resolvedConfig),
+      ),
+    resolvedConfig.selectedProviderConfigs,
+  );
+}
 
-  // Enable resume mode so only the missing results will be evaluated
-  // Enable retry mode so getCompletedIndexPairs excludes ERROR results
+async function retryWithConfig(
+  originalEval: Eval,
+  errorResultIds: string[],
+  cmdObj: RetryCommandOptions,
+  {
+    basePath,
+    testSuite,
+    commandLineOptions,
+    config,
+  }: Awaited<ReturnType<typeof resolveRetryConfigs>>,
+) {
+  const evalId = originalEval.id;
+
+  // Retry only recorded errors that have no committed replacement.
   cliState.resume = true;
   cliState.retryMode = true;
+  cliState._retryErrorResultIds = errorResultIds;
 
   // Calculate effective maxConcurrency from CLI or config (commandLineOptions)
   // Priority: CLI flag > config file's commandLineOptions
@@ -439,12 +372,15 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
     maxConcurrency: effectiveDelay && effectiveDelay > 0 ? 1 : effectiveMaxConcurrency,
     delay: effectiveDelay,
     eventSource: 'cli',
-    ...(originalEval.runtimeOptions?.filterRange === undefined
-      ? {}
-      : { filterRange: originalEval.runtimeOptions.filterRange }),
+    restorePromptColumns: !cmdObj.config,
     ...getMatrixReplayOptions(originalEval, cmdObj, basePath),
+    // Test indices include repetition and the saved range selection.
+    repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
+    filterRange: originalEval.runtimeOptions?.testFilter?.range
+      ? undefined
+      : (originalEval.runtimeOptions?.filterRange ??
+        originalEval.config.evaluateOptions?.filterRange),
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
-    varValuesFileCache,
   };
 
   try {
@@ -469,23 +405,16 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
       });
     }
 
-    if (errorRowsDeleted) {
-      if (jsonlOutputPaths.length > 0) {
-        try {
-          await writeMultipleOutputs(jsonlOutputPaths, retriedEval, null);
-        } catch (outputError) {
-          logger.warn(
-            'Retry succeeded and the database is up to date, but rewriting JSONL output failed.',
-            {
-              error: outputError,
-              outputPaths: jsonlOutputPaths,
-            },
-          );
-        }
+    if (errorRowsDeleted && jsonlOutputPaths.length > 0) {
+      try {
+        await writeMultipleOutputs(jsonlOutputPaths, retriedEval, null);
+      } catch (outputError) {
+        logger.warn('Retry results were saved, but rewriting JSONL output failed.', {
+          error: outputError,
+          outputPaths: jsonlOutputPaths,
+        });
       }
     }
-
-    logger.info(`✅ Retry completed for evaluation: ${chalk.cyan(evalId)}`);
 
     // Cloud sync: Determine if we should share results (same precedence as eval command)
     const wantsToShare = shouldShareResults({
@@ -525,6 +454,30 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
     // Always clear the state flags to prevent stale state
     cliState.resume = false;
     cliState.retryMode = false;
+    delete cliState._retryErrorResultIds;
     cliState.maxConcurrency = undefined;
   }
+}
+
+function getMatrixReplayOptions(
+  originalEval: Eval,
+  cmdObj: RetryCommandOptions,
+  resolvedBasePath: string,
+): Pick<
+  InternalEvaluateOptions,
+  'expectedMatrixValuesFingerprint' | 'matrixValuesFingerprintError' | 'varValuesBasePath'
+> {
+  const expectedFingerprint = originalEval.runtimeOptions?.matrixValuesFingerprint;
+  const varValuesBasePath = cmdObj.config
+    ? resolvedBasePath
+    : originalEval.runtimeOptions?.configBasePath || resolvedBasePath;
+  return {
+    expectedMatrixValuesFingerprint: expectedFingerprint ?? null,
+    ...(expectedFingerprint === undefined
+      ? {}
+      : {
+          matrixValuesFingerprintError: `The $values files used by evaluation ${originalEval.id} have changed. Restore the original files before retrying this evaluation. Existing ERROR results were preserved.`,
+        }),
+    varValuesBasePath: varValuesBasePath || process.cwd(),
+  };
 }

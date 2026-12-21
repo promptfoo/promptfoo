@@ -6,40 +6,16 @@
  *
  * @see docs/plans/smoke-tests.md for the full checklist
  */
-import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CLI_PATH, runCli } from './runCli';
 
-// Path to the built CLI binary
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
-const ROOT_DIR = path.resolve(__dirname, '../..');
 const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
 const CONFIGS_DIR = path.resolve(FIXTURES_DIR, 'configs');
 const FRONTEND_TS_PROJECT_DIR = path.resolve(FIXTURES_DIR, 'frontend-ts-provider');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-jsts');
-
-/**
- * Helper to run the CLI and capture output
- */
-function runCli(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync('node', [CLI_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: 60000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
-}
 
 describe('JavaScript/TypeScript Config Smoke Tests', () => {
   beforeAll(() => {
@@ -144,6 +120,33 @@ describe('JavaScript/TypeScript Provider Smoke Tests', () => {
       const parsed = JSON.parse(content);
       expect(parsed.results.results[0].success).toBe(true);
       expect(parsed.results.results[0].response.output).toContain('ESM Echo:');
+    });
+
+    it('does not replay a CLI provider when its library evaluation exhausts retries', () => {
+      const configPath = path.join(CONFIGS_DIR, 'provider-recursive-eval.yaml');
+      const outputPath = path.join(OUTPUT_DIR, 'recursive-eval-output.json');
+
+      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache'], {
+        cwd: CONFIGS_DIR,
+        env: {
+          PROMPTFOO_CONFIG_DIR: path.join(OUTPUT_DIR, 'recursive-eval-config'),
+          PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false',
+        },
+      });
+
+      expect(exitCode).toBe(100);
+      const { results } = JSON.parse(fs.readFileSync(outputPath, 'utf-8'));
+      expect(results.results).toEqual([
+        expect.objectContaining({
+          success: false,
+          score: 0,
+          error: expect.stringMatching(/rate limit exceeded.*after 2 attempts/i),
+          response: expect.objectContaining({
+            output: 'Too many requests',
+            metadata: expect.objectContaining({ outerCalls: 1, childCalls: 2 }),
+          }),
+        }),
+      ]);
     });
 
     it('3.2.5 - skill-used assertion passes with local ESM provider metadata', () => {

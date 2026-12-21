@@ -1,110 +1,33 @@
-import { describe, expect, it } from 'vitest';
+import { expect, expectTypeOf, it } from 'vitest';
 import { isApiProvider, isProviderOptions } from '../../src/types/providers';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
 
-import type { ProviderOptions } from '../../src/types/providers';
+import type { ProviderResponse as PortableProviderResponse } from '../../src/contracts/providers';
+import type { ProviderResponse } from '../../src/types/providers';
 
-describe('isApiProvider', () => {
-  it('should correctly identify valid ApiProvider objects', () => {
-    const validProviders = [
-      createMockProvider({ response: createProviderResponse({ output: 'test' }) }),
-      Object.assign(createMockProvider({ id: 'full-provider', config: { temperature: 0.7 } }), {
-        callEmbeddingApi: async () => ({ embedding: [1, 2, 3] }),
-        callClassificationApi: async () => ({ classification: { class1: 0.8 } }),
-        delay: 1000,
-        getSessionId: () => 'session-123',
-        label: 'Test Provider',
-        transform: 'toLowerCase()',
-      }),
-      createMockProvider({ id: 'minimal-provider' }),
-    ];
+it('distinguishes callable providers from config objects before dispatch', () => {
+  const provider = { id: () => 'model', callApi: async () => ({ output: 'answer' }) };
+  expect(isApiProvider(provider)).toBe(true);
+  expect(isApiProvider({ ...provider, config: { temperature: 0 } })).toBe(true);
+  expect(isProviderOptions(provider)).toBe(false);
 
-    validProviders.forEach((provider) => {
-      expect(isApiProvider(provider)).toBe(true);
-    });
-  });
-
-  it('should correctly identify invalid ApiProvider objects', () => {
-    const invalidProviders = [
-      null,
-      undefined,
-      {},
-      { id: 'string-id' },
-      { id: null },
-      { id: undefined },
-      { id: 42 },
-      { id: () => 'missing-call-api' },
-      'string-provider',
-      42,
-      true,
-      [],
-      new Date(),
-    ];
-
-    invalidProviders.forEach((provider) => {
-      expect(isApiProvider(provider)).toBe(false);
-    });
-  });
+  const options = { id: 'model', config: { temperature: 0 }, delay: 0 };
+  expect(isProviderOptions(options)).toBe(true);
+  expect(isProviderOptions({ id: 'model' })).toBe(true);
+  expect(isProviderOptions({ id: 'model', config: null })).toBe(true);
+  expect(isApiProvider(options)).toBe(false);
+  expect(isApiProvider({ ...options, callApi: provider.callApi })).toBe(false);
 });
 
-describe('isProviderOptions', () => {
-  it('should correctly identify valid ProviderOptions objects', () => {
-    const validOptions: ProviderOptions[] = [
-      {
-        id: 'test-provider',
-      },
-      {
-        id: 'full-options',
-        label: 'Test Provider',
-        config: { temperature: 0.7 },
-        prompts: ['Hello, {{name}}!'],
-        transform: 'toLowerCase()',
-        delay: 1000,
-        env: { OPENAI_API_KEY: 'test-key' },
-      },
-      {
-        id: 'minimal-options',
-      },
-    ];
+it('rejects missing and malformed provider interfaces', () => {
+  for (const value of [null, undefined, 'model', {}, { id: 1 }, { id: () => 'model' }]) {
+    expect(isApiProvider(value)).toBe(false);
+    expect(isProviderOptions(value)).toBe(false);
+  }
+  expect(isApiProvider({ id: () => 'model', callApi: true })).toBe(false);
+});
 
-    validOptions.forEach((options) => {
-      expect(isProviderOptions(options)).toBe(true);
-    });
-  });
-
-  it('should correctly identify invalid ProviderOptions objects', () => {
-    const invalidOptions = [
-      null,
-      undefined,
-      {},
-      { id: undefined },
-      { id: null },
-      { id: 42 },
-      { id: () => 'function-not-string' },
-      { label: 'Missing ID' },
-      'string-options',
-      42,
-      true,
-      [],
-      new Date(),
-    ];
-
-    invalidOptions.forEach((options) => {
-      expect(isProviderOptions(options)).toBe(false);
-    });
-  });
-
-  it('should handle edge cases', () => {
-    const edgeCases = [
-      { id: 'valid', extraField: 'ignored' },
-      { id: 'valid', config: null },
-      { id: 'valid', prompts: [] },
-      { id: 'valid', delay: 0 },
-      { id: 'valid', env: {} },
-    ];
-
-    edgeCases.forEach((options) => {
-      expect(isProviderOptions(options)).toBe(true);
-    });
-  });
+it('supports third-party errorOrigin values in both provider response types', () => {
+  type CustomResponse = { metadata: { errorOrigin: string | number | { source: string } } };
+  expectTypeOf<CustomResponse>().toExtend<ProviderResponse>();
+  expectTypeOf<ProviderResponse>().toExtend<PortableProviderResponse>();
 });

@@ -1,11 +1,17 @@
+import path from 'node:path';
+
+import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
+
+export class InvalidResultsFileError extends Error {}
 
 /**
  * Predicate function for filtering test results
@@ -54,12 +60,25 @@ export async function filterTestsByResults(
   logger.debug(`[filterTestsByResults] Loading results from: ${pathOrId}`);
 
   let results: { results: EvaluateResult[] };
+  const json = pathOrId.toLowerCase().endsWith('.json');
   try {
-    if (pathOrId.endsWith('.json')) {
-      const output = await readOutput(pathOrId);
-      results = output.results;
+    // Only mixed-case JSON names can be both reports and stored IDs.
+    let useFile = pathOrId.endsWith('.json');
+    if (json && !useFile) {
+      const explicit =
+        path.isAbsolute(pathOrId) || /^\.{1,2}\//.test(pathOrId.split(path.sep).join('/'));
+      useFile = (explicit && (await pathExists(pathOrId))) || !(await getDbIfExists());
+    }
+    const eval_ = useFile ? undefined : await Eval.findById(pathOrId);
+    if (json && !eval_) {
+      results = readOutput(pathOrId).results;
+      if (
+        !Array.isArray(results?.results) ||
+        results.results.some((row) => typeof row?.success !== 'boolean')
+      ) {
+        throw new Error('Invalid results array');
+      }
     } else {
-      const eval_ = await Eval.findById(pathOrId);
       if (!eval_) {
         logger.warn(`[filterTestsByResults] Evaluation not found: ${pathOrId}`);
         return [];
@@ -73,6 +92,11 @@ export async function filterTestsByResults(
       }
     }
   } catch (error) {
+    if (json) {
+      throw new InvalidResultsFileError(
+        `Could not load evaluation results from "${pathOrId}". Provide a readable Promptfoo JSON export.`,
+      );
+    }
     logger.warn(`[filterTestsByResults] Error loading results: ${error}`);
     return [];
   }
@@ -175,6 +199,7 @@ export async function filterTestsByResults(
   // This captures runtime-generated tests (e.g., from remote plugins like cipher-code, wordplay)
   // that exist in results but not in the config file.
   const extractedTests: TestCase[] = [];
+  const extractedTestKeys = new Set<string>();
   const matchedResultKeys = new Set<string>();
 
   // Track which results matched config tests
@@ -210,19 +235,21 @@ export async function filterTestsByResults(
     }
 
     // Skip if we already extracted a test with these vars (dedup within extraction)
-    if (extractedTests.some((t) => JSON.stringify(filterRuntimeVars(t.vars)) === resultKey)) {
+    if (extractedTestKeys.has(resultKey)) {
       continue;
     }
 
     // Extract test case, filtering runtime vars and omitting provider (security)
-    extractedTests.push({
+    const extractedTest: TestCase = {
       description: result.testCase.description,
       vars: filterRuntimeVars(result.testCase.vars) || {},
       assert: result.testCase.assert,
       metadata: result.testCase.metadata,
       options: result.testCase.options,
       // Intentionally omit: provider (security - may contain stale credentials)
-    });
+    };
+    extractedTests.push(extractedTest);
+    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
   }
 
   if (extractedTests.length > 0) {

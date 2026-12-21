@@ -1,12 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 
-import { getEnvBool } from '../envars';
-import { ConfigResolutionError } from '../util/config/load';
+import { getEnvBool, getProcessEnv, isTemplateProcessEnvDisabled } from '../envars';
+import { ConfigResolutionError, resolveMatrixFile } from '../util/config/load';
 import { sha256 } from '../util/createHash';
 import { JsonlFileWriter } from '../util/exportToFile/writeToFile';
-import { parseFileUrl } from '../util/functions/loadFunction';
-import { getOutputFileFormat } from '../util/outputFormats';
+import { getJsonlOutputPaths } from '../util/outputFormats';
 import { renderEnvOnlyInObject } from '../util/render';
 import { preserveTracingCredentialReferences } from '../util/sanitizer';
 import { loadYaml } from '../util/yamlLoad';
@@ -23,108 +22,74 @@ import type EvalResult from '../models/evalResult';
 
 type LoadedVarValue = string | number | boolean | object | unknown[];
 
-function getVarValuesFingerprintEntries(
-  value: unknown,
-  varName: string,
-  basePath: string,
-  cache: VarValuesFileCache,
-  location: string,
-  includeValues: boolean,
-): unknown[][] {
-  if (Array.isArray(value)) {
-    return value.flatMap((item, index) => {
-      if (Array.isArray(item)) {
-        return [];
-      }
-      return getVarValuesFingerprintEntries(
-        item,
-        varName,
-        basePath,
-        cache,
-        `${location}[${index}]`,
-        includeValues,
-      );
-    });
-  }
-  if (typeof value !== 'object' || value === null) {
-    return [];
-  }
-  const reference = (value as Record<string, unknown>).$values;
-  if (typeof reference !== 'string' || !reference.startsWith('file://')) {
-    return [];
-  }
-  if (!includeValues) {
-    return [[location, reference]];
-  }
-  const { filePath: referencedPath } = parseFileUrl(reference);
-  const resolvedPath = path.isAbsolute(referencedPath)
-    ? referencedPath
-    : path.resolve(basePath || process.cwd(), referencedPath);
-  return [
-    [
-      location,
-      path.relative(basePath, resolvedPath),
-      loadVarValuesFromFile(value, varName, basePath, cache),
-    ],
-  ];
-}
-
 export function getVarValuesFingerprint(
-  tests: Array<{ vars?: unknown; options?: { disableVarExpansion?: boolean } }>,
+  tests: Array<{
+    description?: string;
+    vars?: unknown;
+    options?: { disableVarExpansion?: boolean };
+  }>,
   basePath: string,
   cache: VarValuesFileCache = new Map(),
   defaultDisableVarExpansion = false,
-): string | undefined {
-  const expansionDisabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
-  const entries = tests.flatMap((testCase, testIndex) => {
-    if ((testCase.options?.disableVarExpansion ?? defaultDisableVarExpansion) === true) {
-      return [];
-    }
-    const vars = testCase.vars;
-    if (typeof vars !== 'object' || vars === null || Array.isArray(vars)) {
-      return [];
-    }
-    return Object.entries(vars).flatMap(([varName, value], varIndex) =>
-      getVarValuesFingerprintEntries(
-        value,
-        varName,
-        basePath,
-        cache,
-        `${testIndex}:${varIndex}:${varName}`,
-        !expansionDisabled,
-      ),
-    );
-  });
-  if (entries.length === 0) {
-    return undefined;
-  }
-  const fingerprint = sha256(JSON.stringify(entries));
-  return expansionDisabled ? `disabled:${fingerprint}` : fingerprint;
-}
-
-function prepareVarValuesSnapshot(
-  tests: Parameters<typeof getVarValuesFingerprint>[0],
-  basePath: string,
-  cache: VarValuesFileCache,
-  defaultDisableVarExpansion: boolean,
   expectedFingerprint?: string | null,
   fingerprintError?: string,
 ): string | undefined {
-  const fingerprint = getVarValuesFingerprint(tests, basePath, cache, defaultDisableVarExpansion);
-  if (expectedFingerprint === null && fingerprint && !fingerprint.startsWith('disabled:')) {
-    throw new ConfigResolutionError(
-      'The saved evaluation has no matrix expansion fingerprint. Restore the original PROMPTFOO_DISABLE_VAR_EXPANSION setting or start a new evaluation. Existing results were preserved.',
-    );
-  }
-  if (typeof expectedFingerprint === 'string' && fingerprint !== expectedFingerprint) {
-    if (
-      fingerprint !== undefined &&
-      expectedFingerprint.startsWith('disabled:') !== fingerprint.startsWith('disabled:')
-    ) {
-      throw new ConfigResolutionError(
-        'Matrix expansion mode changed. Restore the original PROMPTFOO_DISABLE_VAR_EXPANSION setting before replaying this evaluation. Existing results were preserved.',
-      );
+  const expansionDisabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
+  const entries: unknown[][] = [];
+  for (const [testIndex, testCase] of tests.entries()) {
+    if (testCase.options?.disableVarExpansion ?? defaultDisableVarExpansion) {
+      continue;
     }
+    const vars = testCase.vars;
+    if (typeof vars !== 'object' || vars === null || Array.isArray(vars)) {
+      continue;
+    }
+    for (const [varIndex, [varName, value]] of Object.entries(vars).entries()) {
+      const items: unknown[] = Array.isArray(value) ? value : [value];
+      for (const [index, item] of items.entries()) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || !('$values' in item)) {
+          continue;
+        }
+        const reference = item.$values;
+        if (typeof reference !== 'string' || !reference.startsWith('file://')) {
+          continue;
+        }
+
+        // A replay with no saved expansion must never read a new local dependency.
+        if (expectedFingerprint === null && !expansionDisabled) {
+          throw new ConfigResolutionError(
+            'The saved evaluation has no matrix expansion fingerprint. Restore the original PROMPTFOO_DISABLE_VAR_EXPANSION setting or start a new evaluation. Existing results were preserved.',
+          );
+        }
+        if (
+          typeof expectedFingerprint === 'string' &&
+          expectedFingerprint.startsWith('disabled:') !== expansionDisabled
+        ) {
+          throw new ConfigResolutionError(
+            'Matrix expansion mode changed. Restore the original PROMPTFOO_DISABLE_VAR_EXPANSION setting before replaying this evaluation. Existing results were preserved.',
+          );
+        }
+
+        const suffix = Array.isArray(value) ? `[${index}]` : '';
+        const location = `${testIndex}:${varIndex}:${varName}${suffix}`;
+        entries.push(
+          expansionDisabled
+            ? [location, reference]
+            : [
+                location,
+                path.relative(basePath, resolveMatrixFile(basePath, reference)),
+                loadVarValuesFromFile(item, varName, basePath, cache),
+              ],
+        );
+      }
+    }
+  }
+  // A reorder of rows sharing one matrix must not redirect a partial retry.
+  const rows = entries.length ? tests.map((test) => [test.description, test.vars]) : [];
+  const fingerprint = entries.length
+    ? (expansionDisabled ? 'disabled:' : '') + sha256(JSON.stringify([rows, entries]))
+    : undefined;
+  if (typeof expectedFingerprint === 'string' && fingerprint !== expectedFingerprint) {
     throw new ConfigResolutionError(
       fingerprintError ||
         'The $values files used by this evaluation have changed. Restore the original files before replaying it.',
@@ -162,10 +127,7 @@ export function loadVarValuesFromFile(
   }
 
   const reference = (value as Record<string, string>).$values;
-  const { filePath: referencedPath } = parseFileUrl(reference);
-  const resolvedPath = path.isAbsolute(referencedPath)
-    ? referencedPath
-    : path.resolve(basePath || process.cwd(), referencedPath);
+  const resolvedPath = resolveMatrixFile(basePath, reference);
 
   return loadResolvedVarValues(resolvedPath, varName, cache);
 }
@@ -183,9 +145,10 @@ function loadResolvedVarValues(
   let parsed: unknown;
   try {
     parsed = loadYaml(fs.readFileSync(resolvedPath, 'utf-8'));
-  } catch (error) {
+  } catch {
+    // YAML diagnostics may include excerpts of private matrix values.
     throw new ConfigResolutionError(
-      `Failed to load $values for variable "${varName}" from ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`,
+      `Failed to load $values for variable "${varName}" from ${resolvedPath}. Check that the file is readable YAML or JSON.`,
     );
   }
 
@@ -206,25 +169,16 @@ function loadResolvedVarValues(
   return parsed;
 }
 
-function getJsonlOutputPaths(outputPath: string | string[] | undefined): string[] {
-  if (Array.isArray(outputPath)) {
-    return outputPath.filter((path) => getOutputFileFormat(path) === 'jsonl');
-  }
-  return outputPath && getOutputFileFormat(outputPath) === 'jsonl' ? [outputPath] : [];
-}
-
 export const nodeEvaluatorRuntime: EvaluatorRuntime<Eval, EvalResult> = {
-  prepareVarValuesSnapshot,
+  prepareVarValuesSnapshot: getVarValuesFingerprint,
+  loadVarValuesFromFile,
   resolveRuntimeTestSuite(testSuite) {
     if (!testSuite.tracing?.provider) {
       return testSuite;
     }
 
-    const processEnvironmentDisabled = getEnvBool(
-      'PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS',
-      getEnvBool('PROMPTFOO_SELF_HOSTED', false),
-    );
-    const processEnvironment = processEnvironmentDisabled ? {} : process.env;
+    const processEnvironmentDisabled = isTemplateProcessEnvDisabled();
+    const processEnvironment = processEnvironmentDisabled ? {} : getProcessEnv();
     let renderedEnv = testSuite.env;
     if (renderedEnv) {
       const maxPasses = Object.keys(renderedEnv).length;
