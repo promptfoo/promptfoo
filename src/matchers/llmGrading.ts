@@ -507,7 +507,9 @@ export async function matchesGEval(
   let steps;
 
   try {
-    const candidates = extractJsonObjects(respSteps.output).reverse() as { steps?: unknown }[];
+    const candidates = extractJsonObjects(respSteps.output, { strict: true }).reverse() as {
+      steps?: unknown;
+    }[];
     const candidate =
       candidates.find(
         ({ steps }) =>
@@ -582,7 +584,7 @@ export async function matchesGEval(
 
   let result: { score?: unknown; reason?: unknown };
   try {
-    const candidates = extractJsonObjects(resp.output).reverse() as {
+    const candidates = extractJsonObjects(resp.output, { strict: true }).reverse() as {
       score?: unknown;
       reason?: unknown;
     }[];

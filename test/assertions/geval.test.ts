@@ -213,6 +213,7 @@ it.each([
   ['{"steps":"Check clarity"}', 'invalid or missing steps: "Check clarity"'],
   ['{"steps":["ok",42]}', 'invalid steps: ["ok",42]'],
   ['{"steps":["ok","   "]}', 'invalid steps: ["ok","   "]'],
+  ['{"steps":["Check clarity"]', 'steps are not in JSON format'],
   ['{"steps":[]}', 'does not propose any evaluation step'],
 ])('rejects plan %j before evaluation under negation', async (output, reason) => {
   const { grade, calls } = judge({ output });
@@ -227,6 +228,7 @@ it.each([
 it.each([
   [undefined, 'G-Eval evaluation call to litellm:gemini-pro returned no output'],
   [{ score: 8, reason: 'object' }, 'result response is not a string'],
+  ['{"score":10,"reason":"Great"', 'result is not in JSON format'],
   ['{"score":null,"reason":"null"}', 'invalid or missing score: null'],
   ['{"score":"","reason":"blank"}', 'invalid or missing score: ""'],
   ['{"score":11,"reason":"high"}', 'score 11 is outside the expected 0-10 range'],
