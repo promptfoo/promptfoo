@@ -1103,6 +1103,26 @@ describe('file-based generation', () => {
     }
   });
 
+  it('reads a CSV value of another plugin key as text, as before', () => {
+    const examples = file('examples.csv', 'a,b\n1,2\n');
+    expect(resolvePluginConfig({ examples })).toEqual({ examples: 'a,b\n1,2\n' });
+  });
+
+  it.each([
+    ['intents.json', (secret: string) => JSON.stringify([secret, 'second'])],
+    ['intents.yaml', (secret: string) => `- ${secret}\n- second\n`],
+  ])('keeps file:// items in %s literal instead of reading the file', async (name, contents) => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const secret = file('secret.txt', 'host file contents');
+    const intent = file(name, contents(secret));
+    const { testCases } = await generate({
+      provider: 'echo',
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      strategies: [],
+    });
+    expect(testCases.map((tc) => tc.vars?.query)).toEqual([secret, 'second']);
+  });
+
   it('keeps file:// text in intent CSV rows literal instead of reading the file', async () => {
     vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
     const secret = file('secret.txt', 'host file contents');

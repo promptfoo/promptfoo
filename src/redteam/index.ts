@@ -344,14 +344,14 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
         throw new Error(`File not found: ${filePath}`);
       }
 
-      if (filePath.endsWith('.yaml')) {
+      if (key === 'intent') {
+        // The intent plugin loads its file itself (CSV rows, JSON or YAML lists). Hand it
+        // the file checked above as an absolute reference, so it reads that file, once.
+        config[key] = 'file://' + path.resolve(filePath);
+      } else if (filePath.endsWith('.yaml')) {
         config[key] = loadYaml(fs.readFileSync(filePath, 'utf8'));
       } else if (filePath.endsWith('.json')) {
         config[key] = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      } else if (filePath.endsWith('.csv')) {
-        // Plugins such as intent parse CSV rows themselves. Point them at the file checked
-        // above, so a relative path is not resolved again from the config directory.
-        config[key] = 'file://' + path.resolve(filePath);
       } else {
         config[key] = fs.readFileSync(filePath, 'utf8');
       }
