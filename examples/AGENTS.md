@@ -61,7 +61,7 @@ Use current model identifiers (see `site/docs/providers/` for full list):
   - Claude 4.7+ and the Claude 5 family reject `temperature`/`top_p`/`top_k` and `thinking.budget_tokens`. Use `effort` (`low`–`max`) and `thinking: { type: adaptive }` instead.
 - Google: `google:gemini-3.1-pro-preview`, `google:gemini-2.5-flash`
 
-Prefer short IDs such as `openai:gpt-6-sol` for general-purpose examples; GPT-6 IDs default to Responses. Use explicit `openai:responses:<model>` or `openai:chat:<model>` IDs when selecting a different endpoint or comparing APIs. Match reasoning, tools, structured output, and image inputs to the selected endpoint.
+Prefer short IDs such as `openai:gpt-6-sol` for general-purpose examples. On the OpenAI API, short IDs default to Responses for supported text models. Use `openai:responses:<model>` or `openai:chat:<model>` when the example requires a specific API, including on a custom gateway. Match reasoning, tools, structured output, and image inputs to the selected endpoint.
 
 ## Guidelines
 

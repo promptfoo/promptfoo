@@ -1,5 +1,4 @@
 import { fetchWithCache } from '../../cache';
-import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 import {
@@ -7,22 +6,26 @@ import {
   maybeLoadToolsFromExternalFile,
   renderVarsInObject,
 } from '../../util/index';
+import { resolveProviderApiKey } from '../credentials';
+import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { hasResponsesSearchTool } from '../nativeSearch';
+import { getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
-import { normalizeResponsesInput } from '../responses/input';
+import { parseResponsesPrompt } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
 import { getRequestTimeoutMs } from '../shared';
 import {
-  calculateXAICost,
-  GROK_4_MODELS,
-  getXAICostInUsd,
-  getXAIRequestModel,
+  assertXAIServiceTier,
+  calculateXAIUsageCost,
   getXAIRequestOption,
-  hasXAICostOverrides,
+  getXAIRequestSettings,
+  omitUnsupportedXAISampling,
   resolveGrok47ReasoningEffort,
   validateXAIReasoningEffort,
   type XAICostConfig,
   XAIRequestConfigError,
+  type XAIServiceTier,
 } from './chat';
 
 import type { EnvOverrides } from '../../types/env';
@@ -163,6 +166,8 @@ export interface XAIResponsesConfig extends XAICostConfig {
   stream?: boolean;
   /** Store response for later retrieval */
   store?: boolean;
+  /** Processing tier. Omitted and 'default' use standard processing; 'priority' requests priority processing. */
+  service_tier?: XAIServiceTier;
   /** Additional response data to include, such as encrypted reasoning content */
   include?: string[];
   /** Reasoning configuration for Grok 4.7, Grok 4.6, Grok 4.5, Grok 4.3, or multi-agent models */
@@ -194,6 +199,24 @@ function resolveGrok47Reasoning(reasoning: unknown, vars?: Record<string, unknow
   return { ...config, effort: resolveGrok47ReasoningEffort(config.effort, vars) };
 }
 
+export function resolveXAIReasoning(
+  model: string,
+  value: unknown,
+  vars?: CallApiContextParams['vars'],
+) {
+  if (value == null) {
+    return undefined;
+  }
+  const reasoning =
+    model === 'grok-4.7' ? resolveGrok47Reasoning(value, vars) : renderVarsInObject(value, vars);
+  validateXAIReasoningEffort(
+    model,
+    (reasoning as { effort?: unknown })?.effort,
+    'reasoning.effort',
+  );
+  return reasoning;
+}
+
 /**
  * xAI Responses API Provider
  *
@@ -208,6 +231,14 @@ function resolveGrok47Reasoning(reasoning: unknown, vars?: Record<string, unknow
  *   xai:responses:grok-4.20-0309-reasoning
  */
 export class XAIResponsesProvider implements ApiProvider {
+  getImageInputFormat(): 'responses' {
+    return 'responses';
+  }
+
+  hasWebSearchCapability(): boolean {
+    return hasResponsesSearchTool(this.config, 'xai');
+  }
+
   modelName: string;
   config: XAIResponsesConfig;
   env?: EnvOverrides;
@@ -227,23 +258,13 @@ export class XAIResponsesProvider implements ApiProvider {
       modelName: this.modelName,
       providerType: 'xai',
       functionCallbackHandler: this.functionCallbackHandler,
-      costCalculator: (modelName, usage, config) => {
-        const reportedCost = hasXAICostOverrides(config) ? undefined : getXAICostInUsd(usage);
-        return (
-          reportedCost ??
-          calculateXAICost(
-            getXAIRequestModel(modelName, config),
-            config || {},
-            usage?.input_tokens ?? usage?.prompt_tokens,
-            usage?.output_tokens ?? usage?.completion_tokens,
-            usage?.output_tokens_details?.reasoning_tokens ??
-              usage?.completion_tokens_details?.reasoning_tokens,
-            usage?.input_tokens_details?.cached_tokens ??
-              usage?.prompt_tokens_details?.cached_tokens,
-            { apiUrl: this.getApiUrl() },
-          )
-        );
-      },
+      costCalculator: (_modelName, usage, config, responseData) =>
+        calculateXAIUsageCost(
+          this.modelName,
+          config,
+          { usage, service_tier: responseData?.service_tier },
+          this.getApiUrl(),
+        ),
     });
   }
 
@@ -267,17 +288,14 @@ export class XAIResponsesProvider implements ApiProvider {
   }
 
   protected getApiKey(): string | undefined {
-    return this.config.apiKey || this.env?.XAI_API_KEY || getEnvString('XAI_API_KEY');
+    return resolveProviderApiKey(this.config, this.env, ['XAI_API_KEY']);
   }
 
   protected getApiUrl(): string {
     if (this.config.apiBaseUrl) {
       return this.config.apiBaseUrl;
     }
-    if (this.env?.XAI_API_BASE_URL) {
-      return this.env.XAI_API_BASE_URL;
-    }
-    const envApiBaseUrl = getEnvString('XAI_API_BASE_URL');
+    const envApiBaseUrl = resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
     if (envApiBaseUrl) {
       return envApiBaseUrl;
     }
@@ -292,27 +310,13 @@ export class XAIResponsesProvider implements ApiProvider {
     context?: CallApiContextParams,
     _callApiOptions?: CallApiOptionsParams,
   ) {
-    const config = {
-      ...this.config,
-      ...context?.prompt?.config,
-    };
-    const model = getXAIRequestModel(this.modelName, config);
+    const { config, model, scopes } = getXAIRequestSettings(this.modelName, this.config, context);
+    const effectiveServiceTier = getOpenAiEffectiveServiceTier(
+      this.config,
+      context?.prompt?.config,
+    );
+    const input = parseResponsesPrompt(prompt, false);
     const usesGrok47 = model === 'grok-4.7';
-
-    // Parse input - can be string or array of messages. Chat-format content parts are
-    // translated to their Responses equivalents so multimodal prompts authored for the chat
-    // API work here too (the Responses API rejects `type: "text"` / `"image_url"` outright).
-    let input;
-    try {
-      const parsedJson = JSON.parse(prompt);
-      if (Array.isArray(parsedJson)) {
-        input = normalizeResponsesInput(parsedJson);
-      } else {
-        input = prompt;
-      }
-    } catch {
-      input = prompt;
-    }
 
     // Handle max_output_tokens
     const maxOutputTokens = config.max_output_tokens ?? 4096;
@@ -354,38 +358,26 @@ export class XAIResponsesProvider implements ApiProvider {
       ...(config.stream ? { stream: config.stream } : {}),
       ...('store' in config ? { store: Boolean(config.store) } : {}),
       ...(config.user ? { user: config.user } : {}),
+      ...(config.service_tier === undefined ? {} : { service_tier: config.service_tier }),
       ...(config.passthrough || {}),
+      ...(effectiveServiceTier === undefined ? {} : { service_tier: effectiveServiceTier }),
     };
 
-    if (usesGrok47) {
-      const reasoning = getXAIRequestOption(
-        'reasoning',
-        context?.test?.options,
-        context?.prompt?.config,
-        this.config,
-      );
-      if (reasoning == null) {
-        delete body.reasoning;
-      } else {
-        body.reasoning = resolveGrok47Reasoning(reasoning, context?.vars);
-      }
-    } else if (body.reasoning !== undefined) {
-      body.reasoning = renderVarsInObject(body.reasoning, context?.vars);
-    }
+    assertXAIServiceTier(body.service_tier);
 
-    // Filter unsupported parameters for Grok 4-family models
-    if (GROK_4_MODELS.includes(model)) {
-      delete body.presence_penalty;
-      delete body.frequency_penalty;
-      delete body.stop;
+    const reasoning = usesGrok47 ? getXAIRequestOption('reasoning', ...scopes) : body.reasoning;
+    if (reasoning == null) {
+      delete body.reasoning;
+    } else {
+      body.reasoning = resolveXAIReasoning(model, reasoning, context?.vars);
     }
-
-    validateXAIReasoningEffort(model, body.reasoning?.effort, 'reasoning.effort');
+    omitUnsupportedXAISampling(model, body);
 
     return {
       body,
       config: {
         ...config,
+        service_tier: effectiveServiceTier,
         tools: loadedTools,
         response_format: responseFormat,
       },
@@ -493,13 +485,16 @@ export class XAIResponsesProvider implements ApiProvider {
       }
 
       if (status < 200 || status >= 300) {
-        return this.handleUnsuccessfulResponse(data, status, statusText, cached);
+        return this.handleUnsuccessfulResponse(data, status, statusText, cached, config);
       }
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
 
       // Handle common xAI errors
-      if (errorMessage.includes('502') || errorMessage.includes('Bad Gateway')) {
+      if (
+        /\b(?:HTTP|status(?: code)?|returned)[:\s]+502\b/i.test(errorMessage) ||
+        errorMessage.includes('Bad Gateway')
+      ) {
         return {
           error: `xAI API error: 502 Bad Gateway - This often indicates an invalid API key.\n\nTip: Ensure your XAI_API_KEY environment variable is set correctly. You can get an API key from https://x.ai/`,
         };
@@ -531,6 +526,7 @@ export class XAIResponsesProvider implements ApiProvider {
     status: number,
     statusText: string,
     cached: boolean,
+    config: XAIResponsesConfig,
   ): ProviderResponse {
     const errorMessage = `xAI API error: ${status} ${statusText}\n${
       typeof data === 'string' ? data : JSON.stringify(data)
@@ -539,6 +535,8 @@ export class XAIResponsesProvider implements ApiProvider {
       return {
         output: errorMessage,
         tokenUsage: this.getTokenUsage(data, cached),
+        cached,
+        cost: cached ? 0 : calculateXAIUsageCost(this.modelName, config, data, this.getApiUrl()),
         isRefusal: true,
       };
     }

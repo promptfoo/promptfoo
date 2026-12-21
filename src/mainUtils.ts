@@ -6,6 +6,7 @@ import { getGlobalDispatcher } from 'undici';
 import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
 import { closeDbIfOpen } from './database/index';
 import logger, { closeLogger, setLogLevel } from './logger';
+import { providerRegistry } from './providers/providerRegistry';
 import telemetry from './telemetry';
 import { clearAgentCache } from './util/fetch/index';
 import { setupEnv } from './util/index';
@@ -173,7 +174,7 @@ export function addCommonOptionsRecursively(command: Command) {
     command.option(
       '--env-file, --env-path <path>',
       'Path(s) to .env file(s). Repeat the flag or use comma-separated values for multiple files.',
-      (value: string, previous: string[]) => [...previous, value],
+      (value: string, previous: string[]) => previous.concat(normalizeEnvPaths(value) ?? []),
       [],
     );
   }
@@ -240,6 +241,15 @@ export const shutdownGracefully = async (): Promise<void> => {
     }
   };
 
+  const providerShutdown = withTimeout(
+    providerRegistry.shutdownForProcess(),
+    'providerRegistry.shutdownForProcess()',
+  ).catch((error) => {
+    logger.debug('[shutdownGracefully] Provider shutdown failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+
   try {
     await withTimeout(telemetry.shutdown(), 'telemetry.shutdown()');
   } catch (error) {
@@ -262,6 +272,7 @@ export const shutdownGracefully = async (): Promise<void> => {
 
   // Keep logging available until the database cleanup settles.
   await dbClosePromise;
+  await providerShutdown;
 
   logger.debug('Closing logger file transports');
   try {

@@ -116,7 +116,7 @@ python -m pip install 'inspect-evals[osworld]>=0.21,<0.23' 'anthropic>=1.7.0,<2'
 Optionally, install tracing support for the traced commands in this guide:
 
 ```bash
-python -m pip install 'opentelemetry-sdk>=1.44,<2' 'opentelemetry-exporter-otlp-proto-http>=1.44,<2'
+python -m pip install 'opentelemetry-sdk>=1.45.2,<2' 'opentelemetry-exporter-otlp-proto-http>=1.45.2,<2'
 ```
 
 For the default config, export `OPENAI_API_KEY`. To use Anthropic instead, export `ANTHROPIC_API_KEY` and override the model in the test vars or provider config.

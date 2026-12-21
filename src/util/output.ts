@@ -28,7 +28,11 @@ import {
 import { streamEvalCsv } from './eval/evalTableUtils';
 import invariant from './invariant';
 import { writeJunitXmlOutput } from './junit';
-import { getOutputFileFormat, SUPPORTED_OUTPUT_FILE_FORMATS } from './outputFormats';
+import {
+  getJsonlOutputPaths,
+  getOutputFileFormat,
+  SUPPORTED_OUTPUT_FILE_FORMATS,
+} from './outputFormats';
 import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
 import { getNunjucksEngine } from './templates';
 
@@ -139,20 +143,25 @@ async function readStreamedJsonlResults(outputPath: string): Promise<EvaluateRes
   return results;
 }
 
-// Rebuild the JSONL rows after a mid-run persistence failure by merging three sources,
-// keyed by `testIdx:promptIdx` with later sources winning:
-//   1. the rows already streamed to disk (the base, including any that failed to persist),
-//   2. the canonical database rows (skipping keys that failed to persist — the DB copy is
-//      missing or stale for those), then
-//   3. the in-memory final rows captured after the failure (timeout / deferred-grading
-//      updates that never streamed), which are authoritative.
-async function collectJsonlResultsAfterPersistenceFailure(outputPath: string, evalRecord: Eval) {
+// Merge the original streams and confirmed database writes by test and prompt.
+// Unsaved replacements and their final grading supersede stale database rows.
+async function collectJsonlResultsAfterPersistenceFailure(streams: string[], evalRecord: Eval) {
   const stripFlags = getStripFlags(evalRecord.config.env);
   const finalResults = new Map<string, EvaluateResult>();
   const put = (result: EvaluateResult) => finalResults.set(getResultIndexKey(result), result);
 
-  for (const result of await readStreamedJsonlResults(outputPath)) {
-    put(result);
+  const unreadable = new Map<string, unknown>();
+  for (const stream of streams) {
+    let target = stream;
+    try {
+      target = await resolveJsonlOutputPath(stream);
+      for (const result of await readStreamedJsonlResults(target)) {
+        put(result);
+      }
+    } catch (error) {
+      // Never replace a stream whose rows could not be recovered.
+      unreadable.set(path.resolve(target), error);
+    }
   }
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
@@ -165,7 +174,7 @@ async function collectJsonlResultsAfterPersistenceFailure(outputPath: string, ev
   for (const result of evalRecord.getFinalJsonlResults()) {
     put(result);
   }
-  return Array.from(finalResults.values());
+  return { rows: Array.from(finalResults.values()), unreadable };
 }
 
 async function getExistingFileMode(outputPath: string): Promise<number | undefined> {
@@ -421,7 +430,7 @@ export async function createOutputData(
   try {
     // TraceStore redacts sensitive attribute keys on reads by default.
     const { getTraceStore } = await import('../tracing/store');
-    traces = await getTraceStore().getTracesByEvaluation(evalRecord.id);
+    traces = await getTraceStore().getTracesByEvaluation(evalRecord);
   } catch (error) {
     logger.warn(
       `Failed to fetch traces for output ${evalRecord.id}; traces omitted from export: ${error}`,
@@ -538,9 +547,18 @@ export async function writeOutput(
   shareableUrl: string | null,
   options: OutputOptions = {},
 ) {
+  return writeReport(outputPath, evalRecord, shareableUrl, options);
+}
+
+async function writeReport(
+  outputPath: string,
+  evalRecord: Eval,
+  shareableUrl: string | null,
+  options: OutputOptions,
+  recovery?: Awaited<ReturnType<typeof collectJsonlResultsAfterPersistenceFailure>>,
+) {
   if (outputPath.match(/^https:\/\/docs\.google\.com\/spreadsheets\//)) {
     const table = await evalRecord.getTable();
-    invariant(table, 'Table is required');
     const rows = table.body.map((row) => {
       const csvRow: CsvRow = {};
       table.head.vars.forEach((varName, index) => {
@@ -574,6 +592,7 @@ export async function writeOutput(
     const fileHandle = await fsPromises.open(outputPath, 'w');
     try {
       await streamEvalCsv(evalRecord, {
+        stripTestVars: getStripFlags(evalRecord.config.env).shouldStripTestVars,
         isRedteam: Boolean(evalRecord.config.redteam),
         write: async (data: string) => {
           await fileHandle.write(data);
@@ -591,7 +610,6 @@ export async function writeOutput(
     );
   } else if (outputExtension === 'html') {
     const table = await evalRecord.getTable();
-    invariant(table, 'Table is required');
     const stripFlags = getStripFlags(evalRecord.config.env);
     const summary = await createOutputSummary(evalRecord, stripFlags);
     const redactedConfig = sanitizeConfigForOutput(evalRecord.config, stripFlags);
@@ -654,9 +672,14 @@ export async function writeOutput(
       await fsPromises.mkdir(path.dirname(jsonlOutputPath), { recursive: true });
     }
     const outputMode = await getExistingFileMode(jsonlOutputPath);
-    const recoveredResults = evalRecord.resultPersistenceFailed
-      ? await collectJsonlResultsAfterPersistenceFailure(jsonlOutputPath, evalRecord)
-      : undefined;
+    if (evalRecord.resultPersistenceFailed) {
+      recovery ??= await collectJsonlResultsAfterPersistenceFailure([jsonlOutputPath], evalRecord);
+      const target = path.resolve(jsonlOutputPath);
+      if (recovery.unreadable.has(target)) {
+        throw recovery.unreadable.get(target);
+      }
+    }
+    const recoveredResults = recovery?.rows;
     const tempOutputPath = path.join(
       path.dirname(jsonlOutputPath),
       `.promptfoo-${randomUUID()}.tmp`,
@@ -716,12 +739,6 @@ export async function writeOutput(
       if (obj === null || obj === undefined) {
         return '';
       }
-      if (typeof obj === 'boolean' || typeof obj === 'number') {
-        return String(obj);
-      }
-      if (typeof obj === 'string') {
-        return obj;
-      }
       if (Array.isArray(obj)) {
         return obj.map(sanitizeForXml);
       }
@@ -758,8 +775,19 @@ export async function writeMultipleOutputs(
   evalRecord: Eval,
   shareableUrl: string | null,
 ) {
+  // Recover once from the original streams before rewriting any JSONL destination.
+  let recovery: ReturnType<typeof collectJsonlResultsAfterPersistenceFailure> | undefined;
   const results = await Promise.allSettled(
-    outputPaths.map((outputPath) => writeOutput(outputPath, evalRecord, shareableUrl)),
+    outputPaths.map(async (outputPath) => {
+      if (evalRecord.resultPersistenceFailed && getOutputFileFormat(outputPath) === 'jsonl') {
+        recovery ??= collectJsonlResultsAfterPersistenceFailure(
+          getJsonlOutputPaths(evalRecord.config.outputPath),
+          evalRecord,
+        );
+        return writeReport(outputPath, evalRecord, shareableUrl, {}, await recovery);
+      }
+      return writeOutput(outputPath, evalRecord, shareableUrl);
+    }),
   );
   const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
   if (errors.length > 0) {

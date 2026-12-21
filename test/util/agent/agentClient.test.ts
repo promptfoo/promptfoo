@@ -1,253 +1,152 @@
-import { EventEmitter } from 'events';
+import { EventEmitter, once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Server } from 'socket.io';
+import { io, NodeWebSocket, type Socket } from 'socket.io-client';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createAgentClient } from '../../../src/util/agent/agentClient';
+import { websocketPeer } from '../../providers/websocketPeer';
 
-// ── Hoisted mocks ──────────────────────────────────────────────────────────────
+vi.mock('socket.io-client', async (importOriginal) => {
+  const client = await importOriginal<typeof import('socket.io-client')>();
+  return { ...client, io: vi.fn(client.io) };
+});
 
-const mockIo = vi.hoisted(() => vi.fn());
-
-vi.mock('socket.io-client', () => ({ io: mockIo }));
-
-vi.mock('../../../src/globalConfig/cloud', () => ({
-  cloudConfig: { getApiHost: () => 'http://localhost:3000' },
-}));
-
-vi.mock('../../../src/util/agent/agentAuth', () => ({
-  resolveBaseAuthCredentials: () => ({ apiKey: 'test-key' }),
-}));
-
-vi.mock('../../../src/logger', () => ({
-  default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
-// ── Fake socket factory ────────────────────────────────────────────────────────
-
-function createFakeSocket() {
-  const emitter = new EventEmitter();
-  const ioEmitter = new EventEmitter();
-  const emittedToServer: Array<{ event: string; args: unknown[] }> = [];
-
-  const socket = {
-    id: 'fake-socket-id',
-    connected: false,
-    io: {
-      reconnection: vi.fn(),
-      on(event: string, handler: (...args: unknown[]) => void) {
-        ioEmitter.on(event, handler);
-        return socket.io;
-      },
-    },
-
-    on(event: string, handler: (...args: unknown[]) => void) {
-      emitter.on(event, handler);
-      return socket;
-    },
-    once(event: string, handler: (...args: unknown[]) => void) {
-      emitter.once(event, handler);
-      return socket;
-    },
-    emit(event: string, ...args: unknown[]) {
-      emittedToServer.push({ event, args });
-    },
-    removeAllListeners() {
-      emitter.removeAllListeners();
-      return socket;
-    },
+function connect() {
+  const socket = Object.assign(new EventEmitter(), {
+    io: Object.assign(new EventEmitter(), { reconnection: vi.fn() }),
     close: vi.fn(),
-    disconnect: vi.fn(),
-
-    // Test helpers
-    _emittedToServer: emittedToServer,
-    _simulateEvent(event: string, ...args: unknown[]) {
-      emitter.emit(event, ...args);
-    },
-    _simulateConnect() {
-      socket.connected = true;
-      socket.id = `socket-${Math.random().toString(36).slice(2, 8)}`;
-      emitter.emit('connect');
-    },
-    _simulateDisconnect(reason = 'transport close') {
-      socket.connected = false;
-      emitter.emit('disconnect', reason);
-    },
-    _simulateConnectError(message = 'Connection refused') {
-      emitter.emit('connect_error', new Error(message));
-    },
-    _simulateReconnectFailed() {
-      ioEmitter.emit('reconnect_failed');
-    },
-  };
-  return socket;
+    connected: false,
+    id: 'socket-1',
+  });
+  vi.mocked(io).mockReturnValueOnce(socket as unknown as Socket);
+  const pending = createAgentClient({
+    agent: 'scanner',
+    host: 'https://agent.example.com',
+    auth: { apiKey: 'test-key' },
+    sessionId: 'scan-1',
+    timeoutMs: 500,
+  });
+  return { socket, pending };
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────────
+afterEach(() => {
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
 
 describe('createAgentClient', () => {
-  let fakeSocket: ReturnType<typeof createFakeSocket>;
-
-  beforeEach(() => {
-    fakeSocket = createFakeSocket();
-    mockIo.mockReset();
-    mockIo.mockReturnValue(fakeSocket);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('emits agent:join on initial connect', async () => {
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-
-    const promise = createAgentClient({
-      agent: 'test-agent',
-      host: 'http://localhost:3000',
-      auth: { apiKey: 'k' },
-      sessionId: 'sess-123',
-      timeoutMs: 1000,
+  it('joins and exchanges binary events through a dedicated WebSocket transport', async () => {
+    const server = createServer();
+    const peer = new Server(server, { perMessageDeflate: true });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const host = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    // Another namespace can have a manager cached with the default transport.
+    const other = io(`${host}/other`, { autoConnect: false });
+    const defaultSocket = vi.spyOn(NodeWebSocket.prototype, 'createSocket');
+    onTestFinished(async () => {
+      defaultSocket.mockRestore();
+      other.disconnect();
+      await peer.close();
     });
-
-    fakeSocket._simulateConnect();
-    const client = await promise;
-
-    expect(client.sessionId).toBe('sess-123');
-
-    const joins = fakeSocket._emittedToServer.filter((e) => e.event === 'agent:join');
-    expect(joins).toHaveLength(1);
-    expect(joins[0].args[0]).toEqual({ sessionId: 'sess-123' });
-  });
-
-  it('re-emits agent:join after disconnect + reconnect', async () => {
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-
-    const promise = createAgentClient({
-      agent: 'test-agent',
-      host: 'http://localhost:3000',
-      auth: { apiKey: 'k' },
-      sessionId: 'sess-456',
-      timeoutMs: 1000,
+    const joins = vi.fn();
+    peer.on('connection', (socket) => {
+      socket.on('agent:join', (room) => joins(socket.handshake.auth, room));
+      socket.on('agent:start', (data) => socket.emit('agent:complete', data));
     });
-
-    // Initial connect
-    fakeSocket._simulateConnect();
-    await promise;
-
-    // Disconnect then reconnect
-    fakeSocket._simulateDisconnect('transport close');
-    fakeSocket._simulateConnect();
-
-    const joins = fakeSocket._emittedToServer.filter((e) => e.event === 'agent:join');
-    expect(joins).toHaveLength(2);
-    expect(joins[0].args[0]).toEqual({ sessionId: 'sess-456' });
-    expect(joins[1].args[0]).toEqual({ sessionId: 'sess-456' });
-  });
-
-  it('resolves the promise only once even after reconnect', async () => {
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-
-    let resolveCount = 0;
-    const promise = createAgentClient({
-      agent: 'test-agent',
-      host: 'http://localhost:3000',
-      auth: { apiKey: 'k' },
-      sessionId: 'sess-789',
-      timeoutMs: 1000,
-    }).then((client) => {
-      resolveCount++;
-      return client;
-    });
-
-    fakeSocket._simulateConnect();
-    await promise;
-    expect(resolveCount).toBe(1);
-
-    // Reconnect — should NOT cause a second resolution. Flush several
-    // microtask rounds to give any (buggy) re-resolve handler a chance to fire.
-    fakeSocket._simulateDisconnect('transport close');
-    fakeSocket._simulateConnect();
-    for (let i = 0; i < 5; i++) {
-      await Promise.resolve();
+    const client = await createAgentClient({ host, agent: 'scanner', auth: { apiKey: 'test' } });
+    try {
+      const complete = vi.fn();
+      client.onComplete(complete);
+      const payload = { bytes: Buffer.from([0, 128, 255]) };
+      client.start(payload);
+      await vi.waitFor(() => expect(complete).toHaveBeenCalledExactlyOnceWith(payload));
+      expect(joins).toHaveBeenCalledExactlyOnceWith(
+        { agent: 'scanner', apiKey: 'test' },
+        { sessionId: client.sessionId },
+      );
+      expect(client.socket.io).not.toBe(other.io);
+      expect(defaultSocket).not.toHaveBeenCalled();
+    } finally {
+      client.disconnect();
     }
-    expect(resolveCount).toBe(1);
+    await vi.waitFor(() => expect(peer.engine.clientsCount).toBe(0));
   });
 
-  it('rejects with connect_error before initial connection', async () => {
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-
-    const promise = createAgentClient({
-      agent: 'test-agent',
-      host: 'http://localhost:3000',
-      auth: { apiKey: 'k' },
-      sessionId: 'sess-err',
-      timeoutMs: 1000,
+  it('rejects malformed compression before sending credentials', async () => {
+    const { server, origin } = await websocketPeer();
+    const message = vi.fn();
+    let offered: string | undefined;
+    server.once('headers', (headers, request) => {
+      offered = request.headers['sec-websocket-extensions'];
+      headers.push('Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=1e1');
+    });
+    server.once('connection', (socket) => {
+      socket.on('message', message);
+      // An Engine.IO open packet prompts Socket.IO to send its authentication payload.
+      socket.send('0{"sid":"probe","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
     });
 
-    fakeSocket._simulateConnectError('Auth failed');
-
-    await expect(promise).rejects.toThrow('Failed to connect to server: Auth failed');
+    await expect(
+      createAgentClient({
+        agent: 'scanner',
+        host: origin,
+        auth: { apiKey: 'test' },
+      }),
+    ).rejects.toThrow('Failed to connect');
+    await vi.waitFor(() => expect(server.clients.size).toBe(0));
+    expect(offered).toContain('permessage-deflate');
+    expect(message).not.toHaveBeenCalled();
   });
 
-  it('ignores connect_error after successful connection', async () => {
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
+  it('joins the same session after a failed reconnect attempt', async () => {
+    const { socket, pending } = connect();
+    const join = vi.fn();
+    socket.on('agent:join', join);
+    socket.connected = true;
+    socket.emit('connect');
+    const client = await pending;
+    expect(client.sessionId).toBe('scan-1');
+    expect(join).toHaveBeenCalledExactlyOnceWith({ sessionId: 'scan-1' });
 
-    const promise = createAgentClient({
-      agent: 'test-agent',
-      host: 'http://localhost:3000',
-      auth: { apiKey: 'k' },
-      sessionId: 'sess-after-err',
-      timeoutMs: 1000,
-    });
-
-    // Connect first
-    fakeSocket._simulateConnect();
-    const client = await promise;
-
-    // connect_error after settlement should not cause problems
-    fakeSocket._simulateConnectError('Late error');
-
-    // Client should still be usable
-    expect(client.sessionId).toBe('sess-after-err');
+    socket.connected = false;
+    socket.emit('disconnect', 'transport close');
+    socket.emit('connect_error', new Error('Server unavailable'));
+    expect(socket.close).not.toHaveBeenCalled();
+    socket.id = 'socket-2';
+    socket.connected = true;
+    socket.emit('connect');
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(join).toHaveBeenLastCalledWith({ sessionId: 'scan-1' });
   });
 
-  it('onCancelled receives agent:cancelled event', async () => {
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-
-    const promise = createAgentClient({
-      agent: 'test-agent',
-      host: 'http://localhost:3000',
-      auth: { apiKey: 'k' },
-      sessionId: 'sess-cancel',
-      timeoutMs: 1000,
-    });
-
-    fakeSocket._simulateConnect();
-    const client = await promise;
-
-    const cb = vi.fn();
-    client.onCancelled(cb);
-
-    fakeSocket._simulateEvent('agent:cancelled', { clientType: 'web' });
-
-    expect(cb).toHaveBeenCalledWith({ clientType: 'web' });
+  it('delivers cancellation to the client', async () => {
+    const { socket, pending } = connect();
+    socket.connected = true;
+    socket.emit('connect');
+    const client = await pending;
+    const onCancelled = vi.fn();
+    client.onCancelled(onCancelled);
+    socket.emit('agent:cancelled', { clientType: 'web' });
+    expect(onCancelled).toHaveBeenCalledWith({ clientType: 'web' });
   });
 
-  it('rejects on timeout when no connection', async () => {
+  it('rejects and closes the socket on an initial connection error', async () => {
+    const { socket, pending } = connect();
+    socket.emit('connect_error', new Error('Auth failed'));
+    await expect(pending).rejects.toThrow('Failed to connect to server: Auth failed');
+    expect(socket.close).toHaveBeenCalled();
+  });
+
+  it('closes an unconnected socket at the requested deadline', async () => {
     vi.useFakeTimers();
-
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-
-    const promise = createAgentClient({
-      agent: 'test-agent',
-      host: 'http://localhost:3000',
-      auth: { apiKey: 'k' },
-      sessionId: 'sess-timeout',
-      timeoutMs: 500,
-    });
-
-    // Advance past timeout
-    vi.advanceTimersByTime(600);
-
-    await expect(promise).rejects.toThrow('Connection timeout after 500ms');
-
-    vi.useRealTimers();
+    const { socket, pending } = connect();
+    vi.advanceTimersByTime(499);
+    expect(socket.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await expect(pending).rejects.toThrow('Connection timeout after 500ms');
+    expect(socket.close).toHaveBeenCalled();
   });
 });

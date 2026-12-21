@@ -25,11 +25,7 @@ Ensure you have Python 3.10 or later and Node.js installed on your system.
 In Windows PowerShell, use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`
 in the commands below. This avoids PowerShell script execution-policy restrictions.
 
-1. **Install Node.js dependencies**:
-
-```bash
-npm install playwright @playwright/browser-chromium playwright-extra puppeteer-extra-plugin-stealth
-```
+1. Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, copy its cleanup package into this project's `vendor/`, and configure the scoped overrides for npm or pnpm before installing browser packages and Chromium. Keep the vendor files, project `.npmrc`, manifest and lockfile together, including the pnpm workspace configuration you create during setup. Existing pnpm projects can retain their 2.3.3 rule while copying the files, then apply both pnpm overrides and regenerate the lock.
 
 2. **Install Python dependencies** (for the demo application):
 
@@ -48,7 +44,7 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-That's it! No additional setup scripts or configuration needed.
+The browser setup's explicit copy step runs once for the maintained cleanup package.
 
 The demo application uses Gradio 6. Browser automation uses the Node.js Playwright
 packages installed above; the Python Playwright package is not needed.
@@ -72,13 +68,13 @@ This starts a local server at http://localhost:7860
 2. **Run the browser automation tests** in a second terminal, from the same example directory:
 
 ```bash
-npx promptfoo@latest eval -c promptfooconfig.yaml
+npx promptfoo eval -c promptfooconfig.yaml
 ```
 
 3. **View the results**:
 
 ```bash
-npx promptfoo@latest view
+npx promptfoo view
 ```
 
 ## Test Results
@@ -196,10 +192,10 @@ steps:
 | Elements not found      | Use browser DevTools to verify selectors        |
 | Timing issues           | Increase wait times or use `waitForNewChildren` |
 | Want to see the browser | Set `headless: false` in the configuration      |
-| Need detailed logs      | Run with `npx promptfoo@latest eval --verbose`  |
+| Need detailed logs      | Run with `npx promptfoo eval --verbose`         |
 
 ## Additional Resources
 
 - [Browser Provider Documentation](/docs/providers/browser)
-- [Playwright Selectors Guide](https://playwright.dev/docs/selectors)
+- [Playwright Locators Guide](https://playwright.dev/docs/locators)
 - [Gradio Documentation](https://www.gradio.app/docs)

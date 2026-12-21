@@ -44,7 +44,8 @@ end
 
 ### Step 2: Configure Promptfoo
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 # promptfooconfig.yaml
 providers:
   - id: 'file://echo_provider.rb'
@@ -371,7 +372,7 @@ def call_api(prompt, options, context)
       'prompt' => prompt.split.size,
       'completion' => response.split.size
     },
-    'cost' => mock_tokens * 0.00001
+    'cost' => mock_tokens * config.fetch('cost', 0)
   }
 end
 ```

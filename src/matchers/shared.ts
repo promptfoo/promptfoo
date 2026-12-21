@@ -70,17 +70,31 @@ export function invertScore(score: number): number {
   return Math.min(1, Math.max(0, 1 - (Number.isFinite(score) ? score : 0)));
 }
 
-export function cosineSimilarity(vecA: number[], vecB: number[]): number {
-  if (vecA.length !== vecB.length) {
-    throw new Error('Vectors must be of equal length');
+export function isValidEmbedding(value: unknown, dimensions?: number): value is number[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    (dimensions !== undefined && value.length !== dimensions)
+  ) {
+    return false;
   }
-  const dotProduct = vecA.reduce((acc, val, idx) => acc + val * vecB[idx], 0);
+  // Iteration visits sparse slots as undefined, unlike Array#every.
+  for (const element of value) {
+    if (!Number.isFinite(element)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function cosineSimilarity(vecA: number[], vecB: number[]): number {
+  const product = dotProduct(vecA, vecB);
   const vecAMagnitude = Math.sqrt(vecA.reduce((acc, val) => acc + val * val, 0));
   const vecBMagnitude = Math.sqrt(vecB.reduce((acc, val) => acc + val * val, 0));
   if (vecAMagnitude === 0 || vecBMagnitude === 0) {
     return 0;
   }
-  return dotProduct / (vecAMagnitude * vecBMagnitude);
+  return product / (vecAMagnitude * vecBMagnitude);
 }
 
 export function dotProduct(vecA: number[], vecB: number[]): number {

@@ -1,381 +1,256 @@
-import { callApi } from '@app/utils/api';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import {
+  deferred,
+  delayedJsonResponse,
+  getCallApiMock,
+  resetCallApiMock,
+} from '@app/tests/apiMocks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useModelAuditHistoryStore } from './useModelAuditHistoryStore';
+import { useModelAuditHistoryStore as history } from './useModelAuditHistoryStore';
 
 vi.mock('@app/utils/api');
 
-const mockCallApi = vi.mocked(callApi);
-
-const createMockScan = (id: string, name: string) => ({
+const api = getCallApiMock();
+const state = history.getState;
+const failed = () => new Response(null, { status: 500 });
+const abort = AbortSignal.abort().reason;
+const scan = (id: string) => ({
   id,
-  createdAt: Date.now(),
-  updatedAt: Date.now(),
-  name,
-  modelPath: '/test/model.bin',
-  hasErrors: false,
-  results: {
-    path: '/test',
-    success: true,
-    issues: [],
-  },
-  totalChecks: 5,
-  passedChecks: 5,
-  failedChecks: 0,
+  createdAt: 1,
+  updatedAt: 2,
+  modelPath: `/models/${id}.bin`,
+  hasErrors: true,
+  results: { path: `/models/${id}.bin`, success: false, issues: [] },
+});
+const alpha = scan('alpha');
+const bravo = scan('bravo');
+const charlie = scan('charlie');
+
+beforeEach(() => {
+  resetCallApiMock();
+  history.setState(history.getInitialState());
 });
 
-describe('useModelAuditHistoryStore', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    // Reset store state between tests
-    useModelAuditHistoryStore.setState({
-      historicalScans: [],
+describe('first page', () => {
+  it('ends loading after a fetch error, suppressing aborts', async () => {
+    api.mockResolvedValueOnce(failed()).mockRejectedValueOnce(abort);
+    await state().fetchHistoricalScans();
+    expect(state()).toMatchObject({
+      historyError: 'Failed to fetch historical scans',
+      isLoadingHistory: false,
+    });
+    await state().fetchHistoricalScans();
+    expect(state()).toMatchObject({ historyError: null, isLoadingHistory: false });
+  });
+
+  it('keeps a newer request loading when an older request is aborted', async () => {
+    const older = deferred<Response>();
+    const newer = deferred<Response>();
+    api.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const first = state().fetchHistoricalScans();
+    const second = state().fetchHistoricalScans();
+    older.reject(abort);
+    await first;
+    expect(state().isLoadingHistory).toBe(true);
+    newer.resolve(Response.json({ scans: [bravo, alpha], total: 35 }));
+    await second;
+    expect(state()).toMatchObject({
+      historicalScans: [bravo, alpha],
+      totalCount: 35,
       isLoadingHistory: false,
       historyError: null,
-      totalCount: 0,
-      pageSize: 25,
-      currentPage: 0,
-      sortModel: [{ field: 'createdAt', sort: 'desc' }],
-      searchQuery: '',
     });
   });
 
-  describe('fetchHistoricalScans', () => {
-    it('should fetch historical scans', async () => {
-      const mockScans = [createMockScan('1', 'Scan 1'), createMockScan('2', 'Scan 2')];
-
-      mockCallApi.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ scans: mockScans, total: 2 }),
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      await act(async () => {
-        await result.current.fetchHistoricalScans();
-      });
-
-      await waitFor(() => {
-        expect(result.current.historicalScans).toHaveLength(2);
-        expect(result.current.totalCount).toBe(2);
-        expect(result.current.isLoadingHistory).toBe(false);
-      });
+  it.each(['success', 'failure'])('ignores an older %s after a newer response', async (outcome) => {
+    const older = deferred<unknown>();
+    const response = delayedJsonResponse(older.promise);
+    api.mockResolvedValueOnce(response);
+    const first = state().fetchHistoricalScans();
+    await vi.waitFor(() => expect(response.bodyUsed).toBe(true));
+    api.mockResolvedValueOnce(Response.json({ scans: [bravo], total: 1 }));
+    await state().fetchHistoricalScans();
+    if (outcome === 'success') {
+      older.resolve({ scans: [], total: 0 });
+    } else {
+      older.reject(new Error('Stale failure'));
+    }
+    await first;
+    expect(state()).toMatchObject({
+      historicalScans: [bravo],
+      totalCount: 1,
+      isLoadingHistory: false,
+      historyError: null,
     });
+  });
+});
 
-    it('should handle fetch error', async () => {
-      mockCallApi.mockResolvedValueOnce({
-        ok: false,
-      } as Response);
+describe('virtualized rows', () => {
+  it('retries the final range without replacing the first page', async () => {
+    const signal = new AbortController().signal;
+    const last = { startIndex: 50, endIndex: 84 };
+    history.setState({ historicalScans: [alpha] });
+    state().setSortModel([{ field: 'name', sort: 'asc' }]);
+    api
+      .mockResolvedValueOnce(failed())
+      .mockResolvedValueOnce(Response.json({ scans: [bravo], total: 85 }));
+    await expect(state().fetchHistoricalScanRange(last, signal)).rejects.toThrow(
+      'Failed to fetch historical scans',
+    );
+    expect(state().historyError).toBe('Failed to fetch historical scans');
 
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      await act(async () => {
-        await result.current.fetchHistoricalScans();
-      });
-
-      await waitFor(() => {
-        expect(result.current.historyError).toBe('Failed to fetch historical scans');
-        expect(result.current.isLoadingHistory).toBe(false);
-      });
+    const rows = await state().fetchHistoricalScanRange(last, signal);
+    const [path, options] = api.mock.calls[1];
+    const url = new URL(path, window.location.origin);
+    expect(url.pathname).toBe('/model-audit/scans');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      offset: '50',
+      limit: '35',
+      sort: 'name',
+      order: 'asc',
     });
-
-    it('should ignore abort errors', async () => {
-      const abortError = new Error('Aborted');
-      abortError.name = 'AbortError';
-      mockCallApi.mockRejectedValueOnce(abortError);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      await act(async () => {
-        await result.current.fetchHistoricalScans();
-      });
-
-      // Should not set error for abort
-      expect(result.current.historyError).toBeNull();
-    });
-
-    it('should include search query in request', async () => {
-      mockCallApi.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ scans: [], total: 0 }),
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      act(() => {
-        result.current.setSearchQuery('test query');
-      });
-
-      await act(async () => {
-        await result.current.fetchHistoricalScans();
-      });
-
-      expect(mockCallApi).toHaveBeenCalledWith(
-        expect.stringContaining('search=test+query'),
-        expect.any(Object),
-      );
-    });
-
-    it('should include pagination params in request', async () => {
-      mockCallApi.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ scans: [], total: 0 }),
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      act(() => {
-        result.current.setPageSize(50);
-        result.current.setCurrentPage(2);
-      });
-
-      await act(async () => {
-        await result.current.fetchHistoricalScans();
-      });
-
-      expect(mockCallApi).toHaveBeenCalledWith(
-        expect.stringContaining('limit=50'),
-        expect.any(Object),
-      );
-      expect(mockCallApi).toHaveBeenCalledWith(
-        expect.stringContaining('offset=100'),
-        expect.any(Object),
-      );
+    expect(options?.signal).toBe(signal);
+    expect(rows).toEqual({ scans: [bravo], offset: 50, total: 85 });
+    expect(state()).toMatchObject({
+      historicalScans: [alpha],
+      totalCount: 85,
+      historyError: null,
+      isLoadingHistory: false,
     });
   });
 
-  describe('fetchScanById', () => {
-    it('should fetch a single scan by ID', async () => {
-      const mockScan = createMockScan('123', 'Test Scan');
+  it.each([
+    [new Error('Offline'), 'Offline'],
+    [abort, 'Previous error'],
+    ['Offline', 'Failed to fetch history'],
+  ] as const)('propagates %s and keeps the row count', async (error, historyError) => {
+    history.setState({ historyError: 'Previous error', totalCount: 10 });
+    api.mockRejectedValueOnce(error);
+    await expect(state().fetchHistoricalScanRange({ startIndex: 0, endIndex: 24 })).rejects.toBe(
+      error,
+    );
+    expect(state()).toMatchObject({ historyError, totalCount: 10, isLoadingHistory: false });
+  });
+});
 
-      mockCallApi.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockScan),
-      } as Response);
+it('loads a scan by its timestamped ID and returns null when it has been removed', async () => {
+  const saved = scan('scan-2025-12-06T10:30:45');
+  api
+    .mockResolvedValueOnce(Response.json(saved))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(state().fetchScanById(saved.id)).resolves.toEqual(saved);
+  expect(api.mock.calls[0][0]).toBe('/model-audit/scans/' + saved.id);
+  await expect(state().fetchScanById(saved.id)).resolves.toBeNull();
+});
 
-      const { result } = renderHook(() => useModelAuditHistoryStore());
+it('propagates cancellation of a scan lookup', async () => {
+  api.mockRejectedValueOnce(abort);
+  await expect(state().fetchScanById('cancelled')).rejects.toBe(abort);
+});
 
-      let fetchedScan;
-      await act(async () => {
-        fetchedScan = await result.current.fetchScanById('123');
-      });
+describe('optimistic deletion', () => {
+  const message = 'Failed to delete scan';
 
-      expect(fetchedScan).toEqual(mockScan);
-    });
+  function beginDelete(id: string) {
+    const { promise, resolve } = deferred<Response>();
+    api.mockReturnValueOnce(promise);
+    const result = state().deleteHistoricalScan(id);
+    return {
+      commit: async () => {
+        resolve(new Response(null, { status: 204 }));
+        await result;
+      },
+      rollback: async () => {
+        resolve(failed());
+        await expect(result).rejects.toThrow(message);
+      },
+    };
+  }
 
-    it('should return null for 404', async () => {
-      mockCallApi.mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      let fetchedScan;
-      await act(async () => {
-        fetchedScan = await result.current.fetchScanById('nonexistent');
-      });
-
-      expect(fetchedScan).toBeNull();
-    });
-
-    it('should re-throw AbortError for caller to handle', async () => {
-      const abortError = new Error('Aborted');
-      abortError.name = 'AbortError';
-      mockCallApi.mockRejectedValueOnce(abortError);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      // AbortError should be re-thrown so caller can handle it appropriately
-      await expect(result.current.fetchScanById('123')).rejects.toThrow('Aborted');
-    });
-
-    it('should handle IDs with special characters', async () => {
-      const scanId = 'scan-abc-2025-12-06T10:30:45';
-      const mockScan = createMockScan(scanId, 'Test Scan');
-
-      mockCallApi.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve(mockScan),
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      await act(async () => {
-        await result.current.fetchScanById(scanId);
-      });
-
-      // IDs are passed directly - colons are valid in URL paths per RFC 3986
-      expect(mockCallApi).toHaveBeenCalledWith(`/model-audit/scans/${scanId}`, expect.any(Object));
+  it('restores the count when an off-page deletion fails', async () => {
+    history.setState({ historicalScans: [alpha], totalCount: 35 });
+    const deletion = beginDelete('bravo');
+    const optimistic = state();
+    await deletion.rollback();
+    expect(optimistic.totalCount).toBe(34);
+    expect(state()).toMatchObject({
+      historicalScans: [alpha],
+      totalCount: 35,
+      historyError: message,
     });
   });
 
-  describe('deleteHistoricalScan', () => {
-    it('should delete a scan and update local state', async () => {
-      const mockScans = [createMockScan('1', 'Scan 1'), createMockScan('2', 'Scan 2')];
-
-      // First set up some initial state
-      useModelAuditHistoryStore.setState({
-        historicalScans: mockScans,
-        totalCount: 2,
-      });
-
-      mockCallApi.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ success: true }),
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      await act(async () => {
-        await result.current.deleteHistoricalScan('1');
-      });
-
-      expect(result.current.historicalScans).toHaveLength(1);
-      expect(result.current.historicalScans[0].id).toBe('2');
-      expect(result.current.totalCount).toBe(1);
-    });
-
-    it('should handle delete error and rollback state', async () => {
-      const mockScans = [createMockScan('1', 'Scan 1'), createMockScan('2', 'Scan 2')];
-
-      // Set up initial state with scans
-      useModelAuditHistoryStore.setState({
-        historicalScans: mockScans,
-        totalCount: 2,
-      });
-
-      mockCallApi.mockResolvedValueOnce({
-        ok: false,
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      // Verify initial state
-      expect(result.current.historicalScans).toHaveLength(2);
-      expect(result.current.totalCount).toBe(2);
-
-      let thrownError: Error | undefined;
-      await act(async () => {
-        try {
-          await result.current.deleteHistoricalScan('1');
-        } catch (error) {
-          thrownError = error as Error;
-        }
-      });
-
-      expect(thrownError).toBeDefined();
-      expect(thrownError!.message).toBe('Failed to delete scan');
-      expect(result.current.historyError).toBe('Failed to delete scan');
-
-      // Verify rollback: scans should be restored after failed delete
-      expect(result.current.historicalScans).toHaveLength(2);
-      expect(result.current.historicalScans[0].id).toBe('1');
-      expect(result.current.totalCount).toBe(2);
-    });
-
-    it('should restore totalCount when an off-page delete fails', async () => {
-      const mockScans = [createMockScan('1', 'Scan 1'), createMockScan('2', 'Scan 2')];
-
-      useModelAuditHistoryStore.setState({
-        historicalScans: mockScans,
-        totalCount: 3,
-      });
-
-      mockCallApi.mockResolvedValueOnce({
-        ok: false,
-      } as Response);
-
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      await act(async () => {
-        await expect(result.current.deleteHistoricalScan('off-page')).rejects.toThrow(
-          'Failed to delete scan',
-        );
-      });
-
-      expect(result.current.historicalScans).toEqual(mockScans);
-      expect(result.current.totalCount).toBe(3);
-      expect(result.current.historyError).toBe('Failed to delete scan');
-    });
+  it('keeps the server total when a range refreshes during an off-page deletion', async () => {
+    history.setState({ historicalScans: [alpha], totalCount: 30 });
+    const deletion = beginDelete('bravo');
+    api.mockResolvedValueOnce(Response.json({ scans: [bravo], total: 31 }));
+    await state().fetchHistoricalScanRange({ startIndex: 25, endIndex: 29 });
+    await deletion.rollback();
+    expect(state()).toMatchObject({ historicalScans: [alpha], totalCount: 31 });
   });
 
-  describe('pagination and filtering', () => {
-    it('should set page size and reset page', () => {
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      act(() => {
-        result.current.setCurrentPage(5);
+  it.each([
+    ['still off the first page', [bravo], [bravo]],
+    ['newly on the first page', [bravo], [bravo, alpha]],
+    ['back on the first page', [alpha, bravo], [bravo, alpha]],
+  ] as const)(
+    'keeps the refresh when deletion fails for a scan %s',
+    async (_position, initial, refreshed) => {
+      history.setState({ historicalScans: [...initial], totalCount: 30 });
+      const deletion = beginDelete('alpha');
+      api.mockResolvedValueOnce(Response.json({ scans: refreshed, total: 31 }));
+      await state().fetchHistoricalScans();
+      await deletion.rollback();
+      expect(state()).toMatchObject({
+        historicalScans: refreshed,
+        totalCount: 31,
+        historyError: message,
       });
+    },
+  );
 
-      expect(result.current.currentPage).toBe(5);
-
-      act(() => {
-        result.current.setPageSize(50);
+  it.each(['before', 'after'])(
+    'restores only the failed deletion when it settles %s a successful one',
+    async (order) => {
+      history.setState({ historicalScans: [alpha, bravo, charlie], totalCount: 35 });
+      const failedDelete = beginDelete('bravo');
+      const committed = beginDelete('alpha');
+      const optimistic = state();
+      if (order === 'before') {
+        await failedDelete.rollback();
+        await committed.commit();
+      } else {
+        await committed.commit();
+        await failedDelete.rollback();
+      }
+      expect(optimistic).toMatchObject({ historicalScans: [charlie], totalCount: 33 });
+      expect(state()).toMatchObject({
+        historicalScans: [bravo, charlie],
+        totalCount: 34,
+        historyError: message,
       });
+    },
+  );
 
-      expect(result.current.pageSize).toBe(50);
-      expect(result.current.currentPage).toBe(0); // Reset to first page
-    });
+  it('restores server order after two failed deletions, even after a sort change', async () => {
+    for (const rows of [
+      [charlie, alpha, bravo],
+      [bravo, alpha, charlie],
+    ]) {
+      history.setState({ historicalScans: rows, totalCount: 3 });
+      const middle = beginDelete(rows[1].id);
+      const first = beginDelete(rows[0].id);
+      await middle.rollback();
+      await first.rollback();
+      expect(state()).toMatchObject({ historicalScans: rows, totalCount: 3 });
+    }
+  });
 
-    it('should set current page', () => {
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      act(() => {
-        result.current.setCurrentPage(3);
-      });
-
-      expect(result.current.currentPage).toBe(3);
-    });
-
-    it('should set sort model and reset page', () => {
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      act(() => {
-        result.current.setCurrentPage(5);
-      });
-
-      act(() => {
-        result.current.setSortModel([{ field: 'name', sort: 'asc' }]);
-      });
-
-      expect(result.current.sortModel).toEqual([{ field: 'name', sort: 'asc' }]);
-      expect(result.current.currentPage).toBe(0); // Reset to first page
-    });
-
-    it('should set search query and reset page', () => {
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      act(() => {
-        result.current.setCurrentPage(5);
-      });
-
-      act(() => {
-        result.current.setSearchQuery('test');
-      });
-
-      expect(result.current.searchQuery).toBe('test');
-      expect(result.current.currentPage).toBe(0); // Reset to first page
-    });
-
-    it('should reset all filters', () => {
-      const { result } = renderHook(() => useModelAuditHistoryStore());
-
-      act(() => {
-        result.current.setPageSize(100);
-        result.current.setCurrentPage(5);
-        result.current.setSortModel([{ field: 'name', sort: 'asc' }]);
-        result.current.setSearchQuery('test');
-      });
-
-      act(() => {
-        result.current.resetFilters();
-      });
-
-      expect(result.current.pageSize).toBe(25);
-      expect(result.current.currentPage).toBe(0);
-      expect(result.current.sortModel).toEqual([{ field: 'createdAt', sort: 'desc' }]);
-      expect(result.current.searchQuery).toBe('');
-    });
+  it('restores server order when the second deletion fails first', async () => {
+    history.setState({ historicalScans: [alpha, bravo, charlie], totalCount: 3 });
+    const first = beginDelete('alpha');
+    const second = beginDelete('bravo');
+    await second.rollback();
+    await first.rollback();
+    expect(state()).toMatchObject({ historicalScans: [alpha, bravo, charlie], totalCount: 3 });
   });
 });

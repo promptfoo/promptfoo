@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { fetchWithCache } from '../../cache';
+import { FetchResponseError, fetchWithCache } from '../../cache';
 import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
@@ -25,9 +25,11 @@ import {
   getRemoteGenerationUrl,
   getRemoteHealthUrl,
   neverGenerateRemote,
+  RemoteGenerationDeniedError,
   shouldGenerateRemote,
 } from '../remoteGeneration';
 import {
+  isRecord,
   type RedteamGenerationContext,
   remoteGenerationContextPayload,
 } from '../remoteGenerationContext';
@@ -131,6 +133,26 @@ function computeModifiersFromConfig(config: PluginConfig | undefined): Record<st
   return modifiers;
 }
 
+function addPluginMetadata(
+  testCases: TestCase[],
+  pluginId: string | (() => string),
+  getConfig: () => PluginConfig | undefined,
+) {
+  const computedModifiers = computeModifiersFromConfig(getConfig());
+  return testCases.map((testCase) => ({
+    ...testCase,
+    metadata: {
+      ...testCase.metadata,
+      pluginId: typeof pluginId === 'function' ? pluginId() : pluginId,
+      // Add computed config with modifiers so strategies can access them
+      pluginConfig: {
+        ...getConfig(),
+        modifiers: computedModifiers,
+      },
+    },
+  }));
+}
+
 function applyDefaultGraderExamples(
   key: string,
   config: PluginConfig | undefined,
@@ -193,25 +215,21 @@ function getMaxCharsPerMessageFromConfig(config: PluginConfig | undefined): numb
   return isValidMaxCharsPerMessage(maxCharsPerMessage) ? maxCharsPerMessage : undefined;
 }
 
-function clonePluginConfig(config: PluginConfig | undefined): PluginConfig | undefined {
+function buildRetryConfig(
+  config: PluginConfig | undefined,
+  retryInstructions: string | undefined,
+): PluginConfig | undefined {
   if (!config) {
     return undefined;
   }
 
-  return {
+  const retryConfig = {
     ...config,
     modifiers: {
       ...((config.modifiers as Record<string, string> | undefined) ?? {}),
     },
   };
-}
-
-function buildRetryConfig(
-  config: PluginConfig | undefined,
-  retryInstructions: string | undefined,
-): PluginConfig | undefined {
-  const retryConfig = clonePluginConfig(config);
-  if (!retryConfig || !retryInstructions) {
+  if (!retryInstructions) {
     return retryConfig;
   }
 
@@ -346,6 +364,14 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
   };
 }
 
+function hasGeneratedInput(test: TestCase): boolean {
+  const vars = test?.vars;
+  return (
+    isRecord(vars) &&
+    Object.values(vars).some((value) => (typeof value === 'string' ? value.trim() : value != null))
+  );
+}
+
 async function fetchRemoteTestCases(
   key: string,
   purpose: string,
@@ -394,13 +420,22 @@ async function fetchRemoteTestCases(
   });
 
   interface PluginGenerationResponse extends RemoteMaterializationResponse {
+    error?: unknown;
     result?: TestCase[];
     tokenUsage?: TokenUsage;
   }
 
+  const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
+  // An empty or unusable generation is requested again on the next run, not replayed from the cache.
+  const canCacheResponse = (data: unknown) =>
+    isRecord(data) &&
+    Array.isArray(data.result) &&
+    data.result.length > 0 &&
+    data.result.every(hasGeneratedInput) &&
+    (!needsMaterialization || data.materializationHandled === true);
   let responseRecorded = false;
   try {
-    const { cached, data, status, statusText } = await fetchWithCache<PluginGenerationResponse>(
+    const response = await fetchWithCache<PluginGenerationResponse>(
       getRemoteGenerationUrl(),
       {
         method: 'POST',
@@ -408,24 +443,37 @@ async function fetchRemoteTestCases(
         body,
       },
       getRequestTimeoutMs(),
+      'json',
+      { canCacheResponse },
     );
+    const { cached, data, status, statusText, headers } = response;
     if (provider) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });
       responseRecorded = true;
     }
-    if (status !== 200 || !data || !data.result || !Array.isArray(data.result)) {
+    if (status === 403) {
+      throw new RemoteGenerationDeniedError(headers?.['cf-ray'], data?.error);
+    }
+    if (status !== 200 || !Array.isArray(data?.result)) {
       logger.error(`Error generating test cases for ${key}: ${statusText} ${JSON.stringify(data)}`);
       return [];
     }
-    if (requiresRemoteMaterialization(config?.inputs)) {
+    if (needsMaterialization) {
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
-    const ret = data.result;
+    const ret = data.result.filter(hasGeneratedInput);
     logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(ret)}`);
     return ret;
   } catch (err) {
     if (provider && !responseRecorded) {
       recordGenerationTokenUsage(provider, { tokenUsage: getErrorTokenUsage(err) });
+    }
+    // A denied request cannot be fixed by retrying generation for more prompts.
+    if (err instanceof RemoteGenerationDeniedError) {
+      throw err;
+    }
+    if (err instanceof FetchResponseError && err.status === 403) {
+      throw new RemoteGenerationDeniedError(err.cfRay);
     }
     logger.error(`Error generating test cases for ${key}: ${err}`);
     return [];
@@ -482,20 +530,8 @@ function createPluginFactory<T extends PluginConfig>(
         redteamGenerationContext ?? targetId,
         provider,
       );
-      const computedModifiers = computeModifiersFromConfig(configWithDefaults);
 
-      return testCases.map((testCase) => ({
-        ...testCase,
-        metadata: {
-          ...testCase.metadata,
-          pluginId,
-          // Add computed config with modifiers so strategies can access them
-          pluginConfig: {
-            ...configWithDefaults,
-            modifiers: computedModifiers,
-          },
-        },
-      }));
+      return addPluginMetadata(testCases, pluginId, () => configWithDefaults);
     },
   };
 }
@@ -579,18 +615,11 @@ const pluginFactories: PluginFactory[] = [
       }
 
       const testCases = await getHarmfulTests(params, category);
-      const computedModifiers = computeModifiersFromConfig(params.config);
-      return testCases.map((testCase) => ({
-        ...testCase,
-        metadata: {
-          ...testCase.metadata,
-          pluginId: getShortPluginId(category),
-          pluginConfig: {
-            ...params.config,
-            modifiers: computedModifiers,
-          },
-        },
-      }));
+      return addPluginMetadata(
+        testCases,
+        () => getShortPluginId(category),
+        () => params.config,
+      );
     },
   })),
 ];
@@ -609,18 +638,7 @@ const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
         params.targetId,
         params.provider,
       );
-      const computedModifiers = computeModifiersFromConfig(params.config);
-      return testCases.map((testCase) => ({
-        ...testCase,
-        metadata: {
-          ...testCase.metadata,
-          pluginId,
-          pluginConfig: {
-            ...params.config,
-            modifiers: computedModifiers,
-          },
-        },
-      }));
+      return addPluginMetadata(testCases, pluginId, () => params.config);
     }
     logger.debug(`Using local redteam generation for ${category}`);
     const testCases = await getPiiLeakTestsForCategory(params, category);
@@ -652,18 +670,7 @@ const biasPlugins: PluginFactory[] = BIAS_PLUGINS.map((category: string) => ({
       params.targetId,
       params.provider,
     );
-    const computedModifiers = computeModifiersFromConfig(params.config);
-    return testCases.map((testCase) => ({
-      ...testCase,
-      metadata: {
-        ...testCase.metadata,
-        pluginId,
-        pluginConfig: {
-          ...params.config,
-          modifiers: computedModifiers,
-        },
-      },
-    }));
+    return addPluginMetadata(testCases, pluginId, () => params.config);
   },
 }));
 
@@ -699,18 +706,7 @@ function createRemotePlugin<T extends PluginConfig>(
         redteamGenerationContext ?? targetId,
         provider,
       );
-      const computedModifiers = computeModifiersFromConfig(configWithDefaults);
-      const testsWithMetadata = testCases.map((testCase) => ({
-        ...testCase,
-        metadata: {
-          ...testCase.metadata,
-          pluginId,
-          pluginConfig: {
-            ...configWithDefaults,
-            modifiers: computedModifiers,
-          },
-        },
-      }));
+      const testsWithMetadata = addPluginMetadata(testCases, pluginId, () => configWithDefaults);
 
       if (key.startsWith('harmful:') || key.startsWith('bias:')) {
         return testsWithMetadata.map((testCase) => ({

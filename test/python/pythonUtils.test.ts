@@ -1,700 +1,380 @@
-import fs from 'fs';
-import path from 'path';
+import childProcess from 'node:child_process';
+import { EventEmitter, getEventListeners } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Create mock for execFileAsync - must be hoisted for vi.mock factory
-const { mockExecFileAsync, mockExecFile } = vi.hoisted(() => {
-  const mockExecFileAsync = vi.fn();
-  // Create a mock execFile with the custom promisify symbol
-  const mockExecFile = Object.assign(vi.fn(), {
-    [Symbol.for('nodejs.util.promisify.custom')]: mockExecFileAsync,
-  });
-  return { mockExecFileAsync, mockExecFile };
-});
-
-// Mock child_process.execFile with custom promisify support
-vi.mock('child_process', () => ({
-  execFile: mockExecFile,
-}));
-
-import { PythonShell } from 'python-shell';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
-import { getEnvBool, getEnvString } from '../../src/envars';
-import logger from '../../src/logger';
-import * as pythonUtils from '../../src/python/pythonUtils';
-import {
-  createSecureTempDirectory,
-  removeSecureTempDirectory,
-  writeSecureTempFile,
-} from '../../src/util/secureTempFiles';
-import { mockProcessEnv } from '../util/utils';
+import { getSysExecutable, runPython, validatePythonPath } from '../../src/python/pythonUtils';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 
-const fsMock = vi.hoisted(() => ({
-  writeFileSync: vi.fn(),
-  readFileSync: vi.fn(),
-  unlinkSync: vi.fn(),
+const { probe } = vi.hoisted(() => ({ probe: vi.fn() }));
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: probe }),
 }));
 
-// Mock setup
-vi.mock('fs', () => {
-  return {
-    ...fsMock,
-    default: fsMock,
-  };
+const writeResult = vi.fn<(output: string, method: string) => void>();
+const launch =
+  vi.fn<(executable: string, args: string[], options: childProcess.SpawnOptions) => Child>();
+const platform = process.platform;
+const version = 'Python 3.12.0\n';
+let directory: string;
+
+// With no pipes to drain, python-shell delivers its end callback on child exit.
+// The OS delivers child close separately.
+class Child extends EventEmitter {
+  kill = vi.fn(() => true);
+}
+
+function holdNextChild() {
+  const started = createDeferred<Child>();
+  launch.mockImplementationOnce(() => {
+    const child = new Child();
+    started.resolve(child);
+    return child;
+  });
+  return started.promise;
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  directory = createTempDir();
+  vi.spyOn(os, 'tmpdir').mockReturnValue(directory);
+  vi.spyOn(childProcess, 'spawn').mockImplementation(
+    launch as unknown as typeof childProcess.spawn,
+  );
+  probe.mockResolvedValue({ stdout: version });
+  writeResult.mockImplementation((output) => {
+    fs.writeFileSync(output, '{"type":"final_result","data":42}');
+  });
+  launch.mockImplementation((_executable, args) => {
+    writeResult(args.at(-1)!, args.at(-3)!);
+    const child = new Child();
+    queueMicrotask(() => {
+      child.emit('exit', 0, null);
+      child.emit('close', 0, null);
+    });
+    return child;
+  });
 });
 
-vi.mock('fs/promises', () => ({
-  default: {
-    writeFile: fsMock.writeFileSync,
-    readFile: fsMock.readFileSync,
-    unlink: fsMock.unlinkSync,
-  },
-  writeFile: fsMock.writeFileSync,
-  readFile: fsMock.readFileSync,
-  unlink: fsMock.unlinkSync,
-}));
-
-vi.mock(import('../../src/envars'), async (importOriginal) => ({
-  ...(await importOriginal()),
-  getEnvString: vi.fn(),
-  getEnvBool: vi.fn(),
-}));
-
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-  },
-}));
-
-vi.mock('../../src/util/secureTempFiles', () => ({
-  createSecureTempDirectory: vi.fn(),
-  removeSecureTempDirectory: vi.fn(),
-  writeSecureTempFile: vi.fn(),
-}));
-
-// Must be hoisted for vi.mock factory
-const { mockPythonShellInstance, MockPythonShell } = vi.hoisted(() => {
-  const instance = {
-    stdout: { on: vi.fn() },
-    stderr: { on: vi.fn() },
-    end: vi.fn(),
-  };
-  // Create a proper class that can be used with 'new'
-  const MockPythonShell = vi.fn(function (this: typeof instance) {
-    Object.assign(this, instance);
-    return this;
-  }) as unknown as typeof import('python-shell').PythonShell;
-  return { mockPythonShellInstance: instance, MockPythonShell };
+afterEach(() => {
+  Object.defineProperty(process, 'platform', { value: platform });
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  removeTempDir(directory);
 });
 
-vi.mock('python-shell', () => ({
-  PythonShell: MockPythonShell,
-}));
+const locate = '-c import sys; print(sys.executable)';
 
-describe('Python Utils', () => {
+function availableCommands(commands: Record<string, string | undefined>) {
+  probe.mockImplementation(async (command: string, args: string[]) => {
+    const stdout = commands[[command, ...args].join(' ')];
+    if (stdout === undefined) {
+      throw new Error(`Unavailable: ${command}`);
+    }
+    return { stdout };
+  });
+}
+
+describe('Windows Python discovery', () => {
+  const python = 'C:\\Program Files\\Python\\python.exe';
+  const store = 'C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe';
+  const broken = 'C:\\Old\\python.exe';
+
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockExecFileAsync.mockReset();
-    pythonUtils.state.cachedPythonPath = null;
-    pythonUtils.state.validationPromise = null;
-    mockPythonShellInstance.stdout.on.mockReset();
-    mockPythonShellInstance.stderr.on.mockReset();
-    mockPythonShellInstance.end.mockReset();
-    // Set default mock return values
-    vi.mocked(getEnvString).mockReturnValue('');
-    vi.mocked(getEnvBool).mockReturnValue(false);
-    vi.mocked(createSecureTempDirectory).mockResolvedValue('/tmp/promptfoo-python-test');
-    vi.mocked(removeSecureTempDirectory).mockResolvedValue(undefined);
-    vi.mocked(writeSecureTempFile).mockImplementation(
-      async (directory: string, filename: string) => `${directory}/${filename}`,
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+  });
+
+  it('prefers a validated installation from where over the store stub and launcher', async () => {
+    availableCommands({
+      'where python': [store, broken, python].join('\r\n'),
+      [`${store} --version`]: version,
+      [`${broken} --version`]: 'unrecognized option',
+      [`${python} --version`]: version,
+      [`py ${locate}`]: 'C:\\Other\\python.exe',
+    });
+    expect(await getSysExecutable()).toBe(python);
+    expect(probe.mock.calls.map(([file]) => file)).not.toContain(store);
+  });
+
+  it.each([
+    { where: undefined, executable: 'C:\\Program Files\\Python\\python.exe' },
+    { where: '', executable: 'C:\\Program Files\\Python\\python' },
+  ])(
+    'uses launcher path $executable with exactly one .exe suffix',
+    async ({ where, executable }) => {
+      availableCommands({
+        'where python': where,
+        [`py ${locate}`]: `${executable}\r\n`,
+        'python --version': version,
+      });
+      expect(await getSysExecutable()).toBe(python);
+    },
+  );
+
+  it('tries python directly after an empty where result and absent launcher', async () => {
+    availableCommands({ 'where python': '', 'python --version': version });
+    expect(await getSysExecutable()).toBe('python');
+  });
+});
+
+describe('interpreter selection', () => {
+  const run = (pythonExecutable?: string) =>
+    runPython('provider.py', 'call_api', [], { pythonExecutable });
+
+  it('validates a path with spaces as one executable and launches it ahead of the env override', async () => {
+    const python = '/tools/my venv/python';
+    await cliState.withEnv({ PROMPTFOO_PYTHON: 'env-python' }, () => run(python));
+    expect(probe).toHaveBeenCalledWith(
+      python,
+      ['--version'],
+      expect.objectContaining({
+        timeout: 2500,
+        killSignal: 'SIGKILL',
+      }),
     );
+    expect(launch.mock.calls[0][0]).toBe(python);
   });
 
-  describe('getConfiguredPythonPath', () => {
-    it('should return explicit config path when provided', () => {
-      const result = pythonUtils.getConfiguredPythonPath('/custom/python/path');
-      expect(result).toBe('/custom/python/path');
-    });
-
-    it('should return PROMPTFOO_PYTHON when config path is not provided', () => {
-      vi.mocked(getEnvString).mockReturnValue('/env/python/path');
-
-      const result = pythonUtils.getConfiguredPythonPath(undefined);
-
-      expect(result).toBe('/env/python/path');
-      expect(getEnvString).toHaveBeenCalledWith('PROMPTFOO_PYTHON');
-    });
-
-    it('should prioritize config path over PROMPTFOO_PYTHON', () => {
-      vi.mocked(getEnvString).mockReturnValue('/env/python/path');
-
-      const result = pythonUtils.getConfiguredPythonPath('/config/python/path');
-
-      expect(result).toBe('/config/python/path');
-    });
-
-    it('should return undefined when neither config nor env var is set', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-
-      const result = pythonUtils.getConfiguredPythonPath(undefined);
-
-      expect(result).toBeUndefined();
-    });
-
-    it('should return undefined when config is empty string and env var is not set', () => {
-      vi.mocked(getEnvString).mockReturnValue('');
-
-      const result = pythonUtils.getConfiguredPythonPath('');
-
-      expect(result).toBeUndefined();
-    });
-
-    it('should return PROMPTFOO_PYTHON when config is empty string', () => {
-      vi.mocked(getEnvString).mockReturnValue('/env/python');
-
-      const result = pythonUtils.getConfiguredPythonPath('');
-
-      expect(result).toBe('/env/python');
-    });
+  it('uses the scoped interpreter when the configured path is empty', async () => {
+    await cliState.withEnv({ PROMPTFOO_PYTHON: 'env-python' }, () => run(''));
+    expect(launch.mock.calls[0][0]).toBe('env-python');
   });
 
-  describe('getSysExecutable', () => {
-    it('should return Python executable path from sys.executable', async () => {
-      // Mock for Unix-like systems (not Windows)
-      const originalPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'linux' });
+  it('prefers python3 discovery on Unix when the default fails', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    availableCommands({
+      [`python3 ${locate}`]: '/env/python3\n',
+      [`python ${locate}`]: '/old/python',
+    });
+    expect(await validatePythonPath('python', false)).toBe('/env/python3');
+  });
 
-      mockExecFileAsync.mockResolvedValue({ stdout: '/usr/bin/python3.8\n', stderr: '' });
+  it('reports exhausted discovery and suggests the environment variable', async () => {
+    availableCommands({});
+    expect(await getSysExecutable()).toBeNull();
+    await expect(cliState.withEnv({ PROMPTFOO_PYTHON: '' }, () => run())).rejects.toThrow(
+      /Python 3 not found.*fallback commands.*PROMPTFOO_PYTHON/,
+    );
+    expect(launch).not.toHaveBeenCalled();
+  });
 
-      const result = await pythonUtils.getSysExecutable();
-
-      expect(result).toBe('/usr/bin/python3.8');
-      expect(mockExecFileAsync).toHaveBeenCalledWith('python3', [
-        '-c',
-        'import sys; print(sys.executable)',
+  it('shares validation while canceling only one caller and reuses the validated executable', async () => {
+    writeResult.mockImplementation((output, method) => {
+      fs.writeFileSync(output, JSON.stringify({ type: 'final_result', data: method }));
+    });
+    const validation = createDeferred<{ stdout: string }>();
+    const started = createDeferred<void>();
+    probe.mockImplementation(() => {
+      started.resolve();
+      return validation.promise;
+    });
+    const prepare = vi.spyOn(fs.promises, 'mkdtemp');
+    const caller = new AbortController();
+    const peer = new AbortController();
+    const reason = new Error('cancelled during executable validation');
+    await cliState.withEnv({}, async () => {
+      const invoke = (method: string, abortSignal?: AbortSignal) =>
+        runPython('provider.py', method, [], { pythonExecutable: 'fixture-python', abortSignal });
+      const calls = Promise.all([
+        invoke('cancelled', caller.signal).catch((e: unknown) => e),
+        invoke('first', peer.signal),
+        invoke('second'),
       ]);
-
-      // Restore original platform
-      Object.defineProperty(process, 'platform', { value: originalPlatform });
+      await started.promise;
+      expect(prepare).not.toHaveBeenCalled();
+      caller.abort(reason);
+      validation.resolve({ stdout: version });
+      const [cancelled, ...survivors] = await calls;
+      expect(cancelled).toBe(reason);
+      expect(survivors).toEqual(['first', 'second']);
+      expect(getEventListeners(peer.signal, 'abort')).toEqual([]);
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(await invoke('later')).toBe('later');
+      expect(probe).toHaveBeenCalledOnce();
+      expect(launch.mock.calls.map(([file]) => file)).toEqual(Array(3).fill('fixture-python'));
+      expect(fs.readdirSync(directory)).toEqual([]);
     });
+  });
 
-    it('should use Windows where command first on Windows', async () => {
-      const originalPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'win32' });
+  it('probes and launches each concurrent invocation with its own PATH', async () => {
+    const paths = ['/fixture/first', '/fixture/second'];
+    vi.stubEnv('PROMPTFOO_INTERPRETER_PROBE', 'host');
+    await Promise.all(
+      paths.map((PATH) =>
+        cliState.withEnvFileOverrides({ PATH, PROMPTFOO_INTERPRETER_PROBE: 'file' }, () =>
+          cliState.withEnv({ PATH: '/fixture/suite', PROMPTFOO_INTERPRETER_PROBE: 'suite' }, () =>
+            Promise.all([run('fixture-python'), run('fixture-python')]),
+          ),
+        ),
+      ),
+    );
+    expect(probe.mock.calls.map(([, , options]) => options.env.PATH).sort()).toEqual(paths);
+    expect(
+      probe.mock.calls.map(([, , options]) => options.env.PROMPTFOO_INTERPRETER_PROBE),
+    ).toEqual(['file', 'file']);
+    expect(process.env.PROMPTFOO_INTERPRETER_PROBE).toBe('host');
+    expect(launch.mock.calls.map(([, , options]) => options.env?.PATH).sort()).toEqual([
+      '/fixture/first',
+      '/fixture/first',
+      '/fixture/second',
+      '/fixture/second',
+    ]);
+  });
 
-      let callCount = 0;
-      mockExecFileAsync.mockImplementation(async () => {
-        callCount++;
-        if (callCount === 1) {
-          // 'where python' returns multiple paths
-          return {
-            stdout:
-              'C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe\nC:\\Python39\\python.exe\n',
-            stderr: '',
-          };
-        } else {
-          // Version check succeeds
-          return { stdout: 'Python 3.9.0\n', stderr: '' };
-        }
-      });
-
-      const result = await pythonUtils.getSysExecutable();
-
-      // Should skip WindowsApps and use the real Python installation
-      expect(result).toBe('C:\\Python39\\python.exe');
-      expect(mockExecFileAsync).toHaveBeenCalledWith('where', ['python']);
-      // Verify that the non-WindowsApps path was validated
-      expect(mockExecFileAsync).toHaveBeenCalledWith('C:\\Python39\\python.exe', ['--version']);
-
-      Object.defineProperty(process, 'platform', { value: originalPlatform });
+  it('keeps implicit fallback separate from each explicit interpreter inside a scope', async () => {
+    availableCommands({
+      [`py ${locate}`]: 'discovered-python',
+      [`python3 ${locate}`]: 'discovered-python',
+      'other-python --version': version,
+      'third-python --version': version,
     });
-
-    it('should fall back to py commands if Windows where fails', async () => {
-      const originalPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-
-      let callCount = 0;
-      mockExecFileAsync.mockImplementation(async () => {
-        callCount++;
-        if (callCount === 1) {
-          // 'where python' fails
-          throw new Error('where command failed');
-        } else {
-          // 'py' sys.executable succeeds
-          return { stdout: 'C:\\Python39\\python.exe\n', stderr: '' };
-        }
-      });
-
-      const result = await pythonUtils.getSysExecutable();
-
-      expect(result).toBe('C:\\Python39\\python.exe');
-      expect(mockExecFileAsync).toHaveBeenCalledWith('where', ['python']);
-      // Verify py launcher fallback was used
-      expect(mockExecFileAsync).toHaveBeenCalledWith('py', [
-        '-c',
-        'import sys; print(sys.executable)',
+    await cliState.withEnv({ PROMPTFOO_PYTHON: '' }, async () => {
+      await Promise.all([
+        run(''),
+        expect(run('python')).rejects.toThrow('Python 3 not found. Tried "python"'),
       ]);
-
-      Object.defineProperty(process, 'platform', { value: originalPlatform });
+      await expect(run('python')).rejects.toThrow('Tried "python"');
+      await run('other-python');
+      await run('third-python');
     });
+    expect(launch.mock.calls.map(([executable]) => executable)).toEqual([
+      'discovered-python',
+      'other-python',
+      'third-python',
+    ]);
+  });
 
-    it('should try direct python command as final Windows fallback', async () => {
-      const originalPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-
-      let callCount = 0;
-      mockExecFileAsync.mockImplementation(async () => {
-        callCount++;
-        if (callCount <= 3) {
-          // First 3 calls fail
-          throw new Error('failed');
-        } else {
-          // Final fallback succeeds
-          return { stdout: 'Python 3.9.0\n', stderr: '' };
-        }
-      });
-
-      const result = await pythonUtils.getSysExecutable();
-
-      expect(result).toBe('python');
-      expect(mockExecFileAsync).toHaveBeenCalledWith('where', ['python']);
-      // Verify the final fallback python --version was called
-      expect(mockExecFileAsync).toHaveBeenCalledWith('python', ['--version']);
-
-      Object.defineProperty(process, 'platform', { value: originalPlatform });
-    });
-
-    it('should add .exe suffix on Windows if missing', async () => {
-      const originalPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-
-      let callCount = 0;
-      mockExecFileAsync.mockImplementation(async () => {
-        callCount++;
-        if (callCount === 1) {
-          throw new Error('where failed');
-        } else {
-          return { stdout: 'C:\\Python39\\python\n', stderr: '' };
-        }
-      });
-
-      const result = await pythonUtils.getSysExecutable();
-
-      expect(result).toBe('C:\\Python39\\python.exe');
-
-      Object.defineProperty(process, 'platform', { value: originalPlatform });
-    });
-
-    it('should handle empty where output gracefully', async () => {
-      const originalPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-
-      let callCount = 0;
-      mockExecFileAsync.mockImplementation(async () => {
-        callCount++;
-        if (callCount === 1) {
-          // 'where python' returns empty
-          return { stdout: '', stderr: '' };
-        } else {
-          // 'py' succeeds
-          return { stdout: 'C:\\Python39\\python.exe\n', stderr: '' };
-        }
-      });
-
-      const result = await pythonUtils.getSysExecutable();
-
-      expect(result).toBe('C:\\Python39\\python.exe');
-      expect(mockExecFileAsync).toHaveBeenCalledWith('where', ['python']);
-      // Verify py launcher fallback was used when where returned empty
-      expect(mockExecFileAsync).toHaveBeenCalledWith('py', [
-        '-c',
-        'import sys; print(sys.executable)',
+  it('retries a shared failed validation after the executable is restored', async () => {
+    probe.mockRejectedValue(new Error('fixture unavailable'));
+    await cliState.withEnv({}, async () => {
+      await Promise.all([
+        expect(run('python')).rejects.toThrow('Tried "python"'),
+        expect(run('python')).rejects.toThrow('Tried "python"'),
       ]);
-
-      Object.defineProperty(process, 'platform', { value: originalPlatform });
-    });
-
-    it('should return null if no Python executable is found', async () => {
-      mockExecFileAsync.mockRejectedValue(new Error('Command failed'));
-
-      const result = await pythonUtils.getSysExecutable();
-
-      expect(result).toBeNull();
+      expect(probe).toHaveBeenCalledOnce();
+      expect(launch).not.toHaveBeenCalled();
+      probe.mockResolvedValue({ stdout: version });
+      expect(await run('python')).toBe(42);
+      expect(await run('python')).toBe(42);
+      expect(probe).toHaveBeenCalledTimes(2);
     });
   });
 
-  describe('tryPath', () => {
-    describe('successful path validation', () => {
-      it('should return the path for a valid Python 3 executable', async () => {
-        mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-        const result = await pythonUtils.tryPath('/usr/bin/python3');
-
-        expect(result).toBe('/usr/bin/python3');
-        expect(mockExecFileAsync).toHaveBeenCalledWith('/usr/bin/python3', ['--version']);
-      });
-    });
-
-    describe('failed path validation', () => {
-      it('should return null for a non-existent executable', async () => {
-        mockExecFileAsync.mockRejectedValue(new Error('Command failed'));
-
-        const result = await pythonUtils.tryPath('/usr/bin/nonexistent');
-
-        expect(result).toBeNull();
-        expect(mockExecFileAsync).toHaveBeenCalledWith('/usr/bin/nonexistent', ['--version']);
-      });
-
-      it('should return null if the command times out', async () => {
-        vi.useFakeTimers();
-
-        // Mock execFileAsync to return a promise that never resolves (simulating timeout)
-        mockExecFileAsync.mockImplementation(() => new Promise(() => {}));
-
-        const resultPromise = pythonUtils.tryPath('/usr/bin/python3');
-        await vi.advanceTimersByTimeAsync(2501);
-
-        const result = await resultPromise;
-
-        expect(result).toBeNull();
-        expect(mockExecFileAsync).toHaveBeenCalledWith('/usr/bin/python3', ['--version']);
-        vi.useRealTimers();
-      });
-    });
-  });
-
-  describe('validatePythonPath', () => {
-    describe('caching behavior', () => {
-      it('should validate and cache an existing Python 3 path', async () => {
-        mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-        const result = await pythonUtils.validatePythonPath('python', false);
-
-        expect(result).toBe('python');
-        expect(pythonUtils.state.cachedPythonPath).toBe('python');
-        expect(mockExecFileAsync).toHaveBeenCalledWith('python', ['--version']);
-      });
-
-      it('should return the cached path on subsequent calls', async () => {
-        pythonUtils.state.cachedPythonPath = '/usr/bin/python3';
-
-        const result = await pythonUtils.validatePythonPath('python', false);
-
-        expect(result).toBe('/usr/bin/python3');
-        expect(mockExecFileAsync).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('fallback behavior', () => {
-      it('should fall back to alternative paths for non-existent programs when not explicit', async () => {
-        mockExecFileAsync.mockReset();
-        let callCount = 0;
-
-        mockExecFileAsync.mockImplementation(async () => {
-          callCount++;
-          if (callCount === 1) {
-            // Primary path fails
-            throw new Error('Command failed');
-          } else if (process.platform === 'win32') {
-            if (callCount <= 4) {
-              throw new Error('Command failed');
-            } else {
-              return { stdout: 'Python 3.9.5\n', stderr: '' };
-            }
-          } else {
-            // Unix: getSysExecutable succeeds on python3
-            return { stdout: '/usr/bin/python3\n', stderr: '' };
-          }
-        });
-
-        const result = await pythonUtils.validatePythonPath('non_existent_program', false);
-
-        expect(result).toBe(process.platform === 'win32' ? 'python' : '/usr/bin/python3');
-      });
-
-      it('should throw an error for non-existent programs when explicit', async () => {
-        mockExecFileAsync.mockRejectedValue(new Error('Command failed'));
-
-        await expect(pythonUtils.validatePythonPath('non_existent_program', true)).rejects.toThrow(
-          'Python 3 not found. Tried "non_existent_program"',
-        );
-        expect(mockExecFileAsync).toHaveBeenCalledWith('non_existent_program', ['--version']);
-      });
-
-      it('should throw an error when no valid Python path is found', async () => {
-        mockExecFileAsync.mockReset();
-        mockExecFileAsync.mockRejectedValue(new Error('Command failed'));
-
-        await expect(pythonUtils.validatePythonPath('python', false)).rejects.toThrow(
-          'Python 3 not found. Tried "python", sys.executable detection, and fallback commands.',
-        );
-        expect(mockExecFileAsync).toHaveBeenCalled();
-      });
-    });
-
-    describe('environment variable handling', () => {
-      it('should use PROMPTFOO_PYTHON environment variable when provided', async () => {
-        vi.mocked(getEnvString).mockReturnValue('/custom/python/path');
-        mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-        const result = await pythonUtils.validatePythonPath('/custom/python/path', true);
-
-        expect(result).toBe('/custom/python/path');
-        expect(mockExecFileAsync).toHaveBeenCalledWith('/custom/python/path', ['--version']);
-      });
-    });
-
-    describe('concurrent validation', () => {
-      it('should share validation promise between concurrent calls', async () => {
-        mockExecFileAsync.mockImplementation(async () => {
-          // Yield control so concurrent callers can register on the shared
-          // validation promise before resolution.
-          await Promise.resolve();
-          return { stdout: 'Python 3.8.10\n', stderr: '' };
-        });
-
-        // Start two validations concurrently
-        const [result1, result2] = await Promise.all([
-          pythonUtils.validatePythonPath('python', false),
-          pythonUtils.validatePythonPath('python', false),
-        ]);
-
-        expect(result1).toBe('python');
-        expect(result2).toBe('python');
-
-        // Only one exec call should be made
-        expect(mockExecFileAsync).toHaveBeenCalledTimes(1);
-
-        // After resolution, validation promise should be cleared
-        expect(pythonUtils.state.validationPromise).toBeNull();
-      });
-
-      it('should handle race conditions between concurrent validation attempts', async () => {
-        // Clear cached path first to ensure validation runs
-        pythonUtils.state.cachedPythonPath = null;
-
-        mockExecFileAsync.mockImplementation(async () => {
-          // Yield control so concurrent callers can race onto the shared
-          // validation promise before resolution.
-          await Promise.resolve();
-          return { stdout: 'Python 3.8.10\n', stderr: '' };
-        });
-
-        // Start multiple validations without waiting
-        const promises = [
-          pythonUtils.validatePythonPath('python', false),
-          pythonUtils.validatePythonPath('python', false),
-          pythonUtils.validatePythonPath('python', false),
-        ];
-
-        const results = await Promise.all(promises);
-
-        expect(results).toEqual(['python', 'python', 'python']);
-
-        // Only one exec call should be made
-        expect(mockExecFileAsync).toHaveBeenCalledTimes(1);
-
-        // After resolution, validation promise should be cleared
-        expect(pythonUtils.state.validationPromise).toBeNull();
-      });
-    });
-
-    describe('promise cleanup', () => {
-      it('should clear validation promise after failed validation', async () => {
-        mockExecFileAsync.mockRejectedValue(new Error('Command failed'));
-
-        await expect(pythonUtils.validatePythonPath('python', true)).rejects.toThrow(
-          'Python 3 not found. Tried "python"',
-        );
-
-        // Validation promise should be cleared even after failure
-        expect(pythonUtils.state.validationPromise).toBeNull();
-      });
-    });
-  });
-
-  describe('runPython', () => {
-    it('passes file defaults to one-shot Python calls without changing process.env', async () => {
-      const restore = mockProcessEnv({ PROMPTFOO_REVIEW_ENV_PROBE: 'host' });
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({ type: 'final_result', data: 42 }),
+  it('revalidates outside a scope and on direct worker validation after removal', async () => {
+    const slow = createDeferred<{ stdout: string }>();
+    probe.mockReturnValueOnce(slow.promise);
+    const pending = run('slow-python');
+    await run('removed-python');
+    slow.resolve({ stdout: version });
+    await pending;
+    expect(launch.mock.calls.map(([file]) => file)).toEqual(['removed-python', 'slow-python']);
+    await run('removed-python');
+    probe.mockRejectedValueOnce(new Error('removed'));
+    await expect(run('removed-python')).rejects.toThrow('Tried "removed-python"');
+    await cliState.withEnv({}, async () => {
+      await run('removed-python');
+      probe.mockRejectedValueOnce(new Error('removed'));
+      await expect(validatePythonPath('removed-python', true)).rejects.toThrow(
+        'Tried "removed-python"',
       );
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-      mockPythonShellInstance.end.mockImplementation((callback: (error: Error | null) => void) =>
-        callback(null),
-      );
-      try {
-        await cliState.withEnvFileOverrides({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }, () =>
-          pythonUtils.runPython('/path/to/script.py', 'call_api', []),
-        );
-        expect(PythonShell).toHaveBeenCalledWith(
-          'wrapper.py',
-          expect.objectContaining({
-            env: expect.objectContaining({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }),
-          }),
-        );
-        expect(process.env.PROMPTFOO_REVIEW_ENV_PROBE).toBe('host');
-      } finally {
-        restore();
+    });
+  });
+});
+
+describe('caller cancellation', () => {
+  const reason = { source: 'one loader' };
+  const run = ({ signal }: AbortController) =>
+    runPython('provider.py', 'call_api', ['input-value'], { abortSignal: signal });
+
+  it('preserves the pre-aborted reason before validation or preparation', async () => {
+    const caller = new AbortController();
+    caller.abort(reason);
+    const prepare = vi.spyOn(fs.promises, 'mkdtemp');
+    await expect(run(caller)).rejects.toBe(reason);
+    expect(probe).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('removes the prepared files without launching if aborted during the final write', async () => {
+    const caller = new AbortController();
+    const write = fs.promises.writeFile;
+    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file, data, opts) => {
+      await write(file, data, opts);
+      if (data === '') {
+        caller.abort(reason);
       }
     });
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it('should execute a Python script with proper arguments', async () => {
-      vi.mocked(fs.writeFileSync).mockImplementation(() => {});
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({ type: 'final_result', data: 42 }),
-      );
-      vi.mocked(fs.unlinkSync).mockImplementation(() => {});
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-      mockPythonShellInstance.end.mockImplementation((callback: any) => {
-        callback(null);
-      });
-
-      const scriptPath = '/path/to/script.py';
-      const result = await pythonUtils.runPython(scriptPath, 'test_method', [1, 2, 3]);
-
-      expect(result).toBe(42);
-      expect(createSecureTempDirectory).toHaveBeenCalledWith('promptfoo-python-');
-      expect(writeSecureTempFile).toHaveBeenNthCalledWith(
-        1,
-        '/tmp/promptfoo-python-test',
-        'input.json',
-        '[1,2,3]',
-      );
-      expect(writeSecureTempFile).toHaveBeenNthCalledWith(
-        2,
-        '/tmp/promptfoo-python-test',
-        'output.json',
-        '',
-      );
-      expect(removeSecureTempDirectory).toHaveBeenCalledWith('/tmp/promptfoo-python-test');
-      expect(PythonShell).toHaveBeenCalledWith(
-        'wrapper.py',
-        expect.objectContaining({
-          scriptPath: expect.any(String),
-          args: expect.arrayContaining([path.resolve(scriptPath), 'test_method']),
-        }),
-      );
-    });
-
-    it('should use python subdirectory for wrapper.py scriptPath', async () => {
-      vi.mocked(fs.writeFileSync).mockImplementation(() => {});
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({ type: 'final_result', data: 'test_result' }),
-      );
-      vi.mocked(fs.unlinkSync).mockImplementation(() => {});
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-      mockPythonShellInstance.end.mockImplementation((callback: any) => {
-        callback(null);
-      });
-
-      const scriptPath = '/path/to/script.py';
-      await pythonUtils.runPython(scriptPath, 'test_method', ['arg1', 'arg2']);
-
-      // Verify PythonShell was called with scriptPath ending in 'python'
-      // This works for both development (src/python/) and production (dist/src/python/)
-      expect(PythonShell).toHaveBeenCalledWith(
-        'wrapper.py',
-        expect.objectContaining({
-          scriptPath: expect.stringMatching(/python$/),
-        }),
-      );
-    });
-
-    it('should throw an error if Python script returns invalid JSON', async () => {
-      vi.mocked(fs.writeFileSync).mockImplementation(() => {});
-      vi.mocked(fs.readFileSync).mockReturnValue('invalid json');
-      vi.mocked(fs.unlinkSync).mockImplementation(() => {});
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-      mockPythonShellInstance.end.mockImplementation((callback: any) => {
-        callback(null);
-      });
-
-      await expect(pythonUtils.runPython('/path/to/script.py', 'test_method', [])).rejects.toThrow(
-        'Invalid JSON',
-      );
-    });
-
-    it('should not log arguments or returned payloads', async () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({ type: 'final_result', data: 'secret-result' }),
-      );
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-      mockPythonShellInstance.end.mockImplementation((callback: any) => {
-        callback(null);
-      });
-
-      await pythonUtils.runPython('/path/to/script.py', 'test_method', ['secret-input']);
-
-      const debugMessages = vi.mocked(logger.debug).mock.calls.flat().map(String).join('\n');
-      expect(debugMessages).not.toContain('secret-input');
-      expect(debugMessages).not.toContain('secret-result');
-    });
-
-    it('classifies routine stderr without reporting Python logging as errors', async () => {
-      vi.mocked(fs.readFileSync).mockReturnValue(
-        JSON.stringify({ type: 'final_result', data: 'result' }),
-      );
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-      mockPythonShellInstance.stderr.on.mockImplementation((event: string, callback: any) => {
-        if (event === 'data') {
-          callback(Buffer.from('INFO:root:loaded config\nWARNING:root:slow response\n'));
-        }
-      });
-      mockPythonShellInstance.end.mockImplementation((callback: any) => {
-        callback(null);
-      });
-
-      await pythonUtils.runPython('/path/to/script.py', 'test_method', []);
-
-      expect(logger.info).toHaveBeenCalledWith('INFO:root:loaded config');
-      expect(logger.warn).toHaveBeenCalledWith('WARNING:root:slow response');
-      expect(logger.error).not.toHaveBeenCalled();
-    });
-
-    it('should throw an error if Python script does not return final_result', async () => {
-      vi.mocked(fs.writeFileSync).mockImplementation(() => {});
-      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ type: 'other', data: 42 }));
-      vi.mocked(fs.unlinkSync).mockImplementation(() => {});
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-      mockPythonShellInstance.end.mockImplementation((callback: any) => {
-        callback(null);
-      });
-
-      await expect(pythonUtils.runPython('/path/to/script.py', 'test_method', [])).rejects.toThrow(
-        'The Python script `call_api` function must return a dict with an `output`',
-      );
-    });
-
-    it('should clean up temporary files even on error', async () => {
-      vi.mocked(fs.writeFileSync).mockImplementation(() => {});
-      vi.mocked(fs.readFileSync).mockImplementation(() => {
-        throw new Error('Read failed');
-      });
-      vi.mocked(fs.unlinkSync).mockImplementation(() => {});
-      mockExecFileAsync.mockResolvedValue({ stdout: 'Python 3.8.10\n', stderr: '' });
-
-      mockPythonShellInstance.end.mockImplementation((callback: any) => {
-        callback(null);
-      });
-
-      await expect(
-        pythonUtils.runPython('/path/to/script.py', 'test_method', []),
-      ).rejects.toThrow();
-
-      expect(removeSecureTempDirectory).toHaveBeenCalledWith('/tmp/promptfoo-python-test');
-    });
+    await expect(run(caller)).rejects.toBe(reason);
+    expect(launch).not.toHaveBeenCalled();
+    expect(fs.readdirSync(directory)).toEqual([]);
   });
+
+  it.each([
+    ['SIGTERM', 1, null],
+    ['SIGKILL', null, 'SIGKILL'],
+  ] as const)(
+    'holds files until actual child close after %s',
+    async (signal, exitCode, exitSignal) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const caller = new AbortController();
+      const started = holdNextChild();
+      const pending = run(caller).catch((e) => e);
+      const child = await started;
+      const remove = vi.spyOn(fs.promises, 'rm');
+      caller.abort(reason);
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+      await vi.advanceTimersByTimeAsync(999);
+      expect(child.kill).toHaveBeenCalledOnce();
+      if (signal === 'SIGKILL') {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+      }
+      child.emit('exit', exitCode, exitSignal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remove).not.toHaveBeenCalled();
+      const [request, response] = launch.mock.calls[0][1].slice(-2);
+      expect(fs.readFileSync(request, 'utf8')).toBe('["input-value"]');
+      expect(fs.readFileSync(response, 'utf8')).toBe('');
+      child.emit('close', exitCode, exitSignal);
+      expect(await pending).toBe(reason);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(caller.signal, 'abort')).toEqual([]);
+      expect(fs.readdirSync(directory)).toEqual([]);
+    },
+  );
+
+  it('preserves a spawn failure before a later abort even without a shell end callback', async () => {
+    const caller = new AbortController();
+    const started = holdNextChild();
+    const pending = run(caller);
+    const child = await started;
+    child.emit('error', new Error('spawn python ENOENT'));
+    caller.abort(reason);
+    child.emit('close', -2, null);
+    await expect(pending).rejects.toThrow('spawn python ENOENT');
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
+});
+
+it.each([
+  ['unparseable JSON', 'invalid json', /Invalid JSON/],
+  ['a different message type', '{"type":"other","data":42}', /return a dict/],
+  ['missing output', undefined, /ENOENT/],
+])('rejects %s from the subprocess and removes its files', async (_name, payload, error) => {
+  writeResult.mockImplementationOnce((file) => {
+    if (payload === undefined) {
+      fs.unlinkSync(file);
+    } else {
+      fs.writeFileSync(file, payload);
+    }
+  });
+  await expect(runPython('provider.py', 'call_api', [])).rejects.toThrow(error);
+  const file = writeResult.mock.calls[0][0];
+  expect(fs.existsSync(path.dirname(file))).toBe(false);
 });

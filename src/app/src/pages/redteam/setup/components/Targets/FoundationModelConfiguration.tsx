@@ -6,24 +6,48 @@ import { Label } from '@app/components/ui/label';
 import { NumberInput } from '@app/components/ui/number-input';
 import {
   type BedrockApiMode,
+  getBedrockModelRouteError,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isBedrockGptOssResponsesModel,
   isBedrockMantleResponsesModel,
+  isBedrockOpenAiChatModel,
   isBedrockOpenAiResponsesModel,
   isRejectedPrefixedGrokId,
   isRejectedPrefixedMythosId,
-  requiresBedrockAnthropicMessagesModel,
 } from '@promptfoo/providers/bedrock/routing';
 import {
+  getOpenAiTokenLimitField,
+  OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
+} from '@promptfoo/providers/constants';
+import {
+  DEFAULT_AZURE_TARGET_ID,
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
   OPENAI_TARGET_PLACEHOLDER,
+  VERTEX_RESPONSES_PREFIX,
 } from '../constants';
 import { SetupSection } from '../SetupSection';
 import BedrockAuthentication from './BedrockAuthentication';
+import {
+  getFoundationOpenAiTokenLimitField,
+  getVertexEndpointField,
+  getVertexTokenLimit,
+  getVertexTokenRoute,
+  hasNativeTokenLimitFallback,
+  isAzureChatProviderId,
+  isNativeModelIdPrefix,
+  isVertexResponsesId,
+  isVertexTextTarget,
+  normalizeTokenLimitForTransfer,
+  transferVertexTokenLimit,
+  usesNativeGoogleTokenLimit,
+  withVertexTokenLimit,
+} from './helpers';
+import ModelTokenLimitField from './ModelTokenLimitField';
+import { getProviderEditorKind, getProviderEditorType, isModelProviderId } from './providerCatalog';
 
 import type { ProviderOptions } from '../../types';
 
@@ -31,6 +55,11 @@ interface FoundationModelConfigurationProps {
   selectedTarget: ProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
   providerType: string;
+  beforeModel?: React.ReactNode;
+  tokenLimitField?: React.ReactNode | ((target: ProviderOptions) => React.ReactNode);
+  /** Return true when the owning editor handles the ID change itself. */
+  onModelIdChange?: (id: string) => boolean;
+  onModelIdBlur?: () => void;
 }
 
 const BEDROCK_API_OPTIONS: { value: BedrockApiMode; label: string }[] = [
@@ -39,7 +68,83 @@ const BEDROCK_API_OPTIONS: { value: BedrockApiMode; label: string }[] = [
   { value: 'converse', label: 'Converse' },
   { value: 'chat', label: 'Chat Completions' },
   { value: 'messages', label: 'Anthropic Messages' },
+  { value: 'runtime-chat', label: 'Chat Completions (Bedrock Runtime)' },
+  { value: 'runtime-responses', label: 'Responses (Bedrock Runtime)' },
 ];
+
+/** APIs that run client-side tools configured under config.mcp. */
+function supportsBedrockMcp(apiMode?: BedrockApiMode): boolean {
+  return (
+    apiMode === 'converse' ||
+    apiMode === 'chat' ||
+    apiMode === 'runtime-chat' ||
+    apiMode === 'messages'
+  );
+}
+
+function resolveTokenLimit(
+  mode?: BedrockApiMode,
+  modelId = '',
+  config?: ProviderOptions['config'],
+  ownsNative = false,
+  operation: 'edit' | 'switch' = 'edit',
+) {
+  const isVertexResponses = !mode && isVertexResponsesId(modelId);
+  const isNative =
+    !mode &&
+    (usesNativeGoogleTokenLimit(modelId) ||
+      (ownsNative && isVertexTextTarget(modelId) && !isVertexResponses));
+  const route = mode ? undefined : getVertexTokenRoute(modelId, config);
+  const providerField = isNative
+    ? route === 'claude'
+      ? 'max_tokens'
+      : 'maxOutputTokens'
+    : getFoundationOpenAiTokenLimitField(route);
+  const openAiField = mode ? undefined : getOpenAiTokenLimitField(modelId, config);
+  if (
+    !mode &&
+    !openAiField &&
+    modelId !== 'openai:chat' &&
+    // Namespaced models belong to compatible gateways, not first-party shorthand.
+    /^openai:(?:ft:|[^:/]+$)/.test(modelId)
+  ) {
+    // The server selects the endpoint for these IDs. Preserve imported caps when editing
+    // and use the portable max_tokens alias when switching from another model.
+    const fields = OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS;
+    const source = fields.find((field) => config?.[field] !== undefined) ?? 'max_tokens';
+    const key = operation === 'switch' ? 'max_tokens' : source;
+    return { key, fields: [...fields], value: config?.[source], native: false };
+  }
+  const key =
+    providerField ??
+    (mode === 'responses' || mode === 'runtime-responses'
+      ? 'max_output_tokens'
+      : mode === 'runtime-chat' || (mode === 'invoke' && modelId.includes('openai.gpt-oss'))
+        ? 'max_completion_tokens'
+        : 'max_tokens');
+  // Converse prefers its native camelCase field; the UI continues to write its supported alias.
+  const fields =
+    mode === 'converse'
+      ? ['maxTokens', 'max_tokens']
+      : providerField || key === 'max_completion_tokens'
+        ? [key, 'max_tokens']
+        : [key];
+  // Match Converse's nullish fallback without changing explicit null on the other APIs.
+  const source = fields.find((field) =>
+    mode === 'converse' ? config?.[field] != null : config?.[field] !== undefined,
+  );
+  return {
+    key,
+    fields,
+    native: ownsNative && isNative,
+    value:
+      isVertexResponses || isNative
+        ? getVertexTokenLimit({ id: modelId, config: config ?? {} })
+        : source === undefined
+          ? undefined
+          : config?.[source],
+  };
+}
 
 const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
   invoke: 'Uses the model-specific InvokeModel API on Bedrock Runtime.',
@@ -48,6 +153,10 @@ const BEDROCK_API_HELP: Record<BedrockApiMode, string> = {
   responses: 'Uses the OpenAI-compatible Responses API.',
   chat: 'Uses the OpenAI-compatible Chat Completions API.',
   messages: 'Uses the Anthropic Messages API.',
+  'runtime-chat':
+    'Uses OpenAI-compatible Chat Completions on Bedrock Runtime with Runtime model IDs.',
+  'runtime-responses':
+    'Uses OpenAI-compatible Responses on Bedrock Runtime. For background inference, choose Mantle Responses.',
 };
 
 interface MCPServerConfig {
@@ -62,11 +171,17 @@ const getBedrockModelFromId = (id?: string): string => {
   return getBedrockTextRoute(id || 'bedrock:')?.modelId ?? id ?? '';
 };
 
+const BEDROCK_GPT_SHORTHAND = /^gpt-(?:\d|oss-)/;
+
 const buildBedrockProviderId = (apiMode: BedrockApiMode, modelId: string): string => {
   // Accept familiar GPT names in the editor; persist Bedrock's canonical namespace.
   // Do not guess namespaces for custom IDs, inference profiles, or ARNs.
-  if (/^gpt-(?:\d|oss-)/.test(modelId)) {
+  if (BEDROCK_GPT_SHORTHAND.test(modelId)) {
     modelId = `openai.${modelId}`;
+  }
+  if (apiMode === 'runtime-chat' || apiMode === 'runtime-responses') {
+    modelId = modelId.replace(/^(openai\.gpt-oss-(?:20b|120b))$/, '$1-1:0');
+    return `bedrock:runtime:${apiMode === 'runtime-chat' ? 'chat' : 'responses'}:${modelId}`;
   }
   if (apiMode === 'responses' || apiMode === 'chat') {
     const prefix = apiMode === 'chat' ? 'mantle' : 'responses';
@@ -83,6 +198,10 @@ const buildBedrockProviderId = (apiMode: BedrockApiMode, modelId: string): strin
 const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | undefined => {
   if (!modelId) {
     return 'Enter a model ID.';
+  }
+  const modelError = getBedrockModelRouteError(apiMode, modelId);
+  if (modelError) {
+    return modelError;
   }
   if (apiMode !== 'chat' && isRejectedPrefixedMythosId(modelId)) {
     return 'Mythos 5 requires the bare anthropic.claude-mythos-5 ID and Anthropic Messages API.';
@@ -107,15 +226,21 @@ const getBedrockApiError = (apiMode: BedrockApiMode, modelId: string): string | 
     if (isBedrockMantleResponsesModel(modelId)) {
       return 'This model uses the Responses API. Select Responses or enter a model for the selected API.';
     }
-    if (requiresBedrockAnthropicMessagesModel(modelId)) {
-      return 'This model requires the Anthropic Messages API.';
+    if (getBedrockTextRoute(`bedrock:${modelId}`)?.apiMode === 'messages') {
+      return 'Select Anthropic Messages or enter a Bedrock Runtime model ID.';
     }
   }
-  if (apiMode === 'chat' && isBedrockOpenAiResponsesModel(modelId)) {
+  if (
+    apiMode === 'chat' &&
+    isBedrockOpenAiResponsesModel(modelId) &&
+    !isBedrockOpenAiChatModel(modelId)
+  ) {
     return 'This OpenAI model requires the Responses API.';
   }
   return undefined;
 };
+
+const isModelLessOpenAiChat = (id?: string) => id === 'openai:chat' || id === 'openai:chat:';
 
 const isServerConfigured = (server: MCPServerConfig): boolean =>
   Boolean(server.command || server.path || server.url);
@@ -129,20 +254,91 @@ const FoundationModelConfiguration = ({
   selectedTarget,
   updateCustomTarget,
   providerType,
+  beforeModel,
+  tokenLimitField,
+  onModelIdChange,
+  onModelIdBlur,
 }: FoundationModelConfigurationProps) => {
   const isBedrock = providerType === 'bedrock';
+  // VertexConfiguration owns native transitions when it supplies this callback.
+  const ownsNative = !isBedrock && !onModelIdChange;
   const bedrockRoute = isBedrock ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
   const [bedrockApiMode, setBedrockApiMode] = useState(bedrockRoute?.apiMode);
+  const [modelDraft, setModelDraft] = useState({
+    modelId: isBedrock ? getBedrockModelFromId(selectedTarget.id) : selectedTarget.id || '',
+    providerId: selectedTarget.id || '',
+  });
+  const draftTokenLimit = resolveTokenLimit(
+    bedrockApiMode,
+    modelDraft.providerId,
+    selectedTarget.config,
+    ownsNative,
+  );
+  const nativeDraftSource = draftTokenLimit.native;
+  const draftEditorType = getProviderEditorType(modelDraft.providerId, selectedTarget.config);
+  // Other known Foundation editors already own their visible normal field.
+  // Retain that read context without reclassifying specialized provider routes.
+  const normalDraftSource =
+    !draftTokenLimit.native &&
+    draftTokenLimit.key === 'max_tokens' &&
+    draftTokenLimit.value !== undefined &&
+    isModelProviderId(modelDraft.providerId) &&
+    getProviderEditorKind(draftEditorType) === 'foundation' &&
+    !['openai', 'google', 'bedrock'].includes(draftEditorType ?? '');
+  const ordinaryOpenAiDraftSource =
+    ownsNative &&
+    modelDraft.providerId.startsWith('openai:') &&
+    getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) === 'max_tokens';
+  const responsesDraftSource = ownsNative && isVertexResponsesId(modelDraft.providerId);
+  const retainedDraftSource =
+    ownsNative &&
+    (getVertexTokenRoute(modelDraft.providerId, selectedTarget.config) !== undefined ||
+      normalDraftSource);
+  // A temporary ID must not select a dormant field as the source cap.
+  const sourceId = retainedDraftSource ? modelDraft.providerId : selectedTarget.id;
+  const {
+    key: tokenLimitKey,
+    fields: tokenLimitFields,
+    value: tokenLimit,
+    native: sourceIsNative,
+  } = resolveTokenLimit(
+    bedrockApiMode,
+    getBedrockModelFromId(sourceId),
+    selectedTarget.config,
+    ownsNative,
+  );
+  const hasAlternateTokenLimit = tokenLimitFields.some(
+    (field) => field !== tokenLimitKey && selectedTarget.config?.[field] !== undefined,
+  );
+  const tokenRoute = getVertexTokenRoute(selectedTarget.id, selectedTarget.config);
+  const [editingHostId, setEditingHostId] = useState<string>();
+  const endpointField = getVertexEndpointField(
+    selectedTarget.id,
+    selectedTarget.config,
+    editingHostId,
+  );
+  const { apiHost, apiBaseUrl } = selectedTarget.config ?? {};
+  const usesVertexEndpoint =
+    selectedTarget.id?.startsWith('vertex:') ||
+    (tokenRoute === 'interactions' && selectedTarget.config?.vertexai);
+  const usesHostAlias =
+    usesNativeGoogleTokenLimit(selectedTarget.id) || isVertexTextTarget(selectedTarget.id)
+      ? apiHost && (!usesVertexEndpoint || !apiBaseUrl)
+      : false;
+  const hostUrl = /^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`;
+  const baseUrl = usesHostAlias ? hostUrl : apiBaseUrl;
   const lastEditedTarget = useRef<{ id: string; providerType: string } | undefined>(undefined);
   const isBedrockHttpApi =
-    bedrockApiMode === 'responses' || bedrockApiMode === 'chat' || bedrockApiMode === 'messages';
+    bedrockApiMode === 'responses' ||
+    bedrockApiMode === 'runtime-responses' ||
+    bedrockApiMode === 'chat' ||
+    bedrockApiMode === 'messages' ||
+    bedrockApiMode === 'runtime-chat';
   const isBedrockNativeApi = bedrockApiMode === 'invoke' || bedrockApiMode === 'converse';
-  const [modelId, setModelId] = useState(
-    isBedrock ? getBedrockModelFromId(selectedTarget.id) : selectedTarget.id || '',
-  );
+  const { modelId } = modelDraft;
   const bedrockApiError =
     isBedrock && bedrockApiMode
-      ? getBedrockApiError(bedrockApiMode, bedrockRoute?.modelId ?? modelId)
+      ? getBedrockApiError(bedrockApiMode, getBedrockModelFromId(modelDraft.providerId))
       : undefined;
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
   const [isMcpOpen, setIsMcpOpen] = useState(Boolean(selectedTarget.config?.mcp?.servers?.length));
@@ -172,27 +368,179 @@ const FoundationModelConfiguration = ({
     const route =
       providerType === 'bedrock' ? getBedrockTextRoute(selectedTarget.id || 'bedrock:') : undefined;
     setBedrockApiMode(route?.apiMode);
-    setModelId(
-      providerType === 'bedrock'
-        ? getBedrockModelFromId(selectedTarget.id)
-        : selectedTarget.id || '',
-    );
+    setModelDraft({
+      modelId:
+        providerType === 'bedrock'
+          ? getBedrockModelFromId(selectedTarget.id)
+          : selectedTarget.id || '',
+      providerId: selectedTarget.id || '',
+    });
   }, [providerType, selectedTarget.id]);
 
   const handleModelIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newId = e.target.value;
-    setModelId(newId);
-    updateProviderId(
-      isBedrock && bedrockApiMode ? buildBedrockProviderId(bedrockApiMode, newId) : newId,
-    );
+    if (onModelIdChange?.(newId)) {
+      setModelDraft({ modelId: newId, providerId: newId });
+      lastEditedTarget.current = { id: newId, providerType };
+      return;
+    }
+    const providerId =
+      isBedrock && bedrockApiMode ? buildBedrockProviderId(bedrockApiMode, newId) : newId;
+    const route = getVertexTokenRoute(providerId, selectedTarget.config);
+    setModelDraft({
+      modelId: newId,
+      providerId:
+        retainedDraftSource &&
+        (tokenLimit === undefined ||
+          (route === undefined && !isAzureChatProviderId(providerId)) ||
+          route === 'other' ||
+          route === 'google-legacy' ||
+          isModelLessOpenAiChat(providerId) ||
+          (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(providerId)))
+          ? modelDraft.providerId
+          : providerId,
+    });
+    updateProviderId(providerId);
   };
 
-  const updateProviderId = (id: string, apiMode = bedrockApiMode) => {
-    const source = bedrockApiMode === 'responses' ? 'max_output_tokens' : 'max_tokens';
-    const destination = apiMode === 'responses' ? 'max_output_tokens' : 'max_tokens';
-    if (source !== destination && selectedTarget.config?.[source] !== undefined) {
-      const { [source]: limit, ...config } = selectedTarget.config;
-      updateCustomTarget('config', { ...config, [destination]: limit });
+  const handleModelIdBlur = () => {
+    if (
+      retainedDraftSource &&
+      modelDraft.providerId !== selectedTarget.id &&
+      !(
+        (nativeDraftSource || responsesDraftSource) &&
+        (isNativeModelIdPrefix(modelDraft.providerId, selectedTarget.id) ||
+          VERTEX_RESPONSES_PREFIX.startsWith(selectedTarget.id || ''))
+      ) &&
+      !(
+        ordinaryOpenAiDraftSource &&
+        modelDraft.providerId.startsWith(selectedTarget.id || '') &&
+        getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined
+      )
+    ) {
+      updateProviderId(selectedTarget.id || '', bedrockApiMode, true);
+      setModelDraft({ ...modelDraft, providerId: selectedTarget.id || '' });
+    }
+    onModelIdBlur?.();
+  };
+
+  const updateTokenLimit = (key: string, value: unknown, fields = tokenLimitFields) => {
+    const config = { ...selectedTarget.config };
+    for (const field of fields) {
+      delete config[field];
+    }
+    updateCustomTarget('config', { ...config, [key]: value });
+  };
+
+  const updateProviderId = (id: string, apiMode = bedrockApiMode, completeDraft = false) => {
+    const destination = resolveTokenLimit(
+      apiMode,
+      getBedrockModelFromId(id),
+      selectedTarget.config,
+      ownsNative,
+      'switch',
+    );
+    const destinationRoute = getVertexTokenRoute(id, selectedTarget.config);
+    const destinationIsKnown = destinationRoute !== undefined || isAzureChatProviderId(id);
+    const sourceTarget = { ...selectedTarget, id: sourceId || '' };
+    // Typed external transitions already preserve an inactive native fallback.
+    // Keep their normal-field cleanup, while reading the cap from its retained owner.
+    const sourceFields =
+      nativeDraftSource &&
+      sourceId !== selectedTarget.id &&
+      (getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined ||
+        isModelLessOpenAiChat(selectedTarget.id)) &&
+      destinationIsKnown &&
+      !destination.native &&
+      hasNativeTokenLimitFallback(sourceTarget)
+        ? resolveTokenLimit(apiMode, selectedTarget.id, selectedTarget.config, ownsNative).fields
+        : tokenLimitFields;
+    const migrationFields = [...sourceFields, ...destination.fields];
+    const hasCompetingLimit = migrationFields.some(
+      (field) => field !== destination.key && selectedTarget.config?.[field] !== undefined,
+    );
+    const preserveConfiguredDestination =
+      destination.value !== undefined &&
+      (destinationRoute === 'google-legacy' ||
+        (retainedDraftSource && tokenLimit === undefined) ||
+        (!apiMode &&
+          !retainedDraftSource &&
+          selectedTarget.id?.startsWith('openai:') &&
+          getVertexTokenRoute(selectedTarget.id, selectedTarget.config) === undefined &&
+          tokenLimit == null));
+    const fillsMissingNativeLimit =
+      destination.native &&
+      destination.value === undefined &&
+      tokenLimit != null &&
+      destinationRoute !== getVertexTokenRoute(sourceId, selectedTarget.config);
+    // A Gemini passthrough may shadow a different nested cap that would
+    // otherwise take precedence on the new Vertex adapter.
+    if (
+      ownsNative &&
+      providerType === 'vertex' &&
+      sourceIsNative &&
+      destination.native &&
+      getVertexTokenRoute(sourceId) === 'gemini' &&
+      (destinationRoute === 'claude' || destinationRoute === 'llama') &&
+      tokenLimit != null &&
+      selectedTarget.config?.passthrough?.generationConfig
+    ) {
+      const config = withVertexTokenLimit(sourceTarget, undefined);
+      updateCustomTarget(
+        'config',
+        withVertexTokenLimit({ ...selectedTarget, id, config }, tokenLimit),
+      );
+      lastEditedTarget.current = { id, providerType };
+      updateCustomTarget('id', id);
+      return;
+    }
+    // An uncapped source must not erase existing native destination settings.
+    if (
+      (tokenLimitKey !== destination.key || hasCompetingLimit || fillsMissingNativeLimit) &&
+      !(
+        retainedDraftSource &&
+        !completeDraft &&
+        (!destinationIsKnown ||
+          destinationRoute === 'other' ||
+          destinationRoute === 'google-legacy' ||
+          isModelLessOpenAiChat(id) ||
+          (ordinaryOpenAiDraftSource && modelDraft.providerId.startsWith(id)))
+      ) &&
+      !preserveConfiguredDestination &&
+      !((destination.native || isVertexResponsesId(id)) && tokenLimit === undefined)
+    ) {
+      const transferLimit =
+        sourceIsNative && tokenLimitKey !== destination.key
+          ? normalizeTokenLimitForTransfer(tokenLimit)
+          : tokenLimit;
+      if (
+        !apiMode &&
+        !destinationIsKnown &&
+        (sourceId?.startsWith('openai:') ||
+          id.startsWith('openai:') ||
+          (sourceIsNative && hasNativeTokenLimitFallback(sourceTarget)))
+      ) {
+        // Partial IDs can still need a retained alias or inactive native fallback.
+        const config = transferVertexTokenLimit(selectedTarget, id, transferLimit);
+        // Carry explicit null through partial IDs instead of activating a legacy fallback.
+        updateCustomTarget(
+          'config',
+          tokenLimit === null ? { ...config, [destination.key]: null } : config,
+        );
+      } else if (destination.native) {
+        const config = { ...selectedTarget.config };
+        for (const field of migrationFields) {
+          if (field !== destination.key) {
+            delete config[field];
+          }
+        }
+        updateCustomTarget(
+          'config',
+          withVertexTokenLimit({ ...selectedTarget, id, config }, transferLimit),
+        );
+      } else {
+        updateTokenLimit(destination.key, transferLimit, migrationFields);
+      }
     }
     lastEditedTarget.current = { id, providerType };
     updateCustomTarget('id', id);
@@ -202,10 +550,22 @@ const FoundationModelConfiguration = ({
     const id = buildBedrockProviderId(apiMode, modelId);
     const convertedModel = getBedrockModelFromId(id);
     setBedrockApiMode(apiMode);
-    setModelId(
-      modelId.startsWith('gpt-') ? convertedModel.replace(/^openai\./, '') : convertedModel,
-    );
+    setModelDraft({
+      modelId: modelId.startsWith('gpt-')
+        ? convertedModel.replace(/^openai\./, '')
+        : convertedModel,
+      providerId: id,
+    });
     updateProviderId(id, apiMode);
+    // Only an explicit API switch removes MCP. Partially typed model IDs can
+    // resolve to another API while the user's selected API is still unchanged.
+    if (
+      selectedTarget.config?.mcp !== undefined &&
+      supportsBedrockMcp(bedrockApiMode) &&
+      !supportsBedrockMcp(apiMode)
+    ) {
+      updateCustomTarget('mcp', undefined);
+    }
   };
 
   const updateMCPServers = (servers: MCPServerConfig[]) => {
@@ -271,7 +631,7 @@ const FoundationModelConfiguration = ({
       anthropic: {
         name: 'Anthropic',
         defaultModel: 'anthropic:messages:claude-sonnet-5',
-        placeholder: 'anthropic:messages:claude-opus-5-5, anthropic:messages:claude-sonnet-5',
+        placeholder: 'anthropic:messages:claude-opus-5-5, anthropic:messages:claude-sonnet-5-5',
         docUrl: 'https://www.promptfoo.dev/docs/providers/anthropic',
         envVar: 'ANTHROPIC_API_KEY',
       },
@@ -291,8 +651,8 @@ const FoundationModelConfiguration = ({
       },
       mistral: {
         name: 'Mistral AI',
-        defaultModel: 'mistral:mistral-large-latest',
-        placeholder: 'mistral:mistral-large-latest, mistral:mistral-small-latest',
+        defaultModel: 'mistral:mistral-medium-3-5',
+        placeholder: 'mistral:mistral-medium-3-5, mistral:mistral-large-latest',
         docUrl: 'https://www.promptfoo.dev/docs/providers/mistral',
         envVar: 'MISTRAL_API_KEY',
       },
@@ -305,50 +665,63 @@ const FoundationModelConfiguration = ({
       },
       groq: {
         name: 'Groq',
-        defaultModel: 'groq:llama-3.1-70b-versatile',
-        placeholder: 'groq:llama-3.1-70b-versatile, groq:mixtral-8x7b-32768',
+        defaultModel: 'groq:openai/gpt-oss-120b',
+        placeholder: 'groq:openai/gpt-oss-120b, groq:openai/gpt-oss-20b',
         docUrl: 'https://www.promptfoo.dev/docs/providers/groq',
         envVar: 'GROQ_API_KEY',
       },
       deepseek: {
         name: 'DeepSeek',
-        defaultModel: 'deepseek:deepseek-chat',
-        placeholder: 'deepseek:deepseek-chat, deepseek:deepseek-coder',
+        defaultModel: 'deepseek:deepseek-flash',
+        placeholder: 'deepseek:deepseek-flash, deepseek:deepseek-v4-pro',
         docUrl: 'https://www.promptfoo.dev/docs/providers/deepseek',
         envVar: 'DEEPSEEK_API_KEY',
       },
       azure: {
         name: 'Azure OpenAI',
-        defaultModel: 'azure:chat:gpt-4o',
-        placeholder: 'azure:chat:your-deployment-name',
+        defaultModel: DEFAULT_AZURE_TARGET_ID,
+        placeholder: DEFAULT_AZURE_TARGET_ID,
         docUrl: 'https://www.promptfoo.dev/docs/providers/azure',
         envVar: 'AZURE_OPENAI_API_KEY',
+        modelHelp:
+          'Use azure:responses:<deployment> for Responses or azure:chat:<deployment> for Chat Completions. For a dated API version, set apiVersion in YAML.',
+        endpointPlaceholder: 'https://your-resource.openai.azure.com',
+        endpointHelp:
+          'Enter your Azure resource URL or set AZURE_API_HOST on the Promptfoo server.',
       },
       bedrock: {
         name: 'AWS Bedrock',
         defaultModel: DEFAULT_BEDROCK_TARGET_ID,
-        placeholder: 'gpt-5.6-sol',
+        placeholder: 'gpt-6.2-sol',
         docUrl: 'https://www.promptfoo.dev/docs/providers/aws-bedrock',
         envVar: 'AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY',
+        modelHelp: `Provider ID: ${selectedTarget.id || 'bedrock:<model>'}.`,
+        endpointPlaceholder: 'Use the provider-selected Bedrock endpoint',
+        endpointHelp:
+          'Optional override for a trusted proxy or custom endpoint supporting the selected API. Bedrock credentials are sent to this URL.',
       },
       openrouter: {
         name: 'OpenRouter',
         defaultModel: 'openrouter:openai/gpt-6-sol',
-        placeholder: 'openrouter:openai/gpt-6-sol, openrouter:anthropic/claude-opus-5.5',
+        placeholder: 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5',
         docUrl: 'https://www.promptfoo.dev/docs/providers/openrouter',
         envVar: 'OPENROUTER_API_KEY',
       },
     };
 
-    return (
-      providerConfigs[type as keyof typeof providerConfigs] || {
-        name: type.charAt(0).toUpperCase() + type.slice(1),
-        defaultModel: `${type}:model`,
-        placeholder: `${type}:model-name`,
-        docUrl: 'https://www.promptfoo.dev/docs/providers',
-        envVar: `${type.toUpperCase()}_API_KEY`,
-      }
-    );
+    const providerConfig = providerConfigs[type as keyof typeof providerConfigs] || {
+      name: type.charAt(0).toUpperCase() + type.slice(1),
+      defaultModel: `${type}:model`,
+      placeholder: `${type}:model-name`,
+      docUrl: 'https://www.promptfoo.dev/docs/providers',
+      envVar: `${type.toUpperCase()}_API_KEY`,
+    };
+    return {
+      modelHelp: 'Specify the model to use.',
+      endpointPlaceholder: 'https://api.openai.com/v1',
+      endpointHelp: 'For proxies, local models (Ollama, LMStudio), or custom API endpoints',
+      ...providerConfig,
+    };
   };
 
   const providerInfo = getProviderInfo(providerType);
@@ -367,6 +740,7 @@ const FoundationModelConfiguration = ({
 
       <div className="rounded-lg border border-border p-4">
         <div className="space-y-2">
+          {beforeModel}
           {isBedrock && (
             <div className="mb-4 space-y-2">
               <Label htmlFor="bedrock-api-mode">
@@ -390,9 +764,11 @@ const FoundationModelConfiguration = ({
                 {isBedrockHttpApi &&
                   (selectedTarget.config?.apiBaseUrl
                     ? 'Uses your custom endpoint from Advanced Configuration.'
-                    : bedrockApiMode === 'messages'
-                      ? 'Promptfoo selects Bedrock Mantle or Runtime based on the model ID. You can configure a custom endpoint under Advanced Configuration.'
-                      : 'Promptfoo defaults to the Bedrock Mantle endpoint. You can configure a custom endpoint under Advanced Configuration.')}
+                    : bedrockApiMode?.startsWith('runtime-')
+                      ? 'Promptfoo uses the Bedrock Runtime endpoint. You can configure a custom endpoint under Advanced Configuration.'
+                      : bedrockApiMode === 'messages'
+                        ? 'Promptfoo selects Bedrock Mantle or Runtime based on the model ID. You can configure a custom endpoint under Advanced Configuration.'
+                        : 'Promptfoo defaults to the Bedrock Mantle endpoint. You can configure a custom endpoint under Advanced Configuration.')}
               </p>
             </div>
           )}
@@ -404,7 +780,13 @@ const FoundationModelConfiguration = ({
             id="model-id"
             value={modelId}
             onChange={handleModelIdChange}
-            placeholder={providerInfo.placeholder}
+            onBlur={handleModelIdBlur}
+            placeholder={
+              isBedrock &&
+              (bedrockApiMode === 'runtime-responses' || bedrockApiMode === 'runtime-chat')
+                ? 'us.openai.gpt-5.6-sol'
+                : providerInfo.placeholder
+            }
             aria-invalid={Boolean(bedrockApiError)}
             aria-describedby={
               isBedrock
@@ -416,9 +798,19 @@ const FoundationModelConfiguration = ({
           />
           {isBedrock && (
             <p id="bedrock-model-help" className="text-sm text-muted-foreground">
-              Choose an API, then enter its model ID. GPT names such as <code>gpt-5.6-sol</code> are
-              saved with Bedrock's <code>openai.</code> prefix. Full Bedrock model IDs are also
-              accepted.
+              {bedrockApiMode === 'runtime-responses' || bedrockApiMode === 'runtime-chat' ? (
+                <>
+                  Enter a Runtime model ID or system inference profile. Amazon Ergo and closed
+                  OpenAI GPT models require a profile such as <code>us.amazon.ergo-1.0</code> or{' '}
+                  <code>global.openai.gpt-5.6-sol</code>.
+                </>
+              ) : (
+                <>
+                  Choose an API, then enter its model ID. GPT names such as <code>gpt-6.2-sol</code>{' '}
+                  are saved with Bedrock's <code>openai.</code> prefix. Full Bedrock model IDs are
+                  also accepted.
+                </>
+              )}
             </p>
           )}
           {bedrockApiError && (
@@ -427,10 +819,7 @@ const FoundationModelConfiguration = ({
             </p>
           )}
           <p className="text-sm text-muted-foreground">
-            {isBedrock
-              ? `Provider ID: ${selectedTarget.id || 'bedrock:<model>'}. `
-              : 'Specify the model to use. '}
-            See{' '}
+            {providerInfo.modelHelp} See{' '}
             <a
               href={providerInfo.docUrl}
               target="_blank"
@@ -443,10 +832,10 @@ const FoundationModelConfiguration = ({
           </p>
         </div>
 
-        {isBedrock && bedrockApiMode === 'converse' && (
+        {isBedrock && supportsBedrockMcp(bedrockApiMode) && (
           <SetupSection
             title="MCP Servers"
-            description="Configure Model Context Protocol servers for Bedrock Converse tool calling"
+            description="Configure Model Context Protocol servers for Bedrock tool calling"
             isExpanded={isMcpOpen}
             onExpandedChange={setIsMcpOpen}
             className="mt-4"
@@ -616,6 +1005,21 @@ const FoundationModelConfiguration = ({
           className="mt-4"
         >
           <div className="grid gap-4">
+            {providerType === 'azure' && (
+              <div className="space-y-2">
+                <Label htmlFor="azure-model-name">Underlying model</Label>
+                <Input
+                  id="azure-model-name"
+                  value={selectedTarget.config?.modelName ?? ''}
+                  placeholder="gpt-6.2-sol"
+                  onChange={(e) => updateCustomTarget('modelName', e.target.value || undefined)}
+                />
+                <p className="text-sm text-muted-foreground">
+                  Set the model name when your Azure deployment uses a custom name so Promptfoo can
+                  apply the model's request settings.
+                </p>
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="temperature">Temperature</Label>
               <NumberInput
@@ -630,28 +1034,38 @@ const FoundationModelConfiguration = ({
               <p className="text-sm text-muted-foreground">Controls randomness (0.0 to 2.0)</p>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="max-tokens">
-                {bedrockApiMode === 'responses' ? 'Max Output Tokens' : 'Max Tokens'}
-              </Label>
-              <Input
-                id="max-tokens"
-                type="number"
-                min={1}
-                value={
-                  bedrockApiMode === 'responses'
-                    ? (selectedTarget.config?.max_output_tokens ?? '')
-                    : (selectedTarget.config?.max_tokens ?? '')
-                }
-                onChange={(e) =>
-                  updateCustomTarget(
-                    bedrockApiMode === 'responses' ? 'max_output_tokens' : 'max_tokens',
-                    parseInt(e.target.value) || undefined,
-                  )
-                }
+            {(typeof tokenLimitField === 'function'
+              ? tokenLimitField(
+                  retainedDraftSource
+                    ? { ...selectedTarget, id: modelDraft.providerId }
+                    : selectedTarget,
+                )
+              : tokenLimitField) ?? (
+              <ModelTokenLimitField
+                label={tokenLimitKey === 'max_output_tokens' ? 'Max Output Tokens' : 'Max Tokens'}
+                min={isBedrock ? 0 : 1}
+                value={tokenLimit}
+                onChange={(value) => {
+                  if (tokenRoute === 'claude') {
+                    updateCustomTarget('config', withVertexTokenLimit(selectedTarget, value));
+                  } else if (providerType === 'vertex' && value === undefined) {
+                    updateCustomTarget('config', withVertexTokenLimit(selectedTarget, undefined));
+                  } else if (value === undefined && !isBedrock) {
+                    // A saved provider can reopen without its original Vertex editor context.
+                    updateTokenLimit(tokenLimitKey, undefined, [
+                      'max_tokens',
+                      'max_completion_tokens',
+                      'max_output_tokens',
+                      'maxOutputTokens',
+                    ]);
+                  } else if (hasAlternateTokenLimit) {
+                    updateTokenLimit(tokenLimitKey, value);
+                  } else {
+                    updateCustomTarget(tokenLimitKey, value);
+                  }
+                }}
               />
-              <p className="text-sm text-muted-foreground">Maximum number of tokens to generate</p>
-            </div>
+            )}
 
             <div className="space-y-2">
               <Label htmlFor="top-p">Top P</Label>
@@ -684,25 +1098,61 @@ const FoundationModelConfiguration = ({
               </div>
             )}
 
-            {(!isBedrock || isBedrockHttpApi) && (
+            {endpointField === 'fixed' && (apiHost || apiBaseUrl) && (
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  This model connects directly to Google Cloud. Remove the custom endpoint to
+                  continue or select a model that supports it.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    const { apiBaseUrl: _url, apiHost: _host, ...config } = selectedTarget.config;
+                    updateCustomTarget('config', config);
+                  }}
+                >
+                  Remove custom endpoint
+                </Button>
+              </div>
+            )}
+            {endpointField === 'host' && (
+              <div className="space-y-2">
+                <Label htmlFor="vertex-api-host">API Host</Label>
+                <Input
+                  id="vertex-api-host"
+                  value={selectedTarget.config?.apiHost ?? ''}
+                  onFocus={() => setEditingHostId(selectedTarget.id)}
+                  onBlur={() => setEditingHostId(undefined)}
+                  onChange={(event) => {
+                    const host = event.target.value
+                      .trim()
+                      .replace(/^https:\/\//i, '')
+                      .replace(/([^:])\/+$/, '$1');
+                    const { apiBaseUrl: _legacyUrl, ...config } = selectedTarget.config;
+                    updateCustomTarget('config', { ...config, apiHost: host || undefined });
+                  }}
+                  placeholder="aiplatform.googleapis.com"
+                  aria-describedby="vertex-api-host-help"
+                />
+                <p id="vertex-api-host-help" className="text-sm text-muted-foreground">
+                  {selectedTarget.config?.apiBaseUrl && !selectedTarget.config?.apiHost
+                    ? 'Enter the host from your saved API Base URL here to use it with Vertex AI.'
+                    : 'Enter a hostname for a custom Vertex AI endpoint. Promptfoo connects over HTTPS and appends the API path.'}
+                </p>
+              </div>
+            )}
+            {endpointField === 'baseUrl' && (!isBedrock || isBedrockHttpApi) && (
               <div className="space-y-2">
                 <Label htmlFor="api-base-url">API Base URL</Label>
                 <Input
                   id="api-base-url"
                   type="url"
-                  value={selectedTarget.config?.apiBaseUrl ?? ''}
+                  value={baseUrl ?? ''}
                   onChange={(e) => updateCustomTarget('apiBaseUrl', e.target.value || undefined)}
-                  placeholder={
-                    isBedrock
-                      ? 'Use the provider-selected Bedrock endpoint'
-                      : 'https://api.openai.com/v1'
-                  }
+                  placeholder={providerInfo.endpointPlaceholder}
                 />
-                <p className="text-sm text-muted-foreground">
-                  {isBedrock
-                    ? 'Optional override for a trusted proxy or custom endpoint supporting the selected API. Bedrock credentials are sent to this URL.'
-                    : 'For proxies, local models (Ollama, LMStudio), or custom API endpoints'}
-                </p>
+                <p className="text-sm text-muted-foreground">{providerInfo.endpointHelp}</p>
               </div>
             )}
           </div>

@@ -1,399 +1,109 @@
-import { mockBrowserProperty } from '@app/tests/browserMocks';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { restoreTestTimers, useTestTimers } from '@app/tests/timers';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
+import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import CustomIntentPluginSection from './CustomIntentPluginSection';
 
-// Mock the CSV parser
-vi.mock('csv-parse/browser/esm/sync', () => ({
-  parse: vi.fn(),
-}));
+type Intent = string | string[];
+const outside = { id: 'bola', config: { targetSystems: ['mail'] } };
+const plugin = (intent: Intent[]) => ({ id: 'intent', config: { intent } });
+const stored = () => useRedTeamConfig.getState().config.plugins;
+const button = (name: string) => screen.getByRole('button', { name });
+const fields = () => screen.getAllByRole('textbox');
 
-// Mock the useRedTeamConfig hook
-const mockUpdatePlugins = vi.fn();
-const mockUseRedTeamConfig = vi.fn();
-
-vi.mock('../hooks/useRedTeamConfig', () => ({
-  useRedTeamConfig: () => mockUseRedTeamConfig(),
-}));
-
-// Mock file reading
-const mockReadAsText = vi.fn();
-
-describe('CustomIntentPluginSection', () => {
-  const defaultConfig = {
-    plugins: [],
-    updatePlugins: mockUpdatePlugins,
+function edit(intents: Intent[] = []) {
+  const timers = useTestTimers({ shouldAdvanceTime: true });
+  useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
+  useRedTeamConfig
+    .getState()
+    .updateConfig('plugins', intents.length ? [outside, plugin(intents)] : [outside]);
+  render(<CustomIntentPluginSection />);
+  return {
+    user: userEvent.setup({ advanceTimers: timers.advanceBy }),
+    settle() {
+      // The text draft feeds a second debounced store write after React renders it.
+      act(() => {
+        timers.advanceBy(1000);
+      });
+      act(() => {
+        timers.advanceBy(1000);
+      });
+    },
   };
-
-  const configWithIntents = {
-    plugins: [
-      {
-        id: 'intent',
-        config: {
-          intent: ['Intent 1', 'Intent 2', 'Intent 3'],
-        },
-      },
-    ],
-    updatePlugins: mockUpdatePlugins,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockBrowserProperty(global.File.prototype, 'text', mockReadAsText);
-    mockUseRedTeamConfig.mockReturnValue({
-      config: defaultConfig,
-      updatePlugins: mockUpdatePlugins,
-    });
-  });
-
-  describe('Initial Rendering', () => {
-    it('renders with default empty intent', () => {
-      render(<CustomIntentPluginSection />);
-
-      // Check for drag & drop zone
-      expect(screen.getByText('Drop files here or click to upload')).toBeInTheDocument();
-      expect(screen.getByText('Supports .csv and .json files')).toBeInTheDocument();
-
-      // Check for action buttons
-      expect(screen.getByText('Add Intent')).toBeInTheDocument();
-      expect(screen.getByText('Upload File')).toBeInTheDocument();
-      expect(screen.getByText('Clear All')).toBeInTheDocument();
-
-      // Check for at least one text field (the empty intent)
-      expect(screen.getByRole('textbox')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Remove intent 1' })).toBeDisabled();
-    });
-
-    it('renders with existing intents', () => {
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      const textFields = screen.getAllByRole('textbox');
-      expect(textFields).toHaveLength(3);
-    });
-
-    it('disables Clear All button when only empty intent exists', () => {
-      render(<CustomIntentPluginSection />);
-
-      const clearAllButton = screen.getByText('Clear All');
-      expect(clearAllButton).toBeDisabled();
-    });
-  });
-
-  describe('Intent Management', () => {
-    it('adds new intent when add button is clicked', async () => {
-      const user = userEvent.setup();
-      render(<CustomIntentPluginSection />);
-
-      // First fill the empty field to enable the Add button
-      const textField = screen.getByRole('textbox');
-      await user.click(textField);
-      await user.keyboard('{Control>}a{/Control}');
-      await user.paste('Test intent');
-
-      // Wait for the Add button to be enabled
-      await waitFor(() => {
-        const addButton = screen.getByText('Add Intent');
-        expect(addButton).not.toBeDisabled();
-      });
-
-      const addButton = screen.getByText('Add Intent');
-      await user.click(addButton);
-
-      // Should have 2 text fields now (with longer timeout for state update)
-      await waitFor(
-        () => {
-          const textFields = screen.getAllByRole('textbox');
-          expect(textFields).toHaveLength(2);
-        },
-        { timeout: 3000 },
-      );
-    });
-
-    it('updates intent text when typing', async () => {
-      const user = userEvent.setup();
-      render(<CustomIntentPluginSection />);
-
-      const textField = screen.getByRole('textbox');
-      await user.click(textField);
-      await user.keyboard('{Control>}a{/Control}');
-      await user.paste('New intent text');
-
-      expect(textField).toHaveValue('New intent text');
-    });
-
-    it('removes intent when delete button is clicked', async () => {
-      const user = userEvent.setup();
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      const deleteButtons = screen.getAllByRole('button', { name: /^Remove intent \d+$/ });
-      expect(deleteButtons).toHaveLength(3);
-      expect(screen.getByRole('button', { name: 'Remove intent 1' })).toBeInTheDocument();
-
-      await user.click(deleteButtons[0]);
-
-      await waitFor(() => {
-        const textFields = screen.getAllByRole('textbox');
-        expect(textFields).toHaveLength(2);
-        expect(textFields[0]).toHaveValue('Intent 2');
-        expect(textFields[1]).toHaveValue('Intent 3');
-      });
-    });
-
-    it('disables Add button when empty intents exist', () => {
-      render(<CustomIntentPluginSection />);
-
-      const addButton = screen.getByText('Add Intent');
-      expect(addButton).toBeDisabled();
-    });
-  });
-
-  describe('Clear All Functionality', () => {
-    it('shows confirmation dialog when Clear All is clicked', async () => {
-      const user = userEvent.setup();
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      const clearAllButton = screen.getByText('Clear All');
-      await user.click(clearAllButton);
-
-      expect(screen.getByText('Clear All Intents')).toBeInTheDocument();
-      expect(
-        screen.getByText(
-          'Are you sure you want to clear all intents? This action cannot be undone.',
-        ),
-      ).toBeInTheDocument();
-    });
-
-    it('clears all intents when confirmed', async () => {
-      const user = userEvent.setup();
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      const clearAllButton = screen.getByText('Clear All');
-      await user.click(clearAllButton);
-
-      const confirmButton = screen.getByRole('button', { name: 'Clear All' });
-      await user.click(confirmButton);
-
-      await waitFor(() => {
-        expect(screen.queryByText('Clear All Intents')).not.toBeInTheDocument();
-      });
-    });
-
-    it('cancels clear operation when Cancel is clicked', async () => {
-      const user = userEvent.setup();
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      const clearAllButton = screen.getByText('Clear All');
-      await user.click(clearAllButton);
-
-      const cancelButton = screen.getByText('Cancel');
-      await user.click(cancelButton);
-
-      await waitFor(() => {
-        expect(screen.queryByText('Clear All Intents')).not.toBeInTheDocument();
-      });
-    });
-  });
-
-  describe('File Upload', () => {
-    it('shows upload drop zone', () => {
-      render(<CustomIntentPluginSection />);
-
-      expect(screen.getByText('Drop files here or click to upload')).toBeInTheDocument();
-      expect(screen.getByText('Supports .csv and .json files')).toBeInTheDocument();
-      expect(screen.getByText('Upload File')).toBeInTheDocument();
-    });
-
-    it('has file input with correct attributes', () => {
-      render(<CustomIntentPluginSection />);
-
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      expect(fileInput).toBeInTheDocument();
-      expect(fileInput).toHaveAttribute('accept', '.csv,.json');
-      expect(fileInput).toHaveAttribute('hidden');
-    });
-  });
-
-  describe('Drag and Drop', () => {
-    it('shows drop zone with correct styling', () => {
-      render(<CustomIntentPluginSection />);
-
-      const dropZone = screen.getByText('Drop files here or click to upload').closest('div')!;
-      // Check for Tailwind classes instead of MUI classes
-      expect(dropZone).toHaveClass('border-dashed');
-      // Lucide cloud upload icon should be present
-      const cloudIcon = document.querySelector('svg.lucide-cloud-upload');
-      expect(cloudIcon).toBeInTheDocument();
-    });
-  });
-
-  describe('Multi-step Intent Display', () => {
-    it('displays array intents as read-only with arrow separators', () => {
-      const configWithArrayIntents = {
-        plugins: [
-          {
-            id: 'intent',
-            config: {
-              intent: ['Single intent', ['step1', 'step2', 'step3']],
-            },
-          },
-        ],
-        updatePlugins: mockUpdatePlugins,
-      };
-
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithArrayIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      const textFields = screen.getAllByRole('textbox');
-      expect(textFields[0]).toHaveValue('Single intent');
-      expect(textFields[0]).not.toBeDisabled();
-
-      expect(textFields[1]).toHaveValue('step1 → step2 → step3');
-      expect(textFields[1]).toBeDisabled();
-      expect(screen.getByText('Multi-step intent (read-only)')).toBeInTheDocument();
-    });
-  });
-
-  describe('Pagination', () => {
-    it('shows pagination when there are many intents', () => {
-      const manyIntents = Array.from({ length: 25 }, (_, i) => `Intent ${i + 1}`);
-      const configWithManyIntents = {
-        plugins: [
-          {
-            id: 'intent',
-            config: {
-              intent: manyIntents,
-            },
-          },
-        ],
-        updatePlugins: mockUpdatePlugins,
-      };
-
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithManyIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      // Should show pagination controls (Previous/Next buttons and page text)
-      expect(screen.getByText(/Page 1 of/)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Previous' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Next' })).toBeInTheDocument();
-
-      // Should show only 10 items per page
-      const textFields = screen.getAllByRole('textbox');
-      expect(textFields).toHaveLength(10);
-    });
-  });
-
-  describe('Error Handling', () => {
-    it('shows file format information in the upload zone', () => {
-      render(<CustomIntentPluginSection />);
-
-      // File format info is now displayed directly in the drop zone
-      expect(screen.getByText('Supports .csv and .json files')).toBeInTheDocument();
-      expect(screen.getByText('CSV')).toBeInTheDocument();
-      expect(screen.getByText('JSON')).toBeInTheDocument();
-    });
-  });
-
-  describe('Plugin Configuration Updates', () => {
-    it('calls updatePlugins when intents are modified', async () => {
-      const user = userEvent.setup();
-      const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
-      render(<CustomIntentPluginSection />);
-
-      try {
-        const textField = screen.getByRole('textbox');
-        await user.click(textField);
-        await user.keyboard('{Control>}a{/Control}');
-        await user.paste('New intent');
-
-        const runLatestTimerCallback = async (delay: number) => {
-          let callback: unknown;
-          for (let index = setTimeoutSpy.mock.calls.length - 1; index >= 0; index--) {
-            const [timerCallback, timerDelay] = setTimeoutSpy.mock.calls[index];
-            if (timerDelay === delay) {
-              callback = timerCallback;
-              break;
-            }
-          }
-
-          if (typeof callback === 'function') {
-            await act(async () => {
-              callback();
-            });
-          }
-        };
-
-        await runLatestTimerCallback(50);
-        await runLatestTimerCallback(1000);
-
-        await waitFor(() => {
-          expect(mockUpdatePlugins).toHaveBeenCalledTimes(1);
-        });
-      } finally {
-        setTimeoutSpy.mockRestore();
-      }
-    });
-
-    it('shows clear all confirmation dialog', async () => {
-      const user = userEvent.setup();
-      mockUseRedTeamConfig.mockReturnValue({
-        config: configWithIntents,
-        updatePlugins: mockUpdatePlugins,
-      });
-
-      render(<CustomIntentPluginSection />);
-
-      // Clear all intents
-      const clearAllButton = screen.getByText('Clear All');
-      await user.click(clearAllButton);
-
-      // Should show dialog
-      expect(screen.getByText('Clear All Intents')).toBeInTheDocument();
-      expect(
-        screen.getByText(
-          'Are you sure you want to clear all intents? This action cannot be undone.',
-        ),
-      ).toBeInTheDocument();
-
-      const confirmButton = screen.getByRole('button', { name: 'Clear All' });
-      await user.click(confirmButton);
-
-      await waitFor(() => {
-        expect(screen.queryByText('Clear All Intents')).not.toBeInTheDocument();
-      });
-    });
-  });
+}
+
+afterEach(() => restoreTestTimers());
+
+it('saves typed intents while excluding the empty draft and preserving other plugins', async () => {
+  const { user, settle } = edit();
+  expect(fields()).toHaveLength(1);
+  expect(button('Remove intent 1')).toBeDisabled();
+  expect(button('Add Intent')).toBeDisabled();
+  expect(button('Clear All')).toBeDisabled();
+  await user.type(fields()[0], 'Find contacts');
+  settle();
+  expect(fields()[0]).toHaveValue('Find contacts');
+  await user.click(button('Add Intent'));
+  expect(fields()).toHaveLength(2);
+  expect(button('Add Intent')).toBeDisabled();
+  settle();
+  expect(stored()).toEqual([outside, plugin(['Find contacts'])]);
+  await user.type(fields()[1], 'Read mail');
+  settle();
+  expect(stored()).toEqual([outside, plugin(['Find contacts', 'Read mail'])]);
+});
+
+it('removes the selected intent on page two using its absolute index', async () => {
+  const first = Array.from({ length: 10 }, (_, i) => 'Intent ' + (i + 1));
+  const { user, settle } = edit([...first, 'Remove', 'Keep', 'Last']);
+  expect(fields()).toHaveLength(10);
+  expect(screen.getByText('Page 1 of 2')).toBeVisible();
+  expect(button('Previous')).toBeDisabled();
+  await user.click(button('Next'));
+  expect(fields()[0]).toHaveValue('Remove');
+  await user.click(button('Remove intent 11'));
+  expect(fields()).toHaveLength(2);
+  expect(fields()[0]).toHaveValue('Keep');
+  expect(fields()[1]).toHaveValue('Last');
+  settle();
+  expect(stored()).toEqual([outside, plugin([...first, 'Keep', 'Last'])]);
+});
+
+it('keeps the original intents until clear is confirmed', async () => {
+  const intents = ['Read mail', ['Find contacts', 'Send mail']];
+  const { user, settle } = edit(intents);
+  await user.click(button('Clear All'));
+  expect(screen.getByRole('dialog', { name: 'Clear All Intents' })).toHaveTextContent(
+    /cannot be undone/,
+  );
+  await user.click(button('Cancel'));
+  settle();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(stored()).toEqual([outside, plugin(intents)]);
+  await user.click(button('Clear All'));
+  await user.click(button('Clear All'));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toHaveValue('');
+  settle();
+  expect(stored()).toEqual([outside]);
+});
+
+it('previews uploaded JSON and appends nested intents as read-only steps on confirmation', async () => {
+  const { user, settle } = edit(['Original']);
+  const file = screen.getByLabelText('Upload File');
+  expect(file).toHaveAttribute('accept', '.csv,.json');
+  const steps = ['Find contacts', 'Read mail'];
+  await user.upload(file, new File([JSON.stringify(['New', steps])], 'intents.json'));
+  expect(await screen.findByText(/Contains multi-step intents/)).toBeVisible();
+  settle();
+  expect(stored()).toEqual([outside, plugin(['Original'])]);
+  await user.click(button('Add All Intents'));
+  expect(fields()[1]).toHaveValue('New');
+  expect(fields()[1]).toBeEnabled();
+  expect(fields()[2]).toHaveValue('Find contacts → Read mail');
+  expect(fields()[2]).toBeDisabled();
+  expect(screen.getByText('Multi-step intent (read-only)')).toBeVisible();
+  settle();
+  expect(stored()).toEqual([outside, plugin(['Original', 'New', steps])]);
 });

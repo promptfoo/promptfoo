@@ -1,10 +1,12 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import { VegasEventHead } from '@site/src/components/Events/EventHead';
+import { CalendarIcon, DetailIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { SITE_CONSTANTS } from '../../constants';
+import { scrollToEventSectionWithReducedMotion as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './defcon-2026.module.css';
 
 const BOOTH = 'Booth #1412';
@@ -43,43 +45,14 @@ const SCAN_RESULTS: { status: 'PASS' | 'FAIL'; plugin: string; note: string }[] 
 export default function Defcon2026(): React.ReactElement {
   useForcedTheme('dark');
 
-  const handleSmoothScroll = (e: React.MouseEvent<HTMLAnchorElement>, targetId: string) => {
-    e.preventDefault();
-    const element = document.querySelector(targetId);
-    if (!element) {
-      return;
-    }
-    const offset = 80; // Offset for the fixed navbar
-    const offsetPosition = element.getBoundingClientRect().top + window.scrollY - offset;
-    const prefersReducedMotion =
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
-    window.scrollTo({ top: offsetPosition, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
-  };
-
   return (
     <Layout title="Promptfoo at DEF CON 34" description={DESCRIPTION}>
-      <Head>
-        <meta property="og:title" content="Promptfoo at DEF CON 34 | AI agent red teaming" />
-        <meta property="og:description" content={DESCRIPTION} />
-        <meta property="og:image" content="https://www.promptfoo.dev/img/events/defcon-2026.jpg" />
-        <meta property="og:image:width" content="1536" />
-        <meta property="og:image:height" content="1024" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/defcon-2026" />
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Promptfoo" />
-
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Promptfoo at DEF CON 34 | AI agent red teaming" />
-        <meta name="twitter:description" content={DESCRIPTION} />
-        <meta name="twitter:image" content="https://www.promptfoo.dev/img/events/defcon-2026.jpg" />
-        <meta name="twitter:site" content="@promptfoo" />
-
-        <meta
-          name="keywords"
-          content="DEF CON 34, DEF CON 2026, AI agent red teaming, excessive agency, prompt injection, memory poisoning, LLM security, OWASP LLM Top 10, Las Vegas, LVCC West Hall, OpenAI, promptfoo"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/defcon-2026" />
-      </Head>
+      <VegasEventHead
+        slug="defcon-2026"
+        title="Promptfoo at DEF CON 34 | AI agent red teaming"
+        description={DESCRIPTION}
+        keywords="DEF CON 34, DEF CON 2026, AI agent red teaming, excessive agency, prompt injection, memory poisoning, LLM security, OWASP LLM Top 10, Las Vegas, LVCC West Hall, OpenAI, promptfoo"
+      />
 
       <main className={styles.defconPage}>
         {/* Single ambient layer: a static phosphor wash, no scanlines. */}
@@ -89,7 +62,6 @@ export default function Defcon2026(): React.ReactElement {
         <section className={styles.hero}>
           <div className={styles.container}>
             <div className={styles.heroContent}>
-              <div className={styles.eyebrow}>DEF CON 34 // PAST EVENT</div>
               <p className={styles.identity}>
                 Promptfoo is part of OpenAI. We were at OpenAI booth #1412, August 7-9.
               </p>
@@ -118,60 +90,15 @@ export default function Defcon2026(): React.ReactElement {
               </div>
               <div className={styles.eventDetails}>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                    />
-                  </svg>
+                  <CalendarIcon className={styles.icon} aria-hidden="true" />
                   <span>Conference: August 6-9, 2026</span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                    />
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-                    />
-                  </svg>
+                  <LocationIcon className={styles.icon} aria-hidden="true" />
                   <span>LVCC West Hall, Las Vegas</span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M3 9l1.5-4.5A2 2 0 016.4 3h11.2a2 2 0 011.9 1.5L21 9M3 9h18M3 9v10a2 2 0 002 2h14a2 2 0 002-2V9M9 13h6"
-                    />
-                  </svg>
+                  <DetailIcon name="store" className={styles.icon} aria-hidden="true" />
                   <span>{BOOTH}: Aug 7-9</span>
                 </div>
               </div>
@@ -388,7 +315,6 @@ export default function Defcon2026(): React.ReactElement {
           <div className={styles.container}>
             <div className={styles.runCard}>
               <div className={styles.runHeader}>
-                <div className={styles.runKicker}>BLACK HAT + DEF CON</div>
                 <h2 className={styles.runTitle}>The Vegas run</h2>
               </div>
               <div className={styles.runTimeline}>
@@ -410,20 +336,7 @@ export default function Defcon2026(): React.ReactElement {
               </p>
               <Link to="/events/blackhat-2026/" className={styles.runLink}>
                 See the Black Hat USA 2026 page
-                <svg
-                  className={styles.runLinkIcon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  aria-hidden="true"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M9 5l7 7-7 7"
-                  />
-                </svg>
+                <DetailIcon name="next" className={styles.runLinkIcon} aria-hidden="true" />
               </Link>
             </div>
           </div>
@@ -455,20 +368,7 @@ export default function Defcon2026(): React.ReactElement {
         <section className={styles.footerNav}>
           <div className={styles.container}>
             <Link to="/events/" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
+              <DetailIcon name="back" className={styles.backIcon} aria-hidden="true" />
               Back to all events
             </Link>
           </div>

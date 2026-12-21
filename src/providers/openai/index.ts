@@ -1,6 +1,7 @@
 import { getEnvString } from '../../envars';
 import { resolveProviderApiKey } from '../credentials';
-import { isGpt6Model } from './gpt6';
+import { resolveProviderEnv } from '../env';
+import { isOpenAiGpt5Model, isOpenAiReasoningModel } from './routing';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -10,11 +11,14 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { FetchOptions } from '../../util/fetch/types';
+import type { ResponseProcessingOptions } from '../responses/types';
 import type { OpenAiSharedOptions } from './types';
 
 export const OPENAI_ORIGINATOR_HEADER = 'X-OpenAI-Originator';
 export const OPENAI_ORGANIZATION_HEADER = 'OpenAI-Organization';
 export const DEFAULT_OPENAI_ORIGINATOR = 'promptfoo';
+
+export type OpenAiRequestAuthentication = FetchOptions['getAuthHeaders'];
 
 /**
  * Whether `customHeaders` contains a case-insensitive override for `headerName`.
@@ -28,6 +32,29 @@ export function hasHeaderOverride(
 ): boolean {
   const target = headerName.toLowerCase();
   return Object.keys(customHeaders ?? {}).some((key) => key.toLowerCase() === target);
+}
+
+export function resolveOpenAiApiUrl(
+  config: OpenAiSharedOptions = {},
+  env?: EnvOverrides,
+  defaultUrl = 'https://api.openai.com/v1',
+): string {
+  if (config.apiHost) {
+    return `https://${config.apiHost}/v1`;
+  }
+  if (config.apiBaseUrl) {
+    return config.apiBaseUrl;
+  }
+  const endpoint = resolveProviderEnv(env, [
+    'OPENAI_API_HOST',
+    'OPENAI_API_BASE_URL',
+    'OPENAI_BASE_URL',
+  ]);
+  return endpoint
+    ? endpoint.name === 'OPENAI_API_HOST'
+      ? `https://${endpoint.value}/v1`
+      : endpoint.value
+    : defaultUrl;
 }
 
 export class OpenAiGenericProvider implements ApiProvider {
@@ -45,6 +72,13 @@ export class OpenAiGenericProvider implements ApiProvider {
     this.modelName = modelName;
     this.config = config ? { ...config } : {};
     this.id = id ? () => id : this.id;
+  }
+
+  protected getResponseProcessingOptions(
+    _model: string,
+    _data: unknown,
+  ): ResponseProcessingOptions {
+    return {};
   }
 
   id(): string {
@@ -70,6 +104,10 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   getOrganization(config: OpenAiSharedOptions = this.config): string | undefined {
+    // OpenAI-Organization is OpenAI's header; keep it off other vendors that reuse this client.
+    if (this.getGenAISystem() !== 'openai') {
+      return undefined;
+    }
     return (
       config.organization || this.env?.OPENAI_ORGANIZATION || getEnvString('OPENAI_ORGANIZATION')
     );
@@ -108,25 +146,8 @@ export class OpenAiGenericProvider implements ApiProvider {
     return 'https://api.openai.com/v1';
   }
 
-  /** Pass a prompt-merged config to resolve that call's endpoint. */
   getApiUrl(config: OpenAiSharedOptions = this.config): string {
-    if (config.apiHost) {
-      return `https://${config.apiHost}/v1`;
-    }
-    if (config.apiBaseUrl) {
-      return config.apiBaseUrl;
-    }
-    const envApiHost = this.env?.OPENAI_API_HOST || getEnvString('OPENAI_API_HOST');
-    if (envApiHost) {
-      return `https://${envApiHost}/v1`;
-    }
-    return (
-      this.env?.OPENAI_API_BASE_URL ||
-      this.env?.OPENAI_BASE_URL ||
-      getEnvString('OPENAI_API_BASE_URL') ||
-      getEnvString('OPENAI_BASE_URL') ||
-      this.getApiUrlDefault()
-    );
+    return resolveOpenAiApiUrl(config, this.env, this.getApiUrlDefault());
   }
 
   /** Pass a prompt-merged config to resolve that call's credential. */
@@ -147,7 +168,7 @@ export class OpenAiGenericProvider implements ApiProvider {
    * Static-key providers use getApiKey(). Adapters opting in must separately define cache
    * isolation via shouldBustCache(); authentication alone does not establish a cache identity.
    */
-  protected getRequestAuthentication(): FetchOptions['getAuthHeaders'] {
+  protected getRequestAuthentication(): OpenAiRequestAuthentication {
     return undefined;
   }
 
@@ -159,24 +180,17 @@ export class OpenAiGenericProvider implements ApiProvider {
     return this.modelName;
   }
 
+  /** Normalize capability checks without rewriting the request model. */
+  protected normalizeCapabilityModelName(modelName: string): string {
+    return modelName;
+  }
+
   protected isGPT5Model(modelName = this.getCapabilityModelName()): boolean {
-    const model = modelName.replace(/(^|\/)ft:/, '$1');
-    return model.startsWith('gpt-5') || model.includes('/gpt-5');
+    return isOpenAiGpt5Model(modelName);
   }
 
   protected isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
-    const model = modelName.replace(/(^|\/)ft:/, '$1');
-    return (
-      model.startsWith('o1') ||
-      model.startsWith('o3') ||
-      model.startsWith('o4') ||
-      model.includes('/o1') ||
-      model.includes('/o3') ||
-      model.includes('/o4') ||
-      /(^|\/)gpt-daybreak-(?:blue|red)-latest$/.test(model) ||
-      this.isGPT5Model(model) ||
-      isGpt6Model(model)
-    );
+    return isOpenAiReasoningModel(modelName, (model) => this.isGPT5Model(model));
   }
 
   protected supportsTemperature(modelName = this.getCapabilityModelName()): boolean {

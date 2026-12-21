@@ -9,7 +9,7 @@ The WebSocket provider allows you to connect to a WebSocket endpoint for inferen
 
 ## Configuration
 
-To use the WebSocket provider, set the provider `id` to `websocket` and provide the necessary configuration in the `config` section.
+Use a `ws://` or `wss://` URL as the provider `id`, or set `id` to `websocket`, `ws`, or `wss` and supply `config.url`.
 
 ```yaml
 providers:
@@ -26,18 +26,22 @@ providers:
 
 ### Configuration Options
 
-- `url` (required): The WebSocket URL to connect to. Supports Nunjucks templating with test variables.
+- `url` (required for named IDs): The WebSocket URL to connect to. Overrides a URL supplied as the ID. Supports Nunjucks templating with test variables.
 - `messageTemplate` (required): A template for the message to be sent over the WebSocket connection. You can use placeholders like `{{prompt}}` which will be replaced with the actual prompt.
 - `transformResponse` (optional): A JavaScript snippet or function to extract the desired output from the WebSocket response given the `data` parameter. If not provided, the entire response will be used as the output. If the response is valid JSON, the object will be returned.
 - `streamResponse` (optional): A JavaScript function to extract the desired output from streamed WebSocket messages when the server sends multiple messages per prompt. It receives `(accumulator, data, context?)` and must return `[nextAccumulator, complete]`. When `streamResponse` is provided, it is used instead of `transformResponse`.
-- `timeoutMs` (optional): The timeout in milliseconds for the WebSocket connection. Default is 300000 (5 minutes).
+- `timeoutMs` (optional): The connection and inactivity timeout in milliseconds for streaming responses, or the total request timeout for a single response. Default is 300000 (5 minutes).
+- `maxRetries` (optional): A nonnegative integer, digit string, or environment template such as `{{ env.RETRIES }}`. Both `0` and `'0'` disable retries.
+- `linkedTargetId` (optional): Link results to a [Cloud target](/docs/red-team/troubleshooting/linking-targets/) with `promptfoo://provider/<id>`.
 - `protocols` (optional): A WebSocket subprotocol string or list of strings to request during the connection handshake. Use this instead of setting `Sec-WebSocket-Protocol` in `headers` when the server negotiates a selected subprotocol.
 - `headers` (optional): A map of HTTP headers to include in the WebSocket connection request. Useful for authentication or other custom headers.
+
+For programmatic validation, import `WebSocketProviderOptionsInputSchema` (Zod) or `WebSocketProviderOptionsInputJsonSchema` (JSON Schema) from `promptfoo/contracts`. Both check the full provider entry without connecting, rendering templates, or running transforms. For just the `config` object, use `WebSocketProviderConfigInputSchema` or `WebSocketProviderConfigInputJsonSchema`.
 
 ## Using Variables
 
 You can use test variables in the connection `url` and `messageTemplate`. Both templates
-are rendered for every API call:
+are rendered for every API call. If the scheme itself is templated, use a named ID such as `websocket` and put the template in `config.url`:
 
 ```yaml
 providers:
@@ -94,7 +98,7 @@ Some WebSocket endpoints stream their replies as multiple messages (for example,
   - `result`: the updated accumulated result you want to carry forward.
   - `complete` (boolean): set `true` only when you’ve received the final message and want to stop streaming and return the result.
 
-When `complete` is `false`, promptfoo keeps the WebSocket open and waits for the next message. When `true`, the connection is closed and `result` is returned (after being normalized as a `ProviderResponse`). The `timeoutMs` deadline covers the entire request, streamed messages included, so a stream that never reports `complete` fails with a timeout error instead of waiting indefinitely. Raise `timeoutMs` if your target legitimately streams for longer than the default 5 minutes.
+When `complete` is `false`, promptfoo keeps the WebSocket open and waits for the next message. When `true`, the connection is closed and `result` is returned (after being normalized as a `ProviderResponse`). For streams, the `timeoutMs` inactivity timer resets when the connection opens and after each message. Active streams can run longer than the timeout; stalled or prematurely closed streams fail. Stalls can be retried by the scheduler. Set `maxRetries: 0` to disable retries. Evaluation cancellation closes the connection and clears its timeout.
 
 :::info
 `data` is the browser/Node `MessageEvent`. Most servers send the useful payload in `data.data` as a string. Parse it if needed:
@@ -235,7 +239,7 @@ Supported config options:
 | messageTemplate   | string             | A template string for the message to be sent over the WebSocket connection. Supports Nunjucks templating.                                                            |
 | transformResponse | string             | A function body or string to parse a single response. Ignored when `streamResponse` is provided.                                                                     |
 | streamResponse    | Function           | A function body, function expression, or `file://` reference that receives `(accumulator, data, context?)` and returns `[result, complete]` for streamed messages.   |
-| timeoutMs         | number             | The timeout in milliseconds for the WebSocket connection. Defaults to 300000 (5 minutes) if not specified.                                                           |
+| timeoutMs         | number             | Connection/inactivity timeout for streams; total request timeout for a single response. Defaults to 300000 (5 minutes).                                              |
 | protocols         | string \| string[] | A WebSocket subprotocol or list of subprotocols to request during the connection handshake.                                                                          |
 | headers           | object             | A map of HTTP headers to include in the WebSocket connection request. Useful for authentication or other custom headers.                                             |
 

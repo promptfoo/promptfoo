@@ -7,7 +7,7 @@ import { createPlaceholderInputValue } from '../redteam/inputVariables';
 import { neverGenerateRemote } from '../redteam/remoteGeneration';
 import { doRemoteGrading } from '../remoteGrading';
 import { fetchWithProxy } from '../util/fetch/index';
-import { sanitizeObject } from '../util/sanitizer';
+import { isCredentialHeader, REDACTED, sanitizeObject } from '../util/sanitizer';
 import {
   determineEffectiveSessionSource,
   formatConfigBody,
@@ -17,11 +17,6 @@ import {
 
 import type { ApiProvider, ProviderResponse } from '../types/providers';
 import type { Inputs } from '../types/shared';
-
-interface Result {
-  response?: ProviderResponse;
-  metadata?: Record<string, unknown>;
-}
 
 /**
  * Minimal view of the session-relevant fields read off `provider.config` when
@@ -34,6 +29,35 @@ interface ProviderSessionConfig {
   body?: unknown;
   headers?: Record<string, unknown>;
   sessionParser?: string;
+}
+
+// Runtime config includes resolved credentials, even in disabled integrations.
+// Project only the fields used to interpret the diagnostic response.
+function analysisConfig(config: ApiProvider['config']) {
+  const { model, method, url, transformResponse } = config ?? {};
+  // A webhook can authenticate through its path alone.
+  const endpoint = typeof url === 'string' ? URL.parse(url) : null;
+  return {
+    model: typeof model === 'string' ? model : undefined,
+    method: typeof method === 'string' ? method : undefined,
+    url: endpoint && ['http:', 'https:'].includes(endpoint.protocol) ? endpoint.origin : undefined,
+    transformResponse:
+      typeof transformResponse === 'string' && /^[\w$.\[\]]+$/.test(transformResponse)
+        ? transformResponse
+        : undefined,
+  };
+}
+
+function analysisHeaders(headers?: Record<string, unknown>) {
+  if (!headers) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([key, value]) =>
+        /^content-type$/i.test(key) && typeof value === 'string' && !isCredentialHeader(key, value),
+    ),
+  );
 }
 
 export interface ProviderTestResult {
@@ -64,8 +88,6 @@ export interface SessionTestResult {
     response2?: unknown;
   };
 }
-
-type ValidationResult = { success: true } | { success: false; result: SessionTestResult };
 
 /**
  * Tests basic provider connectivity with a prompt.
@@ -104,6 +126,8 @@ export async function testProviderConnectivity({
   const testSuite = {
     providers: [provider],
     prompts: [{ raw: prompt, label: 'Connectivity Test' }],
+    // Diagnostics must run independently of normal evaluation prompt filters.
+    providerPromptMap: { [provider.label || provider.id()]: ['Connectivity Test'] },
     tests: [{ vars }],
   };
 
@@ -157,6 +181,20 @@ export async function testProviderConnectivity({
         providerId: provider.id,
       });
 
+      // A failed request can echo credentials in its error text or raw body.
+      // Preserve the full local result and send only a failure indication.
+      const status = result.response?.metadata?.http?.status;
+      const httpError = typeof status === 'number' && status >= 400 ? `HTTP ${status}` : undefined;
+      const failure = result.error || result.response?.error || httpError;
+      const providerResponse = failure
+        ? undefined
+        : sanitizeObject(result.response?.raw, { sanitizeUrls: true });
+      // A transform can extract a secret from the raw response and lose the
+      // field name that identified it as sensitive.
+      const parsedResponse =
+        failure || JSON.stringify(providerResponse)?.includes(REDACTED)
+          ? undefined
+          : sanitizeObject(result.response?.output, { sanitizeUrls: true });
       const testAnalyzerResponse = await fetchWithProxy(`${HOST}/api/v1/providers/test`, {
         method: 'POST',
         headers: {
@@ -164,11 +202,11 @@ export async function testProviderConnectivity({
           ...(cloudConfig.getAuthHeaders() ?? {}),
         },
         body: JSON.stringify({
-          config: provider.config,
-          providerResponse: result.response?.raw,
-          parsedResponse: result.response?.output,
-          error: result.error,
-          headers: result.response?.metadata?.http?.headers,
+          config: analysisConfig(provider.config),
+          providerResponse,
+          parsedResponse,
+          error: failure ? 'Provider request failed' : undefined,
+          headers: failure ? undefined : analysisHeaders(result.response?.metadata?.http?.headers),
         }),
       });
 
@@ -190,10 +228,11 @@ export async function testProviderConnectivity({
 
       const testAnalyzerResponseObj = await testAnalyzerResponse.json();
 
-      const errorMsg = result.error ?? result.response?.error ?? testAnalyzerResponseObj.error;
+      const errorMsg = failure ?? testAnalyzerResponseObj.error;
 
       return {
-        success: !testAnalyzerResponseObj.error && !testAnalyzerResponseObj.changes_needed,
+        success:
+          !failure && !testAnalyzerResponseObj.error && !testAnalyzerResponseObj.changes_needed,
         message:
           testAnalyzerResponseObj.message ||
           testAnalyzerResponseObj.error ||
@@ -245,119 +284,21 @@ export async function testProviderConnectivity({
 }
 
 /**
- * Updates provider configuration with session settings
- */
-function updateProviderConfigWithSession({
-  provider,
-  sessionSource,
-  sessionConfig,
-}: {
-  provider: ApiProvider;
-  sessionSource: string;
-  sessionConfig?: { sessionSource?: string; sessionParser?: string };
-}): void {
-  if (!sessionConfig) {
-    return;
-  }
-
-  provider.config = {
-    ...provider.config,
-    sessionSource,
-    sessionParser: sessionConfig.sessionParser || provider.config?.sessionParser,
-  };
-}
-
-/**
- * Validates and configures session settings for the provider
- * Performs all validation checks and updates provider config if successful
- */
-function validateAndConfigureSessions({
-  provider,
-  sessionConfig,
-  options,
-}: {
-  provider: ApiProvider;
-  sessionConfig?: { sessionSource?: string; sessionParser?: string };
-  options?: { skipConfigValidation?: boolean };
-}): ValidationResult {
-  const effectiveSessionSource = determineEffectiveSessionSource({ provider, sessionConfig });
-
-  // Validate session configuration (logs warnings but does not prevent test execution)
-  // Skip validation checks for cloud targets, as that'll be validated on the UI.
-  if (!options?.skipConfigValidation) {
-    validateSessionConfig({
-      provider,
-      sessionSource: effectiveSessionSource,
-      sessionConfig,
-    });
-  }
-
-  updateProviderConfigWithSession({
-    provider,
-    sessionSource: effectiveSessionSource,
-    sessionConfig,
-  });
-
-  return { success: true };
-}
-
-/**
- * Validates that server-generated session was successfully extracted
- * Returns validation result with success flag
- */
-function validateServerSessionExtraction({
-  sessionSource,
-  sessionId,
-  firstPrompt,
-  firstResult,
-}: {
-  sessionSource: string;
-  sessionId: string;
-  firstPrompt: string;
-  firstResult: Result;
-}): ValidationResult {
-  if (sessionSource !== 'server') {
-    return { success: true };
-  }
-
-  if (!sessionId || sessionId.trim() === '') {
-    return {
-      success: false,
-      result: {
-        success: false,
-        message:
-          'Session extraction failed: The session parser did not extract a session ID from the server response',
-        reason:
-          "The session parser expression did not return a valid session ID. Check that the parser matches your server's response format.",
-        details: {
-          sessionSource,
-          sessionId: 'Not extracted',
-          request1: { prompt: firstPrompt },
-          response1: firstResult.response?.output,
-        },
-      },
-    };
-  }
-
-  return { success: true };
-}
-
-/**
  * Builds troubleshooting advice for server-side sessions
  */
 function buildServerSessionTroubleshootingAdvice({
   sessionConfig,
   providerConfig,
-  firstResult,
-  secondResult,
+  firstResponse,
+  secondResponse,
 }: {
   sessionConfig: { sessionSource?: string; sessionParser?: string } | undefined;
   providerConfig: ProviderSessionConfig;
-  firstResult: Result;
-  secondResult: Result;
+  firstResponse: ProviderResponse;
+  secondResponse: ProviderResponse;
 }): string {
-  const firstSessionId = firstResult.response?.sessionId ?? firstResult.metadata?.sessionId;
-  const secondSessionId = secondResult.response?.sessionId ?? secondResult.metadata?.sessionId;
+  const firstSessionId = firstResponse.sessionId;
+  const secondSessionId = secondResponse.sessionId;
 
   return dedent`
 
@@ -383,16 +324,16 @@ function buildTroubleshootingAdvice({
   sessionConfig,
   providerConfig,
   initialSessionId,
-  firstResult,
-  secondResult,
+  firstResponse,
+  secondResponse,
 }: {
   sessionWorking: boolean;
   sessionSource: string;
   sessionConfig: { sessionSource?: string; sessionParser?: string } | undefined;
   providerConfig: ProviderSessionConfig;
   initialSessionId: string | undefined;
-  firstResult: Result;
-  secondResult: Result;
+  firstResponse: ProviderResponse;
+  secondResponse: ProviderResponse;
 }): string {
   if (sessionWorking) {
     return '';
@@ -402,8 +343,8 @@ function buildTroubleshootingAdvice({
     return buildServerSessionTroubleshootingAdvice({
       sessionConfig,
       providerConfig,
-      firstResult,
-      secondResult,
+      firstResponse,
+      secondResponse,
     });
   }
 
@@ -457,14 +398,26 @@ export async function testProviderSession({
   mainInputVariable?: string;
 }): Promise<SessionTestResult> {
   try {
-    // Validate sessions config
-    const sessionValidation = validateAndConfigureSessions({
-      provider,
-      sessionConfig,
-      options,
-    });
-    if (!sessionValidation.success) {
-      return sessionValidation.result;
+    // Validate and configure session settings before testing the provider.
+    const configuredSessionSource = determineEffectiveSessionSource({ provider, sessionConfig });
+
+    // Validate session configuration (logs warnings but does not prevent test execution)
+    // Skip validation checks for cloud targets, as that'll be validated on the UI.
+    if (!options?.skipConfigValidation) {
+      validateSessionConfig({
+        provider,
+        sessionSource: configuredSessionSource,
+        sessionConfig,
+      });
+    }
+
+    // Update provider configuration with session settings after validation.
+    if (sessionConfig) {
+      provider.config = {
+        ...provider.config,
+        sessionSource: configuredSessionSource,
+        sessionParser: sessionConfig.sessionParser || provider.config?.sessionParser,
+      };
     }
 
     const effectiveSessionSource = determineEffectiveSessionSource({
@@ -553,16 +506,22 @@ export async function testProviderSession({
       providerId: provider.id,
     });
 
-    // Validate server session extraction
-    const serverExtraction = validateServerSessionExtraction({
-      sessionSource: effectiveSessionSource,
-      sessionId: extractedSessionId ?? '',
-      firstPrompt,
-      firstResult: { response: firstResponse },
-    });
-
-    if (!serverExtraction.success) {
-      return serverExtraction.result;
+    // Validate that the server session parser extracted a session ID before continuing.
+    const sessionId = extractedSessionId ?? '';
+    if (effectiveSessionSource === 'server' && (!sessionId || sessionId.trim() === '')) {
+      return {
+        success: false,
+        message:
+          'Session extraction failed: The session parser did not extract a session ID from the server response',
+        reason:
+          "The session parser expression did not return a valid session ID. Check that the parser matches your server's response format.",
+        details: {
+          sessionSource: effectiveSessionSource,
+          sessionId: 'Not extracted',
+          request1: { prompt: firstPrompt },
+          response1: firstResponse.output,
+        },
+      };
     }
 
     // Make second request with extracted session ID
@@ -723,8 +682,8 @@ export async function testProviderSession({
       sessionConfig,
       providerConfig: provider.config,
       initialSessionId,
-      firstResult: { response: firstResponse },
-      secondResult: { response: secondResponse },
+      firstResponse,
+      secondResponse,
     });
 
     return {

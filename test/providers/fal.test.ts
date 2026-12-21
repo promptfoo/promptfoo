@@ -1,866 +1,241 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache, isCacheEnabled } from '../../src/cache';
-import { getEnvString } from '../../src/envars';
+import { fal } from '@fal-ai/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clearCache, getCache, withCacheEnabled } from '../../src/cache';
 import { FalImageGenerationProvider } from '../../src/providers/fal';
+import { loadApiProvider } from '../../src/providers/index';
 
-const mockSubscribe = vi.hoisted(() => vi.fn());
-const mockConfig = vi.hoisted(() => vi.fn());
-const mockCreateClient = vi.hoisted(() => vi.fn());
+const model = 'fal-ai/fixture';
+const id = 'fal:image:' + model;
+const fetch = vi.fn<typeof globalThis.fetch>();
+const provider = new FalImageGenerationProvider(model, { config: { apiKey: 'secret' } });
+const proxy = (account: string) => ({
+  proxyUrl: { url: 'https://' + account + '.test', when: 'always' as const },
+});
 
-vi.mock('@fal-ai/client', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    createFalClient: mockCreateClient,
+function job(output: unknown = { image: { url: 'photo' } }) {
+  fetch
+    .mockResolvedValueOnce(Response.json({ request_id: 'job' }))
+    .mockResolvedValueOnce(Response.json({ status: 'COMPLETED' }))
+    .mockResolvedValueOnce(Response.json(output));
+}
+beforeEach(() => {
+  fetch.mockReset().mockRejectedValue(new Error('Unexpected request'));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubEnv('FAL_KEY', 'ambient');
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  fal.config({});
+  await clearCache();
+});
 
-    fal: {
-      subscribe: mockSubscribe,
-      config: mockConfig,
+it('submits merged model inputs with the configured account and returns the first image', async () => {
+  const loaded = await loadApiProvider(id, {
+    options: {
+      id: 'designer',
+      env: { FAL_KEY: 'scope' },
+      config: {
+        apiKey: 'explicit',
+        seed: 5,
+        guidance_scale: 2,
+        client: proxy('app'),
+      },
     },
-  };
+  });
+  expect(loaded.id()).toBe('designer');
+  const prompt = 'Paint [gray]\r\nclouds\nabove\ra field';
+  job({ images: [{ url: 'first' }, { url: 'second' }] });
+  const result = await loaded.callApi(prompt, {
+    vars: {},
+    prompt: {
+      raw: prompt,
+      label: 'job',
+      config: { apiKey: 'other', client: proxy('other'), seed: 0, num_inference_steps: 3 },
+    },
+  });
+  const [url, opts] = fetch.mock.calls[0];
+  const headers = new Headers(opts?.headers);
+  expect(String(url)).toBe('https://app.test');
+  expect(headers.get('x-fal-target-url')).toBe('https://queue.fal.run/fal-ai/fixture');
+  expect(headers.get('authorization')).toBe('Key explicit');
+  expect(JSON.parse(String(opts?.body))).toEqual({
+    prompt,
+    seed: 0,
+    guidance_scale: 2,
+    num_inference_steps: 3,
+  });
+  expect(result.output).toBe('![Paint (gray) clouds above a field](first)');
 });
 
-vi.mock('../../src/cache', async () => {
-  const actual = await vi.importActual<typeof import('../../src/cache')>('../../src/cache');
-  return {
-    ...actual,
-    getCache: vi.fn(),
-    isCacheEnabled: vi.fn(),
-  };
+it.each([
+  ['scope', 'scope'],
+  [undefined, 'ambient'],
+])('uses the available credential with override %s', async (override, key) => {
+  const loaded = await loadApiProvider(id, { options: { env: { FAL_KEY: override } } });
+  expect(loaded.id()).toBe(id);
+  job();
+  await loaded.callApi('photo');
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('authorization')).toBe('Key ' + key);
 });
 
-vi.mock('../../src/envars', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getEnvString: vi.fn(),
-    getEnvInt: vi.fn().mockReturnValue(300000),
-    getEnvBool: vi.fn().mockReturnValue(true),
-    getEnvFloat: vi.fn(),
-  };
+it('requires a key before submitting', async () => {
+  vi.stubEnv('FAL_KEY', undefined);
+  await expect((await loadApiProvider(id)).callApi('photo')).rejects.toThrow('FAL_KEY');
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('truncates the label for a single image', async () => {
+  job({ images: [], image: { url: 'solo' } });
+  expect((await provider.callApi('a'.repeat(51))).output).toBe(
+    '![' + 'a'.repeat(47) + '...](solo)',
+  );
+});
+it('rejects a result without an image', async () => {
+  job({ images: [] });
+  await expect(provider.callApi('photo')).rejects.toThrow('image URL');
+});
+it('propagates SDK cancellation', async () => {
+  const abort = new DOMException('Cancelled', 'AbortError');
+  fetch.mockRejectedValue(abort);
+  await expect(provider.callApi('photo')).rejects.toBe(abort);
+});
+it('delivers a paid result despite a failed cache write', async () => {
+  job();
+  const set = vi.spyOn(getCache(), 'set').mockRejectedValue(new Error('disk full'));
+  expect(await withCacheEnabled(true, () => provider.callApi('paint'))).toEqual({
+    cached: false,
+    output: '![paint](photo)',
+  });
+  expect(set).toHaveBeenCalled();
 });
 
-describe('Fal Provider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockCreateClient.mockImplementation(() => ({ subscribe: mockSubscribe }));
-    vi.mocked(isCacheEnabled).mockReturnValue(false);
-    vi.mocked(getCache).mockReturnValue({
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn(),
-      wrap: vi.fn(),
-      del: vi.fn(),
-      clear: vi.fn(),
-      stores: [
-        {
-          get: vi.fn(),
-          set: vi.fn(),
+it('reuses private results only for the same account, endpoint, model and effective input', async () => {
+  const read = vi.spyOn(getCache(), 'get');
+  const submit = (
+    settings: {
+      account?: string;
+      endpoint?: string;
+      model?: string;
+      text?: string;
+      negative?: string;
+    } = {},
+  ) => {
+    const instance = new FalImageGenerationProvider(settings.model ?? model, {
+      config: {
+        apiKey: settings.account ?? 'PRIVATE_KEY',
+        client: proxy(settings.endpoint ?? 'private-endpoint'),
+      },
+    });
+    return withCacheEnabled(true, () =>
+      instance.callApi(settings.text ?? 'PRIVATE_PROMPT', {
+        prompt: {
+          raw: '',
+          label: 'job',
+          config: { negative_prompt: settings.negative ?? 'PRIVATE_EXCLUSION' },
         },
-      ] as any,
-      mget: vi.fn(),
-      mset: vi.fn(),
-      mdel: vi.fn(),
-      reset: vi.fn(),
-      ttl: vi.fn(),
-      on: vi.fn(),
-      removeAllListeners: vi.fn(),
-    } as any);
+        vars: {},
+      }),
+    );
+  };
+  job();
+  const first = await submit();
+  expect(first).toEqual({ cached: false, output: '![PRIVATE_PROMPT](photo)' });
+  expect(read.mock.calls[0][0]).not.toMatch(/private/i);
+  for (const settings of [
+    { account: 'other' },
+    { endpoint: 'other' },
+    { model: 'fal-ai/other' },
+    { text: 'other' },
+    { negative: 'other' },
+  ]) {
+    job({ image: { url: 'fresh' } });
+    expect(await submit(settings)).toEqual({
+      cached: false,
+      output: '![' + (settings.text ?? 'PRIVATE_PROMPT') + '](fresh)',
+    });
+  }
+  fetch.mockClear();
+  expect(await submit()).toEqual({ ...first, cached: true });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('reads a previous client’s cache after reload with no SDK installed and explains how to submit a new job', async () => {
+  job();
+  await withCacheEnabled(true, () => provider.callApi('paint'));
+  vi.resetModules();
+  vi.doMock('../../src/cache', () => ({ isCacheEnabled: () => true, getCache }));
+  vi.doMock('@fal-ai/client', () => {
+    throw new Error('missing package');
   });
+  try {
+    const fresh = await import('../../src/providers/fal');
+    const loaded = new fresh.FalImageGenerationProvider(model, { config: { apiKey: 'secret' } });
+    expect(await loaded.callApi('paint')).toEqual({ cached: true, output: '![paint](photo)' });
+    await expect(loaded.callApi('new')).rejects.toThrow('npm install @fal-ai/client');
+  } finally {
+    vi.doUnmock('@fal-ai/client');
+    vi.doUnmock('../../src/cache');
+    vi.resetModules();
+  }
+});
 
-  afterEach(() => {
-    vi.resetAllMocks();
-    vi.unstubAllGlobals();
+it('refreshes rotated credentials and proxy for subsequent jobs', async () => {
+  const instance = new FalImageGenerationProvider(model, { config: { apiKey: 'old' } });
+  job();
+  await instance.callApi('first');
+  instance.apiKey = 'rotated';
+  instance.clientConfig = proxy('rotated');
+  fetch.mockClear();
+  job();
+  await instance.callApi('second');
+  const [url, opts] = fetch.mock.calls[0];
+  expect(String(url)).toBe('https://rotated.test');
+  expect(new Headers(opts?.headers).get('authorization')).toBe('Key rotated');
+});
+
+it('keeps interleaved jobs and cache hits isolated from each other and an external SDK client', async () => {
+  let release!: () => void;
+  const both = new Promise<void>((resolve) => {
+    release = resolve;
   });
-
-  describe('FalImageGenerationProvider', () => {
-    let provider: FalImageGenerationProvider;
-
-    beforeEach(() => {
-      provider = new FalImageGenerationProvider('fal-ai/flux/schnell', {
-        config: { apiKey: 'test-api-key' },
-      });
-    });
-
-    describe('constructor and configuration', () => {
-      it('should create provider with default options', () => {
-        expect(provider).toEqual(
-          expect.objectContaining({
-            modelName: 'fal-ai/flux/schnell',
-            modelType: 'image',
-            apiKey: 'test-api-key',
-          }),
-        );
-      });
-
-      it('should create provider with custom configuration options', () => {
-        const customProvider = new FalImageGenerationProvider('fal-ai/fast-sdxl', {
-          config: {
-            apiKey: 'custom-key',
-            seed: 12345,
-            num_inference_steps: 8,
-            image_size: { width: 1024, height: 1024 },
-          },
-        });
-
-        expect(customProvider).toEqual(
-          expect.objectContaining({
-            modelName: 'fal-ai/fast-sdxl',
-            apiKey: 'custom-key',
-            config: {
-              apiKey: 'custom-key',
-              seed: 12345,
-              num_inference_steps: 8,
-              image_size: { width: 1024, height: 1024 },
-            },
-          }),
-        );
-      });
-
-      it('should use environment variable for API key when not provided in config', () => {
-        vi.mocked(getEnvString).mockImplementation(function () {
-          return 'env-api-key';
-        });
-
-        const envProvider = new FalImageGenerationProvider('fal-ai/flux/schnell');
-
-        expect(envProvider.apiKey).toBe('env-api-key');
-        expect(getEnvString).toHaveBeenCalledWith('FAL_KEY');
-      });
-
-      it('should use env override for API key', () => {
-        const envProvider = new FalImageGenerationProvider('fal-ai/flux/schnell', {
-          env: { FAL_KEY: 'override-key' },
-        });
-
-        expect(envProvider.apiKey).toBe('override-key');
-      });
-    });
-
-    describe('provider identification', () => {
-      it('should generate correct provider id', () => {
-        expect(provider.id()).toBe('fal:image:fal-ai/flux/schnell');
-      });
-
-      it('should generate correct string representation', () => {
-        expect(provider.toString()).toBe('[fal.ai Image Generation Provider fal-ai/flux/schnell]');
-      });
-    });
-
-    describe('API key validation', () => {
-      it('should throw error when API key is not set', async () => {
-        vi.mocked(getEnvString).mockImplementation(function () {
-          return undefined as any;
-        });
-
-        const noKeyProvider = new FalImageGenerationProvider('fal-ai/flux/schnell');
-
-        await expect(noKeyProvider.callApi('test prompt')).rejects.toThrow(
-          'fal.ai API key is not set. Set the FAL_KEY environment variable or or add `apiKey` to the provider config.',
-        );
-      });
-    });
-
-    describe('API calls and image generation', () => {
-      const mockImageResponse = {
-        data: {
-          images: [{ url: 'https://example.com/image.png' }],
-        },
-        requestId: 'test-request-id',
-      };
-
-      const mockSingleImageResponse = {
-        data: {
-          image: { url: 'https://example.com/image.png' },
-        },
-        requestId: 'test-request-id',
-      };
-
-      it('should call fal API and return markdown image with images array response', async () => {
-        mockSubscribe.mockResolvedValueOnce(mockImageResponse);
-
-        const result = await provider.callApi('a cute cat');
-
-        expect(mockCreateClient).toHaveBeenCalledWith({
-          credentials: 'test-api-key',
-        });
-        expect(mockSubscribe).toHaveBeenCalledWith('fal-ai/flux/schnell', {
-          input: {
-            prompt: 'a cute cat',
-          },
-        });
-        expect(result).toEqual({
-          cached: false,
-          output: '![a cute cat](https://example.com/image.png)',
-        });
-      });
-
-      it('should call fal API and return markdown image with single image response', async () => {
-        mockSubscribe.mockResolvedValueOnce(mockSingleImageResponse);
-
-        const result = await provider.callApi('a beautiful landscape');
-
-        expect(result).toEqual({
-          cached: false,
-          output: '![a beautiful landscape](https://example.com/image.png)',
-        });
-      });
-
-      it('should merge provider config with prompt context config', async () => {
-        const providerWithConfig = new FalImageGenerationProvider('fal-ai/flux/schnell', {
-          config: {
-            apiKey: 'test-api-key',
-            seed: 12345,
-            num_inference_steps: 8,
-          },
-        });
-
-        mockSubscribe.mockResolvedValueOnce(mockImageResponse);
-
-        await providerWithConfig.callApi('test prompt', {
-          prompt: {
-            raw: 'test prompt',
-            label: 'test',
-            config: {
-              guidance_scale: 7.5,
-            },
-          },
-          vars: {},
-        });
-
-        expect(mockSubscribe).toHaveBeenCalledWith('fal-ai/flux/schnell', {
-          input: {
-            prompt: 'test prompt',
-            seed: 12345,
-            num_inference_steps: 8,
-            guidance_scale: 7.5,
-          },
-        });
-      });
-
-      it('should pass fal client proxy config without sending it as model input', async () => {
-        const providerWithClientConfig = new FalImageGenerationProvider('fal-ai/flux/schnell', {
-          config: {
-            apiKey: 'test-api-key',
-            seed: 12345,
-            client: {
-              proxyUrl: {
-                url: 'http://fal-proxy.test/api/fal',
-                when: 'always',
-              },
-            },
-          },
-        });
-
-        mockSubscribe.mockResolvedValueOnce(mockImageResponse);
-
-        await providerWithClientConfig.callApi('test prompt', {
-          prompt: {
-            raw: 'test prompt',
-            label: 'test',
-            config: {
-              guidance_scale: 7.5,
-              client: {
-                proxyUrl: 'http://context-proxy.test/api/fal',
-              },
-            },
-          },
-          vars: {},
-        });
-
-        expect(mockCreateClient).toHaveBeenCalledWith({
-          credentials: 'test-api-key',
-          proxyUrl: {
-            url: 'http://fal-proxy.test/api/fal',
-            when: 'always',
-          },
-        });
-        expect(mockSubscribe).toHaveBeenCalledWith('fal-ai/flux/schnell', {
-          input: {
-            prompt: 'test prompt',
-            seed: 12345,
-            guidance_scale: 7.5,
-          },
-        });
-      });
-    });
-
-    describe('runInference method', () => {
-      it('should resolve image URL from images array', async () => {
-        const mockResponse = {
-          data: {
-            images: [{ url: 'https://example.com/image.png' }],
-          },
-          requestId: 'test-request-id',
-        };
-        mockSubscribe.mockResolvedValueOnce(mockResponse);
-
-        const result = await provider.runInference({
-          prompt: 'a cute cat',
-          seed: 12345,
-        });
-
-        expect(result).toBe('![a cute cat](https://example.com/image.png)');
-      });
-
-      it('should resolve image URL from single image object', async () => {
-        const mockResponse = {
-          data: {
-            image: { url: 'https://example.com/image.png' },
-          },
-          requestId: 'test-request-id',
-        };
-        mockSubscribe.mockResolvedValueOnce(mockResponse);
-
-        const result = await provider.runInference({
-          prompt: 'a beautiful landscape',
-          seed: 12345,
-        });
-
-        expect(result).toBe('![a beautiful landscape](https://example.com/image.png)');
-      });
-    });
-
-    describe('prompt processing', () => {
-      const mockResponse = {
-        data: {
-          images: [{ url: 'https://example.com/image.png' }],
-        },
-        requestId: 'test-request-id',
-      };
-
-      beforeEach(() => {
-        mockSubscribe.mockResolvedValue(mockResponse);
-      });
-
-      it('should sanitize prompt in markdown output', async () => {
-        const result = await provider.runInference({
-          prompt: 'a [test] prompt\nwith newlines\rand brackets',
-        });
-
-        expect(result).toBe(
-          '![a (test) prompt with newlines and brackets](https://example.com/image.png)',
-        );
-      });
-
-      it('should ellipsize long prompts in markdown output', async () => {
-        const longPrompt =
-          'a very long prompt that exceeds the maximum length and should be ellipsized';
-
-        const result = await provider.runInference({
-          prompt: longPrompt,
-        });
-
-        expect(result).toBe(
-          '![a very long prompt that exceeds the maximum len...](https://example.com/image.png)',
-        );
-      });
-    });
-
-    describe('caching behavior', () => {
-      it('should use cached response when cache is enabled and available', async () => {
-        vi.mocked(isCacheEnabled).mockImplementation(function () {
-          return true;
-        });
-        const mockCachedResponse = JSON.stringify(
-          '![cached prompt](https://cached.example.com/image.png)',
-        );
-
-        const mockCache = {
-          get: vi.fn().mockResolvedValue(mockCachedResponse),
-          set: vi.fn(),
-          wrap: vi.fn(),
-          del: vi.fn(),
-          clear: vi.fn(),
-          stores: [
-            {
-              get: vi.fn(),
-              set: vi.fn(),
-            },
-          ] as any,
-          mget: vi.fn(),
-          mset: vi.fn(),
-          mdel: vi.fn(),
-          reset: vi.fn(),
-          ttl: vi.fn(),
-          on: vi.fn(),
-          removeAllListeners: vi.fn(),
-        };
-        vi.mocked(getCache).mockReturnValue(mockCache as any);
-
-        const result = await provider.callApi('test prompt');
-
-        expect(result).toEqual({
-          cached: true,
-          output: '![cached prompt](https://cached.example.com/image.png)',
-        });
-        expect(mockSubscribe).not.toHaveBeenCalled();
-        expect(mockCreateClient).not.toHaveBeenCalled();
-        expect(mockCache.get).toHaveBeenCalledWith(
-          expect.stringContaining('fal:fal-ai/flux/schnell:'),
-        );
-      });
-
-      it('should set cache when enabled and response is fresh', async () => {
-        vi.mocked(isCacheEnabled).mockImplementation(function () {
-          return true;
-        });
-        const mockCache = {
-          get: vi.fn().mockResolvedValue(null),
-          set: vi.fn(),
-          wrap: vi.fn(),
-          del: vi.fn(),
-          clear: vi.fn(),
-          stores: [
-            {
-              get: vi.fn(),
-              set: vi.fn(),
-            },
-          ] as any,
-          mget: vi.fn(),
-          mset: vi.fn(),
-          mdel: vi.fn(),
-          reset: vi.fn(),
-          ttl: vi.fn(),
-          on: vi.fn(),
-          removeAllListeners: vi.fn(),
-        };
-        vi.mocked(getCache).mockReturnValue(mockCache as any);
-
-        const mockResponse = {
-          data: {
-            images: [{ url: 'https://example.com/image.png' }],
-          },
-          requestId: 'test-request-id',
-        };
-        mockSubscribe.mockResolvedValueOnce(mockResponse);
-
-        const result = await provider.callApi('test prompt');
-
-        expect(result.cached).toBe(false);
-        expect(mockSubscribe).toHaveBeenCalledWith('fal-ai/flux/schnell', {
-          input: {
-            prompt: 'test prompt',
-          },
-        });
-        expect(mockCache.set).toHaveBeenCalledWith(
-          expect.stringContaining('fal:fal-ai/flux/schnell:'),
-          JSON.stringify('![test prompt](https://example.com/image.png)'),
-        );
-      });
-
-      it('should hash prompt and config values in cache keys', async () => {
-        vi.mocked(isCacheEnabled).mockImplementation(function () {
-          return true;
-        });
-        const mockCache = {
-          get: vi.fn().mockResolvedValue(null),
-          set: vi.fn(),
-          wrap: vi.fn(),
-          del: vi.fn(),
-          clear: vi.fn(),
-          stores: [
-            {
-              get: vi.fn(),
-              set: vi.fn(),
-            },
-          ] as any,
-          mget: vi.fn(),
-          mset: vi.fn(),
-          mdel: vi.fn(),
-          reset: vi.fn(),
-          ttl: vi.fn(),
-          on: vi.fn(),
-          removeAllListeners: vi.fn(),
-        };
-        vi.mocked(getCache).mockReturnValue(mockCache as any);
-
-        mockSubscribe.mockResolvedValueOnce({
-          data: {
-            images: [{ url: 'https://example.com/image.png' }],
-          },
-          requestId: 'test-request-id',
-        });
-
-        const prompt = 'PFQA_FAL_PROMPT_SENTINEL';
-        const contextSecret = 'PFQA_FAL_CONFIG_SECRET_SENTINEL';
-        const result = await provider.callApi(prompt, {
-          prompt: {
-            raw: prompt,
-            label: 'test',
-            config: {
-              negative_prompt: contextSecret,
-            },
-          },
-          vars: {},
-        });
-
-        expect(result.cached).toBe(false);
-        const cacheKey = mockCache.get.mock.calls[0]?.[0] as string;
-        expect(cacheKey).toMatch(
-          /^fal:fal-ai\/flux\/schnell:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-        );
-        expect(cacheKey).not.toContain(prompt);
-        expect(cacheKey).not.toContain(contextSecret);
-        expect(mockCache.set).toHaveBeenCalledWith(
-          cacheKey,
-          JSON.stringify(`![${prompt}](https://example.com/image.png)`),
-        );
-      });
-
-      it('should not expose API key values in hashed cache keys', async () => {
-        vi.mocked(isCacheEnabled).mockImplementation(function () {
-          return true;
-        });
-        const mockCache = {
-          get: vi.fn().mockResolvedValue(null),
-          set: vi.fn(),
-          wrap: vi.fn(),
-          del: vi.fn(),
-          clear: vi.fn(),
-          stores: [
-            {
-              get: vi.fn(),
-              set: vi.fn(),
-            },
-          ] as any,
-          mget: vi.fn(),
-          mset: vi.fn(),
-          mdel: vi.fn(),
-          reset: vi.fn(),
-          ttl: vi.fn(),
-          on: vi.fn(),
-          removeAllListeners: vi.fn(),
-        };
-        vi.mocked(getCache).mockReturnValue(mockCache as any);
-        mockSubscribe
-          .mockResolvedValueOnce({
-            data: {
-              images: [{ url: 'https://example.com/tenant-a.png' }],
-            },
-            requestId: 'tenant-a-request-id',
-          })
-          .mockResolvedValueOnce({
-            data: {
-              images: [{ url: 'https://example.com/tenant-b.png' }],
-            },
-            requestId: 'tenant-b-request-id',
-          });
-
-        const providerA = new FalImageGenerationProvider('fal-ai/flux/schnell', {
-          config: { apiKey: 'fal-tenant-a-secret' },
-        });
-        const providerB = new FalImageGenerationProvider('fal-ai/flux/schnell', {
-          config: { apiKey: 'fal-tenant-b-secret' },
-        });
-
-        await providerA.callApi('Shared fal prompt');
-        await providerB.callApi('Shared fal prompt');
-
-        const cacheKeyA = mockCache.get.mock.calls[0][0] as string;
-        const cacheKeyB = mockCache.get.mock.calls[1][0] as string;
-        expect(cacheKeyA).toMatch(
-          /^fal:fal-ai\/flux\/schnell:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-        );
-        expect(cacheKeyB).toMatch(
-          /^fal:fal-ai\/flux\/schnell:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-        );
-        expect(cacheKeyA).not.toBe(cacheKeyB);
-        expect(mockSubscribe).toHaveBeenCalledTimes(2);
-        for (const cacheKey of [cacheKeyA, cacheKeyB]) {
-          expect(cacheKey).not.toContain('Shared fal prompt');
-          expect(cacheKey).not.toContain('fal-tenant-a-secret');
-          expect(cacheKey).not.toContain('fal-tenant-b-secret');
-        }
-      });
-
-      it('should use a deterministic auth namespace across module reloads', async () => {
-        async function getCacheKeyFromFreshModule() {
-          vi.resetModules();
-          const freshCache = await import('../../src/cache');
-          const mockCache = {
-            get: vi
-              .fn()
-              .mockResolvedValue(JSON.stringify('![cached](https://example.com/cached.png)')),
-            set: vi.fn(),
-          };
-          vi.mocked(freshCache.isCacheEnabled).mockReturnValue(true);
-          vi.mocked(freshCache.getCache).mockReturnValue(mockCache as any);
-          const { FalImageGenerationProvider: FreshFalImageGenerationProvider } = await import(
-            '../../src/providers/fal'
-          );
-
-          const freshProvider = new FreshFalImageGenerationProvider('fal-ai/flux/schnell', {
-            config: { apiKey: 'fal-deterministic-secret' },
-          });
-
-          await freshProvider.callApi('Shared fal prompt');
-          return mockCache.get.mock.calls[0][0] as string;
-        }
-
-        const firstCacheKey = await getCacheKeyFromFreshModule();
-        const secondCacheKey = await getCacheKeyFromFreshModule();
-
-        expect(firstCacheKey).toBe(secondCacheKey);
-        expect(firstCacheKey).toMatch(
-          /^fal:fal-ai\/flux\/schnell:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/,
-        );
-        expect(firstCacheKey).not.toContain('fal-deterministic-secret');
-        expect(firstCacheKey).not.toContain('Shared fal prompt');
-      });
-
-      it('should handle cache set errors gracefully', async () => {
-        vi.mocked(isCacheEnabled).mockImplementation(function () {
-          return true;
-        });
-        const mockCache = {
-          get: vi.fn().mockResolvedValue(null),
-          set: vi.fn().mockRejectedValue(new Error('Cache error')),
-          wrap: vi.fn(),
-          del: vi.fn(),
-          clear: vi.fn(),
-          stores: [
-            {
-              get: vi.fn(),
-              set: vi.fn(),
-            },
-          ] as any,
-          mget: vi.fn(),
-          mset: vi.fn(),
-          mdel: vi.fn(),
-          reset: vi.fn(),
-          ttl: vi.fn(),
-          on: vi.fn(),
-          removeAllListeners: vi.fn(),
-        };
-        vi.mocked(getCache).mockReturnValue(mockCache as any);
-
-        const mockResponse = {
-          data: {
-            images: [{ url: 'https://example.com/image.png' }],
-          },
-          requestId: 'test-request-id',
-        };
-        mockSubscribe.mockResolvedValueOnce(mockResponse);
-
-        const result = await provider.callApi('test prompt');
-
-        expect(result).toEqual({
-          cached: false,
-          output: '![test prompt](https://example.com/image.png)',
-        });
-      });
-    });
-
-    describe('error handling', () => {
-      it('should handle API errors', async () => {
-        const mockError = new Error('API Error');
-        mockSubscribe.mockRejectedValueOnce(mockError);
-
-        await expect(provider.callApi('test prompt')).rejects.toThrow('API Error');
-      });
-
-      it('preserves SDK abort errors', async () => {
-        const error = new DOMException('Subscription aborted', 'AbortError');
-        mockSubscribe.mockRejectedValueOnce(error);
-
-        await expect(provider.callApi('test prompt')).rejects.toBe(error);
-      });
-
-      it('should throw error when image URL cannot be resolved', async () => {
-        const mockResponse = {
-          data: {
-            // No images or image property
-          },
-          requestId: 'test-request-id',
-        };
-        mockSubscribe.mockResolvedValueOnce(mockResponse);
-
-        await expect(
-          provider.runInference({
-            prompt: 'test prompt',
-          }),
-        ).rejects.toThrow('Failed to resolve image URL.');
-      });
-    });
-
-    describe('client initialization', () => {
-      it('refreshes the owned client from the current provider configuration', async () => {
-        mockSubscribe.mockResolvedValue({
-          data: { images: [{ url: 'https://example.com/image.png' }] },
-          requestId: 'test-request-id',
-        });
-
-        await provider.callApi('first');
-        provider.apiKey = 'rotated-key';
-        provider.clientConfig = { proxyUrl: 'https://proxy.example/fal' };
-        await provider.callApi('second');
-
-        expect(mockCreateClient).toHaveBeenNthCalledWith(1, { credentials: 'test-api-key' });
-        expect(mockCreateClient).toHaveBeenNthCalledWith(2, {
-          credentials: 'rotated-key',
-          proxyUrl: 'https://proxy.example/fal',
-        });
-        expect(mockConfig).not.toHaveBeenCalled();
-      });
-
-      it('isolates concurrent subscriptions and cache hits from another SDK singleton consumer', async () => {
-        const sdk = await vi.importActual<typeof import('@fal-ai/client')>('@fal-ai/client');
-        const requests: { url: string; target: string; authorization: string | null }[] = [];
-        let releaseSubmissions!: () => void;
-        let submissions = 0;
-        const bothSubmitted = new Promise<void>((resolve) => {
-          releaseSubmissions = resolve;
-        });
-        const mockFetch = vi.fn<typeof fetch>(async (url, options) => {
-          const headers = new Headers(options?.headers);
-          const target = headers.get('x-fal-target-url') || String(url);
-          const authorization = headers.get('authorization');
-          requests.push({ url: String(url), target, authorization });
-          let body: unknown;
-          if (options?.method === 'POST') {
-            const input = JSON.parse(String(options.body));
-            if (input.prompt === 'A' || input.prompt === 'B') {
-              if (++submissions === 2) {
-                releaseSubmissions();
-              }
-              await bothSubmitted;
-            }
-            body = { request_id: authorization?.slice(4) };
-          } else if (target.includes('/status')) {
-            body = { status: 'COMPLETED' };
-          } else {
-            body = { images: [{ url: 'https://example.com/image.png' }] };
-          }
-          return new Response(JSON.stringify(body), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
-        });
-        vi.stubGlobal('fetch', mockFetch);
-        mockCreateClient.mockImplementation(sdk.createFalClient);
-        mockConfig.mockImplementation(sdk.fal.config);
-        mockSubscribe.mockImplementation(sdk.fal.subscribe);
-        sdk.fal.config({
-          credentials: 'fixture-external',
-          proxyUrl: { url: 'https://external.example/proxy', when: 'always' },
-          fetch: mockFetch,
-        });
-        const providerA = new FalImageGenerationProvider('fal-ai/fixture', {
-          config: {
-            apiKey: 'fixture-a',
-            client: { proxyUrl: { url: 'https://a.example/proxy', when: 'always' } },
-          },
-        });
-        const providerB = new FalImageGenerationProvider('fal-ai/fixture', {
-          config: {
-            apiKey: 'fixture-b',
-            client: { proxyUrl: { url: 'https://b.example/proxy', when: 'always' } },
-          },
-        });
-
-        const results = await Promise.all([providerA.callApi('A'), providerB.callApi('B')]);
-
-        expect(results).toEqual([
-          { cached: false, output: '![A](https://example.com/image.png)' },
-          { cached: false, output: '![B](https://example.com/image.png)' },
-        ]);
-        expect(requests).toHaveLength(6);
-        for (const name of ['a', 'b']) {
-          const ownRequests = requests.filter((r) => r.authorization === `Key fixture-${name}`);
-          expect(ownRequests).toHaveLength(3);
-          expect(ownRequests.every((r) => r.url === `https://${name}.example/proxy`)).toBe(true);
-          expect(
-            ownRequests
-              .filter((r) => r.target.includes('/requests/'))
-              .every((r) => r.target.includes(`fixture-${name}`)),
-          ).toBe(true);
-        }
-        await sdk.fal.run('fal-ai/fixture', { input: { prompt: 'external after subscriptions' } });
-        expect(requests.at(-1)).toMatchObject({
-          authorization: 'Key fixture-external',
-          url: 'https://external.example/proxy',
-        });
-
-        vi.mocked(isCacheEnabled).mockReturnValue(true);
-        vi.mocked(getCache().get).mockResolvedValue(JSON.stringify('cached image'));
-        mockFetch.mockClear();
-        expect(await providerA.callApi('cached')).toEqual({ cached: true, output: 'cached image' });
-        expect(mockFetch).not.toHaveBeenCalled();
-
-        await sdk.fal.run('fal-ai/fixture', { input: { prompt: 'external after cache hit' } });
-        expect(requests.at(-1)).toMatchObject({
-          authorization: 'Key fixture-external',
-          url: 'https://external.example/proxy',
-        });
-        expect(mockConfig).not.toHaveBeenCalled();
-        expect(mockSubscribe).not.toHaveBeenCalled();
-      });
-
-      it('should lazy load the fal client', async () => {
-        vi.clearAllMocks();
-
-        const newProvider = new FalImageGenerationProvider('fal-ai/flux/schnell', {
-          config: { apiKey: 'test-api-key' },
-        });
-
-        const mockResponse = {
-          data: {
-            images: [{ url: 'https://example.com/image.png' }],
-          },
-          requestId: 'test-request-id',
-        };
-        mockSubscribe.mockResolvedValueOnce(mockResponse);
-
-        await newProvider.callApi('test prompt');
-
-        expect(mockSubscribe).toHaveBeenCalledWith('fal-ai/flux/schnell', {
-          input: {
-            prompt: 'test prompt',
-          },
-        });
-        expect(mockCreateClient).toHaveBeenCalledWith({
-          credentials: 'test-api-key',
-        });
-      });
-
-      it.each([true, false])('handles a missing SDK with a cache hit: %s', async (cached) => {
-        // Exercise the dependency swap even when the SDK was already loaded.
-        await import('@fal-ai/client');
-        const importSdk = vi.fn(() => {
-          throw new Error('Fixture missing SDK');
-        });
-        vi.doMock('@fal-ai/client', importSdk);
-        vi.resetModules();
-        try {
-          const freshCache = await import('../../src/cache');
-          vi.mocked(freshCache.isCacheEnabled).mockReturnValue(cached);
-          vi.mocked(freshCache.getCache).mockReturnValue({
-            get: vi.fn().mockResolvedValue(JSON.stringify('cached image')),
-          } as any);
-          const { FalImageGenerationProvider: FreshFalImageGenerationProvider } = await import(
-            '../../src/providers/fal'
-          );
-          const freshProvider = new FreshFalImageGenerationProvider('fal-ai/flux/schnell', {
-            config: { apiKey: 'test-api-key' },
-          });
-          if (cached) {
-            await expect(freshProvider.callApi('test prompt')).resolves.toEqual({
-              cached: true,
-              output: 'cached image',
-            });
-          } else {
-            await expect(freshProvider.callApi('test prompt')).rejects.toThrow(
-              'The @fal-ai/client package is required. Please install it with: npm install @fal-ai/client',
-            );
-          }
-          expect(importSdk).toHaveBeenCalledTimes(cached ? 0 : 1);
-        } finally {
-          vi.doMock('@fal-ai/client', async (importOriginal) => ({
-            ...(await importOriginal()),
-            createFalClient: mockCreateClient,
-            fal: { config: mockConfig, subscribe: mockSubscribe },
-          }));
-          vi.resetModules();
-        }
-      });
-    });
+  let submitted = 0;
+  const requests: { account: string; auth: string | null; url: string }[] = [];
+  fetch.mockImplementation(async (url, opts) => {
+    const headers = new Headers(opts?.headers);
+    const target = headers.get('x-fal-target-url') ?? String(url);
+    const account = opts?.body
+      ? JSON.parse(String(opts.body)).prompt
+      : target.match(/requests\/([ab])/)?.[1];
+    requests.push({ account, auth: headers.get('authorization'), url: String(url) });
+    if (opts?.body) {
+      if (++submitted === 2) {
+        release();
+      }
+      await both;
+      return Response.json({ request_id: account });
+    }
+    return Response.json(
+      target.includes('/status') ? { status: 'COMPLETED' } : { image: { url: account + '.png' } },
+    );
   });
+  fal.config({ credentials: 'external', ...proxy('external'), fetch });
+  const paint = (account: string) =>
+    withCacheEnabled(true, () =>
+      new FalImageGenerationProvider(model, {
+        config: { apiKey: account, client: proxy(account) },
+      }).callApi(account),
+    );
+  expect(await Promise.all([paint('a'), paint('b')])).toEqual([
+    { cached: false, output: '![a](a.png)' },
+    { cached: false, output: '![b](b.png)' },
+  ]);
+  await fal.run(model, { input: { prompt: 'external' } });
+  expect(await paint('a')).toEqual({ cached: true, output: '![a](a.png)' });
+  await fal.run(model, { input: { prompt: 'external' } });
+  expect(submitted).toBe(4);
+  for (const { account, auth, url } of requests) {
+    expect(auth).toBe('Key ' + account);
+    expect(url).toBe('https://' + account + '.test');
+  }
 });

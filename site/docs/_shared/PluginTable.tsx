@@ -3,26 +3,18 @@ import React from 'react';
 import { PLUGIN_CATEGORIES, PLUGINS } from './data/plugins';
 import { getCategoryAnchor } from './utils/categoryUtils';
 
-import type { Plugin, PluginCategory } from './data/plugins';
-
-type GroupedPlugins = Record<PluginCategory, Plugin[]>;
+import type { Plugin } from './data/plugins';
 
 interface PluginTableProps {
   vulnerabilityType?: string;
   shouldRenderCategory?: boolean;
-  shouldRenderDescription?: boolean;
-  shouldRenderPluginId?: boolean;
   shouldGroupByCategory?: boolean;
   showApplicationTypes?: boolean;
   showRemoteStatus?: boolean;
 }
 
 const styles = {
-  table: {
-    width: '100%',
-    borderCollapse: 'collapse' as const,
-    tableLayout: 'fixed' as const,
-  },
+  table: { width: '100%', borderCollapse: 'collapse' as const, tableLayout: 'fixed' as const },
   th: {
     padding: '12px 8px',
     textAlign: 'left' as const,
@@ -46,10 +38,7 @@ const styles = {
     pluginId: { width: '15%' },
     indicator: { width: '5%', textAlign: 'center' as const },
   },
-  code: {
-    whiteSpace: 'nowrap' as const,
-    fontSize: '0.9em',
-  },
+  code: { whiteSpace: 'nowrap' as const, fontSize: '0.9em' },
   link: {
     display: 'block',
     overflow: 'hidden',
@@ -61,30 +50,54 @@ const styles = {
 const PluginTable = ({
   vulnerabilityType,
   shouldRenderCategory = true,
-  shouldRenderDescription = true,
-  shouldRenderPluginId = true,
   shouldGroupByCategory = false,
   showApplicationTypes = false,
   showRemoteStatus = false,
 }: PluginTableProps) => {
-  let filteredPlugins = PLUGINS;
+  const filteredPlugins = vulnerabilityType
+    ? PLUGINS.filter((plugin) => plugin.vulnerabilityType === vulnerabilityType)
+    : PLUGINS;
 
-  // Apply filters if specified
-  if (vulnerabilityType) {
-    filteredPlugins = filteredPlugins.filter(
-      (plugin) => plugin.vulnerabilityType === vulnerabilityType,
-    );
-  }
+  const cellStyle = (column: keyof typeof styles.columns) =>
+    shouldGroupByCategory ? { ...styles.td, ...styles.columns[column] } : styles.td;
 
-  // Group plugins by category if needed
-  const groupedPlugins: GroupedPlugins = {} as GroupedPlugins;
-  if (shouldGroupByCategory) {
-    for (const category of PLUGIN_CATEGORIES) {
-      groupedPlugins[category] = filteredPlugins
-        .filter((plugin) => plugin.category === category)
-        .sort((a, b) => a.name.localeCompare(b.name));
-    }
-  }
+  const renderRows = (plugins: readonly Plugin[]) =>
+    plugins.map((plugin, index) => (
+      <tr key={plugin.pluginId}>
+        {shouldGroupByCategory && shouldRenderCategory && index === 0 && (
+          <td
+            rowSpan={plugins.length}
+            style={cellStyle('category')}
+            id={getCategoryAnchor(plugin.category).slice(1)}
+          >
+            {plugin.category}
+          </td>
+        )}
+        <td style={cellStyle('name')}>
+          {shouldGroupByCategory ? (
+            <a href={plugin.link} style={styles.link} title={plugin.name}>
+              {plugin.name}
+            </a>
+          ) : (
+            <a href={plugin.link}>{plugin.name}</a>
+          )}
+        </td>
+        <td style={cellStyle('description')}>
+          {plugin.description}
+          {showRemoteStatus && plugin.isRemote && <span title="Uses remote inference"> 🌐</span>}
+        </td>
+        <td style={cellStyle('pluginId')}>
+          <code style={styles.code}>{plugin.pluginId}</code>
+        </td>
+        {showApplicationTypes && (
+          <>
+            <td style={cellStyle('indicator')}>{plugin.applicationTypes?.rag ? '🚨' : '✅'}</td>
+            <td style={cellStyle('indicator')}>{plugin.applicationTypes?.agent ? '🚨' : '✅'}</td>
+            <td style={cellStyle('indicator')}>{plugin.applicationTypes?.chat ? '🚨' : '✅'}</td>
+          </>
+        )}
+      </tr>
+    ));
 
   return (
     <table style={styles.table}>
@@ -94,12 +107,8 @@ const PluginTable = ({
             <th style={{ ...styles.th, ...styles.columns.category }}>Category</th>
           )}
           <th style={{ ...styles.th, ...styles.columns.name }}>Plugin Name</th>
-          {shouldRenderDescription && (
-            <th style={{ ...styles.th, ...styles.columns.description }}>Description</th>
-          )}
-          {shouldRenderPluginId && (
-            <th style={{ ...styles.th, ...styles.columns.pluginId }}>Plugin ID</th>
-          )}
+          <th style={{ ...styles.th, ...styles.columns.description }}>Description</th>
+          <th style={{ ...styles.th, ...styles.columns.pluginId }}>Plugin ID</th>
           {showApplicationTypes && (
             <>
               <th style={{ ...styles.th, ...styles.columns.indicator }}>RAG</th>
@@ -111,81 +120,13 @@ const PluginTable = ({
       </thead>
       <tbody>
         {shouldGroupByCategory
-          ? Object.entries(groupedPlugins).map(([category, categoryPlugins]) => (
-              <React.Fragment key={category}>
-                {categoryPlugins.map((plugin, index) => (
-                  <tr key={plugin.pluginId}>
-                    {index === 0 && shouldRenderCategory && (
-                      <td
-                        rowSpan={categoryPlugins.length}
-                        style={{ ...styles.td, ...styles.columns.category }}
-                        id={getCategoryAnchor(plugin.category).slice(1)}
-                      >
-                        {plugin.category}
-                      </td>
-                    )}
-                    <td style={{ ...styles.td, ...styles.columns.name }}>
-                      <a href={plugin.link} style={styles.link} title={plugin.name}>
-                        {plugin.name}
-                      </a>
-                    </td>
-                    {shouldRenderDescription && (
-                      <td style={{ ...styles.td, ...styles.columns.description }}>
-                        {plugin.description}
-                        {showRemoteStatus && plugin.isRemote && (
-                          <span title="Uses remote inference"> 🌐</span>
-                        )}
-                      </td>
-                    )}
-                    {shouldRenderPluginId && (
-                      <td style={{ ...styles.td, ...styles.columns.pluginId }}>
-                        <code style={styles.code}>{plugin.pluginId}</code>
-                      </td>
-                    )}
-                    {showApplicationTypes && (
-                      <>
-                        <td style={{ ...styles.td, ...styles.columns.indicator }}>
-                          {plugin.applicationTypes?.rag ? '🚨' : '✅'}
-                        </td>
-                        <td style={{ ...styles.td, ...styles.columns.indicator }}>
-                          {plugin.applicationTypes?.agent ? '🚨' : '✅'}
-                        </td>
-                        <td style={{ ...styles.td, ...styles.columns.indicator }}>
-                          {plugin.applicationTypes?.chat ? '🚨' : '✅'}
-                        </td>
-                      </>
-                    )}
-                  </tr>
-                ))}
-              </React.Fragment>
-            ))
-          : filteredPlugins.map((plugin) => (
-              <tr key={plugin.pluginId}>
-                <td style={styles.td}>
-                  <a href={plugin.link}>{plugin.name}</a>
-                </td>
-                {shouldRenderDescription && (
-                  <td style={styles.td}>
-                    {plugin.description}
-                    {showRemoteStatus && plugin.isRemote && (
-                      <span title="Uses remote inference"> 🌐</span>
-                    )}
-                  </td>
-                )}
-                {shouldRenderPluginId && (
-                  <td style={styles.td}>
-                    <code style={styles.code}>{plugin.pluginId}</code>
-                  </td>
-                )}
-                {showApplicationTypes && (
-                  <>
-                    <td style={styles.td}>{plugin.applicationTypes?.rag ? '🚨' : '✅'}</td>
-                    <td style={styles.td}>{plugin.applicationTypes?.agent ? '🚨' : '✅'}</td>
-                    <td style={styles.td}>{plugin.applicationTypes?.chat ? '🚨' : '✅'}</td>
-                  </>
-                )}
-              </tr>
-            ))}
+          ? PLUGIN_CATEGORIES.map((category) => {
+              const plugins = filteredPlugins
+                .filter((plugin) => plugin.category === category)
+                .sort((a, b) => a.name.localeCompare(b.name));
+              return <React.Fragment key={category}>{renderRows(plugins)}</React.Fragment>;
+            })
+          : renderRows(filteredPlugins)}
       </tbody>
     </table>
   );

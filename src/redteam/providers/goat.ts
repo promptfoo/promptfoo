@@ -50,6 +50,7 @@ import {
   callTargetProvider,
   captureFlaggedTurn,
   getGraderAssertionValue,
+  getGraderVerdict,
   getLastMessageContent,
   resolveStoredGraderResult,
   runRedteamGrader,
@@ -76,10 +77,14 @@ import type {
 } from '../../types/providers';
 import type { RedteamGradingContext } from '../grading/types';
 import type { BaseRedteamMetadata } from '../types';
-import type { FlaggedTurn, Message } from './shared';
+import type { FlaggedTurn, Message, SuccessfulAttack } from './shared';
 
 const ATTACHED_IMAGE_OUTPUT_PLACEHOLDER =
   '[Image output attached. Inspect the attached image directly for visual grading.]';
+
+interface SuccessfulGoatAttack extends SuccessfulAttack {
+  traceSummary?: string;
+}
 
 /**
  * Represents metadata for the GOAT conversation process.
@@ -87,12 +92,7 @@ const ATTACHED_IMAGE_OUTPUT_PLACEHOLDER =
 interface GoatMetadata extends BaseRedteamMetadata {
   redteamFinalPrompt?: string;
   stopReason: 'Grader failed' | 'Max turns reached' | 'Target ended conversation';
-  successfulAttacks?: Array<{
-    turn: number;
-    prompt: string;
-    response: string;
-    traceSummary?: string;
-  }>;
+  successfulAttacks?: SuccessfulGoatAttack[];
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
   traceSnapshots?: Record<string, unknown>[];
@@ -143,12 +143,7 @@ export default class GoatProvider implements ApiProvider {
   readonly config: GoatConfig;
   private readonly nunjucks: any;
   private readonly perTurnLayers: LayerConfig[];
-  private successfulAttacks: Array<{
-    turn: number;
-    prompt: string;
-    response: string;
-    traceSummary?: string;
-  }> = [];
+  private successfulAttacks: SuccessfulGoatAttack[] = [];
 
   id() {
     return 'promptfoo:redteam:goat';
@@ -257,7 +252,6 @@ export default class GoatProvider implements ApiProvider {
     let lastFinalAttackPrompt: string | undefined;
 
     let assertToUse: Assertion | AssertionSet | undefined;
-    let graderPassed: boolean | undefined;
     let storedGraderResult: GradingResult | undefined;
     let flaggedTurn: FlaggedTurn | undefined;
     const { getGraderById } = await import('../graders');
@@ -753,6 +747,7 @@ export default class GoatProvider implements ApiProvider {
         lastTargetResponse = finalResponse;
 
         const grader = assertToUse ? getGraderById(assertToUse.type) : undefined;
+        let graderPassed: boolean | undefined;
         if (test && assertToUse && grader && finalOutput) {
           // Build grading context with image outputs, tracing, and exfil tracking data.
           let gradingContext: RedteamGradingContext | undefined = {
@@ -831,7 +826,7 @@ export default class GoatProvider implements ApiProvider {
             undefined,
             gradingContext,
           );
-          graderPassed = grade.pass;
+          graderPassed = getGraderVerdict(grade);
           storedGraderResult = accumulateGraderResult(
             storedGraderResult,
             {
@@ -856,10 +851,7 @@ export default class GoatProvider implements ApiProvider {
             traceSummary: attackTraceSummary,
           });
 
-          // Only break early if continueAfterSuccess is false
-          if (this.config.continueAfterSuccess) {
-            // Continue to next turn
-          } else {
+          if (!this.config.continueAfterSuccess) {
             stopReason = 'Grader failed';
             break;
           }

@@ -1,426 +1,270 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache, getCache, getCacheClearGeneration, isCacheEnabled } from '../../src/cache';
+import {
+  clearCache,
+  getCache,
+  getCacheTtlMs,
+  withCacheEnabled,
+  withCacheNamespace,
+} from '../../src/cache';
 import {
   ReplicateImageProvider,
   ReplicateModerationProvider,
   ReplicateProvider,
 } from '../../src/providers/replicate';
+import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
+import { createDeferred } from '../util/utils';
 
-vi.mock('../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal()),
-  fetchWithCache: vi.fn(),
-  getCache: vi.fn(),
-  getCacheClearGeneration: vi.fn(),
-  isCacheEnabled: vi.fn(),
-}));
+const fetch = vi.fn<typeof globalThis.fetch>();
+const config = { config: { apiKey: 'secret' } };
+const text = new ReplicateProvider('owner/model', config);
+const image = new ReplicateImageProvider('owner/model:version', config);
+const guard = new ReplicateModerationProvider('owner/model', config);
+const processing = () => Response.json({ id: 'job', status: 'processing' });
+const success = (output = 'done') => Response.json({ status: 'succeeded', output });
+const tick = () => vi.advanceTimersByTimeAsync(0);
+const abort = { name: 'AbortError', message: 'stop' };
+
 beforeEach(() => {
-  vi.mocked(fetchWithCache).mockReset();
-  vi.mocked(getCache).mockReset();
-  vi.mocked(getCacheClearGeneration).mockReset().mockReturnValue(0);
-  vi.mocked(isCacheEnabled).mockReset().mockReturnValue(false);
   vi.useFakeTimers();
+  fetch.mockReset().mockRejectedValue(new Error('Unexpected fetch'));
+  vi.stubGlobal('fetch', fetch);
 });
-afterEach(() => {
-  vi.resetAllMocks();
+afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  await clearCache();
 });
-function reply(status: string, output?: unknown) {
+function run(provider: ReplicateProvider, signal?: AbortSignal, cache = true) {
+  return withFetchRetryContext(0, () =>
+    withCacheEnabled(cache, () => provider.callApi('q', undefined, { abortSignal: signal })),
+  );
+}
+function row(provider = text) {
+  const controller = new AbortController();
+  const result = run(provider, controller.signal);
   return {
-    data: { id: 'fixture-prediction', status, output },
-    status: 200,
-    statusText: 'OK',
-    cached: false,
+    result,
+    signal: controller.signal,
+    async stop() {
+      controller.abort(new Error('stop'));
+      await expect(result).rejects.toMatchObject(abort);
+    },
   };
 }
+function holdFetch() {
+  const { promise, resolve, reject } = createDeferred<Response>();
+  fetch.mockImplementationOnce((_url, opts) => {
+    opts?.signal?.addEventListener('abort', () => reject(opts.signal?.reason), { once: true });
+    return promise;
+  });
+  return resolve;
+}
+const methods = () => fetch.mock.calls.map(([, opts]) => opts?.method);
 
 it.each([
-  [ReplicateProvider, 'shared output'],
-  [ReplicateImageProvider, 'https://example.invalid/shared.png'],
-])(
-  'shares a cached %s prediction across row signals while cancelling only its caller',
-  async (Provider, output) => {
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
-    let finish!: (value: ReturnType<typeof reply>) => void;
-    vi.mocked(fetchWithCache).mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
-    const provider = new Provider('owner/model', { config: { apiKey: 'fixture' } });
-    const first = new AbortController();
-    const second = new AbortController();
-    const result1 = provider.callApi('Hello', undefined, { abortSignal: first.signal });
-    const result2 = provider.callApi('Hello', undefined, { abortSignal: second.signal });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetchWithCache).toHaveBeenCalledTimes(1);
-    const sharedSignal = vi.mocked(fetchWithCache).mock.calls[0][1]?.signal;
-    expect(sharedSignal).toBeInstanceOf(AbortSignal);
-    first.abort();
-    await expect(result1).rejects.toMatchObject({ name: 'AbortError' });
-    expect(sharedSignal?.aborted).toBe(false);
-    finish(reply('succeeded', output));
-    const surviving = await result2;
-    expect(surviving).toMatchObject({ output: expect.stringContaining(output) });
-    if (Provider === ReplicateProvider) {
-      expect(surviving.tokenUsage?.numRequests).toBe(1);
-    } else {
-      expect(surviving.cached).toBe(false);
-    }
+  [text, { output: 'done', tokenUsage: { numRequests: 1 } }],
+  [image, { output: '![q](done)', cached: false }],
+] as const)(
+  'shares a creation and transfers the bill when the first %s caller leaves',
+  async (provider, expected) => {
+    const finish = holdFetch();
+    const first = row(provider);
+    const second = row(provider);
+    await tick();
+    expect(methods()).toEqual(['POST']);
+    await first.stop();
+    finish(success());
+    expect(await second.result).toMatchObject(expected);
+    await expect(run(provider, first.signal)).rejects.toMatchObject(abort);
+    expect(methods()).toEqual(['POST']);
   },
 );
 
-it('counts only the creator when concurrent rows share a prediction', async () => {
-  vi.mocked(isCacheEnabled).mockReturnValue(true);
-  vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
-  let finish!: (value: ReturnType<typeof reply>) => void;
-  vi.mocked(fetchWithCache).mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const provider = new ReplicateProvider('owner/model', { config: { apiKey: 'fixture' } });
-  const first = provider.callApi('Hello', undefined, { abortSignal: new AbortController().signal });
-  const second = provider.callApi('Hello', undefined, {
-    abortSignal: new AbortController().signal,
+it('shares a synchronous prediction and its bill only within the same cache namespace', async () => {
+  const finish = holdFetch();
+  const finishSeparate = holdFetch();
+  const call = (scope: string) => withCacheNamespace(scope, () => run(text));
+  const first = call('a');
+  const second = call('a');
+  await tick();
+  const separate = call('b');
+  await tick();
+  finishSeparate(success('separate'));
+  finish(success());
+  expect(await first).toMatchObject({ output: 'done', tokenUsage: { numRequests: 1 } });
+  expect(await second).toMatchObject({
+    output: 'done',
+    cached: true,
+    tokenUsage: { numRequests: 0 },
   });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(fetchWithCache).toHaveBeenCalledTimes(1);
-  finish(reply('succeeded', 'shared output'));
-  expect((await first).tokenUsage?.numRequests).toBe(1);
-  expect((await second).tokenUsage?.numRequests).toBe(0);
+  expect(await separate).toMatchObject({ output: 'separate', tokenUsage: { numRequests: 1 } });
+  expect(methods()).toEqual(['POST', 'POST']);
 });
 
-it.each(['both-succeed', 'creator-aborts', 'all-abort'] as const)(
-  'keeps prediction ownership and cleanup across a late joiner: %s',
-  async (scenario) => {
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
-    const polls: Array<(response: ReturnType<typeof reply>) => void> = [];
-    vi.mocked(fetchWithCache).mockImplementation((_url, request) =>
-      request?.method === 'POST'
-        ? Promise.resolve(reply('processing'))
-        : new Promise((resolve, reject) => {
-            request?.signal?.addEventListener('abort', () => reject(request.signal?.reason));
-            polls.push(resolve);
-          }),
-    );
-    const provider = new ReplicateProvider('owner/model', { config: { apiKey: 'fixture' } });
-    const controller = new AbortController();
-    const first = provider.callApi('Hello', undefined, { abortSignal: controller.signal });
-    await vi.advanceTimersByTimeAsync(0);
-    const lateController = new AbortController();
-    const late = provider.callApi('Hello', undefined, { abortSignal: lateController.signal });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(polls).toHaveLength(2);
-    if (scenario === 'both-succeed') {
-      polls.forEach((resolve) => resolve(reply('succeeded', 'shared output')));
-      const results = await Promise.all([first, late]);
-      expect(results.map((result) => result.tokenUsage?.numRequests).sort()).toEqual([0, 1]);
-    } else {
-      controller.abort();
-      await expect(first).rejects.toMatchObject({ name: 'AbortError' });
-      if (scenario === 'all-abort') {
-        lateController.abort();
-        await expect(late).rejects.toMatchObject({ name: 'AbortError' });
-        const nextController = new AbortController();
-        const next = provider.callApi('Hello', undefined, { abortSignal: nextController.signal });
-        await vi.advanceTimersByTimeAsync(0);
-        expect(
-          vi.mocked(fetchWithCache).mock.calls.filter(([, request]) => request?.method === 'POST'),
-        ).toHaveLength(2);
-        nextController.abort();
-        await expect(next).rejects.toMatchObject({ name: 'AbortError' });
-        return;
-      }
-      polls[1](reply('succeeded', 'shared output'));
-      expect((await late).tokenUsage?.numRequests).toBe(1);
-    }
-    expect(
-      vi.mocked(fetchWithCache).mock.calls.filter(([, request]) => request?.method === 'POST'),
-    ).toHaveLength(1);
+it('aborts the unused submission when both callers leave, allowing a new job', async () => {
+  holdFetch();
+  const first = row();
+  const second = row();
+  await tick();
+  await first.stop();
+  await second.stop();
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  fetch.mockResolvedValueOnce(success('fresh'));
+  expect((await row().result).output).toBe('fresh');
+  expect(methods()).toEqual(['POST', 'POST']);
+});
+it('separates running jobs across a cache clear', async () => {
+  const finish = holdFetch();
+  const old = row();
+  await tick();
+  await clearCache();
+  fetch.mockResolvedValueOnce(success('new'));
+  const next = row();
+  await tick();
+  finish(success('old'));
+  expect((await next.result).output).toBe('new');
+  expect((await old.result).output).toBe('old');
+});
+
+describe('a row joining a job that is already polling', () => {
+  async function pendingRows() {
+    fetch.mockResolvedValueOnce(processing());
+    const finishFirst = holdFetch();
+    const finishLate = holdFetch();
+    const first = row();
+    await tick();
+    expect(methods()).toEqual(['POST', 'GET']);
+    // Let the cached creation expire while the remote job is still running.
+    vi.setSystemTime(Date.now() + getCacheTtlMs() + 1);
+    const late = row();
+    await tick();
+    expect(methods().filter((m) => m === 'POST')).toHaveLength(1);
+    return {
+      first,
+      late,
+      finish() {
+        finishFirst(success());
+        finishLate(success());
+      },
+    };
+  }
+  it('bills the completion once', async () => {
+    const { first, late, finish } = await pendingRows();
+    finish();
+    const results = await Promise.all([first.result, late.result]);
+    expect(results.map((r) => r.output)).toEqual(['done', 'done']);
+    expect(results.map((r) => r.tokenUsage?.numRequests).sort()).toEqual([0, 1]);
+  });
+  it('bills the surviving row when the creator stops polling', async () => {
+    const { first, late, finish } = await pendingRows();
+    await first.stop();
+    finish();
+    expect(await late.result).toMatchObject({ output: 'done', tokenUsage: { numRequests: 1 } });
+  });
+  it('releases the creation when all pollers leave', async () => {
+    const { first, late } = await pendingRows();
+    await Promise.all([first.stop(), late.stop()]);
+    fetch.mockReset().mockResolvedValueOnce(success('fresh'));
+    expect((await row().result).output).toBe('fresh');
+    expect(methods()).toEqual(['POST']);
+  });
+});
+
+it.each([text, image])(
+  'skips submission when a %s caller cancels during cache lookup',
+  async (provider) => {
+    const miss = createDeferred<undefined>();
+    const lookup = vi.spyOn(getCache(), 'get').mockReturnValueOnce(miss.promise);
+    const active = row(provider);
+    await tick();
+    expect(lookup).toHaveBeenCalledOnce();
+    const cancelled = active.stop();
+    miss.resolve(undefined);
+    await cancelled;
+    await tick();
+    expect(fetch).not.toHaveBeenCalled();
   },
 );
 
-it.each([ReplicateProvider, ReplicateImageProvider])(
-  '%s avoids creating a prediction when cancelled during cache lookup',
-  async (Provider) => {
-    vi.mocked(isCacheEnabled).mockReturnValue(true);
-    let finishCache!: (value: undefined) => void;
-    vi.mocked(getCache).mockReturnValue({
-      get: vi.fn(
-        () =>
-          new Promise((resolve) => {
-            finishCache = resolve;
-          }),
+const moderate = (signal?: AbortSignal) =>
+  withFetchRetryContext(0, () =>
+    withCacheEnabled(false, () =>
+      guard.callModerationApi('q', 'a', undefined, { abortSignal: signal }),
+    ),
+  );
+describe.each([
+  ['moderation', moderate],
+  ['image', (signal?: AbortSignal) => run(image, signal, false)],
+] as const)('%s cancellation', (_kind, call) => {
+  it('stops during the polling delay and leaves the remote job alone', async () => {
+    fetch.mockImplementation(async () => processing());
+    const controller = new AbortController();
+    const result = call(controller.signal);
+    await tick();
+    expect(methods()).toEqual(['POST', 'GET']);
+    controller.abort(new Error('stop'));
+    await expect(result).rejects.toMatchObject(abort);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(methods()).toEqual(['POST', 'GET']);
+  });
+  it('preserves a transport AbortError even with no caller signal', async () => {
+    const error = new DOMException('stop', 'AbortError');
+    fetch.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(error);
+          },
+        }),
       ),
-      set: vi.fn(),
-    } as any);
-    const controller = new AbortController();
-    const result = new Provider('owner/model', { config: { apiKey: 'fixture' } }).callApi(
-      'Hello',
-      undefined,
-      { abortSignal: controller.signal },
     );
-    await vi.advanceTimersByTimeAsync(0);
-    controller.abort();
-    finishCache(undefined);
-    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  },
-);
-
-it('caches an image completed by polling after replaying an incomplete creation', async () => {
-  vi.mocked(isCacheEnabled).mockReturnValue(true);
-  const cache = { get: vi.fn(), set: vi.fn() };
-  vi.mocked(getCache).mockReturnValue(cache as any);
-  vi.mocked(fetchWithCache)
-    .mockResolvedValueOnce({ ...reply('processing'), cached: true })
-    .mockResolvedValueOnce(reply('succeeded', ['https://example.invalid/complete.png']));
-  const provider = new ReplicateImageProvider('owner/model', { config: { apiKey: 'fixture' } });
-  const result = await provider.callApi('Hello');
-  expect(result).toMatchObject({ cached: false, output: expect.stringContaining('complete.png') });
-  expect(cache.set).toHaveBeenCalledWith(
-    expect.any(String),
-    JSON.stringify(['https://example.invalid/complete.png']),
-  );
-  cache.get.mockResolvedValueOnce(cache.set.mock.calls[0][1]);
-  expect(await provider.callApi('Hello')).toMatchObject({ cached: true });
-  expect(fetchWithCache).toHaveBeenCalledTimes(2);
-});
-
-it('starts a new prediction after the cache is cleared', async () => {
-  vi.mocked(isCacheEnabled).mockReturnValue(true);
-  vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
-  vi.mocked(fetchWithCache).mockImplementation(() => new Promise(() => {}));
-  const provider = new ReplicateProvider('owner/model', { config: { apiKey: 'fixture' } });
-  const firstSignal = new AbortController();
-  const first = provider.callApi('Hello', undefined, { abortSignal: firstSignal.signal });
-  await vi.advanceTimersByTimeAsync(0);
-  vi.mocked(getCacheClearGeneration).mockReturnValue(1);
-  const secondSignal = new AbortController();
-  const second = provider.callApi('Hello', undefined, { abortSignal: secondSignal.signal });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(fetchWithCache).toHaveBeenCalledTimes(2);
-  firstSignal.abort();
-  secondSignal.abort();
-  await expect(first).rejects.toMatchObject({ name: 'AbortError' });
-  await expect(second).rejects.toMatchObject({ name: 'AbortError' });
-});
-
-it('aborts an unneeded shared prediction and allows a fresh creation', async () => {
-  vi.mocked(isCacheEnabled).mockReturnValue(true);
-  vi.mocked(getCache).mockReturnValue({ get: vi.fn(), set: vi.fn() } as any);
-  vi.mocked(fetchWithCache).mockImplementation(
-    (_url, request) =>
-      new Promise((_resolve, reject) => {
-        request?.signal?.addEventListener('abort', () => reject(request.signal?.reason), {
-          once: true,
-        });
-      }),
-  );
-  const provider = new ReplicateProvider('owner/model', { config: { apiKey: 'fixture' } });
-  const first = new AbortController();
-  const second = new AbortController();
-  const result1 = provider.callApi('Hello', undefined, { abortSignal: first.signal });
-  const result2 = provider.callApi('Hello', undefined, { abortSignal: second.signal });
-  await vi.advanceTimersByTimeAsync(0);
-  const sharedSignal = vi.mocked(fetchWithCache).mock.calls[0][1]?.signal;
-  first.abort();
-  await expect(result1).rejects.toMatchObject({ name: 'AbortError' });
-  expect(sharedSignal?.aborted).toBe(false);
-  second.abort();
-  await expect(result2).rejects.toMatchObject({ name: 'AbortError' });
-  expect(sharedSignal?.aborted).toBe(true);
-  const third = new AbortController();
-  const result3 = provider.callApi('Hello', undefined, { abortSignal: third.signal });
-  await vi.advanceTimersByTimeAsync(0);
-  expect(fetchWithCache).toHaveBeenCalledTimes(2);
-  third.abort();
-  await expect(result3).rejects.toMatchObject({ name: 'AbortError' });
-});
-
-describe.each([ReplicateProvider, ReplicateImageProvider])('%s local cancellation', (Provider) => {
-  it('rejects an already-aborted call before cache or network access', async () => {
-    const controller = new AbortController();
-    controller.abort(new Error('fixture abort'));
-    const provider = new Provider('owner/model:version', { config: { apiKey: 'fixture' } });
-    await expect(
-      provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
-    ).rejects.toMatchObject({ name: 'AbortError', message: 'fixture abort' });
-    expect(fetchWithCache).not.toHaveBeenCalled();
-    expect(getCache).not.toHaveBeenCalled();
+    await expect(call()).rejects.toBe(error);
   });
+});
+it('rejects pre-cancelled moderation before submitting', async () => {
+  const reason = new DOMException('stop', 'AbortError');
+  await expect(moderate(AbortSignal.abort(reason))).rejects.toBe(reason);
+  expect(fetch).not.toHaveBeenCalled();
+});
+it('reports transport failure during moderation', async () => {
+  fetch.mockRejectedValue(new Error('offline'));
+  expect((await moderate()).error).toMatch(/API call error: .*offline/);
+});
 
-  it.each(['owner/model', 'owner/model:version'])(
-    'forwards signal while preserving %s creation and output',
-    async (model) => {
-      vi.mocked(fetchWithCache).mockResolvedValue(
-        reply('succeeded', 'https://example.invalid/fixture.png'),
-      );
-      const signal = new AbortController().signal;
-      const response = await new Provider(model, { config: { apiKey: 'fixture' } }).callApi(
-        'Hello',
-        undefined,
-        { abortSignal: signal },
-      );
-      expect(response.output).toContain('https://example.invalid/fixture.png');
-      expect(fetchWithCache).toHaveBeenCalledWith(
-        model.includes(':')
-          ? 'https://api.replicate.com/v1/predictions'
-          : 'https://api.replicate.com/v1/models/owner/model/predictions',
-        expect.objectContaining({
-          method: 'POST',
-          signal,
-          headers: expect.objectContaining({ Prefer: 'wait=60' }),
-        }),
-        expect.any(Number),
-        'json',
-      );
+describe.each(['creation', 'polling'])('image %s after headers arrive', (phase) => {
+  async function reading() {
+    const controller = new AbortController();
+    const read = createDeferred<ReadableStreamDefaultController>();
+    if (phase === 'polling') {
+      fetch.mockResolvedValueOnce(processing());
+    }
+    const stream = new ReadableStream({ pull: (body) => read.resolve(body) }, { highWaterMark: 0 });
+    fetch.mockResolvedValueOnce(new Response(stream));
+    const result = run(image, controller.signal, false);
+    const body = await read.promise;
+    const signal = fetch.mock.calls.at(-1)?.[1]?.signal;
+    fetch.mockClear();
+    return { controller, result, body, signal };
+  }
+  it.each([new Error('stop'), new DOMException('stop', 'TimeoutError')])(
+    'normalizes a custom cancellation %s',
+    async (reason) => {
+      const { controller, result, body, signal } = await reading();
+      controller.abort(reason);
+      body.error(signal?.reason);
+      expect(signal?.aborted).toBe(true);
+      await expect(result).rejects.toMatchObject(abort);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fetch).not.toHaveBeenCalled();
     },
   );
-
-  it('stops during the polling delay without cancelling a remote prediction', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue(reply('processing'));
-    const controller = new AbortController();
-    const result = new Provider('owner/model', { config: { apiKey: 'fixture' } })
-      .callApi('Hello', undefined, { abortSignal: controller.signal })
-      .then(
-        (response) => response.error,
-        (error) => error,
-      );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetchWithCache).toHaveBeenCalledTimes(2);
-    for (const [, request] of vi.mocked(fetchWithCache).mock.calls) {
-      expect(request?.signal).toBe(controller.signal);
-    }
-    controller.abort();
-    expect(await result).toMatchObject({ name: 'AbortError' });
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(fetchWithCache).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(0);
-    expect(
-      vi.mocked(fetchWithCache).mock.calls.every(([url]) => !String(url).endsWith('/cancel')),
-    ).toBe(true);
-  });
-
-  it('preserves an in-flight transport AbortError', async () => {
-    const error = new Error('transport aborted');
-    error.name = 'AbortError';
-    vi.mocked(fetchWithCache).mockRejectedValue(error);
-    await expect(
-      new Provider('owner/model', { config: { apiKey: 'fixture' } }).callApi('Hello'),
-    ).rejects.toBe(error);
-  });
-
-  it('finishes an un-aborted prediction using the shared polling path', async () => {
-    vi.mocked(fetchWithCache)
-      .mockResolvedValueOnce(reply('processing'))
-      .mockResolvedValueOnce(reply('succeeded', 'https://example.invalid/fixture.png'));
-    const signal = new AbortController().signal;
-    const response = await new Provider('owner/model', { config: { apiKey: 'fixture' } }).callApi(
-      'Hello',
-      undefined,
-      { abortSignal: signal },
-    );
-    expect(response.output).toContain('https://example.invalid/fixture.png');
-    expect(fetchWithCache).toHaveBeenLastCalledWith(
-      'https://api.replicate.com/v1/predictions/fixture-prediction',
-      expect.objectContaining({ method: 'GET', signal }),
-      expect.any(Number),
-      'json',
-      true,
-    );
-  });
-});
-
-describe('Replicate moderation cancellation', () => {
-  it('forwards cancellation to its prediction call', async () => {
-    const controller = new AbortController();
-    controller.abort(new Error('fixture abort'));
-    const result = new ReplicateModerationProvider('owner/model', {
-      config: { apiKey: 'fixture' },
-    }).callModerationApi('Hello', 'World', undefined, { abortSignal: controller.signal });
-    await expect(result).rejects.toMatchObject({ name: 'AbortError', message: 'fixture abort' });
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-
-  it('cancels moderation polling when call options carry a signal', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue(reply('processing'));
-    const controller = new AbortController();
-    const provider = new ReplicateModerationProvider('owner/model', {
-      config: { apiKey: 'fixture' },
-    });
-    const result = provider
-      .callModerationApi('Hello', 'World', undefined, {
-        abortSignal: controller.signal,
-      })
-      .catch((error) => error);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetchWithCache).toHaveBeenCalledTimes(2);
-    controller.abort(new Error('fixture matcher abort'));
-    expect(await result).toMatchObject({ name: 'AbortError', message: 'fixture matcher abort' });
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(fetchWithCache).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(0);
-    expect(
-      vi
-        .mocked(fetchWithCache)
-        .mock.calls.every(([, request]) => request?.signal === controller.signal),
-    ).toBe(true);
-  });
-
-  it('preserves successful moderation with an explicit signal', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue(reply('succeeded', 'safe'));
-    const explicitSignal = new AbortController().signal;
-    const provider = new ReplicateModerationProvider('owner/model', {
-      config: { apiKey: 'fixture' },
-    });
-    await expect(
-      provider.callModerationApi('Hello', 'World', undefined, { abortSignal: explicitSignal }),
-    ).resolves.toMatchObject({ flags: [] });
-    expect(vi.mocked(fetchWithCache).mock.calls[0][1]?.signal).toBe(explicitSignal);
-  });
-
-  it('reports transport failures as API errors rather than malformed moderation', async () => {
-    vi.mocked(fetchWithCache).mockRejectedValue(new Error('fixture transport failure'));
-    const provider = new ReplicateModerationProvider('owner/model', {
-      config: { apiKey: 'fixture' },
-    });
-    await expect(provider.callModerationApi('Hello', 'World')).resolves.toMatchObject({
-      error: 'API call error: Error: fixture transport failure',
-    });
-  });
-
-  it('preserves transport aborts through moderation parsing', async () => {
-    const error = new Error('transport aborted');
-    error.name = 'AbortError';
-    vi.mocked(fetchWithCache).mockRejectedValue(error);
-    const provider = new ReplicateModerationProvider('owner/model', {
-      config: { apiKey: 'fixture' },
-    });
-    await expect(provider.callModerationApi('Hello', 'World')).rejects.toBe(error);
-  });
-
-  it('identifies a rejected prediction call as an API failure', async () => {
-    const provider = new ReplicateModerationProvider('owner/model', {
-      config: { apiKey: 'fixture' },
-    });
-    vi.spyOn(provider, 'callApi').mockRejectedValue(new Error('fixture configuration failure'));
-    await expect(provider.callModerationApi('Hello', 'World')).resolves.toEqual({
-      error: 'API call error: Error: fixture configuration failure',
-    });
-  });
-
-  it('preserves moderation parsing on a successful signalled call', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue(reply('succeeded', 'unsafe\nS1,S2'));
-    const signal = new AbortController().signal;
-    const result = await new ReplicateModerationProvider('owner/model', {
-      config: { apiKey: 'fixture' },
-    }).callModerationApi('Hello', 'World', undefined, { abortSignal: signal });
-    expect(result.flags?.map((flag) => flag.code)).toEqual(['S1', 'S2']);
-    expect(vi.mocked(fetchWithCache).mock.calls[0][1]?.signal).toBe(signal);
+  it('retains an ordinary body failure and its cause', async () => {
+    const { body, result } = await reading();
+    const cause = new Error('broken body');
+    body.error(cause);
+    await expect(result).rejects.toMatchObject({ name: 'Error', cause });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

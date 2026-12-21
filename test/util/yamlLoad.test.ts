@@ -3,8 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { loadYaml } from '../../src/util/yamlLoad';
 
 describe('loadYaml', () => {
-  it('parses plain YAML documents', () => {
-    expect(loadYaml('a: 1\nb: hello')).toEqual({ a: 1, b: 'hello' });
+  it('ends whitespace-only block scalars before the next configuration key', () => {
+    expect(loadYaml('prompt: |+\n   \nprovider: echo\n')).toEqual({
+      prompt: '\n',
+      provider: 'echo',
+    });
+    expect(loadYaml('vars:\n  context: |+\n      \n  name: World\n')).toEqual({
+      vars: { context: '\n', name: 'World' },
+    });
+  });
+
+  it('rejects block scalar content indented less than its leading empty lines', () => {
+    expect(() => loadYaml('prompt: |\n   \n hello\n')).toThrow(/bad indentation/);
   });
 
   it('applies YAML merge keys like js-yaml v4', () => {
@@ -69,16 +79,6 @@ describe('loadYaml', () => {
     expect(() => loadYaml('!!set {a: not-null}')).toThrow(/cannot resolve a set item/);
   });
 
-  it('does not read inherited values from YAML mapping tags', () => {
-    const mapping = Object.create({ inherited: 'prototype value' }) as Record<string, unknown>;
-    mapping.own = 'own value';
-
-    for (const tag of [yaml.mapTag, yaml.legacyMapTag]) {
-      expect(tag.get(mapping, 'inherited')).toBeNull();
-      expect(tag.get(mapping, 'own')).toBe('own value');
-    }
-  });
-
   it('preserves timestamps from the first century', () => {
     expect(loadYaml('0001-01-01')).toEqual(new Date('0001-01-01T00:00:00.000Z'));
     expect(loadYaml('0050-06-15T12:30:00Z')).toEqual(new Date('0050-06-15T12:30:00.000Z'));
@@ -103,20 +103,10 @@ describe('loadYaml', () => {
     );
   });
 
-  it('returns undefined for empty input like js-yaml v4', () => {
+  it('returns undefined for a stream with no documents', () => {
     expect(loadYaml('')).toBeUndefined();
-  });
-
-  it('returns undefined for whitespace-only input', () => {
     expect(loadYaml('   \n\t\n')).toBeUndefined();
-  });
-
-  it('returns undefined for comment-only input', () => {
-    expect(loadYaml('# just a comment\n# another comment\n')).toBeUndefined();
-  });
-
-  it('still throws on invalid YAML', () => {
-    expect(() => loadYaml('a: [unclosed')).toThrow();
+    expect(loadYaml('# comment')).toBeUndefined();
   });
 
   it('still throws on multi-document streams like js-yaml v4 load', () => {

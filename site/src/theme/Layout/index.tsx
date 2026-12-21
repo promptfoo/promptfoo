@@ -4,18 +4,15 @@ import { useColorMode } from '@docusaurus/theme-common';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import EventsBanner from '@site/src/components/EventsBanner';
 import ForceLightTheme from '@site/src/components/ForceLightTheme';
-import { CartDrawer, CartProvider } from '@site/src/components/Store';
-import { useIsDocsPage, useIsEventDetailPage, useIsStorePage } from '@site/src/hooks/useIsDocsPage';
+import { CartDrawer } from '@site/src/components/Store/CartDrawer';
+import { CartProvider } from '@site/src/components/Store/CartProvider';
+import { useSupportsThemeChoice } from '@site/src/hooks/useSupportsThemeChoice';
 import OriginalLayout from '@theme-original/Layout';
 import type { Props } from '@theme/Layout';
 
-function StoreThemeProvider({
-  children,
-  forceLight,
-}: {
-  children: React.ReactNode;
-  forceLight: boolean;
-}) {
+type StoreThemeProviderProps = { children: React.ReactNode; forceLight: boolean };
+
+function StoreThemeProvider({ children, forceLight }: StoreThemeProviderProps) {
   const { colorMode } = useColorMode();
   // When ForceLightTheme is active the DOM is forced to light, but useColorMode
   // still returns the user's preference. Derive the effective mode so portaled
@@ -42,11 +39,7 @@ function StoreThemeProvider({
         components: {
           MuiButton: {
             styleOverrides: {
-              root: {
-                borderRadius: 8,
-                textTransform: 'none' as const,
-                fontWeight: 600,
-              },
+              root: { borderRadius: 8, textTransform: 'none' as const, fontWeight: 600 },
             },
           },
           MuiDialog: {
@@ -64,17 +57,13 @@ function StoreThemeProvider({
   return <ThemeProvider theme={theme}>{children}</ThemeProvider>;
 }
 
+type LayoutInnerProps = { children: React.ReactNode; shouldForceLight: boolean };
+
 /**
  * Inner component that renders inside OriginalLayout (and thus inside
  * Docusaurus's ColorModeProvider), so useColorMode is available.
  */
-function LayoutInner({
-  children,
-  shouldForceLight,
-}: {
-  children: React.ReactNode;
-  shouldForceLight: boolean;
-}) {
+function LayoutInner({ children, shouldForceLight }: LayoutInnerProps) {
   return (
     <StoreThemeProvider forceLight={shouldForceLight}>
       {shouldForceLight && <ForceLightTheme />}
@@ -85,10 +74,7 @@ function LayoutInner({
 }
 
 export default function Layout(props: Props): React.ReactElement {
-  const isDocsPage = useIsDocsPage();
-  const isEventDetailPage = useIsEventDetailPage();
-  const isStorePage = useIsStorePage();
-  const shouldForceLight = !isDocsPage && !isEventDetailPage && !isStorePage;
+  const shouldForceLight = !useSupportsThemeChoice();
 
   return (
     <CartProvider>

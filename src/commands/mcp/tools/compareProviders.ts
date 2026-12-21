@@ -56,7 +56,7 @@ export function registerCompareProvidersTool(server: McpServer) {
           return createToolResponse(
             'compare_providers',
             false,
-            { requestedProviders: providers },
+            undefined,
             `Failed to load all providers. Loaded ${apiProviders.length} out of ${providers.length}`,
           );
         }
@@ -73,6 +73,10 @@ export function registerCompareProvidersTool(server: McpServer) {
                 timeoutMs,
                 `Provider ${provider.id} test`,
               );
+
+              if (response.error) {
+                throw new Error(response.error);
+              }
 
               const providerEndTime = Date.now();
 
@@ -133,10 +137,7 @@ export function registerCompareProvidersTool(server: McpServer) {
           return createToolResponse(
             'compare_providers',
             false,
-            {
-              originalError: errorMessage,
-              suggestion: 'Check provider IDs and ensure all providers are properly configured',
-            },
+            undefined,
             'Failed to load one or more providers',
           );
         }

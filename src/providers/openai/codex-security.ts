@@ -4,6 +4,7 @@ import path from 'path';
 import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
+import manifest from '../../../package.json' with { type: 'json' };
 import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { providerRegistry } from '../providerRegistry';
 import {
@@ -39,7 +40,7 @@ export const CODEX_SECURITY_OPERATIONS = [
   'validation',
 ] as const;
 
-const MINIMUM_CODEX_SECURITY_SDK_VERSION = '0.1.31';
+const CODEX_SECURITY_SDK_VERSION_RANGE = manifest.peerDependencies['@openai/codex-security'];
 
 const ReasoningEffortSchema = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
@@ -126,6 +127,29 @@ interface ScanObservers {
   warnings: string[];
 }
 
+/**
+ * Preserve the SDK 0.1.31 credential masking at this provider's diagnostic boundary.
+ * Findings and model output are intentionally unaffected.
+ * Adapted from openai/codex-security sdk/typescript/src/errors.ts at npm-v0.1.31
+ * (Apache-2.0; see src/external/APACHE_LICENSE).
+ */
+function safeSdkDiagnostic(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const recognizableCredential =
+    /(?:\b(?:sk-(?:proj-)?|github_pat_|gh[pousr]_|npm_)\S+|\b(?:bearer|basic|token)(?:\s|%20|\+)+\S+|:\/\/[^\s/@]+@|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)/iu.test(
+      message,
+    );
+  const assignments = message.matchAll(
+    /(?<![\w%.-])[\w%.-]+(?:\\*["']|\]|%5d)*\s*(?:[:=]|%3[ad])/giu,
+  );
+  const sensitiveField = Array.from(assignments).some(([field]) =>
+    /(?:api(?:[_-]|%5f|%2d)?key|access(?:[_-]|%5f|%2d)?key|private(?:[_-]|%5f|%2d)?key|authorization|auth(?!or)|token|secret|credential|signature|sig(?=[^A-Za-z0-9]|value|data|token|secret|credential|password|header|field|id|key|$)|password|passwd)/iu.test(
+      field,
+    ),
+  );
+  return recognizableCredential || sensitiveField ? '[redacted]' : message;
+}
+
 function configError(error: z.ZodError): Error {
   const details = error.issues
     .map((issue) => `${issue.path.join('.') || 'config'}: ${issue.message}`)
@@ -147,6 +171,19 @@ function parseConfig(
   return parsed.data;
 }
 
+async function ensureScanHelperDefault(sdk: CodexSecurityModule): Promise<void> {
+  if (!semverSatisfies(sdk.VERSION, '>=0.3.0')) {
+    return;
+  }
+  // tsx unwraps this SDK's marked CommonJS helper before the SDK reads its
+  // default export to finalize a scan. Drop this adapter when our minimum
+  // supported SDK exports the helper without the __esModule marker.
+  const helper = await importModule(path.join(await sdk.bundledPluginRoot(), 'mcp/helpers.mjs'));
+  if (helper.__esModule === true && !('default' in helper)) {
+    Object.defineProperty(helper, 'default', { value: helper });
+  }
+}
+
 async function loadCodexSecurity(): Promise<CodexSecurityModule> {
   const basePaths = [path.resolve(getDirectory(), '..'), path.resolve(getDirectory(), '../..')];
   const visitedEntryPoints = new Set<string>();
@@ -163,17 +200,17 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     try {
       const module = (await importModule(entryPoint)) as CodexSecurityModule;
       const version = typeof module.VERSION === 'string' ? module.VERSION : 'unknown';
-      if (!semverSatisfies(version, `>=${MINIMUM_CODEX_SECURITY_SDK_VERSION}`)) {
+      if (!semverSatisfies(version, CODEX_SECURITY_SDK_VERSION_RANGE)) {
         incompatibleVersions.add(version);
         logger.warn(
-          `[CodexSecurity] Ignoring @openai/codex-security ${version}; version ${MINIMUM_CODEX_SECURITY_SDK_VERSION} or newer is required for updated plugin archive extraction, finding validation, and deep-scan usage accounting.`,
+          `[CodexSecurity] Ignoring @openai/codex-security ${version}; supported versions are ${CODEX_SECURITY_SDK_VERSION_RANGE}.`,
         );
         continue;
       }
 
       return module;
     } catch (error) {
-      logger.debug('[CodexSecurity] Failed to load SDK', { error });
+      logger.debug('[CodexSecurity] Failed to load SDK', { error: safeSdkDiagnostic(error) });
       importFailed = true;
     }
   }
@@ -182,9 +219,10 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     throw new Error(
       dedent`Failed to load @openai/codex-security.
 
-      Promptfoo and the SDK require a supported even-numbered Node.js release: ^22.22.0, ^24.0.0, or ^26.0.0.
+      Promptfoo and the SDK require a supported even-numbered Node.js release: ^22.22.2, ^24.15.0, or ^26.0.0.
       Reinstall them together with:
-        npm install promptfoo @openai/codex-security
+        npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
+      If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
 
       See https://www.promptfoo.dev/docs/providers/openai-codex-security/`,
     );
@@ -194,9 +232,10 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     throw new Error(
       dedent`The installed @openai/codex-security package is incompatible (${Array.from(incompatibleVersions).join(', ')}).
 
-      Version ${MINIMUM_CODEX_SECURITY_SDK_VERSION} or newer is required for updated plugin archive extraction, finding validation, and accurate deep-worker cost tracking.
+      Supported versions are ${CODEX_SECURITY_SDK_VERSION_RANGE}.
       Install the compatible SDK alongside Promptfoo with:
-        npm install promptfoo @openai/codex-security@^${MINIMUM_CODEX_SECURITY_SDK_VERSION}
+        npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
+      If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
 
       See https://www.promptfoo.dev/docs/providers/openai-codex-security/`,
     );
@@ -206,9 +245,10 @@ async function loadCodexSecurity(): Promise<CodexSecurityModule> {
     dedent`The @openai/codex-security package is required but not installed.
 
     Install it alongside Promptfoo with:
-      npm install promptfoo @openai/codex-security
+      npm install promptfoo "@openai/codex-security@${CODEX_SECURITY_SDK_VERSION_RANGE}"
+    If Promptfoo is installed globally with npm, add -g to that command. With pnpm, Yarn or Bun, use its global install instead.
 
-    Requires Node.js ^22.22.0, ^24.0.0, or ^26.0.0.
+    Requires Node.js ^22.22.2, ^24.15.0, or ^26.0.0.
     See https://www.promptfoo.dev/docs/providers/openai-codex-security/`,
   );
 }
@@ -260,6 +300,8 @@ function getTokenUsage(result?: ScanResult, observedCost?: ScanCost): TokenUsage
 }
 
 export class OpenAICodexSecurityProvider implements ApiProvider {
+  private cleanupGeneration = 0;
+
   readonly config: OpenAICodexSecurityConfig;
   readonly env?: EnvOverrides;
 
@@ -288,22 +330,22 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
   }
 
   async cleanup(): Promise<void> {
+    this.cleanupGeneration++;
+    providerRegistry.unregister(this);
     const clients = Array.from(this.activeClients);
     this.activeClients.clear();
     const results = await Promise.allSettled(clients.map((client) => client.close()));
     for (const result of results) {
       if (result.status === 'rejected') {
-        logger.warn('[CodexSecurity] Error while closing SDK client', { error: result.reason });
+        logger.warn('[CodexSecurity] Error while closing SDK client', {
+          error: safeSdkDiagnostic(result.reason),
+        });
       }
     }
   }
 
   async shutdown(): Promise<void> {
-    try {
-      await this.cleanup();
-    } finally {
-      providerRegistry.unregister(this);
-    }
+    await this.cleanup();
   }
 
   async callApi(
@@ -311,6 +353,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
     context?: CallApiContextParams,
     callOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const cleanupGeneration = this.cleanupGeneration;
     const observers: ScanObservers = { warnings: [] };
 
     try {
@@ -340,6 +383,12 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       }
 
       const module = await loadCodexSecurity();
+      if (operation !== 'validation') {
+        await ensureScanHelperDefault(module);
+      }
+      if (cleanupGeneration !== this.cleanupGeneration) {
+        return { error: 'Codex Security operation was interrupted by cleanup.' };
+      }
       const effort = config.model_reasoning_effort ?? config.reasoning_effort;
       const codexOverrides = {
         ...config.codex_overrides,
@@ -356,6 +405,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
           : {}),
         ...(Object.keys(codexOverrides).length > 0 ? { codexOverrides } : {}),
       });
+      providerRegistry.register(this);
       this.activeClients.add(client);
 
       try {
@@ -374,11 +424,14 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
           callOptions,
         );
       } finally {
-        this.activeClients.delete(client);
-        try {
-          await client.close();
-        } catch (error) {
-          logger.warn('[CodexSecurity] Error while closing SDK client', { error });
+        if (this.activeClients.delete(client)) {
+          try {
+            await client.close();
+          } catch (error) {
+            logger.warn('[CodexSecurity] Error while closing SDK client', {
+              error: safeSdkDiagnostic(error),
+            });
+          }
         }
       }
     } catch (error) {
@@ -386,7 +439,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       const tokenUsage = observedCost ? getTokenUsage(undefined, observedCost) : undefined;
 
       return {
-        error: `Codex Security operation failed: ${error instanceof Error ? error.message : String(error)}`,
+        error: `Codex Security operation failed: ${safeSdkDiagnostic(error)}`,
         ...(observedCost ? { cost: observedCost.estimatedUsd } : {}),
         ...(tokenUsage ? { tokenUsage } : {}),
       };
@@ -499,7 +552,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
         observers.progress = progress;
       },
       onWarning: (warning) => {
-        observers.warnings.push(warning);
+        observers.warnings.push(safeSdkDiagnostic(warning));
       },
     };
   }
@@ -539,6 +592,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
     const findings = Array.isArray(result.findings?.findings) ? result.findings.findings : [];
     const model = result.turnResult?.model ?? cost?.model ?? config.model;
     const raw = result.toJSON();
+    const coverage = 'coverage' in result ? result.coverage : undefined;
 
     return {
       output: JSON.stringify(raw),
@@ -557,11 +611,17 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
           ? { reasoningEffort: config.model_reasoning_effort ?? config.reasoning_effort }
           : {}),
         findingsCount: findings.length,
-        coverage: result.coverage,
+        ...(coverage
+          ? {
+              coverage,
+              coveragePath: 'coveragePath' in result ? result.coveragePath : undefined,
+            }
+          : {}),
+        ...(raw.review ? { review: raw.review } : {}),
         scanDir: result.scanDir,
         reportPath: result.reportPath,
+        manifestPath: result.manifestPath,
         findingsPath: result.findingsPath,
-        coveragePath: result.coveragePath,
         ...(result.sarifPath ? { sarifPath: result.sarifPath } : {}),
         pluginVersion: result.pluginVersion,
         sdkVersion: module.VERSION,

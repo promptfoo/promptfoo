@@ -10,8 +10,9 @@ import * as yaml from 'js-yaml';
 import { CheckCircle, Copy, Download } from 'lucide-react';
 import { DownloadFormat, downloadBlob, useDownloadEval } from '../../../hooks/useDownloadEval';
 import { useToast } from '../../../hooks/useToast';
+import { toPortableConfig } from '../../../utils/portableConfig';
 import { useTableStore as useResultsViewStore } from './store';
-import type { UnifiedConfig } from '@promptfoo/types';
+import type { EvaluateTableRow, UnifiedConfig } from '@promptfoo/types';
 
 interface DownloadMenuItemProps {
   onClick: () => void;
@@ -74,6 +75,10 @@ interface DownloadDialogProps {
   onClose: () => void;
 }
 
+function hasFailedOutput(row: EvaluateTableRow): boolean {
+  return row.outputs.some((output) => output?.pass === false);
+}
+
 /**
  * Dialog that lets users export evaluation data (configuration files, table exports, and advanced formats),
  * copy related CLI commands, and track downloaded files.
@@ -84,18 +89,9 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
   const { showToast } = useToast();
 
   // Use the new hooks for CSV and JSON downloads
-  const { download: downloadCsvApi, isLoading: isLoadingCsv } = useDownloadEval(
-    DownloadFormat.CSV,
-    {
-      onSuccess: (fileName) => setDownloadedFiles((prev) => new Set([...prev, fileName])),
-    },
-  );
+  const { download: downloadCsvApi, isLoading: isLoadingCsv } = useDownloadEval(DownloadFormat.CSV);
   const { download: downloadJsonApi, isLoading: isLoadingJson } = useDownloadEval(
     DownloadFormat.JSON,
-
-    {
-      onSuccess: (fileName) => setDownloadedFiles((prev) => new Set([...prev, fileName])),
-    },
   );
 
   const openDownloadDialog = (blob: Blob, downloadName: string) => {
@@ -137,7 +133,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     const schemaLine = '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json\n';
 
     // Clean top-level empty properties
-    const cleanConfig = removeEmpty(configToDownload);
+    const cleanConfig = removeEmpty(toPortableConfig(configToDownload));
 
     // Convert to YAML
     const configData = yaml.dump(cleanConfig, options);
@@ -177,9 +173,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     }
 
     // Find the failed tests
-    const failedTests = table.body
-      .filter((row) => row.outputs.some((output) => !output?.pass))
-      .map((row) => row.test);
+    const failedTests = table.body.filter(hasFailedOutput).map((row) => row.test);
 
     if (failedTests.length === 0) {
       showToast('No failed tests found', 'info');
@@ -221,25 +215,13 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     handleClose();
   };
 
-  const downloadTable = async () => {
+  const downloadResults = async (download: (evalId: string) => Promise<void>) => {
     if (!evalId) {
       showToast('No evaluation ID', 'error');
       return;
     }
     try {
-      await downloadJsonApi(evalId);
-    } catch {
-      // Error is already handled by the hook
-    }
-  };
-
-  const downloadCsv = async () => {
-    if (!evalId) {
-      showToast('No evaluation ID', 'error');
-      return;
-    }
-    try {
-      await downloadCsvApi(evalId);
+      await download(evalId);
     } catch {
       // Error is already handled by the hook
     }
@@ -358,11 +340,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
                     onClick={downloadFailedTestsConfig}
                     variant="outline"
                     className="w-full mb-2"
-                    disabled={
-                      !table ||
-                      !table.body ||
-                      table.body.every((row) => row.outputs.every((output) => output?.pass))
-                    }
+                    disabled={!table?.body?.some(hasFailedOutput)}
                   >
                     <Download className="size-4 mr-2" />
                     Download Failed Tests
@@ -390,7 +368,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Button
-                  onClick={downloadCsv}
+                  onClick={() => downloadResults(downloadCsvApi)}
                   variant="outline"
                   className="h-12"
                   disabled={isLoadingCsv}
@@ -400,7 +378,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
                 </Button>
 
                 <Button
-                  onClick={downloadTable}
+                  onClick={() => downloadResults(downloadJsonApi)}
                   variant="outline"
                   className="h-12"
                   disabled={isLoadingJson}

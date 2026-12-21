@@ -1,1744 +1,645 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCache, isCacheEnabled, withCacheEnabled } from '../../src/cache';
+import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadApiProvider } from '../../src/providers/index';
 import { OpenRouterProvider } from '../../src/providers/openrouter';
-import * as fetchModule from '../../src/util/fetch/index';
+import { scheduledCalls } from '../scheduler/scheduledCalls';
 import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withCompletedCache } from './openai/shared';
 
-const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
+const fetch = mockHttp('OPENROUTER_');
+const request = () => fetch.mock.lastCall![0];
+const model = 'google/gemini-2.5-pro';
+const tokenCounts = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
+const fn = { name: 'get_weather', arguments: '{"city":"London"}' };
+const tool = { id: 'call_1', type: 'function', function: fn };
+const completion = { choices: [{ message: { content: 'Complete' }, finish_reason: 'stop' }] };
 
-vi.mock('../../src/util', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    maybeLoadFromExternalFile: vi.fn((x) => x),
-    renderVarsInObject: vi.fn((x) => x),
+function provider(config: Record<string, unknown> = {}, name = model) {
+  return new OpenRouterProvider(name, { config });
+}
+
+function reply(body: unknown, init?: ResponseInit) {
+  fetch.mockResolvedValueOnce(Response.json(body, init));
+}
+
+aroundEach(withCompletedCache);
+beforeEach(() =>
+  mockProcessEnv({
+    OPENROUTER_API_KEY: 'router-key',
+    CUSTOM_OPENROUTER_KEY: 'custom-key',
+    OPENAI_API_KEY: 'unrelated-key',
+    OPENAI_API_HOST: 'unrelated.example.test',
+  }),
+);
+
+describe('OpenRouter requests', () => {
+  it('uses the gateway host and key when the overrides are empty', async () => {
+    reply(completion);
+    await provider({ apiKeyEnvar: '', apiBaseUrl: '' }).callApi('Hello');
+    expect(request().url).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(request().headers.get('authorization')).toBe('Bearer router-key');
+  });
+
+  it('loads a routed model and bills its response through a custom gateway', async () => {
+    const model = 'anthropic/claude-opus-4.7:extended';
+    const apiBaseUrl = 'https://proxy.example.com/openrouter/v1///?api-version=2026-08-18';
+    const routing = {
+      route: 'fallback',
+      transforms: ['strip-xml-tags'],
+      models: [model, 'anthropic/claude-sonnet-4.6'],
+      provider: { order: ['google', 'anthropic'] },
+    };
+    const instance = await loadApiProvider('openrouter:' + model, {
+      options: { config: { apiBaseUrl, apiKeyEnvar: 'CUSTOM_OPENROUTER_KEY', ...routing } },
+    });
+    reply({ ...completion, usage: { ...tokenCounts, cost: 0.25 } });
+    expect(await instance.callApi('Hello')).toMatchObject({
+      output: 'Complete',
+      finishReason: 'stop',
+      tokenUsage: { prompt: 10, completion: 20, total: 30, numRequests: 1 },
+      cost: 0.25,
+    });
+    expect(request().url).toBe(
+      'https://proxy.example.com/openrouter/v1/chat/completions?api-version=2026-08-18',
+    );
+    expect(request().method).toBe('POST');
+    expect(request().headers.get('authorization')).toBe('Bearer custom-key');
+    expect(await request().json()).toMatchObject({ model, ...routing });
+    expect(instance.id()).toBe('openrouter:' + model);
+    expect(instance.config.apiBaseUrl).toBe(apiBaseUrl);
+  });
+
+  const env = {
+    OPENROUTER_API_KEY: 'scoped-router-key',
+    CUSTOM_OPENROUTER_KEY: 'scoped-custom-key',
+    OPENAI_API_KEY: 'selected-openai-key',
   };
+
+  it.each([
+    [undefined, 'scoped-router-key'],
+    ['CUSTOM_OPENROUTER_KEY', 'scoped-custom-key'],
+    ['OPENAI_API_KEY', 'selected-openai-key'],
+  ])('sends the scoped credential for %s', async (apiKeyEnvar, expected) => {
+    reply(completion);
+    const instance = await loadApiProvider('openrouter:' + model, {
+      options: { config: { apiKeyEnvar, apiBaseUrl: 'https://proxy.example.com/v1/' }, env },
+    });
+    await instance.callApi('Hello');
+    expect(request().url).toBe('https://proxy.example.com/v1/chat/completions');
+    expect(request().headers.get('authorization')).toBe('Bearer ' + expected);
+  });
+
+  it('sends the inline key in preference to the selected key and redacts it in saved configuration', async () => {
+    const config = { apiKey: 'inline-key', apiKeyEnvar: 'CUSTOM_OPENROUTER_KEY', temperature: 0.7 };
+    const instance = new OpenRouterProvider(model, { config, env });
+    reply(completion);
+    await instance.callApi('Hello');
+    expect(request().headers.get('authorization')).toBe('Bearer inline-key');
+    const saved = JSON.stringify(instance);
+    expect(saved).not.toContain('inline-key');
+    expect(JSON.parse(saved)).toMatchObject({
+      provider: 'openrouter',
+      model,
+      config: {
+        apiKeyEnvar: 'CUSTOM_OPENROUTER_KEY',
+        temperature: 0.7,
+        apiBaseUrl: 'https://openrouter.ai/api/v1',
+      },
+    });
+  });
+
+  it.each([undefined, 'CUSTOM_OPENROUTER_KEY'])(
+    'does not select an unrelated credential when %s is absent',
+    (apiKeyEnvar) => {
+      const key = apiKeyEnvar ?? 'OPENROUTER_API_KEY';
+      mockProcessEnv({ [key]: undefined });
+      const instance = new OpenRouterProvider(model, {
+        config: { apiKeyEnvar },
+        env: { ...env, [key]: undefined },
+      });
+      expect(instance.getApiKey()).toBeUndefined();
+    },
+  );
 });
 
-vi.mock('../../src/util/fetch/index');
+describe('OpenRouter completions', () => {
+  const text = [{ type: 'text', text: 'Hello' }];
+  const content = [
+    ...text,
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+  ];
+  const customTool = {
+    id: 'call_custom',
+    type: 'custom',
+    custom: { name: 'shell', input: 'echo hello' },
+  };
+  const namedTool = { id: 'call_2', function: fn };
+  const thinking = { content: 'Answer', reasoning: 'Checking' };
+  const schema = {
+    response_format: {
+      type: 'json_schema',
+      json_schema: { name: 'answer', schema: { type: 'object' } },
+    },
+  };
+  const json = '{"answer":42}';
 
-describe('OpenRouter', () => {
-  const mockedFetchWithRetries = vi.mocked(fetchModule.fetchWithRetries);
-
-  afterEach(async () => {
-    await clearCache();
-    vi.clearAllMocks();
+  it.each([
+    ['default thinking', thinking, {}, 'Thinking: Checking\n\nAnswer'],
+    ['hidden thinking', thinking, { showThinking: false }, 'Answer'],
+    ['empty thinking', { content: 'Answer', reasoning: '' }, {}, 'Answer'],
+    ['thinking alone', { reasoning: 'Checking' }, {}, 'Checking'],
+    ['hidden thinking alone', { reasoning: 'Checking' }, { showThinking: false }, ''],
+    ['text in a content array', { content: text }, {}, text],
+    ['mixed text and image', { content }, {}, content],
+    [
+      'legacy function with blank content',
+      { content: '   ', reasoning: 'Checking', function_call: fn },
+      { showThinking: false },
+      fn,
+    ],
+    [
+      'tool with blank content',
+      { content: '   ', reasoning: 'Checking', tool_calls: [tool] },
+      {},
+      [tool],
+    ],
+    ['custom tool input', { tool_calls: [customTool] }, {}, [customTool]],
+    ['tool without type', { content: null, tool_calls: [namedTool] }, {}, [namedTool]],
+    [
+      'schema output with thinking',
+      { content: json, reasoning: 'Checking' },
+      schema,
+      { answer: 42 },
+    ],
+    ['schema output', { content: json }, schema, { answer: 42 }],
+    ['invalid JSON', { content: 'broken {' }, schema, 'broken {'],
+    ['JSON without a schema', { content: json }, {}, json],
+  ] as const)('returns %s', async (_name, message, config, output) => {
+    reply({ choices: [{ message }] });
+    expect((await provider(config).callApi('Hello')).output).toEqual(output);
   });
 
-  describe('credential selection', () => {
-    let restoreEnv: () => void;
-
-    beforeEach(() => {
-      restoreEnv = mockProcessEnv({
-        OPENROUTER_API_KEY: 'process-router-key',
-        CUSTOM_OPENROUTER_KEY: 'process-custom-key',
-        OPENAI_API_KEY: 'unrelated-openai-key',
-      });
-      mockedFetchWithRetries.mockReset();
-    });
-
-    afterEach(() => {
-      restoreEnv();
-      mockedFetchWithRetries.mockReset();
-    });
-
-    it.each([
-      [undefined, undefined, 'scoped-router-key'],
-      ['CUSTOM_OPENROUTER_KEY', undefined, 'scoped-custom-key'],
-      ['OPENAI_API_KEY', undefined, 'selected-openai-key'],
-      ['CUSTOM_OPENROUTER_KEY', 'explicit-key', 'explicit-key'],
-    ])('sends the selected credential (%s, %s)', async (apiKeyEnvar, apiKey, expectedKey) => {
-      mockedFetchWithRetries.mockResolvedValueOnce(
-        Response.json({ choices: [{ message: { content: 'Hello' } }], usage: { cost: 0.25 } }),
-      );
-      const provider = new OpenRouterProvider('fixture/model', {
-        config: { apiKeyEnvar, apiKey, apiBaseUrl: 'https://proxy.example.com/v1' },
-        env: {
-          OPENROUTER_API_KEY: 'scoped-router-key',
-          CUSTOM_OPENROUTER_KEY: 'scoped-custom-key',
-          OPENAI_API_KEY: 'selected-openai-key',
-        },
-      });
-
-      expect(await provider.callApi('Hello')).toMatchObject({ output: 'Hello', cost: 0.25 });
-      expect(mockedFetchWithRetries).toHaveBeenCalledWith(
-        'https://proxy.example.com/v1/chat/completions',
-        expect.objectContaining({
-          headers: expect.objectContaining({ Authorization: `Bearer ${expectedKey}` }),
-        }),
-        expect.any(Number),
-        undefined,
-      );
-    });
-
-    it.each([undefined, 'CUSTOM_OPENROUTER_KEY'])(
-      'leaves a missing selected credential unavailable (%s)',
-      (apiKeyEnvar) => {
-        mockProcessEnv({ OPENROUTER_API_KEY: undefined, CUSTOM_OPENROUTER_KEY: undefined });
-        const provider = new OpenRouterProvider('fixture/model', {
-          config: { apiKeyEnvar },
-          env: {
-            OPENAI_API_KEY: 'unrelated-scoped-openai-key',
-            OPENROUTER_API_KEY: apiKeyEnvar ? 'nonselected-router-key' : undefined,
-          },
-        });
-        expect(provider.getApiKey()).toBeUndefined();
-      },
-    );
+  it('shows thinking for non-Gemini models too', async () => {
+    reply({ choices: [{ message: thinking }] });
+    const response = await provider({}, 'anthropic/claude-opus-4.7').callApi('Hello');
+    expect(response.output).toBe('Thinking: Checking\n\nAnswer');
   });
 
-  describe('OpenRouterProvider', () => {
-    const provider = new OpenRouterProvider('google/gemini-2.5-pro', {});
+  it.each([true, false])(
+    'prioritizes Qwen tool calls over concurrent text and reasoning (showThinking=%s)',
+    async (showThinking) => {
+      reply({ choices: [{ message: { ...thinking, tool_calls: [tool] } }] });
+      const response = await provider(
+        { showThinking },
+        'qwen/qwen3-235b-a22b-thinking-2507',
+      ).callApi('Hello');
+      expect(response.output).toEqual([tool]);
+    },
+  );
 
-    it('should initialize with correct model name', () => {
-      expect(provider.modelName).toBe('google/gemini-2.5-pro');
-    });
-
-    it('should return correct id', () => {
-      expect(provider.id()).toBe('openrouter:google/gemini-2.5-pro');
-    });
-
-    it('should return correct string representation', () => {
-      expect(provider.toString()).toBe('[OpenRouter Provider google/gemini-2.5-pro]');
-    });
-
-    it('should serialize to JSON correctly', () => {
-      const provider = new OpenRouterProvider('google/gemini-2.5-pro', {
-        config: {
-          temperature: 0.7,
-          max_tokens: 100,
-        },
+  it.each([
+    [{ refusal: 'Cannot comply' }, 'stop', 'Cannot comply'],
+    [{ content: null }, 'content_filter', 'Content filtered by the model provider.'],
+    [{ content, refusal: 'Stopped' }, 'content_filter', content],
+  ] as const)(
+    'flags refusals and preserves partial output (%j)',
+    async (message, finishReason, output) => {
+      reply({ choices: [{ message, finish_reason: finishReason }], usage: { cost: 0.03 } });
+      expect(await provider().callApi('Hello')).toMatchObject({
+        output,
+        finishReason,
+        isRefusal: true,
+        guardrails: { flagged: true },
+        cost: 0.03,
+        metadata: { openrouter: { accountCharge: 0.03 } },
       });
+    },
+  );
 
-      expect(provider.toJSON()).toEqual({
-        provider: 'openrouter',
-        model: 'google/gemini-2.5-pro',
-        config: {
-          temperature: 0.7,
-          max_tokens: 100,
-          apiKeyEnvar: 'OPENROUTER_API_KEY',
-          apiBaseUrl: OPENROUTER_API_BASE,
-          passthrough: {},
-        },
-      });
-    });
-
-    it('should preserve custom apiBaseUrl and apiKeyEnvar overrides', () => {
-      const restoreEnv = mockProcessEnv({ CUSTOM_OPENROUTER_KEY: 'custom-test-key' });
-
-      try {
-        const provider = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: {
-            apiBaseUrl: 'https://proxy.example.com/openrouter/api/v1',
-            apiKeyEnvar: 'CUSTOM_OPENROUTER_KEY',
-          },
-        });
-
-        expect(provider.config.apiBaseUrl).toBe('https://proxy.example.com/openrouter/api/v1');
-        expect(provider.config.apiKeyEnvar).toBe('CUSTOM_OPENROUTER_KEY');
-        expect(provider.getApiKey()).toBe('custom-test-key');
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('should fall back to the default apiBaseUrl and apiKeyEnvar when none are configured', () => {
-      const provider = new OpenRouterProvider('google/gemini-2.5-pro', {});
-
-      expect(provider.config.apiBaseUrl).toBe(OPENROUTER_API_BASE);
-      expect(provider.config.apiKeyEnvar).toBe('OPENROUTER_API_KEY');
-    });
-
-    it('should fall back to the default when apiBaseUrl or apiKeyEnvar is an empty string', () => {
-      const provider = new OpenRouterProvider('google/gemini-2.5-pro', {
-        config: {
-          apiBaseUrl: '',
-          apiKeyEnvar: '',
-        },
-      });
-
-      expect(provider.config.apiBaseUrl).toBe(OPENROUTER_API_BASE);
-      expect(provider.config.apiKeyEnvar).toBe('OPENROUTER_API_KEY');
-    });
-
-    it('should call the configured apiBaseUrl instead of the default OpenRouter host', async () => {
-      const restoreEnv = mockProcessEnv({ CUSTOM_OPENROUTER_KEY: 'custom-test-key' });
-
-      try {
-        const customApiBaseUrl = 'https://proxy.example.com/openrouter/api/v1';
-        const provider = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: {
-            apiBaseUrl: customApiBaseUrl,
-            apiKeyEnvar: 'CUSTOM_OPENROUTER_KEY',
-          },
-        });
-
-        const response = new Response(
-          JSON.stringify({
-            choices: [{ message: { content: 'Test output' }, finish_reason: 'stop' }],
-            usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-          }),
+  it.each([
+    [undefined, 'wav', 1730000000],
+    ['mp3', 'mp3', undefined],
+  ] as const)(
+    'normalizes audio-only messages (requested format %s)',
+    async (requested, format, expiresAt) => {
+      const audio = { id: 'audio-1', data: 'UklGRg==', transcript: 'Hello there' };
+      reply({
+        choices: [
           {
-            status: 200,
-            statusText: 'OK',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
+            message: { content: null, audio: { ...audio, expires_at: expiresAt } },
+            finish_reason: 'stop',
           },
-        );
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
+        ],
+        usage: { cost: 0.03 },
+      });
+      const config = requested ? { audio: { voice: 'alloy', format: requested } } : {};
+      const response = await provider(config, 'openai/gpt-4o-audio-preview').callApi('Hello');
+      expect(response).toMatchObject({
+        output: 'Hello there',
+        finishReason: 'stop',
+        cost: 0.03,
+        metadata: { openrouter: { accountCharge: 0.03 } },
+      });
+      expect(response.audio).toEqual({ ...audio, expiresAt, format });
+    },
+  );
+});
 
-        await provider.callApi('Test prompt');
+const missing = 'Malformed response data: expected choices[0].message';
+const unusable = 'Malformed response data: unusable choices[0].message';
+const diagnostic = 'PRIVATE_DIAGNOSTIC_' + 'x'.repeat(10_000);
+function choiceError(code: string | number, message: string, metadata?: Record<string, string>) {
+  return {
+    choices: [
+      {
+        message: { content: 'partial output' },
+        finish_reason: 'error',
+        error: { code, message, metadata },
+      },
+    ],
+  };
+}
 
-        const [url, init] = mockedFetchWithRetries.mock.calls[0] ?? [];
-        expect(url).toBe(`${customApiBaseUrl}/chat/completions`);
-        expect((init as RequestInit | undefined)?.headers).toMatchObject({
-          Authorization: 'Bearer custom-test-key',
-        });
-      } finally {
-        restoreEnv();
-      }
+describe('malformed OpenRouter responses', () => {
+  it.each([
+    [null, 'Malformed response data: null'],
+    [{}, missing],
+    [{ choices: { 0: { message: { content: 'wrong shape' } } } }, missing],
+    [{ choices: [null] }, missing],
+    [{ choices: [{ message: null }] }, missing],
+    [
+      { choices: [{ message: {} }, { message: { content: 'must not bypass first choice' } }] },
+      unusable,
+    ],
+  ] as const)('rejects malformed envelopes (%j)', async (body, error) => {
+    reply(body);
+    const result = await provider().callApi('Hello');
+    expect(result).toMatchObject({ error, cached: false, tokenUsage: { numRequests: 1 } });
+    expect(result.output).toBeUndefined();
+  });
+
+  it.each([
+    'wrong shape',
+    { content: 42 },
+    { content: null },
+    { content: null, audio: {} },
+    { content: '' },
+    { content: '   ' },
+    { content: [] },
+    { content: [{ type: 'text' }] },
+    { content: { private: 'secret' }, reasoning: 'Checking' },
+    { content: 'partial', function_call: { name: 42, arguments: '{}' } },
+    { content: 'partial', function_call: { name: 'lookup' } },
+    { content: 'partial', tool_calls: [tool, null] },
+    { tool_calls: [{ type: 'function', function: fn }] },
+    { tool_calls: [{ id: 'call_custom', type: 'custom', custom: { name: 'shell' } }] },
+  ])('rejects an unusable message (%j)', async (message) => {
+    reply({ choices: [{ message }] });
+    const result = await provider().callApi('Hello');
+    expect(result.error).toBe(unusable);
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage).toEqual({ numRequests: 1 });
+  });
+
+  it.each([
+    ['empty choices', { choices: [], private: diagnostic }, missing, undefined],
+    [
+      'invalid structured part',
+      { choices: [{ message: { content: [{ type: 'text', text: diagnostic }, null] } }] },
+      unusable,
+      undefined,
+    ],
+    [
+      'error finish reason',
+      { choices: [{ message: { content: 'partial' }, finish_reason: 'error' }] },
+      'API error: OpenRouter provider returned a generation error',
+      'error',
+    ],
+  ] as const)(
+    'evicts %s and preserves accounting on the failed attempt',
+    async (_name, body, error, finishReason) => {
+      reply({ ...body, usage: { total_tokens: 5, prompt_tokens: 3, completion_tokens: 2 } });
+      reply(completion);
+      const instance = provider({ inputCost: 0.001, outputCost: 0.002 });
+      const failed = await instance.callApi('Hello');
+      expect(failed).toMatchObject({
+        error,
+        cached: false,
+        cost: 0.007,
+        tokenUsage: { total: 5, prompt: 3, completion: 2, numRequests: 1 },
+      });
+      expect(failed.output).toBeUndefined();
+      expect(failed.finishReason).toBe(finishReason);
+      expect(JSON.stringify(failed)).not.toContain('PRIVATE_DIAGNOSTIC');
+      expect(await instance.callApi('Hello')).toMatchObject({
+        output: 'Complete',
+        cached: false,
+      });
+      expect(await instance.callApi('Hello')).toMatchObject({ output: 'Complete', cached: true });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('bounds malformed usage without discarding valid completion tokens', async () => {
+    reply({
+      ...completion,
+      usage: {
+        total_tokens: { private: 'must-not-appear' },
+        prompt_tokens: -1,
+        completion_tokens: 2,
+        cost: 'free',
+      },
     });
+    const result = await provider().callApi('Hello');
+    expect(result.output).toBe('Complete');
+    expect(result.tokenUsage).toMatchObject({ completion: 2, numRequests: 1 });
+    expect(result.cost).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('must-not-appear');
+  });
+});
 
-    it('should call the default OpenRouter host when no apiBaseUrl override is configured', async () => {
-      const restoreEnv = mockProcessEnv({ OPENROUTER_API_KEY: 'default-test-key' });
+describe('OpenRouter choice errors inside HTTP 200 responses', () => {
+  const { invoke } = scheduledCalls();
 
-      try {
-        const provider = new OpenRouterProvider('google/gemini-2.5-pro', {});
-
-        const response = new Response(
-          JSON.stringify({
-            choices: [{ message: { content: 'Default host output' }, finish_reason: 'stop' }],
-            usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-          }),
-          {
-            status: 200,
-            statusText: 'OK',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
-          },
-        );
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await provider.callApi('Test prompt');
-
-        const [url, init] = mockedFetchWithRetries.mock.calls[0] ?? [];
-        expect(url).toBe(`${OPENROUTER_API_BASE}/chat/completions`);
-        expect((init as RequestInit | undefined)?.headers).toMatchObject({
-          Authorization: 'Bearer default-test-key',
+  it.each([
+    [429, { total: 10, prompt: 7, completion: 3, numRequests: 1 }, 0.013],
+    [503, { total: 15, prompt: 10, completion: 5, numRequests: 2 }, 0.02],
+  ] as const)(
+    'honors Retry-After for a choice-level %i and bills the recovered response',
+    async (code, tokenUsage, cost) => {
+      const start = Date.now();
+      let retriedAt = start;
+      reply(
+        {
+          ...choiceError(code, 'private-diagnostic'),
+          usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+        },
+        { headers: { 'retry-after': '12' } },
+      );
+      fetch.mockImplementationOnce(async () => {
+        retriedAt = Date.now();
+        return Response.json({
+          ...completion,
+          usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
         });
-      } finally {
-        restoreEnv();
-      }
-    });
+      });
+      const instance = provider({ maxRetries: 1, inputCost: 0.001, outputCost: 0.002 });
+      const result = await invoke(instance, { cached: true });
+      expect(result).toMatchObject({ output: 'Complete', tokenUsage });
+      expect(result.cost).toBeCloseTo(cost, 8);
+      expect(retriedAt - start).toBeGreaterThanOrEqual(12_000);
+      expect(JSON.stringify(result)).not.toContain('private-diagnostic');
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
 
-    it.each([
-      {
-        apiBaseUrl: 'https://proxy.example.com/openrouter/api/v1/',
-        expectedUrl: 'https://proxy.example.com/openrouter/api/v1/chat/completions',
-      },
-      {
-        apiBaseUrl: 'https://proxy.example.com/openrouter/api/v1///',
-        expectedUrl: 'https://proxy.example.com/openrouter/api/v1/chat/completions',
-      },
-      {
-        apiBaseUrl: 'https://proxy.example.com/openrouter/api/v1/?api-version=2026-08-18',
-        expectedUrl:
-          'https://proxy.example.com/openrouter/api/v1/chat/completions?api-version=2026-08-18',
-      },
-    ])(
-      'should normalize the request URL for apiBaseUrl $apiBaseUrl',
-      async ({ apiBaseUrl, expectedUrl }) => {
-        const restoreEnv = mockProcessEnv({ OPENROUTER_API_KEY: 'test-key' });
-
-        try {
-          const provider = new OpenRouterProvider('google/gemini-2.5-pro', {
-            config: {
-              apiBaseUrl,
-            },
-          });
-
-          const response = new Response(
-            JSON.stringify({
-              choices: [{ message: { content: 'Test output' }, finish_reason: 'stop' }],
-              usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-            }),
-            {
-              status: 200,
-              statusText: 'OK',
-              headers: new Headers({ 'Content-Type': 'application/json' }),
-            },
-          );
-          mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-          await provider.callApi('Test prompt');
-
-          const [url] = mockedFetchWithRetries.mock.calls[0] ?? [];
-          expect(provider.config.apiBaseUrl).toBe(apiBaseUrl);
-          expect(url).toBe(expectedUrl);
-        } finally {
-          restoreEnv();
-        }
-      },
+  it('returns the classified rate limit and its charge when retries are disabled', async () => {
+    const headers = { 'retry-after': '12' };
+    reply(
+      { ...choiceError('429', 'limited'), usage: { ...tokenCounts, cost: 0.0042 } },
+      { headers },
     );
-
-    it('should combine apiBaseUrl override with passthrough options on the request body', async () => {
-      const restoreEnv = mockProcessEnv({ OPENROUTER_API_KEY: 'test-key' });
-
-      try {
-        const customApiBaseUrl = 'https://proxy.example.com/openrouter/api/v1';
-        const provider = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: {
-            apiBaseUrl: customApiBaseUrl,
-            route: 'fallback',
-            models: ['google/gemini-2.5-pro', 'anthropic/claude-sonnet-4.6'],
-          },
-        });
-
-        const response = new Response(
-          JSON.stringify({
-            choices: [{ message: { content: 'Test output' }, finish_reason: 'stop' }],
-            usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-          }),
-          {
-            status: 200,
-            statusText: 'OK',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
-          },
-        );
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await provider.callApi('Test prompt');
-
-        const [url, init] = mockedFetchWithRetries.mock.calls[0] ?? [];
-        expect(url).toBe(`${customApiBaseUrl}/chat/completions`);
-        const body = JSON.parse((init as RequestInit | undefined)?.body as string);
-        expect(body.route).toBe('fallback');
-        expect(body.models).toEqual(['google/gemini-2.5-pro', 'anthropic/claude-sonnet-4.6']);
-      } finally {
-        restoreEnv();
-      }
+    expect(await invoke(provider({ maxRetries: 0 }))).toMatchObject({
+      error: 'API error: limited',
+      finishReason: 'error',
+      tokenUsage: { total: 30, prompt: 10, completion: 20, numRequests: 1 },
+      cost: 0.0042,
+      metadata: { rateLimitKind: 'rate_limit', http: { status: 200, headers } },
     });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 
-    it('returns a clean error instead of crashing on an empty choices array', async () => {
-      const restoreEnv = mockProcessEnv({ OPENROUTER_API_KEY: 'test-key' });
-
-      try {
-        const provider = new OpenRouterProvider('google/gemini-2.5-pro', {});
-
-        // A 200 response with an empty `choices` array (soft moderation block,
-        // upstream hiccup, or n>1 edge cases). Before the fix this made
-        // `data.choices[0]` undefined and `.message` threw an opaque TypeError.
-        const response = new Response(
-          JSON.stringify({
-            choices: [],
-            usage: { total_tokens: 5, prompt_tokens: 5, completion_tokens: 0 },
-          }),
-          {
-            status: 200,
-            statusText: 'OK',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
-          },
-        );
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('Malformed response data');
-        expect(result.output).toBeUndefined();
-        // The malformed-response return must carry the cache-hit status so
-        // downstream doesn't treat a cached failure as a live provider call.
-        expect(result.cached).toBe(false);
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    it('returns a clean error instead of crashing when the response has no choices field', async () => {
-      const restoreEnv = mockProcessEnv({ OPENROUTER_API_KEY: 'test-key' });
-
-      try {
-        const provider = new OpenRouterProvider('google/gemini-2.5-pro', {});
-
-        const response = new Response(
-          JSON.stringify({
-            usage: { total_tokens: 5, prompt_tokens: 5, completion_tokens: 0 },
-          }),
-          {
-            status: 200,
-            statusText: 'OK',
-            headers: new Headers({ 'Content-Type': 'application/json' }),
-          },
-        );
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('Malformed response data');
-        expect(result.cached).toBe(false);
-      } finally {
-        restoreEnv();
-      }
-    });
-
-    describe('response cost', () => {
-      beforeEach(() => {
-        mockedFetchWithRetries.mockReset();
-      });
-
-      function mockResponse(usage: unknown, status = 200) {
-        mockedFetchWithRetries.mockResolvedValueOnce(
-          Response.json(
-            { choices: [{ message: { content: 'Cost fixture' }, finish_reason: 'stop' }], usage },
-            { status, statusText: status === 200 ? 'OK' : 'Bad Request' },
-          ),
-        );
-      }
-
-      function provider(config: Record<string, unknown> = {}, model = 'openai/gpt-4o') {
-        return new OpenRouterProvider(model, { config: { apiKey: 'test-key', ...config } });
-      }
-
-      describe('BYOK accounting', () => {
-        it('preserves the documented non-BYOK charge and independent cost components', async () => {
-          mockResponse({
-            prompt_tokens: 10,
-            completion_tokens: 15,
-            total_tokens: 25,
-            cost: 0.0012,
-            is_byok: false,
-            cost_details: {
-              upstream_inference_cost: null,
-              upstream_inference_prompt_cost: 0.0008,
-              upstream_inference_completions_cost: 0.0004,
-            },
-          });
-          const result = await provider().callApi('Cost prompt');
-          expect(result.cost).toBe(0.0012);
-          expect(result.metadata?.openrouter).toEqual({
-            accountCharge: 0.0012,
-            isByok: false,
-            reportedUpstreamPromptCost: 0.0008,
-            reportedUpstreamCompletionCost: 0.0004,
-          });
-        });
-
-        it.each([
-          { charge: 0, details: { upstream_inference_cost: 0.02 } },
-          { charge: 0.001, details: { upstream_inference_cost: 0.02 } },
-          { charge: 0.25, details: { upstream_inference_cost: 0 } },
-          { charge: 0.25, details: undefined },
-          { charge: 0.25, details: null },
-          { charge: 0.25, details: { upstream_inference_cost: '0.02' } },
-        ])('leaves explicit BYOK cost unknown (%j)', async ({ charge, details }) => {
-          mockResponse({ cost: charge, is_byok: true, cost_details: details });
-          const result = await provider().callApi('Cost prompt');
-          expect(result.output).toBe('Cost fixture');
-          expect(result.error).toBeUndefined();
-          expect(result.cost).toBeUndefined();
-          expect(result.metadata?.openrouter).toMatchObject({
-            accountCharge: charge,
-            isByok: true,
-          });
-        });
-
-        it('keeps missing BYOK status unknown in the documented usage-accounting example', async () => {
-          mockResponse({
-            prompt_tokens: 194,
-            completion_tokens: 2,
-            total_tokens: 196,
-            cost: 0.95,
-            cost_details: { upstream_inference_cost: 19 },
-          });
-          const result = await provider().callApi('Cost prompt');
-          expect(result.cost).toBe(0.95);
-          expect(result.metadata?.openrouter).toEqual({
-            accountCharge: 0.95,
-            reportedUpstreamInferenceCost: 19,
-          });
-        });
-
-        it.each(['true', 1, null, {}, []])(
-          'does not coerce an invalid BYOK flag (%j)',
-          async (flag) => {
-            mockResponse({ cost: 0.25, is_byok: flag });
-            const result = await provider().callApi('Cost prompt');
-            expect(result.cost).toBe(0.25);
-            expect(result.metadata?.openrouter).toEqual({ accountCharge: 0.25 });
-          },
-        );
-
-        it('does not add upstream or server-tool components to a non-BYOK charge', async () => {
-          mockResponse({
-            cost: 0.25,
-            is_byok: false,
-            cost_details: {
-              upstream_inference_cost: 0.25,
-              upstream_inference_prompt_cost: 0.1,
-              upstream_inference_completions_cost: 0.15,
-              server_tool_cost: 0.05,
-            },
-          });
-          const result = await provider().callApi('Cost prompt');
-          expect(result.cost).toBe(0.25);
-          expect(result.metadata?.openrouter).toEqual({
-            accountCharge: 0.25,
-            isByok: false,
-            reportedUpstreamInferenceCost: 0.25,
-            reportedUpstreamPromptCost: 0.1,
-            reportedUpstreamCompletionCost: 0.15,
-            reportedServerToolCost: 0.05,
-          });
-        });
-
-        it.each([
-          { config: { cost: 0.01 }, expected: 0.3 },
-          { config: { inputCost: 0.01, outputCost: 0.02 }, expected: 0.5 },
-          { config: { cost: 0 }, expected: 0 },
-          { config: { inputCost: 0.01 }, expected: undefined },
-          { config: { cost: -1 }, expected: undefined },
-          { config: { cost: Infinity }, expected: undefined },
-        ])('preserves configured BYOK rate semantics (%j)', async ({ config, expected }) => {
-          mockResponse({ prompt_tokens: 10, completion_tokens: 20, cost: 0, is_byok: true });
-          const result = await provider(config).callApi('Cost prompt');
-          if (expected === undefined) {
-            expect(result.cost).toBeUndefined();
-          } else {
-            expect(result.cost).toBeCloseTo(expected);
-          }
-          expect(result.metadata?.openrouter).toEqual({ accountCharge: 0, isByok: true });
-        });
-
-        it('uses prompt-level BYOK rates while retaining the reported charge as metadata', async () => {
-          mockResponse({ prompt_tokens: 10, completion_tokens: 20, cost: 0.001, is_byok: true });
-          const result = await provider({ cost: 1 }).callApi('Cost prompt', {
-            vars: {},
-            prompt: { raw: 'Cost prompt', label: 'Cost prompt', config: { cost: 0.02 } },
-          });
-          expect(result.cost).toBeCloseTo(0.6);
-          expect(result.metadata?.openrouter).toEqual({ accountCharge: 0.001, isByok: true });
-        });
-
-        it('leaves a configured BYOK estimate unknown without token counts', async () => {
-          mockResponse({ cost: 0, is_byok: true });
-          const result = await provider({ cost: 0.01 }).callApi('Cost prompt');
-          expect(result.cost).toBeUndefined();
-          expect(result.metadata?.openrouter).toEqual({ accountCharge: 0, isByok: true });
-        });
-
-        it.each([
-          undefined,
-          null,
-          {},
-          [],
-          0,
-          'invalid',
-          { unrelated: true },
-          { cost: null, is_byok: null },
-        ])('does not invent billing facts from empty or malformed usage (%j)', async (usage) => {
-          mockResponse(usage);
-          const result = await provider().callApi('Cost prompt');
-          expect(result.output).toBe('Cost fixture');
-          expect(result.cost).toBeUndefined();
-          expect(result.metadata?.openrouter).toBeUndefined();
-        });
-
-        it.each([undefined, null, [], 'invalid', true, {}])(
-          'tolerates malformed cost details (%j)',
-          async (details) => {
-            mockResponse({ cost: 0, is_byok: true, cost_details: details });
-            const result = await provider().callApi('Cost prompt');
-            expect(result.cost).toBeUndefined();
-            expect(result.metadata?.openrouter).toEqual({ accountCharge: 0, isByok: true });
-          },
-        );
-
-        it('preserves valid zero and partial upstream facts independently', async () => {
-          mockResponse({
-            cost: 0,
-            is_byok: true,
-            cost_details: {
-              upstream_inference_cost: 0,
-              upstream_inference_prompt_cost: '0.1',
-              upstream_inference_completions_cost: 0.2,
-              server_tool_cost: 0,
-            },
-          });
-          const result = await provider().callApi('Cost prompt');
-          expect(result.cost).toBeUndefined();
-          expect(result.metadata?.openrouter).toEqual({
-            accountCharge: 0,
-            isByok: true,
-            reportedUpstreamInferenceCost: 0,
-            reportedUpstreamCompletionCost: 0.2,
-            reportedServerToolCost: 0,
-          });
-        });
-
-        it.each([-1, '0.02', null, true, {}])(
-          'omits invalid upstream components (%j)',
-          async (amount) => {
-            mockResponse({
-              cost: 0,
-              is_byok: true,
-              cost_details: {
-                upstream_inference_cost: amount,
-                upstream_inference_prompt_cost: amount,
-                upstream_inference_completions_cost: amount,
-                server_tool_cost: amount,
-              },
-            });
-            const result = await provider().callApi('Cost prompt');
-            expect(result.cost).toBeUndefined();
-            expect(result.metadata?.openrouter).toEqual({ accountCharge: 0, isByok: true });
-          },
-        );
-
-        for (const imageInput of [false, true]) {
-          it.each([
-            { name: 'standard', byok: false, config: {}, expected: 0.25 },
-            { name: 'BYOK', byok: true, config: {}, expected: undefined },
-            { name: 'configured BYOK', byok: true, config: { cost: 0.01 }, expected: 0.3 },
-          ])(
-            `preserves $name accounting on ${imageInput ? 'image-input' : 'text'} cache replay`,
-            async ({ byok, config, expected }) => {
-              const content = [
-                { type: 'text', text: 'Describe this fixture' },
-                {
-                  type: 'image_url',
-                  image_url: {
-                    url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=',
-                  },
-                },
-              ];
-              const prompt = imageInput
-                ? JSON.stringify([{ role: 'user', content }])
-                : 'Cost cache prompt';
-              const wasCacheEnabled = isCacheEnabled();
-              await withCacheEnabled(true, async () => {
-                mockResponse({
-                  prompt_tokens: 10,
-                  completion_tokens: 20,
-                  total_tokens: 30,
-                  cost: 0.25,
-                  is_byok: byok,
-                });
-                const instance = provider(config);
-                const first = await instance.callApi(prompt);
-                const second = await instance.callApi(prompt);
-                if (expected === undefined) {
-                  expect(first.cost).toBeUndefined();
-                } else {
-                  expect(first.cost).toBeCloseTo(expected);
-                }
-                expect(first.cached).toBe(false);
-                expect(second.cached).toBe(true);
-                expect(second.cost).toBe(first.cost);
-                expect(first.metadata?.openrouter).toEqual({ accountCharge: 0.25, isByok: byok });
-                expect(second.metadata).toEqual(first.metadata);
-                expect(mockedFetchWithRetries).toHaveBeenCalledTimes(1);
-                const [url, options] = mockedFetchWithRetries.mock.calls[0];
-                expect(url).toBe(`${OPENROUTER_API_BASE}/chat/completions`);
-                expect(options?.headers).toMatchObject({ Authorization: 'Bearer test-key' });
-                if (imageInput) {
-                  expect(JSON.parse(options?.body as string).messages[0].content).toEqual(content);
-                }
-              });
-              expect(isCacheEnabled()).toBe(wasCacheEnabled);
-            },
-          );
-        }
-      });
-
-      it('uses the total account charge rather than upstream inference cost', async () => {
-        mockResponse({
-          prompt_tokens: 10,
-          completion_tokens: 20,
-          total_tokens: 30,
-          cost: 0.012,
-          cost_details: { upstream_inference_cost: 0.8 },
-        });
-        const result = await provider().callApi('Cost prompt');
-        expect(result.cost).toBe(0.012);
-        expect(result.output).toBe('Cost fixture');
-        expect(result.tokenUsage).toMatchObject({ prompt: 10, completion: 20, total: 30 });
-      });
-
-      it.each([0, 0.25])('accepts reported cost %s without token counts', async (cost) => {
-        mockResponse({ cost });
-        expect((await provider().callApi('Cost prompt')).cost).toBe(cost);
-      });
-
-      it.each([
-        undefined,
-        null,
-        {},
-        { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
-      ])('does not borrow native OpenAI prices when billing is absent (%j)', async (usage) => {
-        mockResponse(usage);
-        const result = await provider({}, 'gpt-4o').callApi('Cost prompt');
-        expect(result.output).toBe('Cost fixture');
-        expect(result.cost).toBeUndefined();
-      });
-
-      it.each([-1, '0.01', null, {}, true])('rejects malformed reported cost %j', async (cost) => {
-        mockResponse({
-          prompt_tokens: 10,
-          completion_tokens: 20,
-          total_tokens: 30,
-          cost,
-          is_byok: false,
-        });
-        const result = await provider({}, 'gpt-4o').callApi('Cost prompt');
-        expect(result.output).toBe('Cost fixture');
-        expect(result.cost).toBeUndefined();
-        expect(result.metadata?.openrouter).toEqual({ isByok: false });
-      });
-
-      it('preserves complete explicit per-token rates for arbitrary gateway IDs', async () => {
-        mockResponse({ prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost: 0.5 });
-        const result = await provider({ cost: 0.01 }, 'vendor/custom-model').callApi('Cost prompt');
-        expect(result.cost).toBeCloseTo(0.3);
-      });
-
-      it('gives directional rates priority over the shared rate', async () => {
-        mockResponse({ prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost: 1.5 });
-        const result = await provider({ cost: 1, inputCost: 0.01, outputCost: 0.02 }).callApi(
-          'Cost prompt',
-        );
-        expect(result.cost).toBe(0.5);
-      });
-
-      it('preserves an explicit zero rate', async () => {
-        mockResponse({ prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost: 0.5 });
-        expect((await provider({ cost: 0 }).callApi('Cost prompt')).cost).toBe(0);
-      });
-
-      it('honors prompt-level cost overrides', async () => {
-        mockResponse({ prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost: 0.5 });
-        const result = await provider({ cost: 1 }).callApi('Cost prompt', {
-          vars: {},
-          prompt: { raw: 'Cost prompt', label: 'Cost prompt', config: { cost: 0.01 } },
-        });
-        expect(result.cost).toBeCloseTo(0.3);
-      });
-
-      it.each([{ inputCost: 0.01 }, { cost: -1 }, { cost: Infinity }, { cost: NaN }])(
-        'does not invent cost for incomplete or invalid manual rates (%j)',
-        async (config) => {
-          mockResponse({ prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost: 0.5 });
-          expect((await provider(config, 'gpt-4o').callApi('Cost prompt')).cost).toBeUndefined();
-        },
+  it.each([
+    [503, { provider_code: 'credit_balance_exhausted' }, 'quota', 1],
+    [
+      429,
+      { provider_code: 'credit_balance_exhausted', error_type: 'provider_overloaded' },
+      'quota',
+      1,
+    ],
+    [503, { error_type: 'rate_limit_exceeded' }, 'rate_limit', 2],
+  ] as const)(
+    'uses gateway classification for %i with %j',
+    async (code, metadata, kind, requests) => {
+      fetch.mockImplementation(async () =>
+        Response.json({ ...choiceError(code, 'upstream failure', metadata), usage: tokenCounts }),
       );
+      const result = await invoke(provider({ maxRetries: 1 }));
+      expect(fetch).toHaveBeenCalledTimes(requests);
+      expect(result.error).toContain('upstream failure');
+      expect(result.output).toBeUndefined();
+      expect(result.metadata?.rateLimitKind).toBe(kind);
+      expect(result.metadata?.retryableErrorKind).toBeUndefined();
+      expect(result.tokenUsage).toMatchObject({ total: 30, numRequests: 1 });
+    },
+  );
 
-      it('leaves a manual estimate unknown when token counts are missing', async () => {
-        mockResponse({ cost: 0.5 });
-        expect((await provider({ cost: 0.01 }).callApi('Cost prompt')).cost).toBeUndefined();
-      });
+  it.each([
+    ['provider_unavailable', 500, 'transient_availability'],
+    ['provider_overloaded', 429, 'transient_availability'],
+    ['timeout', 500, 'transient_availability'],
+    ['server', 500, 'transient_availability'],
+    ['authentication', 503, undefined],
+    ['payment_required', 503, undefined],
+    ['invalid_request', 503, undefined],
+    ['context_length_exceeded', 503, undefined],
+    ['unmapped', 502, 'transient_availability'],
+    ['unmapped', 400, undefined],
+  ] as const)('classifies %s before falling back to code %i', async (type, code, expected) => {
+    reply(choiceError(code, 'upstream failure', { error_type: type }));
+    const result = await provider().callApi('Hello');
+    expect(result.error).toContain('upstream failure');
+    expect(result.metadata?.retryableErrorKind).toBe(expected);
+    expect(result.metadata?.rateLimitKind).toBeUndefined();
+  });
+});
 
-      it('keeps custom endpoint routing and authorization when reading cost', async () => {
-        mockResponse({ cost: 0.25 });
-        const result = await provider({
-          apiBaseUrl: 'https://proxy.example.com/openrouter/api/v1',
-          apiKey: 'custom-fixture-key',
-        }).callApi('Cost prompt');
-        expect(result.cost).toBe(0.25);
-        const [url, options] = mockedFetchWithRetries.mock.calls[0];
-        expect(url).toBe('https://proxy.example.com/openrouter/api/v1/chat/completions');
-        expect(options?.headers).toMatchObject({ Authorization: 'Bearer custom-fixture-key' });
-      });
+describe('OpenRouter billing', () => {
+  async function charge(usage: unknown) {
+    reply({ ...completion, usage });
+    // A known model would yield a native OpenAI price if gateway accounting were bypassed.
+    const result = await provider({}, 'gpt-4o').callApi('Hello');
+    expect(result.output).toBe('Complete');
+    return result;
+  }
 
-      it.each([
-        { name: 'reported', config: {}, usage: { cost: 0.25 }, expectedCost: 0.25 },
-        { name: 'reported zero', config: {}, usage: { cost: 0 }, expectedCost: 0 },
-        { name: 'manual', config: { cost: 0.01 }, usage: { cost: 0.25 }, expectedCost: 0.3 },
-        {
-          name: 'directional manual',
-          config: { inputCost: 0.01, outputCost: 0.02 },
-          usage: { cost: 0.25 },
-          expectedCost: 0.5,
-        },
-        { name: 'manual zero', config: { cost: 0 }, usage: { cost: 0.25 }, expectedCost: 0 },
-        { name: 'missing billing', config: {}, usage: {}, expectedCost: undefined },
-        { name: 'invalid billing', config: {}, usage: { cost: '0.25' }, expectedCost: undefined },
-        {
-          name: 'partial manual rate',
-          config: { inputCost: 0.01 },
-          usage: { cost: 0.25 },
-          expectedCost: undefined,
-        },
-        {
-          name: 'invalid manual rate',
-          config: { cost: -1 },
-          usage: { cost: 0.25 },
-          expectedCost: undefined,
-        },
-        {
-          name: 'missing token counts',
-          config: { cost: 0.01 },
-          usage: { cost: 0.25, prompt_tokens: undefined, completion_tokens: undefined },
-          expectedCost: undefined,
-        },
-      ])(
-        'preserves logical cost on a promptfoo cache replay ($name)',
-        async ({ config, usage, expectedCost }) => {
-          expect(process.env.PROMPTFOO_CACHE_TYPE).toBe('memory');
-          const wasCacheEnabled = isCacheEnabled();
-          await withCacheEnabled(true, async () => {
-            mockResponse({ prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, ...usage });
-            const instance = provider(config);
-            const first = await instance.callApi('Cost cache prompt');
-            const second = await instance.callApi('Cost cache prompt');
-            expect(first.cached).toBe(false);
-            if (expectedCost === undefined) {
-              expect(first.cost).toBeUndefined();
-            } else {
-              expect(first.cost).toBeCloseTo(expectedCost);
-            }
-            expect(second).toMatchObject({ cached: true, tokenUsage: { cached: 30 } });
-            expect(second.cost).toBe(first.cost);
-            expect(mockedFetchWithRetries).toHaveBeenCalledTimes(1);
-          });
-          expect(isCacheEnabled()).toBe(wasCacheEnabled);
-        },
-      );
-
-      it('preserves HTTP errors without assigning their billing metadata', async () => {
-        mockResponse({ cost: 0.25 }, 400);
-        const result = await provider().callApi('Cost prompt');
-        expect(result.error).toContain('API error: 400');
-        expect(result.cost).toBeUndefined();
-      });
+  it('preserves independent upstream and server-tool costs without adding them to the account charge', async () => {
+    const result = await charge({
+      cost: 0.0012,
+      is_byok: false,
+      cost_details: {
+        upstream_inference_cost: 0.03,
+        upstream_inference_prompt_cost: 0.0008,
+        upstream_inference_completions_cost: 0.0004,
+        server_tool_cost: 0.05,
+      },
     });
-
-    describe('Thinking tokens handling', () => {
-      beforeEach(() => {
-        mockProcessEnv({ OPENROUTER_API_KEY: 'test-key' });
-      });
-
-      afterEach(() => {
-        mockProcessEnv({ OPENROUTER_API_KEY: undefined });
-      });
-
-      it('should handle reasoning field correctly when both reasoning and content are present', async () => {
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content:
-                  '<transcript>The sentence is a pangram containing all alphabet letters.</transcript>\n<confidence>green</confidence>',
-                reasoning:
-                  'I need to analyze the given text and provide a summary in the requested format. The text states that "The quick brown fox jumps over the lazy dog" is a pangram that contains all letters of the alphabet. Let me format this according to the XML structure requested.',
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Analyze text and provide summary with XML tags');
-
-        // Should include both thinking and content when showThinking is true (default)
-        const expectedOutput = `Thinking: I need to analyze the given text and provide a summary in the requested format. The text states that "The quick brown fox jumps over the lazy dog" is a pangram that contains all letters of the alphabet. Let me format this according to the XML structure requested.\n\n<transcript>The sentence is a pangram containing all alphabet letters.</transcript>\n<confidence>green</confidence>`;
-        expect(result.output).toBe(expectedOutput);
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should hide reasoning when showThinking is false', async () => {
-        const providerWithoutThinking = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: { showThinking: false },
-        });
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content:
-                  '<transcript>The sentence is a pangram containing all alphabet letters.</transcript>\n<confidence>green</confidence>',
-                reasoning:
-                  'I need to analyze the given text and provide a summary in the requested format.',
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithoutThinking.callApi(
-          'Analyze text and provide summary with XML tags',
-        );
-
-        // Should only show content, not reasoning
-        expect(result.output).toBe(
-          '<transcript>The sentence is a pangram containing all alphabet letters.</transcript>\n<confidence>green</confidence>',
-        );
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle responses with only reasoning and no content', async () => {
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                reasoning: 'This is the thinking process for the response.',
-                content: null,
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        // Should show reasoning when content is null
-        expect(result.output).toBe('This is the thinking process for the response.');
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle models with reasoning field', async () => {
-        const nonGeminiProvider = new OpenRouterProvider('anthropic/claude-opus-4.7', {});
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: 'Regular response with reasoning',
-                reasoning: 'Thinking about the best way to respond to this query',
-              },
-            },
-          ],
-          usage: { total_tokens: 30, prompt_tokens: 10, completion_tokens: 20 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await nonGeminiProvider.callApi('Test prompt');
-
-        // All models now handle reasoning field when present
-        const expectedOutput =
-          'Thinking: Thinking about the best way to respond to this query\n\nRegular response with reasoning';
-        expect(result.output).toBe(expectedOutput);
-        expect(result.tokenUsage).toEqual({
-          total: 30,
-          prompt: 10,
-          completion: 20,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle models without reasoning field', async () => {
-        const provider = new OpenRouterProvider('anthropic/claude-opus-4.7', {});
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: 'Regular response without reasoning',
-              },
-            },
-          ],
-          usage: { total_tokens: 30, prompt_tokens: 10, completion_tokens: 20 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        expect(result.output).toBe('Regular response without reasoning');
-        expect(result.tokenUsage).toEqual({
-          total: 30,
-          prompt: 10,
-          completion: 20,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle empty reasoning field', async () => {
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: 'Response with empty reasoning',
-                reasoning: '',
-              },
-            },
-          ],
-          usage: { total_tokens: 30, prompt_tokens: 10, completion_tokens: 20 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-
-        // Should not add "Thinking:" prefix for empty reasoning
-        expect(result.output).toBe('Response with empty reasoning');
-        expect(result.tokenUsage).toEqual({
-          total: 30,
-          prompt: 10,
-          completion: 20,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle tool calls without including reasoning when showThinking is false', async () => {
-        const providerWithoutThinking = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: { showThinking: false },
-        });
-
-        const mockToolCall = {
-          id: 'call_abc123',
-          type: 'function',
-          function: {
-            name: 'get_weather',
-            arguments: '{"location": "San Francisco", "unit": "celsius"}',
-          },
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: null,
-                tool_calls: [mockToolCall],
-                reasoning:
-                  'I need to check the weather for San Francisco to answer the user query.',
-              },
-            },
-          ],
-          usage: { total_tokens: 60, prompt_tokens: 25, completion_tokens: 35 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithoutThinking.callApi(
-          'What is the weather in San Francisco?',
-        );
-
-        // Should return tool_calls directly without any reasoning
-        expect(result.output).toEqual([mockToolCall]);
-        expect(result.tokenUsage).toEqual({
-          total: 60,
-          prompt: 25,
-          completion: 35,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle function calls without including reasoning when showThinking is false', async () => {
-        const providerWithoutThinking = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: { showThinking: false },
-        });
-
-        const mockFunctionCall = {
-          name: 'get_current_time',
-          arguments: '{"timezone": "UTC"}',
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: null,
-                function_call: mockFunctionCall,
-                reasoning:
-                  'The user wants to know the current time, I should call the time function.',
-              },
-            },
-          ],
-          usage: { total_tokens: 45, prompt_tokens: 15, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithoutThinking.callApi('What time is it?');
-
-        // Should return function_call directly without any reasoning
-        expect(result.output).toEqual(mockFunctionCall);
-        expect(result.tokenUsage).toEqual({
-          total: 45,
-          prompt: 15,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle tool calls without including reasoning even when showThinking is true', async () => {
-        // Using the default provider which has showThinking enabled by default
-        const mockToolCall = {
-          id: 'call_xyz789',
-          type: 'function',
-          function: {
-            name: 'search_database',
-            arguments: '{"query": "latest sales data"}',
-          },
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: null,
-                tool_calls: [mockToolCall],
-                reasoning:
-                  'I need to search the database for the latest sales data to provide accurate information.',
-              },
-            },
-          ],
-          usage: { total_tokens: 55, prompt_tokens: 20, completion_tokens: 35 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Show me the latest sales data');
-
-        // Tool calls should never include reasoning, regardless of showThinking setting
-        expect(result.output).toEqual([mockToolCall]);
-        expect(result.tokenUsage).toEqual({
-          total: 55,
-          prompt: 20,
-          completion: 35,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle tool calls when content is empty string', async () => {
-        const mockToolCall = {
-          id: 'call_abc123',
-          type: 'function',
-          function: {
-            name: 'get_current_weather',
-            arguments: '{"location": "New York, NY", "unit": "fahrenheit"}',
-          },
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '', // Empty string
-                tool_calls: [mockToolCall],
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('What is the weather in New York?');
-
-        // Should return tool_calls when content is empty string
-        expect(result.output).toEqual([mockToolCall]);
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle tool calls when content is whitespace only', async () => {
-        const mockToolCall = {
-          id: 'call_def456',
-          type: 'function',
-          function: {
-            name: 'get_current_weather',
-            arguments: '{"location": "New York, NY", "unit": "fahrenheit"}',
-          },
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '\n\n', // Whitespace only
-                tool_calls: [mockToolCall],
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('What is the weather?');
-
-        // Should return tool_calls when content is only whitespace
-        expect(result.output).toEqual([mockToolCall]);
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle function calls when content is whitespace only', async () => {
-        const mockFunctionCall = {
-          name: 'calculate_sum',
-          arguments: '{"a": 5, "b": 10}',
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '  \t  ', // Various whitespace characters
-                function_call: mockFunctionCall,
-              },
-            },
-          ],
-          usage: { total_tokens: 40, prompt_tokens: 15, completion_tokens: 25 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Calculate 5 + 10');
-
-        // Should return function_call when content is only whitespace
-        expect(result.output).toEqual(mockFunctionCall);
-        expect(result.tokenUsage).toEqual({
-          total: 40,
-          prompt: 15,
-          completion: 25,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle tool calls with reasoning when content is whitespace only', async () => {
-        const mockToolCall = {
-          id: 'call_ghi789',
-          type: 'function',
-          function: {
-            name: 'get_stock_price',
-            arguments: '{"symbol": "AAPL"}',
-          },
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '\t\n \n\t', // Mixed whitespace
-                tool_calls: [mockToolCall],
-                reasoning: 'The user wants to know the stock price for Apple Inc.',
-              },
-            },
-          ],
-          usage: { total_tokens: 60, prompt_tokens: 25, completion_tokens: 35 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('What is AAPL stock price?');
-
-        // Should return tool_calls, ignoring reasoning when there are tool calls
-        expect(result.output).toEqual([mockToolCall]);
-        expect(result.tokenUsage).toEqual({
-          total: 60,
-          prompt: 25,
-          completion: 35,
-          numRequests: 1,
-        });
-      });
-
-      it('should prioritize tool calls over content+reasoning when all three are present (fixes Qwen thinking models)', async () => {
-        const providerWithoutThinking = new OpenRouterProvider(
-          'qwen/qwen3-235b-a22b-thinking-2507',
-          {
-            config: { showThinking: false },
-          },
-        );
-
-        const mockToolCall = {
-          id: 'call_qwen_thinking_fix',
-          type: 'function',
-          function: {
-            name: 'get_weather',
-            arguments: '{"location": "San Francisco"}',
-          },
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                // This is the problematic scenario: model returns ALL THREE fields
-                content: 'I need to get the weather for San Francisco.',
-                reasoning:
-                  'The user is asking for weather information. I should use the get_weather function with San Francisco as the location parameter.',
-                tool_calls: [mockToolCall],
-              },
-            },
-          ],
-          usage: { total_tokens: 100, prompt_tokens: 50, completion_tokens: 50 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithoutThinking.callApi('Get weather for San Francisco');
-
-        // Should prioritize tool_calls and ignore content+reasoning when showThinking is false
-        expect(result.output).toEqual([mockToolCall]);
-        expect(result.tokenUsage).toEqual({
-          total: 100,
-          prompt: 50,
-          completion: 50,
-          numRequests: 1,
-        });
-      });
-
-      it('should prioritize tool calls over content+reasoning even when showThinking is true', async () => {
-        // Using the default provider which has showThinking enabled by default
-        const mockToolCall = {
-          id: 'call_qwen_thinking_enabled',
-          type: 'function',
-          function: {
-            name: 'search_database',
-            arguments: '{"query": "user data"}',
-          },
-        };
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                // All three fields present
-                content: 'I will search the database for user data.',
-                reasoning:
-                  'The user wants to find information in the database. I should call the search function.',
-                tool_calls: [mockToolCall],
-              },
-            },
-          ],
-          usage: { total_tokens: 80, prompt_tokens: 40, completion_tokens: 40 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Search for user data');
-
-        // Tool calls should always take priority, regardless of showThinking setting
-        expect(result.output).toEqual([mockToolCall]);
-        expect(result.tokenUsage).toEqual({
-          total: 80,
-          prompt: 40,
-          completion: 40,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle responses with empty content and reasoning when showThinking is false', async () => {
-        const providerWithoutThinking = new OpenRouterProvider('some/thinking-model', {
-          config: { showThinking: false },
-        });
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '',
-                reasoning: 'Some thinking process here',
-                // No tool_calls
-              },
-            },
-          ],
-          usage: { total_tokens: 30, prompt_tokens: 15, completion_tokens: 15 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithoutThinking.callApi('Test prompt');
-
-        // Should return empty string when content is empty and showThinking is false
-        expect(result.output).toBe('');
-        expect(result.tokenUsage).toEqual({
-          total: 30,
-          prompt: 15,
-          completion: 15,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle responses with only reasoning and no content/tools when showThinking is false', async () => {
-        const providerWithoutThinking = new OpenRouterProvider('some/reasoning-model', {
-          config: { showThinking: false },
-        });
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                // No content, no tool_calls
-                reasoning: 'This is only reasoning content',
-              },
-            },
-          ],
-          usage: { total_tokens: 25, prompt_tokens: 10, completion_tokens: 15 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithoutThinking.callApi('Test prompt');
-
-        // Should return empty string when only reasoning is available and showThinking is false
-        expect(result.output).toBe('');
-        expect(result.tokenUsage).toEqual({
-          total: 25,
-          prompt: 10,
-          completion: 15,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle API errors', async () => {
-        const errorResponse = {
-          error: {
-            message: 'API Error',
-            type: 'invalid_request_error',
-          },
-        };
-
-        const response = new Response(JSON.stringify(errorResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await provider.callApi('Test prompt');
-        expect(result.error).toContain('400 Bad Request');
-      });
-
-      it('should pass through OpenRouter-specific options', async () => {
-        const providerWithOptions = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: {
-            transforms: ['strip-xml-tags'],
-            models: ['google/gemini-2.5-pro', 'anthropic/claude-opus-4.7'],
-            route: 'fallback',
-            provider: {
-              order: ['google', 'anthropic'],
-            },
-          },
-        });
-
-        const mockResponse = {
-          choices: [{ message: { content: 'Test output' } }],
-          usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        await providerWithOptions.callApi('Test prompt');
-
-        const lastCall = mockedFetchWithRetries.mock.calls[0];
-        if (!lastCall) {
-          throw new Error('Expected fetch to have been called');
-        }
-        const requestBody = JSON.parse((lastCall[1] as { body: string }).body);
-
-        expect(requestBody.transforms).toEqual(['strip-xml-tags']);
-        expect(requestBody.models).toEqual(['google/gemini-2.5-pro', 'anthropic/claude-opus-4.7']);
-        expect(requestBody.route).toBe('fallback');
-        expect(requestBody.provider).toEqual({ order: ['google', 'anthropic'] });
-      });
+    expect(result.cost).toBe(0.0012);
+    expect(result.metadata?.openrouter).toEqual({
+      accountCharge: 0.0012,
+      isByok: false,
+      reportedUpstreamInferenceCost: 0.03,
+      reportedUpstreamPromptCost: 0.0008,
+      reportedUpstreamCompletionCost: 0.0004,
+      reportedServerToolCost: 0.05,
     });
+  });
 
-    describe('JSON schema response format handling', () => {
-      beforeEach(() => {
-        mockProcessEnv({ OPENROUTER_API_KEY: 'test-key' });
-      });
-
-      afterEach(() => {
-        mockProcessEnv({ OPENROUTER_API_KEY: undefined });
-      });
-
-      it('should parse JSON output when response_format.type is json_schema', async () => {
-        const providerWithJsonSchema = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: {
-            response_format: {
-              type: 'json_schema',
-              json_schema: {
-                name: 'test_schema',
-                schema: {
-                  type: 'object',
-                  properties: {
-                    name: { type: 'string' },
-                    age: { type: 'number' },
-                  },
-                },
-              },
-            },
-          },
-        });
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '{"name": "John Doe", "age": 30}',
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithJsonSchema.callApi('Generate JSON');
-
-        // Should parse the JSON string into an object
-        expect(result.output).toEqual({
-          name: 'John Doe',
-          age: 30,
-        });
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle invalid JSON gracefully when response_format.type is json_schema', async () => {
-        const providerWithJsonSchema = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: {
-            response_format: {
-              type: 'json_schema',
-              json_schema: {
-                name: 'test_schema',
-                schema: {
-                  type: 'object',
-                  properties: {
-                    name: { type: 'string' },
-                  },
-                },
-              },
-            },
-          },
-        });
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: 'This is not valid JSON { broken: }',
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithJsonSchema.callApi('Generate JSON');
-
-        // Should return the original string when JSON parsing fails
-        expect(result.output).toBe('This is not valid JSON { broken: }');
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should not parse JSON when response_format.type is not json_schema', async () => {
-        const regularProvider = new OpenRouterProvider('google/gemini-2.5-pro', {});
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '{"name": "John Doe", "age": 30}',
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await regularProvider.callApi('Generate JSON');
-
-        // Should return the string as-is without parsing
-        expect(result.output).toBe('{"name": "John Doe", "age": 30}');
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
-
-      it('should handle json_schema with reasoning field', async () => {
-        const providerWithJsonSchema = new OpenRouterProvider('google/gemini-2.5-pro', {
-          config: {
-            response_format: {
-              type: 'json_schema',
-              json_schema: {
-                name: 'test_schema',
-                schema: {
-                  type: 'object',
-                  properties: {
-                    result: { type: 'string' },
-                  },
-                },
-              },
-            },
-          },
-        });
-
-        const mockResponse = {
-          choices: [
-            {
-              message: {
-                content: '{"result": "success"}',
-                reasoning: 'I formatted the response as JSON according to the schema',
-              },
-            },
-          ],
-          usage: { total_tokens: 50, prompt_tokens: 20, completion_tokens: 30 },
-        };
-
-        const response = new Response(JSON.stringify(mockResponse), {
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
-
-        const result = await providerWithJsonSchema.callApi('Generate JSON with reasoning');
-
-        // Should parse JSON after adding reasoning prefix
-        // The output is built as "Thinking: ...\n\n{content}" and then parsed
-        // Since the combined string is not valid JSON, it should return as-is
-        expect(result.output).toStrictEqual({ result: 'success' });
-        expect(result.tokenUsage).toEqual({
-          total: 50,
-          prompt: 20,
-          completion: 30,
-          numRequests: 1,
-        });
-      });
+  it('leaves BYOK status unknown for the documented usage example without a flag', async () => {
+    const result = await charge({
+      prompt_tokens: 194,
+      completion_tokens: 2,
+      total_tokens: 196,
+      cost: 0.95,
+      cost_details: { upstream_inference_cost: 19 },
     });
+    expect(result.cost).toBe(0.95);
+    expect(result.metadata?.openrouter).toEqual({
+      accountCharge: 0.95,
+      reportedUpstreamInferenceCost: 19,
+    });
+  });
+
+  it('keeps zero and partial upstream facts without estimating separately billed BYOK costs', async () => {
+    const result = await charge({
+      cost: 0,
+      is_byok: true,
+      cost_details: {
+        upstream_inference_cost: 0,
+        upstream_inference_prompt_cost: '0.1',
+        upstream_inference_completions_cost: 0.2,
+        server_tool_cost: 0,
+      },
+    });
+    expect(result.cost).toBeUndefined();
+    expect(result.metadata?.openrouter).toEqual({
+      accountCharge: 0,
+      isByok: true,
+      reportedUpstreamInferenceCost: 0,
+      reportedUpstreamCompletionCost: 0.2,
+      reportedServerToolCost: 0,
+    });
+  });
+
+  it('drops invalid amounts independently of a valid BYOK flag', async () => {
+    const result = await charge({
+      cost: -1,
+      is_byok: false,
+      cost_details: {
+        upstream_inference_cost: '0.02',
+        upstream_inference_prompt_cost: -1,
+        upstream_inference_completions_cost: null,
+        server_tool_cost: true,
+      },
+    });
+    expect(result.cost).toBeUndefined();
+    expect(result.metadata?.openrouter).toEqual({ isByok: false });
+  });
+
+  const reported = { ...tokenCounts, cost: 0.25 };
+  const account = { accountCharge: 0.25 };
+
+  it.each([
+    [{}, { cost: 0, is_byok: 'true' }, 0, { accountCharge: 0 }],
+    [{}, { cost: 0.25, is_byok: 1 }, 0.25, account],
+    [{}, null, undefined, undefined],
+    [{}, tokenCounts, undefined, undefined],
+    [{}, { cost: null }, undefined, undefined],
+    [{}, { ...tokenCounts, cost: '0.25' }, undefined, undefined],
+    [{ inputCost: 0.01 }, reported, undefined, account],
+    [{ inputCost: -1, outputCost: 1 }, reported, undefined, account],
+    [{ cost: Infinity }, reported, undefined, account],
+    [{ cost: 0.01 }, { total_tokens: 30, cost: 0.25 }, undefined, account],
+  ] as const)(
+    'bills a known model with rates %j and incomplete gateway facts %j',
+    async (config, usage, cost, metadata) => {
+      const instance = provider(config, 'gpt-4o');
+      reply({ ...completion, usage });
+      for (const cached of [false, true]) {
+        const result = await instance.callApi('Hello');
+        expect(result).toMatchObject({ output: 'Complete', cached });
+        expect(result.cost).toBe(cost);
+        expect(result.metadata?.openrouter).toEqual(metadata);
+      }
+    },
+  );
+
+  it.each([
+    [true, { cost: 0.02 }, 0.6],
+    [false, { cost: 0 }, 0],
+    [true, { inputCost: 0.01, outputCost: 0.02 }, 0.5],
+  ] as const)(
+    'applies prompt rates to a cached response (BYOK=%s, rates %j)',
+    async (byok, config, expected) => {
+      const instance = provider({ cost: 1 }, 'vendor/custom-model');
+      const prompt = { raw: 'Hello', label: 'test' };
+      reply({ ...completion, usage: { ...reported, is_byok: byok } });
+      const first = await instance.callApi('Hello', {
+        vars: {},
+        prompt: { ...prompt, config: { cost: 0.001 } },
+      });
+      expect(first).toMatchObject({ cached: false, cost: 0.03 });
+      const result = await instance.callApi('Hello', { vars: {}, prompt: { ...prompt, config } });
+      expect(result.cached).toBe(true);
+      expect(result.cost).toBeCloseTo(expected, 8);
+      expect(result.metadata?.openrouter).toEqual({ accountCharge: 0.25, isByok: byok });
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  const image = [
+    { type: 'text', text: 'Describe this fixture' },
+    {
+      type: 'image_url',
+      image_url: {
+        url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=',
+      },
+    },
+  ];
+  it.each([
+    ['reported charge', false, {}, 0.25],
+    ['unknown BYOK total', true, {}, undefined],
+    ['manual BYOK estimate', true, { cost: 0.001 }, 0.03],
+    ['explicit zero rate', true, { cost: 0 }, 0],
+  ] as const)(
+    'keeps the %s and billing metadata on image replay',
+    async (_name, byok, config, cost) => {
+      const messages = [{ role: 'user', content: image }];
+      const prompt = JSON.stringify(messages);
+      const instance = provider(config);
+      reply({
+        ...completion,
+        usage: { ...reported, is_byok: byok, cost_details: { upstream_inference_cost: 0.02 } },
+      });
+      const original = await instance.callApi(prompt);
+      expect(original.cached).toBe(false);
+      const cached = await instance.callApi(prompt);
+      expect(cached).toMatchObject({ cached: true, tokenUsage: { cached: 30, numRequests: 0 } });
+      for (const result of [original, cached]) {
+        expect(result.cost).toBe(cost);
+        expect(result.metadata?.openrouter).toEqual({
+          accountCharge: 0.25,
+          isByok: byok,
+          reportedUpstreamInferenceCost: 0.02,
+        });
+      }
+      expect((await request().json()).messages).toEqual(messages);
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('returns the top-level transport error before considering a choice error or billing', async () => {
+    reply(
+      {
+        ...choiceError(503, 'unavailable'),
+        error: { message: 'Invalid model' },
+        usage: { cost: 0.25 },
+      },
+      { status: 400, statusText: 'Bad Request' },
+    );
+    const result = await provider().callApi('Hello');
+    expect(result.error).toContain('400 Bad Request');
+    expect(result.cost).toBeUndefined();
+    expect(result.metadata?.openrouter).toBeUndefined();
   });
 });

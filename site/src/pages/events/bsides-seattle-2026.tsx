@@ -1,9 +1,16 @@
 import React, { useMemo, useState } from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import { EventHead } from '@site/src/components/Events/EventHead';
+import {
+  EventDetails,
+  EventFooter,
+  EventStat,
+  SectionHeader,
+} from '@site/src/components/Events/EventPage';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import page from '../../components/Events/EventPage.module.css';
 import { SITE_CONSTANTS } from '../../constants';
 import styles from './bsides-seattle-2026.module.css';
 
@@ -70,29 +77,12 @@ export default function BSidesSeattle2026(): React.ReactElement {
       title="Promptfoo at BSides Seattle 2026"
       description="Recap of BSides Seattle 2026: hands-on AI red teaming demos, hallway-track threat intel, and practical ways to harden LLM apps."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at BSides Seattle 2026" />
-        <meta
-          property="og:description"
-          content="Recap of BSides Seattle 2026: hands-on AI red teaming demos and practical ways to harden LLM apps. Feb 27-28, Building 92, Redmond."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/bsides-seattle-2026" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/bsides-seattle-2026.jpg"
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/bsides-seattle-2026.jpg"
-        />
-        <meta
-          name="keywords"
-          content="BSides Seattle 2026, security conference, AI security, LLM security, Pacific Northwest, Seattle, red teaming"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/bsides-seattle-2026" />
-      </Head>
+      <EventHead
+        slug="bsides-seattle-2026"
+        title="Promptfoo at BSides Seattle 2026"
+        description="Recap of BSides Seattle 2026: hands-on AI red teaming demos and practical ways to harden LLM apps. Feb 27-28, Building 92, Redmond."
+        keywords="BSides Seattle 2026, security conference, AI security, LLM security, Pacific Northwest, Seattle, red teaming"
+      />
 
       <main className={styles.bsidesPage}>
         {/* Hero Banner */}
@@ -112,56 +102,27 @@ export default function BSidesSeattle2026(): React.ReactElement {
           )}
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={styles.badgeIcon}>☕</span>
+              <span className={page.badgeIcon}>☕</span>
               BSides Seattle 2026
             </div>
-            <h1 className={styles.heroTitle}>
-              Red Teaming for AI <span className={styles.highlight}>in the PNW</span>
+            <h1 className={page.heroTitle}>
+              Red Teaming for AI <span className={page.highlight}>in the PNW</span>
             </h1>
           </div>
         </section>
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+          <div className={page.container}>
+            <p className={page.heroSubtitle}>
               Promptfoo engineers ran live demos of AI red teaming: prompt injection, jailbreaks,
               and data exfiltration against real-world LLM apps. People brought their use cases and
               left with a testing plan they could run in CI.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
-                <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                  />
-                </svg>
-                <span>{EVENT_DATE_DISPLAY}</span>
-              </div>
-              <div className={styles.detail}>
-                <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"
-                  />
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
-                  />
-                </svg>
-                <span>{EVENT_LOCATION}</span>
-              </div>
-            </div>
+            <EventDetails date={EVENT_DATE_DISPLAY} location={EVENT_LOCATION} />
 
-            <div className={styles.heroCtas}>
+            <div className={page.heroCtas}>
               <Link to="/contact" className={styles.primaryCta}>
                 Book a Demo
               </Link>
@@ -184,11 +145,11 @@ export default function BSidesSeattle2026(): React.ReactElement {
 
         {/* What to Expect Section */}
         <section className={styles.spiritSection} id="learn-more">
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>What to Expect</h2>
-              <p className={styles.sectionSubtitle}>Open-Source, Developer-First AI Red Teaming</p>
-            </div>
+          <div className={page.container}>
+            <SectionHeader
+              title="What to Expect"
+              subtitle="Open-Source, Developer-First AI Red Teaming"
+            />
             <div className={styles.spiritGrid}>
               <Link to="/docs/red-team/" className={styles.spiritCard}>
                 <div className={styles.cardIconSvg}>
@@ -213,7 +174,7 @@ export default function BSidesSeattle2026(): React.ReactElement {
                 <p>Our engineers ran a session on Red Teaming for AI at 2:30PM each day.</p>
               </a>
               <a
-                href="https://discord.com/invite/promptfoo"
+                href="https://discord.gg/gHPS9jjfbs"
                 target="_blank"
                 rel="noopener noreferrer"
                 className={styles.spiritCard}
@@ -233,13 +194,11 @@ export default function BSidesSeattle2026(): React.ReactElement {
 
         {/* Missed us in Seattle Section */}
         <section className={styles.sharedSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Missed us in Seattle?</h2>
-              <p className={styles.sectionSubtitle}>
-                We still run the same walkthrough, tailored to your stack.
-              </p>
-            </div>
+          <div className={page.container}>
+            <SectionHeader
+              title="Missed us in Seattle?"
+              subtitle="We still run the same walkthrough, tailored to your stack."
+            />
             <div className={styles.sharedGrid}>
               <div className={styles.sharedCard}>
                 <div className={styles.cardIconSvg}>
@@ -263,7 +222,7 @@ export default function BSidesSeattle2026(): React.ReactElement {
                   Join our Discord community to connect with our team and the AI security community.
                 </p>
                 <a
-                  href="https://discord.gg/promptfoo"
+                  href="https://discord.gg/gHPS9jjfbs"
                   target="_blank"
                   rel="noopener noreferrer"
                   className={styles.cardLink}
@@ -277,36 +236,29 @@ export default function BSidesSeattle2026(): React.ReactElement {
 
         {/* Stats Section */}
         <section className={styles.statsSection}>
-          <div className={styles.container}>
-            <div className={styles.statsGrid}>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</div>
-                <div className={styles.statLabel}>Developers</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.FORTUNE_500_COUNT}</div>
-                <div className={styles.statLabel}>Fortune 500</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumberText}>Open Source</div>
-                <div className={styles.statLabel}>MIT Licensed</div>
-              </div>
+          <div className={page.container}>
+            <div className={page.statsGrid}>
+              <EventStat label="Developers">{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</EventStat>
+              <EventStat label="Fortune 500">{SITE_CONSTANTS.FORTUNE_500_COUNT}</EventStat>
+              <EventStat label="MIT Licensed" valueClassName={styles.statNumberText}>
+                Open Source
+              </EventStat>
             </div>
           </div>
         </section>
 
         {/* Final CTA */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
+          <div className={page.container}>
             <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>Thanks, Seattle</h2>
-              <p className={styles.ctaText}>
+              <h2 className={page.ctaTitle}>Thanks, Seattle</h2>
+              <p className={page.ctaText}>
                 Good turnout, sharp questions, and plenty of rain. Join our community to keep the
                 conversation going and hear where we show up next.
               </p>
-              <div className={styles.ctaButtons}>
+              <div className={page.ctaButtons}>
                 <a
-                  href="https://discord.gg/promptfoo"
+                  href="https://discord.gg/gHPS9jjfbs"
                   target="_blank"
                   rel="noopener noreferrer"
                   className={styles.primaryCta}
@@ -321,27 +273,7 @@ export default function BSidesSeattle2026(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter className={styles.footerNav} />
       </main>
     </Layout>
   );

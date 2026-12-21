@@ -20,14 +20,18 @@ Basic configuration example:
 providers:
   - id: deepseek:deepseek-flash
     config:
-      temperature: 0.7
       max_tokens: 4000
       passthrough:
         thinking: { type: disabled }
 
   - id: deepseek:deepseek-v4-pro
     config:
-      max_tokens: 8000
+      max_tokens: 8192
+      showThinking: true
+      passthrough:
+        thinking:
+          type: enabled
+        reasoning_effort: high
 ```
 
 ### Configuration Options
@@ -55,7 +59,7 @@ Use `deepseek:deepseek-flash` for V4.1 Flash, which supports text and image inpu
 
 V4 Pro supports text input, thinking and non-thinking modes, a 1M-token context window, and up to 384K output tokens.
 
-DeepSeek charges different peak and off-peak rates. Promptfoo estimates current models at peak rates: Flash costs $0.30 input, $0.006 cached input, and $1.20 output per million tokens; Pro costs $1.32, $0.044, and $3.96 respectively. Off-peak rates are half these amounts. Set `inputCost`, `outputCost`, and `cacheReadCost` in USD per token to override the estimate using the [current rates](https://api-docs.deepseek.com/quick_start/pricing/). Promptfoo does not infer the billing period or Chinese public holidays.
+Promptfoo uses peak rates for current DeepSeek models. To account for off-peak pricing or your contract, set `inputCost`, `outputCost`, and `cacheReadCost` in USD per token. Check [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/) for the applicable billing period.
 
 :::warning
 
@@ -67,7 +71,8 @@ Sampling support differs by mode. `temperature` has no effect in thinking mode. 
 
 Compare DeepSeek with OpenAI on a reasoning task:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
   - id: deepseek:deepseek-v4-pro
     config:
@@ -94,6 +99,9 @@ providers:
   - id: deepseek:deepseek-v4-pro
     config:
       showThinking: false # Hide reasoning content from output
+      passthrough:
+        thinking:
+          type: enabled
 ```
 
 With `showThinking: true` (the default), the output includes reasoning when DeepSeek returns it:

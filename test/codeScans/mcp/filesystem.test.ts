@@ -1,19 +1,18 @@
-import { EventEmitter } from 'events';
+import { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import { PassThrough } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import path from 'path';
-import type { ChildProcess } from 'child_process';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockProcessEnv } from '../../util/utils';
 
 const mocks = vi.hoisted(() => ({
   execFile: vi.fn(),
-  realpathSync: vi.fn(),
+  resolve: vi.fn(),
   spawn: vi.fn(),
-}));
-
-vi.mock('fs', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('fs')>()),
-  realpathSync: mocks.realpathSync,
 }));
 
 vi.mock('child_process', async (importOriginal) => {
@@ -25,350 +24,404 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
+vi.mock('module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('module')>();
+  return {
+    ...actual,
+    createRequire: (url: string | URL) =>
+      Object.assign(actual.createRequire(url), { resolve: mocks.resolve }),
+  };
+});
+
 import {
   startFilesystemMcpServer,
   stopFilesystemMcpServer,
   waitForFilesystemMcpServerReady,
 } from '../../../src/codeScan/mcp/filesystem';
 
-class FakeChildProcess extends EventEmitter {
-  exitCode: number | null = null;
-  killed = false;
-  kill = vi.fn();
-  pid = 1234;
-  signalCode: NodeJS.Signals | null = null;
-  stderr = new EventEmitter();
+function createChild() {
+  return Object.assign(new ChildProcess(), {
+    pid: 1234,
+    kill: vi.fn<ChildProcess['kill']>(),
+    stdin: new PassThrough(),
+    stderr: new PassThrough(),
+  });
 }
 
-function createFakeProcess(): ChildProcess & { stderr: EventEmitter } {
-  return new FakeChildProcess() as unknown as ChildProcess & { stderr: EventEmitter };
+async function settledAfter(promise: Promise<void>, milliseconds: number) {
+  const settled = vi.fn();
+  void promise.then(settled, settled);
+  await vi.advanceTimersByTimeAsync(milliseconds);
+  return settled.mock.calls.length > 0;
 }
 
-describe('filesystem MCP server management', () => {
-  const originalEnv = { ...process.env };
-  let restoreEnv: () => void;
+describe('filesystem MCP lifecycle', () => {
+  let child: ReturnType<typeof createChild>;
+  const listener = () => {};
+  const { platform } = process;
 
   beforeEach(() => {
-    vi.useFakeTimers();
     vi.resetAllMocks();
-    mocks.realpathSync.mockImplementation((file) => file);
-    restoreEnv = mockProcessEnv(originalEnv, { clear: true });
+    vi.useFakeTimers();
+    child = createChild();
+    child.on('error', listener);
+    child.on('exit', listener);
   });
 
   afterEach(() => {
-    restoreEnv();
+    const timers = vi.getTimerCount();
     vi.useRealTimers();
-    vi.clearAllMocks();
+    Object.defineProperty(process, 'platform', { value: platform });
+    expect(timers).toBe(0);
+    expect(child.listeners('error')).toEqual([listener]);
+    expect(child.listeners('exit')).toEqual([listener]);
+    expect(child.stderr?.listenerCount('data') ?? 0).toBe(0);
+    expect(child.stdin.listenerCount('error')).toBe(0);
   });
 
-  it('strips npm before config when spawning the filesystem MCP server', () => {
-    const restoreNpmConfig = mockProcessEnv({
-      NPM_CONFIG_BEFORE: '2026-03-29T00:00:00.000Z',
-      npm_config_before: '2026-03-29T00:00:00.000Z',
-    });
-    try {
-      mocks.spawn.mockReturnValue(createFakeProcess());
-
-      startFilesystemMcpServer(process.cwd());
-
-      const spawnOptions = mocks.spawn.mock.calls[0]?.[2];
-      expect(spawnOptions?.env?.NPM_CONFIG_BEFORE).toBeUndefined();
-      expect(spawnOptions?.env?.npm_config_before).toBeUndefined();
-    } finally {
-      restoreNpmConfig();
-    }
+  it('waits for the complete marker across stderr chunks', async () => {
+    const ready = waitForFilesystemMcpServerReady(child);
+    child.stderr.emit('data', Buffer.from('Secure MCP Filesystem Server running on '));
+    expect(await settledAfter(ready, 1)).toBe(false);
+    child.stderr.emit('data', Buffer.from('stdio\n'));
+    expect(await settledAfter(ready, 1)).toBe(true);
+    await ready;
   });
 
-  it('resolves when the filesystem MCP server prints its ready marker', async () => {
-    const mcpProcess = createFakeProcess();
-    const ready = waitForFilesystemMcpServerReady(mcpProcess);
-
-    mcpProcess.stderr.emit('data', Buffer.from('Secure MCP Filesystem Server running on stdio\n'));
-
-    await expect(ready).resolves.toBeUndefined();
-  });
-
-  it('resolves when the ready marker is split across stderr chunks', async () => {
-    const mcpProcess = createFakeProcess();
-    const ready = waitForFilesystemMcpServerReady(mcpProcess);
-
-    mcpProcess.stderr.emit('data', Buffer.from('Secure MCP Filesystem Server '));
-    mcpProcess.stderr.emit('data', Buffer.from('running on stdio\n'));
-
-    await expect(ready).resolves.toBeUndefined();
-  });
-
-  it('rejects when the filesystem MCP server exits before it is ready', async () => {
-    const mcpProcess = createFakeProcess();
-    const ready = waitForFilesystemMcpServerReady(mcpProcess);
-
-    mcpProcess.emit('exit', 1, null);
-
+  it('reports a child exit before the marker', async () => {
+    const ready = waitForFilesystemMcpServerReady(child);
+    child.emit('exit', 1, null);
     await expect(ready).rejects.toThrow('Filesystem MCP server exited before ready: code 1');
   });
 
-  it('rejects immediately when the process has already exited', async () => {
-    const mcpProcess = createFakeProcess();
-    Object.defineProperty(mcpProcess, 'exitCode', { value: 1 });
-
-    await expect(waitForFilesystemMcpServerReady(mcpProcess)).rejects.toThrow(
-      'Filesystem MCP server exited before ready: code 1',
+  it.each([
+    [{ exitCode: 1 }, 'exited before ready: code 1'],
+    [{ signalCode: 'SIGTERM' }, 'exited before ready: signal SIGTERM'],
+    [{ killed: true }, 'exited before ready: unknown reason'],
+    [{ stderr: null }, 'stderr pipe unavailable'],
+  ] as const)('rejects before waiting on a child with %j', async (state, reason) => {
+    Object.assign(child, state);
+    await expect(waitForFilesystemMcpServerReady(child)).rejects.toThrow(
+      `Filesystem MCP server ${reason}`,
     );
   });
 
-  it('rejects immediately when the process was already killed', async () => {
-    const mcpProcess = createFakeProcess();
-    Object.defineProperty(mcpProcess, 'killed', { value: true });
-
-    await expect(waitForFilesystemMcpServerReady(mcpProcess)).rejects.toThrow(
-      'Filesystem MCP server exited before ready: unknown reason',
-    );
-  });
-
-  it('rejects when stderr is unavailable', async () => {
-    const mcpProcess = createFakeProcess();
-    Object.defineProperty(mcpProcess, 'stderr', { value: null });
-
-    await expect(waitForFilesystemMcpServerReady(mcpProcess)).rejects.toThrow(
-      'Filesystem MCP server stderr pipe unavailable',
-    );
-  });
-
-  it('rejects when the filesystem MCP server readiness times out', async () => {
-    const mcpProcess = createFakeProcess();
-    const ready = waitForFilesystemMcpServerReady(mcpProcess, 1000);
-    const expectation = expect(ready).rejects.toThrow(
+  it('expires at the requested deadline without a ready marker', async () => {
+    const ready = waitForFilesystemMcpServerReady(child, 1000);
+    expect(await settledAfter(ready, 999)).toBe(false);
+    expect(await settledAfter(ready, 1)).toBe(true);
+    await expect(ready).rejects.toThrow(
       'Timed out waiting for filesystem MCP server to be ready after 1000ms',
     );
+  });
+  describe('Windows termination', () => {
+    const windowsDir = path.resolve('/windows');
+    let restoreEnv: () => void;
 
-    await vi.advanceTimersByTimeAsync(1000);
-    await expectation;
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      restoreEnv = mockProcessEnv({ SystemRoot: windowsDir });
+    });
+
+    afterEach(() => restoreEnv());
+
+    it('waits for Windows process-tree termination even if the server exits first', async () => {
+      const stopped = stopFilesystemMcpServer(child);
+
+      expect(mocks.execFile).toHaveBeenCalledWith(
+        path.join(windowsDir, 'System32', 'taskkill.exe'),
+        ['/PID', '1234', '/T', '/F'],
+        { windowsHide: true, timeout: 5000 },
+        expect.any(Function),
+      );
+      child.emit('exit', null, 'SIGTERM');
+      expect(await settledAfter(stopped, 0)).toBe(false);
+      mocks.execFile.mock.calls[0][3](null);
+      await expect(stopped).resolves.toBeUndefined();
+      expect(child.kill).not.toHaveBeenCalled();
+    });
+
+    it('reports Windows process-tree termination failures', async () => {
+      const stopped = stopFilesystemMcpServer(child);
+      mocks.execFile.mock.calls[0][3](new Error('Access denied'));
+      await expect(stopped).rejects.toThrow(
+        'Failed to stop filesystem MCP process tree: Access denied',
+      );
+    });
+
+    it('rejects a relative Windows system directory before launching cleanup', async () => {
+      mockProcessEnv({ SystemRoot: 'relative' });
+      await expect(stopFilesystemMcpServer(child)).rejects.toThrow(
+        'Cannot locate the Windows system directory for MCP cleanup',
+      );
+      expect(mocks.execFile).not.toHaveBeenCalled();
+    });
+
+    it('does not launch cleanup for a process that already exited', async () => {
+      Object.assign(child, { exitCode: 0 });
+      await stopFilesystemMcpServer(child);
+      expect(mocks.execFile).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POSIX termination', () => {
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+    });
+
+    it.each([
+      [true, 'previously signaled'],
+      [false, 'already dead'],
+    ] as const)('waits for exit when SIGTERM returns %s (%s)', async (sent, state) => {
+      Object.assign(child, { killed: state === 'previously signaled' });
+      child.kill.mockReturnValue(sent);
+      const stopped = stopFilesystemMcpServer(child);
+      expect(await settledAfter(stopped, 4999)).toBe(false);
+      child.emit('exit', 0, null);
+      await stopped;
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+      expect(mocks.execFile).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      'allows a full confirmation window after delayed SIGKILL returns %s',
+      async (sent) => {
+        const schedule = setTimeout;
+        const delayed = vi
+          .spyOn(globalThis, 'setTimeout')
+          .mockImplementationOnce((callback, ms = 0) => schedule(callback, ms + 60_000));
+        child.kill.mockReturnValueOnce(true).mockReturnValue(sent);
+        const stopped = stopFilesystemMcpServer(child);
+        delayed.mockRestore();
+        expect(await settledAfter(stopped, 65_000)).toBe(false);
+        expect(child.kill).toHaveBeenLastCalledWith('SIGKILL');
+        expect(await settledAfter(stopped, 4999)).toBe(false);
+        child.emit('exit', null, 'SIGKILL');
+        await stopped;
+      },
+    );
+
+    it.each([true, false])(
+      'bounds both waits when kill returns %s without an exit',
+      async (sent) => {
+        child.kill.mockReturnValue(sent);
+        const stopped = stopFilesystemMcpServer(child);
+        expect(await settledAfter(stopped, 4999)).toBe(false);
+        expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(child.kill).toHaveBeenLastCalledWith('SIGKILL');
+        expect(await settledAfter(stopped, 4999)).toBe(false);
+        expect(await settledAfter(stopped, 1)).toBe(true);
+        await expect(stopped).rejects.toThrow('Timed out waiting for process 1234 to exit');
+      },
+    );
+
+    it.each([
+      ['SIGTERM', 'throw'],
+      ['SIGTERM', 'error'],
+      ['SIGKILL', 'throw'],
+      ['SIGKILL', 'error'],
+    ] as const)('reports %s failure via %s', async (failedSignal, failure) => {
+      child.kill.mockImplementation((signal) => {
+        if (signal !== failedSignal) {
+          return true;
+        }
+        if (failure === 'throw') {
+          throw new Error('Access denied');
+        }
+        child.emit('error', new Error('Access denied'));
+        return false;
+      });
+      const failureResult = expect(stopFilesystemMcpServer(child)).rejects.toThrow(
+        'Failed to stop filesystem MCP server: Access denied',
+      );
+      await vi.advanceTimersByTimeAsync(5000);
+      await failureResult;
+    });
   });
 });
 
 describe('filesystem MCP launcher', () => {
-  const { execPath, platform } = process;
-  const nodeDir = path.resolve('/nodejs');
-  const npmDir = path.resolve('/npm-global');
-  const rootDir = path.resolve('/repo');
-  const npxCli = (dir: string) => path.join(dir, 'node_modules', 'npm', 'bin', 'npx-cli.js');
-  const npxArgs = ['-y', '@modelcontextprotocol/server-filesystem', rootDir];
+  const originalPnp = process.versions.pnp;
+  const allowed = {
+    HOME: '/home/runner',
+    Path: '/usr/bin',
+    SystemRoot: 'C:\\Windows',
+  };
   let restoreEnv: () => void;
+  let temp: string;
+  let repo: string;
+  let tools: string;
+  let server: string;
+  let pnp: string;
+  let esm: string;
 
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.spawn.mockReturnValue(createFakeProcess());
-    mocks.realpathSync.mockImplementation((file) => file);
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    Object.defineProperty(process, 'execPath', { value: path.join(nodeDir, 'node.exe') });
-    restoreEnv = mockProcessEnv({ PATH: ['', 'relative', npmDir].join(path.delimiter) });
+    temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-launch-')));
+    repo = path.join(temp, 'repo');
+    tools = path.join(temp, 'repo-tools #1');
+    fs.mkdirSync(repo);
+    server = path.join(tools, 'package', 'index.js');
+    fs.mkdirSync(path.dirname(server), { recursive: true });
+    pnp = path.join(tools, '.pnp.cjs');
+    esm = path.join(tools, '.pnp.loader.mjs');
+    for (const file of [server, pnp, esm]) {
+      fs.writeFileSync(file, '');
+    }
+    const installed = path.join(temp, 'installed');
+    fs.symlinkSync(tools, installed, 'junction');
+    const modules: Record<string, string> = {
+      '@modelcontextprotocol/server-filesystem/dist/index.js': path.join(
+        installed,
+        'package',
+        'index.js',
+      ),
+      pnpapi: path.join(installed, '.pnp.cjs'),
+    };
+    mocks.resolve.mockImplementation((name: string) => modules[name]);
+    mocks.spawn.mockReturnValue(new ChildProcess());
+    delete process.versions.pnp;
+    restoreEnv = mockProcessEnv(
+      {
+        ...allowed,
+        GITHUB_TOKEN: 'test-token',
+        PROMPTFOO_API_KEY: 'test-key',
+        NODE_OPTIONS: '--require=/untrusted/preload.cjs --import=/untrusted/loader.mjs',
+        npm_config_before: '2026-03-29T00:00:00.000Z',
+        NPM_CONFIG_BEFORE: '2026-03-29T00:00:00.000Z',
+        Npm_Config_Before: '2026-03-29T00:00:00.000Z',
+      },
+      { clear: true },
+    );
   });
 
   afterEach(() => {
-    Object.defineProperty(process, 'platform', { value: platform });
-    Object.defineProperty(process, 'execPath', { value: execPath });
     restoreEnv();
-  });
-
-  it('prefers the npx entrypoint installed with Node over PATH on Windows', () => {
-    startFilesystemMcpServer(rootDir);
-
-    expect(mocks.spawn).toHaveBeenCalledWith(
-      process.execPath,
-      [npxCli(nodeDir), ...npxArgs],
-      expect.objectContaining({ cwd: path.dirname(npxCli(nodeDir)) }),
-    );
-  });
-
-  it('falls back to npm on an absolute PATH entry on Windows', () => {
-    // Empty and relative entries resolve against the cwd and must be skipped.
-    mocks.realpathSync.mockImplementation((file) => {
-      if (file === npxCli(nodeDir)) {
-        throw new Error('ENOENT');
-      }
-      return file;
-    });
-
-    startFilesystemMcpServer(rootDir);
-
-    expect(mocks.spawn).toHaveBeenCalledWith(
-      process.execPath,
-      [npxCli(npmDir), ...npxArgs],
-      expect.objectContaining({ cwd: path.dirname(npxCli(npmDir)) }),
-    );
-    expect(mocks.realpathSync.mock.calls.map(([file]) => file)).toEqual([
-      rootDir,
-      npxCli(nodeDir),
-      npxCli(npmDir),
-    ]);
+    fs.rmSync(temp, { recursive: true, force: true });
+    if (originalPnp === undefined) {
+      delete process.versions.pnp;
+    } else {
+      process.versions.pnp = originalPnp;
+    }
   });
 
   it.each([
-    ['a repository PATH entry', rootDir, rootDir],
-    ['a PATH entry resolving into the repository', npmDir, rootDir],
-    ['a canonical repository alias', npmDir, path.resolve('/actual-repo')],
-  ])('rejects %s on Windows', (_name, candidateDir, canonicalRoot) => {
-    const restorePath = mockProcessEnv({ PATH: candidateDir });
-    mocks.realpathSync.mockImplementation((file) => {
-      if (file === rootDir) {
-        return canonicalRoot;
+    ['--max-old-space-size=4096 --require=/untrusted/preload.cjs', '4096'],
+    ['--import=/untrusted/loader.mjs --max_old_space_size 128', '128'],
+    ['--max-old-space-size=64 --max_old_space_size=96 --require=/untrusted/preload.cjs', '96'],
+    [
+      ['0', '-1', '4g', '4.5', '64--require=/untrusted/preload.cjs']
+        .map((value) => '--max-old-space-size=' + value)
+        .join(' '),
+      '',
+    ],
+  ])(
+    'runs the sibling installation with a minimal environment and safe heap limit: %s',
+    (nodeOptions, limit) => {
+      mockProcessEnv({ NODE_OPTIONS: nodeOptions });
+      startFilesystemMcpServer(repo);
+      const args = limit ? [`--max-old-space-size=${limit}`] : [];
+      expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
+        process.execPath,
+        [...args, server, '--read-only', '--confine-roots', '--', repo],
+        expect.objectContaining({ cwd: path.dirname(server), env: allowed }),
+      );
+    },
+  );
+
+  it('uses the installed PnP loaders to run a package in the external installation', async () => {
+    process.versions.pnp = '3';
+    const alias = path.join(temp, 'alias');
+    fs.symlinkSync(repo, alias, 'junction');
+    fs.writeFileSync(pnp, 'globalThis.preloaded = __filename;');
+    fs.writeFileSync(
+      esm,
+      `
+      export function resolve(name, context, next) {
+        return next(name === 'virtual' ? 'node:process' : name, context);
       }
-      if (file === npxCli(candidateDir)) {
-        return npxCli(canonicalRoot);
-      }
-      throw new Error('ENOENT');
+    `,
+    );
+    fs.writeFileSync(
+      server,
+      `
+      import process from 'virtual';
+      console.log(JSON.stringify([globalThis.preloaded, process.cwd(), ...process.argv]));
+    `,
+    );
+    const { spawn } =
+      await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    mocks.spawn.mockImplementationOnce((...args: Parameters<typeof spawn>) => {
+      fs.unlinkSync(path.join(temp, 'installed'));
+      return spawn(...args);
     });
-    try {
-      expect(() => startFilesystemMcpServer(rootDir)).toThrow(
-        'npx not found outside the scanned repository',
+    const child = startFilesystemMcpServer(alias);
+    const [output, [code]] = await Promise.all([text(child.stdout!), once(child, 'close')]);
+    expect(code).toBe(0);
+    expect(mocks.spawn.mock.calls[0][2].env).toEqual(allowed);
+    expect(JSON.parse(output)).toEqual([
+      pnp,
+      tools,
+      process.execPath,
+      server,
+      '--read-only',
+      '--confine-roots',
+      '--',
+      repo,
+    ]);
+  });
+
+  it.each(['server', 'pnp', 'esm', 'repo'])(
+    'refuses a symlink that puts executable code in the checkout (%s)',
+    (name) => {
+      if (name === 'repo') {
+        fs.rmdirSync(repo);
+        fs.symlinkSync(tools, repo, 'junction');
+      } else {
+        const file = name === 'server' ? server : name === 'pnp' ? pnp : esm;
+        if (name !== 'server') {
+          process.versions.pnp = '3';
+        }
+        fs.mkdirSync(path.join(repo, '..tools'));
+        const inside = path.join(repo, '..tools', path.basename(file));
+        fs.renameSync(file, inside);
+        fs.symlinkSync(inside, file, 'file');
+      }
+      expect(() => startFilesystemMcpServer(repo)).toThrow(
+        'installed outside the scanned repository',
       );
       expect(mocks.spawn).not.toHaveBeenCalled();
-    } finally {
-      restorePath();
-    }
-  });
+    },
+  );
 
-  it('uses canonical npm paths outside the repository while preserving the MCP root', () => {
-    const canonicalNpx = npxCli(path.resolve('/repo-sibling'));
-    mocks.realpathSync.mockImplementation((file) =>
-      file === npxCli(nodeDir) ? canonicalNpx : file,
+  it('checks the server installation against the original checkout while serving a snapshot', () => {
+    const snapshot = path.join(temp, 'snapshot');
+    fs.mkdirSync(snapshot);
+    const inside = path.join(repo, 'server.mjs');
+    fs.writeFileSync(inside, '');
+    mocks.resolve.mockReturnValue(inside);
+    expect(() => startFilesystemMcpServer(snapshot, repo)).toThrow(
+      'installed outside the scanned repository',
     );
-
-    startFilesystemMcpServer(rootDir);
-
-    expect(mocks.spawn).toHaveBeenCalledWith(
-      process.execPath,
-      [canonicalNpx, ...npxArgs],
-      expect.objectContaining({ cwd: path.dirname(canonicalNpx) }),
-    );
-  });
-
-  it('fails before spawning when npm cannot be found on Windows', () => {
-    mocks.realpathSync.mockImplementation((file) => {
-      if (file === rootDir) {
-        return file;
-      }
-      throw new Error('ENOENT');
-    });
-
-    expect(() => startFilesystemMcpServer(rootDir)).toThrow('npx not found');
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
-  it('prefers the running Node directory for downstream Windows shims', () => {
-    const inheritedPath = [rootDir, npmDir].join(path.delimiter);
-    const restorePath = mockProcessEnv({ PATH: inheritedPath, Path: inheritedPath });
-    try {
-      startFilesystemMcpServer(rootDir);
-
-      const env = mocks.spawn.mock.calls[0]?.[2].env;
-      expect(env.PATH).toBe([nodeDir, inheritedPath].join(path.delimiter));
-      expect(Object.keys(env).filter((key) => key.toLowerCase() === 'path')).toEqual(['PATH']);
-    } finally {
-      restorePath();
-    }
-  });
-
-  it('runs npx directly on other platforms', () => {
-    Object.defineProperty(process, 'platform', { value: 'linux' });
-
-    startFilesystemMcpServer(rootDir);
-
-    expect(mocks.spawn).toHaveBeenCalledWith(
-      'npx',
-      npxArgs,
-      expect.objectContaining({ cwd: rootDir }),
-    );
-    expect(mocks.realpathSync).not.toHaveBeenCalled();
-    expect(mocks.spawn.mock.calls[0]?.[2].env.PATH).toBe(process.env.PATH);
-  });
-});
-
-describe('filesystem MCP cleanup', () => {
-  const { platform } = process;
-  const windowsDir = path.resolve('/windows');
-  let restoreEnv: () => void;
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.useFakeTimers();
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    restoreEnv = mockProcessEnv({ SystemRoot: windowsDir });
-  });
-
-  afterEach(() => {
-    Object.defineProperty(process, 'platform', { value: platform });
-    restoreEnv();
-    vi.useRealTimers();
-  });
-
-  it('waits for Windows process-tree termination even if npm exits first', async () => {
-    const child = createFakeProcess();
-    const stopped = stopFilesystemMcpServer(child);
-    let settled = false;
-    void stopped.then(() => {
-      settled = true;
+  it('explains how to install the missing server package', () => {
+    mocks.resolve.mockImplementation(() => {
+      throw new Error('not installed');
     });
-
-    expect(mocks.execFile).toHaveBeenCalledWith(
-      path.join(windowsDir, 'System32', 'taskkill.exe'),
-      ['/PID', '1234', '/T', '/F'],
-      { windowsHide: true, timeout: 5000 },
-      expect.any(Function),
+    expect(() => startFilesystemMcpServer(repo)).toThrow(
+      /@modelcontextprotocol\/server-filesystem.*Node\.js 24.*--diffs-only/s,
     );
-    child.emit('exit', null, 'SIGTERM');
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    mocks.execFile.mock.calls[0][3](null);
-    await expect(stopped).resolves.toBeUndefined();
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
-  it('reports Windows process-tree termination failures', async () => {
-    const child = createFakeProcess();
-    const stopped = stopFilesystemMcpServer(child);
-    mocks.execFile.mock.calls[0][3](new Error('Access denied'));
-    await expect(stopped).rejects.toThrow(
-      'Failed to stop filesystem MCP process tree: Access denied',
-    );
-  });
-
-  it('rejects a relative Windows system directory before launching cleanup', async () => {
-    const restoreRoot = mockProcessEnv({ SystemRoot: 'relative' });
-    try {
-      await expect(stopFilesystemMcpServer(createFakeProcess())).rejects.toThrow(
-        'Cannot locate the Windows system directory',
-      );
-      expect(mocks.execFile).not.toHaveBeenCalled();
-    } finally {
-      restoreRoot();
-    }
-  });
-
-  it('does not launch cleanup for a process that already exited', async () => {
-    const child = createFakeProcess();
-    Object.defineProperty(child, 'exitCode', { value: 0 });
-    await stopFilesystemMcpServer(child);
-    expect(mocks.execFile).not.toHaveBeenCalled();
-    expect(child.kill).not.toHaveBeenCalled();
-  });
-
-  it('preserves graceful POSIX termination', async () => {
-    Object.defineProperty(process, 'platform', { value: 'linux' });
-    const child = createFakeProcess();
-    const stopped = stopFilesystemMcpServer(child);
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-    expect(mocks.execFile).not.toHaveBeenCalled();
-    child.emit('exit', 0, null);
-    await expect(stopped).resolves.toBeUndefined();
-  });
-
-  it('preserves the POSIX force-kill timeout', async () => {
-    Object.defineProperty(process, 'platform', { value: 'linux' });
-    const child = createFakeProcess();
-    const stopped = stopFilesystemMcpServer(child);
-    await vi.advanceTimersByTimeAsync(5000);
-    await expect(stopped).resolves.toBeUndefined();
-    expect(child.kill).toHaveBeenLastCalledWith('SIGKILL');
+  it('explains how to enable the missing Yarn ESM loader', () => {
+    process.versions.pnp = '3';
+    fs.unlinkSync(esm);
+    expect(() => startFilesystemMcpServer(repo)).toThrow('Enable pnpEnableEsmLoader');
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 });

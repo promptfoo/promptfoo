@@ -1,6 +1,6 @@
 ---
 sidebar_label: Simulated User
-description: 'Simulate realistic user interactions and behaviors for comprehensive testing of conversational AI systems and chatbots'
+description: 'Simulate realistic user interactions and behaviors for testing of conversational AI systems and chatbots'
 ---
 
 # Simulated User
@@ -41,14 +41,7 @@ The conversation has two participants:
 1. A simulated user (controlled by promptfoo)
 2. Your AI agent (the provider being tested)
 
-For each turn:
-
-1. The simulated user's message is sent to the agent
-2. The agent's response is sent back to the simulated user
-3. The simulated user generates the next message based on their instructions
-4. This continues until either:
-   - The maximum number of turns is reached
-   - The simulated user emits `###STOP###`
+The simulated user sends a message to your agent and uses its reply and the user's instructions to generate the next turn. See [Stop Conditions](#stop-conditions).
 
 ## Configuration Options
 
@@ -131,6 +124,7 @@ This allows you to control how much new interaction happens while testing from a
 Here's a simple example testing a customer service agent:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - You are a helpful customer service agent. Answer questions politely and try to resolve issues.
 
@@ -199,11 +193,11 @@ tests:
 
 This enables automatic evaluation of whether your agent successfully handles different customer types and scenarios.
 
-For a complete working example with 31 customer personas and comprehensive assertions, see the [Simulated User example](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-tau).
+For a complete working example with 31 customer personas and assertions, see the [Simulated User example](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-tau).
 
 ### Using with Custom Providers
 
-The Simulated User Provider works seamlessly with custom providers (Python, JavaScript, etc.). All test-level `vars` are automatically passed to your custom provider's context, allowing you to access dynamic values like user IDs, session data, or routing information during conversations.
+The Simulated User Provider works with custom providers (Python, JavaScript, etc.). All test-level `vars` are automatically passed to your custom provider's context, allowing you to access dynamic values like user IDs, session data, or routing information during conversations.
 
 ```yaml
 providers:
@@ -267,6 +261,7 @@ The conversation will automatically stop when:
 
 - The `maxTurns` limit is reached
 - The simulated user includes `###STOP###` anywhere in its message
+- The target returns `conversationEnded: true`, including in response to `initialMessages`. The final target message stays in the transcript.
 - An error occurs during the conversation
 
 Promptfoo checks for `###STOP###` before sending the simulated user's message to the target. You can include instructions such as "say `###STOP###` once the booking is confirmed." The marker has no effect in the target's own response.

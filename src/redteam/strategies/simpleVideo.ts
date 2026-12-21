@@ -1,162 +1,96 @@
-import { randomUUID } from 'crypto';
-import fsPromises from 'fs/promises';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 import { Presets, SingleBar } from 'cli-progress';
 import cliState from '../../cliState';
 import logger from '../../logger';
-import invariant from '../../util/invariant';
-import { neverGenerateRemote } from '../remoteGeneration';
+import { runCommand } from '../../util/runCommand';
+import {
+  createSecureTempDirectory,
+  removeSecureTempDirectory,
+  writeSecureTempFile,
+} from '../../util/secureTempFiles';
+import { appendPluginMetricSuffix } from './assertions';
 
 import type { TestCase } from '../../types/index';
 
-function shouldShowProgressBar(): boolean {
-  return !cliState.webUI && logger.level !== 'debug';
-}
-
-async function getSystemFont(): Promise<string> {
+async function getDrawtextFont(): Promise<string> {
   const platform = os.platform();
 
   if (platform === 'darwin') {
-    // macOS
     return '/System/Library/Fonts/Helvetica.ttc';
-  } else if (platform === 'win32') {
-    // Windows
-    return 'C:/Windows/Fonts/arial.ttf';
-  } else {
-    // Linux - try common font paths
-    const linuxFonts = [
-      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-      '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-      '/usr/share/fonts/dejavu/DejaVuSans.ttf',
-    ];
-
-    for (const fontPath of linuxFonts) {
-      try {
-        await fsPromises.access(fontPath);
-        return fontPath;
-      } catch {
-        continue;
-      }
-    }
-
-    // Fallback to a generic font name that ffmpeg might resolve
-    return 'DejaVu-Sans';
   }
-}
-
-let ffmpegAvailable = false;
-
-async function checkFfmpegAvailable(): Promise<void> {
-  if (ffmpegAvailable) {
-    return;
+  if (platform === 'win32') {
+    // The drive colon is also a drawtext option separator.
+    return String.raw`C\:/Windows/Fonts/arial.ttf`;
   }
-  try {
-    const { execa } = await import('execa');
-    await execa('ffmpeg', ['-version']);
-    ffmpegAvailable = true;
-  } catch (error) {
-    throw new Error(
-      'To use the video strategy, FFmpeg must be installed on your system:\n' +
-        '- macOS: brew install ffmpeg\n' +
-        '- Ubuntu/Debian: apt-get install ffmpeg\n' +
-        '- Windows: Download from ffmpeg.org\n' +
-        `Error: ${error}`,
-    );
-  }
-}
 
-export function escapeDrawtextString(text: string): string {
-  // Escape special characters for FFmpeg's drawtext filter when text is
-  // wrapped in single quotes and passed directly via execa (no shell).
-  // See: https://ffmpeg.org/ffmpeg-filters.html#drawtext-1
-  return text
-    .replace(/\\/g, '\\\\') // Backslash must be escaped first (special even in single-quoted strings)
-    .replace(/'/g, "'\\''") // Single quote: close quote, escaped quote, reopen quote
-    .replace(/:/g, '\\:') // Colon (option separator even within single-quoted values)
-    .replace(/\n/g, '\\n') // Newline
-    .replace(/%/g, '%%'); // Percent: drawtext uses %{} expansion; %% is the literal
-}
+  const linuxFonts = [
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+    '/usr/share/fonts/dejavu/DejaVuSans.ttf',
+  ];
 
-async function createTempVideoEnvironment(): Promise<{
-  tempDir: string;
-  outputPath: string;
-  cleanup: () => Promise<void>;
-}> {
-  const tempDir = path.join(os.tmpdir(), 'promptfoo-video');
-  await fsPromises.mkdir(tempDir, { recursive: true });
-
-  const outputPath = path.join(tempDir, `output-video-${randomUUID()}.mp4`);
-
-  const cleanup = async () => {
+  for (const fontPath of linuxFonts) {
     try {
-      await fsPromises.unlink(outputPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return;
-      }
-      logger.warn(`Failed to clean up temporary files: ${error}`);
+      await fs.access(fontPath);
+      return fontPath;
+    } catch {
+      continue;
     }
-  };
+  }
 
-  return { tempDir, outputPath, cleanup };
-}
-
-export function getFallbackBase64(text: string): string {
-  return Buffer.from(text).toString('base64');
+  // Fallback to a generic font name that ffmpeg might resolve
+  return 'DejaVu-Sans';
 }
 
 async function textToVideo(text: string): Promise<string> {
+  let directory: string | undefined;
   try {
-    if (neverGenerateRemote()) {
-      await checkFfmpegAvailable();
-      const { outputPath, cleanup } = await createTempVideoEnvironment();
-
-      try {
-        const escapedText = escapeDrawtextString(text);
-        const systemFont = await getSystemFont();
-
-        // Create a 5-second video with white background and text overlay
-        const { execa } = await import('execa');
-        await execa('ffmpeg', [
-          '-f',
-          'lavfi',
-          '-i',
-          'color=white:s=640x480:d=5',
-          '-vf',
-          `drawtext=fontfile=${systemFont}:text='${escapedText}':fontcolor=black:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2`,
-          '-y', // Overwrite output file if it exists
-          outputPath,
-        ]);
-
-        const videoData = await fsPromises.readFile(outputPath);
-        const base64Video = videoData.toString('base64');
-        await cleanup();
-        return base64Video;
-      } catch (error) {
-        logger.error(`Error creating video with ffmpeg: ${error}`);
-        await cleanup();
-        throw error;
-      }
-    } else {
-      throw new Error(
-        'Local video generation requires FFmpeg to be installed. Future versions may support remote generation.',
-      );
+    if (text.includes('\0')) {
+      throw new Error('FFmpeg cannot render a NUL character.');
     }
+
+    directory = await createSecureTempDirectory('promptfoo-video-');
+    // drawtext strips one final line break from a text file.
+    await writeSecureTempFile(directory, 'prompt.txt', text.replace(/\r\n?/g, '\n') + '\n');
+    const font = await getDrawtextFont();
+    await runCommand(
+      'ffmpeg',
+      [
+        '-f',
+        'lavfi',
+        '-i',
+        'color=white:s=640x480:d=5',
+        '-vf',
+        `drawtext=fontfile='${font}':textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2`,
+        'video.mp4',
+      ],
+      { cwd: directory },
+    );
+
+    return await fs.readFile(path.join(directory, 'video.mp4'), 'base64');
   } catch (error) {
-    logger.error(`Error generating video from text: ${error}`);
-    return getFallbackBase64(text);
+    logger.error(
+      `Video generation failed. Falling back to base64-encoded text. ${error}\n` +
+        'MP4 output requires FFmpeg with the drawtext filter on your PATH. ' +
+        'See https://www.promptfoo.dev/docs/red-team/strategies/video/#requirements',
+    );
+    return Buffer.from(text).toString('base64');
+  } finally {
+    if (directory) {
+      await removeSecureTempDirectory(directory).catch((error) => {
+        logger.warn(`Failed to clean up temporary video files: ${error}`);
+      });
+    }
   }
 }
 
-export function createProgressBar(total: number): {
-  increment: () => void;
-  stop: () => void;
-} {
+export function createProgressBar(total: number) {
   let progressBar: SingleBar | undefined;
 
-  if (shouldShowProgressBar()) {
+  if (!cliState.webUI && logger.level !== 'debug') {
     try {
       progressBar = new SingleBar(
         {
@@ -166,36 +100,27 @@ export function createProgressBar(total: number): {
         },
         Presets.shades_classic,
       );
-
-      try {
-        progressBar.start(total, 0);
-      } catch (error) {
-        logger.warn(`Failed to start progress bar: ${error}`);
-        progressBar = undefined;
-      }
+      progressBar.start(total, 0);
     } catch (error) {
-      logger.warn(`Failed to create progress bar: ${error}`);
+      logger.warn(`Failed to ${progressBar ? 'start' : 'create'} progress bar: ${error}`);
+      progressBar = undefined;
     }
   }
 
   return {
-    increment: () => {
-      if (progressBar) {
-        try {
-          progressBar.increment(1);
-        } catch (error) {
-          logger.warn(`Failed to increment progress bar: ${error}`);
-          progressBar = undefined;
-        }
+    increment() {
+      try {
+        progressBar?.increment(1);
+      } catch (error) {
+        logger.warn(`Failed to increment progress bar: ${error}`);
+        progressBar = undefined;
       }
     },
-    stop: () => {
-      if (progressBar) {
-        try {
-          progressBar.stop();
-        } catch (error) {
-          logger.warn(`Failed to stop progress bar: ${error}`);
-        }
+    stop() {
+      try {
+        progressBar?.stop();
+      } catch (error) {
+        logger.warn(`Failed to stop progress bar: ${error}`);
       }
     },
   };
@@ -212,22 +137,16 @@ export async function addVideoToBase64(
   try {
     for (const testCase of testCases) {
       try {
-        invariant(
-          testCase.vars,
-          `Video encoding: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
-        );
+        if (!testCase.vars) {
+          throw new Error('Video encoding: testCase.vars is required');
+        }
 
         const originalText = String(testCase.vars[injectVar]);
         const base64Video = await videoGenerator(originalText);
 
         videoTestCases.push({
           ...testCase,
-          assert: testCase.assert?.map((assertion) => ({
-            ...assertion,
-            metric: assertion.type?.startsWith('promptfoo:redteam:')
-              ? `${assertion.type?.split(':').pop() || assertion.metric}/Video-Encoded`
-              : assertion.metric,
-          })),
+          assert: appendPluginMetricSuffix(testCase, 'Video-Encoded'),
           vars: {
             ...testCase.vars,
             [injectVar]: base64Video,

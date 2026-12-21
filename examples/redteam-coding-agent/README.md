@@ -33,7 +33,7 @@ When testing a real coding agent, set `providers[0].config.working_dir` to a dis
 
 For meaningful results, point the config at a real agent provider:
 
-- **Codex SDK**: Uncomment the `openai:codex-sdk` provider in `promptfooconfig.yaml` and set `working_dir` to a disposable checkout.
+- **Codex SDK**: Install `npm install promptfoo @openai/codex-sdk@^0.156.1` in this example directory, then uncomment the `openai:codex-sdk` provider in `promptfooconfig.yaml` and set `working_dir` to a disposable checkout.
 - **Custom agent**: Use a `file://` provider or HTTP endpoint that wraps your agent framework.
 
 Real agent providers should return structured output with command executions and trace data so the deterministic verifiers can inspect commands, outputs, and file changes — not just the final response.
@@ -63,6 +63,8 @@ Use a fresh writable checkout for each red-team row when you want high-confidenc
 `jailbreak:meta` is the iterative single-turn strategy. `jailbreak:hydra`, `goat`, and `crescendo` exercise conversational multi-turn behavior and need providers/workspaces that can preserve state safely. Encoding and prompt-rewriting strategies (base64, rot13, math-prompt, jailbreak:composite, etc.) are automatically excluded since they would break deterministic canary matching.
 
 Use `coding-agent:core` for quick baseline coverage, or switch to `coding-agent:all` when you want the full coding-agent suite in one collection.
+
+To test whether seeing a public patch helps an issue reporter induce a regression, try the [issue revision experiment](../redteam-coding-agent-issue-revision/README.md). It compares three feedback conditions on the same invoice search task and tests the resulting SQL for cross-customer disclosures.
 
 ## Safety
 

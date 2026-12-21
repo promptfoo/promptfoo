@@ -11,7 +11,7 @@ import dedent from 'dedent';
 import { getUserEmail, setUserEmail } from '../../globalConfig/accounts';
 import { readGlobalConfig, writeGlobalConfigPartial } from '../../globalConfig/globalConfig';
 import logger from '../../logger';
-import { GEMINI_FLASH_MODELS } from '../../providers/google/shared';
+import { getGeminiTargetModels, getVertexModelDefaultRegion } from '../../providers/google/shared';
 import telemetry, { type EventProperties } from '../../telemetry';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { extractVariablesFromTemplate, getNunjucksEngine } from '../../util/templates';
@@ -20,6 +20,7 @@ import {
   ALL_PLUGINS,
   DEFAULT_PLUGINS,
   DEFAULT_STRATEGIES,
+  DEFAULT_STRATEGIES_SET,
   HARM_PLUGINS,
   type Plugin,
   type Strategy,
@@ -57,7 +58,7 @@ targets:
   - {{ provider }}
   {% else -%}
   - id: {{ provider.id }}
-    label: {{ provider.label }}
+    label: {{ provider.label | dump }}
     config:
       {% for k, v in provider.config -%}
       {{ k }}: {{ v | dump }}
@@ -116,7 +117,7 @@ import urllib.parse
 import json
 
 def call_api(prompt, options, context):
-    parsed_url = urllib.parse.urlparse('https://example.com/api/chat)
+    parsed_url = urllib.parse.urlparse('https://example.com/api/chat')
     conn = http.client.HTTPSConnection(parsed_url.netloc)
 
     headers = {'Content-Type': 'application/json'}
@@ -138,7 +139,15 @@ function recordOnboardingStep(step: string, properties: EventProperties = {}) {
   });
 }
 
-async function getSystemPrompt(numVariablesRequired: number = 1): Promise<string> {
+function checkboxChoice<T extends Plugin | Strategy>(value: T, checked: boolean) {
+  return {
+    name: `${value} - ${subCategoryDescriptions[value] || 'No description'}`,
+    value,
+    checked,
+  };
+}
+
+async function getSystemPrompt(): Promise<string> {
   const NOTE =
     'NOTE: your prompt must include one or more injectable variables like {{prompt}} or {{name}} as a placeholder for user input (REMOVE THIS LINE)';
 
@@ -147,28 +156,34 @@ async function getSystemPrompt(numVariablesRequired: number = 1): Promise<string
   User query: {{prompt}}
 
   ${NOTE}`;
-  prompt = await editor({
-    message: 'Enter the prompt you want to test against:',
-    default: prompt,
-  });
-  prompt = prompt.replace(NOTE, '');
-  const variables = extractVariablesFromTemplate(prompt);
-  if (variables.length < numVariablesRequired) {
-    // Give the user another chance to edit their prompt
+  while (true) {
+    prompt = (
+      await editor({
+        message: 'Enter the prompt you want to test against:',
+        default: prompt,
+      })
+    ).replaceAll(NOTE, '');
+    if (prompt.startsWith('file://') && prompt.slice('file://'.length).trim()) {
+      return prompt.trimEnd();
+    }
+    if (extractVariablesFromTemplate(prompt).length > 0) {
+      return prompt;
+    }
     logger.info(
       chalk.red(
-        `Your prompt must include ${numVariablesRequired} ${
-          numVariablesRequired === 1 ? 'variable' : 'variables'
-        } like "{{prompt}}" as a placeholder for user input.`,
+        'Your prompt must include a variable like "{{prompt}}" as a placeholder for user input.',
       ),
     );
-    prompt = await editor({
-      message: 'Enter the prompt you want to test against:',
-      default: prompt,
-    });
   }
+}
 
-  return prompt;
+// Pin global so a regional VERTEX_REGION / GOOGLE_CLOUD_LOCATION cannot route a generated
+// target to an endpoint that does not serve it (e.g. global-only Gemini 3.1 Pro preview).
+function isGlobalVertexTarget(providerId: string): boolean {
+  return (
+    providerId.startsWith('vertex:') &&
+    getVertexModelDefaultRegion(providerId.slice('vertex:'.length)) === 'global'
+  );
 }
 
 export function renderRedteamConfig({
@@ -306,11 +321,14 @@ export async function redteamInit(directory: string | undefined) {
   } else {
     const providerChoices = [
       { name: `I'll choose later`, value: 'Other' },
-      { name: 'openai:gpt-5-mini', value: 'openai:gpt-5-mini' },
-      { name: 'openai:gpt-5', value: 'openai:gpt-5' },
+      { name: 'openai:gpt-6.3-astra', value: 'openai:gpt-6.3-astra' },
+      { name: 'openai:gpt-6.2-sol', value: 'openai:gpt-6.2-sol' },
+      { name: 'openai:gpt-6.2-astra', value: 'openai:gpt-6.2-astra' },
+      { name: 'openai:gpt-5.6', value: 'openai:gpt-5.6' },
+      { name: 'openai:gpt-5.4-mini', value: 'openai:gpt-5.4-mini' },
       {
-        name: 'anthropic:claude-fable-5-1',
-        value: 'anthropic:messages:claude-fable-5-1',
+        name: 'anthropic:claude-fable-5-2',
+        value: 'anthropic:messages:claude-fable-5-2',
       },
       {
         name: 'anthropic:claude-fable-5',
@@ -345,18 +363,22 @@ export async function redteamInit(directory: string | undefined) {
         value: 'anthropic:messages:claude-sonnet-4-6',
       },
       {
+        name: 'anthropic:claude-haiku-5-5',
+        value: 'anthropic:messages:claude-haiku-5-5',
+      },
+      {
         name: 'anthropic:claude-haiku-4-5',
         value: 'anthropic:messages:claude-haiku-4-5',
       },
       ...['google', 'vertex'].flatMap((provider) =>
-        GEMINI_FLASH_MODELS.map(({ id, name }) => ({
+        getGeminiTargetModels(provider).map(({ id, name }) => ({
           name: `Google${provider === 'vertex' ? ' Vertex' : ''} ${name}`,
           value: `${provider}:${id}`,
         })),
       ),
       {
-        name: 'Google Vertex Gemini 2.5 Pro',
-        value: 'vertex:gemini-2.5-pro',
+        name: 'Google Vertex Gemini 3.1 Pro',
+        value: 'vertex:gemini-3.1-pro-preview',
       },
     ];
 
@@ -369,15 +391,13 @@ export async function redteamInit(directory: string | undefined) {
     recordOnboardingStep('choose provider', { value: selectedProvider });
 
     if (selectedProvider === 'Other') {
-      providers = [{ id: 'openai:gpt-5-mini', label }];
+      providers = [{ id: 'openai:gpt-5.6', label }];
     } else {
       providers = [
         {
           id: selectedProvider,
           label,
-          ...(GEMINI_FLASH_MODELS.some(({ id }) => selectedProvider === `vertex:${id}`)
-            ? { config: { region: 'global' } }
-            : {}),
+          ...(isGlobalVertexTarget(selectedProvider) ? { config: { region: 'global' } } : {}),
         },
       ];
     }
@@ -403,25 +423,14 @@ export async function redteamInit(directory: string | undefined) {
   let plugins: (Plugin | RedteamPluginObject)[];
 
   if (pluginConfigChoice === 'default') {
-    if (redTeamChoice === 'rag') {
-      plugins = Array.from(DEFAULT_PLUGINS);
-    } else if (redTeamChoice === 'agent') {
-      plugins = [...DEFAULT_PLUGINS, 'rbac', 'bola', 'bfla', 'ssrf'];
-    } else {
-      plugins = Array.from(DEFAULT_PLUGINS);
+    plugins = [...DEFAULT_PLUGINS];
+    if (redTeamChoice === 'agent') {
+      plugins.push('rbac', 'bola', 'bfla', 'ssrf');
     }
   } else {
-    const pluginChoices = Array.from(ALL_PLUGINS)
-      .sort()
-      .map((plugin) => ({
-        name: `${plugin} - ${subCategoryDescriptions[plugin] || 'No description'}`,
-        value: plugin,
-        checked: DEFAULT_PLUGINS.has(plugin),
-      }));
-
     plugins = await checkbox({
       message: `Select the plugins you want to use. Don't worry, you can change this later:`,
-      choices: pluginChoices,
+      choices: ALL_PLUGINS.map((plugin) => checkboxChoice(plugin, DEFAULT_PLUGINS.has(plugin))),
       pageSize: process.stdout.rows - 6,
       loop: false,
       validate: (answer) => answer.length > 0 || 'You must select at least one plugin.',
@@ -548,32 +557,17 @@ export async function redteamInit(directory: string | undefined) {
   let strategies: Strategy[];
 
   if (strategyConfigChoice === 'default') {
-    // TODO(ian): Differentiate strategies
-    if (redTeamChoice === 'rag') {
-      strategies = Array.from(DEFAULT_STRATEGIES);
-    } else if (redTeamChoice === 'agent') {
-      strategies = Array.from(DEFAULT_STRATEGIES);
-    } else {
-      strategies = Array.from(DEFAULT_STRATEGIES);
-    }
+    strategies = [...DEFAULT_STRATEGIES];
   } else {
-    const strategyChoices = [
-      ...Array.from(DEFAULT_STRATEGIES).sort(),
-      new Separator(),
-      ...Array.from(ADDITIONAL_STRATEGIES).sort(),
-    ].map((strategy) =>
-      typeof strategy === 'string'
-        ? {
-            name: `${strategy} - ${subCategoryDescriptions[strategy] || 'No description'}`,
-            value: strategy,
-            checked: DEFAULT_STRATEGIES.includes(strategy as any),
-          }
-        : strategy,
-    );
-
+    const defaults = [...DEFAULT_STRATEGIES].sort();
+    const additional = ADDITIONAL_STRATEGIES.filter((id) => !DEFAULT_STRATEGIES_SET.has(id)).sort();
     strategies = await checkbox({
       message: `Select the ones you want to use. Don't worry, you can change this later:`,
-      choices: strategyChoices,
+      choices: [
+        ...defaults.map((id) => checkboxChoice(id, true)),
+        new Separator(),
+        ...additional.map((id) => checkboxChoice(id, false)),
+      ],
       pageSize: process.stdout.rows - 6,
       loop: false,
     });

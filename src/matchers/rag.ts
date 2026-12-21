@@ -1,4 +1,5 @@
 import { serializeContext } from '../assertions/contextUtils';
+import { withCacheNamespace } from '../cache';
 import {
   ANSWER_RELEVANCY_GENERATE,
   CONTEXT_FAITHFULNESS_LONGFORM,
@@ -12,11 +13,17 @@ import {
 import { getDefaultProviders } from '../providers/defaults';
 import invariant from '../util/invariant';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
-import { callGradingProvider, callProviderWithContext, getAndCheckProvider } from './providers';
+import {
+  callEmbeddingProvider,
+  callGradingProvider,
+  callProviderWithContext,
+  getAndCheckProvider,
+} from './providers';
 import { loadRubricPrompt, renderLlmRubricPrompt } from './rubric';
 import {
   cosineSimilarity,
   graderFail,
+  isValidEmbedding,
   normalizeMatcherTokenUsage,
   splitIntoSentences,
   splitTextIntoSentences,
@@ -32,7 +39,7 @@ export async function matchesAnswerRelevance(
   grading?: GradingConfig,
   providerCallContext?: CallApiContextParams,
 ): Promise<Omit<GradingResult, 'assertion'>> {
-  const defaults = await getDefaultProviders();
+  const defaults = await getDefaultProviders(undefined, { needsEmbeddings: true });
   const embeddingProvider = await getAndCheckProvider(
     'embedding',
     grading?.provider,
@@ -56,12 +63,18 @@ export async function matchesAnswerRelevance(
   const candidateQuestions: string[] = [];
   for (let i = 0; i < 3; i++) {
     // TODO(ian): Parallelize
-    const resp = await callProviderWithContext(
-      textProvider,
-      promptText,
-      'answer-relevance',
-      { answer: parsedOutput },
-      providerCallContext,
+    // Each sample uses its own cache namespace. Otherwise the identical prompt hits the
+    // cache and every question after the first is a copy of it.
+    const resp = await withCacheNamespace(
+      i === 0 ? undefined : `answer-relevance:sample:${i}`,
+      () =>
+        callProviderWithContext(
+          textProvider,
+          promptText,
+          'answer-relevance',
+          { answer: parsedOutput },
+          providerCallContext,
+        ),
     );
     accumulateTokenUsage(tokensUsed, resp.tokenUsage);
     if (resp.error || !resp.output) {
@@ -80,16 +93,15 @@ export async function matchesAnswerRelevance(
     `Provider ${embeddingProvider.id()} must implement callEmbeddingApi for similarity check`,
   );
 
-  const callEmbeddingApi = embeddingProvider.callEmbeddingApi.bind(embeddingProvider);
   const inputEmbeddingResp = await callGradingProvider(
     embeddingProvider,
     'answer-relevance.embedding',
-    () => callEmbeddingApi(input),
+    (context) => callEmbeddingProvider(embeddingProvider, input, context),
     { callContext: providerCallContext, operationName: 'embeddings' },
   );
   accumulateTokenUsage(tokensUsed, inputEmbeddingResp.tokenUsage);
-  if (inputEmbeddingResp.error || !inputEmbeddingResp.embedding) {
-    return graderFail(inputEmbeddingResp.error || 'No embedding', tokensUsed);
+  if (inputEmbeddingResp.error || !isValidEmbedding(inputEmbeddingResp.embedding)) {
+    return graderFail(inputEmbeddingResp.error || 'Invalid input embedding', tokensUsed);
   }
   const inputEmbedding = inputEmbeddingResp.embedding;
 
@@ -100,14 +112,17 @@ export async function matchesAnswerRelevance(
     const resp = await callGradingProvider(
       embeddingProvider,
       'answer-relevance.embedding',
-      () => callEmbeddingApi(question),
+      (context) => callEmbeddingProvider(embeddingProvider, question, context),
       { callContext: providerCallContext, operationName: 'embeddings' },
     );
     accumulateTokenUsage(tokensUsed, resp.tokenUsage);
-    if (resp.error || !resp.embedding) {
-      return graderFail(resp.error || 'No embedding', tokensUsed);
+    if (resp.error || !isValidEmbedding(resp.embedding, inputEmbedding.length)) {
+      return graderFail(resp.error || 'Invalid question embedding', tokensUsed);
     }
     const questionSimilarity = cosineSimilarity(inputEmbedding, resp.embedding);
+    if (!Number.isFinite(questionSimilarity)) {
+      return graderFail('Invalid embedding similarity', tokensUsed);
+    }
     similarities.push(questionSimilarity);
     questionsWithScores.push({ question, similarity: questionSimilarity });
   }

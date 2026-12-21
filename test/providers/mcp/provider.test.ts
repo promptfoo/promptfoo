@@ -1,393 +1,318 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
-
-const mcpClientMock = vi.hoisted(() => ({
-  initialize: vi.fn().mockResolvedValue(undefined),
-  getAllTools: vi.fn().mockReturnValue([]),
-  callTool: vi.fn(),
-  cleanup: vi.fn().mockResolvedValue(undefined),
-  connectedServers: ['test-server'],
-}));
-
-vi.mock('../../../src/providers/mcp/client', () => ({
-  MCPClient: vi.fn(function MockMCPClient() {
-    return mcpClientMock;
-  }),
-}));
-
+import { loadApiProvider } from '../../../src/providers';
 import { MCPProvider } from '../../../src/providers/mcp';
+import { providerRegistry } from '../../../src/providers/providerRegistry';
+import { createDeferred } from '../../util/utils';
+import { connect, lookup, pauseConnection } from './stdio';
 
-function createContext(payload: Record<string, unknown>) {
-  return {
-    vars: { prompt: JSON.stringify(payload) },
-  } as any;
+import type { MCPConfig } from '../../../src/providers/mcp/types';
+
+const server = { name: 'records', command: 'test-mcp' };
+const raw = {
+  content: [{ type: 'text', text: 'plain result' }],
+  structuredContent: { summary: 42, note: 'structured result' },
+};
+const content = '[{"type":"text","text":"plain result"}]';
+
+function createProvider(config: MCPConfig = {}) {
+  return new MCPProvider({ config: { server, ...config } });
 }
 
+function promptContext(prompt: string) {
+  return { vars: { prompt }, prompt: { raw: prompt, label: 'MCP' } };
+}
+
+beforeEach(() => {
+  lookup.mockResolvedValue(raw);
+});
+
+afterEach(async () => {
+  await providerRegistry.shutdownAll();
+  vi.restoreAllMocks();
+});
+
 describe('MCPProvider', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mcpClientMock.initialize.mockReset().mockResolvedValue(undefined);
-    mcpClientMock.getAllTools.mockReset().mockReturnValue([]);
-    mcpClientMock.callTool.mockReset();
-    mcpClientMock.cleanup.mockReset().mockResolvedValue(undefined);
-  });
+  it.each([
+    { serverField: 'server', basePath: path.resolve('fixtures/original-config') },
+    { serverField: 'servers', basePath: 'fixtures/original-config' },
+    { serverField: 'servers', basePath: undefined },
+  ])(
+    'retains $serverField paths from $basePath across evaluations',
+    async ({ serverField, basePath }) => {
+      const relativeServer = { path: 'server.js' };
+      const absoluteServer = { path: path.resolve('fixtures/absolute-server.py') };
+      const config =
+        serverField === 'server'
+          ? { server: relativeServer }
+          : { servers: [relativeServer, absoluteServer] };
+      const provider = await loadApiProvider('mcp', { basePath, options: { config } });
 
-  it('should preserve existing output behavior without a response transform', async () => {
-    const rawResult = {
-      content: [{ type: 'text', text: 'raw response' }],
-      structuredContent: { answer: 'structured response' },
-    };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'normalized response',
-      raw: rawResult,
-    });
-
-    const provider = new MCPProvider({ config: { enabled: true } });
-    const payload = { tool: 'lookup_user', args: { id: '123' } };
-
-    await expect(provider.callApi('', createContext(payload))).resolves.toEqual({
-      output: 'normalized response',
-      raw: rawResult,
-      metadata: {
-        toolName: 'lookup_user',
-        toolArgs: { id: '123' },
-        originalPayload: payload,
-      },
-    });
-  });
-
-  it('merges config.defaultArgs into tool calls, with per-call args winning', async () => {
-    mcpClientMock.callTool.mockResolvedValue({ content: 'ok', raw: {} });
-
-    const provider = new MCPProvider({
-      config: {
-        enabled: true,
-        defaultArgs: { session_id: 'sess-1', user_role: 'customer' },
-      },
-    });
-    await provider.callApi(
-      '',
-      createContext({ tool: 'lookup_user', args: { id: '123', user_role: 'admin' } }),
-    );
-
-    expect(mcpClientMock.callTool).toHaveBeenCalledWith('lookup_user', {
-      session_id: 'sess-1',
-      user_role: 'admin',
-      id: '123',
-    });
-  });
-
-  it('keeps tool argument values out of debug logs and credentials out of saved metadata', async () => {
-    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
-    const configuredToken = 'configured-value';
-    const configuredPassword = 'nested-value';
-    const customValue = 'opaque-custom-value';
-    const promptKey = 'prompt-value';
-    const transform = vi.fn((_result, _content, context) => {
-      expect(context.toolArgs.sessionToken).toBe(configuredToken);
-      return { output: 'ok' };
-    });
-    mcpClientMock.callTool.mockResolvedValue({ content: 'ok', raw: {} });
-
-    try {
-      const provider = new MCPProvider({
-        config: {
-          enabled: true,
-          defaultArgs: {
-            sessionToken: configuredToken,
-            custom: customValue,
-            nested: { password: configuredPassword },
-          },
-          transformResponse: transform,
-        },
-      });
-      const result = await provider.callApi(
-        '',
-        createContext({ tool: 'lookup_user', args: { apiKey: promptKey, id: '123' } }),
-      );
-
-      expect(mcpClientMock.callTool).toHaveBeenCalledWith('lookup_user', {
-        sessionToken: configuredToken,
-        custom: customValue,
-        nested: { password: configuredPassword },
-        apiKey: promptKey,
-        id: '123',
-      });
-      expect(transform).toHaveBeenCalledOnce();
-      expect(result.metadata).toEqual({
-        toolName: 'lookup_user',
-        toolArgs: {
-          sessionToken: '[REDACTED]',
-          custom: customValue,
-          nested: { password: '[REDACTED]' },
-          apiKey: '[REDACTED]',
-          id: '123',
-        },
-        originalPayload: { tool: 'lookup_user', args: { apiKey: '[REDACTED]', id: '123' } },
-      });
-      expect(debug).toHaveBeenCalledWith('MCP Provider calling tool', {
-        toolName: 'lookup_user',
-        argumentNames: ['sessionToken', 'custom', 'nested', 'apiKey', 'id'],
-      });
-      const debugCalls = JSON.stringify(debug.mock.calls);
-      for (const value of [configuredToken, configuredPassword, customValue, promptKey]) {
-        expect(debugCalls).not.toContain(value);
+      const call = () =>
+        providerRegistry.withEvaluation(() =>
+          providerRegistry.withProvider(provider, () => provider.callApi('{"tool":"lookup"}')),
+        );
+      const expected = [[process.execPath, path.resolve(basePath ?? '.', relativeServer.path)]];
+      if (serverField === 'servers') {
+        expected.push([process.platform === 'win32' ? 'python' : 'python3', absoluteServer.path]);
       }
+
+      for (const scope of [undefined, undefined, 'fixtures/other-config']) {
+        connect.mockClear();
+        expect(await cliState.withBasePath(scope, call)).toMatchObject({ output: content });
+        const commands = connect.mock.calls.map(([params]) => [
+          params.command,
+          path.resolve(params.cwd ?? '.', params.args![0]),
+        ]);
+        expect(commands).toEqual(expected);
+      }
+      expect(lookup).toHaveBeenCalledTimes(3);
+      expect(relativeServer.path).toBe('server.js');
+    },
+  );
+
+  it('reports connected servers during eager startup and clears them on cleanup', async () => {
+    connect.mockResolvedValueOnce(undefined);
+    const connection = pauseConnection();
+    const provider = new MCPProvider({
+      config: { servers: [server, { name: 'other', command: 'other-mcp' }] },
+    });
+    try {
+      await connection.started;
+      expect(provider.getConnectedServers()).toEqual(['records']);
+      connection.resolve();
+      await vi.waitFor(() => expect(provider.getConnectedServers()).toEqual(['records', 'other']));
     } finally {
-      debug.mockRestore();
+      connection.resolve();
+      await provider.cleanup();
+    }
+    expect(provider.getConnectedServers()).toEqual([]);
+  });
+
+  it.each(['callApi', 'callTool'] as const)(
+    'does not dispatch %s after cancellation during initialization',
+    async (method) => {
+      const connection = pauseConnection();
+      const provider = createProvider();
+      const abort = new AbortController();
+      const reason = new Error('initialization cancelled');
+      const pending =
+        method === 'callApi'
+          ? provider.callApi('{"tool":"lookup"}', undefined, { abortSignal: abort.signal })
+          : provider.callTool('lookup', {}, abort.signal);
+      await connection.started;
+      abort.abort(reason);
+      connection.resolve();
+      await expect(pending).rejects.toBe(reason);
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cancels an active tool on the server and preserves its cause', async () => {
+    const started = createDeferred<AbortSignal>();
+    const finish = createDeferred<typeof raw>();
+    lookup.mockImplementation((_args, signal) => {
+      started.resolve(signal);
+      return finish.promise;
+    });
+    const provider = createProvider();
+    const abort = new AbortController();
+    const reason = new Error('active request cancelled');
+    const pending = provider.callApi('{"tool":"lookup"}', undefined, { abortSignal: abort.signal });
+    const signal = await started.promise;
+    abort.abort(reason);
+    finish.resolve(raw);
+    await expect(pending).rejects.toBe(reason);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('sends constructor defaults and context arguments to the tool and reports the original payload', async () => {
+    const provider = new MCPProvider({
+      config: { server, defaultArgs: { tenant: 'config' } },
+      defaultArgs: { tenant: 'acme', role: 'reader' },
+    });
+    const payload = { tool: 'lookup', args: { id: '123', role: 'writer' } };
+    const args = { tenant: 'acme', role: 'writer', id: '123' };
+    const result = await provider.callApi(
+      '{"tool":"ignored"}',
+      promptContext(JSON.stringify(payload)),
+    );
+    expect(lookup.mock.calls[0][0]).toEqual(args);
+    expect(result).toEqual({
+      output: content,
+      raw,
+      metadata: { toolName: 'lookup', toolArgs: args, originalPayload: payload },
+    });
+  });
+
+  it('keeps secrets available to the tool and transform, redacts metadata and omits values from logs', async () => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+    const defaults = {
+      sessionToken: 'configured-value',
+      custom: 'opaque-custom-value',
+      nested: { password: 'nested-value' },
+    };
+    const args = { apiKey: 'prompt-value', id: '123' };
+    const transform = vi.fn(async (result, _content, _context) => result.structuredContent.summary);
+    const provider = createProvider({ defaultArgs: defaults, transformResponse: transform });
+    const result = await provider.callApi(JSON.stringify({ tool: 'lookup', args }));
+
+    const fullArgs = { ...defaults, ...args };
+    expect(lookup.mock.calls[0][0]).toEqual(fullArgs);
+    expect(result.output).toBe(42);
+    expect(transform).toHaveBeenCalledOnce();
+    expect(transform.mock.calls[0][2].toolArgs).toEqual(fullArgs);
+    expect(result.metadata).toEqual({
+      toolName: 'lookup',
+      toolArgs: {
+        sessionToken: '[REDACTED]',
+        custom: 'opaque-custom-value',
+        nested: { password: '[REDACTED]' },
+        apiKey: '[REDACTED]',
+        id: '123',
+      },
+      originalPayload: { tool: 'lookup', args: { apiKey: '[REDACTED]', id: '123' } },
+    });
+    expect(debug).toHaveBeenCalledWith(expect.any(String), {
+      toolName: 'lookup',
+      argumentNames: expect.arrayContaining(['sessionToken', 'custom', 'nested', 'apiKey', 'id']),
+    });
+    const logs = JSON.stringify(debug.mock.calls);
+    for (const value of [
+      defaults.sessionToken,
+      defaults.custom,
+      defaults.nested.password,
+      args.apiKey,
+    ]) {
+      expect(logs).not.toContain(value);
     }
   });
 
-  it('still accepts defaultArgs passed as a constructor option', async () => {
-    mcpClientMock.callTool.mockResolvedValue({ content: 'ok', raw: {} });
-
-    const provider = new MCPProvider({
-      config: { enabled: true },
-      defaultArgs: { session_id: 'from-options' },
-    });
-    await provider.callApi('', createContext({ tool: 'lookup_user', args: { id: '123' } }));
-
-    expect(mcpClientMock.callTool).toHaveBeenCalledWith('lookup_user', {
-      session_id: 'from-options',
-      id: '123',
-    });
-  });
-
-  it('applies defaults to direct tool calls and reports the arguments actually sent', async () => {
-    mcpClientMock.callTool.mockResolvedValue({ content: 'ok', raw: {} });
-    const provider = new MCPProvider({
-      config: { enabled: true, defaultArgs: { session: 'default', role: 'customer' } },
-    });
-
-    const result = await provider.callTool('lookup_user', { role: 'admin' });
-
-    expect(mcpClientMock.callTool).toHaveBeenCalledWith('lookup_user', {
-      session: 'default',
-      role: 'admin',
-    });
-    expect(result.metadata?.toolArgs).toEqual({ session: '[REDACTED]', role: 'admin' });
-  });
-
-  it('should preserve MCP tool error results as direct provider output', async () => {
-    const rawResult = {
+  it('returns tool-level failures as output for both direct and prompt calls', async () => {
+    const failure = {
       content: [{ type: 'text', text: 'Path traversal not allowed' }],
       isError: true,
     };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'Path traversal not allowed',
-      isError: true,
-      raw: rawResult,
-    });
-
-    const provider = new MCPProvider({ config: { enabled: true } });
-
-    await expect(provider.callTool('read_file', { path: '../../../etc/passwd' })).resolves.toEqual({
-      output: 'Path traversal not allowed',
-      raw: rawResult,
-      metadata: {
-        toolName: 'read_file',
-        toolArgs: { path: '../../../etc/passwd' },
-      },
-    });
-  });
-
-  it('should preserve MCP tool error results as direct provider output via callApi', async () => {
-    const rawResult = {
-      content: [{ type: 'text', text: 'Path traversal not allowed' }],
-      isError: true,
-    };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'Path traversal not allowed',
-      isError: true,
-      raw: rawResult,
-    });
-
-    const provider = new MCPProvider({ config: { enabled: true } });
-    const payload = { tool: 'read_file', args: { path: '../../../etc/passwd' } };
-
-    await expect(provider.callApi('', createContext(payload))).resolves.toEqual({
-      output: 'Path traversal not allowed',
-      raw: rawResult,
-      metadata: {
-        toolName: 'read_file',
-        toolArgs: { path: '../../../etc/passwd' },
-        originalPayload: payload,
-      },
-    });
-  });
-
-  it('should surface MCP client failures as a provider error', async () => {
-    const failure = { content: '', error: 'connection lost' };
-    mcpClientMock.callTool.mockResolvedValue(failure);
-
-    const provider = new MCPProvider({ config: { enabled: true } });
-    const payload = { tool: 'lookup_user', args: { id: '123' } };
-
-    await expect(provider.callApi('', createContext(payload))).resolves.toEqual({
-      error: 'MCP tool error: connection lost',
+    lookup.mockRejectedValue(new Error('Path traversal not allowed'));
+    const provider = createProvider();
+    const args = { path: '../../../etc/passwd' };
+    const payload = { tool: 'lookup', args };
+    const result = {
+      output: '[{"type":"text","text":"Path traversal not allowed"}]',
       raw: failure,
+    };
+    const metadata = { toolName: 'lookup', toolArgs: args };
+    await expect(provider.callTool('lookup', args)).resolves.toEqual({ ...result, metadata });
+    await expect(provider.callApi(JSON.stringify(payload))).resolves.toEqual({
+      ...result,
+      metadata: { ...metadata, originalPayload: payload },
     });
   });
 
-  it('should transform raw MCP results and merge provider metadata', async () => {
-    const rawResult = {
-      content: [{ type: 'text', text: 'raw response' }],
-      structuredContent: { answer: 'structured response' },
-    };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'normalized response',
-      raw: rawResult,
+  it('reports the connection closing mid-call as a provider error', async () => {
+    lookup.mockImplementation(async (_args, _signal, server) => {
+      await server.close();
+      return raw;
     });
-
-    const provider = new MCPProvider({
-      config: {
-        enabled: true,
-        transformResponse:
-          '({ output: result.structuredContent.answer, metadata: { parser: "custom", content } })',
-      },
-    });
-    const payload = { tool: 'lookup_user', args: { id: '123' } };
-
-    await expect(provider.callApi('', createContext(payload))).resolves.toEqual({
-      output: 'structured response',
-      raw: rawResult,
-      metadata: {
-        toolName: 'lookup_user',
-        toolArgs: { id: '123' },
-        originalPayload: payload,
-        parser: 'custom',
-        content: 'normalized response',
-      },
+    const provider = createProvider();
+    await expect(provider.callApi('{"tool":"lookup"}')).resolves.toEqual({
+      error: expect.stringMatching(/MCP tool error: .*connection closed/i),
+      raw: { content: '', error: expect.stringMatching(/connection closed/i) },
     });
   });
 
-  it('should use deprecated responseParser when transformResponse is not configured', async () => {
-    const rawResult = {
-      structuredContent: { answer: 'legacy response' },
-    };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'normalized response',
-      raw: rawResult,
+  it('merges transform metadata while preserving original tool details', async () => {
+    const provider = createProvider({
+      transformResponse: `({
+        output: result.structuredContent.summary,
+        metadata: {content, id: context.toolArgs.id, toolName: 'spoofed', toolArgs: {}, originalPayload: {}}
+      })`,
     });
-
-    const provider = new MCPProvider({
-      config: {
-        enabled: true,
-        responseParser:
-          '({ output: result.structuredContent.answer, metadata: { parser: "legacy" } })',
-      },
-    });
-
-    await expect(provider.callTool('lookup_user', { id: '123' })).resolves.toEqual({
-      output: 'legacy response',
-      raw: rawResult,
+    const payload = { tool: 'lookup', args: { id: '123' } };
+    await expect(provider.callApi(JSON.stringify(payload))).resolves.toEqual({
+      output: 42,
+      raw,
       metadata: {
-        parser: 'legacy',
-        toolName: 'lookup_user',
-        toolArgs: { id: '123' },
-      },
-    });
-  });
-
-  it('should prefer transformResponse over deprecated responseParser when both are configured', async () => {
-    const rawResult = {
-      structuredContent: { answer: 'structured response' },
-    };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'normalized response',
-      raw: rawResult,
-    });
-
-    const provider = new MCPProvider({
-      config: {
-        enabled: true,
-        responseParser: '({ output: "legacy response", metadata: { parser: "legacy" } })',
-        transformResponse: '({ output: "new response", metadata: { parser: "transform" } })',
-      },
-    });
-
-    await expect(provider.callTool('lookup_user', { id: '123' })).resolves.toEqual({
-      output: 'new response',
-      raw: rawResult,
-      metadata: {
-        parser: 'transform',
-        toolName: 'lookup_user',
-        toolArgs: { id: '123' },
-      },
-    });
-  });
-
-  it('should keep provider metadata authoritative when transforms return conflicting keys', async () => {
-    const rawResult = {
-      structuredContent: { answer: 'structured response' },
-    };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'normalized response',
-      raw: rawResult,
-    });
-
-    const provider = new MCPProvider({
-      config: {
-        enabled: true,
-        transformResponse: `({
-          output: result.structuredContent.answer,
-          metadata: {
-            toolName: 'spoofed',
-            toolArgs: { id: 'spoofed' },
-            originalPayload: { tool: 'spoofed' },
-            parser: 'custom'
-          }
-        })`,
-      },
-    });
-    const payload = { tool: 'lookup_user', args: { id: '123' } };
-
-    await expect(provider.callApi('', createContext(payload))).resolves.toEqual({
-      output: 'structured response',
-      raw: rawResult,
-      metadata: {
-        parser: 'custom',
-        toolName: 'lookup_user',
+        content,
+        id: '123',
+        toolName: 'lookup',
         toolArgs: { id: '123' },
         originalPayload: payload,
       },
     });
   });
 
-  it('should apply response transforms to direct tool calls', async () => {
-    const rawResult = {
-      structuredContent: { answer: 'direct response' },
-    };
-    mcpClientMock.callTool.mockResolvedValue({
-      content: 'normalized response',
-      raw: rawResult,
-    });
+  it.each([
+    ['the example file', { transformResponse: 'file://examples/simple-mcp/response-parser.js' }],
+    ['the legacy parser', { responseParser: 'result.structuredContent.summary' }],
+  ] as const)(
+    'applies defaults to a direct call and reads structured content with %s',
+    async (_name, config) => {
+      const provider = createProvider({
+        defaultArgs: { session: 'default', role: 'customer' },
+        ...config,
+      });
+      const result = await provider.callTool('lookup', { role: 'admin' });
+      expect(lookup.mock.calls[0][0]).toEqual({ session: 'default', role: 'admin' });
+      expect(result).toEqual({
+        output: 42,
+        raw,
+        metadata: { toolName: 'lookup', toolArgs: { session: '[REDACTED]', role: 'admin' } },
+      });
+    },
+  );
 
-    const provider = new MCPProvider({
-      config: {
-        enabled: true,
-        transformResponse:
-          '(result, _content, context) => ({ output: `${context.toolName}:${result.structuredContent.answer}` })',
-      },
+  it('prefers an async transform with raw, text and context arguments over the legacy parser', async () => {
+    const provider = createProvider({
+      responseParser: '"legacy"',
+      transformResponse:
+        'async (result, text, ctx) => ({ summary: result.structuredContent.summary, text, tool: ctx.toolName })',
     });
-
-    await expect(provider.callTool('lookup_user', { id: '123' })).resolves.toEqual({
-      output: 'lookup_user:direct response',
-      raw: rawResult,
-      metadata: {
-        toolName: 'lookup_user',
-        toolArgs: { id: '123' },
-      },
+    const response = await provider.callTool('lookup', {});
+    expect(response.output).toEqual({
+      summary: 42,
+      text: content,
+      tool: 'lookup',
     });
   });
 
-  it('should return the existing invalid prompt contract before calling tools', async () => {
-    const provider = new MCPProvider({ config: { enabled: true } });
+  it.each([
+    ['expression', 'result.missing.value'],
+    ['function expression', '() => { throw new Error("transform failed") }'],
+    [
+      'callback',
+      () => {
+        throw new Error('transform failed');
+      },
+    ],
+  ] as const)('omits tool data when a transform %s fails', async (_source, transformResponse) => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const provider = createProvider({ transformResponse });
+    const error = await provider
+      .callTool('lookup', { sessionToken: 'private-token' })
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(Error);
+    if (typeof transformResponse === 'string') {
+      expect(error.message).toContain('Failed to transform MCP response');
+    }
+    const logs = JSON.stringify(log.mock.calls);
+    expect(logs).toContain('lookup');
+    for (const secret of ['plain result', 'structured result', 'private-token']) {
+      expect(String(error)).not.toContain(secret);
+      expect(logs).not.toContain(secret);
+    }
+  });
 
-    await expect(provider.callApi('', { vars: { prompt: 'not-json' } } as any)).resolves.toEqual({
+  it('rejects invalid JSON before calling tools', async () => {
+    const provider = createProvider();
+    await expect(provider.callApi('', promptContext('not-json'))).resolves.toEqual({
       error:
         'Invalid JSON in prompt. MCP provider expects a JSON payload with tool call information.',
     });
-    expect(mcpClientMock.callTool).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
   });
 });
