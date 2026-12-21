@@ -822,8 +822,11 @@ function hasOwnProperty(obj: Record<string, any>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function parseFileAuthReference(filePath: string): { filePath: string; functionName?: string } {
-  return filePath.startsWith('file://') ? parseFileUrl(filePath) : { filePath };
+function parseFileAuthReference(
+  filePath: string,
+  basePath = '',
+): { filePath: string; functionName?: string } {
+  return filePath.startsWith('file://') ? parseFileUrl(filePath, { basePath }) : { filePath };
 }
 
 function stableSerialize(value: unknown, seen = new WeakSet<object>()): string {
@@ -2037,7 +2040,10 @@ export class HttpProvider implements ApiProvider {
     invariant(this.config.auth?.type === 'file', 'File auth should be configured');
     invariant(cacheKey, 'File auth cache key should be defined');
 
-    const { filePath, functionName } = parseFileAuthReference(this.config.auth.path);
+    const { filePath, functionName } = parseFileAuthReference(
+      this.config.auth.path,
+      cliState.basePath || '',
+    );
     const defaultFunctionName = isPythonFile(filePath) ? 'get_auth' : 'default';
 
     try {

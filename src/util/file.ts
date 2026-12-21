@@ -88,24 +88,27 @@ export async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
-/** Checks a path against the active configuration directory. */
-function fileExistsAtBasePath(filePath: string): boolean {
-  return fs.existsSync(path.resolve(cliState.basePath || process.cwd(), filePath));
+/** Checks a path against the provider's effective configuration directory. */
+function fileExistsAtBasePath(filePath: string, basePath?: string): boolean {
+  return fs.existsSync(path.resolve(basePath ?? cliState.basePath ?? process.cwd(), filePath));
 }
 
 /** Matches a provider script extension after resolving its optional selector. */
-export function matchesScriptFileExtension(reference: string, fileExtension: string): boolean {
+export function matchesScriptFileExtension(
+  reference: string,
+  fileExtension: string,
+  options: { basePath?: string } = {},
+): boolean {
   // Go has priority even when the suffix is also a Ruby or Python selector.
   if (fileExtension === 'go') {
     return reference.endsWith('.go') || reference.includes('.go:');
   }
-  const { filePath } = parseExecutableFileReference(reference, {
-    fileExists: fileExistsAtBasePath,
-  });
+  const fileExists = (filePath: string) => fileExistsAtBasePath(filePath, options.basePath);
+  const { filePath } = parseExecutableFileReference(reference, { fileExists });
   if (fileExtension === 'py') {
     // Only a literal lowercase .py selector has legacy precedence over Ruby.
     return (
-      isPythonFile(filePath, { reference: !fileExistsAtBasePath(filePath) }) ||
+      isPythonFile(filePath, { reference: !fileExists(filePath) }) ||
       (filePath.endsWith('.rb') && reference.endsWith('.py'))
     );
   }

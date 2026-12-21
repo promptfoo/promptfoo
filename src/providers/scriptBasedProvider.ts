@@ -24,7 +24,7 @@ export function createScriptBasedProviderFactory(
   providerConstructor: new (scriptPath: string, options: ProviderOptions) => ApiProvider,
 ) {
   return {
-    test: (providerPath: string) => {
+    test: (providerPath: string, providerOptions?: ProviderOptions) => {
       // Test if path matches the prefix or file extension pattern
       if (providerPath.startsWith(`${prefix}:`)) {
         return true;
@@ -32,7 +32,9 @@ export function createScriptBasedProviderFactory(
 
       // Check file extension only if fileExtension is provided
       if (fileExtension && providerPath.startsWith('file://')) {
-        return matchesScriptFileExtension(localFilePath(providerPath), fileExtension);
+        return matchesScriptFileExtension(localFilePath(providerPath), fileExtension, {
+          basePath: providerOptions?.config?.basePath,
+        });
       }
 
       return false;
