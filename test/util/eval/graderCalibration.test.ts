@@ -1136,6 +1136,199 @@ describe('calculateGraderCalibration', () => {
     }
   });
 
+  it('keeps copy provenance when a serialized scoring list is reordered', async () => {
+    // A Python scorer that reverses the received list hands back JSON
+    // clones in which the same stamped classifier appears under both
+    // the canonical group inside the assert-set and its flattened
+    // alias. Reordering alone adds no evaluation: the correct nested
+    // classifier and the incorrect standalone classifier are 2 scored
+    // at accuracy 1 / 2, before and after a JSON round trip.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await set.testResult() });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => ({
+      pass: true,
+      score: 1,
+      reason: 'custom scoring',
+      componentResults: (
+        JSON.parse(
+          JSON.stringify((context as { componentResults: GradingResult[] }).componentResults),
+        ) as GradingResult[]
+      ).reverse(),
+    }));
+    expect(JSON.stringify(parentResult)).not.toContain('componentResultProvenance');
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
+  it('keeps copy provenance through serialized clones and legacy normalization', async () => {
+    // A Python scorer returns the received components as JSON clones
+    // after omitting a nested reason, so the legacy conversion clones
+    // that child and its ancestors on top of the serialization clones.
+    // The grouped correct classifier still counts once beside the
+    // incorrect standalone classifier: 2 scored at accuracy 1 / 2,
+    // before and after a JSON round trip.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const clones = JSON.parse(
+        JSON.stringify((context as { componentResults: GradingResult[] }).componentResults),
+      ) as GradingResult[];
+      delete (clones[0].componentResults![0] as Partial<GradingResult>).reason;
+      return { pass: true, score: 1, reason: 'custom scoring', componentResults: clones };
+    });
+    expect(JSON.stringify(parentResult)).not.toContain('componentResultProvenance');
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
+  it('prefers refreshed nested copy indexes over a stale raw list marker', async () => {
+    // An embedded aggregate whose own scorer replaced its list with a
+    // raw list carries componentResultsFlattened: false. An outer
+    // scorer then replaces that aggregate's list with retained
+    // flattened entries from the outer list, and the outer nested
+    // copy map records their roles. The refreshed record describes
+    // the list as it now stands, so the correct classifier inside
+    // the assert-set counts once beside the incorrect standalone
+    // classifier: 2 scored at accuracy 1 / 2, before and after JSON.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const correct = () => classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1);
+    const inner = new AssertionsResult({});
+    inner.addResult({ index: 0, result: correct() });
+    const innerResult = await inner.testResult(async () => ({
+      pass: true,
+      score: 1,
+      reason: 'custom scoring',
+      componentResults: [correct()],
+    }));
+    expect(innerResult.metadata?.componentResultsFlattened).toBe(false);
+    const set = new AssertionsResult({
+      parentAssertionSet: {
+        index: 0,
+        assertionSet: {
+          type: 'assert-set',
+          assert: [{ type: 'classifier', value: 'cat' }],
+        },
+      },
+    });
+    set.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: [correct()] },
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: await set.testResult() });
+    parent.addResult({ index: 1, result: innerResult });
+    parent.addResult({
+      index: 2,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const components = context!.componentResults!;
+      // The flattened list is the set, its group copy, its classifier
+      // copy, the embedded aggregate, a copy of the aggregate's raw
+      // entry, and the incorrect classifier. Relocate the retained
+      // copies into the aggregate and drop its raw entry copy.
+      components[3].componentResults = [components[1], components[2]];
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: components.filter((_component, index) => index !== 4),
+      };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
   it('scores a scorer-added sibling in a mixed root list without double counting copies', async () => {
     // A scorer that keeps the flattened entries it received and adds a
     // genuine identical sibling holds three evaluations: the group

@@ -344,6 +344,24 @@ function recordedNestedCopyEntries(value: unknown): Map<string, Set<number>> | u
   return nested.size > 0 ? nested : undefined;
 }
 
+// Whether an entry's component list is one aggregation flattened.
+// Refreshed copy roles from an outer record describe the list as an
+// outer scorer left it, so they settle the question over a raw
+// marker the entry's own scorer left on an earlier list. Without
+// them, a raw marker means the list was never flattened, and an
+// assert-set list or one with recorded copy roles was.
+function componentListFlattened(
+  component: GraderCalibrationGradingResult,
+  refreshedCopyIndexes: Set<number> | undefined,
+  copyIndexes: Set<number> | undefined,
+): boolean {
+  return (
+    refreshedCopyIndexes !== undefined ||
+    (component.metadata?.componentResultsFlattened !== false &&
+      (component.metadata?.assertionSet != null || copyIndexes !== undefined))
+  );
+}
+
 export class GraderCalibrationCalculator {
   private scored: ScoredAssertion[] = [];
   private excluded = 0;
@@ -582,17 +600,20 @@ export class GraderCalibrationCalculator {
         // root record's nested map, which a scorer run at the root
         // refreshed, or from the entry's own metadata, recorded when
         // the entry was itself an aggregate root, with or without a
-        // scorer. Either replaces quota inference for that list; a
-        // raw marker on the entry means its list was never flattened
-        // at all. A nested map the entry itself owns, recorded inside
+        // scorer. Either replaces quota inference for that list. A
+        // raw marker on the entry describes the list its own scorer
+        // left behind; refreshed roles from the outer record describe
+        // the list as the outer scorer left it, relocated flattened
+        // entries included, so they take precedence over that stale
+        // marker. A nested map the entry itself owns, recorded inside
         // a custom grader result this entry came from, is rebased under this
         // entry's path and carried into its subtree, so wrapper copy
         // roles recorded there survive outer aggregation. Roles the
         // outer record already carries for a path win, since that
         // scorer ran later.
+        const refreshedCopyIndexes = nestedEntries?.get(childPath);
         const childCopyIndexes =
-          nestedEntries?.get(childPath) ??
-          recordedIndexSet(component.metadata?.componentResultsCopyEntries);
+          refreshedCopyIndexes ?? recordedIndexSet(component.metadata?.componentResultsCopyEntries);
         const localNestedEntries = recordedNestedCopyEntries(
           component.metadata?.componentResultsNestedCopyEntries,
         );
@@ -609,9 +630,11 @@ export class GraderCalibrationCalculator {
         stack.push({
           node: component,
           inheritedAssertion: childInherited,
-          childrenFlattened:
-            component.metadata?.componentResultsFlattened !== false &&
-            (component.metadata?.assertionSet != null || childCopyIndexes !== undefined),
+          childrenFlattened: componentListFlattened(
+            component,
+            refreshedCopyIndexes,
+            childCopyIndexes,
+          ),
           rawEntryIndexes: recordedIndexSet(component.metadata?.componentResultsRawEntries),
           copyEntryIndexes: childCopyIndexes,
           path: childPath,
