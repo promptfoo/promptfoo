@@ -237,9 +237,10 @@ it.each(['before', 'waiting', 'poll', 'download'])(
       vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
     }
     respond(stage === 'download' ? done : processing);
+    let requestSignal: AbortSignal | undefined;
     fetch.mockImplementationOnce(async (input, init) => {
+      requestSignal = init?.signal ?? (input as Request).signal;
       cancel();
-      expect(init?.signal ?? (input as Request).signal).toMatchObject({ aborted: true });
       throw reason;
     });
     const pending = target.callApi('draw', undefined, { abortSignal: controller.signal });
@@ -250,6 +251,9 @@ it.each(['before', 'waiting', 'poll', 'download'])(
     }
     await vi.advanceTimersByTimeAsync(3000);
     await rejected;
+    if (stage === 'poll' || stage === 'download') {
+      expect(requestSignal?.aborted).toBe(true);
+    }
     expect(fetch).toHaveBeenCalledTimes(stage === 'before' ? 0 : stage === 'waiting' ? 1 : 2);
   },
 );

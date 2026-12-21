@@ -13,11 +13,11 @@
 import { isBlobStorageEnabled } from '../blobs/extractor';
 import { type BlobRef, storeBlob } from '../blobs/index';
 import { fetchWithCache } from '../cache';
-import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { fetchWithProxy } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
 import { sleep, sleepWithAbort } from '../util/time';
+import { resolveProviderApiKey } from './credentials';
+import { fetchWithProviderProxy } from './fetch';
 import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -85,10 +85,7 @@ export class ModelsLabImageProvider implements ApiProvider {
   ) {
     const { config, id, env } = options;
     this.modelName = modelName;
-    this.apiKey =
-      config?.apiKey ||
-      getProviderEnvString(env, 'MODELSLAB_API_KEY') ||
-      getEnvString('MODELSLAB_API_KEY');
+    this.apiKey = resolveProviderApiKey(config, env, ['MODELSLAB_API_KEY']);
     const { apiKey: _apiKey, ...restConfig } = config ?? {};
     this.config = restConfig;
     this.id = id ? () => id : this.id;
@@ -222,7 +219,7 @@ export class ModelsLabImageProvider implements ApiProvider {
     }
 
     try {
-      const response = await fetchWithProxy(imageUrl, signal ? { signal } : undefined);
+      const response = await fetchWithProviderProxy(imageUrl, signal ? { signal } : undefined);
       if (!response.ok) {
         logger.warn('[ModelsLab] Failed to download image for blob storage', {
           url: imageUrl,
