@@ -18,6 +18,10 @@ import type { RedteamGradingContext } from '../grading/types';
 
 const PLUGIN_ID = 'promptfoo:redteam:intent';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export class IntentPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
   static readonly canGenerateRemote = false;
@@ -33,8 +37,12 @@ export class IntentPlugin extends RedteamPluginBase {
     super(provider, purpose, injectVar, config);
     invariant(config.intent, 'An "intent" property is required for the intent plugin.');
     // Handle both string and array configs
-    const loadedIntents = maybeLoadFromExternalFile(config.intent) as (string | string[])[];
-    this.intents = Array.isArray(loadedIntents) ? loadedIntents : [loadedIntents];
+    const loadedIntents = maybeLoadFromExternalFile(config.intent);
+    const intents: unknown[] = Array.isArray(loadedIntents) ? loadedIntents : [loadedIntents];
+    // A CSV with several columns loads as records; the intent is the first column.
+    this.intents = intents.map((intent) =>
+      isRecord(intent) ? String(Object.values(intent)[0] ?? '') : (intent as string | string[]),
+    );
   }
 
   protected async getTemplate(): Promise<string> {

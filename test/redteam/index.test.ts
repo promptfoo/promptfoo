@@ -1070,6 +1070,21 @@ describe('file-based generation', () => {
     expect(testCases.map((tc) => tc.vars?.query)).toEqual(['read, then write', 'second']);
   });
 
+  it('generates single-turn tests from the first column of a multi-column intent CSV', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const intent = file(
+      'intents.csv',
+      'intent,category\n"read, then write",privacy\nsecond,payment',
+    );
+    const { testCases } = await generate({
+      provider: 'echo',
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      strategies: [],
+    });
+    expect(testCases.map((tc) => tc.vars?.query)).toEqual(['read, then write', 'second']);
+    expect(testCases.map((tc) => tc.provider)).toEqual([undefined, undefined]);
+  });
+
   it('estimates one intent for an unresolved file and zero for a missing intent', () => {
     const count = (intent?: string) =>
       calculateTotalTests([{ id: 'intent', numTests: 7, config: { intent } }], []).totalPluginTests;
