@@ -296,7 +296,7 @@ describe('compare command', () => {
     return eval_.id;
   }
 
-  it('prints JSON for two results files', async () => {
+  it('prints a comparison in JSON or plain text without failing on a regression', async () => {
     const a = writeResultsFile('a.json', [result('t1', 'p', 'pass')]);
     const b = writeResultsFile('b.json', [result('t1', 'p', 'fail')]);
 
@@ -305,6 +305,8 @@ describe('compare command', () => {
     expect(output.changes).toEqual([
       { test: 't1', provider: 'p', promptIdx: 0, a: 'pass', b: 'fail' },
     ]);
+    await run(a, b);
+    expect(logger.info).toHaveBeenLastCalledWith(expect.stringContaining('1 changed outcome'));
     expect(process.exitCode).toBeUndefined();
   });
 
