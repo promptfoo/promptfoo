@@ -347,6 +347,9 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
         config[key] = loadYaml(fs.readFileSync(filePath, 'utf8'));
       } else if (filePath.endsWith('.json')) {
         config[key] = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      } else if (filePath.endsWith('.csv')) {
+        // Read CSV rows the way the intent plugin and its test count do.
+        config[key] = maybeLoadFromExternalFile(value);
       } else {
         config[key] = fs.readFileSync(filePath, 'utf8');
       }
