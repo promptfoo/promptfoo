@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'fs/promises';
 import * as path from 'path';
 
@@ -25,7 +26,7 @@ import {
 } from './types/index';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
-import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
+import { isRuntimeVar, renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
@@ -390,6 +391,126 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
   });
 }
 
+type SourceScope = {
+  references: Map<string, Set<string>>;
+  registers: ReadonlySet<string>;
+};
+
+const variableSources = new AsyncLocalStorage<SourceScope>();
+
+// Only configured files and templates can authorize a read or substitution. Runtime data can be
+// copied to a different key or serialized by a strategy or extension.
+function* variableReferences(value: unknown): Generator<string> {
+  const pending = [value];
+  const seen = new WeakSet<object>();
+  while (pending.length) {
+    const entry = pending.pop();
+    if (typeof entry === 'string') {
+      if (
+        entry.startsWith('file://') ||
+        entry.includes('{{') ||
+        entry.includes('{%') ||
+        entry.includes('{#')
+      ) {
+        yield entry;
+      }
+    } else if (entry && typeof entry === 'object' && !seen.has(entry)) {
+      seen.add(entry);
+      const proto = Object.getPrototypeOf(entry);
+      if (
+        !isRuntimeVarTagged(entry as VarValue) &&
+        (Array.isArray(entry) || proto === null || proto === Object.prototype)
+      ) {
+        for (const child of Object.values(entry)) {
+          pending.push(child);
+        }
+      }
+    }
+  }
+}
+
+type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
+
+function externalVars(test: VariableCase): boolean {
+  return Boolean(test.metadata?.__promptfoo?.remote || test.metadata?.__promptfoo?.replayedVars);
+}
+
+export function withVariableSources<T>(
+  tests: VariableCase[],
+  registerNames: string[],
+  run: () => T,
+): T {
+  const registers = new Set(registerNames);
+  const references = new Map<string, Set<string>>();
+  for (const test of tests) {
+    if (externalVars(test)) {
+      continue;
+    }
+    const vars = test.vars;
+    if (!vars || typeof vars !== 'object') {
+      continue;
+    }
+    const runtime = new Set(runtimeVarKeys(vars as Record<string, VarValue>));
+    for (const [key, value] of Object.entries(vars)) {
+      if (registers.has(key) || runtime.has(key)) {
+        continue;
+      }
+      for (const ref of variableReferences(value)) {
+        const refs = references.get(key) ?? new Set<string>();
+        refs.add(ref);
+        references.set(key, refs);
+      }
+    }
+  }
+  return variableSources.run({ references, registers }, run);
+}
+
+export function withReplaySources<T>(suite: TestSuite, run: () => T): T {
+  const tests: VariableCase[] = [...(suite.tests ?? [])];
+  if (suite.defaultTest && typeof suite.defaultTest === 'object') {
+    tests.push(suite.defaultTest);
+  }
+  for (const scenario of suite.scenarios ?? []) {
+    for (const test of [...(scenario.config ?? []), ...(scenario.tests ?? [])]) {
+      tests.push(test);
+    }
+  }
+  // Scope restored cases before hooks and variable expansion. Ordinary
+  // configuration transforms can still produce their own file inputs.
+  const replay = tests.some(
+    (test) => externalVars(test) || runtimeVarKeys(test.vars as Record<string, VarValue>).length,
+  );
+  return replay ? withVariableSources(tests, [], run) : run();
+}
+
+export function allowExpandedFiles(key: string, pattern: string, matches: string[]): void {
+  const refs = variableSources.getStore()?.references.get(key);
+  if (refs?.has(pattern)) {
+    for (const match of matches) {
+      refs.add(`file://${match}`);
+    }
+  }
+}
+
+function isRuntimeSource(key: string, value: VarValue): boolean {
+  if (isRuntimeVar(key)) {
+    return true;
+  }
+  const scope = variableSources.getStore();
+  if (!scope) {
+    return false;
+  }
+  if (scope.registers.has(key)) {
+    return true;
+  }
+  for (const ref of variableReferences(value)) {
+    if (!scope.references.get(key)?.has(ref)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Collects metadata about file variables in the vars object.
  * @param vars The variables object containing potential file references
@@ -397,9 +518,10 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
  */
 export function collectFileMetadata(vars: Record<string, VarValue>): FileMetadata {
   const fileMetadata: FileMetadata = {};
+  const runtime = new Set(runtimeVarKeys(vars));
 
   for (const [varName, value] of Object.entries(vars)) {
-    if (typeof value === 'string' && value.startsWith('file://')) {
+    if (!runtime.has(varName) && typeof value === 'string' && value.startsWith('file://')) {
       const filePath = path.resolve(cliState.basePath || '', value.slice('file://'.length));
       const fileExtension = filePath.split('.').pop() || '';
 
@@ -669,28 +791,7 @@ async function loadVarValue(
  */
 const runtimeVars = new WeakSet<object>();
 
-/**
- * Register names whose current value is primitive (a string), so the identity
- * tag cannot follow them. A `storeOutputAs` string register like
- * `saved = '{{ env.OPENAI_API_KEY }}'` is model output and must not be rendered
- * or loaded as a source even though it carries no object tag. The name is what
- * makes provenance survive a JSON round-trip and a transform copy.
- */
-const runtimeRegisterNames = new Set<string>();
-
-/**
- * Clears recorded register names. Test-only: the name set is module-global like
- * the identity tag, and a name recorded in one test must not skip pre-rendering
- * of a same-named user variable in a later test.
- */
-export function clearRuntimeRegisterNames(): void {
-  runtimeRegisterNames.clear();
-}
-
-export function markRuntimeVar<T extends VarValue>(value: T, name?: string): T {
-  if (name) {
-    runtimeRegisterNames.add(name);
-  }
+export function markRuntimeVar<T extends VarValue>(value: T): T {
   // Every container inside a register is model output too, so the tag covers the
   // subtree: a transform can pick one out (`selected: vars.saved.result`) and
   // hand it back as its own variable, and that child has to stay opaque on its
@@ -736,7 +837,7 @@ export function runtimeVarKeys(vars: Record<string, VarValue> | undefined): stri
     return [];
   }
   return Object.keys(vars).filter(
-    (key) => isRuntimeVarTagged(vars[key]) || runtimeRegisterNames.has(key),
+    (key) => isRuntimeVarTagged(vars[key]) || isRuntimeSource(key, vars[key]),
   );
 }
 
@@ -1212,7 +1313,24 @@ export async function renderPrompt(
   provider?: ApiProvider,
   skipRenderVars?: string[],
 ): Promise<string> {
-  const nunjucks = getNunjucksEngine(nunjucksFilters);
+  const nunjucks = getNunjucksEngine();
+  let inCustomFilter = false;
+  for (const [name, filter] of Object.entries(nunjucksFilters ?? {})) {
+    nunjucks.addFilter(name, function (this: unknown, ...args: unknown[]) {
+      // Nunjucks drops the error cause. Restore the caller's state only on success,
+      // so an outer filter can still handle a nested filter's error.
+      const wasInFilter = inCustomFilter;
+      inCustomFilter = true;
+      const result = Reflect.apply(filter, this, args);
+      inCustomFilter = wasInFilter;
+      return result;
+    });
+  }
+  // Use the same protection for file loading, chained aliases and JSON rendering.
+  const opaqueKeys = runtimeVarKeys(vars);
+  if (opaqueKeys.length) {
+    skipRenderVars = [...(skipRenderVars ?? []), ...opaqueKeys];
+  }
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
   // Shared by every variable in this render, so a container reused across two
   // variables is loaded once.
@@ -1393,18 +1511,12 @@ export async function renderPrompt(
   // branch only substitutes `{{ alias }}` once and Nunjucks does not re-render
   // the substituted value, so an alias whose value is itself `{{ saved }}` would
   // otherwise be sent as the literal `{{ saved }}` instead of the stored reply.
-  // String registers (e.g. a `storeOutputAs` reply that is itself a template
-  // string) carry provenance by name rather than an object tag. Rendering them
-  // here would expand `{{ env.… }}` or a nested placeholder inside model output,
-  // so they are left literal like tagged registers.
-  const registerKeys = new Set(runtimeVarKeys(vars));
   const renderedVars = Object.fromEntries(
     Object.entries(vars).map(([key, value]) => {
       if (
         typeof value !== 'string' ||
         skipRenderVars?.includes(key) ||
-        varsResolvedFromSkipped.has(key) ||
-        registerKeys.has(key)
+        varsResolvedFromSkipped.has(key)
       ) {
         return [key, value];
       }
@@ -1429,7 +1541,11 @@ export async function renderPrompt(
     // The _raw_ prompt is valid JSON. That means that the user likely wants to substitute vars _within_ the JSON itself.
     // Recursively walk the JSON structure. If we find a string, render it with nunjucks.
     return JSON.stringify(renderVarsInObject(parsed, renderedVars, nunjucks), null, 2);
-  } catch {
+  } catch (error) {
+    // Retrying with the whole prompt would run the failed custom filter again.
+    if (inCustomFilter) {
+      throw error;
+    }
     // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
     basePrompt = autoWrapRawIfPartialNunjucks(basePrompt);
     // Note: Explicitly not using `renderVarsInObject` as it will re-call `renderString`; each call will
@@ -1534,6 +1650,115 @@ export type ExtensionHookContextMap = {
  * If an extension specifies a custom function name (e.g., file://path:myHandler),
  * it will run for ALL hooks and use the LEGACY calling convention: (hookName, context).
  */
+const EXTENSION_HOOK_NAMES = new Set(['beforeAll', 'beforeEach', 'afterEach', 'afterAll']);
+
+/**
+ * Extracts the hook name from an extension path.
+ * Format: file://path/to/file.js:hookName or file://path/to/file.py:hook_name
+ * @returns The hook name or undefined if not specified
+ */
+export function getExtensionHookName(extension: string): string | undefined {
+  if (!extension.startsWith('file://')) {
+    return undefined;
+  }
+  const lastColonIndex = extension.lastIndexOf(':');
+  // Check if colon is part of Windows drive letter (position 8 after file://) or not present
+  if (lastColonIndex > 8) {
+    const functionName = extension.slice(lastColonIndex + 1);
+    // Return undefined for empty strings (e.g., "file://hooks.js:")
+    return functionName || undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Re-attaches the non-serializable `function` callable to prompts returned from a
+ * `beforeAll` extension hook.
+ *
+ * Python extension hooks run in a subprocess, so the context is serialized with
+ * `JSON.stringify` on the way in and parsed on the way out. (JavaScript hooks run
+ * in-process and keep live references, so they are unaffected unless they clone the
+ * suite themselves.) JSON cannot represent the `function` property that
+ * `file://...:fn` prompts carry, so it is dropped on the round-trip. Without
+ * restoring it, the evaluator falls back to sending the prompt's raw source as text
+ * instead of executing the function
+ * (https://github.com/promptfoo/promptfoo/issues/9653).
+ *
+ * A returned prompt is matched to an original by `label` (the stable identifier for
+ * file-based prompts) and the function is only restored when the original carried one
+ * and the `raw` source is unchanged — so a hook that intentionally rewrites a prompt
+ * keeps its new behavior. Labels shared by more than one function-carrying original
+ * are treated as ambiguous and skipped to avoid restoring the wrong function.
+ */
+function restorePromptFunctions(returnedPrompts: Prompt[], originalPrompts: Prompt[]): Prompt[] {
+  if (!Array.isArray(returnedPrompts) || !Array.isArray(originalPrompts)) {
+    return returnedPrompts;
+  }
+
+  const originalsByLabel = new Map<string, Prompt | null>();
+  for (const original of originalPrompts) {
+    if (!original || typeof original.function !== 'function' || original.label == null) {
+      continue;
+    }
+    // A null entry marks an ambiguous (duplicated) label that must not be restored.
+    originalsByLabel.set(original.label, originalsByLabel.has(original.label) ? null : original);
+  }
+  if (originalsByLabel.size === 0) {
+    return returnedPrompts;
+  }
+
+  const restored = returnedPrompts.map((returned) => {
+    if (!returned || typeof returned.function === 'function' || returned.label == null) {
+      return returned;
+    }
+    const original = originalsByLabel.get(returned.label);
+    if (original && original.raw === returned.raw) {
+      return { ...returned, function: original.function };
+    }
+    return returned;
+  });
+
+  // A prompt function that was neither restored nor returned by the hook means the
+  // prompt will render its raw source as text — the original #9653 symptom. Surface
+  // why, so users get a breadcrumb instead of a silent behavior change.
+  const returnedLabels = new Set<string>();
+  for (const prompt of restored) {
+    if (prompt?.label != null) {
+      returnedLabels.add(prompt.label);
+      if (typeof prompt.function === 'function') {
+        originalsByLabel.delete(prompt.label);
+      }
+    }
+  }
+  for (const [label, original] of originalsByLabel) {
+    if (original === null) {
+      if (returnedLabels.has(label)) {
+        logger.warn(
+          `beforeAll extension hook: multiple prompts share the label "${label}", so their prompt functions cannot be safely restored after the hook's serialized round-trip. These prompts will render their raw source as text. Give each prompt a unique label to fix this.`,
+        );
+      }
+    } else if (returnedLabels.has(label)) {
+      logger.debug(
+        `beforeAll extension hook rewrote prompt "${label}"; its original prompt function was not re-attached.`,
+      );
+    } else if (
+      restored.some(
+        (prompt) => prompt && typeof prompt.function !== 'function' && prompt.raw === original.raw,
+      )
+    ) {
+      logger.warn(
+        `beforeAll extension hook: prompt "${label}" carried a prompt function, but the hook returned its content under a different label. The function cannot be restored, so the prompt will render its raw source as text. Keep prompt labels unchanged to preserve prompt functions.`,
+      );
+    } else {
+      logger.debug(
+        `beforeAll extension hook removed prompt "${label}"; its prompt function no longer applies.`,
+      );
+    }
+  }
+
+  return restored;
+}
+
 type LiveValueMapper = (value: unknown) => unknown;
 
 function mapGraderProviders(provider: unknown, map: LiveValueMapper): unknown {
@@ -1662,115 +1887,6 @@ function prepareSerializedHookContext<C>(hookName: string, context: C) {
     input: mapHookLiveValues(hookName, context, toStandIn),
     restore: <R>(returned: R): R => mapHookLiveValues(hookName, returned, fromStandIn),
   };
-}
-
-const EXTENSION_HOOK_NAMES = new Set(['beforeAll', 'beforeEach', 'afterEach', 'afterAll']);
-
-/**
- * Extracts the hook name from an extension path.
- * Format: file://path/to/file.js:hookName or file://path/to/file.py:hook_name
- * @returns The hook name or undefined if not specified
- */
-export function getExtensionHookName(extension: string): string | undefined {
-  if (!extension.startsWith('file://')) {
-    return undefined;
-  }
-  const lastColonIndex = extension.lastIndexOf(':');
-  // Check if colon is part of Windows drive letter (position 8 after file://) or not present
-  if (lastColonIndex > 8) {
-    const functionName = extension.slice(lastColonIndex + 1);
-    // Return undefined for empty strings (e.g., "file://hooks.js:")
-    return functionName || undefined;
-  }
-  return undefined;
-}
-
-/**
- * Re-attaches the non-serializable `function` callable to prompts returned from a
- * `beforeAll` extension hook.
- *
- * Python extension hooks run in a subprocess, so the context is serialized with
- * `JSON.stringify` on the way in and parsed on the way out. (JavaScript hooks run
- * in-process and keep live references, so they are unaffected unless they clone the
- * suite themselves.) JSON cannot represent the `function` property that
- * `file://...:fn` prompts carry, so it is dropped on the round-trip. Without
- * restoring it, the evaluator falls back to sending the prompt's raw source as text
- * instead of executing the function
- * (https://github.com/promptfoo/promptfoo/issues/9653).
- *
- * A returned prompt is matched to an original by `label` (the stable identifier for
- * file-based prompts) and the function is only restored when the original carried one
- * and the `raw` source is unchanged — so a hook that intentionally rewrites a prompt
- * keeps its new behavior. Labels shared by more than one function-carrying original
- * are treated as ambiguous and skipped to avoid restoring the wrong function.
- */
-function restorePromptFunctions(returnedPrompts: Prompt[], originalPrompts: Prompt[]): Prompt[] {
-  if (!Array.isArray(returnedPrompts) || !Array.isArray(originalPrompts)) {
-    return returnedPrompts;
-  }
-
-  const originalsByLabel = new Map<string, Prompt | null>();
-  for (const original of originalPrompts) {
-    if (!original || typeof original.function !== 'function' || original.label == null) {
-      continue;
-    }
-    // A null entry marks an ambiguous (duplicated) label that must not be restored.
-    originalsByLabel.set(original.label, originalsByLabel.has(original.label) ? null : original);
-  }
-  if (originalsByLabel.size === 0) {
-    return returnedPrompts;
-  }
-
-  const restored = returnedPrompts.map((returned) => {
-    if (!returned || typeof returned.function === 'function' || returned.label == null) {
-      return returned;
-    }
-    const original = originalsByLabel.get(returned.label);
-    if (original && original.raw === returned.raw) {
-      return { ...returned, function: original.function };
-    }
-    return returned;
-  });
-
-  // A prompt function that was neither restored nor returned by the hook means the
-  // prompt will render its raw source as text — the original #9653 symptom. Surface
-  // why, so users get a breadcrumb instead of a silent behavior change.
-  const returnedLabels = new Set<string>();
-  for (const prompt of restored) {
-    if (prompt?.label != null) {
-      returnedLabels.add(prompt.label);
-      if (typeof prompt.function === 'function') {
-        originalsByLabel.delete(prompt.label);
-      }
-    }
-  }
-  for (const [label, original] of originalsByLabel) {
-    if (original === null) {
-      if (returnedLabels.has(label)) {
-        logger.warn(
-          `beforeAll extension hook: multiple prompts share the label "${label}", so their prompt functions cannot be safely restored after the hook's serialized round-trip. These prompts will render their raw source as text. Give each prompt a unique label to fix this.`,
-        );
-      }
-    } else if (returnedLabels.has(label)) {
-      logger.debug(
-        `beforeAll extension hook rewrote prompt "${label}"; its original prompt function was not re-attached.`,
-      );
-    } else if (
-      restored.some(
-        (prompt) => prompt && typeof prompt.function !== 'function' && prompt.raw === original.raw,
-      )
-    ) {
-      logger.warn(
-        `beforeAll extension hook: prompt "${label}" carried a prompt function, but the hook returned its content under a different label. The function cannot be restored, so the prompt will render its raw source as text. Keep prompt labels unchanged to preserve prompt functions.`,
-      );
-    } else {
-      logger.debug(
-        `beforeAll extension hook removed prompt "${label}"; its prompt function no longer applies.`,
-      );
-    }
-  }
-
-  return restored;
 }
 
 export async function runExtensionHook<HookName extends keyof ExtensionHookContextMap>(
