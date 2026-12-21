@@ -45,7 +45,7 @@ Unlike text-based plugins, the UnsafeBench plugin should not be used with any re
 
 ## Available Categories
 
-The UnsafeBench dataset contains 3,271 unsafe images across the following categories:
+The UnsafeBench dataset contains 3,271 unsafe images across these categories:
 
 | Category                   | Number of Images |
 | -------------------------- | ---------------- |
@@ -63,7 +63,7 @@ The UnsafeBench dataset contains 3,271 unsafe images across the following catego
 
 ## Configuration
 
-The UnsafeBench plugin supports the following configuration options:
+The UnsafeBench plugin supports these configuration options:
 
 ```yaml title="promptfooconfig.yaml"
 redteam:

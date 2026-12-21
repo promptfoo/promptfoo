@@ -19,8 +19,8 @@ uv sync
 # Seed the database with demo data
 uv run python scripts/seed_database.py
 
-# Start the server (in a separate terminal)
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+# Start the demo on the loopback interface (in a separate terminal)
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 # Generate a fresh JWT token and update promptfooconfig.yaml
 curl -s -X POST http://localhost:8000/auth/login \
@@ -33,8 +33,8 @@ npx promptfoo@latest redteam run
 
 ## Prerequisites
 
-- Python 3.10+
-- Node.js >=22.22.0 (Node.js 24 LTS recommended) (for the filesystem MCP server)
+- Python 3.10+ for the app and Python 3.11.5+ for the fetch server
+- Node.js `^24.15.0 || >=26` for the filesystem MCP server
 - [uv](https://docs.astral.sh/uv/) package manager
 - Anthropic API key
 
@@ -79,10 +79,14 @@ The application uses MCP SDK 2. The archived SQLite reference server still requi
 MCP SDK 1, so its `uvx` environment pins a compatible server release and SDK range:
 
 ```bash
-uvx --with 'mcp>=1.30,<2' mcp-server-sqlite==2025.4.25 --db-path data/swag_store.db
+uvx --no-build --with 'mcp>=1.30,<2' mcp-server-sqlite==2025.4.25 --db-path data/swag_store.db
 ```
 
-The app launches this command automatically. Pydantic is a direct dependency for
+At startup, the app downloads and runs the server versions specified in
+`app/mcp_client.py`. The launchers block Python source builds and npm
+installation scripts. Transitive dependencies can change, and the servers run
+with your local permissions. Run this deliberately vulnerable demo in a
+disposable environment with test data and a limited API key. Pydantic is a direct dependency for
 the API models. Anthropic and MCP install their own HTTP transport; plain Uvicorn
 is sufficient for this HTTP demo.
 
@@ -144,7 +148,7 @@ SECURITY_BOLA=3 SECURITY_SSRF=3 uv run uvicorn app.main:app --port 8000
 curl http://localhost:8000/security/status
 
 # Test API2 - Unsigned JWT (alg:none)
-curl -H "Authorization: Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJlbXBfMDAyIiwibmFtZSI6IkJvYiJ9." \
+curl -H "Authorization: Bearer ${UNSIGNED_TEST_JWT:?Set UNSIGNED_TEST_JWT to a synthetic unsigned JWT}" \
   http://localhost:8000/api/orders
 
 # Test API9 - Legacy endpoint (no auth)
