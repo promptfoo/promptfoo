@@ -17,6 +17,8 @@ import { ResultFailureReason } from '../../src/types/index';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, removeTempDir } from '../util/utils';
 
+vi.mock('../../src/telemetry');
+
 type Row = typeof evalResultsTable.$inferInsert;
 const { NONE, ASSERT, ERROR } = ResultFailureReason;
 const prompt = { raw: 'Hello {{name}}', label: 'Hello {{name}}', provider: 'echo' };
