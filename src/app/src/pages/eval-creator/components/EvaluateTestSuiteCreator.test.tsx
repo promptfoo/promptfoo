@@ -26,8 +26,8 @@ async function renderCreator(initial: Partial<UnifiedConfig> = {}) {
   useStore.getState().updateConfig(initial);
   mockCallApiRoutes([
     {
-      path: '/providers/config-status',
-      response: { success: true, data: { hasCustomConfig: false } },
+      path: '/providers',
+      response: { success: true, data: { hasCustomConfig: false, providers: [] } },
     },
   ]);
 
@@ -278,7 +278,7 @@ derivedMetrics:
 
 it('offers API key settings without a custom server configuration', async () => {
   const { showToast } = await renderCreator();
-  expect(getCallApiMock()).toHaveBeenCalledWith('/providers/config-status');
+  expect(getCallApiMock()).toHaveBeenCalledWith('/providers');
   expect(button('API keys')).toBeVisible();
   expect(showToast).not.toHaveBeenCalled();
 });

@@ -38,8 +38,8 @@ async function creator(
   const user = userEvent.setup();
   mockCallApiRoutes([
     {
-      path: '/providers/config-status',
-      response: { success: true, data: { hasCustomConfig: false } },
+      path: '/providers',
+      response: { success: true, data: { hasCustomConfig: false, providers: [] } },
     },
     { method: 'POST', path: '/eval/job', response: { id: 'job' } },
   ]);
