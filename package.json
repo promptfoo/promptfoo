@@ -268,7 +268,7 @@
     "@modelcontextprotocol/server-filesystem": "2.4.2",
     "@smithy/node-http-handler": "^4.4.14",
     "google-auth-library": "^11.4.0",
-    "hono": "^4.13.23",
+    "hono": "^4.13.24",
     "natural": "^8.2.6",
     "node-sql-parser": "^5.4.0",
     "pdf-parse": "^2.4.5",
