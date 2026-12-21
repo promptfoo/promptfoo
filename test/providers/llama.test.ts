@@ -192,6 +192,28 @@ it.each([null, {}, { content: 0 }, { error: 'invalid' }])(
   },
 );
 
+it('honors cancellation while an invalid success is evicted', async () => {
+  const controller = new AbortController();
+  let finishEviction = () => {};
+  const deleteFromCache = vi.fn(() => new Promise<void>((resolve) => (finishEviction = resolve)));
+  using fetch = vi.spyOn(cache, 'fetchWithCache');
+  fetch.mockResolvedValueOnce({
+    data: {},
+    cached: false,
+    latencyMs: 1,
+    deleteFromCache,
+    status: 200,
+    statusText: 'OK',
+  });
+  const result = new LlamaProvider('model').callApi('q', undefined, {
+    abortSignal: controller.signal,
+  });
+  await vi.waitFor(() => expect(deleteFromCache).toHaveBeenCalledOnce());
+  controller.abort(new Error('stopped'));
+  await expect(result).rejects.toThrow('stopped');
+  finishEviction();
+});
+
 it('preserves a top-level server error message', async () => {
   http.mockResolvedValueOnce(Response.json({ message: 'Invalid request' }, { status: 400 }));
   const result = await new LlamaProvider('model').callApi('prompt');

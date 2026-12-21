@@ -1,5 +1,5 @@
 import { fetchWithCache } from '../cache';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { isCallerAbortError, waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { decodeLlamaResponse, type LlamaCompletionResponse } from './decodeLlamaResponse';
 import { resolveProviderEnv } from './env';
 import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
@@ -131,7 +131,13 @@ export class LlamaProvider implements ApiProvider {
       return { error: `API error: ${httpStatus}${detail ? `: ${detail}` : ''}`, cached, latencyMs };
     }
     if (error != null || typeof data === 'string' || typeof data?.content !== 'string') {
-      await response.deleteFromCache?.().catch(() => undefined);
+      if (response.deleteFromCache) {
+        await waitForPromiseWithAbort(
+          response.deleteFromCache().catch(() => undefined),
+          signal,
+        );
+      }
+      throwIfAborted(signal);
       return {
         error:
           error == null
