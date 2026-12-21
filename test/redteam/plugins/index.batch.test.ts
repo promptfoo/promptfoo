@@ -6,11 +6,7 @@ import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenU
 import { Plugins } from '../../../src/redteam/plugins/index';
 import { neverGenerateRemote, shouldGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import { checkRemoteHealth } from '../../../src/util/apiHealth';
-import {
-  createMockProvider,
-  createProviderResponse,
-  type MockApiProvider,
-} from '../../factories/provider';
+import { createMockProvider, type MockApiProvider } from '../../factories/provider';
 import { createMockFetchResponse } from '../../providers/mockProviderResponses';
 
 import type { FetchWithCacheResult } from '../../../src/cache';
@@ -24,25 +20,17 @@ vi.mock('../../../src/cliState', () => ({
   __esModule: true,
   default: { remote: false },
 }));
-vi.mock('../../../src/redteam/remoteGeneration', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    getRemoteGenerationUrl: vi.fn().mockReturnValue('http://test-url'),
-    getRemoteHealthUrl: vi.fn().mockReturnValue('http://test-health-url'),
-    neverGenerateRemote: vi.fn().mockReturnValue(false),
-    shouldGenerateRemote: vi.fn().mockReturnValue(false),
-  };
-});
-vi.mock('../../../src/util/apiHealth', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    checkRemoteHealth: vi.fn().mockResolvedValue({
-      status: 'OK',
-      message: 'API is healthy',
-    }),
-  };
-});
+vi.mock('../../../src/redteam/remoteGeneration', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getRemoteGenerationUrl: () => 'http://test-url',
+  getRemoteHealthUrl: () => 'http://test-health-url',
+  neverGenerateRemote: vi.fn(),
+  shouldGenerateRemote: vi.fn(),
+}));
+vi.mock('../../../src/util/apiHealth', async (importOriginal) => ({
+  ...(await importOriginal()),
+  checkRemoteHealth: vi.fn(),
+}));
 
 // Helper function to create mock fetch responses
 function mockFetchResponse(result: any[]): FetchWithCacheResult<unknown> {
@@ -53,23 +41,14 @@ describe('Plugins', () => {
   let mockProvider: MockApiProvider;
 
   beforeEach(() => {
-    mockProvider = createMockProvider({
-      response: createProviderResponse({
-        output: 'Sample output',
-        error: null as any,
-      }),
-    });
-
-    // Reset all mocks
-    vi.clearAllMocks();
-    vi.mocked(fetchWithCache).mockReset();
+    vi.resetAllMocks();
+    vi.mocked(checkRemoteHealth).mockResolvedValue({ status: 'OK', message: 'Healthy' });
+    vi.mocked(neverGenerateRemote).mockReturnValue(false);
+    vi.mocked(shouldGenerateRemote).mockReturnValue(false);
+    mockProvider = createMockProvider();
   });
 
   describe('remote generation', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
     afterEach(() => {
       vi.restoreAllMocks();
     });
