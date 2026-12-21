@@ -1,11 +1,17 @@
 import {
+  DEFAULT_AZURE_TARGET_ID,
   DEFAULT_BEDROCK_TARGET_ID,
   DEFAULT_GOOGLE_TARGET_ID,
   DEFAULT_OPENAI_TARGET_ID,
   DEFAULT_VERTEX_TARGET_ID,
 } from '../constants';
 import { DEFAULT_WEBSOCKET_TIMEOUT_MS, DEFAULT_WEBSOCKET_TRANSFORM_RESPONSE } from './consts';
-import { getLocalProviderConfig, getProviderType, isLocalOpenAiProviderType } from './helpers';
+import {
+  getLocalProviderConfig,
+  getProviderType,
+  getVertexResponsesTarget,
+  isLocalOpenAiProviderType,
+} from './helpers';
 import { getProviderDocumentationUrl } from './providerDocumentationMap';
 
 import type { ProviderOptions } from '../../types';
@@ -287,7 +293,7 @@ const providerCatalog: ProviderTypeOption[] = [
   {
     value: 'openai',
     label: 'OpenAI',
-    description: 'GPT-6.2 Astra and Sol, GPT-6.1 Terra, and GPT-6 Luna',
+    description: 'GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna',
     tag: 'providers',
     recommended: true,
     defaultId: DEFAULT_OPENAI_TARGET_ID,
@@ -364,7 +370,8 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Azure OpenAI',
     description: 'OpenAI models on Azure',
     tag: 'providers',
-    defaultId: 'azure:chat:your-deployment-name',
+    defaultId: DEFAULT_AZURE_TARGET_ID,
+    createConfig: () => ({ apiVersion: 'v1', omitDefaults: true, store: false }),
     editor: 'foundation',
   },
   {
@@ -611,6 +618,20 @@ export function isModelProviderId(id: string): boolean {
   // Match the provider family so agent and endpoint subtypes keep their full IDs.
   const family = getProviderType(id.slice(0, separator));
   return providerCatalog.some((option) => option.tag === 'providers' && option.value === family);
+}
+
+export function getVertexResponsesModelIdError(target?: ProviderOptions | null): string | null {
+  const responses = getVertexResponsesTarget(target);
+  if (!responses) {
+    return null;
+  }
+  const { model, error } = responses;
+  if (typeof model !== 'string' || !model.trim()) {
+    return 'Model ID is required';
+  }
+  return isModelProviderId(model)
+    ? 'Enter a bare OpenAI model ID or a vertex:responses:<model> provider ID.'
+    : error;
 }
 
 export function getProviderEditorKind(type?: string): ProviderEditorKind | undefined {
