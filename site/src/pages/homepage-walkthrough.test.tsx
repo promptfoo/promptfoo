@@ -68,3 +68,31 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
   unmount();
   expect(remove).toHaveBeenCalledWith('hashchange', registration![1]);
 });
+
+it('offers the open-source quickstart and a shared setup dialog without changing the walkthrough', () => {
+  navigate('#evals');
+  const { container } = render(<Home />);
+  const links = screen.getAllByRole('link', { name: 'Start with open source' });
+  expect(links).toHaveLength(2);
+  for (const link of links) {
+    expect(link).toHaveAttribute('href', '/docs/getting-started/');
+  }
+  expect(container.querySelector('img[src*="/img/brands/"]')).toBeNull();
+  expect(container.querySelector('a[href="/contact/"]')).toBeNull();
+  expect(screen.getByRole('heading', { name: '48 of the Fortune 100' })).toBeVisible();
+
+  const setup = screen.getByText('OpenAI-hosted Promptfoo').closest('dialog')!;
+  setup.showModal = vi.fn();
+  const buttons = screen.getAllByRole('button', { name: 'Set up with OpenAI' });
+  expect(buttons).toHaveLength(3);
+  for (const button of buttons) {
+    fireEvent.click(button);
+  }
+  expect(setup.showModal).toHaveBeenCalledTimes(3);
+  expectStep('Evaluations', '/docs/intro');
+  fireEvent.click(screen.getByRole('button', { name: /For Developers/ }));
+  expect(screen.getByRole('link', { name: 'View Documentation' })).toHaveAttribute(
+    'href',
+    '/docs/intro/',
+  );
+});

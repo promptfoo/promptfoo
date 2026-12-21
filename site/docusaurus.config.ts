@@ -200,6 +200,7 @@ const config: Config = {
         { to: '/blog/', label: 'Blog', position: 'left' },
         { to: '/pricing/', label: 'Pricing', position: 'left' },
         {
+          type: 'custom-contact',
           to: '/contact/',
           position: 'right',
           'aria-label': 'Book a Demo',

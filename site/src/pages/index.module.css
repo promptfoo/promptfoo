@@ -6,7 +6,7 @@
   /* Section spacing - use these for consistent vertical rhythm */
   --section-spacing-xl: 6rem; /* Default for most sections */
   --section-spacing-lg: 4rem; /* Mobile default & compact sections */
-  --section-spacing-md: 3rem; /* Smaller sections like TrustBar */
+  --section-spacing-md: 3rem; /* Smaller sections */
   --section-spacing-sm: 2rem; /* Tight spacing when needed */
 
   /* Animation variables for consistent timing */
@@ -39,12 +39,6 @@ html {
   .personaTabActive,
   .walkthroughTabActive {
     animation: none !important;
-  }
-
-  /* Keep marquee moving, just slower */
-  .marqueeTrack {
-    animation-duration: 120s !important;
-    animation-iteration-count: infinite !important;
   }
 }
 
@@ -638,28 +632,13 @@ html {
 }
 
 .asSeenOnContent h3 {
+  min-height: 36px;
   font-size: 1.25rem;
   margin-bottom: 0.75rem;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 0.75rem;
-}
-
-.asSeenOnLogoInline {
-  height: 36px;
-  width: auto;
-  filter: grayscale(100%);
-  transition: filter 0.3s ease;
-}
-
-[data-theme='dark'] .asSeenOnLogoInline,
-[data-theme='dark'] .asSeenOnCard:hover .asSeenOnLogoInline {
-  filter: invert(100%);
-}
-
-.asSeenOnCard:hover .asSeenOnLogoInline {
-  filter: grayscale(0%);
 }
 
 .asSeenOnContent p {
@@ -776,134 +755,6 @@ html {
     flex-direction: column;
     align-items: center;
     width: 100%;
-  }
-}
-
-/* Bridge Section - Connects Hero to Products */
-.bridgeSection {
-  padding: 2rem 0;
-  padding-bottom: 0;
-  text-align: center;
-  background: transparent;
-  position: relative;
-  overflow: visible;
-  animation: fadeInUpScroll 0.8s var(--animation-ease-smooth) 1s backwards;
-}
-
-.bridgeStatement {
-  font-size: 1.5rem;
-  line-height: 1.6;
-  color: var(--pf-dark-base);
-  opacity: 0.85;
-  max-width: 1024px;
-  margin: 0 auto 0.5rem;
-}
-
-[data-theme='dark'] .bridgeStatement {
-  color: #e0e0e0;
-  opacity: 0.8;
-}
-
-@media screen and (max-width: 768px) {
-  .trustBar {
-    padding: 1.5rem 0 1.25rem;
-  }
-
-  .bridgeSection {
-    padding: 1.25rem 0 0;
-  }
-
-  .bridgeStatement {
-    font-size: 1.25rem;
-    padding: 0 1rem;
-    margin-bottom: 0.75rem;
-  }
-}
-
-/* Trust Bar - Now flows into Bridge Section */
-.trustBar {
-  text-align: center;
-  background: transparent;
-  border-bottom: none;
-}
-
-[data-theme='dark'] .trustBar {
-  background: transparent;
-}
-
-/* Trust Bar Marquee */
-.marquee {
-  position: relative;
-  overflow: hidden;
-  mask-image: linear-gradient(to right, transparent, black 10%, black 90%, transparent);
-  -webkit-mask-image: linear-gradient(to right, transparent, black 10%, black 90%, transparent);
-}
-
-.marqueeTrack {
-  display: inline-flex;
-  align-items: center;
-  gap: 2rem;
-  min-width: max-content;
-  animation: marqueeScroll 60s linear infinite;
-}
-
-.marqueeItem {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--pf-dark-base);
-  opacity: 0.85;
-  padding: 0.75rem 1.25rem 0.75rem 3rem;
-  background: rgba(229, 58, 58, 0.06);
-  border-radius: 8px;
-  white-space: nowrap;
-  transition: all var(--animation-speed-fast) var(--animation-ease-smooth);
-  position: relative;
-  overflow: visible;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-[data-theme='dark'] .marqueeItem {
-  color: #e0e0e0;
-  background: rgba(229, 58, 58, 0.12);
-}
-
-.marqueeIcon {
-  position: absolute;
-  left: 0.5rem;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 1.75rem;
-  opacity: 0.25;
-  color: var(--pf-red-base);
-  pointer-events: none;
-  transition: all var(--animation-speed-medium) var(--animation-ease-smooth);
-  z-index: 0;
-}
-
-[data-theme='dark'] .marqueeIcon {
-  opacity: 0.35;
-  color: var(--pf-red-light);
-}
-
-.marqueeText {
-  position: relative;
-  z-index: 1;
-}
-
-@keyframes marqueeScroll {
-  0% {
-    transform: translateX(0);
-  }
-  100% {
-    transform: translateX(-50%);
-  }
-}
-
-@media (hover: none) and (pointer: coarse) {
-  .marqueeTrack {
-    animation-duration: 45s;
   }
 }
 
@@ -1527,5 +1378,40 @@ html {
   .finalCTAButtons {
     flex-direction: column;
     align-items: center;
+  }
+}
+
+/* Keep both setup paths usable on narrow phones and compact desktop navbars. */
+@media (max-width: 360px) {
+  .heroButtons :global(.button),
+  .finalCTAButtons :global(.button) {
+    padding-inline: 1.1rem;
+  }
+}
+
+:global(.header-setup-link) {
+  border: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  margin-bottom: 0;
+}
+
+:global(.navbar-sidebar .header-setup-link) {
+  width: 100%;
+}
+
+@media (min-width: 997px) and (max-width: 1134px) {
+  :global(.navbar:has(.header-setup-link)) {
+    --ifm-navbar-item-padding-horizontal: 0.37rem;
+  }
+
+  :global(.navbar__items--right .header-setup-link) {
+    padding-inline: 0.66rem;
+  }
+
+  :global(.navbar:has(.header-setup-link) .navbar__items:not(.navbar__items--right) .navbar__link) {
+    font-size: 15px;
   }
 }

@@ -3,26 +3,33 @@ import React from 'react';
 import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
-import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
-import BusinessCenterIcon from '@mui/icons-material/BusinessCenter';
 import CheckIcon from '@mui/icons-material/Check';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import DashboardIcon from '@mui/icons-material/Dashboard';
-import FlightIcon from '@mui/icons-material/Flight';
-import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafety';
 import IntegrationInstructionsIcon from '@mui/icons-material/IntegrationInstructions';
-import PsychologyIcon from '@mui/icons-material/Psychology';
-import RouterIcon from '@mui/icons-material/Router';
-import ShieldIcon from '@mui/icons-material/Shield';
-import SignalCellularAltIcon from '@mui/icons-material/SignalCellularAlt';
-import StorefrontIcon from '@mui/icons-material/Storefront';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
 import AnimatedCounter from '../components/AnimatedCounter';
+import HomepageAdoption, {
+  FORTUNE_100_MATCHES,
+  FORTUNE_100_REPEAT,
+} from '../components/HomepageAdoption';
+import HostedPromptfooSetup from '../components/HostedPromptfooSetup';
+import { OpenHostedSetup, SetupButton } from '../components/HostedPromptfooSetup/trigger';
 import { SITE_CONSTANTS } from '../constants';
 import styles from './index.module.css';
+
+function HomepageActions() {
+  return (
+    <>
+      <Link className="button button--primary button--lg" to="/docs/getting-started/">
+        Start with open source
+      </Link>
+      <SetupButton className="button button--secondary button--lg" />
+    </>
+  );
+}
 
 function HomepageHeader() {
   return (
@@ -34,71 +41,11 @@ function HomepageHeader() {
             Automated testing that finds & fixes AI risk in development
           </p>
           <div className={styles.heroButtons}>
-            <Link className="button button--primary button--lg" to="/contact/">
-              Book a Demo
-            </Link>
-            <Link
-              className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
-              to="/docs/intro/"
-            >
-              Try Open Source
-            </Link>
+            <HomepageActions />
           </div>
         </div>
       </div>
     </header>
-  );
-}
-
-function TrustBar() {
-  const marqueeItems = [
-    { text: 'Top 5 global retailer', icon: <StorefrontIcon /> },
-    { text: 'Top 3 U.S. wireless carrier', icon: <SignalCellularAltIcon /> },
-    { text: 'Top 3 global strategy consultancy', icon: <BusinessCenterIcon /> },
-    { text: 'Public legal & tax provider', icon: <AccountBalanceIcon /> },
-    { text: 'Top 5 U.S. healthcare company', icon: <HealthAndSafetyIcon /> },
-    { text: 'Nationwide 5G network operator', icon: <RouterIcon /> },
-    { text: 'Top foundation model lab', icon: <PsychologyIcon /> },
-    { text: 'Top 3 U.K. insurance provider', icon: <ShieldIcon /> },
-    { text: 'Global ERP leader', icon: <DashboardIcon /> },
-    { text: 'Top 3 travel site', icon: <FlightIcon /> },
-  ];
-
-  return (
-    <section className={styles.trustBar}>
-      <div className="container">
-        {/*<div className={styles.trustBarHeading}>
-          Trusted by {SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500 to test AI before deployment
-        </div>*/}
-        <div
-          className={styles.marquee}
-          role="region"
-          aria-label="Trusted by leading enterprises across industries"
-        >
-          <div className={styles.marqueeTrack}>
-            {[...marqueeItems, ...marqueeItems].map((item, idx) => (
-              <span key={idx} className={styles.marqueeItem}>
-                <span className={styles.marqueeIcon}>{item.icon}</span>
-                <span className={styles.marqueeText}>{item.text}</span>
-              </span>
-            ))}
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function BridgeSection() {
-  return (
-    <section className={styles.bridgeSection}>
-      <div className="container">
-        <div className={styles.bridgeStatement}>
-          <strong>{SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500</strong> use Promptfoo in
-          their AI development lifecycle. Here's how:
-        </div>
-      </div>
-    </section>
   );
 }
 
@@ -603,9 +550,7 @@ function CommunitySection() {
                 need it
               </li>
             </ul>
-            <Link to="/contact/" className="button button--secondary">
-              Schedule Enterprise Demo
-            </Link>
+            <SetupButton className="button button--secondary" />
           </div>
         </div>
         */}
@@ -630,14 +575,7 @@ function AsSeenOnSection() {
             className={styles.asSeenOnCard}
           >
             <div className={styles.asSeenOnContent}>
-              <h3>
-                <img
-                  src="/img/brands/openai-logo.svg"
-                  alt="OpenAI"
-                  className={styles.asSeenOnLogoInline}
-                />
-                Build Hours
-              </h3>
+              <h3>OpenAI Build Hours</h3>
               <p>
                 "Promptfoo is really powerful because you can iterate on prompts, configure tests in
                 YAML, and view everything locally... it's faster and more straightforward"
@@ -653,15 +591,7 @@ function AsSeenOnSection() {
             className={styles.asSeenOnCard}
           >
             <div className={styles.asSeenOnContent}>
-              <h3>
-                <img
-                  src="/img/brands/anthropic-logo.svg"
-                  alt="Anthropic"
-                  className={styles.asSeenOnLogoInline}
-                  style={{ maxWidth: 175 }}
-                />
-                Courses
-              </h3>
+              <h3>Anthropic Courses</h3>
               <p>
                 "Promptfoo offers a streamlined, out-of-the-box solution that can significantly
                 reduce the time and effort required for comprehensive prompt testing."
@@ -713,7 +643,6 @@ function PersonaSection() {
             'Security embedded in development = faster, safer launches. Reduce security review cycles from weeks to days.',
         },
       ],
-      cta: { text: 'Schedule Demo', link: '/contact/' },
     },
     director: {
       title: 'For Security Directors',
@@ -722,9 +651,8 @@ function PersonaSection() {
         'You need a solution that actually works at enterprise scale, integrates with your existing tools, and your team will adopt. Promptfoo delivers the depth you need without the complexity.',
       benefits: [
         {
-          title: `Proven at global scale - ${SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500`,
-          description:
-            'Leading healthcare, telecommunications, retail, and enterprise software companies trust us with their AI security.',
+          title: `Evaluation activity at ${FORTUNE_100_MATCHES} of the Fortune 100`,
+          description: `We matched runs or uploads by email domain and saw activity on multiple days at ${FORTUNE_100_REPEAT} of these companies.`,
         },
         {
           title: 'Application-focused, not just model testing',
@@ -741,7 +669,6 @@ function PersonaSection() {
           description: `Community of ${SITE_CONSTANTS.USER_COUNT_SHORT}+ users provides early warning. New attack vectors deployed automatically.`,
         },
       ],
-      cta: { text: 'Schedule Demo', link: '/contact/' },
     },
     developer: {
       title: 'For Developers & AI Engineers',
@@ -765,7 +692,6 @@ function PersonaSection() {
         },
         { title: 'Fast and unblocking', description: 'Run incremental tests locally in seconds.' },
       ],
-      cta: { text: 'View Documentation', link: '/docs/intro/' },
     },
   };
 
@@ -813,9 +739,13 @@ function PersonaSection() {
             )}
           </div>
 
-          <Link to={currentPersona.cta.link} className="button button--primary button--lg">
-            {currentPersona.cta.text}
-          </Link>
+          {activePersona === 'developer' ? (
+            <Link to="/docs/intro/" className="button button--primary button--lg">
+              View Documentation
+            </Link>
+          ) : (
+            <SetupButton className="button button--primary button--lg" />
+          )}
         </div>
       </div>
     </section>
@@ -892,15 +822,7 @@ function FinalCTA() {
           one.
         </p>
         <div className={styles.finalCTAButtons}>
-          <Link className="button button--primary button--lg" to="/contact/">
-            Request Demo
-          </Link>
-          <Link
-            className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
-            to="/docs/intro/"
-          >
-            Try Open Source
-          </Link>
+          <HomepageActions />
         </div>
         <div className={styles.finalCTATrust}>
           <p>
@@ -914,31 +836,35 @@ function FinalCTA() {
 }
 
 export default function Home(): React.ReactElement {
+  const setupDialog = React.useRef<HTMLDialogElement>(null);
+
   return (
-    <Layout
-      title="Build Secure AI Applications"
-      description={`The AI Security Platform that catches vulnerabilities in development. Trusted by ${SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500 and ${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers worldwide.`}
-      wrapperClassName="homepage-wrapper"
-    >
-      <Head>
-        <meta property="og:image" content="https://www.promptfoo.dev/img/meta/homepage.png" />
-        <meta name="twitter:card" content="summary_large_image" />
-      </Head>
-      <HomepageHeader />
-      <TrustBar />
-      <BridgeSection />
-      <HomepageWalkthrough />
-      <main>
-        <SolutionSection />
-        <CommunitySection />
-        <AsSeenOnSection />
-        <PersonaSection />
-        {/*}
+    <OpenHostedSetup.Provider value={() => setupDialog.current?.showModal()}>
+      <Layout
+        title="Build Secure AI Applications"
+        description="Test AI agents for data leaks, prompt injection, and unsafe tool calls. Run open-source evaluations and automate red teaming in your development workflow."
+        wrapperClassName="homepage-wrapper"
+      >
+        <Head>
+          <meta property="og:image" content="https://www.promptfoo.dev/img/meta/homepage.png" />
+          <meta name="twitter:card" content="summary_large_image" />
+        </Head>
+        <HomepageHeader />
+        <HomepageAdoption />
+        <HomepageWalkthrough />
+        <main>
+          <SolutionSection />
+          <CommunitySection />
+          <AsSeenOnSection />
+          <PersonaSection />
+          {/*}
         <FAQSection />
         */}
-        <FinalCTA />
-        {/*<NewsletterForm />*/}
-      </main>
-    </Layout>
+          <FinalCTA />
+          {/*<NewsletterForm />*/}
+        </main>
+        <HostedPromptfooSetup dialog={setupDialog} />
+      </Layout>
+    </OpenHostedSetup.Provider>
   );
 }

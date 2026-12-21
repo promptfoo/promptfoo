@@ -1,0 +1,255 @@
+.adoption {
+  --line: rgba(106, 69, 69, 0.15);
+  --muted: #44515c;
+  display: grid;
+  grid-template-columns: 1.24fr 1fr;
+  width: 95%;
+  max-width: 1120px;
+  margin: 0 auto 18px;
+  padding: 20px 0 18px;
+  border-block: 1px solid var(--line);
+  line-height: 1.5;
+}
+
+/* Use part of the desktop hero's bottom padding to keep the product tabs in view. */
+@media (min-width: 997px) {
+  .adoption {
+    position: relative;
+    margin-top: -3.5rem;
+    min-height: 167px;
+  }
+}
+
+.usage {
+  padding: 0 6.9% 0 1.1%;
+}
+
+.label {
+  margin: 0;
+  color: #65676c;
+  font-size: 11px;
+  font-weight: 630;
+  line-height: 1.4;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.label b,
+.header .how:hover {
+  color: var(--pf-red-darker);
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr 0.74fr;
+  gap: 18px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 15px;
+  letter-spacing: -0.025em;
+}
+
+.metrics strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ifm-font-color-base);
+  font-size: clamp(35px, 3.22vw, 42px);
+  font-weight: 750;
+  line-height: 1.07;
+  letter-spacing: -0.055em;
+}
+
+.trend {
+  display: block;
+  width: 81px;
+  height: 25px;
+  margin-top: 5px;
+  color: var(--pf-red-dark);
+}
+
+.reach {
+  padding-left: 9%;
+  border-left: 1px solid var(--line);
+}
+
+.header,
+.companies,
+.how {
+  display: flex;
+  align-items: center;
+}
+
+.header {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.how {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 510;
+  line-height: 1.25;
+  letter-spacing: -0.012em;
+}
+
+.companies {
+  gap: clamp(14px, 1.9vw, 29px);
+  margin-top: 12px;
+}
+
+.companies h2 {
+  margin: 0;
+  font-size: clamp(21px, 1.95vw, 26px);
+  font-weight: 735;
+  line-height: 1.17;
+  letter-spacing: -0.041em;
+}
+
+.companies p {
+  max-width: 308px;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+  letter-spacing: -0.018em;
+  text-wrap: pretty;
+}
+
+.dots {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 4px;
+  flex: 0 0 98px;
+  aspect-ratio: 1;
+}
+
+.dots span,
+.legend span::before {
+  border-radius: 50%;
+  background: var(--dot, #e1e3e4);
+}
+
+.repeat {
+  --dot: var(--pf-red-dark);
+}
+
+.match {
+  --dot: #ec9e88;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 13px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.legend span::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+}
+
+@media (max-width: 1130px) {
+  .adoption {
+    grid-template-columns: 1.13fr 1fr;
+  }
+
+  .usage {
+    padding-right: 4%;
+  }
+
+  .reach {
+    padding-left: 6%;
+  }
+
+  .label {
+    font-size: 10px;
+  }
+
+  .metrics {
+    gap: 9px;
+    font-size: 14px;
+  }
+
+  .how {
+    font-size: 11px;
+  }
+
+  .dots {
+    flex-basis: clamp(75px, 9vw, 98px);
+    gap: 3px;
+  }
+
+  .companies p {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 900px) {
+  .adoption {
+    grid-template-columns: 1fr;
+    width: 100%;
+    margin-top: 9px;
+  }
+
+  .usage {
+    padding: 0 0 18px;
+  }
+
+  .metrics {
+    gap: 3px;
+    font-size: clamp(11px, 3.2vw, 14px);
+  }
+
+  .metrics strong {
+    font-size: clamp(24px, 7vw, 36px);
+  }
+
+  .trend {
+    width: 65px;
+    height: 22px;
+  }
+
+  .reach {
+    padding: 18px 0 0;
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+
+  .companies p {
+    max-width: 420px;
+  }
+
+  .companies h2 {
+    font-size: clamp(18px, 5.5vw, 22px);
+  }
+
+  .dots {
+    flex-basis: clamp(65px, 20vw, 86px);
+    gap: 2.5px;
+  }
+}
+
+:global([data-theme='dark']) .adoption {
+  --line: var(--ifm-color-emphasis-300);
+  --muted: var(--ifm-color-emphasis-800);
+  --pf-red-darker: var(--pf-red-lighter);
+  --pf-red-dark: var(--pf-red-light);
+  --dot: var(--ifm-color-emphasis-300);
+}
+
+:global([data-theme='dark']) .label {
+  color: var(--muted);
+}
