@@ -1,224 +1,162 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
-import { createDeferred, mockProcessEnv } from '../util/utils';
+import { createDeferred } from '../util/utils';
 
-import type {
-  ApiProvider,
-  CallApiOptionsParams,
-  ProviderResponse,
-} from '../../src/types/providers';
+import type { ApiProvider } from '../../src/types/providers';
 
-const headers = { 'ratelimit-limit': '10', 'ratelimit-remaining': '0', 'ratelimit-reset': '5' };
-const response: ProviderResponse = { output: 'harmless result', metadata: { headers } };
-
-describe('scheduler observer ownership through provider delegation', () => {
-  const registries: RateLimitRegistry[] = [];
-  let restoreEnv: () => void;
-
-  beforeEach(() => {
-    restoreEnv = mockProcessEnv({ PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false' });
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-09-10T18:00:00Z'));
-  });
-
-  afterEach(() => {
-    for (const registry of registries.splice(0)) {
-      registry.dispose();
-    }
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    restoreEnv();
-  });
-
-  function registry(maxConcurrency = 3) {
-    const result = new RateLimitRegistry({ maxConcurrency });
-    registries.push(result);
-    return result;
-  }
-
-  function provider(id: string, callApi: ApiProvider['callApi']): ApiProvider {
-    return { id: () => id, config: { maxRetries: 0 }, callApi };
-  }
-
-  it('delivers exact caller payloads after only the child quota observation', async () => {
-    const state = registry();
-    const order: string[] = [];
-    const selected = { headers, status: 429, resetAt: Date.now() + 5000 };
-    state.on('ratelimit:hit', ({ rateLimitKey }) => order.push(rateLimitKey));
-    const explicit = vi.fn((received, backoff) => {
-      expect(received).toBe(headers);
-      expect(backoff).toBe(selected);
-      order.push('caller');
-    });
-    const child = wrapProviderWithRateLimiting(
-      provider('child', async (_prompt, _context, options) => {
-        options?.onResponseHeaders?.(headers, selected);
-        return { output: 'child' };
-      }),
-      state,
-    );
-    const parent = wrapProviderWithRateLimiting(
-      provider('parent', async (prompt, context, options) =>
-        child.callApi(prompt, context, options),
-      ),
-      state,
-    );
-    await expect(
-      parent.callApi('harmless', undefined, { onResponseHeaders: explicit }),
-    ).resolves.toEqual({ output: 'child' });
-    expect(explicit).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(['child', 'caller']);
-    expect(state.getMetrics().parent.rateLimitHits).toBe(0);
-    expect(state.getMetrics().child.rateLimitHits).toBe(1);
-  });
-
-  it('preserves an explicit callback exception without retry or leaked slots', async () => {
-    const state = registry();
-    const error = new Error('caller observer failed');
-    const childCall = vi.fn<ApiProvider['callApi']>(async (_prompt, _context, options) => {
-      options?.onResponseHeaders?.(headers);
-      return response;
-    });
-    const child = wrapProviderWithRateLimiting(provider('child', childCall), state);
-    const parent = wrapProviderWithRateLimiting(
-      provider('parent', (p, c, o) => child.callApi(p, c, o)),
-      state,
-    );
-    const explicit = vi.fn(() => {
-      throw error;
-    });
-    await expect(
-      parent.callApi('harmless', undefined, { onResponseHeaders: explicit }),
-    ).rejects.toBe(error);
-    expect(explicit).toHaveBeenCalledTimes(1);
-    expect(childCall).toHaveBeenCalledTimes(1);
-    for (const metrics of Object.values(state.getMetrics())) {
-      expect(metrics).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        failedRequests: 1,
-        retriedRequests: 0,
-      });
-    }
-  });
-
-  it.each(['fresh headers', 'selected absolute deadline'])(
-    'observes same-pool delegation once for %s without rebasing its reset',
-    async (kind) => {
-      const state = registry();
-      const warnings = vi.fn();
-      const hits = vi.fn();
-      state.on('ratelimit:warning', warnings);
-      state.on('ratelimit:hit', hits);
-      const observed = createDeferred<void>();
-      const complete = createDeferred<void>();
-      const backoff =
-        kind === 'fresh headers' ? undefined : { headers, status: 429, resetAt: Date.now() + 5000 };
-      const raw = provider('same-pool', async (_prompt, _context, options) => {
-        options?.onResponseHeaders?.(headers, backoff);
-        observed.resolve();
-        await complete.promise;
-        return backoff ? { output: 'selected' } : response;
-      });
-      const inner = wrapProviderWithRateLimiting(raw, state);
-      // A delegating object with the same real quota key, not a double-wrapped object.
-      const outer = wrapProviderWithRateLimiting(
-        provider(raw.id(), (p, c, o) => inner.callApi(p, c, o)),
-        state,
-      );
-      const explicit = vi.fn();
-      const pending = outer.callApi('harmless', undefined, { onResponseHeaders: explicit });
-      await observed.promise;
-      await vi.advanceTimersByTimeAsync(1000);
-      complete.resolve();
-      await pending;
-      const followup = vi.fn(async () => ({ output: 'next' }));
-      const queued = state.execute(raw, followup);
-      await vi.advanceTimersByTimeAsync(3999);
-      expect(followup).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await queued;
-      expect(followup).toHaveBeenCalledTimes(1);
-      expect(explicit).toHaveBeenCalledExactlyOnceWith(headers, backoff);
-      expect(warnings).toHaveBeenCalledTimes(1);
-      expect(hits).toHaveBeenCalledTimes(backoff ? 1 : 0);
-      expect(state.getMetrics()[raw.id()]).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        completedRequests: 3,
-      });
-    },
+const headers = { 'ratelimit-limit': '10', 'ratelimit-remaining': '0', 'ratelimit-reset': '5s' };
+const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const states: RateLimitRegistry[] = [];
+function state() {
+  const registry = new RateLimitRegistry({ maxConcurrency: 3 });
+  states.push(registry);
+  return registry;
+}
+function wrap(registry: RateLimitRegistry, id: string, callApi: ApiProvider['callApi']) {
+  return wrapProviderWithRateLimiting(
+    { id: () => id, config: { maxRetries: 1 }, callApi },
+    registry,
   );
+}
+beforeEach(() => {
+  vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  for (const registry of states.splice(0)) {
+    registry.dispose();
+  }
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
-  it('keeps equal textual keys in different registries independent', async () => {
-    const outerRegistry = registry();
-    const innerRegistry = registry();
-    const raw = provider('same-key', async (_prompt, _context, options) => {
-      options?.onResponseHeaders?.(headers);
+it.each(['same registry', 'equal keys in separate registries'])(
+  'observes only child quota before calling the explicit observer (%s)',
+  async (kind) => {
+    const outer = state();
+    const same = kind === 'same registry';
+    const inner = same ? outer : state();
+    const selected = { headers, status: 429, resetAt: Date.now() + 5000 };
+    const child = wrap(inner, 'child', async (_p, _c, opts) => {
+      opts?.onResponseHeaders?.(headers, selected);
       return { output: 'child' };
     });
-    const inner = wrapProviderWithRateLimiting(raw, innerRegistry);
-    const outer = wrapProviderWithRateLimiting(
-      provider(raw.id(), (p, c, o) => inner.callApi(p, c, o)),
-      outerRegistry,
-    );
-    const explicit = vi.fn();
-    await outer.callApi('harmless', undefined, { onResponseHeaders: explicit });
-    const unaffectedCall = vi.fn(async () => ({ output: 'unaffected' }));
-    const unaffected = outerRegistry.execute(raw, unaffectedCall);
-    await vi.advanceTimersByTimeAsync(0);
-    const startsBeforeReset = unaffectedCall.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(5000);
-    await unaffected;
-    expect(startsBeforeReset).toBe(1);
-    expect(explicit).toHaveBeenCalledExactlyOnceWith(headers);
-    expect(Object.keys(outerRegistry.getMetrics())).toEqual([raw.id()]);
-    expect(Object.keys(innerRegistry.getMetrics())).toEqual([raw.id()]);
-  });
+    const parent = wrap(outer, same ? 'parent' : 'child', child.callApi);
+    const observer = vi.fn(() => inner.getMetrics().child.rateLimitHits);
+    expect(await parent.callApi('x', undefined, { onResponseHeaders: observer })).toEqual({
+      output: 'child',
+    });
+    expect(observer).toHaveBeenCalledExactlyOnceWith(headers, selected);
+    expect(observer).toHaveReturnedWith(1);
+    expect(outer.getMetrics()[parent.id()].rateLimitHits).toBe(0);
+    const send = vi.fn(async (label: string) => label);
+    const ready = outer.execute(parent, () => send('parent'));
+    const waiting = inner.execute(child, () => send('child'));
+    await tick(0);
+    expect(send).toHaveBeenCalledExactlyOnceWith('parent');
+    await tick(4999);
+    expect(send).toHaveBeenCalledOnce();
+    await tick(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await Promise.all([ready, waiting])).toEqual(['parent', 'child']);
+  },
+);
 
-  it('retains pre-aborted cancellation and already-wrapped provider identity', async () => {
-    const state = registry();
-    const rawCall = vi.fn(async () => ({ output: 'unexpected' }));
-    const wrapped = wrapProviderWithRateLimiting(provider('child', rawCall), state);
-    expect(wrapProviderWithRateLimiting(wrapped, state)).toBe(wrapped);
-    const controller = new AbortController();
-    controller.abort('caller stopped');
-    const explicit = vi.fn();
-    await expect(
-      wrapped.callApi('harmless', undefined, {
-        abortSignal: controller.signal,
-        onResponseHeaders: explicit,
-      }),
-    ).rejects.toBe('caller stopped');
-    expect(rawCall).not.toHaveBeenCalled();
-    expect(explicit).not.toHaveBeenCalled();
-    expect(state.getMetrics().child).toMatchObject({
+it('preserves a retry-shaped caller exception through two registries without leaking capacity', async () => {
+  const outer = state();
+  const inner = state();
+  const failure = Object.freeze(new Error('observer rate limit exceeded'));
+  const child = wrap(inner, 'child', async (_p, _c, opts) => {
+    opts?.onResponseHeaders?.(headers);
+    return { output: 'unused' };
+  });
+  const parent = wrap(outer, 'parent', child.callApi);
+  const observer = vi.fn(() => {
+    throw failure;
+  });
+  const rejected = expect(
+    parent.callApi('x', undefined, { onResponseHeaders: observer }),
+  ).rejects.toBe(failure);
+  await Promise.all([rejected, vi.runAllTimersAsync()]);
+  expect(observer).toHaveBeenCalledOnce();
+  for (const pool of [outer.getMetrics().parent, inner.getMetrics().child]) {
+    expect(pool).toMatchObject({
       activeRequests: 0,
       queueDepth: 0,
-      failedRequests: 0,
+      failedRequests: 1,
+      retriedRequests: 0,
+      rateLimitHits: 0,
     });
-  });
+  }
+});
 
-  it('preserves the original options when adaptive scheduling is disabled', async () => {
-    const restore = mockProcessEnv({ PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'true' });
-    try {
-      const state = registry();
-      const options: CallApiOptionsParams = { onResponseHeaders: vi.fn(), includeLogProbs: true };
-      const raw = vi.fn<ApiProvider['callApi']>(async (_prompt, _context, actual) => {
-        expect(actual).toBe(options);
-        actual?.onResponseHeaders?.(headers);
-        return response;
-      });
-      await wrapProviderWithRateLimiting(provider('disabled', raw), state).callApi(
-        'harmless',
-        undefined,
-        options,
-      );
-      expect(options.onResponseHeaders).toHaveBeenCalledExactlyOnceWith(headers);
-      expect(state.getMetrics()).toEqual({});
-    } finally {
-      restore();
-    }
+it.each([false, true])(
+  'observes same-pool quota only once despite a late result (selected backoff=%s)',
+  async (selected) => {
+    const registry = state();
+    const warnings = vi.fn();
+    registry.on('ratelimit:warning', warnings);
+    const complete = createDeferred<void>();
+    const backoff = selected ? { headers, status: 429, resetAt: Date.now() + 5000 } : undefined;
+    const child = wrap(registry, 'shared', async (_p, _c, opts) => {
+      opts?.onResponseHeaders?.(headers, backoff);
+      await complete.promise;
+      return selected ? { output: 'done' } : { output: 'done', metadata: { headers } };
+    });
+    const parent = wrap(registry, 'shared', child.callApi);
+    const observer = vi.fn();
+    const pending = parent.callApi('x', undefined, { onResponseHeaders: observer });
+    await tick(1000);
+    complete.resolve();
+    expect((await pending).output).toBe('done');
+    const send = vi.fn(async () => 'next');
+    const next = registry.execute(parent, send);
+    await tick(3999);
+    expect(send).not.toHaveBeenCalled();
+    await tick(1);
+    expect(send).toHaveBeenCalledOnce();
+    await next;
+    expect(observer).toHaveBeenCalledExactlyOnceWith(headers, backoff);
+    expect(warnings).toHaveBeenCalledOnce();
+    expect(registry.getMetrics().shared).toMatchObject({
+      rateLimitHits: selected ? 1 : 0,
+      activeRequests: 0,
+      queueDepth: 0,
+      completedRequests: 3,
+    });
+  },
+);
+
+it.each(['stopped', new DOMException('request timeout', 'AbortError')])(
+  'preserves a pre-aborted wrapped caller’s reason %s before dispatch',
+  async (reason) => {
+    const registry = state();
+    const callApi = vi.fn();
+    const child = wrap(registry, 'child', callApi);
+    await expect(
+      child.callApi('x', undefined, { abortSignal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason);
+    expect(callApi).not.toHaveBeenCalled();
+    expect(registry.getMetrics().child).toMatchObject({
+      failedRequests: 0,
+      activeRequests: 0,
+      queueDepth: 0,
+    });
+  },
+);
+
+it('passes options and invokes the caller observer with scheduling disabled', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'true');
+  const registry = state();
+  const observer = vi.fn();
+  const child = wrap(registry, 'child', async (_p, _c, opts) => {
+    opts?.onResponseHeaders?.(headers);
+    return { output: opts?.includeLogProbs ? 'included' : 'missing' };
   });
+  expect(
+    await child.callApi('x', undefined, { onResponseHeaders: observer, includeLogProbs: true }),
+  ).toEqual({ output: 'included' });
+  expect(observer).toHaveBeenCalledExactlyOnceWith(headers);
+  expect(registry.getMetrics()).toEqual({});
 });

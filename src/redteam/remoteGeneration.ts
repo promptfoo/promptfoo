@@ -137,6 +137,17 @@ export function getRemoteVersionUrl(): string | null {
   return buildRemoteUrl('/version', 'https://api.promptfoo.app/version');
 }
 
+export class RemoteGenerationDeniedError extends Error {
+  /** @param reason The `error` string of a JSON response, when the service explains the denial. */
+  constructor(rayId?: string | null, reason?: unknown) {
+    const detail = typeof reason === 'string' && reason.trim() ? `: ${reason.trim()}` : '';
+    const ray = rayId && /^[0-9a-f]{16}(?:-[A-Z]{3})?$/i.test(rayId) ? ` Ray ID ${rayId}.` : '';
+    super(
+      `Remote generation was denied (HTTP 403)${detail}. Check that your network and account allow POST requests to the generation endpoint.${ray}`,
+    );
+  }
+}
+
 export function getRemoteGenerationDisabledError(strategyName: string): string {
   return (
     `${strategyName} requires remote generation, which is currently disabled for this configuration. ` +
