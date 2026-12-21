@@ -658,3 +658,15 @@ it('keeps restored session values literal in a vars file', async () => {
   const result = await readTest({ vars: 'session-vars.yaml' }, base);
   expect(result.vars).toEqual({ sessionId: { path: 'file://sample.png' } });
 });
+
+it('resolves scalar alternatives and structured arrays from their respective directories', async () => {
+  write(
+    'rows/cases.yaml',
+    '- vars: { choices: [file://one.txt, file://two.txt], data: [{ note: file://note.txt }] }',
+  );
+  const [saved] = await readTestConfigs('rows/cases.yaml', base);
+  expect(saved.vars).toEqual({
+    choices: ['one.txt', 'two.txt'].map((name) => `file://${path.join(base, name)}`),
+    data: [{ note: `file://${path.join(base, 'rows', 'note.txt')}` }],
+  });
+});

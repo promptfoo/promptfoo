@@ -49,12 +49,17 @@ describe('resolveTestsWatchPaths', () => {
           vars: {
             report: { path: 'file://report.txt' },
             legacy: 'file://vars.csv',
+            choices: ['file://gen.py'],
           },
         },
       ]),
     );
     expect(resolve(source as TestSuiteConfig['tests'])).toEqual(
-      expect.arrayContaining([path.join(base, 'nested/report.txt'), path.join(base, 'vars.csv')]),
+      expect.arrayContaining([
+        path.join(base, 'nested/report.txt'),
+        path.join(base, 'vars.csv'),
+        path.join(base, 'gen.py'),
+      ]),
     );
   });
 

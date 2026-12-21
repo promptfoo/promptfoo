@@ -613,16 +613,28 @@ function resolveNestedVarsFileReferences(
   }
   const seen = new WeakMap<object, unknown>();
   return Object.fromEntries(
-    Object.entries(vars).map(([key, value]) => [
-      key,
-      value && typeof value === 'object' && !isRuntimeVar(key) && !preloaded.includes(key)
-        ? mapVarsFileReferences(
-            value,
-            (reference) => absoluteVarsFileReference(reference, basePath),
-            seen,
-          )
-        : value,
-    ]),
+    Object.entries(vars).map(([key, value]) => {
+      // generateVarCombinations expands a string-first list into scalar inputs.
+      // Like a single file variable, each alternative uses the config directory.
+      const alternatives = Array.isArray(value) && typeof value[0] === 'string';
+      if (
+        !value ||
+        typeof value !== 'object' ||
+        alternatives ||
+        isRuntimeVar(key) ||
+        preloaded.includes(key)
+      ) {
+        return [key, value];
+      }
+      return [
+        key,
+        mapVarsFileReferences(
+          value,
+          (reference) => absoluteVarsFileReference(reference, basePath),
+          seen,
+        ),
+      ];
+    }),
   ) as TestCase['vars'];
 }
 
