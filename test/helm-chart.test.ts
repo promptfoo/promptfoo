@@ -109,9 +109,10 @@ describe('Helm chart', () => {
       // The server idles near 256Mi, so a default limit below that is an immediate OOM kill.
       expect(server.resources).toEqual({});
       expect(server.ports).toEqual([{ name: 'http', containerPort: 3000, protocol: 'TCP' }]);
-      for (const probe of ['livenessProbe', 'readinessProbe']) {
+      for (const probe of ['startupProbe', 'livenessProbe', 'readinessProbe']) {
         expect(server).toHaveProperty(`${probe}.httpGet`, { path: '/health', port: 'http' });
       }
+      expect(server.startupProbe).toMatchObject({ periodSeconds: 5, failureThreshold: 30 });
       // An explicit non-root identity must be able to write to the data volume.
       expect(server.securityContext).toMatchObject({
         runAsNonRoot: true,
@@ -160,6 +161,17 @@ describe('Helm chart', () => {
       for (const container of [podSpec(resources).containers[0], hook.containers[0]]) {
         expect(container.image).toBe('ghcr.io/promptfoo/promptfoo:' + tag);
         expect(container.imagePullPolicy).toBe(policy);
+      }
+    });
+
+    it('allows overriding or disabling just the startup probe', () => {
+      const [custom] = podSpec(render('--set', 'startupProbe.failureThreshold=60')).containers;
+      expect(custom.startupProbe).toMatchObject({ failureThreshold: 60 });
+
+      const [disabled] = podSpec(render('--set', 'startupProbe=null')).containers;
+      expect(disabled).not.toHaveProperty('startupProbe');
+      for (const probe of ['livenessProbe', 'readinessProbe']) {
+        expect(disabled).toHaveProperty(`${probe}.httpGet`, { path: '/health', port: 'http' });
       }
     });
 
