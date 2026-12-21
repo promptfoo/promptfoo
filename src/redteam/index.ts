@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 
 import async from 'async';
 import chalk from 'chalk';
@@ -348,8 +349,9 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
       } else if (filePath.endsWith('.json')) {
         config[key] = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       } else if (filePath.endsWith('.csv')) {
-        // Read CSV rows the way the intent plugin and its test count do.
-        config[key] = maybeLoadFromExternalFile(value);
+        // Plugins such as intent parse CSV rows themselves. Point them at the file checked
+        // above, so a relative path is not resolved again from the config directory.
+        config[key] = 'file://' + path.resolve(filePath);
       } else {
         config[key] = fs.readFileSync(filePath, 'utf8');
       }

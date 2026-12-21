@@ -1085,6 +1085,36 @@ describe('file-based generation', () => {
     expect(testCases.map((tc) => tc.provider)).toEqual([undefined, undefined]);
   });
 
+  it('loads a cwd-relative intent CSV when the config lives in another directory', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const csv = file('intents.csv', 'intent\nfirst\nsecond');
+    const relative = path.relative(process.cwd(), csv.slice('file://'.length));
+    const basePath = cliState.basePath;
+    cliState.basePath = path.join(directory, 'configs');
+    try {
+      const { testCases } = await generate({
+        provider: 'echo',
+        plugins: [{ id: 'intent', numTests: 1, config: { intent: 'file://' + relative } }],
+        strategies: [],
+      });
+      expect(testCases.map((tc) => tc.vars?.query)).toEqual(['first', 'second']);
+    } finally {
+      cliState.basePath = basePath;
+    }
+  });
+
+  it('keeps file:// text in intent CSV rows literal instead of reading the file', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const secret = file('secret.txt', 'host file contents');
+    const intent = file('intents.csv', `intent\n${secret}\nsecond`);
+    const { testCases } = await generate({
+      provider: 'echo',
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      strategies: [],
+    });
+    expect(testCases.map((tc) => tc.vars?.query)).toEqual([secret, 'second']);
+  });
+
   it('estimates one intent for an unresolved file and zero for a missing intent', () => {
     const count = (intent?: string) =>
       calculateTotalTests([{ id: 'intent', numTests: 7, config: { intent } }], []).totalPluginTests;
