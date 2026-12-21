@@ -90,3 +90,36 @@ it('requires two candidates and a meaningful score for each available target', a
     rank([candidate(1), target(grade('select-best', 1), grade('max-score', 1))]),
   ).rejects.toThrow(/at least one other assertion/);
 });
+
+it.each(['2', true, null, NaN, Infinity, {}])(
+  'rejects invalid weight %j even if all targets failed',
+  async (weight) => {
+    await expect(
+      rank([unavailable, unavailable], { weights: { contains: weight } }),
+    ).rejects.toThrow('weight for "contains" must be a finite number');
+  },
+);
+
+it.each([{ weights: null }, { weights: [] }, { weights: false }, { weights: 'bad' }])(
+  'rejects invalid weight map %j',
+  async (value) => {
+    await expect(rank([candidate(1), candidate(0)], value)).rejects.toThrow(
+      'weights must be an object',
+    );
+  },
+);
+
+it.each(['average', 'sum'])('retains fractional and zero weights with %s', async (method) => {
+  const result = await rank(
+    [
+      target(grade('contains', 1), grade('equals', 0)),
+      target(grade('contains', 0), grade('equals', 1)),
+    ],
+    { method, weights: { contains: 0.5, equals: 0 } },
+  );
+  expect(result.map((r) => r.pass)).toEqual([true, false]);
+  expect(result[0].namedScores).toMatchObject({
+    maxScore: method === 'average' ? 1 : 0.5,
+    totalWeight: 0.5,
+  });
+});

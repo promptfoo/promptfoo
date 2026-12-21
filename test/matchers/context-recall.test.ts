@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { matchesContextRecall } from '../../src/matchers/rag';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
-import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { mockProcessEnv } from '../util/utils';
 
 describe('matchesContextRecall', () => {
@@ -20,7 +20,7 @@ describe('matchesContextRecall', () => {
       'The deadline is Friday. [not attributed]',
       'Send a copy to HR. [Not Attributed] [Attributed]',
     ].join('\n');
-    send.mockResolvedValueOnce(Response.json(createMockChatResponse(output).data));
+    send.mockResolvedValueOnce(Response.json(createCompletedResponse(output)));
     const result = await matchesContextRecall(
       context,
       fact + ' The deadline is Friday. Send a copy to HR.',
@@ -30,8 +30,8 @@ describe('matchesContextRecall', () => {
     );
 
     const request = await send.mock.calls[0][0].json();
-    expect(request.response_format?.type ?? 'text').toBe('text');
-    const prompt = JSON.stringify(request.messages);
+    expect(request.text?.format?.type ?? 'text').toBe('text');
+    const prompt = JSON.stringify(request.input);
     expect(prompt).toContain(context);
     expect(prompt).toContain(fact);
     expect(prompt).not.toContain('stale document');
