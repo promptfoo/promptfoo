@@ -1,4 +1,5 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
+import { deferred, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { mockIntersectionObserver } from '@app/tests/browserMocks';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -27,7 +28,6 @@ vi.mock('./hooks/useThumbnailCache', () => ({
   clearExpiredThumbnails: () => Promise.resolve(),
 }));
 
-import { callApi } from '@app/utils/api';
 import { downloadFile } from '@app/utils/media';
 import * as mediaItemHooks from './hooks/useMediaItems';
 import Media from './Media';
@@ -76,66 +76,37 @@ const makeItem = (hash: string, description = `Item ${hash}`): MediaItem => ({
 
 const mockItems = [makeItem('aaa111', 'First item'), makeItem('bbb222', 'Second item')];
 
-function createDeferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
-
 function mockApiResponses(
   items: MediaItem[] = mockItems,
   pendingList?: Promise<void>,
   hasMore = false,
 ) {
-  vi.mocked(callApi).mockImplementation(async (url: string, _opts?: any) => {
-    if (url.includes('/blobs/library/evals')) {
-      return {
-        ok: true,
-        json: async () => ({ success: true, data: [] }),
-      } as Response;
-    }
-
-    if (url.includes('/blobs/library')) {
-      // Check for hash param (deep-link fetch)
-      const hashMatch = url.match(/hash=([^&]+)/);
-      if (hashMatch) {
-        const hash = decodeURIComponent(hashMatch[1]);
-        const item = items.find((i) => i.hash === hash);
+  mockCallApiRoutes([
+    {
+      path: /^\/blobs\/library(?:\/evals)?(?:\?|$)/,
+      repeat: true,
+      response: async (path: string) => {
+        const url = new URL(path, location.origin);
+        if (url.pathname === '/blobs/library/evals') {
+          return { success: true, data: [] };
+        }
+        const hash = url.searchParams.get('hash');
+        if (!hash) {
+          await pendingList;
+        }
+        const rows = hash ? items.filter((item) => item.hash === hash) : items;
         return {
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: {
-              items: item ? [item] : [],
-              total: item ? 1 : 0,
-              hasMore: false,
-              blobStorageEnabled: true,
-            },
-          }),
-        } as Response;
-      }
-
-      if (pendingList) {
-        await pendingList;
-      }
-      return {
-        ok: true,
-        json: async () => ({
           success: true,
           data: {
-            items,
-            total: items.length,
-            hasMore,
+            items: rows,
+            total: rows.length,
+            hasMore: !hash && hasMore,
             blobStorageEnabled: true,
           },
-        }),
-      } as Response;
-    }
-
-    return { ok: true, json: async () => ({}) } as Response;
-  });
+        };
+      },
+    },
+  ]);
 }
 
 describe('Media page URL state machine', () => {
@@ -179,7 +150,7 @@ describe('Media page URL state machine', () => {
     await user.click(screen.getAllByRole('button', { name: /^Download$/ })[0]);
     await user.click(screen.getByRole('menuitem', { name: /Select Items/i }));
     await user.click(screen.getByRole('button', { name: 'Select All' }));
-    const nextPage = createDeferred<void>();
+    const nextPage = deferred<void>();
     mockApiResponses(mockItems, nextPage.promise);
     await user.click(screen.getByRole('button', { name: 'Load more' }));
     await user.click(screen.getByRole('button', { name: 'Download (11)' }));
@@ -198,7 +169,7 @@ describe('Media page URL state machine', () => {
     await user.click(screen.getByRole('menuitem', { name: /Select Items/i }));
     await user.click(screen.getByRole('button', { name: 'Select All' }));
 
-    const sortedPage = createDeferred<void>();
+    const sortedPage = deferred<void>();
     mockApiResponses(mockItems, sortedPage.promise);
     await user.click(screen.getAllByRole('combobox')[0]);
     await user.click(await screen.findByRole('option', { name: 'Oldest first' }));
@@ -254,8 +225,8 @@ describe('Media page URL state machine', () => {
 
   it('keeps a pending retry when another page appends unrelated items', async () => {
     const user = userEvent.setup();
-    const retry = createDeferred<FetchMediaItemResult>();
-    const page = createDeferred<void>();
+    const retry = deferred<FetchMediaItemResult>();
+    const page = deferred<void>();
     const lookup = vi
       .spyOn(mediaItemHooks, 'fetchMediaItemByHash')
       .mockResolvedValueOnce({ item: null, error: 'server_error' })
@@ -279,8 +250,8 @@ describe('Media page URL state machine', () => {
   it('deep-link error: ignores a retry response after navigation clears the hash during a sort', async () => {
     const user = userEvent.setup();
     const recoveredItem = makeItem('recovered', 'Recovered item');
-    const retry = createDeferred<FetchMediaItemResult>();
-    const sortedPage = createDeferred<void>();
+    const retry = deferred<FetchMediaItemResult>();
+    const sortedPage = deferred<void>();
 
     mockApiResponses();
     vi.spyOn(mediaItemHooks, 'fetchMediaItemByHash')
@@ -313,7 +284,7 @@ describe('Media page URL state machine', () => {
   });
 
   it('refetches a missing hash after another lookup clears its visible error', async () => {
-    const second = createDeferred<FetchMediaItemResult>();
+    const second = deferred<FetchMediaItemResult>();
     mockApiResponses();
     vi.spyOn(mediaItemHooks, 'fetchMediaItemByHash')
       .mockResolvedValueOnce({ item: null, error: 'not_found' })
@@ -341,7 +312,7 @@ describe('Media page URL state machine', () => {
     renderMedia('/media?hash=original');
     await screen.findByRole('button', { name: 'Retry' });
 
-    const sortedPage = createDeferred<void>();
+    const sortedPage = deferred<void>();
     mockApiResponses(mockItems, sortedPage.promise);
     await user.click(screen.getAllByRole('combobox')[0]);
     await user.click(await screen.findByRole('option', { name: 'Oldest first' }));
