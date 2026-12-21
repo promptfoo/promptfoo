@@ -252,24 +252,28 @@ describe('GoogleInteractionsProvider', () => {
       statusText: 'OK',
     };
 
+    let cacheProvider: GoogleInteractionsProvider;
+    beforeEach(() => {
+      cacheProvider = new GoogleInteractionsProvider('gemini-robotics-er-2-preview');
+    });
+
     async function getCacheArgument(
-      modelName: string,
       config: Record<string, unknown>,
       context?: Record<string, unknown>,
       prompt = 'Plan the next move',
     ) {
       mockFetchWithCache.mockResolvedValue(completedText as any);
-      const provider = new GoogleInteractionsProvider(modelName, { config: config as any });
-      await provider.callApi(prompt, context as any);
+      cacheProvider.config = config;
+      await cacheProvider.callApi(prompt, context as any);
       return mockFetchWithCache.mock.calls.at(-1)?.[4];
     }
 
     it('treats reordered but equivalent request objects as the same entry', async () => {
-      const seedFirst = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const seedFirst = await getCacheArgument({
         apiKey: 'test-key',
         passthrough: { generation_config: { seed: 1, max_output_tokens: 20 } },
       });
-      const limitFirst = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const limitFirst = await getCacheArgument({
         apiKey: 'test-key',
         passthrough: { generation_config: { max_output_tokens: 20, seed: 1 } },
       });
@@ -284,11 +288,11 @@ describe('GoogleInteractionsProvider', () => {
     });
 
     it('keeps array order in the cache identity', async () => {
-      const first = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const first = await getCacheArgument({
         apiKey: 'test-key',
         stopSequences: ['alpha', 'beta'],
       });
-      const second = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const second = await getCacheArgument({
         apiKey: 'test-key',
         stopSequences: ['beta', 'alpha'],
       });
@@ -340,9 +344,7 @@ describe('GoogleInteractionsProvider', () => {
         prompt: 'Bearer abcdefghijklmnopqrstuvwxyz0123456789',
       },
     ])('bypasses the cache for a request body carrying $name', async ({ prompt }) => {
-      await expect(
-        getCacheArgument('gemini-robotics-er-2-preview', { apiKey: 'test-key' }, undefined, prompt),
-      ).resolves.toBe(true);
+      await expect(getCacheArgument({ apiKey: 'test-key' }, undefined, prompt)).resolves.toBe(true);
       const body = (mockFetchWithCache.mock.calls[0]?.[1] as RequestInit).body as string;
       expect(body).toContain(prompt.includes('Bearer') ? 'Bearer' : '://');
     });
@@ -367,15 +369,12 @@ describe('GoogleInteractionsProvider', () => {
         passthrough: { source: new URL('https://example.com/image?sig=short') },
       },
     ])('bypasses the cache for a request body carrying $name', async ({ passthrough }) => {
-      await expect(
-        getCacheArgument('gemini-robotics-er-2-preview', { apiKey: 'test-key', passthrough }),
-      ).resolves.toBe(true);
+      await expect(getCacheArgument({ apiKey: 'test-key', passthrough })).resolves.toBe(true);
     });
 
     it('caches inline image bytes', async () => {
       await expect(
         getCacheArgument(
-          'gemini-robotics-er-2-preview',
           { apiKey: 'test-key' },
           undefined,
           describeImage({ type: 'image', mime_type: 'image/png', data: 'A'.repeat(256) }),
@@ -383,26 +382,39 @@ describe('GoogleInteractionsProvider', () => {
       ).resolves.toEqual(cacheableInteraction);
     });
 
-    it('caches a self-contained interaction under a credential-free key', async () => {
-      const first = await getCacheArgument('gemini-robotics-er-2-preview', {
-        apiKey: 'first-key',
-        passthrough: { generation_config: { seed: 1 } },
-      });
-      const otherCredential = await getCacheArgument('gemini-robotics-er-2-preview', {
-        apiKey: 'second-key',
-        passthrough: { generation_config: { seed: 1 } },
-      });
-      const otherBody = await getCacheArgument('gemini-robotics-er-2-preview', {
-        apiKey: 'first-key',
+    it('reuses a credential-free identity only while the effective API key is unchanged', async () => {
+      const config = { apiKey: 'first-key', passthrough: { generation_config: { seed: 1 } } };
+      const first = await getCacheArgument(config);
+      expect(first).toEqual(cacheableInteraction);
+      expect(await getCacheArgument(config)).toEqual(first);
+      expect(JSON.stringify(first)).not.toContain('first-key');
+      const otherBody = await getCacheArgument({
+        ...config,
         passthrough: { generation_config: { seed: 2 } },
       });
-
-      expect(first).toEqual(cacheableInteraction);
-      expect(otherCredential).toEqual(cacheableInteraction);
-      expect(otherCredential).not.toEqual(first);
-      expect(JSON.stringify(first)).not.toContain('first-key');
       expect(otherBody).toEqual(cacheableInteraction);
       expect(otherBody).not.toEqual(first);
+      const otherCredential = await getCacheArgument({ ...config, apiKey: 'second-key' });
+      expect(otherCredential).toEqual(cacheableInteraction);
+      expect(otherCredential).not.toEqual(first);
+      expect(await getCacheArgument(config)).not.toEqual(first);
+    });
+
+    it('rotates the namespace on OAuth credential changes within a single Vertex project', async () => {
+      const getAccessToken = vi.fn().mockResolvedValue({ token: 'vertex-token' });
+      vi.spyOn(GoogleAuthManager, 'getOAuthClient').mockResolvedValue({
+        client: { getAccessToken },
+        projectId: 'owner',
+      });
+      const config = { vertexai: true, projectId: 'owner' };
+      const first = await getCacheArgument(config);
+      expect(first).toEqual(cacheableInteraction);
+      expect(await getCacheArgument(config)).toEqual(first);
+      getAccessToken.mockResolvedValue({ token: 'rotated-token' });
+      const next = await getCacheArgument(config);
+      expect(next).toEqual(cacheableInteraction);
+      expect(next).not.toEqual(first);
+      expect(JSON.stringify(next)).not.toContain('rotated-token');
     });
 
     it('keeps response schemas with different property order in separate entries', async () => {
@@ -412,11 +424,9 @@ describe('GoogleInteractionsProvider', () => {
         responseSchema: { type: 'object', properties },
       });
       const answerFirst = await getCacheArgument(
-        'gemini-robotics-er-2-preview',
         schema({ answer: { type: 'string' }, reasoning: { type: 'string' } }),
       );
       const reasoningFirst = await getCacheArgument(
-        'gemini-robotics-er-2-preview',
         schema({ reasoning: { type: 'string' }, answer: { type: 'string' } }),
       );
 
@@ -427,11 +437,11 @@ describe('GoogleInteractionsProvider', () => {
 
     it('keys requests by the serialized value of non-plain objects such as dates', async () => {
       // YAML timestamps load as Date objects and are sent as ISO strings.
-      const first = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const first = await getCacheArgument({
         apiKey: 'test-key',
         passthrough: { metadata: { asOf: new Date('2026-01-01T00:00:00Z') } },
       });
-      const second = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const second = await getCacheArgument({
         apiKey: 'test-key',
         passthrough: { metadata: { asOf: new Date('2026-02-01T00:00:00Z') } },
       });
@@ -444,11 +454,11 @@ describe('GoogleInteractionsProvider', () => {
         client: { getAccessToken: vi.fn().mockResolvedValue({ token: 'vertex-token' }) },
         projectId: 'detected-project',
       });
-      const first = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const first = await getCacheArgument({
         vertexai: true,
         projectId: 'project-one',
       });
-      const second = await getCacheArgument('gemini-robotics-er-2-preview', {
+      const second = await getCacheArgument({
         vertexai: true,
         projectId: 'project-two',
       });
@@ -485,19 +495,15 @@ describe('GoogleInteractionsProvider', () => {
         config: { apiBaseUrl: 'https://gateway.example?key=short' },
       },
     ])('bypasses the cache for $name', async ({ config, context }) => {
-      await expect(
-        getCacheArgument(
-          'gemini-robotics-er-2-preview',
-          { apiKey: 'test-key', ...config },
-          context,
-        ),
-      ).resolves.toBe(true);
+      await expect(getCacheArgument({ apiKey: 'test-key', ...config }, context)).resolves.toBe(
+        true,
+      );
     });
 
     it('caches an interaction that opts out of server-side storage', async () => {
-      await expect(
-        getCacheArgument('gemini-robotics-er-2-preview', { apiKey: 'test-key', store: false }),
-      ).resolves.toEqual(cacheableInteraction);
+      await expect(getCacheArgument({ apiKey: 'test-key', store: false })).resolves.toEqual(
+        cacheableInteraction,
+      );
     });
 
     it('bypasses the cache for video interactions', async () => {
@@ -1271,8 +1277,7 @@ describe('GoogleInteractionsProvider', () => {
       name: 'a camelCase passthrough key',
       config: { passthrough: { previousInteractionId: 'interaction-0' } },
     },
-  ])('forwards a Vertex Omni follow-up from $name', async ({ config }) => {
-    // Vertex stores interactions by default and chains turns with previous_interaction_id.
+  ])('forwards an explicitly stored Vertex Omni follow-up from $name', async ({ config }) => {
     vi.spyOn(GoogleAuthManager, 'getOAuthClient').mockResolvedValueOnce({
       client: { getAccessToken: vi.fn().mockResolvedValue({ token: 'vertex-token' }) },
       projectId: 'configured-project',
@@ -1288,7 +1293,7 @@ describe('GoogleInteractionsProvider', () => {
       statusText: 'OK',
     } as any);
     const provider = new GoogleInteractionsProvider('gemini-omni-flash-preview', {
-      config: { vertexai: true, projectId: 'configured-project', ...config },
+      config: { vertexai: true, projectId: 'configured-project', store: true, ...config },
     });
 
     const result = await provider.callApi('Make it brighter');
@@ -1305,6 +1310,7 @@ describe('GoogleInteractionsProvider', () => {
     const body = JSON.parse(
       (mockFetchWithCache.mock.calls[0]?.[1] as RequestInit).body as string,
     ) as Record<string, unknown>;
+    expect(body.store).toBe(true);
     expect(body.previous_interaction_id).toBe('interaction-0');
     expect(body).not.toHaveProperty('previousInteractionId');
   });

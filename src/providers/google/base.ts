@@ -14,8 +14,6 @@
  * - callApi(): The main API call implementation
  */
 
-import { randomUUID } from 'crypto';
-
 import logger from '../../logger';
 import {
   CallbackPathTraversalError,
@@ -30,6 +28,7 @@ import { transformMCPToolsToGoogle } from '../mcp/transform';
 import { getRequestTimeoutMs } from '../shared';
 import { withGenAIToolSpan } from '../tracing';
 import { GoogleAuthManager } from './auth';
+import { createInteractionCacheNamespace } from './interactionCacheScope';
 import { canUseTextInteractions, PREFER_INTERACTIONS_MODELS } from './routing';
 import { getVertexModelDefaultRegion } from './shared';
 import { loadGoogleTools, resolveGoogleToolConfig, validateFunctionCall } from './util';
@@ -340,16 +339,7 @@ function restoreStreamedFunctionCallParts(
 export abstract class GoogleGenericProvider implements ApiProvider {
   private readonly preferInteractions: boolean;
 
-  #interactionScope?: { headers: string; id: string };
-
-  protected getInteractionCacheNamespace(headers?: Record<string, string>) {
-    // Compare auth only in memory. A key change starts a fresh cache namespace.
-    const credentials = JSON.stringify(headers ?? {});
-    if (this.#interactionScope?.headers !== credentials) {
-      this.#interactionScope = { headers: credentials, id: randomUUID() };
-    }
-    return this.#interactionScope.id;
-  }
+  protected readonly getInteractionCacheNamespace = createInteractionCacheNamespace();
 
   protected async prepareTextInteraction(
     body: Record<string, unknown>,

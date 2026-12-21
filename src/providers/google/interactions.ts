@@ -1,11 +1,10 @@
-import { createHmac } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { hash } from 'node:crypto';
 
 import { storeBlob } from '../../blobs';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { toDataUri } from '../../util/dataUrl';
-import { fetchWithTimeout } from '../../util/fetch/index';
+import { fetchWithTimeout, sleepWithAbort } from '../../util/fetch/index';
 import { isSecretField, looksLikeSecret } from '../../util/sanitizer';
 import { getNunjucksEngine } from '../../util/templates';
 import { resolveProviderEnv } from '../env';
@@ -17,6 +16,7 @@ import {
   withResponseCacheMetadata,
 } from '../shared';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
+import { createInteractionCacheNamespace } from './interactionCacheScope';
 import { isLiveOnlyModel } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './transcription';
@@ -353,11 +353,7 @@ function canonicalizeInteractionCacheValue(value: unknown): unknown {
 }
 
 /** Check references after serialization, including toJSON transforms. */
-function getInteractionsCacheOptions(
-  endpoint: string,
-  headers: Record<string, string>,
-  requestBody: string,
-) {
+function getInteractionsCacheOptions(endpoint: string, namespace: string, requestBody: string) {
   const body = JSON.parse(requestBody);
   if (
     body.previous_interaction_id !== undefined ||
@@ -371,17 +367,7 @@ function getInteractionsCacheOptions(
     return true;
   }
   const identity = canonicalizeInteractionCacheValue(body);
-  // Global endpoints can serve multiple accounts. Bind reads and coalescing to the
-  // actual request credential without storing it or reusing old shared entries.
-  const credential = headers['x-goog-api-key'] ?? headers.Authorization;
-  if (!credential) {
-    return true;
-  }
-  const digest = createHmac('sha256', credential)
-    .update(
-      JSON.stringify([endpoint, headers['Api-Revision'], headers['x-goog-user-project'], identity]),
-    )
-    .digest('hex');
+  const digest = hash('sha256', JSON.stringify([namespace, endpoint, identity]));
   return { cacheKey: `google:interactions:v2:${digest}` };
 }
 
@@ -893,6 +879,8 @@ function mergeGoogleInteractionsRequestConfig(
 }
 
 export class GoogleInteractionsProvider implements ApiProvider {
+  readonly #getInteractionCacheNamespace = createInteractionCacheNamespace();
+
   getImageInputFormat(): 'google' {
     return 'google';
   }
@@ -1053,6 +1041,20 @@ export class GoogleInteractionsProvider implements ApiProvider {
       : false;
     const hasMcpTools = !toolsDisabled && config.mcp?.enabled === true;
     const isOmni12 = capabilityModel === 'gemini-omni-1.2-flash';
+    const store =
+      promptPassthrough.store ??
+      promptConfig?.store ??
+      providerPassthrough.store ??
+      this.config.store ??
+      (isOmni12 ? false : undefined);
+    // Older Vertex endpoints can persist video turns by default. Require explicit consent
+    // before replacing the preview route's historical rejection with a stateful request.
+    if (config.vertexai && isVideoModel && !isOmni12 && previousInteractionId && store !== true) {
+      return {
+        error:
+          'Gemini Omni preview on Vertex AI does not support previousInteractionId without store: true.',
+      };
+    }
     if (isTranscriptionModel && (hasConfigTools || hasPassthroughTools || hasMcpTools)) {
       return { error: 'Gemini Transcribe does not support tools.' };
     }
@@ -1333,12 +1335,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
       (promptConfig?.aspectRatio === undefined
         ? (providerPassthroughResponseFormat ?? generatedVideoResponseFormat)
         : generatedVideoResponseFormat);
-    const store =
-      promptPassthrough.store ??
-      promptConfig?.store ??
-      providerPassthrough.store ??
-      this.config.store ??
-      (isOmni12 ? false : undefined);
     const providerSafetySettings =
       providerPassthrough.safety_settings ??
       (this.config.safetySettings
@@ -1404,7 +1400,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
           { method: 'POST', signal, headers, body: requestBody } as RequestInit,
           getRequestTimeoutMs(),
           'json',
-          skipCache ? true : getInteractionsCacheOptions(endpoint, headers, requestBody),
+          skipCache
+            ? true
+            : getInteractionsCacheOptions(
+                endpoint,
+                this.#getInteractionCacheNamespace(headers),
+                requestBody,
+              ),
         );
       let response = await submit(bypassCache);
       if (
@@ -1454,7 +1456,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
       if (pollCount > 0) {
-        await waitForPromiseWithAbort(sleep(Math.min(1_000, pollTimeoutMs - elapsed)), signal);
+        await sleepWithAbort(Math.min(1_000, pollTimeoutMs - elapsed), signal);
       }
       signal?.throwIfAborted();
       try {

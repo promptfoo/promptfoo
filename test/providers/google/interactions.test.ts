@@ -873,16 +873,20 @@ describe('interaction inputs', () => {
     { previousInteractionId: 'turn-1' },
     { passthrough: { previous_interaction_id: 'turn-1' } },
     { passthrough: { previousInteractionId: 'turn-1' } },
-  ])('rejects a Vertex Omni follow-up from %j before dispatch', async (config) => {
-    const target = new GoogleInteractionsProvider(preview, {
-      config: { vertexai: true, ...config },
-    });
-    expect((await target.callApi('edit')).error).toContain(
-      'does not support previousInteractionId',
-    );
-    expect(grant).not.toHaveBeenCalled();
-    expect(http).not.toHaveBeenCalled();
-  });
+    { store: true, passthrough: { previousInteractionId: 'turn-1', store: false } },
+  ])(
+    'rejects a Vertex Omni preview follow-up without explicit storage (%j) before dispatch',
+    async (config) => {
+      const target = new GoogleInteractionsProvider(preview, {
+        config: { vertexai: true, ...config },
+      });
+      expect((await target.callApi('edit')).error).toContain(
+        'does not support previousInteractionId',
+      );
+      expect(grant).not.toHaveBeenCalled();
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
 
   it('selects video format from provider passthrough, prompt ratio or prompt passthrough', async () => {
     const wide = { type: 'video', aspect_ratio: '16:9', resolution: '720p' };
@@ -1660,6 +1664,22 @@ describe('polling and cache policy', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
     expect((await result).error).toMatch(/polling.*timed out/i);
+  });
+
+  it('stops polling when the caller aborts between GET requests', async () => {
+    vi.useFakeTimers();
+    reply(pending);
+    reply(pending);
+    const controller = new AbortController();
+    const result = omni({ timeoutMs: 1500 }).callApi('Edit', context({}), {
+      abortSignal: controller.signal,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(http.mock.calls.map(([req]) => req.method)).toEqual(['POST', 'GET']);
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(http).toHaveBeenCalledTimes(2);
   });
 
   it('honors a zero prompt timeout without even the first poll', async () => {
