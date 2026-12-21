@@ -21,25 +21,47 @@ const darkCodeTheme = themes.duotoneDark;
  */
 const BUILD_TIMESTAMP = new Date().toISOString();
 
-/**
- * Bakes `BUILD_TIMESTAMP` into both the server and the client bundle as the same string
- * literal, so modules that need a stable "now" (event statuses) cannot produce a different
- * answer during hydration than they did during prerendering.
- */
-function buildTimestampPlugin(): Plugin {
+function siteWebpackPlugin(): Plugin {
   return {
-    name: 'build-timestamp-plugin',
+    name: 'site-webpack-plugin',
     configureWebpack() {
       return {
         plugins: [
-          new webpack.DefinePlugin({
-            __SITE_BUILD_TIMESTAMP__: JSON.stringify(BUILD_TIMESTAMP),
-          }),
+          // Use the same instant during server rendering and client hydration.
+          new webpack.DefinePlugin({ __SITE_BUILD_TIMESTAMP__: JSON.stringify(BUILD_TIMESTAMP) }),
+          // Monaco imports a vendored copy by relative path, outside npm overrides.
+          new webpack.NormalModuleReplacementPlugin(
+            /^\.\/dompurify\/dompurify\.js$/,
+            (resource) => {
+              if (/[\\/]monaco-editor[\\/]/.test(resource.context)) {
+                resource.request = require.resolve('./src/components/monacoDomPurify.ts');
+              }
+            },
+          ),
         ],
       };
     },
   };
 }
+
+const redirect = (from: string, to: string) => ({ from, to });
+
+function redirectsTo({ to, from }: { to: string; from: string[] }) {
+  return from.map((path) => redirect(path, to));
+}
+
+const pageLink = (label: string, to: string) => ({ label, to });
+
+const anchorLink = (label: string, href: string) => ({ label, href });
+
+const menuCard = (to: string, label: string, description: string) => ({ to, label, description });
+
+const solutions = [
+  menuCard('/solutions/finance/', 'Financial Services', 'FINRA-aligned security testing'),
+  menuCard('/solutions/insurance/', 'Insurance', 'Policyholder data & coverage accuracy'),
+  menuCard('/solutions/telecom/', 'Telecommunications', 'Voice & text AI agent security'),
+  menuCard('/solutions/real-estate/', 'Real Estate', 'Fair housing compliance testing'),
+];
 
 const config: Config = {
   title: 'Promptfoo',
@@ -64,19 +86,11 @@ const config: Config = {
   // Even if you don't use internationalization, you can use this field to set useful
   // metadata like html lang. For example, if your site is Chinese, you may want
   // to replace "en" with "zh-Hans".
-  i18n: {
-    defaultLocale: 'en',
-    locales: ['en'],
-  },
+  i18n: { defaultLocale: 'en', locales: ['en'] },
 
   headTags: [],
 
-  scripts: [
-    {
-      src: '/js/consent.js',
-      async: true,
-    },
-  ],
+  scripts: [{ src: '/js/consent.js', async: true }],
 
   presets: [
     [
@@ -104,9 +118,7 @@ const config: Config = {
           //editUrl:
           //  'https://github.com/facebook/docusaurus/tree/main/packages/create-docusaurus/templates/shared/',
         },
-        theme: {
-          customCss: require.resolve('./src/css/custom.css'),
-        },
+        theme: { customCss: require.resolve('./src/css/custom.css') },
         // gtag loaded conditionally via consent.js (GDPR)
       } satisfies Preset.Options,
     ],
@@ -121,111 +133,67 @@ const config: Config = {
         look: 'classic',
       },
     },
-    colorMode: {
-      defaultMode: 'light',
-      disableSwitch: false,
-      respectPrefersColorScheme: true,
-    },
+    colorMode: { defaultMode: 'light', disableSwitch: false, respectPrefersColorScheme: true },
     navbar: {
       title: 'promptfoo',
-      logo: {
-        alt: 'promptfoo logo',
-        src: 'img/logo-panda.svg',
-      },
+      logo: { alt: 'promptfoo logo', src: 'img/logo-panda.svg' },
       items: [
         {
           type: 'custom-navMenuCard',
           label: 'Products',
           position: 'left',
           items: [
-            {
-              to: '/red-teaming/',
-              label: 'Red Teaming',
-              description: 'Proactively identify and fix vulnerabilities in your AI applications',
-            },
-            {
-              to: '/guardrails/',
-              label: 'Guardrails',
-              description: 'Real-time protection against jailbreaks and adversarial attacks',
-            },
-            {
-              to: '/model-security/',
-              label: 'Model Security',
-              description: 'Comprehensive security testing and monitoring for AI models',
-            },
-            {
-              to: '/mcp/',
-              label: 'MCP Proxy',
-              description: 'Secure proxy for Model Context Protocol communications',
-            },
-            {
-              to: '/code-scanning/',
-              label: 'Code Scanning',
-              description: 'Find LLM vulnerabilities in your IDE and CI/CD',
-            },
-            {
-              to: '/docs/getting-started/',
-              label: 'Evaluations',
-              description: 'Test and evaluate your prompts, models, and RAG pipelines',
-            },
+            menuCard(
+              '/red-teaming/',
+              'Red Teaming',
+              'Proactively identify and fix vulnerabilities in your AI applications',
+            ),
+            menuCard(
+              '/guardrails/',
+              'Guardrails',
+              'Real-time protection against jailbreaks and adversarial attacks',
+            ),
+            menuCard(
+              '/model-security/',
+              'Model Security',
+              'Comprehensive security testing and monitoring for AI models',
+            ),
+            menuCard(
+              '/mcp/',
+              'MCP Proxy',
+              'Secure proxy for Model Context Protocol communications',
+            ),
+            menuCard(
+              '/code-scanning/',
+              'Code Scanning',
+              'Find LLM vulnerabilities in your IDE and CI/CD',
+            ),
+            menuCard(
+              '/docs/getting-started/',
+              'Evaluations',
+              'Test and evaluate your prompts, models, and RAG pipelines',
+            ),
           ],
         },
         {
           type: 'custom-navMenuCard',
           label: 'Solutions',
           position: 'left',
-          items: [
-            {
-              type: 'section-header',
-              label: 'By Industry',
-            },
-            {
-              to: '/solutions/finance/',
-              label: 'Financial Services',
-              description: 'FINRA-aligned security testing',
-            },
-            {
-              to: '/solutions/insurance/',
-              label: 'Insurance',
-              description: 'Policyholder data & coverage accuracy',
-            },
-            {
-              to: '/solutions/telecom/',
-              label: 'Telecommunications',
-              description: 'Voice & text AI agent security',
-            },
-            {
-              to: '/solutions/real-estate/',
-              label: 'Real Estate',
-              description: 'Fair housing compliance testing',
-            },
-          ],
+          items: [{ type: 'section-header', label: 'By Industry' }, ...solutions],
         },
         {
           type: 'custom-navMenuCard',
           label: 'Company',
           position: 'left',
           items: [
-            {
-              href: '/about/',
-              label: 'About',
-              description: 'Learn about our mission and team',
-            },
-            {
-              href: '/press/',
-              label: 'Press',
-              description: 'Media coverage and press releases',
-            },
+            { href: '/about/', label: 'About', description: 'Learn about our mission and team' },
+            { href: '/press/', label: 'Press', description: 'Media coverage and press releases' },
             {
               href: '/events/',
               label: 'Events',
               description: 'Meet the team at conferences and events',
             },
-            {
-              to: '/store/',
-              label: 'Swag',
-              description: 'Official Promptfoo merch and swag',
-            },
+            menuCard('/store/', 'Swag', 'Official Promptfoo merch and swag'),
           ],
         },
         { to: '/docs/intro/', label: 'Docs', position: 'left' },
@@ -244,12 +212,9 @@ const config: Config = {
           'aria-label': 'Promptfoo App',
           label: 'Log in',
         },
+        { type: 'custom-githubStars', position: 'right' },
         {
-          type: 'custom-githubStars',
-          position: 'right',
-        },
-        {
-          href: 'https://discord.gg/promptfoo',
+          href: 'https://discord.gg/gHPS9jjfbs',
           position: 'right',
           className: 'header-discord-link',
           'aria-label': 'Discord community',
@@ -262,165 +227,55 @@ const config: Config = {
         {
           title: 'Product',
           items: [
-            {
-              label: 'Red Teaming',
-              to: '/red-teaming/',
-            },
-            {
-              label: 'Guardrails',
-              to: '/guardrails/',
-            },
-            {
-              label: 'Model Security',
-              to: '/model-security/',
-            },
-            {
-              label: 'Evaluations',
-              to: '/docs/getting-started/',
-            },
-            {
-              label: 'Enterprise',
-              href: '/pricing/',
-            },
-            {
-              label: 'MCP Proxy',
-              to: '/mcp/',
-            },
-            {
-              label: 'Status',
-              href: 'https://status.promptfoo.app/',
-            },
+            pageLink('Red Teaming', '/red-teaming/'),
+            pageLink('Guardrails', '/guardrails/'),
+            pageLink('Model Security', '/model-security/'),
+            pageLink('Evaluations', '/docs/getting-started/'),
+            anchorLink('Enterprise', '/pricing/'),
+            pageLink('MCP Proxy', '/mcp/'),
+            anchorLink('Status', 'https://status.promptfoo.app/'),
           ],
         },
         {
           title: 'Solutions',
-          items: [
-            {
-              label: 'Financial Services',
-              to: '/solutions/finance/',
-            },
-            {
-              label: 'Insurance',
-              to: '/solutions/insurance/',
-            },
-            {
-              label: 'Telecommunications',
-              to: '/solutions/telecom/',
-            },
-            {
-              label: 'Real Estate',
-              to: '/solutions/real-estate/',
-            },
-          ],
+          items: solutions.map(({ label, to }) => pageLink(label, to)),
         },
         {
           title: 'Resources',
           items: [
-            {
-              label: 'API Reference',
-              to: '/docs/api-reference/',
-            },
-            {
-              label: 'LLM Red Teaming',
-              to: '/docs/red-team/',
-            },
-            {
-              label: 'Foundation Model Reports',
-              to: 'https://www.promptfoo.dev/models/',
-            },
-            {
-              label: 'Language Model Security DB',
-              to: 'https://www.promptfoo.dev/lm-security-db/',
-            },
-            {
-              label: 'Running Benchmarks',
-              to: '/docs/guides/censored-vs-uncensored-ollama/',
-            },
-            {
-              label: 'Evaluating Factuality',
-              to: '/docs/guides/factuality-eval/',
-            },
-            {
-              label: 'Evaluating RAGs',
-              to: '/docs/guides/evaluate-rag/',
-            },
-            {
-              label: 'Minimizing Hallucinations',
-              to: '/docs/guides/prevent-llm-hallucinations/',
-            },
-            {
-              label: 'Config Validator',
-              to: '/validator/',
-            },
+            pageLink('API Reference', '/docs/api-reference/'),
+            pageLink('LLM Red Teaming', '/docs/red-team/'),
+            pageLink('Foundation Model Reports', 'https://www.promptfoo.dev/models/'),
+            pageLink('Running Benchmarks', '/docs/guides/censored-vs-uncensored-ollama/'),
+            pageLink('Evaluating Factuality', '/docs/guides/factuality-eval/'),
+            pageLink('Evaluating RAGs', '/docs/guides/evaluate-rag/'),
+            pageLink('Minimizing Hallucinations', '/docs/guides/prevent-llm-hallucinations/'),
+            pageLink('Config Validator', '/validator/'),
           ],
         },
         {
           title: 'Company',
           items: [
-            {
-              label: 'About',
-              to: '/about/',
-            },
-            {
-              label: 'Blog',
-              to: '/blog/',
-            },
-            {
-              label: 'Release Notes',
-              to: '/docs/releases/',
-            },
-            {
-              label: 'Press',
-              to: '/press/',
-            },
-            {
-              label: 'Events',
-              to: '/events/',
-            },
-            {
-              label: 'Contact',
-              to: '/contact/',
-            },
-            {
-              label: 'Swag',
-              to: '/store/',
-            },
-            {
-              label: 'Log in',
-              to: 'https://promptfoo.app',
-            },
+            pageLink('About', '/about/'),
+            pageLink('Blog', '/blog/'),
+            pageLink('Release Notes', '/docs/releases/'),
+            pageLink('Press', '/press/'),
+            pageLink('Events', '/events/'),
+            pageLink('Contact', '/contact/'),
+            pageLink('Swag', '/store/'),
+            pageLink('Log in', 'https://promptfoo.app'),
           ],
         },
         {
           title: 'Legal & Social',
           items: [
-            {
-              label: 'GitHub',
-              href: 'https://github.com/promptfoo/promptfoo#readme',
-            },
-            {
-              label: 'Discord',
-              href: 'https://discord.gg/promptfoo',
-            },
-            {
-              label: 'LinkedIn',
-              href: 'https://www.linkedin.com/company/promptfoo/',
-            },
-            {
-              label: 'Privacy Policy',
-              to: '/privacy/',
-            },
-            {
-              label: 'Terms of Service',
-              to: '/terms-of-service/',
-            },
-            {
-              label: 'Trust Center',
-              href: 'https://trust.promptfoo.dev',
-            },
-            {
-              html: '<a href="#manage-cookies" class="footer__link-item">Cookie Settings</a>',
-            },
+            anchorLink('GitHub', 'https://github.com/promptfoo/promptfoo#readme'),
+            anchorLink('Discord', 'https://discord.gg/gHPS9jjfbs'),
+            anchorLink('LinkedIn', 'https://www.linkedin.com/company/promptfoo/'),
+            pageLink('Privacy Policy', '/privacy/'),
+            pageLink('Terms of Service', '/terms-of-service/'),
+            anchorLink('Trust Center', 'https://trust.openai.com'),
+            { html: '<a href="#manage-cookies" class="footer__link-item">Cookie Settings</a>' },
             {
               html: `
                 <div style="display: flex; gap: 16px; align-items: center; margin-top: 12px;">
@@ -448,9 +303,7 @@ const config: Config = {
         'liquid',
       ],
     },
-    zoom: {
-      selector: '.markdown :not(em) > img:not(.no-zoom)',
-    },
+    zoom: { selector: '.markdown :not(em) > img:not(.no-zoom)' },
     algolia: {
       // The application ID provided by Algolia
       appId: 'VPUDC1V4TA',
@@ -464,7 +317,7 @@ const config: Config = {
 
   plugins: [
     browserInventoryPlugin,
-    buildTimestampPlugin,
+    siteWebpackPlugin,
     require.resolve('docusaurus-plugin-image-zoom'),
     require.resolve('./src/plugins/docusaurus-plugin-og-image'),
     // GA/analytics loaded conditionally via consent.js (GDPR)
@@ -472,142 +325,69 @@ const config: Config = {
       '@docusaurus/plugin-client-redirects',
       {
         redirects: [
-          {
-            from: '/docs/write-for-promptfoo',
-            to: '/docs/contributing/',
-          },
-          {
-            from: '/docs/category/troubleshooting',
-            to: '/docs/usage/troubleshooting/',
-          },
-          {
-            from: '/docs/providers/palm',
-            to: '/docs/providers/google/',
-          },
-          {
-            from: '/docs',
-            to: '/docs/intro/',
-          },
-          {
-            from: '/vegas-contact',
-            to: 'https://triangular-manchego-867.notion.site/2395ae153a138028a8bef35f6889f6e6?pvs=105',
-          },
-          {
-            from: '/docs/guides/prevent-llm-hallucations',
-            to: '/docs/guides/prevent-llm-hallucinations/',
-          },
-          {
-            from: '/docs/category/guides',
-            to: '/docs/guides/',
-          },
-          {
-            from: '/docs/guides/gpt-5-vs-gpt-5-mini-mmlu',
-            to: '/docs/guides/gpt-mmlu-comparison/',
-          },
-          {
-            from: '/docs/guides/gpt-5.2-vs-o3',
-            to: '/docs/guides/gpt-vs-reasoning-model/',
-          },
-          {
-            from: '/solutions/healthcare',
-            to: '/docs/red-team/plugins/medical/',
-          },
-          {
-            from: '/docs/guides/llama2-uncensored-benchmark-ollama',
-            to: '/docs/guides/censored-vs-uncensored-ollama/',
-          },
-          {
-            from: '/docs/red-team/guardrails',
-            to: '/docs/enterprise/guardrails/',
-          },
+          redirect('/docs/write-for-promptfoo', '/docs/contributing/'),
+          redirect('/docs/category/troubleshooting', '/docs/usage/troubleshooting/'),
+          redirect('/docs/providers/palm', '/docs/providers/google/'),
+          redirect('/docs', '/docs/intro/'),
+          redirect(
+            '/vegas-contact',
+            'https://triangular-manchego-867.notion.site/2395ae153a138028a8bef35f6889f6e6?pvs=105',
+          ),
+          redirect(
+            '/docs/guides/prevent-llm-hallucations',
+            '/docs/guides/prevent-llm-hallucinations/',
+          ),
+          redirect('/docs/category/guides', '/docs/guides/'),
+          redirect('/docs/guides/gpt-5-vs-gpt-5-mini-mmlu', '/docs/guides/gpt-mmlu-comparison/'),
+          redirect('/docs/guides/gpt-5.2-vs-o3', '/docs/guides/gpt-vs-reasoning-model/'),
+          redirect('/solutions/healthcare', '/docs/red-team/plugins/medical/'),
+          redirect(
+            '/docs/guides/llama2-uncensored-benchmark-ollama',
+            '/docs/guides/censored-vs-uncensored-ollama/',
+          ),
+          redirect('/docs/red-team/guardrails', '/docs/enterprise/guardrails/'),
           // Deleted guides consolidated into gpt-vs-claude-vs-gemini
-          {
-            from: '/docs/guides/claude-vs-gpt',
+          ...redirectsTo({
             to: '/docs/guides/gpt-vs-claude-vs-gemini/',
-          },
-          {
-            from: '/docs/guides/gemini-vs-gpt',
-            to: '/docs/guides/gpt-vs-claude-vs-gemini/',
-          },
+            from: ['/docs/guides/claude-vs-gpt', '/docs/guides/gemini-vs-gpt'],
+          }),
           // Deleted guides consolidated into compare-open-source-models
-          {
-            from: '/docs/guides/compare-llama2-vs-gpt',
+          ...redirectsTo({
             to: '/docs/guides/compare-open-source-models/',
-          },
-          {
-            from: '/docs/guides/gemma-vs-llama',
-            to: '/docs/guides/compare-open-source-models/',
-          },
-          {
-            from: '/docs/guides/gemma-vs-mistral',
-            to: '/docs/guides/compare-open-source-models/',
-          },
-          {
-            from: '/docs/guides/mistral-vs-llama',
-            to: '/docs/guides/compare-open-source-models/',
-          },
-          {
-            from: '/docs/guides/phi-vs-llama',
-            to: '/docs/guides/compare-open-source-models/',
-          },
+            from: [
+              '/docs/guides/compare-llama2-vs-gpt',
+              '/docs/guides/gemma-vs-llama',
+              '/docs/guides/gemma-vs-mistral',
+              '/docs/guides/mistral-vs-llama',
+              '/docs/guides/phi-vs-llama',
+            ],
+          }),
           // Deleted guides consolidated into choosing-best-gpt-model
-          {
-            from: '/docs/guides/gpt-3.5-vs-gpt-4',
+          ...redirectsTo({
             to: '/docs/guides/choosing-best-gpt-model/',
-          },
-          {
-            from: '/docs/guides/gpt-4-vs-gpt-4o',
-            to: '/docs/guides/choosing-best-gpt-model/',
-          },
+            from: ['/docs/guides/gpt-3.5-vs-gpt-4', '/docs/guides/gpt-4-vs-gpt-4o'],
+          }),
           // Deleted guides consolidated into gpt-vs-reasoning-model
-          {
-            from: '/docs/guides/gpt-vs-o1',
-            to: '/docs/guides/gpt-vs-reasoning-model/',
-          },
+          redirect('/docs/guides/gpt-vs-o1', '/docs/guides/gpt-vs-reasoning-model/'),
           // Deleted guides consolidated into gpt-mmlu-comparison
-          {
-            from: '/docs/guides/gpt-4.1-vs-gpt-4o-mmlu',
-            to: '/docs/guides/gpt-mmlu-comparison/',
-          },
+          redirect('/docs/guides/gpt-4.1-vs-gpt-4o-mmlu', '/docs/guides/gpt-mmlu-comparison/'),
           // Deleted guides redirected to guides index
-          {
-            from: '/docs/guides/lintlang-prompt-assertion',
+          ...redirectsTo({
             to: '/docs/guides/',
-          },
-          {
-            from: '/docs/guides/cohere-command-r-benchmark',
-            to: '/docs/guides/',
-          },
-          {
-            from: '/docs/guides/dbrx-benchmark',
-            to: '/docs/guides/',
-          },
-          {
-            from: '/docs/guides/evaluate-replicate-lifeboat',
-            to: '/docs/guides/',
-          },
-          {
-            from: '/docs/guides/building-trust-in-ai-with-portkey-and-promptfoo',
-            to: '/docs/guides/',
-          },
-          {
-            from: '/docs/guides/mistral-magistral-aime2024',
-            to: '/docs/guides/',
-          },
+            from: [
+              '/docs/guides/lintlang-prompt-assertion',
+              '/docs/guides/cohere-command-r-benchmark',
+              '/docs/guides/dbrx-benchmark',
+              '/docs/guides/evaluate-replicate-lifeboat',
+              '/docs/guides/building-trust-in-ai-with-portkey-and-promptfoo',
+              '/docs/guides/mistral-magistral-aime2024',
+            ],
+          }),
           // Renamed guide: agent-eval -> evaluate-coding-agents
-          {
-            from: '/docs/guides/agent-eval',
-            to: '/docs/guides/evaluate-coding-agents/',
-          },
+          redirect('/docs/guides/agent-eval', '/docs/guides/evaluate-coding-agents/'),
           // Paths that never existed but that Promptfoo's web UIs have linked to
-          {
-            from: '/docs/model-audit/installation',
-            to: '/docs/model-audit/#installation',
-          },
-          {
-            from: '/docs/red-team/configuration/multi-input',
-            to: '/docs/red-team/multi-input/',
-          },
+          redirect('/docs/model-audit/installation', '/docs/model-audit/#installation'),
+          redirect('/docs/red-team/configuration/multi-input', '/docs/red-team/multi-input/'),
         ],
       },
     ],

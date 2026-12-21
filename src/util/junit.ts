@@ -14,22 +14,7 @@ const JUNIT_ASSERTION_FAILURE_MESSAGE = 'Assertion failed';
 const JUNIT_EVALUATION_ERROR_MESSAGE = 'Evaluation error';
 const INVALID_XML_CHARACTERS = /[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu;
 
-type JunitProjectedResult = Pick<
-  EvaluateResult,
-  | 'description'
-  | 'error'
-  | 'failureReason'
-  | 'gradingResult'
-  | 'latencyMs'
-  | 'prompt'
-  | 'promptId'
-  | 'promptIdx'
-  | 'provider'
-  | 'score'
-  | 'success'
-  | 'testCase'
-  | 'testIdx'
->;
+type JunitProjectedResult = ReturnType<typeof projectEvalResult>;
 
 type JunitSuite = {
   displayName: string;
@@ -48,11 +33,7 @@ function truncateText(value: string, maxLength: number): string {
   return `${value.slice(0, end)}...`;
 }
 
-function normalizeInlineText(
-  value: string | undefined,
-  fallback: string,
-  maxLength = MAX_JUNIT_NAME_LENGTH,
-): string {
+function normalizeInlineText(value: string | undefined, fallback: string): string {
   // Collapse whitespace first so forbidden whitespace (vertical tab, form feed)
   // separates words instead of joining them, then drop what XML rejects and
   // collapse again to close the gaps it left behind. Sanitizing before
@@ -62,15 +43,17 @@ function normalizeInlineText(
     .replace(INVALID_XML_CHARACTERS, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return truncateText(sanitized || fallback, maxLength);
+  return truncateText(sanitized || fallback, MAX_JUNIT_NAME_LENGTH);
+}
+
+function nonnegativeDurationMs(durationMs: number | undefined): number {
+  return typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
+    ? durationMs
+    : 0;
 }
 
 function formatDurationSeconds(durationMs: number | undefined): string {
-  const safeDurationMs =
-    typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
-      ? durationMs
-      : 0;
-  return Number((safeDurationMs / 1000).toFixed(3)).toString();
+  return Number((nonnegativeDurationMs(durationMs) / 1000).toFixed(3)).toString();
 }
 
 function getEvaluationTimestamp(evalRecord: Eval): string | undefined {
@@ -119,7 +102,7 @@ function getFailureDetails(result: JunitProjectedResult): string {
   );
 }
 
-function projectEvalResult(result: EvalResult | EvaluateResult): JunitProjectedResult {
+function projectEvalResult(result: EvalResult | EvaluateResult) {
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
 
   return {
@@ -129,7 +112,6 @@ function projectEvalResult(result: EvalResult | EvaluateResult): JunitProjectedR
     gradingResult: projected.gradingResult,
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
-    promptId: projected.promptId,
     promptIdx: projected.promptIdx,
     provider: projected.provider,
     score: projected.score,
@@ -142,16 +124,10 @@ function projectEvalResult(result: EvalResult | EvaluateResult): JunitProjectedR
 async function* iterateJunitProjectedResults(
   evalRecord: Eval,
 ): AsyncGenerator<JunitProjectedResult> {
-  if (evalRecord.useOldResults()) {
-    const results = await evalRecord.getResults();
+  const usesOldResults = evalRecord.useOldResults();
+  if (usesOldResults || !evalRecord.persisted) {
+    const results = usesOldResults ? await evalRecord.getResults() : evalRecord.results;
     for (const result of results) {
-      yield projectEvalResult(result);
-    }
-    return;
-  }
-
-  if (!evalRecord.persisted) {
-    for (const result of evalRecord.results) {
       yield projectEvalResult(result);
     }
     return;
@@ -167,15 +143,14 @@ async function* iterateJunitProjectedResults(
 async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
   const suites = new Map<
     string,
-    JunitSuite & { providerKey: string; rawName: string; promptKey: string; promptIdx: number }
+    JunitSuite & { providerKey: string; rawName: string; promptIdx: number }
   >();
   const providersByDisplayName = new Map<string, Set<string>>();
 
   for await (const result of iterateJunitProjectedResults(evalRecord)) {
     const { provider } = result;
     const providerKey = JSON.stringify([provider.id ?? '', provider.label ?? '']);
-    const promptKey = result.promptId || `prompt-index:${result.promptIdx}`;
-    const key = JSON.stringify([providerKey, promptKey]);
+    const key = JSON.stringify([providerKey, result.promptIdx]);
     let suite = suites.get(key);
     if (!suite) {
       const rawName = provider.label || provider.id || '';
@@ -186,9 +161,9 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
       suite = {
         providerKey,
         rawName,
-        promptKey,
         promptIdx: result.promptIdx,
-        displayName: '',
+        // The prompt ordinal and any collision suffix are added after grouping the results.
+        displayName,
         errors: 0,
         failures: 0,
         testcases: [],
@@ -196,13 +171,12 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
       };
       suites.set(key, suite);
     }
-    suite.promptIdx = Math.min(suite.promptIdx, result.promptIdx);
 
     suite.testcases.push({
       testcase: buildJunitTestCase(result),
       testIdx: result.testIdx,
     });
-    suite.timeMs += result.latencyMs;
+    suite.timeMs += nonnegativeDurationMs(result.latencyMs);
     if (!result.success) {
       if (result.failureReason === ResultFailureReason.ASSERT) {
         suite.failures += 1;
@@ -214,21 +188,15 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
 
   // Finalize names after collecting collisions, without reading stored results again.
   const promptCountsByProvider = new Map<string, number>();
-  const orderedSuites = [...suites.values()].sort(
-    (a, b) => a.promptIdx - b.promptIdx || a.promptKey.localeCompare(b.promptKey),
-  );
+  const orderedSuites = [...suites.values()].sort((a, b) => a.promptIdx - b.promptIdx);
   for (const suite of orderedSuites) {
-    const baseName = normalizeInlineText(suite.rawName, 'unknown provider');
+    const baseName = suite.displayName;
     const collision = (providersByDisplayName.get(baseName)?.size ?? 0) > 1;
     const suffix =
       collision || suite.rawName.search(INVALID_XML_CHARACTERS) !== -1
         ? ` (${sha256(suite.providerKey).slice(0, 16)})`
         : '';
-    const providerName = normalizeInlineText(
-      suite.rawName,
-      'unknown provider',
-      MAX_JUNIT_NAME_LENGTH - suffix.length,
-    );
+    const providerName = truncateText(baseName, MAX_JUNIT_NAME_LENGTH - suffix.length);
     const ordinal = (promptCountsByProvider.get(suite.providerKey) ?? 0) + 1;
     promptCountsByProvider.set(suite.providerKey, ordinal);
     suite.displayName = `[${providerName}] prompt ${ordinal}${suffix}`;
@@ -237,7 +205,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
     }
   }
 
-  return [...suites.values()];
+  return orderedSuites;
 }
 
 function buildJunitTestCase(result: JunitProjectedResult) {

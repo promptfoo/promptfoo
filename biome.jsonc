@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -28,11 +28,7 @@
       "!!**/public",
       "!!examples/config-multi-turn/prompt.json",
       "!!examples/openai-chat-history/prompt.json",
-      "!!test/fixtures/rubric-json-template/**/*.json",
-      // Excluded due to stack overflow crash in biome - see https://github.com/biomejs/biome/issues/8783
-      "!!src/redteam/shared/runtimeTransform.ts",
-      "!!plugins/promptfoo/skills/promptfoo-provider-setup/scripts/openapi-operation-to-config.mjs",
-      "!!plugins/promptfoo/skills/promptfoo-redteam-setup/scripts/openapi-operation-to-redteam-config.mjs"
+      "!!test/fixtures/rubric-json-template/**/*.json"
     ]
   },
   "formatter": {
@@ -123,6 +119,7 @@
         "useIsNan": "error"
       },
       "style": {
+        "useReduceTypeParameter": "warn",
         "noEnum": "error",
         "noNegationElse": "error",
         "useConst": "error",
@@ -147,6 +144,7 @@
           "level": "error",
           "options": {
             "paths": {
+              "glob": "Use glob/raw so glob uses the installed minimatch security fixes.",
               "node-fetch": "Use fetchWithProxy() (do not import node-fetch directly).",
               "undici": {
                 "importNames": ["fetch", "default"],
@@ -159,6 +157,7 @@
         }
       },
       "suspicious": {
+        "noIdenticalTestTitle": "error",
         "noAsyncPromiseExecutor": "error",
         "noDebugger": "error",
         "noExplicitAny": "error",
@@ -198,9 +197,7 @@
         // resolved `string | null` as a promise in a conditional. Re-enable when
         // upstream makes it cheaper and fixes the await-unwrapping.
         "noMisusedPromises": "off",
-        "noUselessTypeConversion": "error",
-        "noIdenticalTestTitle": "error",
-        "useReduceTypeParameter": "warn"
+        "noUselessTypeConversion": "error"
       }
     }
   },
@@ -238,6 +235,11 @@
     }
   },
   "overrides": [
+    {
+      // Match Release Please's JSON output.
+      "includes": ["plugins/promptfoo/.*-plugin/plugin.json"],
+      "json": { "formatter": { "expand": "always" } }
+    },
     {
       "includes": [
         "examples/config-multi-turn/prompt.json",

@@ -16,34 +16,88 @@ Use `vertex:` for the supported Vertex inference paths listed below. Use `google
 
 For Gemini speech generation, use `vertex:gemini-3.8-flash-tts` or `vertex:gemini-3.8-flash-lite-tts` with `config.region: global`. These models use `generateContent` (or `streamGenerateContent` with `streaming: true`) and return audio in `providerResponse.audio`. See [speech configuration](/docs/providers/google#text-to-speech) for single- and two-speaker voices. System instructions are unsupported; put delivery instructions in `speechMetadata.style`. They are [Preview on Vertex](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash-tts); check project access before use.
 
-TTS cost estimates include the [published promotional credits](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing) through December 31, 2026, followed by the standard rates.
+See [Vertex AI pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing) for current TTS charges.
+
+### OpenAI Models {#openai-models-private-preview}
+
+Choose a model enabled for your [Google Cloud project](https://developers.openai.com/api/docs/guides/google-cloud). Use `vertex:responses:<model>` to call the Responses API. Promptfoo also recognizes shorthand IDs such as `vertex:gpt-6.3-astra`.
+
+Authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), for example `gcloud auth application-default login`, then configure:
+
+```yaml
+providers:
+  - id: vertex:gpt-6.3-astra
+    config:
+      projectId: your-google-cloud-project
+      region: global
+      max_output_tokens: 1024
+      reasoning:
+        effort: low
+      store: false
+```
+
+You can also use `vertex:responses` with `config.model`. Any model specified in `config.model`, prompt overrides, or `passthrough.model` must match the selected model.
+
+The provider uses the global OpenAI publisher Responses endpoint and refreshes Google OAuth credentials as needed. `GOOGLE_CLOUD_PROJECT`, `GOOGLE_PROJECT_ID`, and `VERTEX_PROJECT_ID` are alternatives to `config.projectId`. If `VERTEX_REGION` or `GOOGLE_CLOUD_LOCATION` specifies another region, set `config.region: global`. For a custom endpoint or gateway, set `config.apiBaseUrl` to the base URL before `/responses`.
+
+Explicit credentials in `credentials`, `keyFilename`, or `googleAuthOptions` take precedence. To select a different credential file for each provider, set `GOOGLE_APPLICATION_CREDENTIALS` in the provider’s `env`. Each background job retains its own credentials for polling and cancellation. Gemini API keys and `OPENAI_API_KEY` do not authenticate this route. `google:responses:` and `palm:responses:` are unsupported.
+
+Use [Responses API options](./openai.md#responses-api) such as `max_output_tokens`, `reasoning`, `tools`, and `response_format` when your endpoint supports them. Responses are not cached locally because a Google Cloud project can contain multiple principals. Token usage is reported, but cost estimates require explicit `inputCost` / `outputCost` or `cost` values in dollars per token, since Google Cloud pricing and discounts can differ from OpenAI pricing. Estimates cover token costs only and exclude hosted-tool fees.
+
+To validate the shape of a serializable provider configuration, use `VertexResponsesProviderOptionsInputSchema` or `VertexResponsesProviderOptionsInputJsonSchema` from `promptfoo/contracts`. Both support shorthand and explicit Responses IDs. Only Zod and the runtime can compare model names for equality.
+
+Run `npx promptfoo@latest init --example google-cloud-openai` to start with a project-scoped eval. [Google Cloud OpenAI example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-cloud-openai).
 
 ### Gemini Models
 
+`vertex:gemini-3.8-flash`, `vertex:gemini-4-carbon`, `vertex:gemini-4-neon`, `vertex:gemini-4-hydrogen`, and `vertex:gemini-4-argon` select an API for each rendered request. Text and inline media use Interactions on the `global`, `us`, and `eu` endpoints where the model is available. Express mode supports Interactions on `global`. Model Armor, tools, streaming, single-region endpoints, and custom gateways select GenerateContent. [Gemini text API selection](./google.md#choosing-a-gemini-text-api) · [Vertex text eval](https://github.com/promptfoo/promptfoo/tree/main/examples/google-vertex)
+
+Pin GenerateContent with `vertex:chat:<model>` or synchronous Interactions with `vertex:interactions:<model>`. The explicit Interactions selector also supports `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, and `gemini-3.1-flash-lite`. Set `store: false` for independent evals on the explicit Interactions route. Shorthand sends this automatically. [Vertex Interactions reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions)
+
+Promptfoo can replay independent shorthand interactions from its local cache across CLI runs for the same project, account email, delegated subject, and quota project. With Express mode or an auth client lacking an account email, entries are scoped to the provider instance. Stored turns bypass the local cache. [Stored conversations](./google.md#stored-conversations)
+
+**Gemini 4:**
+
+- `vertex:gemini-4-carbon` - Strongest Gemini 4 reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense
+- `vertex:gemini-4-carbon-cyber-permissive` - Allowlisted Fairwind variant of Carbon for cyber defense
+- `vertex:gemini-4-neon` - Frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows
+- `vertex:gemini-4-neon-cyber-permissive` - Allowlisted Fairwind variant of Neon for cyber defense
+- `vertex:gemini-4-hydrogen` - Fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use
+- `vertex:gemini-4-argon` - Efficient Gemini 4 reasoning model for complex coding, knowledge work, and agentic workflows
+- `vertex:gemini-4-argon-cyber-permissive` - Allowlisted Fairwind variant of Argon for cyber defense
+
+[Gemini 4 Carbon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-carbon), [Gemini 4 Neon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon), [Gemini 4 Hydrogen](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen), and [Gemini 4 Argon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon) are available on the `global` endpoint, which promptfoo uses by default, and on the `us` and `eu` multi-regions. Regional endpoints such as `us-central1` do not serve Gemini 4 models.
+
+Vertex returns a 400 error for penalties, `MINIMAL` thinking, and any `thinkingBudget`, including `0`. See [Gemini 4](/docs/providers/google#gemini-4) for thinking levels and the parameters promptfoo removes or rejects on both APIs. Explicit context caching is not supported. For Carbon and Argon, Google documents a 32,768-token output limit for non-streaming requests and 65,536 tokens for streaming requests, so set `streaming: true` for longer responses. A Neon or Hydrogen response can contain up to 65,536 output tokens either way.
+
+```yaml
+providers:
+  - id: vertex:gemini-4-hydrogen
+    config:
+      projectId: my-project-id
+      generationConfig:
+        thinkingConfig:
+          thinkingLevel: XHIGH
+```
+
+Google's Fairwind Program requires separate approval for each cyber model. [Neon for cyber](https://docs.cloud.google.com/gemini/platform/models/gemini/4-neon) and Argon for cyber support `global`, `us`, and `eu`. Carbon for cyber supports `global` and `us`. All three default to `global` and `HIGH` thinking. Only Neon for cyber supports `XHIGH`.
+
 **Gemini 3.8:**
 
-- `vertex:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows ($0.75/1M input, $3.75/1M output through December 31, 2026)
+- `vertex:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows
 
 **Gemini 3.7:**
 
-- `vertex:gemini-3.7-flash` - Previous-generation Gemini Flash model for coding, multimodal reasoning, and agentic workflows ($0.75/1M input, $3.75/1M output through December 31, 2026)
+- `vertex:gemini-3.7-flash` - Previous-generation Gemini Flash model for coding, multimodal reasoning, and agentic workflows
 
 **Gemini 3.6:**
 
-- `vertex:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks ($0.75/1M input, $3.75/1M output through December 31, 2026)
+- `vertex:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks
 
 **Gemini 3.5:**
 
-- `vertex:gemini-3.5-flash` - Gemini 3.5 Flash for agentic and coding tasks ($1.50/1M input, $9/1M output)
-- `vertex:gemini-3.5-flash-lite` - Low-latency Gemini 3.5 model for high-volume agentic tasks ($0.30/1M input, $2.50/1M output on the global endpoint)
-
-For the lowest token prices, choose `config.region: global` for Gemini 3.8 Flash,
-3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite. The optional `us` and `eu` multi-regions
-carry a 10% premium for Gemini 3.8 Flash,
-3.7 Flash, 3.6 Flash, 3.5 Flash, and 3.5 Flash-Lite. Promptfoo includes this
-premium in cost calculations. Gemini 3.8 Flash, 3.7 Flash, and 3.6 Flash introductory pricing
-ends December 31, 2026; their published standard rates are $1.50/1M input and
-$7.50/1M output starting January 1, 2027.
+- `vertex:gemini-3.5-flash` - Gemini 3.5 Flash for agentic and coding tasks
+- `vertex:gemini-3.5-flash-lite` - Low-latency Gemini 3.5 model for high-volume agentic tasks
 
 These models ignore the deprecated `temperature`, `topP`, and `topK` sampling
 controls, which promptfoo removes automatically. Configure reasoning with
@@ -52,15 +106,15 @@ controls, which promptfoo removes automatically. Configure reasoning with
 
 **Gemini 3.1:**
 
-- `vertex:gemini-3.1-pro-preview` - Improved reasoning and performance ($2/1M input, $12/1M output; $4/$18 above 200K)
-- `vertex:gemini-3.1-pro-preview-customtools` - Custom-tools variant with the same pricing as Gemini 3.1 Pro
-- `vertex:gemini-3.1-flash-lite` - GA cost-efficient model optimized for high-volume agentic tasks ($0.25/1M text/image/video input, $1.50/1M output on the global endpoint; non-global endpoints add 10%)
+- `vertex:gemini-3.1-pro-preview` - Improved reasoning and performance
+- `vertex:gemini-3.1-pro-preview-customtools` - Custom-tools variant
+- `vertex:gemini-3.1-flash-lite` - GA cost-efficient model optimized for high-volume agentic tasks
 
 **Gemini 3.0 (Preview):**
 
-- `vertex:gemini-3-flash-preview` - Frontier intelligence with Pro-grade reasoning at Flash-level speed, thinking, and grounding ($0.50/1M input, $3/1M output)
+- `vertex:gemini-3-flash-preview` - Frontier intelligence with Pro-grade reasoning at Flash-level speed, thinking, and grounding
 
-Promptfoo defaults the Gemini 3 models above to the `global` endpoint. An explicit `config.region`,
+Promptfoo defaults the Gemini 4 and Gemini 3 models above to the `global` endpoint. An explicit `config.region`,
 `GOOGLE_CLOUD_LOCATION`, or `VERTEX_REGION` still takes precedence. Check each model's
 [supported regions](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#generative_ai_models)
 before selecting a non-global endpoint. For current GA Gemini 3 models, see Google's
@@ -84,30 +138,30 @@ Google's [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterpris
 Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex; the [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
 :::
 
+### Gemini Robotics ER 2
+
+`vertex:gemini-robotics-er-2-preview` uses GenerateContent and defaults to the global endpoint. If your environment sets a region, set `config.region: global` on this provider. The explicit `vertex:chat:` form selects the same API. [Vertex model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/robotics-er-2) · [Robotics on the Gemini Developer API](./google.md#gemini-robotics-er)
+
 ### Claude Models
 
-Anthropic's Claude models are available with the following versions:
+Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy dated IDs with the `@` separator, such as `claude-haiku-4-5@20251001`. See the [Google-managed Claude model IDs](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#api-model-ids) and [Google's partner model shutdown schedule](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/partner-models).
 
 **Claude 5:**
 
-- `vertex:claude-fable-5-1` - Claude Fable 5.1 with always-on adaptive thinking and $0.25/MTok cache reads
+- `vertex:claude-fable-5-2` - Claude Fable 5.2 with always-on adaptive thinking
+- `vertex:claude-mythos-5-2` - Claude Mythos 5.2 (provider approval required)
+- `vertex:claude-fable-5-1` - Claude Fable 5.1 with always-on adaptive thinking
 - `vertex:claude-mythos-5-1` - Claude Mythos 5.1 (provider approval required)
 - `vertex:claude-fable-5` - Claude Fable 5 with a 1M-token context window and always-on adaptive thinking
 
 Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for the adaptive-only
-Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, and Opus 4.7/4.8.
+Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Haiku 5.5, and Opus 4.7/4.8.
 For the other Claude models it applies the rules the Anthropic API enforces, with a warning: no
 `temperature` alongside `top_p`, and with extended thinking no `temperature` or `top_k` and a `top_p`
 of at least 0.95.
-Regional and multi-region Vertex endpoints carry a
-[10% price premium](https://cloud.google.com/blog/products/ai-machine-learning/global-endpoint-for-claude-models-generally-available-on-vertex-ai)
-over the global endpoint for Claude 4.5 and later models (Sonnet 4.5+, Haiku 4.5,
-Opus 4.5+, and the Claude 5 models including Sonnet 5); promptfoo includes that
-premium in cost calculations unless `config.region` is `global`.
+For Claude 4.5 and later, Promptfoo uses `config.region` when estimating costs.
 
-Claude 5 models also require provider data sharing on Vertex — without it requests
-fail with a 403 asking you to set `PublisherModelConfig.data_sharing_enabled_provider`.
-Enable it once per project (in addition to Model Garden access):
+Some Claude models require provider data sharing in addition to Model Garden access. If a request returns a 403 asking for `PublisherModelConfig.data_sharing_enabled_provider`, review the terms on the model card and enable sharing for that model in your project. For example, for Fable 5:
 
 ```bash
 curl -X POST \
@@ -117,8 +171,7 @@ curl -X POST \
   -d '{"publisherModelConfig":{"dataSharingEnabledProvider":"anthropic"}}'
 ```
 
-Mythos 5 is limited availability; contact your Google Cloud account team for access
-and the model ID because Google does not publish one in its public model catalog.
+The `claude-mythos-5`, `claude-mythos-5-1`, and `claude-mythos-5-2` IDs require approval from the provider.
 
 **Claude 4.8:**
 
@@ -126,7 +179,7 @@ and the model ID because Google does not publish one in its public model catalog
 
 **Claude Opus 5.5:**
 
-- `vertex:claude-opus-5-5` - Claude Opus 5.5, priced at $4 / $20 per million input / output tokens, with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is always on: promptfoo removes `thinking: { type: 'disabled' }` and turns manual thinking budgets into adaptive thinking. When `effort` is unset, the API uses `medium` instead of `high`.
+- `vertex:claude-opus-5-5` - Claude Opus 5.5 with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is always on: promptfoo removes `thinking: { type: 'disabled' }` and turns manual thinking budgets into adaptive thinking. When `effort` is unset, the API uses `medium` instead of `high`.
 
 **Claude Opus 5:**
 
@@ -134,7 +187,11 @@ and the model ID because Google does not publish one in its public model catalog
 
 **Claude Sonnet 5.5:**
 
-- `vertex:claude-sonnet-5-5` - Claude Sonnet 5.5, priced at $2 / $10 per million input / output tokens, with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is on by default and `thinking: { type: 'disabled' }` is rejected, so promptfoo sends `thinking: { type: 'between_tools' }` instead (no up-front thinking, accepted at `effort` `high` or below) and turns manual thinking budgets into adaptive thinking.
+- `vertex:claude-sonnet-5-5` - Claude Sonnet 5.5 with a 1M-token context window. Use `config.region: global` for the global endpoint. Thinking is on by default and `thinking: { type: 'disabled' }` is rejected, so promptfoo sends `thinking: { type: 'between_tools' }` instead (no up-front thinking, accepted at `effort` `high` or below) and turns manual thinking budgets into adaptive thinking.
+
+**Claude Haiku 5.5:**
+
+- `vertex:claude-haiku-5-5` - Claude Haiku 5.5, with a 1M-token context window. Thinking is on by default and can be disabled only at `effort` `high` or below. When `effort` is unset, the API uses `medium`.
 
 **Claude Sonnet 5:**
 
@@ -175,48 +232,34 @@ The following models have been retired on Vertex AI according to [Google's partn
 Supported Claude models require explicit access enablement through the [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/publishers). Navigate to the Model Garden, search for "Claude", and enable the supported models you need.
 :::
 
-Claude context limits vary by model. Fable 5, Mythos 5, Opus 5.5, Opus 5, and Sonnet 5
-have a 1M-token context window.
+Claude context limits vary by model. Fable and Mythos 5 through 5.2, Opus 5.5, Opus 5, and
+Sonnet 5 have a 1M-token context window.
+
+Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset. A setting in a prompt's `config` overrides the provider's value.
 
 ### Llama Models
 
-Meta's Llama models are available through Vertex AI with the following versions:
-
-**Llama 4:**
-
-- `vertex:llama-4-scout-17b-16e-instruct-maas` - Llama 4 Scout with a 1,310,720-token context window
-- `vertex:llama-4-maverick-17b-128e-instruct-maas` - Llama 4 Maverick with a 524,288-token context window
-
-**Llama 3.3:**
-
-- `vertex:llama-3.3-70b-instruct-maas` - Llama 3.3 70B for text applications
-
-Llama 3 models support built-in safety features through Llama Guard. Llama 4 models are natively multimodal but do not support Llama Guard.
-
-See [Google's Llama model documentation](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/partner-models/llama/use-llama) for current model IDs, regions, and quotas.
+Use `vertex:<model-id>` with a hosted Llama model. You can include the `meta/` publisher prefix used by Google's Chat Completions API. Check [Google's Llama model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/llama/use-llama) for model IDs, regions, and quotas.
 
 #### Llama Configuration Example
 
+Set sampling options at the top level or in `generationConfig`. A nested setting takes precedence over the same top-level setting.
+
 ```yaml
 providers:
-  - id: vertex:llama-3.3-70b-instruct-maas
+  - id: vertex:meta/llama-4-scout-17b-16e-instruct-maas
     config:
-      region: us-central1 # Llama 3 models use this region
-      temperature: 0.7
-      maxOutputTokens: 1024
-      llamaConfig:
-        safetySettings:
-          enabled: true # Llama Guard is enabled by default
-          llama_guard_settings: {} # Optional custom settings
-
-  - id: vertex:llama-4-scout-17b-16e-instruct-maas
-    config:
-      region: us-east5 # Llama 4 models use this region
-      temperature: 0.7
-      maxOutputTokens: 2048
+      region: us-east5
+      generationConfig:
+        temperature: 0.7
+        maxOutputTokens: 2048
 ```
 
-By default, supported Llama 3 models use Llama Guard for content safety. You can disable it by setting `enabled: false`, but this is not recommended for production use.
+To send an image, use a chat message with an `image_url` content part. See the [runnable Llama image example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-vertex/promptfooconfig.llama.yaml).
+
+### Other hosted open models
+
+For publishers that Google serves through Chat Completions, use `openai:chat:<publisher>/<model-id>`. Set `config.apiBaseUrl` to the endpoint for your project and location (ending in `/endpoints/openapi`) and `config.apiKeyEnvar` to an environment variable containing a Google Cloud access token. Obtain a fresh token with `gcloud auth print-access-token` before running an eval. Refresh the variable and start a new run when the token expires. See [Google's endpoint and authentication examples](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/maas/call-open-model-apis) and [Promptfoo's connection settings](/docs/providers/openai/#connection-settings).
 
 ### Gemma Models (Open Models)
 
@@ -251,7 +294,7 @@ See Google's [text embedding guide](https://docs.cloud.google.com/gemini-enterpr
 ### Image Generation Models
 
 :::note
-The legacy [Imagen adapter](/docs/providers/google#image-generation-models) uses `google:image:<model>` and `config.projectId`. The Imagen 3 and Imagen 4 IDs documented there are discontinued; configuring a Vertex project or region does not restore their availability. Gemini image generation on Vertex uses the [Gemini image adapter](/docs/providers/google#gemini-native-image-generation-models) with `google:gemini-3.1-flash-image` and `config.projectId`. The adapter uses the global endpoint for this model; see the [Vertex model documentation](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-1-flash-image) for model details.
+The legacy [Imagen adapter](/docs/providers/google#image-generation-models) uses `google:image:<model>` and `config.projectId`. The Imagen 3 and Imagen 4 IDs documented there are discontinued; configuring a Vertex project or region does not restore their availability. Gemini image generation on Vertex uses the [Gemini image adapter](/docs/providers/google#gemini-native-image-generation-models) with `google:gemini-3.1-flash-image` and `config.projectId`. This model defaults to the global endpoint. Set `region: us` or `region: eu` with project-based OAuth to select a multi-region endpoint. Cost estimates use the selected location’s rates. See the [Vertex model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-1-flash-image) and [Vertex pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing).
 :::
 
 ### Video Generation Models
@@ -263,7 +306,7 @@ Use the `vertex:video:` prefix for Veo on Vertex AI:
 - `vertex:video:veo-3.1-lite-generate-001` (Preview)
 
 Promptfoo reports successful Veo 3.1 generations using Google's video-with-audio price for the
-generated duration and resolution. See the [Veo pricing table](/docs/providers/google#video-generation-models-veo)
+generated duration and resolution. See [Vertex pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing)
 for the current per-second rates.
 
 ```yaml
@@ -301,10 +344,10 @@ Vertex video extension adds 7 seconds to the source video. Promptfoo omits `dura
 
 ### Gemini Model Specifications
 
-Gemini models on Vertex AI (2.5 and 3.x):
+Gemini models on Vertex AI (2.5, 3.x, and 4):
 
 - Input context: up to 1M tokens
-- Output context: up to 65K tokens for Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite
+- Output context: up to 65K tokens for Gemini 4 Carbon, 4 Neon, 4 Hydrogen, 4 Argon, 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite
 - Supports: Text, code, images, audio, video, and PDF inputs
 - Features: System instructions, structured JSON output, function calling, thinking, code execution, URL context, and grounding with Google Search or Google Maps
 
@@ -403,7 +446,7 @@ export GOOGLE_CLOUD_PROJECT="your-project-id"
 
 #### Option 3: Service Account via Config (Alternative)
 
-You can also provide service account credentials directly in your configuration:
+You can also provide service account credentials directly in your configuration. With `google-auth-library` 11.3.2 or later, explicit credential JSON and `keyFilename` still work but emit deprecation warnings. Use Application Default Credentials to avoid these warnings. Only load credential configurations from trusted sources.
 
 ```yaml
 providers:
@@ -435,7 +478,7 @@ This approach:
 
 #### Option 4: Express Mode API Key (Quick Start) {#option-5-express-mode-api-key-quick-start}
 
-Vertex AI Express Mode provides simplified authentication using an API key. Just provide an API key and it works automatically.
+With `vertex:` Gemini IDs, Promptfoo selects Express Mode when it finds a `VERTEX_API_KEY` or `GOOGLE_API_KEY`. Use an Express Mode key issued for Vertex AI.
 
 1. Create an API key in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials) or [Vertex AI Studio](https://console.cloud.google.com/vertex-ai)
 2. Set the environment variable:
@@ -446,10 +489,10 @@ export GOOGLE_API_KEY="your-express-mode-api-key"
 
 ```yaml
 providers:
-  - vertex:gemini-3-flash-preview
+  - vertex:gemini-3.8-flash
 ```
 
-Choose a model from the [Express mode model list](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/overview#available_models_and_rate_limits).
+Model availability depends on your account. Google demonstrates Gemini 3.8 Flash with an Express Mode key for both APIs. [GenerateContent quickstart](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/express-mode/express-mode-api-quickstart#non-streaming-request) · [Interactions quickstart](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions/developer-guide#connect-api-key)
 
 Express mode benefits:
 
@@ -537,16 +580,15 @@ The following environment variables can be used to configure the Vertex AI provi
 
 †The Vertex chat provider applies model-specific defaults before authentication defaults.
 Gemini 3 chat models default to `global` with either OAuth or an API key. Choose a
-region supported by your model. Prediction-based text embeddings and Vertex Live
-default to `us-central1`. Gemini Embedding 2 defaults to `global`.
+region supported by your model. Voice dialogue on Vertex Live and prediction-based text embeddings default to `us-central1`. Speech transcription defaults to `global`. Gemini Embedding 2 defaults to `global`.
 
 ### Region Selection
 
 Different models are available in different regions. Common regions include:
 
-- `global` - Default for Gemini 3 chat models with either OAuth or API-key authentication. Supported by Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite
-- `us`, `eu` - Multi-region endpoints supported by Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite (10% pricing premium)
-- `us-central1` - Default for prediction-based text embeddings and Vertex Live; model availability varies
+- `global` - Default for Gemini 4 and Gemini 3 chat models with either OAuth or API-key authentication. Supported by Gemini 4 Carbon, 4 Neon, 4 Hydrogen, 4 Argon, 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite
+- `us`, `eu` - Multi-region endpoints supported by the same models
+- `us-central1` - Default for prediction-based text embeddings and Vertex Live voice dialogue; model availability varies
 - `us-east4` - Additional capacity
 - `us-east5` - Claude models available
 - `europe-west1` - EU region, Claude models available
@@ -569,7 +611,9 @@ providers:
 
 ### 1. Basic Setup
 
-The examples below use standard Vertex AI authentication with ADC or a service account. Set `expressMode: false` in the provider config if an API key is also available. For API-key authentication, follow the [Express mode quickstart](#option-5-express-mode-api-key-quick-start) and its supported-model list.
+Run `promptfoo init` and choose **Google Vertex AI** for a Gemini comparison. The starter sets `region: global` on the targets and the rubric grader. Remove any models your account cannot access from `providers`. If your account lacks Gemini 3.8 Flash, set `defaultTest.options.provider.id` to an available `vertex:` Gemini text model for grading.
+
+The examples below use standard Vertex AI authentication with ADC or a service account. Set `expressMode: false` in the provider config if an API key is also available. For API-key authentication, follow the [Express Mode quickstart](#option-5-express-mode-api-key-quick-start).
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -694,16 +738,10 @@ providers:
         maxOutputTokens: 1024
 
   # For Llama models
-  - id: vertex:llama-3.3-70b-instruct-maas
+  - id: vertex:llama-4-scout-17b-16e-instruct-maas
     config:
-      generationConfig:
-        temperature: 0.7
-        maxOutputTokens: 1024
-        extra_body:
-          google:
-            model_safety_settings:
-              enabled: true
-              llama_guard_settings: {}
+      region: us-east5
+      maxOutputTokens: 1024
 
   # For Claude models (set an enabled region, or `global` for Claude 5)
   - id: vertex:claude-sonnet-5
@@ -735,34 +773,21 @@ See [Google's SafetySetting API documentation](https://ai.google.dev/api/generat
 
 ### Llama Model Features
 
-- Support for text tasks with Llama 3.3 and text and vision tasks with all Llama 4 models
-- Built-in safety with Llama Guard for supported Llama 3 models (enabled by default)
-- Llama 4 models are available in `us-east5`; Llama 3 models are available in `us-central1`
-- Quota limits vary by model version
-- Requires specific endpoint format for API calls
-- Only supports unary (non-streaming) responses in promptfoo
+Promptfoo sends non-streaming chat requests to the Vertex OpenAI-compatible endpoint. Llama 4 Scout and Maverick support text and image input. Both use `us-east5` by default.
 
 #### Llama Model Considerations
 
-- **Regional Availability**: Llama 4 models use `us-east5`; Llama 3 models use `us-central1`
-- **Guard Integration**: Supported Llama 3 models use Llama Guard for content safety by default; Llama 4 models do not support it
-- **Specific Endpoint**: Uses a different API endpoint than other Vertex models
-- **Model Status**: Llama 4 Scout and Maverick are Generally Available (GA). Google [deprecated `llama-3.3-70b-instruct-maas`](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/open-models) on July 21, 2026 and schedules its retirement for October 21, 2026
-- **Vision Support**: All current Llama 4 models support image input
+Llama Guard settings apply only to older Llama models. Omit them for Llama 4. Google retired the hosted Llama 3.3 70B model. For self-deployment and migration details, see [Google's open-model lifecycle guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/open-models).
 
 ### Claude Model Features
 
-- Support for text, code, and analysis tasks
-- Tool use (function calling) capabilities
-- Available in multiple regions (us-east5, europe-west1, asia-southeast1) plus the `global` endpoint for the Claude 5 models and Opus 4.7/4.8
-- Fable/Mythos 5, Opus 5.5, Opus 5, Sonnet 5, and Opus 4.7/4.8: promptfoo automatically omits deprecated sampling parameters (`temperature`, `top_p`, `top_k`) and converts configured manual thinking (`type: enabled`) to adaptive thinking before forwarding the request to Vertex's `rawPredict` endpoint
-- Quota limits vary by model version (20-245 QPM)
+The Claude adapter sends non-streaming Messages requests to Vertex `rawPredict`. Use `systemInstruction` for a system message and `thinking` or `effort` where supported. `output_config` (or its `output_format` and `effort` aliases), `tools`, and `tool_choice` take the same values as the [Anthropic provider](./anthropic.md#tool-calling), and OpenAI Chat Completions function tools are converted. Structured output is returned as JSON text. A prompt's `config` overrides any of these. The [Google-managed Claude model guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude) lists features, endpoints, and quotas for each model.
 
 ## Advanced Usage
 
 ### Default Grading Provider
 
-When Google credentials are configured (and no OpenAI/Anthropic keys are present), Vertex AI becomes the default provider for:
+When Promptfoo reaches Vertex in default provider selection, it uses `VERTEX_API_KEY` for Express mode or Google Cloud Application Default Credentials. OpenAI, configured Azure text deployments, Anthropic, and AI Studio take priority. Vertex embeddings require Google Cloud credentials. An Express key enables the following text operations.
 
 - Model grading
 - Suggestions
@@ -784,6 +809,8 @@ defaultTest:
 ```
 
 ### Configuration Reference
+
+For a new Vertex Gemini target, the editor saves **Max Tokens** as `config.maxOutputTokens`. A nested `generationConfig.maxOutputTokens` overrides it. For a custom GenerateContent endpoint, enter the hostname in **API Host** (`config.apiHost`). Promptfoo appends the API path. Explicit Interactions targets accept a full `config.apiBaseUrl`.
 
 | Option                             | Description                                                        | Default                        |
 | ---------------------------------- | ------------------------------------------------------------------ | ------------------------------ |
@@ -812,7 +839,7 @@ defaultTest:
 | `expressMode`                      | Set to `false` to force OAuth/ADC even with API key                | auto (API key → `true`)        |
 | `streaming`                        | Use streaming API (`streamGenerateContent`)                        | `false`                        |
 
-‡The chat provider uses model-specific region defaults; Gemini 3 chat models use `global` with either authentication method. The `global` host is `aiplatform.googleapis.com`, including for Express mode. Regional overrides use `{region}-aiplatform.googleapis.com`; see [Region Selection](#region-selection) for multi-region hosts. Prediction-based text embeddings and Vertex Live default to `us-central1`. Gemini Embedding 2 defaults to `global`.
+‡The chat provider uses model-specific region defaults; Gemini 3 chat models use `global` with either authentication method. The `global` host is `aiplatform.googleapis.com`, including for Express mode. Regional overrides use `{region}-aiplatform.googleapis.com`; see [Region Selection](#region-selection) for multi-region hosts. Prediction-based text embeddings and Vertex Live voice dialogue default to `us-central1`. Speech transcription defaults to `global`. Gemini Embedding 2 defaults to `global`.
 
 :::note
 Not all models support all parameters. See [Google's documentation](https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/overview) for model-specific details.
@@ -833,6 +860,8 @@ Re-authenticate using:
 ```sh
 gcloud auth application-default login
 ```
+
+When diagnosing Application Default Credentials on Google Cloud, set `GOOGLE_SDK_NODE_LOGGING=gcp-metadata` to see metadata requests and responses at debug severity. For Google Auth requests and responses, use `GOOGLE_SDK_NODE_LOGGING=auth`. Both loggers can include access tokens in debug output. Redact credentials before sharing logs.
 
 ### Claude Model Access Errors
 
@@ -855,27 +884,7 @@ You need to:
    - Search for "Claude"
    - Click "Enable" on the specific Claude models you want to use
 
-2. Pick a supported region. Common choices:
-   - `us-east5` and `europe-west1` for Claude 3.x / 4.x models
-   - `global` for the global endpoint (the Claude 5 models, Opus 4.7/4.8, and other newer models with dynamic routing)
-   - US and EU multi-region endpoints where enabled
-
-Example configuration with correct region:
-
-```yaml
-providers:
-  - id: vertex:claude-opus-5
-    config:
-      region: global
-      anthropic_version: 'vertex-2023-10-16'
-      max_tokens: 1024
-
-  - id: vertex:claude-sonnet-4-5@20250929
-    config:
-      region: us-east5 # or europe-west1
-      anthropic_version: 'vertex-2023-10-16'
-      max_tokens: 1024
-```
+2. Check the model card for supported endpoints. Set `region: global` to use the global endpoint, `us` or `eu` for a supported multi-region endpoint, or the name of a supported single region. [Google-managed Claude endpoint types](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#global-multi-region-and-regional-endpoints)
 
 ## Model Features and Capabilities
 
@@ -1165,16 +1174,7 @@ providers:
           thinkingLevel: MINIMAL
 ```
 
-| Model                        | Tier       | Input / 1M | Output and reasoning / 1M | Cached input / 1M |
-| ---------------------------- | ---------- | ---------: | ------------------------: | ----------------: |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Standard   |      $0.75 |                     $3.75 |            $0.075 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Flex/Batch |     $0.375 |                    $1.875 |           $0.0375 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Priority   |      $1.35 |                     $6.75 |            $0.135 |
-| Gemini 3.5 Flash-Lite        | Standard   |      $0.30 |                     $2.50 |             $0.03 |
-| Gemini 3.5 Flash-Lite        | Flex/Batch |      $0.15 |                     $1.25 |            $0.015 |
-| Gemini 3.5 Flash-Lite        | Priority   |      $0.54 |                     $4.50 |            $0.054 |
-
-Gemini 3.8, 3.7, and 3.6 Flash rates above include introductory pricing through December 31, 2026; those rates double on January 1, 2027. Promptfoo applies that scheduled change automatically. All rates above are for `global`; multiply them by 1.1 for `us` or `eu`. Cache-storage and grounding-query charges are separate. See [Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing).
+See [Vertex AI pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing) for current charges.
 
 Promptfoo can reference an existing explicit Vertex cache with `passthrough`; cache creation and lifecycle management remain outside the provider:
 
@@ -1406,17 +1406,21 @@ Use `vertex:live:<model>` for Vertex's WebSocket-based Live API. This is separat
 
 ```yaml
 providers:
-  - id: vertex:live:gemini-live-2.5-flash-native-audio
+  - id: vertex:live:gemini-3.8-live
     config:
       projectId: my-project # Or set GOOGLE_CLOUD_PROJECT / VERTEX_PROJECT_ID
       region: us-central1 # Or set GOOGLE_CLOUD_LOCATION / VERTEX_REGION
 ```
 
-Authenticate with `gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or `config.credentials`. Live uses Google Cloud OAuth, not Gemini API keys or Vertex express-mode API keys. The project must have the Vertex AI API enabled and permission to use the selected model. The default location is `us-central1`; `apiVersion` accepts `v1` (default) or `v1beta1`.
+Authenticate with `gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or `config.credentials`. Live uses Google Cloud OAuth, not Gemini API keys or Vertex express-mode API keys. The project must have the Vertex AI API enabled and permission to use the selected model. For voice dialogue, the default location is `us-central1`. Use the [Gemini Live model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-live) to choose a supported region. The `apiVersion` option accepts `v1` (default) or `v1beta1`.
 
-The provider returns audio in `response.audio` and a transcript in `output.text`. It requests audio and output transcription by default; requesting `TEXT` also uses audio plus transcription and is billed at audio rates. Use `transform: output.text` on text assertions. It shares the [Google Live configuration options](/docs/providers/google#google-live-api) for speech, system instructions, function callbacks, and finite PCM audio input. Consecutive user messages in a JSON prompt run in the same Live session.
+For [Live Translate](/docs/providers/google#live-translate), use `vertex:live:gemini-4-live-translate` with Cloud credentials. It defaults to the global endpoint.
 
-The adapter also accepts `vertex:live:gemini-3.8-live` and `vertex:live:gemini-3.8-live-extended-thinking`, including the latter's `NON_BLOCKING` tools and `IDLE` completion handling. Google names Vertex in the [model card](https://deepmind.google/models/model-cards/gemini-3-8-audio/), but these models are not yet listed in the [Cloud Live model catalog](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/live-api#supported-models). Availability must be confirmed for your project and location; use `google:live:` for Gemini API access. A model-not-found or access-denied response is an error, not a fallback to another model or API.
+For voice dialogue, the provider returns audio in `response.audio` and a transcript in `output.text`. It requests audio and output transcription by default; requesting `TEXT` also uses audio plus transcription and is billed at audio rates. Use `transform: output.text` on text assertions. It shares the [Google Live configuration options](/docs/providers/google#google-live-api) for speech, system instructions, function callbacks, and finite PCM audio input. Consecutive user messages in a JSON prompt run in the same Live session.
+
+For speech-to-text evals, use `vertex:gemini-transcribe-1` for complete recordings or `vertex:live:gemini-transcribe-live-1` for raw 16-bit mono PCM at 8 or 16 kHz. Set `region: us` (default) or `region: eu` to override an incompatible environment setting. The older `vertex:gemini-3.5-transcribe` and `vertex:live:gemini-3.5-transcribe-live` default to the global endpoint.
+
+The Live provider exposes the final transcript in `output.text`. The file provider accepts `generationConfig.audioTranscriptionConfig` and retains returned word timing and speaker information in `metadata.audioTranscriptions`. [Vertex transcription model and API examples](https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1)
 
 See the [Vertex Live example](https://github.com/promptfoo/promptfoo/tree/main/examples/vertex-live) for a runnable transcript eval.
 
@@ -1426,6 +1430,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
+| OpenAI Responses         | ✅        | [OpenAI models](#openai-models-private-preview) enabled for your project                  |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |

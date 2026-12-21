@@ -9,7 +9,7 @@ import IconButton from '@mui/material/IconButton';
 import SvgIcon from '@mui/material/SvgIcon';
 import Typography from '@mui/material/Typography';
 
-const DISCORD_URL = 'https://discord.gg/promptfoo';
+const DISCORD_URL = 'https://discord.gg/gHPS9jjfbs';
 const GITHUB_URL = 'https://github.com/promptfoo/promptfoo';
 
 function DiscordIcon(props: React.ComponentProps<typeof SvgIcon>) {
@@ -20,12 +20,7 @@ function DiscordIcon(props: React.ComponentProps<typeof SvgIcon>) {
   );
 }
 
-interface PromoModalProps {
-  open: boolean;
-  onClose: () => void;
-}
-
-export function PromoModal({ open, onClose }: PromoModalProps) {
+export function PromoModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const handleDiscordClick = () => {
     window.open(DISCORD_URL, '_blank', 'noopener,noreferrer');
   };
@@ -83,12 +78,7 @@ export function PromoModal({ open, onClose }: PromoModalProps) {
         <IconButton
           onClick={onClose}
           size="small"
-          sx={{
-            color: '#fff',
-            '&:hover': {
-              backgroundColor: 'rgba(255, 255, 255, 0.15)',
-            },
-          }}
+          sx={{ color: '#fff', '&:hover': { backgroundColor: 'rgba(255, 255, 255, 0.15)' } }}
           aria-label="Close"
         >
           <CloseIcon />
@@ -151,10 +141,7 @@ export function PromoModal({ open, onClose }: PromoModalProps) {
                 title: 'Fork & Fix',
                 description: 'Bug fix, feature, docs — all contributions welcome.',
               },
-              {
-                title: 'Get Merged',
-                description: 'Work with maintainers to land your PR.',
-              },
+              { title: 'Get Merged', description: 'Work with maintainers to land your PR.' },
               {
                 title: 'Claim Perks',
                 description: "Drop your merged PR link in Discord #general. We'll DM you a code.",
@@ -270,9 +257,7 @@ export function PromoModal({ open, onClose }: PromoModalProps) {
             fontWeight: 600,
             fontSize: { xs: '0.8rem', sm: '0.875rem' },
             touchAction: 'manipulation',
-            '&:hover': {
-              backgroundColor: 'var(--ifm-color-primary-darkest)',
-            },
+            '&:hover': { backgroundColor: 'var(--ifm-color-primary-darkest)' },
           }}
         >
           Join Discord

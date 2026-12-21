@@ -81,9 +81,12 @@ Repeat indexes use separate cache entries; add `--no-cache` when every run must 
 
 ### Filtering Tests by Provider
 
-Control which providers run specific tests using the `providers` field. This allows you to run different test suites against different models in a single evaluation:
+Set `providers` on a test to select entries from the evaluation's provider list by label or ID. Use a label to distinguish configurations that share a model ID.
 
 ```yaml
+prompts:
+  - '{{question}}'
+
 providers:
   - id: openai:gpt-6-luna
     label: fast-model
@@ -91,7 +94,7 @@ providers:
     label: smart-model
 
 tests:
-  # Only run on fast-model
+  # Select by label
   - vars:
       question: 'What is 2 + 2?'
     providers:
@@ -100,24 +103,28 @@ tests:
       - type: equals
         value: '4'
 
-  # Only run on smart-model
+  # Select by configured ID
   - vars:
       question: 'Explain quantum entanglement'
     providers:
-      - smart-model
+      - openai:gpt-6-sol
     assert:
       - type: llm-rubric
         value: 'Provides accurate physics explanation'
 ```
 
-**Matching syntax:**
+A selector can match either the configured ID or the ID reported in results. For a suite that declares `providers: [meta:muse-spark-1.3]`, both `meta:muse-spark-1.3` and its expanded ID, `meta:responses:muse-spark-1.3`, select that entry.
 
-| Pattern            | Matches                                                               |
-| ------------------ | --------------------------------------------------------------------- |
-| `fast-model`       | Exact label match                                                     |
-| `openai:gpt-6-sol` | Exact provider ID match                                               |
-| `openai:*`         | Wildcard - any provider starting with `openai:`                       |
-| `openai`           | Legacy prefix - matches `openai:gpt-6-sol`, `openai:gpt-6-luna`, etc. |
+Each selector first matches labels and result IDs. If none match, promptfoo checks configured IDs. This also applies to wildcards and namespaces. For example, if one provider reports `openai:chat:gpt-4o` and another uses the same adapter with a custom ID of `external-vendor`, `openai:*` selects only the first provider. Add `external-vendor` to select both.
+
+For a saved target, use its `promptfoo://provider/<id>` reference. You can also reuse a suite provider as a grader by setting `assert[].provider` to its result ID, label, or declared path. Promptfoo checks those names in that order and reuses the matching provider’s settings. Give each configuration a unique label if several targets share a path.
+
+| Selector           | Matches                                                     |
+| ------------------ | ----------------------------------------------------------- |
+| `fast-model`       | The `fast-model` label                                      |
+| `openai:gpt-6-sol` | The `openai:gpt-6-sol` provider ID                          |
+| `openai:gpt-6-*`   | Labels or IDs that start with `openai:gpt-6-`               |
+| `openai`           | The exact name `openai` and names that start with `openai:` |
 
 **Apply to all tests using `defaultTest`:**
 
@@ -256,7 +263,7 @@ Variables are automatically mapped from column headers.
 
 ### Excel (XLSX/XLS) Support
 
-Excel files (.xlsx and .xls) are supported as an optional feature. To use Excel files:
+Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97–2003 workbook (`.xls`), open it in Excel or LibreOffice and save it as `.xlsx` before importing it.
 
 1. Install the `read-excel-file` package as a peer dependency:
 
@@ -273,6 +280,8 @@ Excel files (.xlsx and .xls) are supported as an optional feature. To use Excel 
 
 - `file://test_cases.xlsx#Sheet2` - Select sheet by name
 - `file://test_cases.xlsx#2` - Select sheet by 1-based index (2 = second sheet)
+
+The `#` after the workbook extension starts the sheet selector. For example, `file://cases#2.xlsx#Data#2026` selects the worksheet `Data#2026` in `cases#2.xlsx`.
 
 ```yaml title="promptfooconfig.yaml"
 # Use a specific sheet by name

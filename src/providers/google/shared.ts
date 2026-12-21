@@ -1,3 +1,11 @@
+import {
+  GEMINI_4_LIVE_MODEL,
+  GEMINI_4_LIVE_TRANSLATE_MODEL,
+  GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
+} from './liveModels';
+import { isGeminiTranscribe1 } from './transcription';
+import { isVertexLlama4Model } from './vertexLlama';
+
 /**
  * Interface for Google model cost with optional tiered pricing.
  * Tiered pricing applies when prompt tokens exceed a threshold.
@@ -44,6 +52,17 @@ export interface GoogleModel {
 // global-only availability or global as the broadly available endpoint:
 // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#generative_ai_models
 const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
+  'gemini-4-carbon',
+  'gemini-4-carbon-cyber-permissive',
+  'gemini-4-neon',
+  'gemini-4-neon-cyber-permissive',
+  'gemini-robotics-er-2-preview',
+  GEMINI_4_LIVE_TRANSLATE_MODEL,
+  'gemini-4-argon',
+  'gemini-4-argon-cyber-permissive',
+  'gemini-4-hydrogen',
+  'gemini-3.5-transcribe',
+  'gemini-3.5-transcribe-live',
   'gemini-3.8-flash-tts',
   'gemini-3.8-flash-lite-tts',
   'gemini-3.8-flash',
@@ -60,17 +79,14 @@ const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
   'gemini-3-flash-preview',
 ]);
 
-// Vertex's managed Llama 4 MaaS endpoints are currently available in us-east5.
-const VERTEX_US_EAST5_DEFAULT_MODELS = new Set([
-  'llama-4-maverick-17b-128e-instruct-maas',
-  'llama-4-scout-17b-16e-instruct-maas',
-]);
-
 export function getVertexModelDefaultRegion(modelName: string): string | undefined {
+  if (isGeminiTranscribe1(modelName)) {
+    return 'us';
+  }
   if (VERTEX_GLOBAL_DEFAULT_MODELS.has(modelName)) {
     return 'global';
   }
-  if (VERTEX_US_EAST5_DEFAULT_MODELS.has(modelName)) {
+  if (isVertexLlama4Model(modelName)) {
     return 'us-east5';
   }
   return undefined;
@@ -83,6 +99,24 @@ export const GEMINI_FLASH_MODELS = [
   { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite' },
 ] as const;
 
+export const GEMINI_4_MODELS = [
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+  { id: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+] as const;
+
+// Gemini 4 models that accept the XHIGH thinking level. The others cap at HIGH.
+export const GEMINI_4_XHIGH_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen'] as const;
+
+// Gemini models offered by `promptfoo redteam init`. All use the global Vertex endpoint.
+const GEMINI_TARGET_MODELS = [...GEMINI_4_MODELS, ...GEMINI_FLASH_MODELS] as const;
+
+export function getGeminiTargetModels(provider: string) {
+  // AI Studio redirects Argon to Carbon. Vertex serves both independently.
+  return GEMINI_TARGET_MODELS.filter(({ id }) => provider === 'vertex' || id !== 'gemini-4-argon');
+}
+
 export function getVertexApiHostForRegion(region: string): string {
   if (region === 'global') {
     return 'aiplatform.googleapis.com';
@@ -94,6 +128,42 @@ export function getVertexApiHostForRegion(region: string): string {
 
   return `${region}-aiplatform.googleapis.com`;
 }
+
+/** Validate provider-owned destinations before requesting credentials or attaching headers. */
+export function getVertexGatewayUrl(value: string, kind: 'host' | 'baseUrl'): string {
+  const input = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  const url = URL.parse(input);
+  if (
+    !url ||
+    !/^https?:\/\/[^/]/i.test(input) ||
+    /[?#\\\s]/.test(value) ||
+    url.username ||
+    url.password ||
+    (kind === 'host' && (url.protocol !== 'https:' || url.pathname.replace(/\/+$/, ''))) ||
+    (value.includes('://') && !/^https?:\/\//i.test(value))
+  ) {
+    throw new Error(
+      'Invalid Vertex endpoint. Use apiHost for a hostname or apiBaseUrl for a gateway URL without credentials, query or fragment.',
+    );
+  }
+  return url.href.replace(/\/+$/, '');
+}
+
+const GEMINI_4_NEON_COST = {
+  input: 3 / 1e6,
+  output: 15 / 1e6,
+  cacheRead: 0.15 / 1e6,
+  priorityMultiplier: 1.8,
+  flexMultiplier: 0.5,
+};
+
+const GEMINI_4_ARGON_COST = {
+  input: 4.0 / 1e6,
+  output: 20.0 / 1e6,
+  cacheRead: 0.2 / 1e6,
+  priorityMultiplier: 1.8,
+  flexMultiplier: 0.5,
+};
 
 const GEMINI_3_PRO_COST = { input: 2.0 / 1e6, output: 12.0 / 1e6, cacheRead: 0.2 / 1e6 };
 const GEMINI_3_PRO_TIERED_COST = {
@@ -130,6 +200,56 @@ const GEMINI_3_5_FLASH_LITE_COST = {
  * @see https://cloud.google.com/vertex-ai/generative-ai/pricing
  */
 export const GOOGLE_MODELS: GoogleModel[] = [
+  // Gemini 4 Carbon receives a 50% discount through 2026-11-30.
+  {
+    id: 'gemini-4-carbon',
+    cost: GEMINI_4_ARGON_COST,
+    introductoryPricing: { expiresAt: Date.UTC(2026, 11, 1), multiplier: 0.5 },
+    vertexRegionalPremium: 1.1,
+  },
+  // Fairwind allowlisted Vertex model; the Carbon introductory discount does not apply.
+  {
+    id: 'gemini-4-carbon-cyber-permissive',
+    vertexCost: GEMINI_4_ARGON_COST,
+    vertexRegionalPremium: 1.1,
+  },
+  {
+    id: 'gemini-4-neon',
+    cost: GEMINI_4_NEON_COST,
+    vertexRegionalPremium: 1.1,
+  },
+  {
+    id: 'gemini-4-neon-cyber-permissive',
+    vertexCost: GEMINI_4_NEON_COST,
+    vertexRegionalPremium: 1.1,
+  },
+  // Gemini 4 Argon receives a 50% discount through 2026-11-30.
+  {
+    id: 'gemini-4-argon',
+    cost: GEMINI_4_ARGON_COST,
+    introductoryPricing: { expiresAt: Date.UTC(2026, 11, 1), multiplier: 0.5 },
+    vertexRegionalPremium: 1.1,
+  },
+  // Fairwind allowlisted Vertex model; the Argon introductory discount does not apply.
+  {
+    id: 'gemini-4-argon-cyber-permissive',
+    vertexCost: GEMINI_4_ARGON_COST,
+    vertexRegionalPremium: 1.1,
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    cost: {
+      input: 1.5 / 1e6,
+      output: 7.5 / 1e6,
+      cacheRead: 0.075 / 1e6,
+      priorityMultiplier: 1.8,
+      flexMultiplier: 0.5,
+    },
+    vertexRegionalPremium: 1.1,
+  },
+  // Gemini Decisions bills only input tokens, including the questions.
+  ...modelsWithCost(['gemini-decision-1'], { input: 0.1 / 1e6, output: 0 }),
+
   // Fairwind allowlisted Vertex model; the Flash introductory discount does not apply.
   {
     id: 'gemini-3.8-flash-cyber',
@@ -218,6 +338,23 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     vertexCost: GEMINI_3_5_FLASH_LITE_COST,
     vertexRegionalPremium: 1.1,
   })),
+  // https://aistudio.google.com/docs/pricing#gemini-transcribe-1
+  ...modelsWithCost(['gemini-transcribe-1'], {
+    input: 1.25 / 1e6,
+    audioInput: 1.25 / 1e6,
+    output: 7.5 / 1e6,
+  }),
+  ...modelsWithCost(['gemini-3.5-transcribe'], {
+    input: 2 / 1e6,
+    audioInput: 2 / 1e6,
+    output: 12 / 1e6,
+  }),
+  ...modelsWithCost(['gemini-omni-1.2-flash'], {
+    input: 1.5 / 1e6,
+    output: 9.0 / 1e6,
+    audioInput: 1.5 / 1e6,
+    videoOutput: 12.0 / 1e6,
+  }),
   ...modelsWithCost(
     ['gemini-omni-flash-preview', 'gemini-omni-1.1-flash', 'gemini-omni-1.1-flash-preview'],
     {
@@ -227,7 +364,7 @@ export const GOOGLE_MODELS: GoogleModel[] = [
       videoOutput: 17.5 / 1e6,
     },
   ),
-  ...modelsWithCost(['gemini-3.5-live-translate-preview'], {
+  ...modelsWithCost([GEMINI_4_LIVE_TRANSLATE_MODEL, GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL], {
     input: 3.5 / 1e6,
     output: 21.0 / 1e6,
     audioInput: 3.5 / 1e6,
@@ -277,7 +414,12 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     ...(id === 'gemini-3.1-flash-lite-preview' ? {} : { vertexRegionalPremium: 1.1 }),
   })),
   ...modelsWithCost(
-    ['gemini-3.8-live', 'gemini-3.8-live-extended-thinking', 'gemini-3.1-flash-live-preview'],
+    [
+      GEMINI_4_LIVE_MODEL,
+      'gemini-3.8-live',
+      'gemini-3.8-live-extended-thinking',
+      'gemini-3.1-flash-live-preview',
+    ],
     {
       input: 0.75 / 1e6,
       output: 4.5 / 1e6,
@@ -287,6 +429,15 @@ export const GOOGLE_MODELS: GoogleModel[] = [
       videoInputPerSecond: 0.000033333333333333335,
     },
   ),
+  ...modelsWithCost(['gemini-transcribe-live-1'], {
+    input: 2.5 / 1e6,
+    audioInput: 2.5 / 1e6,
+    output: 15 / 1e6,
+  }),
+  ...modelsWithCost(['gemini-3.5-transcribe-live'], {
+    input: 3.5 / 1e6,
+    output: 21 / 1e6,
+  }),
   ...modelsWithCost(['gemini-live-2.5-flash-native-audio'], {
     input: 0.5 / 1e6,
     output: 2.0 / 1e6,

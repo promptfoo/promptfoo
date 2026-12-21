@@ -1,370 +1,162 @@
-import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { renderWithProviders } from '@app/utils/testutils';
-import {
-  deserializePolicyIdFromMetric,
-  formatPolicyIdentifierAsMetric,
-  isPolicyMetric,
-} from '@promptfoo/redteam/plugins/policy/utils';
-import { cleanup, screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import CustomMetrics from './CustomMetrics';
+import { useTableStore as store } from './store';
 
-// Mock the hooks that make API calls or use crypto
-vi.mock('./store', () => ({
-  useTableStore: vi.fn(() => ({
-    config: null,
-    filters: { values: {}, appliedCount: 0 },
-    addFilter: vi.fn(),
-  })),
-}));
+const filters = () => Object.values(store.getState().filters.values);
+const button = (name: string) => screen.getByRole('button', { name });
+beforeEach(() => {
+  store.setState(store.getInitialState(), true);
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    Response.json({ isEnabled: true, appUrl: 'https://example.org/cloud' }),
+  );
+});
+afterEach(() => vi.restoreAllMocks());
 
-vi.mock('../../../hooks/useCloudConfig', () => ({
-  default: vi.fn(() => ({
-    data: null,
-    isLoading: false,
-    error: null,
-  })),
-}));
+it('uses a positive total before count, otherwise displays the mean or the raw score', () => {
+  const lookup = {
+    weighted: 3,
+    mean: 5,
+    missing: -1.5,
+    zero: 0,
+    noCount: 10,
+    nullScore: null,
+    omitted: undefined,
+  } as unknown as Record<string, number>;
+  renderWithProviders(
+    <CustomMetrics
+      lookup={lookup}
+      counts={{ weighted: 9, mean: 2, noCount: 0 }}
+      metricTotals={{ weighted: 4, mean: 0, zero: 5 }}
+    />,
+  );
+  for (const [name, value] of Object.entries({
+    weighted: '75.00% (3.00/4.00)',
+    mean: '2.50 (5.00/2.00)',
+    missing: '-1.50',
+    zero: '0.00% (0.00/5.00)',
+    noCount: '10.00',
+    nullScore: '0',
+  })) {
+    expect(button('Filter by metric ' + name)).toHaveTextContent(value);
+  }
+  expect(
+    screen.queryByRole('button', { name: 'Filter by metric omitted' }),
+  ).not.toBeInTheDocument();
+});
 
-vi.mock('@app/hooks/useCustomPoliciesMap', () => ({
-  useCustomPoliciesMap: vi.fn(() => ({})),
-}));
+it('sorts the full metric list before limiting it and lets the caller override expansion', async () => {
+  const user = userEvent.setup();
+  const props = { lookup: { z: 1, b: 2, 'a/strategy': 3 }, truncationCount: 2 };
+  const list = () =>
+    screen
+      .getAllByRole('button', { name: /Filter by metric/ })
+      .map((el) => el.getAttribute('aria-label'));
+  const first = ['Filter by metric a/strategy', 'Filter by metric b'];
+  const { rerender } = renderWithProviders(<CustomMetrics {...props} />);
+  expect(list()).toEqual(first);
+  await user.click(button('Show more...'));
+  expect(list()).toEqual([...first, 'Filter by metric z']);
+  await user.click(button('Show less...'));
+  expect(list()).toEqual(first);
+  const onShowMore = vi.fn();
+  rerender(<CustomMetrics {...props} onShowMore={onShowMore} />);
+  await user.click(button('Show more...'));
+  expect(onShowMore).toHaveBeenCalledOnce();
+  expect(list()).toEqual(first);
+});
 
-vi.mock('@promptfoo/redteam/plugins/policy/utils', () => ({
-  isPolicyMetric: vi.fn(() => false),
-  deserializePolicyIdFromMetric: vi.fn(),
-  formatPolicyIdentifierAsMetric: vi.fn((name) => name),
-  determinePolicyTypeFromId: vi.fn(() => 'inline'),
-  makeCustomPolicyCloudUrl: vi.fn(),
-}));
+it('describes the filter on keyboard focus and applies the original metric key on activation', async () => {
+  const user = userEvent.setup();
+  renderWithProviders(<CustomMetrics lookup={{ 'metric/path': 2, recall: 1 }} />);
+  await user.tab();
+  expect(button('Filter by metric metric/path')).toHaveFocus();
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Click to filter by this metric');
+  await user.keyboard('{Enter}{Enter}');
+  await user.click(button('Filter by metric recall'));
+  expect(store.getState().filters.appliedCount).toBe(2);
+  expect(filters()).toMatchObject([
+    {
+      type: 'metric',
+      field: 'metric/path',
+      operator: 'is_defined',
+      value: '',
+      logicOperator: 'or',
+    },
+    { type: 'metric', field: 'recall', operator: 'is_defined', value: '', logicOperator: 'or' },
+  ]);
+});
 
-describe('CustomMetrics', () => {
-  afterEach(() => {
-    cleanup();
-  });
-
-  it('returns null when lookup is empty', () => {
-    const { container } = renderWithProviders(<CustomMetrics lookup={{}} />);
-    expect(container.firstChild).toBeNull();
-  });
-
-  it('renders without errors', () => {
-    const lookup = {
-      metric1: 10.5,
-      metric2: 20.75,
-      metric3: 30,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-    const customMetricsComponent = screen.getByText('metric1');
-    expect(customMetricsComponent).toBeInTheDocument();
-  });
-
-  it('renders a Box with class custom-metric-container and data-testid custom-metrics when metrics are present', () => {
-    const lookup = {
-      metric1: 10.5,
-      metric2: 20.75,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-
-    const container = screen.getByTestId('custom-metrics');
-    expect(container).toBeInTheDocument();
-    expect(container.classList.contains('custom-metric-container')).toBe(true);
-  });
-
-  it('displays metrics with simple scores', () => {
-    const lookup = {
-      metric1: 10.5,
-      metric2: 20.75,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('10.50');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('20.75');
-  });
-
-  it('displays metrics with counts', () => {
-    const lookup = {
-      metric1: 30,
-      metric2: 40,
-    };
-    const counts = {
-      metric1: 60,
-      metric2: 80,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} counts={counts} />);
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('0.50 (30.00/60.00)');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('0.50 (40.00/80.00)');
-  });
-
-  it('displays metrics with totals as percentages', () => {
-    const lookup = {
-      metric1: 30,
-      metric2: 40,
-    };
-    const metricTotals = {
-      metric1: 60,
-      metric2: 80,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} metricTotals={metricTotals} />);
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('50.00% (30.00/60.00)');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('50.00% (40.00/80.00)');
-  });
-
-  it('handles zero values correctly', () => {
-    const lookup = {
-      metric1: 0,
-      metric2: 0,
-    };
-
-    const { rerender } = renderWithProviders(<CustomMetrics lookup={lookup} />);
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('0.00');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('0.00');
-
-    rerender(
-      <CustomMetrics
-        lookup={lookup}
-        counts={{
-          metric1: 0,
-          metric2: 0,
-        }}
-      />,
-    );
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('0');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('0');
-
-    rerender(
-      <CustomMetrics
-        lookup={lookup}
-        metricTotals={{
-          metric1: 0,
-          metric2: 0,
-        }}
-      />,
-    );
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('0.00');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('0.00');
-  });
-
-  it('handles undefined or null scores correctly', () => {
-    const lookup = {
-      metric1: undefined as unknown as number,
-      metric2: null as unknown as number,
-      metric3: 0,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-
-    expect(screen.getByTestId('metric-value-metric3')).toHaveTextContent('0.00');
-
-    expect(screen.queryByTestId('metric-value-metric1')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('metric-value-metric2')).toHaveTextContent('0');
-  });
-
-  it('displays metric names correctly', () => {
-    const lookup = { 'test-metric': 10 };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-
-    expect(screen.getByTestId('metric-name-test-metric')).toHaveTextContent('test-metric');
-  });
-
-  it('shows a filter hint tooltip for metric pills', async () => {
-    const user = userEvent.setup();
-
-    renderWithProviders(<CustomMetrics lookup={{ metric1: 10 }} />);
-
-    await user.hover(screen.getByTestId('metric-name-metric1'));
-
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Click to filter by this metric');
-  });
-
-  it('exposes the filter hint from a keyboard-focusable metric control', async () => {
-    renderWithProviders(<CustomMetrics lookup={{ metric1: 10 }} />);
-
-    const metricButton = screen.getByRole('button', { name: 'Filter by metric metric1' });
-    metricButton.focus();
-
-    expect(metricButton).toHaveFocus();
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Click to filter by this metric');
-  });
-
-  it('keeps the clickable button as the chip child so the whole chip area filters', () => {
-    renderWithProviders(<CustomMetrics lookup={{ metric1: 10 }} />);
-
-    const chip = screen.getByTestId('metric-metric1');
-    const metricButton = screen.getByRole('button', { name: 'Filter by metric metric1' });
-
-    // The button must be a direct child of the chip so the chip has no
-    // non-clickable padding ring around the button.
-    expect(metricButton.parentElement).toBe(chip);
-    expect(metricButton).toHaveClass('metric-content');
-  });
-
-  it('keeps policy details alongside the filter hint tooltip', async () => {
-    const user = userEvent.setup();
-    const policyMetric = 'policy:policy-1';
-
-    vi.mocked(isPolicyMetric).mockReturnValueOnce(true);
-    vi.mocked(deserializePolicyIdFromMetric).mockReturnValueOnce('policy-1');
-    vi.mocked(formatPolicyIdentifierAsMetric).mockReturnValueOnce('Reusable policy');
-    vi.mocked(useCustomPoliciesMap).mockReturnValueOnce({
-      'policy-1': {
-        id: 'policy-1',
-        name: 'Reusable policy',
-        text: 'Must not expose sensitive data.',
+it('identifies legacy inline policies by the exact stored text hash', async () => {
+  const user = userEvent.setup();
+  const text = 'Record café visits.\nOnly with consent.';
+  store.setState({
+    config: {
+      redteam: {
+        plugins: [
+          { id: 'contracts', config: { policy: 'Unrelated' } },
+          { id: 'policy', config: { policy: 'Inline policy text' } },
+          { id: 'policy', config: { policy: text } },
+          { id: 'policy', config: { policy: text + ' ' } },
+          { id: 'policy', config: {} },
+        ],
+        strategies: [],
       },
-    });
-
-    renderWithProviders(<CustomMetrics lookup={{ [policyMetric]: 10 }} />);
-
-    await user.hover(screen.getByTestId(`metric-name-${policyMetric}`));
-
-    const tooltip = await screen.findByRole('tooltip');
-    expect(tooltip).toHaveTextContent('Reusable policy');
-    expect(tooltip).toHaveTextContent('Must not expose sensitive data.');
-    expect(tooltip).toHaveTextContent('Click to filter by this policy');
-    expect(
-      screen.getByRole('button', { name: 'Filter by policy Reusable policy' }),
-    ).toBeInTheDocument();
+    },
   });
-
-  it('handles sorting of metrics with special characters and unusual names', () => {
-    const lookup = {
-      '1. Metric': 1,
-      '!Metric': 2,
-      '#Metric': 3,
-      'Metric A': 4,
-      'Metric B': 5,
-      'metric-c': 6,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-
-    const metricNames = screen
-      .getAllByTestId(/^metric-name-/)
-      .map((element) => element.textContent);
-
-    expect(metricNames).toEqual([
-      '!Metric',
-      '#Metric',
-      '1. Metric',
-      'Metric A',
-      'Metric B',
-      'metric-c',
-    ]);
+  renderWithProviders(
+    <CustomMetrics
+      lookup={{
+        'PolicyViolation:714b5031e28d': 1,
+        'PolicyViolation:4dee24485e27': 1,
+        'PolicyViolation:36239a1fd9ce': 1,
+        PolicyViolation: 1,
+        'OtherPolicyViolation:abcdef123456': 1,
+        'Policy: Bank privacy': 1,
+      }}
+    />,
+  );
+  const pill = await screen.findByRole('button', {
+    name: 'Filter by policy Policy: Custom Policy 3',
   });
+  expect(button('Filter by policy Policy: Custom Policy 1')).toBeVisible();
+  expect(button('Filter by policy Policy: Custom Policy 2')).toBeVisible();
+  expect(button('Filter by policy PolicyViolation')).toBeVisible();
+  expect(button('Filter by metric OtherPolicyViolation:abcdef123456')).toBeVisible();
+  expect(button('Filter by metric Policy: Bank privacy')).toBeVisible();
+  await user.hover(pill);
+  const tooltip = await screen.findByRole('tooltip');
+  expect(within(tooltip).getByText(text + ' ', { normalizer: (value) => value })).toBeVisible();
+  expect(screen.queryByRole('link', { name: /View policy/ })).not.toBeInTheDocument();
+  await user.click(pill);
+  expect(filters()).toMatchObject([{ type: 'policy', value: '36239a1fd9ce' }]);
+});
 
-  it('sorts the full metric list before truncating visible metrics', async () => {
-    const user = userEvent.setup();
-    const lookup = {
-      zebra: 3,
-      alpha: 1,
-      beta: 2,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} truncationCount={2} />);
-
-    expect(screen.getAllByTestId(/^metric-name-/).map((element) => element.textContent)).toEqual([
-      'alpha',
-      'beta',
-    ]);
-    expect(screen.queryByTestId('metric-name-zebra')).not.toBeInTheDocument();
-
-    await user.click(screen.getByTestId('toggle-show-more'));
-
-    expect(screen.getAllByTestId(/^metric-name-/).map((element) => element.textContent)).toEqual([
-      'alpha',
-      'beta',
-      'zebra',
-    ]);
+it('shows the reusable policy with its strategy and filters by its stored id', async () => {
+  const user = userEvent.setup();
+  const id = '550e8400-e29b-41d4-a716-446655440000';
+  const policy = { id, name: 'Privacy', text: 'Protect customer details' };
+  store.setState({
+    config: { redteam: { plugins: [{ id: 'policy', config: { policy } }], strategies: [] } },
   });
-
-  it('handles missing metrics in counts/totals objects', () => {
-    const lookup = { metric1: 10, metric2: 20 };
-    const counts = { metric1: 20 };
-    const metricTotals = { metric2: 40 };
-
-    renderWithProviders(
-      <CustomMetrics lookup={lookup} counts={counts} metricTotals={metricTotals} />,
-    );
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('0.50 (10.00/20.00)');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('50.00% (20.00/40.00)');
+  renderWithProviders(<CustomMetrics lookup={{ ['PolicyViolation:' + id + '/retry/extra']: 1 }} />);
+  const pill = await screen.findByRole('button', {
+    name: 'Filter by policy Policy/retry: Privacy',
   });
-
-  it('should include a comment to fix the missing key prop warning', () => {
-    expect(true).toBe(true);
-  });
-
-  it('correctly handles undefined metric values in lookup', () => {
-    const lookupWithUndefined: Record<string, number | undefined> = {
-      metric1: 10,
-      metric2: undefined,
-    };
-
-    const lookup = Object.fromEntries(
-      Object.entries(lookupWithUndefined).filter(([, value]) => value !== undefined),
-    ) as Record<string, number>;
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-
-    expect(screen.getByTestId('metric-name-metric1')).toBeInTheDocument();
-    expect(screen.queryByTestId('metric-name-metric2')).not.toBeInTheDocument();
-  });
-
-  it('displays negative metric values correctly', () => {
-    const lookup = {
-      metric1: -10.5,
-      metric2: -20.75,
-    };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} />);
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('-10.50');
-    expect(screen.getByTestId('metric-value-metric2')).toHaveTextContent('-20.75');
-  });
-
-  it('renders a "Show more..." button when metrics exceed truncationCount and calls onShowMore when clicked', async () => {
-    const user = userEvent.setup();
-    const lookup = {
-      metric1: 1,
-      metric2: 2,
-      metric3: 3,
-      metric4: 4,
-      metric5: 5,
-      metric6: 6,
-      metric7: 7,
-      metric8: 8,
-      metric9: 9,
-      metric10: 10,
-      metric11: 11,
-    };
-    const onShowMore = vi.fn();
-
-    renderWithProviders(<CustomMetrics lookup={lookup} onShowMore={onShowMore} />);
-
-    const showMoreButton = screen.getByTestId('toggle-show-more');
-    await user.click(showMoreButton);
-
-    expect(onShowMore).toHaveBeenCalled();
-  });
-
-  it('displays 0 when counts contains a zero value for a metric', () => {
-    const lookup = { metric1: 10 };
-    const counts = { metric1: 0 };
-
-    renderWithProviders(<CustomMetrics lookup={lookup} counts={counts} />);
-
-    expect(screen.getByTestId('metric-value-metric1')).toHaveTextContent('10.00');
-  });
+  await user.hover(pill);
+  const tooltip = await screen.findByRole('tooltip');
+  expect(tooltip).toHaveTextContent(policy.text);
+  expect(tooltip).toHaveTextContent('Click to filter by this policy');
+  const links = await screen.findAllByRole('link', { name: /View policy/ });
+  expect(links[0]).toHaveAttribute(
+    'href',
+    'https://example.org/cloud/redteam/plugins/policies/' + id,
+  );
+  await user.click(pill);
+  expect(filters()).toMatchObject([
+    { type: 'policy', operator: 'equals', value: id, logicOperator: 'or' },
+  ]);
+  expect(filters()[0].field).toBeUndefined();
 });

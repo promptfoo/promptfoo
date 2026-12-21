@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'crypto';
 
 import Anthropic from '@anthropic-ai/sdk';
-import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
+import { context as otelContext, type Span } from '@opentelemetry/api';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
 import { resolveProviderApiKey } from '../credentials';
@@ -12,7 +14,7 @@ import {
   isCredentialExpired,
   loadClaudeCodeCredential,
 } from './claudeCodeAuth';
-import type { ClientOptions } from '@anthropic-ai/sdk';
+import type { ClientOptions, OpenTelemetryOptions } from '@anthropic-ai/sdk';
 import type { Cache } from 'cache-manager';
 
 import type { EnvOverrides } from '../../types/env';
@@ -109,6 +111,44 @@ function parseAnthropicCustomHeaders(value: string | undefined): Record<string, 
   return headers;
 }
 
+// Only W3C trace context, never baggage or another registered propagator's headers.
+const traceContextPropagator = new W3CTraceContextPropagator();
+
+/**
+ * The SDK client's `openTelemetry` option, with the SDK's own propagation off, and whether
+ * `traceRequestOptions` sends trace context instead. SDK spans are opt-in. The SDK reads its
+ * variables only from process.env, so `true` reads them through promptfoo's env layers.
+ */
+function resolveOpenTelemetry(option: AnthropicBaseOptions['openTelemetry'], env?: EnvOverrides) {
+  const read = (key: EnvVarKey) =>
+    (getProviderEnvString(env, key) ?? getEnvString(key))?.trim().toLowerCase();
+  let value: OpenTelemetryOptions | false | undefined;
+  if (option === true) {
+    const maxContentBytes = read('ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES');
+    value = {
+      traces: {
+        enabled: read('ANTHROPIC_OPEN_TELEMETRY') !== 'false',
+        contentMode:
+          read('ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE') === 'content'
+            ? 'content'
+            : 'metadata_only',
+        ...(maxContentBytes && /^\d+$/.test(maxContentBytes)
+          ? { maxContentBytes: Number(maxContentBytes) }
+          : {}),
+      },
+    };
+  } else if (option === false || (option && typeof option === 'object')) {
+    // The SDK reads a null `traces`, which YAML gives for a key with no children, as unset.
+    value = option as OpenTelemetryOptions | false;
+  }
+  return {
+    client: value ? { ...value, propagation: false } : (false as const),
+    propagate:
+      value !== false &&
+      (value?.propagation ?? read('ANTHROPIC_OPEN_TELEMETRY_PROPAGATION') !== 'false'),
+  };
+}
+
 function setCaseInsensitiveHeaderValue(
   headers: Record<string, string | null>,
   headerName: string,
@@ -177,6 +217,27 @@ export function hashAnthropicCacheValue(value: unknown): string {
     .digest('hex');
 }
 
+class PromptfooAnthropicClient extends Anthropic {
+  // Promptfoo resolves credentials itself. Bedrock authenticates only at dispatch.
+  protected override _shouldResolveDefaultCredentials(): boolean {
+    return false;
+  }
+
+  protected override async authHeaders(options: Parameters<Anthropic['authHeaders']>[0]) {
+    const headers = await super.authHeaders(options);
+    if (headers) {
+      // Existing evals and compatible gateways use the original Messages protocol.
+      // SDK default and per-request custom headers can still override this value.
+      headers.values.set('anthropic-version', '2023-06-01');
+      if (this.apiKey) {
+        headers.values.delete('authorization');
+        headers.values.set('x-api-key', this.apiKey);
+      }
+    }
+    return headers;
+  }
+}
+
 /**
  * Generic provider class for Anthropic APIs.
  *
@@ -222,6 +283,7 @@ export class AnthropicGenericProvider implements ApiProvider {
   claudeCodeCredential?: ClaudeCodeOAuthCredential;
   anthropic: Anthropic;
   label?: string;
+  private readonly propagateTrace: boolean;
   private readonly clientHasCustomHeaders: boolean;
   private readonly ephemeralCacheNamespace = randomUUID();
   private readonly ephemeralResponseCache = new Map<
@@ -311,11 +373,14 @@ export class AnthropicGenericProvider implements ApiProvider {
       setCaseInsensitiveHeaderValue(clientDefaultHeaders, 'authorization', `Bearer ${authToken}`);
     }
 
-    this.anthropic = new Anthropic(
+    const telemetry = resolveOpenTelemetry(this.config.openTelemetry, this.env);
+    this.propagateTrace = telemetry.propagate;
+    this.anthropic = new PromptfooAnthropicClient(
       this.buildAnthropicClientOptions({
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
         baseURL: this.getApiBaseUrl(),
+        openTelemetry: telemetry.client,
         ...(Object.keys(clientDefaultHeaders).length > 0
           ? { defaultHeaders: clientDefaultHeaders }
           : {}),
@@ -335,6 +400,39 @@ export class AnthropicGenericProvider implements ApiProvider {
     return options;
   }
 
+  /**
+   * Sends trace context once the request's headers are final, so headers set in any config layer
+   * win, and records the request ID before a stream is read or an error is thrown. The middleware
+   * runs inside the SDK's span when it records one, otherwise inside promptfoo's.
+   */
+  protected traceRequestOptions(
+    span: Span,
+    traced: boolean,
+  ): Pick<Anthropic.RequestOptions, 'middleware'> {
+    const inject = this.propagateTrace && (this.anthropic.openTelemetry?.traces.enabled || traced);
+    if (!inject && !span.isRecording()) {
+      return {};
+    }
+    return {
+      middleware: [
+        async (request, next) => {
+          const { headers } = request;
+          if (inject && !headers.has('traceparent') && !headers.has('tracestate')) {
+            traceContextPropagator.inject(otelContext.active(), headers, {
+              set: (carrier, key, value) => carrier.set(key, value),
+            });
+          }
+          const response = await next(request);
+          const requestId = response.headers.get('request-id');
+          if (requestId) {
+            span.setAttribute('anthropic.request.id', requestId);
+          }
+          return response;
+        },
+      ],
+    };
+  }
+
   id(): string {
     return `anthropic:${this.modelName}`;
   }
@@ -346,17 +444,12 @@ export class AnthropicGenericProvider implements ApiProvider {
   /**
    * Whether promptfoo's preflight check should require an API key before
    * dispatching requests to this provider. Returns `false` only for
-   * OAuth-capable subclasses (see {@link SUPPORTS_CLAUDE_CODE_OAUTH}) when
-   * the user has opted in via `apiKeyRequired: false`. All other subclasses
-   * keep the preflight check so missing-credential errors surface upfront
-   * rather than at per-request call time.
+   * providers that loaded a Claude Code OAuth credential. Opting in via
+   * `apiKeyRequired: false` alone does not guarantee that a credential was
+   * found, so missing-credential errors must still surface upfront.
    */
   requiresApiKey(): boolean {
-    const subclass = this.constructor as typeof AnthropicGenericProvider;
-    if (subclass.SUPPORTS_CLAUDE_CODE_OAUTH && this.config.apiKeyRequired === false) {
-      return false;
-    }
-    return true;
+    return !this.usingClaudeCodeOAuth;
   }
 
   getApiKey(): string | undefined {

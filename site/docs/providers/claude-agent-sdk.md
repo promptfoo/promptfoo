@@ -259,6 +259,8 @@ Control Claude Agent SDK's permissions for modifying files and running system co
 
 Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is omitted, including with SDK 0.3.286 and later. Set `permission_mode: auto` to opt into automatic permission classification.
 
+With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check is unavailable. If the SDK marks the turn as an error, Promptfoo returns a provider error and skips the response cache. Check `metadata.permissionDenials` for `auto_mode_unchecked` to see which calls could not be checked.
+
 | Mode                | Description                                                           |
 | ------------------- | --------------------------------------------------------------------- |
 | `default`           | Standard permissions                                                  |
@@ -389,6 +391,12 @@ providers:
 
       strict_mcp_config: true # Only use configured servers (true by default)
 ```
+
+Starting with SDK 0.3.333, Claude Code reads MCP server configuration over stdin by default.
+If you use `path_to_claude_code_executable` or `spawn_claude_code_process`, use Claude Code
+2.1.326 or newer with MCP servers, or switch to the bundled executable. Older versions fail at
+startup. Avoid `--sdk-url` with sensitive MCP settings because it forces the SDK to put server
+headers and environment variables on the command line, where other users may see them.
 
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`
@@ -678,10 +686,12 @@ providers:
           required: [analysis, confidence]
 ```
 
-When `output_format` is configured, the response will include structured output that conforms to the schema. The structured output is available in:
+When the SDK returns a value that conforms to `output_format`, Promptfoo exposes it in two response fields.
 
 - `output` - The parsed structured output (when available)
 - `metadata.structuredOutput` - The raw structured output value
+
+With SDK 0.3.302 and later, an API refusal that discards structured output produces a provider error. The provider response includes `error` and omits both `output` and `metadata.structuredOutput`.
 
 :::tip
 For evals that depend on parsing JSON from the model's reply, prefer `output_format` over asking for JSON in the prompt and then running `is-json` / `JSON.parse()`. Without it, Claude commonly wraps short JSON answers in Markdown fences or a leading sentence, which makes downstream parsers brittle. With it, the response arrives as a parsed object, so a JavaScript assertion can read fields directly.
@@ -793,6 +803,8 @@ Available sandbox options:
 | `ripgrep.command`                  | string   | Path to custom ripgrep executable                    |
 | `ripgrep.args`                     | string[] | Additional arguments for ripgrep                     |
 
+Starting with Claude Agent SDK 0.3.325, `autoAllowBashIfSandboxed` defaults to `false`. On macOS, Linux, and WSL, sandboxed Bash commands follow the normal permission flow by default.
+
 When `sandbox.enabled` is `true`, Claude Agent SDK defaults `failIfUnavailable` to `true`; set it to `false` only if you want the SDK to degrade gracefully when sandbox dependencies or platform support are missing.
 
 With Claude Agent SDK 0.3.296 or later, `sandbox` merges with an inline `settings.sandbox` object: explicit `sandbox` values take precedence, while deny and credential lists from both are combined. A `settings` file path cannot be combined with `sandbox`; use inline settings when configuring both.
@@ -840,7 +852,9 @@ providers:
       settings: /path/to/settings.json
 ```
 
-For embedders that derive lockdown configuration from an enterprise policy, use `managed_settings` to load policy-tier settings above user/project layers (so user/project settings cannot widen restrictions set here):
+Use `managed_settings` to pass restrictions from an embedding application to the SDK. If the machine already has an administrator policy, that policy controls whether the SDK merges restrictions from the application.
+
+Setting `disableAllHooks`, `disableSkillShellExecution`, `allowedHttpHookUrls`, or `httpHookAllowedEnvVars` in `managed_settings` requires SDK 0.3.309 or later in the 0.3.x series. With `disableAllHooks: true`, the SDK allows only administrator-managed hooks. The SDK accepts empty `allowedHttpHookUrls` and `httpHookAllowedEnvVars` lists, but they only restrict HTTP hooks when other settings sources have no entries for the same list.
 
 ```yaml
 providers:
@@ -962,6 +976,8 @@ providers:
 
 ### Subagent Limits
 
+With SDK 0.3.302 and later, agents with access to the Agent (Task) tool can fork the current conversation by default. To disable fork subagents for an eval, set `CLAUDE_CODE_FORK_SUBAGENT` to `'0'` in the provider's `config.env`.
+
 Claude Agent SDK 0.3.217 limits concurrent subagents to 20. Promptfoo preserves the previous maximum nesting depth of five; set either limit to a positive integer when your eval needs different behavior:
 
 ```yaml
@@ -973,6 +989,20 @@ providers:
 ```
 
 The options set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` for the SDK subprocess. Explicit typed options take precedence over `config.env` and provider environment overrides; those environment values still apply when the typed options are omitted.
+
+## Dynamic Workflows
+
+To evaluate [dynamic workflows](https://platform.claude.com/cookbook/claude-agent-sdk-08-dynamic-workflows), allow the `Workflow` tool and ask for a workflow in the prompt:
+
+```yaml
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      append_allowed_tools: [Workflow]
+      max_budget_usd: 1
+```
+
+A workflow runs in the background. When its completion starts a new turn of the main agent, the provider grades that turn's answer instead of the interim "workflow launched" message. This requires SDK 0.3.292 or later. A workflow can start several agents, so it uses more tokens.
 
 ## Handling AskUserQuestion Tool
 
@@ -1162,6 +1192,8 @@ providers:
 ## Token Usage
 
 With SDK 0.3.257 and newer, reported thinking tokens appear in `tokenUsage.completionDetails.reasoning`. They are already included in completion and total token counts. Sessions resumed from older SDK versions may report only a partial thinking-token count.
+
+With SDK 0.3.311 and newer, each model in `metadata.modelUsage` can report cache writes by lifetime in `cacheCreationEphemeral5mInputTokens` and `cacheCreationEphemeral1hInputTokens`. Both counts are included in `cacheCreationInputTokens`. Writes with an unknown lifetime appear only in the total.
 
 For resumed, continued, or forked sessions, `cost`, `tokenUsage`, and `metadata.modelUsage` cover only the current call, including subagents. Cumulative SDK totals remain in `raw`, `metadata.sessionCost`, and `metadata.sessionModelUsage`. Promptfoo captures a pre-prompt baseline using the SDK's experimental usage API. If that API is unavailable, times out, or a local command bypasses the prompt hook, the output is preserved but per-call accounting is omitted with a warning and `metadata.usageAccounting: 'unavailable'`; cost assertions then fail rather than treating unknown cost as zero.
 

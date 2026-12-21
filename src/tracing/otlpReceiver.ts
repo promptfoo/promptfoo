@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { AddressInfo } from 'node:net';
 
 import express from 'express';
 import logger from '../logger';
@@ -21,6 +22,7 @@ interface OTLPAttribute {
   key: string;
   value: {
     stringValue?: string;
+    bytesValue?: string;
     intValue?: string;
     doubleValue?: number;
     boolValue?: boolean;
@@ -28,6 +30,8 @@ interface OTLPAttribute {
     kvlistValue?: { values: OTLPAttribute[] };
   };
 }
+
+type TraceAttribute = OTLPAttribute | DecodedAttribute;
 
 interface OTLPSpan {
   traceId: string; // Base64 encoded
@@ -401,7 +405,7 @@ export class OTLPReceiver {
       next();
     });
 
-    // Keep parser selection dynamic so setAcceptFormats() still works on the singleton receiver.
+    // Select the parser for the formats accepted by this receiver.
     this.app.use(
       '/v1/traces',
       express.json({
@@ -517,7 +521,7 @@ export class OTLPReceiver {
         status: 'running',
         uptime: process.uptime(),
         timestamp: new Date().toISOString(),
-        port: this.port || 4318,
+        port: this.port,
       });
     });
 
@@ -539,7 +543,6 @@ export class OTLPReceiver {
   private async parseIncomingRequest(format: OTLPFormat, body: unknown): Promise<ParsedTrace[]> {
     if (format === 'json') {
       logger.debug('[OtlpReceiver] Parsing OTLP JSON request');
-      logger.debug(`[OtlpReceiver] Request body: ${JSON.stringify(body).substring(0, 500)}...`);
       return this.parseOTLPJSONRequest(body as OTLPTraceRequest);
     }
 
@@ -681,9 +684,7 @@ export class OTLPReceiver {
           const parentSpanId = span.parentSpanId
             ? this.convertId(span.parentSpanId, 16)
             : undefined;
-          logger.debug(
-            `[OtlpReceiver] Processing span: ${span.name} (${spanId}) in trace ${traceId}`,
-          );
+          logger.debug(`[OtlpReceiver] Processing span ${spanId} in trace ${traceId}`);
 
           // Parse attributes
           const spanKindName = SPAN_KIND_MAP[span.kind] ?? 'unspecified';
@@ -840,7 +841,7 @@ export class OTLPReceiver {
   }
 
   private parseDecodedResourceSpan(resourceSpan: DecodedResourceSpans): ParsedTrace[] {
-    const resourceAttributes = this.parseDecodedAttributes(resourceSpan.resource?.attributes);
+    const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes, 'protobuf');
     logger.debug(
       `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes from protobuf`,
     );
@@ -861,9 +862,7 @@ export class OTLPReceiver {
     const spanId = bytesToHex(span.spanId, 16);
     const parentSpanId = span.parentSpanId?.length ? bytesToHex(span.parentSpanId, 16) : undefined;
 
-    logger.debug(
-      `[OtlpReceiver] Processing protobuf span: ${span.name} (${spanId}) in trace ${traceId}`,
-    );
+    logger.debug(`[OtlpReceiver] Processing protobuf span ${spanId} in trace ${traceId}`);
 
     const spanKindCode = span.kind ?? 0;
     const spanKindName = SPAN_KIND_MAP[spanKindCode] ?? 'unspecified';
@@ -878,7 +877,7 @@ export class OTLPReceiver {
         endTime: this.toMilliseconds(span.endTimeUnixNano),
         attributes: {
           ...resourceAttributes,
-          ...this.parseDecodedAttributes(span.attributes),
+          ...this.parseAttributes(span.attributes, 'protobuf'),
           'otel.scope.name': scopeSpan.scope?.name,
           'otel.scope.version': scopeSpan.scope?.version,
           'otel.span.kind': spanKindName,
@@ -890,7 +889,10 @@ export class OTLPReceiver {
     };
   }
 
-  private parseDecodedAttributes(attributes?: DecodedAttribute[]): Record<string, any> {
+  private parseAttributes(
+    attributes: TraceAttribute[] | undefined,
+    format: OTLPFormat = 'json',
+  ): Record<string, any> {
     if (!attributes) {
       return {};
     }
@@ -898,7 +900,7 @@ export class OTLPReceiver {
     const result: Record<string, any> = {};
 
     for (const attr of attributes) {
-      const value = this.parseDecodedAttributeValue(attr.value);
+      const value = this.parseAttributeValue(attr.value, format);
       if (value !== undefined) {
         result[attr.key] = value;
       }
@@ -907,58 +909,18 @@ export class OTLPReceiver {
     return result;
   }
 
-  private parseDecodedAttributeValue(value: DecodedAttribute['value']): any {
-    if (!value) {
+  private parseAttributeValue(
+    value: TraceAttribute['value'],
+    format: OTLPFormat = 'json',
+  ): unknown {
+    if (format === 'protobuf' && !value) {
       return undefined;
     }
     if (value.stringValue !== undefined) {
       return value.stringValue;
     }
-    if (value.intValue !== undefined) {
-      return typeof value.intValue === 'number' ? value.intValue : Number(value.intValue);
-    }
-    if (value.doubleValue !== undefined) {
-      return value.doubleValue;
-    }
-    if (value.boolValue !== undefined) {
-      return value.boolValue;
-    }
-    if (value.bytesValue !== undefined) {
-      return Buffer.from(value.bytesValue).toString('base64');
-    }
-    if (value.arrayValue?.values) {
-      return value.arrayValue.values.map((v) => this.parseDecodedAttributeValue(v));
-    }
-    if (value.kvlistValue?.values) {
-      const kvMap: Record<string, any> = {};
-      for (const kv of value.kvlistValue.values) {
-        kvMap[kv.key] = this.parseDecodedAttributeValue(kv.value);
-      }
-      return kvMap;
-    }
-    return undefined;
-  }
-
-  private parseAttributes(attributes?: OTLPAttribute[]): Record<string, any> {
-    if (!attributes) {
-      return {};
-    }
-
-    const result: Record<string, any> = {};
-
-    for (const attr of attributes) {
-      const value = this.parseAttributeValue(attr.value);
-      if (value !== undefined) {
-        result[attr.key] = value;
-      }
-    }
-
-    return result;
-  }
-
-  private parseAttributeValue(value: OTLPAttribute['value']): any {
-    if (value.stringValue !== undefined) {
-      return value.stringValue;
+    if (format === 'json' && typeof value.bytesValue === 'string') {
+      return value.bytesValue;
     }
     if (value.intValue !== undefined) {
       return Number(value.intValue);
@@ -969,17 +931,21 @@ export class OTLPReceiver {
     if (value.boolValue !== undefined) {
       return value.boolValue;
     }
+    if (format === 'protobuf' && value.bytesValue instanceof Uint8Array) {
+      return Buffer.from(value.bytesValue).toString('base64');
+    }
     if (value.arrayValue?.values) {
-      return value.arrayValue.values.map((v) => this.parseAttributeValue(v));
+      return value.arrayValue.values.map((v) => this.parseAttributeValue(v, format));
     }
     if (value.kvlistValue?.values) {
       const kvMap: Record<string, any> = {};
       for (const kv of value.kvlistValue.values) {
-        kvMap[kv.key] = this.parseAttributeValue(kv.value);
+        kvMap[kv.key] = this.parseAttributeValue(kv.value, format);
       }
       return kvMap;
     }
-    return undefined;
+    // OTLP represents a null AnyValue with an empty message.
+    return Object.keys(value).length === 0 ? null : undefined;
   }
 
   private convertId(id: string, expectedHexLength: number): string {
@@ -1022,32 +988,18 @@ export class OTLPReceiver {
     }
   }
 
-  listen(port: number = 4318, host: string = '127.0.0.1'): Promise<void> {
-    this.port = port;
-    logger.debug(`[OtlpReceiver] Starting receiver on ${host}:${port}`);
-
+  /** Bind a TCP receiver and return its assigned port. */
+  listen(port: number = 4318, host: string = '127.0.0.1'): Promise<number> {
     return new Promise((resolve, reject) => {
-      let settled = false;
-      const server = this.app.listen(port, host, () => {
-        // Express invokes this callback even when the bind fails (e.g. EADDRINUSE), with
-        // `server.listening === false`. Only resolve once the socket is truly bound; otherwise
-        // let the 'error' handler reject so `failOnReceiverStartFailure` startup actually fails.
-        if (settled || !server.listening) {
-          return;
-        }
-        settled = true;
-        logger.info(`[OtlpReceiver] Listening on http://${host}:${port}`);
-        logger.debug('[OtlpReceiver] Receiver fully initialized and ready to accept traces');
-        resolve();
-      });
+      const server = this.app.listen(port, host);
       this.server = server;
-
+      server.once('listening', () => {
+        this.port = (server.address() as AddressInfo).port;
+        logger.info(`[OtlpReceiver] Listening on http://${host}:${this.port}`);
+        resolve(this.port);
+      });
       server.on('error', (error: Error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        logger.error(`[OtlpReceiver] Failed to start: ${error}`);
+        logger.error(`[OtlpReceiver] Receiver error: ${error}`);
         reject(error);
       });
     });
@@ -1073,10 +1025,6 @@ export class OTLPReceiver {
     return this.app;
   }
 
-  setAcceptFormats(acceptFormats?: OTLPFormat[]): void {
-    this.acceptFormats = normalizeAcceptFormats(acceptFormats);
-  }
-
   private toMilliseconds(
     value: DecodedSpan['startTimeUnixNano'] | DecodedSpan['endTimeUnixNano'],
   ): number | undefined {
@@ -1087,21 +1035,10 @@ export class OTLPReceiver {
   }
 }
 
-// Singleton instance
+// Singleton instance and its pending or completed startup.
 let otlpReceiver: OTLPReceiver | null = null;
-
-function getOTLPReceiver(options?: OTLPReceiverOptions): OTLPReceiver {
-  if (otlpReceiver) {
-    otlpReceiver.setAcceptFormats(options?.acceptFormats);
-    otlpReceiver.setCommandToolNames(options?.commandToolNames);
-    otlpReceiver.setRedactAttributes(options?.redactAttributes);
-    otlpReceiver.registerTracePolicy(options?.tracePolicy);
-    return otlpReceiver;
-  }
-
-  otlpReceiver = new OTLPReceiver(options);
-  return otlpReceiver;
-}
+let otlpReceiverStartPromise: Promise<number> | null = null;
+let otlpReceiverStopPromise: Promise<void> | null = null;
 
 export async function startOTLPReceiver(
   port?: number,
@@ -1112,15 +1049,28 @@ export async function startOTLPReceiver(
     redactAttributes?: string[];
     tracePolicy?: OTLPReceiverTracePolicy;
   },
-): Promise<void> {
+): Promise<number> {
   logger.debug('[OtlpReceiver] Starting receiver through startOTLPReceiver function');
-  const receiver = getOTLPReceiver({ acceptFormats, ...extra });
+  while (otlpReceiverStopPromise) {
+    await otlpReceiverStopPromise;
+  }
+  if (otlpReceiver && otlpReceiverStartPromise) {
+    // A later caller can add its evaluation policy without changing the active endpoint
+    // or the fallback policy used for traces with no registered evaluation.
+    otlpReceiver.registerTracePolicy(extra?.tracePolicy);
+    return otlpReceiverStartPromise;
+  }
+
+  const receiver = new OTLPReceiver({ acceptFormats, ...extra });
+  otlpReceiver = receiver;
   try {
-    await receiver.listen(port, host);
+    otlpReceiverStartPromise = receiver.listen(port, host);
+    return await otlpReceiverStartPromise;
   } catch (error) {
     // A receiver that never bound must not dictate options for a later retry.
     if (otlpReceiver === receiver) {
       otlpReceiver = null;
+      otlpReceiverStartPromise = null;
     }
     throw error;
   }
@@ -1136,8 +1086,27 @@ export function deregisterOTLPReceiverTracePolicy(evaluationId?: string): void {
 
 export async function stopOTLPReceiver(): Promise<void> {
   logger.debug('[OtlpReceiver] Stopping receiver through stopOTLPReceiver function');
-  if (otlpReceiver) {
-    await otlpReceiver.stop();
-    otlpReceiver = null;
+  while (otlpReceiverStopPromise) {
+    await otlpReceiverStopPromise;
+  }
+  const receiver = otlpReceiver;
+  const startPromise = otlpReceiverStartPromise;
+  if (!receiver) {
+    return;
+  }
+
+  const stopPromise = (async () => {
+    await startPromise?.catch(() => undefined);
+    await receiver.stop();
+    if (otlpReceiver === receiver) {
+      otlpReceiver = null;
+      otlpReceiverStartPromise = null;
+    }
+  })();
+  otlpReceiverStopPromise = stopPromise;
+  try {
+    await stopPromise;
+  } finally {
+    otlpReceiverStopPromise = null;
   }
 }

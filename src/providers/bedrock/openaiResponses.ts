@@ -1,15 +1,22 @@
 import logger from '../../logger';
+import { getBedrockBillingEndpoint } from '../openai/billing';
 import { OpenAiResponsesProvider } from '../openai/responses';
 import {
+  assertBedrockHttpConfig,
   getBedrockMantleOrigin,
   resolveBedrockMantleApiKey,
   resolveBedrockMantleRegion,
 } from './mantle';
+import {
+  BEDROCK_OPENAI_MANTLE_REGIONS,
+  getBedrockCapabilityModelName,
+  getBedrockMantleBillingModelName,
+} from './openaiModels';
 import { getBedrockPricing } from './pricing';
 import {
+  getBedrockModelRouteError,
   isBedrockGptOssResponsesModel,
   isBedrockGrokModel,
-  isBedrockMantleResponsesModel,
   isBedrockOpenAiResponsesModel,
 } from './routing';
 import { BedrockTokenProvider } from './tokenProvider';
@@ -17,23 +24,13 @@ import { BedrockTokenProvider } from './tokenProvider';
 import type {
   CallApiContextParams,
   CallApiOptionsParams,
+  ProviderOptions,
   ProviderResponse,
-} from '../../types/index';
-import type { ProviderOptions } from '../../types/providers';
+} from '../../types/providers';
 import type { OpenAiCompletionOptions } from '../openai/types';
 
 type BedrockOpenAiResponsesBodyContext = Parameters<OpenAiResponsesProvider['getOpenAiBody']>[1];
 type BedrockOpenAiResponsesCallApiOptions = Parameters<OpenAiResponsesProvider['getOpenAiBody']>[2];
-
-/**
- * Route bare OpenAI frontier model IDs on Bedrock to the regional Mantle Responses API:
- *
- *   https://bedrock-mantle.<region>.api.aws/openai/v1/responses
- *
- * GPT-5.6 also supports Runtime Converse with inference profile IDs and Mantle Chat
- * Completions through their explicit selectors; those use separate adapters.
- * Open-weight `gpt-oss` models can use the standard InvokeModel path.
- */
 
 /**
  * Default region for OpenAI frontier models on Bedrock when none is configured, unless
@@ -44,29 +41,6 @@ export const DEFAULT_BEDROCK_OPENAI_REGION = 'us-east-2';
 /** Default region for standard mantle Responses models such as GPT OSS. */
 export const DEFAULT_BEDROCK_MANTLE_RESPONSES_REGION = 'us-east-1';
 
-/**
- * Mantle Regions that serve each OpenAI frontier model: the regional Mantle catalogs
- * (`GET /v1/models`, verified 2026-09-24) plus the GovCloud Regions from the AWS model cards.
- * AWS changes availability independently of promptfoo, so this table only picks the default
- * Region and explains Mantle 404s; configured Regions are always used as given.
- */
-const BEDROCK_OPENAI_MANTLE_REGIONS = new Map<string, readonly string[]>([
-  ['openai.gpt-6-astra', ['us-west-2']],
-  ['openai.gpt-6-sol', ['us-east-1']],
-  ['openai.gpt-6-luna', ['us-east-1']],
-  ['openai.gpt-5.6-sol', ['us-east-1', 'us-east-2']],
-  [
-    'openai.gpt-5.6-terra',
-    ['us-east-1', 'us-east-2', 'us-west-2', 'us-gov-west-1', 'us-gov-east-1'],
-  ],
-  [
-    'openai.gpt-5.6-luna',
-    ['us-east-1', 'us-east-2', 'us-west-2', 'us-gov-west-1', 'us-gov-east-1'],
-  ],
-  ['openai.gpt-5.5', ['us-east-1', 'us-east-2']],
-  ['openai.gpt-5.4', ['us-east-1', 'us-east-2', 'us-west-2']],
-]);
-
 function getDefaultBedrockOpenAiRegion(modelName: string): string {
   const regions = BEDROCK_OPENAI_MANTLE_REGIONS.get(modelName);
   return !regions || regions.includes(DEFAULT_BEDROCK_OPENAI_REGION)
@@ -75,7 +49,8 @@ function getDefaultBedrockOpenAiRegion(modelName: string): string {
 }
 
 function getMantleEndpointRegion(url: URL): string | undefined {
-  return /^bedrock-mantle\.([a-z0-9-]+)\.api\.aws$/.exec(url.hostname)?.[1];
+  const endpoint = getBedrockBillingEndpoint(url.hostname);
+  return endpoint?.service === 'mantle' ? endpoint.region : undefined;
 }
 
 function getMantleRegionHint(
@@ -126,8 +101,7 @@ export function getBedrockMantleResponsesBaseUrl(region: string): string {
  * Without this, GPT-5 controls (reasoning effort, verbosity) would be dropped and a
  * `temperature` default wrongly applied. We strip the prefix for those capability/billing
  * checks while still sending the real `openai.gpt-5.6-sol` id as the request `model` — Bedrock
- * uses OpenAI regional-processing rates in commercial regions, with a further GovCloud
- * adjustment for GPT-5.6 Terra/Luna.
+ * publishes its own regional pricing for GPT-5.6 models.
  */
 export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
   private readonly bedrockTokenProvider: BedrockTokenProvider;
@@ -137,8 +111,9 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
 
   constructor(
     modelName: string,
-    providerOptions: ProviderOptions & { bedrockRegion?: string; id?: string } = {},
+    providerOptions: ProviderOptions & { bedrockRegion?: string } = {},
   ) {
+    assertBedrockHttpConfig(providerOptions.config);
     super(modelName, providerOptions);
     const config = providerOptions.config ?? {};
     const region =
@@ -154,7 +129,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
       );
     this.bedrockRegion = region;
     this.hasExplicitApiBaseUrl = Boolean(config.apiBaseUrl);
-    // Direct construction must be as isolated from ambient OpenAI endpoints as the factory.
+    // Keep requests isolated from ambient OpenAI endpoints.
     this.config = {
       ...this.config,
       apiBaseUrl: getBedrockResponsesBaseUrl(modelName, region, config.apiBaseUrl),
@@ -179,7 +154,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
   }
 
   protected normalizeCapabilityModelName(modelName: string): string {
-    return modelName.replace(/^openai\./, '');
+    return getBedrockCapabilityModelName(modelName);
   }
 
   protected override getGenAISystem(): string {
@@ -206,13 +181,9 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
    */
   protected getBillingModelName(config: OpenAiCompletionOptions): string {
     const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
-    const modelName =
-      typeof passthroughModel === 'string'
-        ? this.normalizeCapabilityModelName(passthroughModel)
-        : this.getCapabilityModelName();
-    return /^gpt-5\.6(?:-|$)/.test(modelName) || modelName === 'grok-4.3'
-      ? `bedrock:${modelName}`
-      : modelName;
+    return getBedrockMantleBillingModelName(
+      typeof passthroughModel === 'string' ? passthroughModel : this.modelName,
+    );
   }
 
   /**
@@ -231,12 +202,29 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
     return typeof model === 'string' ? model : this.modelName;
   }
 
+  protected usesRuntimeApi(): boolean {
+    return false;
+  }
+
   async getOpenAiBody(
     prompt: string,
     context?: BedrockOpenAiResponsesBodyContext,
     callApiOptions?: BedrockOpenAiResponsesCallApiOptions,
   ) {
     const model = this.getRequestModelName(context);
+    const config = { ...this.config, ...context?.prompt?.config };
+    if (config.serviceTier !== undefined || config.passthrough?.serviceTier !== undefined) {
+      throw new Error(
+        'Amazon Bedrock Responses uses service_tier. Replace serviceTier with service_tier to select an inference tier.',
+      );
+    }
+    const modelError = getBedrockModelRouteError('responses', model);
+    if (modelError && getMantleEndpointRegion(new URL(this.getApiUrl()))) {
+      throw new Error(modelError);
+    }
+    if (this.usesRuntimeApi()) {
+      return super.getOpenAiBody(prompt, context, callApiOptions);
+    }
     if (
       isBedrockOpenAiResponsesModel(model) !== isBedrockOpenAiResponsesModel(this.modelName) ||
       isBedrockGrokModel(model) !== isBedrockGrokModel(this.modelName) ||
@@ -264,10 +252,27 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
       delete (result.body as Record<string, unknown>).service_tier;
       return result;
     }
+    const ultrafastInUsEast1 = model === 'openai.gpt-6-astra' || model === 'openai.gpt-6.1-sol';
+    const supportsUltrafast = ultrafastInUsEast1 || model === 'openai.gpt-6.2-astra';
+    if (serviceTier === 'ultrafast' && supportsUltrafast) {
+      const region = getMantleEndpointRegion(new URL(this.getApiUrl())) ?? this.bedrockRegion;
+      if (ultrafastInUsEast1 && region !== 'us-east-1') {
+        throw new Error(
+          `Amazon Bedrock Mantle serves ${model} Ultrafast in us-east-1. Select the us-east-1 endpoint or use the default service tier.`,
+        );
+      }
+      return result;
+    }
+    if (
+      isBedrockGptOssResponsesModel(model) &&
+      (serviceTier === 'flex' || serviceTier === 'priority')
+    ) {
+      return result;
+    }
     if (serviceTier !== undefined && serviceTier !== 'default') {
       throw new Error(
-        `Amazon Bedrock model "${model}" supports only the standard inference tier; ` +
-          `received "${serviceTier}". Remove service_tier/serviceTier or set service_tier to "default".`,
+        `Amazon Bedrock model "${model}" does not support the requested service tier through this adapter; ` +
+          `received "${serviceTier}". Remove service_tier or set service_tier to ${supportsUltrafast ? '"default" or "ultrafast"' : '"default"'}.`,
       );
     }
     return result;
@@ -278,6 +283,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    assertBedrockHttpConfig(this.config, context?.prompt?.config);
     const result = await super.callApi(prompt, context, callApiOptions);
     // Mantle reports an unavailable Region as "model does not exist" (HTTP 404).
     if (result.metadata?.http?.status !== 404 || typeof result.error !== 'string') {
@@ -314,24 +320,9 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
   }
 }
 
-/**
- * Responses provider for xAI Grok on Bedrock (`xai.grok-4.3`). Shares the mantle Responses
- * transport with the OpenAI frontier provider, but Grok has its own request semantics:
- *
- * - The capability/billing name strips the `xai.` prefix (→ `grok-4.3`).
- * - Grok is reasoning-first with a configurable `reasoning.effort`, so promptfoo forwards
- *   `reasoning` / `reasoning_effort`. Grok also accepts explicit `temperature` and `top_p`; only
- *   the inherited OpenAI Responses temperature default is omitted when the caller does not set
- *   one.
- *
- * Grok billing uses AWS's Bedrock-specific rates rather than the direct xAI rate table.
- */
-export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider {
-  protected normalizeCapabilityModelName(modelName: string): string {
-    return modelName.replace(/^xai\./, '');
-  }
-
-  protected isReasoningModel(): boolean {
+/** Both GPT OSS and Grok accept temperature and top_p alongside reasoning effort on Mantle. */
+abstract class BedrockReasoningResponsesProvider extends BedrockOpenAiResponsesProvider {
+  protected override isReasoningModel(): boolean {
     return true;
   }
 
@@ -339,7 +330,7 @@ export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider
     return true;
   }
 
-  protected supportsTemperature(): boolean {
+  protected override supportsTemperature(): boolean {
     return true;
   }
 
@@ -353,7 +344,6 @@ export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider
     callApiOptions?: BedrockOpenAiResponsesCallApiOptions,
   ) {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-    // The base provider omits top_p for active reasoning, but Grok accepts an explicit value.
     if (result.config.top_p !== undefined && result.body.top_p === undefined) {
       result.body.top_p = result.config.top_p;
     }
@@ -361,15 +351,13 @@ export class BedrockGrokResponsesProvider extends BedrockOpenAiResponsesProvider
   }
 }
 
-/**
- * Responses provider for open-weight GPT OSS models on Bedrock mantle.
- *
- * These models use the standard /v1/responses mantle path and the shorter mantle model ids
- * (openai.gpt-oss-120b, not the InvokeModel id openai.gpt-oss-120b-1:0). GPT OSS accepts
- * reasoning effort plus explicit temperature/top_p, so preserve those controls while still
- * sending the real Bedrock model id.
- */
-export class BedrockGptOssResponsesProvider extends BedrockOpenAiResponsesProvider {
+export class BedrockGrokResponsesProvider extends BedrockReasoningResponsesProvider {
+  protected normalizeCapabilityModelName(modelName: string): string {
+    return modelName.replace(/^xai\./, '');
+  }
+}
+
+export class BedrockGptOssResponsesProvider extends BedrockReasoningResponsesProvider {
   protected applyBilling(
     result: ProviderResponse,
     data: any,
@@ -378,53 +366,29 @@ export class BedrockGptOssResponsesProvider extends BedrockOpenAiResponsesProvid
   ): ProviderResponse {
     const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
     const model = typeof passthroughModel === 'string' ? passthroughModel : this.modelName;
-    const rates = getBedrockPricing(
-      model,
-      resolveBedrockMantleRegion(config, this.env, DEFAULT_BEDROCK_MANTLE_RESPONSES_REGION),
-    );
+    // The regional GPT OSS catalog rates cover Standard inference.
+    const tier = data.service_tier ?? config.service_tier;
+    if (tier && tier !== 'default' && tier !== 'standard') {
+      return super.applyBilling(result, data, config, cached);
+    }
+    const region = getMantleEndpointRegion(new URL(this.getApiUrl())) ?? this.getBillingRegion();
+    const rates = getBedrockPricing(model, region);
+    const inputRate = config.inputCost ?? config.cost ?? (rates && rates.input / 1_000_000);
+    const outputRate = config.outputCost ?? config.cost ?? (rates && rates.output / 1_000_000);
     const inputTokens = data.usage?.input_tokens;
     const outputTokens = data.usage?.output_tokens;
     if (
       !isBedrockGptOssResponsesModel(model) ||
-      !rates ||
+      inputRate === undefined ||
+      outputRate === undefined ||
       inputTokens === undefined ||
       outputTokens === undefined
     ) {
-      return result;
+      // Estimates for uncatalogued models need both token counts and both manual rates.
+      return rates ? super.applyBilling(result, data, config, cached) : result;
     }
-    const cost = cached
-      ? 0
-      : inputTokens * (config.inputCost ?? config.cost ?? rates.input / 1_000_000) +
-        outputTokens * (config.outputCost ?? config.cost ?? rates.output / 1_000_000);
+    const cost = cached ? 0 : inputTokens * inputRate + outputTokens * outputRate;
     return { ...result, cost };
-  }
-
-  protected isReasoningModel(): boolean {
-    return true;
-  }
-
-  protected override isReasoningCapabilityModel(_modelName: string): boolean {
-    return true;
-  }
-
-  protected supportsTemperature(): boolean {
-    return true;
-  }
-
-  protected override supportsTemperatureForCapabilityModel(_modelName: string): boolean {
-    return true;
-  }
-
-  async getOpenAiBody(
-    prompt: string,
-    context?: BedrockOpenAiResponsesBodyContext,
-    callApiOptions?: BedrockOpenAiResponsesCallApiOptions,
-  ) {
-    const result = await super.getOpenAiBody(prompt, context, callApiOptions);
-    if (result.config.top_p !== undefined && result.body.top_p === undefined) {
-      result.body.top_p = result.config.top_p;
-    }
-    return result;
   }
 }
 
@@ -456,55 +420,30 @@ function getBedrockResponsesBaseUrl(
     }
   }
 
-  return modelName.startsWith('openai.') && !isBedrockGptOssResponsesModel(modelName)
-    ? getBedrockMantleBaseUrl(region)
-    : isBedrockGrokModel(modelName)
-      ? getBedrockMantleBaseUrl(region)
-      : getBedrockMantleResponsesBaseUrl(region);
+  const useOpenAiPath =
+    (modelName.startsWith('openai.') && !isBedrockGptOssResponsesModel(modelName)) ||
+    isBedrockGrokModel(modelName);
+  return useOpenAiPath ? getBedrockMantleBaseUrl(region) : getBedrockMantleResponsesBaseUrl(region);
 }
 
-/**
- * Construct an OpenAI Responses provider configured for a Bedrock model served on the mantle
- * endpoint — an OpenAI frontier model (`openai.gpt-5.x`) or an xAI Grok model (`xai.grok-4.3`).
- * Resolves the region (config → AWS_BEDROCK_REGION → AWS_REGION → family default), targets the
- * mantle endpoint unless the caller supplies an explicit `apiBaseUrl`, and authenticates with
- * either a configured Bedrock bearer token or a request-scoped token generated from AWS
- * credentials.
- */
 export function createBedrockOpenAiResponsesProvider(
   modelName: string,
-  providerOptions: ProviderOptions & { id?: string } = {},
+  providerOptions: ProviderOptions = {},
 ): OpenAiResponsesProvider {
-  if (!isBedrockMantleResponsesModel(modelName) && !isBedrockGptOssResponsesModel(modelName)) {
-    throw new Error(
-      `Amazon Bedrock model "${modelName}" is not a supported Mantle Responses model. ` +
-        'Use a bare OpenAI frontier or Grok ID, or a GPT OSS Mantle ID such as openai.gpt-oss-120b (without -1:0).',
-    );
+  if (isBedrockGptOssResponsesModel(modelName)) {
+    return new BedrockGptOssResponsesProvider(modelName, providerOptions);
   }
-  const config: Record<string, any> = providerOptions.config ?? {};
-  const isGrok = isBedrockGrokModel(modelName);
-  const isGptOss = isBedrockGptOssResponsesModel(modelName);
-  const region = resolveBedrockMantleRegion(
-    config,
-    providerOptions.env,
-    isGrok
-      ? DEFAULT_BEDROCK_GROK_REGION
-      : isGptOss
-        ? DEFAULT_BEDROCK_MANTLE_RESPONSES_REGION
-        : getDefaultBedrockOpenAiRegion(modelName),
+  if (isBedrockGrokModel(modelName)) {
+    return new BedrockGrokResponsesProvider(modelName, {
+      ...providerOptions,
+      config: { ...providerOptions.config, omitDefaults: true },
+    });
+  }
+  if (isBedrockOpenAiResponsesModel(modelName)) {
+    return new BedrockOpenAiResponsesProvider(modelName, providerOptions);
+  }
+  throw new Error(
+    `Amazon Bedrock model "${modelName}" is not a supported Mantle Responses model. ` +
+      'Use a bare OpenAI frontier or Grok ID, or a GPT OSS Mantle ID such as openai.gpt-oss-120b (without -1:0).',
   );
-  const ProviderClass = isGrok
-    ? BedrockGrokResponsesProvider
-    : isGptOss
-      ? BedrockGptOssResponsesProvider
-      : BedrockOpenAiResponsesProvider;
-
-  return new ProviderClass(modelName, {
-    ...providerOptions,
-    bedrockRegion: region,
-    config: {
-      ...config,
-      ...(isGrok ? { omitDefaults: true } : {}),
-    },
-  });
 }

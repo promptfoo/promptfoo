@@ -117,7 +117,7 @@ export interface OpenAiMCPTool {
 
 // Responses API specific tool types
 export interface OpenAiWebSearchTool extends Omit<OpenAI.Responses.WebSearchTool, 'type'> {
-  type: 'web_search' | 'web_search_preview';
+  type: OpenAI.Responses.WebSearchTool['type'] | OpenAI.Responses.WebSearchPreviewTool['type'];
   external_web_access?: boolean;
   return_token_budget?: 'default' | 'unlimited';
 }
@@ -184,7 +184,7 @@ export type OpenAiCompletionOptions = OpenAiSharedOptions & {
     bitrate?: string;
     format?: string | 'wav' | 'mp3' | 'flac' | 'opus' | 'pcm16' | 'aac';
     speed?: number;
-    voice?: string;
+    voice?: OpenAI.Chat.Completions.ChatCompletionAudioParam['voice'];
   };
 
   // Responses API specific options

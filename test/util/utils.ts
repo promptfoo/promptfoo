@@ -3,9 +3,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { vi } from 'vitest';
-import type { MockInstance } from 'vitest';
-
-import type { ApiProvider, ProviderResponse } from '../../src/types/index';
 
 /**
  * Creates a deferred promise that can be resolved or rejected externally.
@@ -23,19 +20,6 @@ export function createDeferred<T>(): {
     reject = promiseReject;
   });
   return { promise, resolve, reject };
-}
-
-export class TestGrader implements ApiProvider {
-  async callApi(): Promise<ProviderResponse> {
-    return {
-      output: JSON.stringify({ pass: true, reason: 'Test grading output' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    };
-  }
-
-  id(): string {
-    return 'TestGradingProvider';
-  }
 }
 
 export function createMockResponse(
@@ -74,15 +58,6 @@ export function createMockResponse(
 
 export function stripAnsi(value: string): string {
   return value.replace(/\u001b\[[0-9;]*m/g, '');
-}
-
-export type ConsoleMethod = 'debug' | 'error' | 'info' | 'log' | 'warn';
-
-export function mockConsole(
-  method: ConsoleMethod,
-  implementation: (...args: unknown[]) => void = () => {},
-): MockInstance {
-  return vi.spyOn(console, method).mockImplementation(implementation);
 }
 
 function replaceProcessEnv(nextEnv: Record<string, string | undefined>): void {
@@ -137,12 +112,6 @@ export const PROXY_ENV_KEYS = [
   'npm_config_http_proxy',
   'npm_config_https_proxy',
 ] as const;
-
-export function clearProxyEnv(): void {
-  for (const key of PROXY_ENV_KEYS) {
-    Reflect.deleteProperty(process.env, key);
-  }
-}
 
 export function mockGlobal<T>(name: string, value: T): () => void {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -238,16 +207,3 @@ export function spoofedNodeVersionEnv(version: string): NodeJS.ProcessEnv {
       .join(' '),
   };
 }
-
-export const createGoogleImageEnvCleanup = () => () => {
-  mockProcessEnv({ GOOGLE_API_KEY: undefined });
-  mockProcessEnv({ GOOGLE_PROJECT_ID: undefined });
-  mockProcessEnv({ GOOGLE_CLOUD_PROJECT: undefined });
-  mockProcessEnv({ GOOGLE_GENERATIVE_AI_API_KEY: undefined });
-  mockProcessEnv({ GEMINI_API_KEY: undefined });
-  mockProcessEnv({ VERTEX_PROJECT_ID: undefined });
-  mockProcessEnv({ VERTEX_API_KEY: undefined });
-  mockProcessEnv({ VERTEX_REGION: undefined });
-  mockProcessEnv({ GOOGLE_CLOUD_LOCATION: undefined });
-  mockProcessEnv({ GOOGLE_LOCATION: undefined });
-};

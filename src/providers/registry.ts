@@ -28,7 +28,11 @@ import { AzureVideoProvider } from './azure/video';
 import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
 import { ClouderaAiChatCompletionProvider } from './cloudera';
-import { CohereChatCompletionProvider, CohereEmbeddingProvider } from './cohere';
+import {
+  CohereChatCompletionProvider,
+  CohereEmbeddingProvider,
+  CohereTranscriptionProvider,
+} from './cohere';
 import { DatabricksMosaicAiChatCompletionProvider } from './databricks';
 import { createDeepSeekProvider } from './deepseek';
 import { EchoProvider } from './echo';
@@ -43,7 +47,7 @@ import {
 import { FalImageGenerationProvider } from './fal';
 import { createGitHubProvider } from './github/index';
 import { GolangProvider } from './golangCompletion';
-import { determineGoogleVertexMode } from './google/auth';
+import { determineGoogleVertexMode, usesNativeGoogleInteractionsAuth } from './google/auth';
 import { GroqProvider, GroqResponsesProvider } from './groq/index';
 import { HeliconeGatewayProvider } from './helicone';
 import { HttpProvider } from './http';
@@ -81,7 +85,8 @@ import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
-import { OpenAiResponsesProvider } from './openai/responses';
+import { createOpenAiTextProvider, OpenAiResponsesProvider } from './openai/responses';
+import { shouldDefaultToOpenAiResponses } from './openai/routing';
 import { OpenAiTtsProvider } from './openai/tts';
 import {
   assertOpenAiApiModel,
@@ -121,6 +126,7 @@ import { WebSocketProvider } from './websocket';
 import { createXAIProvider } from './xai/chat';
 import { createXAIImageProvider } from './xai/image';
 import { createXAIResponsesProvider } from './xai/responses';
+import { createXAITextProvider } from './xai/text';
 import { createXAIVideoProvider } from './xai/video';
 import { createXAIVoiceProvider } from './xai/voice';
 
@@ -136,13 +142,14 @@ function getProviderEnvAliasGroups(
   config?: ProviderOptions['config'],
   env?: ProviderOptions['env'],
 ): readonly (readonly string[])[] {
-  const isGeminiImage = /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-2\.1$)/.test(
-    providerPath,
-  );
+  const isGeminiImage =
+    /^(?:google|palm):(?:image:)?(?:[^:]*-image|gemini-nano-banana-(?:2\.1|3)$)/.test(providerPath);
   if (
     (isGeminiImage && determineGoogleVertexMode(config ?? {}, env)) ||
     (config?.vertexai === true &&
-      /^(?:google|palm):(?:interactions:)?gemini-omni-flash-preview$/.test(providerPath))
+      /^(?:google|palm):(?:interactions:)?gemini-omni-(?:flash-preview|1\.2-flash)$/.test(
+        providerPath,
+      ))
   ) {
     return [
       ['VERTEX_API_KEY', 'GOOGLE_API_KEY'],
@@ -179,7 +186,11 @@ function getProviderEnvAliasGroups(
   }
   if (providerPath.startsWith('bedrock:')) {
     const mode = getBedrockTextRoute(providerPath)?.apiMode;
-    return mode === 'chat' || mode === 'messages' || mode === 'responses'
+    return mode === 'chat' ||
+      mode === 'messages' ||
+      mode === 'responses' ||
+      mode === 'runtime-chat' ||
+      mode === 'runtime-responses'
       ? [['AWS_BEDROCK_REGION', 'AWS_REGION', 'AWS_DEFAULT_REGION']]
       : [];
   }
@@ -214,11 +225,7 @@ function getProviderEnvAliasGroups(
         : ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'],
     ];
   }
-  if (
-    /^(?:google|palm):(?:interactions:)?(?:gemini-omni-flash-preview|gemini-omni-1\.1-flash|gemini-robotics-er-2-preview)$/.test(
-      providerPath,
-    )
-  ) {
+  if (usesNativeGoogleInteractionsAuth(providerPath)) {
     return [['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']];
   }
   if (/^(?:google|palm):/.test(providerPath)) {
@@ -330,20 +337,6 @@ function getConfiguredOpenAiModel(providerOptions: ProviderOptions): string | un
     : undefined;
 }
 
-function shouldDefaultToOpenAiResponses(modelName: string): boolean {
-  // Some compatible gateways spell the legacy GPT-3.5 family as GPT-35.
-  if (/^gpt-35(?:-|$)/.test(modelName)) {
-    return false;
-  }
-  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(modelName);
-  if (!version) {
-    return false;
-  }
-  const major = Number(version[1]);
-  const minor = Number(version[2] ?? 0);
-  return major > 5 || (major === 5 && minor >= 6);
-}
-
 function configuredProviderFactory(
   prefix: string,
   getCreateProvider: () => (
@@ -358,6 +351,12 @@ function configuredProviderFactory(
   };
 }
 
+const LEGACY_OPENAI_COMPLETION_DEFAULT = 'gpt-3.5-turbo-instruct';
+const OPENAI_EMBEDDING_MODEL_IDS = new Set([
+  'text-embedding-3-large',
+  'text-embedding-3-small',
+  'text-embedding-ada-002',
+]);
 const OPENAI_CONFIG_MODEL_OVERRIDE_ROUTES = new Set(['image', 'video']);
 const OPENAI_PASSTHROUGH_MODEL_ROUTES = new Set([
   'chat',
@@ -390,9 +389,15 @@ function getEffectiveOpenAiApiModel(
     retiredRoute === 'tts';
   const selectedModel = providerOverridesModelFromConfig
     ? configuredModel || modelName || modelType
-    : modelName || (explicitRouteUsesConfiguredModel ? configuredModel : undefined) || modelType;
+    : modelName ||
+      (explicitRouteUsesConfiguredModel ? configuredModel : undefined) ||
+      (modelType === 'completion' ? LEGACY_OPENAI_COMPLETION_DEFAULT : modelType);
 
-  if (OPENAI_FIXED_MODEL_ROUTES.has(modelType) || modelType === 'gpt-transcribe') {
+  if (
+    OPENAI_FIXED_MODEL_ROUTES.has(modelType) ||
+    OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType) ||
+    modelType === 'gpt-transcribe'
+  ) {
     return selectedModel;
   }
 
@@ -404,6 +409,7 @@ function getEffectiveOpenAiApiModel(
       OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES.includes(modelType) ||
       OpenAiTtsProvider.OPENAI_TTS_MODEL_NAMES.includes(modelType) ||
       retiredRoute === 'chat' ||
+      retiredRoute === 'completion' ||
       retiredRoute === 'responses' ||
       retiredRoute === 'tts' ||
       (!retiredRoute &&
@@ -555,6 +561,16 @@ export const providerMap: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = modelNameFromProviderPath(providerPath, 2);
 
+      if (modelType === 'managed-agents') {
+        const { AnthropicManagedAgentsProvider } = await import('./anthropic/managedAgents');
+        return new AnthropicManagedAgentsProvider({
+          ...providerOptions,
+          config: {
+            ...providerOptions.config,
+            ...(modelName ? { agent_id: modelName } : {}),
+          },
+        });
+      }
       if (modelType === 'messages') {
         return new AnthropicMessagesProvider(modelName, providerOptions);
       }
@@ -584,6 +600,7 @@ export const providerMap: ProviderFactory[] = [
         dedent`Unknown Anthropic model type or model name: ${modelType}. Use one of the following formats:
         - anthropic:messages:<model name> - For Messages API
         - anthropic:completion:<model name> - For Completion API
+        - anthropic:managed-agents[:<agent id>] - For hosted Managed Agents
         - anthropic:<model name> - Shorthand for Messages API, for a model id starting with "claude-"`,
       );
     },
@@ -760,6 +777,12 @@ export const providerMap: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
 
+      if (modelType === 'transcription') {
+        return new CohereTranscriptionProvider(
+          modelName || 'cohere-transcribe-2.0',
+          providerOptions,
+        );
+      }
       if (modelType === 'embedding' || modelType === 'embeddings') {
         return new CohereEmbeddingProvider(modelName, providerOptions.config, providerOptions.env);
       }
@@ -899,9 +922,12 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       _context: LoadApiProviderContext,
     ) => {
-      const [_, modelType, modelName] = providerPath.split(':');
+      const modelType = providerPath.split(':')[1];
       if (modelType === 'image') {
-        return new FalImageGenerationProvider(modelName, providerOptions);
+        return new FalImageGenerationProvider(
+          modelNameFromProviderPath(providerPath, 2),
+          providerOptions,
+        );
       }
       throw new Error(
         `Invalid fal provider path: ${providerPath}. Use one of the following providers: fal:image:<model name>`,
@@ -923,6 +949,18 @@ export const providerMap: ProviderFactory[] = [
         // env from context.
         env: mergeProviderEnv(providerPath, context.env, providerOptions.env),
       });
+    },
+  },
+  {
+    test: (providerPath: string) => providerPath.startsWith('fish-audio:'),
+    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+      const { FishAudioTtsProvider } = await import('./fishAudio');
+      const provider = new FishAudioTtsProvider(providerOptions);
+      // Unknown model headers silently fall back to the paid default.
+      if (providerPath !== provider.id()) {
+        throw new Error(`Invalid Fish Audio provider. Use ${provider.id()}.`);
+      }
+      return provider;
     },
   },
   {
@@ -1155,10 +1193,11 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       context: LoadApiProviderContext,
     ) => {
-      // Load OpenAI module
-      const splits = providerPath.split(':');
-      const modelType = splits[1];
-      const modelName = splits.slice(2).join(':');
+      // A bare fine-tune ID contains colons as part of the model name.
+      const route = providerPath.slice('openai:'.length);
+      const isBareFineTune = route.startsWith('ft:');
+      const [modelType, ...modelParts] = isBareFineTune ? [route] : route.split(':');
+      const modelName = modelParts.join(':');
       if (modelType === 'chatkit') {
         throw new Error(
           'The openai:chatkit provider has been removed. Export your Agent Builder workflow and evaluate it with the OpenAI Agents SDK, a custom provider, or an HTTP endpoint. Migration guide: https://www.promptfoo.dev/docs/providers/openai-chatkit/',
@@ -1278,7 +1317,7 @@ export const providerMap: ProviderFactory[] = [
       }
       if (modelType === 'completion') {
         return new OpenAiCompletionProvider(
-          modelName || configuredModel || 'gpt-3.5-turbo-instruct',
+          modelName || configuredModel || LEGACY_OPENAI_COMPLETION_DEFAULT,
           providerOptions,
         );
       }
@@ -1329,16 +1368,35 @@ export const providerMap: ProviderFactory[] = [
         );
       }
       if (
+        modelType === 'gpt-rosalind-discovery' &&
+        isOpenAiFirstPartyApiUrl(
+          resolveOpenAiApiUrl(providerOptions.config ?? {}, providerOptions.env),
+        )
+      ) {
+        throw new Error(
+          'Promptfoo requires an explicit API endpoint for Rosalind Discovery on native OpenAI hosts. Select openai:responses:gpt-rosalind-discovery or openai:chat:gpt-rosalind-discovery for an endpoint your project supports.',
+        );
+      }
+      if (
         shouldDefaultToOpenAiResponses(modelType) ||
-        (OPENAI_DAYBREAK_ALIASES.has(modelType) &&
+        ((OPENAI_DAYBREAK_ALIASES.has(modelType) || modelType === 'gpt-rosalind-research') &&
           isOpenAiFirstPartyApiUrl(
             resolveOpenAiApiUrl(providerOptions.config ?? {}, providerOptions.env),
           ))
       ) {
         return new OpenAiResponsesProvider(modelType, providerOptions);
       }
-      if (OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType)) {
-        return new OpenAiChatCompletionProvider(modelType, providerOptions);
+      if (OPENAI_EMBEDDING_MODEL_IDS.has(modelType)) {
+        return new OpenAiEmbeddingProvider(modelType, providerOptions);
+      }
+      if (OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType)) {
+        return new OpenAiModerationProvider(modelType, providerOptions);
+      }
+      if (
+        isBareFineTune ||
+        OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType)
+      ) {
+        return createOpenAiTextProvider(modelType, providerOptions);
       }
       if (OpenAiCompletionProvider.OPENAI_COMPLETION_MODEL_NAMES.includes(modelType)) {
         return new OpenAiCompletionProvider(modelType, providerOptions);
@@ -1361,6 +1419,8 @@ export const providerMap: ProviderFactory[] = [
       switch (getRetiredOpenAiModelRoute(modelType)) {
         case 'chat':
           return new OpenAiChatCompletionProvider(modelType, providerOptions);
+        case 'completion':
+          return new OpenAiCompletionProvider(modelType, providerOptions);
         case 'tts':
           return new OpenAiTtsProvider(modelType, providerOptions);
         case 'realtime':
@@ -1380,16 +1440,21 @@ export const providerMap: ProviderFactory[] = [
         return new OpenAiAssistantProvider(modelName, providerOptions);
       }
       if (modelType === 'image') {
-        return new OpenAiImageProvider(modelName, providerOptions);
+        return new OpenAiImageProvider(
+          modelName || configuredModel || 'gpt-image-2.5-flare',
+          providerOptions,
+        );
       }
       if (modelType === 'video') {
         return new OpenAiVideoProvider(modelName || 'sora-2', providerOptions);
       }
-      // Assume user did not provide model type, and it's a chat model
+      const provider = createOpenAiTextProvider(modelType, providerOptions);
+      const endpoint =
+        provider instanceof OpenAiResponsesProvider ? 'Responses' : 'Chat Completions';
       logger.warn(
-        `Unknown OpenAI model type: ${modelType}. Treating it as a chat model. Use one of the following providers: openai:chat:<model name>, openai:completion:<model name>, openai:embeddings:<model name>, openai:image:<model name>, openai:video:<model name>, openai:tts:<model name>, openai:transcription:<model name>, openai:realtime:<model name>, openai:live:<model name>, openai:agents:<agent name>, openai:codex-sdk`,
+        `Unknown OpenAI model type: ${modelType}. Using the ${endpoint} API. Select an endpoint explicitly with openai:responses:<model>, openai:chat:<model>, or another provider listed at https://www.promptfoo.dev/docs/providers/openai/`,
       );
-      return new OpenAiChatCompletionProvider(modelType, providerOptions);
+      return provider;
     },
   },
   configuredProviderFactory('openrouter:', () => createOpenRouterProvider),
@@ -1651,11 +1716,11 @@ export const providerMap: ProviderFactory[] = [
         });
       }
 
-      // Handle regular xai:<model> format
-      return createXAIProvider(providerPath, {
-        config: providerOptions,
-        env: context.env,
-      });
+      const options = { ...providerOptions, env: context.env ?? providerOptions.env };
+      if (modelType === 'chat') {
+        return createXAIProvider(providerPath, options);
+      }
+      return createXAITextProvider(splits.slice(1).join(':'), options);
     },
   },
   {
@@ -1683,7 +1748,12 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
-    test: (providerPath: string) => isJavascriptFile(providerPath),
+    // An explicit socket URL can end in a module extension, even in its query.
+    // Let the WebSocket factory handle it without changing bare module paths.
+    test: (providerPath: string) =>
+      !providerPath.startsWith('ws://') &&
+      !providerPath.startsWith('wss://') &&
+      isJavascriptFile(providerPath),
     create: async (
       providerPath: string,
       providerOptions: ProviderOptions,

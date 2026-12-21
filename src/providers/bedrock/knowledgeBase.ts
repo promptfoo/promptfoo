@@ -1,13 +1,13 @@
 import { getCache, isCacheEnabled } from '../../cache';
-import { getEnvInt } from '../../envars';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { sha256 } from '../../util/createHash';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { isSamplingParamsDeprecatedClaudeModel } from '../anthropic/util';
 import { AwsBedrockGenericProvider } from './base';
+import { prepareClientForCache } from './cacheIdentity';
 import { assertBedrockModelIsAvailable } from './index';
-import { createBedrockRequestHandler, hasProxyEnv, INFERENCE_PROFILE_PREFIX } from './util';
+import { INFERENCE_PROFILE_PREFIX } from './util';
 import type {
   BedrockAgentRuntimeClient,
   RetrieveAndGenerateCommandInput,
@@ -108,31 +108,10 @@ export class AwsBedrockKnowledgeBaseProvider
   }
 
   async getKnowledgeBaseClient() {
-    if (!this.knowledgeBaseClient) {
-      // client-bedrock-agent-runtime already defaults to HTTP/1.1, so we only
-      // need a custom handler for proxy or API key authentication.
-      const apiKey = this.getApiKey();
-      const handler =
-        hasProxyEnv() || apiKey ? await createBedrockRequestHandler({ apiKey }) : undefined;
-
-      try {
-        const { BedrockAgentRuntimeClient } = await import('@aws-sdk/client-bedrock-agent-runtime');
-        const credentials = await this.getCredentials();
-        const client = new BedrockAgentRuntimeClient({
-          region: this.getRegion(),
-          maxAttempts: getEnvInt('AWS_BEDROCK_MAX_RETRIES', 10),
-          retryMode: 'adaptive',
-          ...(handler ? { requestHandler: handler } : {}),
-          ...(credentials ? { credentials } : {}),
-        });
-        this.knowledgeBaseClient = client;
-      } catch (err) {
-        throw new Error(
-          `The @aws-sdk/client-bedrock-agent-runtime package is required as a peer dependency. Please install it in your project or globally. Error: ${err}`,
-        );
-      }
+    this.checkAgentRuntimeCacheIdentity();
+    if (!this.knowledgeBaseClient || !this.isCurrentClient(this.knowledgeBaseClient)) {
+      this.knowledgeBaseClient = await this.createAgentRuntimeClient('knowledgeBase');
     }
-
     return this.knowledgeBaseClient;
   }
 
@@ -177,7 +156,11 @@ export class AwsBedrockKnowledgeBaseProvider
       };
     }
 
-    const client = await this.getKnowledgeBaseClient();
+    const runtimeClient = await this.getKnowledgeBaseClient();
+    const { client, cache } = await prepareClientForCache(
+      runtimeClient,
+      isCacheEnabled() && this.allowSharedAgentRuntimeCache ? await getCache() : undefined,
+    );
 
     // Prepare the request parameters
     let modelArn = this.kbConfig.modelArn;
@@ -227,9 +210,7 @@ export class AwsBedrockKnowledgeBaseProvider
       hasRetrievalConfiguration: Boolean(knowledgeBaseConfiguration.retrievalConfiguration),
     });
 
-    const cache = await getCache();
-
-    const sensitiveKeys = ['accessKeyId', 'secretAccessKey', 'sessionToken'];
+    const sensitiveKeys = ['accessKeyId', 'apiKey', 'secretAccessKey', 'sessionToken'];
     const cacheConfig = {
       region: this.getRegion(),
       modelName: this.modelName,
@@ -239,15 +220,14 @@ export class AwsBedrockKnowledgeBaseProvider
     };
 
     const configStr = JSON.stringify(cacheConfig, Object.keys(cacheConfig).sort());
-    // Earlier cached results did not apply configured generation parameters.
-    const cacheKey = `bedrock-kb:v2:${this.kbConfig.knowledgeBaseId}:${modelArn}:${this.getRegion()}:${sha256(
+    const cacheKey = `bedrock-kb:v4:${this.kbConfig.knowledgeBaseId}:${modelArn}:${this.getRegion()}:${sha256(
       JSON.stringify({
         configStr,
         prompt,
       }),
     )}`;
 
-    if (isCacheEnabled()) {
+    if (cache && isCacheEnabled()) {
       const cachedResponse = await cache.get(cacheKey);
       if (cachedResponse) {
         logger.debug('Returning cached Bedrock Knowledge Base response');
@@ -283,7 +263,7 @@ export class AwsBedrockKnowledgeBaseProvider
         citations = response.citations;
       }
 
-      if (isCacheEnabled()) {
+      if (cache && isCacheEnabled()) {
         try {
           await cache.set(
             cacheKey,
