@@ -285,7 +285,13 @@ interface ProviderTarget {
   config?: {
     auth?: unknown;
     apiBaseUrl?: unknown;
+    apiHost?: unknown;
     baseUrl?: unknown;
+    base_url?: unknown;
+    cli_config?: unknown;
+    cli_env?: unknown;
+    codex_path_override?: unknown;
+    interpreter_path?: unknown;
     url?: unknown;
     gateway_url?: unknown;
     request?: unknown;
@@ -819,6 +825,70 @@ function refuseExecutableFields(providerOptions: ProviderTarget): void {
 }
 
 /**
+ * Provider ids that spawn a local agent subprocess: the Codex CLI family
+ * (codex, codex-sdk, codex-app-server, codex-desktop) and Open
+ * Interpreter, which drives the same app-server connection. The shapes
+ * mirror the registry routes exactly.
+ */
+const SUBPROCESS_AGENT_PROVIDER_ID =
+  /^(?:openai:(?:codex|codex-sdk|codex-app-server|codex-desktop)|openinterpreter)(?::|$)/;
+
+/**
+ * Refuse caller-controlled subprocess configuration on the agent providers
+ * above, and collect the base URLs the subprocess would fetch. A caller
+ * who picks the executable (`codex_path_override`, `interpreter_path`)
+ * or the subprocess environment (`cli_env`, e.g. `NODE_OPTIONS` with an
+ * `--import=data:...` preload when the selected binary is Node) runs
+ * arbitrary code before any handshake, entirely outside the fetch guard,
+ * so those fields are refused outright like MCP command transports. The
+ * operator-default subprocess (installed binary, inherited environment)
+ * stays allowed. `config.base_url` and `cli_config` base URL overrides
+ * (`openai_base_url`, nested `model_providers.*.base_url`) select the
+ * endpoint the subprocess fetches, so they are collected for validation
+ * like any other caller-supplied URL.
+ */
+function handleSubprocessAgentTargets(
+  id: string,
+  config: ProviderTarget['config'],
+  urls: string[],
+): void {
+  if (!SUBPROCESS_AGENT_PROVIDER_ID.test(id)) {
+    return;
+  }
+  const executableOverride = [config?.codex_path_override, config?.interpreter_path].some(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
+  const cliEnv = config?.cli_env;
+  const hasCliEnv = typeof cliEnv === 'object' && cliEnv !== null && Object.keys(cliEnv).length > 0;
+  if (executableOverride || hasCliEnv) {
+    throw new PrivateRangeBlockedError(
+      'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing caller-controlled agent subprocess configuration whose executable or environment would run outside the fetch guard',
+    );
+  }
+  if (typeof config?.base_url === 'string' && config.base_url.length > 0) {
+    urls.push(config.base_url);
+  }
+  collectCliConfigBaseUrls(config?.cli_config, urls);
+}
+
+function collectCliConfigBaseUrls(value: unknown, urls: string[]): void {
+  if (typeof value !== 'object' || value === null) {
+    return;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (
+      (key === 'base_url' || key === 'openai_base_url') &&
+      typeof child === 'string' &&
+      child.length > 0
+    ) {
+      urls.push(child);
+    } else {
+      collectCliConfigBaseUrls(child, urls);
+    }
+  }
+}
+
+/**
  * Extract every caller-supplied fetch target from provider options, so the
  * preflight can validate each one. A first-match lookup is not enough: the
  * provider that finally runs may ignore the first field and fetch another
@@ -829,6 +899,17 @@ function refuseExecutableFields(providerOptions: ProviderTarget): void {
  * Covers every shape that lets a caller choose the fetch target:
  *
  * - explicit `config.apiBaseUrl` / `config.url` overrides,
+ * - a `config.apiHost` override, collected as the https URL the OpenAI,
+ *   Azure, and Google families derive from it: `apiHost` takes precedence
+ *   over `apiBaseUrl` there, and Realtime dials it over a raw WebSocket,
+ *   so a validated public `apiBaseUrl` must not mask a private `apiHost`,
+ * - caller-controlled subprocess configuration on the Codex CLI family
+ *   and Open Interpreter (`config.codex_path_override`,
+ *   `config.interpreter_path`, `config.cli_env`), refused outright: the
+ *   caller picks the executable or its environment (e.g. `NODE_OPTIONS`
+ *   preloads), which runs outside the fetch guard before any handshake.
+ *   Their `config.base_url` / `cli_config` base URL overrides are
+ *   collected for validation, since the subprocess fetches them,
  * - an HttpProvider raw `config.request` (Host header authority, else the
  *   absolute request target, mirroring `callApiWithRawRequest`),
  * - a bare `http(s)` provider id, parsed with `URL` so the non-canonical
@@ -917,6 +998,16 @@ export function getCallerSuppliedBaseUrls(providerOptions: ProviderTarget): stri
       urls.push(configUrl);
     }
   }
+  // config.apiHost is the effective endpoint for the OpenAI, Azure, and
+  // Google provider families: resolveOpenAiApiUrl gives it precedence
+  // over apiBaseUrl, and Realtime dials the resulting host over a raw
+  // WebSocket outside the guarded fetch layer, so a public apiBaseUrl
+  // must not mask a private apiHost. Normalize the way the providers do:
+  // an explicit scheme is kept, a bare host is fetched over https.
+  const apiHost = config?.apiHost;
+  if (typeof apiHost === 'string' && apiHost.length > 0) {
+    urls.push(/^https?:\/\//i.test(apiHost) ? apiHost : `https://${apiHost}`);
+  }
   if (typeof providerOptions?.id === 'string' && /^https?(?:$|:)/.test(providerOptions.id)) {
     collectHttpTargets(config, urls);
   }
@@ -960,6 +1051,7 @@ export function getCallerSuppliedBaseUrls(providerOptions: ProviderTarget): stri
   }
   handleMcpProviderTargets(id, config, urls);
   handleEmbeddedMcpTargets(config, urls);
+  handleSubprocessAgentTargets(id, config, urls);
   const idUrl = getUrlFromProviderId(id);
   if (idUrl) {
     urls.push(idUrl);

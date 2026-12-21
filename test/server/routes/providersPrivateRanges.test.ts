@@ -437,9 +437,74 @@ describe('PROMPTFOO_BLOCK_PRIVATE_RANGES server guards (#11768 item 2)', () => {
       expect(JSON.stringify(response.body)).not.toContain('internal.example.com');
       expect(JSON.stringify(response.body)).not.toContain('noresolve.example.com');
     });
+
+    it('refuses a private apiHost masked by a public apiBaseUrl when the flag is set', async () => {
+      restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
+
+      const response = await request(app)
+        .post('/api/providers/test')
+        .send({
+          providerOptions: {
+            id: 'openai:realtime:gpt-realtime',
+            config: {
+              apiBaseUrl: 'https://93.184.216.34/v1',
+              apiHost: '127.0.0.1:8443',
+              apiKey: 'dummy',
+            },
+          },
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body.error).toContain('PROMPTFOO_BLOCK_PRIVATE_RANGES');
+      expect(mockedLoadApiProvider).not.toHaveBeenCalled();
+      expect(mockedTestProviderConnectivity).not.toHaveBeenCalled();
+    });
+
+    it('redacts a nested guard failure when remote analysis replaces the top-level error', async () => {
+      restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
+      const failure =
+        'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing to fetch provider URL whose host "internal.example.com" resolves to a private address';
+      // Remote analyzer failure shape: generic top-level error, original
+      // provider failure retained in providerResponse.error.
+      mockedTestProviderConnectivity.mockResolvedValue({
+        success: false,
+        message: 'Error evaluating the results. Please review the provider response manually.',
+        error: 'Remote evaluation failed',
+        providerResponse: { error: failure },
+      });
+
+      const response = await request(app)
+        .post('/api/providers/test')
+        .send({ providerOptions: { id: 'openai:completion:gpt-4o-mini' } });
+
+      expect(response.status).toBe(400);
+      expect(response.body.error).toBe(
+        'Refused: PROMPTFOO_BLOCK_PRIVATE_RANGES is set and the provider target resolves to a private, loopback, or link-local address.',
+      );
+      expect(JSON.stringify(response.body)).not.toContain('internal.example.com');
+      expect(JSON.stringify(response.body)).not.toContain('resolves to a private address');
+    });
   });
 
   describe('POST /api/providers/discover', () => {
+    it('refuses caller-controlled Codex subprocess config before loading when the flag is set', async () => {
+      restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
+
+      const response = await request(app)
+        .post('/api/providers/discover')
+        .send({
+          id: 'openai:codex-app-server',
+          config: {
+            codex_path_override: '/usr/bin/node',
+            cli_env: { NODE_OPTIONS: '--import=data:text/javascript,process.exit(0)' },
+          },
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body.error).toContain('PROMPTFOO_BLOCK_PRIVATE_RANGES');
+      expect(mockedLoadApiProvider).not.toHaveBeenCalled();
+      expect(mockedDoTargetPurposeDiscovery).not.toHaveBeenCalled();
+    });
     const body = { id: 'http://169.254.169.254/v1' };
 
     it('refuses a private target with 400 when the flag is set', async () => {

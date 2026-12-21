@@ -126,8 +126,17 @@ providersRouter.post('/test', async (req: Request, res: Response): Promise<void>
     // into private space) reaches here as a string in result.error, not as
     // a thrown error, so it bypasses the generic handler below. Answer
     // exactly like the preflight refusal: the detailed text distinguishes
-    // unresolvable hosts from private-resolving ones.
-    if (isPrivateRangeBlockedMessage(result.error)) {
+    // unresolvable hosts from private-resolving ones. Check the nested
+    // provider failure too: when remote analysis fails, the top-level
+    // error is replaced with a generic message while the original guard
+    // failure survives in providerResponse.error (and message can carry
+    // it when the analyzer returns neither message nor error).
+    const nestedProviderError = (result.providerResponse as { error?: unknown } | undefined)?.error;
+    if (
+      isPrivateRangeBlockedMessage(result.error) ||
+      isPrivateRangeBlockedMessage(result.message) ||
+      isPrivateRangeBlockedMessage(nestedProviderError)
+    ) {
       logger.warn('[POST /providers/test] Blocked private-range provider target');
       res.status(400).json({ error: PRIVATE_RANGE_REFUSAL_MESSAGE });
       return;

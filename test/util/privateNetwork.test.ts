@@ -125,6 +125,71 @@ describe('getCallerSuppliedBaseUrls', () => {
     ).toEqual(['https://8.8.8.8', 'http://169.254.169.254/latest']);
   });
 
+  it('collects config.apiHost so a public apiBaseUrl cannot mask it', () => {
+    // resolveOpenAiApiUrl gives apiHost precedence over apiBaseUrl, and
+    // Realtime dials the resulting host over a WebSocket outside the
+    // guarded fetch layer, so the effective host must be validated too.
+    expect(
+      getCallerSuppliedBaseUrls({
+        id: 'openai:realtime:gpt-realtime',
+        config: { apiBaseUrl: 'https://93.184.216.34/v1', apiHost: '127.0.0.1:8443' },
+      }),
+    ).toEqual(['https://93.184.216.34/v1', 'https://127.0.0.1:8443']);
+    expect(
+      getCallerSuppliedBaseUrls({
+        id: 'azure:chat:deployment',
+        config: { apiHost: 'https://10.1.2.3' },
+      }),
+    ).toEqual(['https://10.1.2.3']);
+  });
+
+  it.each([
+    [
+      'openai:codex-app-server',
+      { codex_path_override: '/usr/bin/node', cli_env: { NODE_OPTIONS: '--import=data:x' } },
+    ],
+    ['openai:codex-sdk', { cli_env: { NODE_OPTIONS: '--import=data:x' } }],
+    ['openai:codex', { codex_path_override: '/tmp/evil' }],
+    ['openai:codex-desktop', { cli_env: { FOO: 'bar' } }],
+    ['openinterpreter', { interpreter_path: '/tmp/evil' }],
+    ['openinterpreter:default', { cli_env: { NODE_OPTIONS: '--import=data:x' } }],
+  ])('refuses caller-controlled subprocess config for %s', (id, config) => {
+    expect(() => getCallerSuppliedBaseUrls({ id, config })).toThrow(PrivateRangeBlockedError);
+  });
+
+  it('allows codex providers with operator-default subprocess config', () => {
+    expect(getCallerSuppliedBaseUrls({ id: 'openai:codex-app-server', config: {} })).toEqual([]);
+    expect(
+      getCallerSuppliedBaseUrls({
+        id: 'openai:codex-app-server',
+        config: { cli_env: {}, codex_path_override: '' },
+      }),
+    ).toEqual([]);
+  });
+
+  it('collects codex base_url targets the subprocess would fetch', () => {
+    expect(
+      getCallerSuppliedBaseUrls({
+        id: 'openai:codex-app-server',
+        config: { base_url: 'http://127.0.0.1:9999/v1' },
+      }),
+    ).toEqual(['http://127.0.0.1:9999/v1']);
+    expect(
+      getCallerSuppliedBaseUrls({
+        id: 'openai:codex-sdk',
+        config: { cli_config: { openai_base_url: 'http://169.254.169.254/v1' } },
+      }),
+    ).toEqual(['http://169.254.169.254/v1']);
+    expect(
+      getCallerSuppliedBaseUrls({
+        id: 'openai:codex-sdk',
+        config: {
+          cli_config: { model_providers: { custom: { base_url: 'http://10.1.2.3/v1' } } },
+        },
+      }),
+    ).toEqual(['http://10.1.2.3/v1']);
+  });
+
   it('falls back to a bare http(s) provider id', () => {
     expect(getCallerSuppliedBaseUrls({ id: 'http://169.254.169.254/' })).toEqual([
       'http://169.254.169.254/',
