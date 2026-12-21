@@ -179,6 +179,8 @@ prompts:
 ]
 ```
 
+In a JSON prompt, put calculations in the prompt itself. For example, use `{{ (count | load) * 7 }}` with `count` set to the string `"7"`. If `load` receives invalid JSON, promptfoo won't evaluate the variable's contents as a template to repair it.
+
 ### Multi-Turn Conversations
 
 ```json title="conversation.json"

@@ -100,8 +100,12 @@ describe('rendering', () => {
   );
 
   it('keeps the load fallback after a filter handles a nested error', async () => {
-    const prompt = toPrompt(`["{{ name | label('!') }}", "{{ count | load }}"]`);
-    const vars = { name: 'Ada', count: '{{ 7 * 7 }}' };
+    // The first string succeeds. The split block then forces a whole-prompt
+    // retry without turning the contents of count into template source.
+    const prompt = toPrompt(
+      `["{{ name | label('!') }}", "{% if count %}{{ (count | load) * 7 }}", "ok{% endif %}"]`,
+    );
+    const vars = { name: 'Ada', count: '7' };
     const result = await renderPrompt(prompt, vars, {
       unavailable,
       label(this: { env: Environment }, value: string, suffix: string) {
@@ -109,7 +113,13 @@ describe('rendering', () => {
         return value + suffix;
       },
     });
-    expect(JSON.parse(result)).toEqual(['Ada!', '49']);
+    expect(JSON.parse(result)).toEqual(['Ada!', '49', 'ok']);
+  });
+
+  it('does not evaluate an expression from JSON variable data when load fails', async () => {
+    await expect(
+      renderPrompt(toPrompt('["{{ count | load }}"]'), { count: '{{ 7 * 7 }}' }),
+    ).rejects.toThrow(/JSON/);
   });
 
   it('renders blocks spanning JSON values via the whole-prompt fallback', async () => {
