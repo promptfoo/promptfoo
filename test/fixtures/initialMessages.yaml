@@ -1,4 +1,2 @@
-- role: user
-  content: Hello, I need assistance
-- role: assistant
-  content: Hi! I'm here to help
+- role: '{{speaker}}'
+  content: '{{name|upper}}/{{empty}}/{{absent}}'
