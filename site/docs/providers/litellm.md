@@ -49,6 +49,8 @@ providers:
   - id: litellm:chat:gpt-5-mini
 ```
 
+Use the model name exposed by your proxy, such as `litellm:gpt-6.3-astra`. If the model requires Responses for function tools, configure the proxy to forward those Chat Completions requests to the Responses API.
+
 #### Completion models
 
 ```yaml

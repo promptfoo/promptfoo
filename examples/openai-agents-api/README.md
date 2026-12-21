@@ -29,4 +29,4 @@ Each test creates its own session, and Promptfoo deletes it after collecting the
 
 Model usage, tools, and sandbox time are billable. Promptfoo's cost estimate covers model tokens only.
 
-See [provider documentation](https://www.promptfoo.dev/docs/providers/openai-agents-api/) and the [OpenAI quickstart](https://developers.openai.com/api/docs/guides/agents-api/quickstart).
+See the [provider guide](https://www.promptfoo.dev/docs/providers/openai-agents-api/) and the [OpenAI quickstart](https://developers.openai.com/api/docs/guides/agents-api/quickstart).

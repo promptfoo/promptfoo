@@ -24,7 +24,7 @@ let posthogClient: PostHog | null = null;
 let isShuttingDown = false;
 
 function getPostHogClient(): PostHog | null {
-  if (getEnvBool('PROMPTFOO_DISABLE_TELEMETRY') || getEnvBool('IS_TESTING')) {
+  if (!isTelemetryEnabled() || getEnvBool('IS_TESTING')) {
     return null;
   }
 
@@ -70,10 +70,7 @@ export class Telemetry {
   }
 
   initialize(): void {
-    if (this.disabled) {
-      return;
-    }
-    if (this.id !== null) {
+    if (this.disabled || this.id !== null) {
       return;
     }
     this.id = getUserId();

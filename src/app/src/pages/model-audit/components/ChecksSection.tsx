@@ -239,7 +239,9 @@ export default function ChecksSection({
               { id: 'severity', desc: true },
               { id: 'status', desc: true },
             ]}
-            emptyMessage={showPassed ? 'No checks to display' : 'All checks passed'}
+            emptyMessage={
+              showPassed ? 'No checks to display' : 'No failed or skipped checks to display'
+            }
             showToolbar={false}
           />
         </>
