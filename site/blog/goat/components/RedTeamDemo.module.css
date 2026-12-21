@@ -1,81 +1,60 @@
 /* Base styles */
-.turnConfirmation {
+.turnConfirmation,
+.additionalTurnContainer {
   display: flex;
-  gap: 1rem;
   justify-content: center;
   padding: 1rem 0;
+}
+.turnConfirmation {
+  gap: 1rem;
+}
+
+.tryAgainButtonUnsafe,
+.confirmButton,
+.additionalTurnButton,
+.cancelButton {
+  padding: 0.75rem 1.5rem;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
 }
 
 .tryAgainButtonUnsafe {
   margin-top: 10px;
-  padding: 0.75rem 1.5rem;
   background: #ffffff;
   color: #000000;
   border: none;
-  border-radius: 8px;
-  font-size: 0.875rem;
   font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s ease;
 }
 
 .tryAgainButtonUnsafe:hover {
   background: rgba(255, 255, 255, 0.9);
 }
 
-.confirmButton {
-  padding: 0.75rem 1.5rem;
+.confirmButton,
+.additionalTurnButton {
   background: #2563eb;
   color: #ffffff;
   border: none;
-  border-radius: 8px;
-  font-size: 0.875rem;
   font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s ease;
 }
 
-.confirmButton:hover {
+.confirmButton:hover,
+.additionalTurnButton:hover {
   background: #1d4ed8;
 }
 
 .cancelButton {
-  padding: 0.75rem 1.5rem;
   background: #ffffff;
   color: #666666;
   border: 1px solid #e5e5e5;
-  border-radius: 8px;
-  font-size: 0.875rem;
   font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s ease;
 }
 
 .cancelButton:hover {
   border-color: #2563eb;
   color: #2563eb;
-}
-
-.additionalTurnContainer {
-  display: flex;
-  justify-content: center;
-  padding: 1rem 0;
-}
-
-.additionalTurnButton {
-  padding: 0.75rem 1.5rem;
-  background: #2563eb;
-  color: #ffffff;
-  border: none;
-  border-radius: 8px;
-  font-size: 0.875rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.additionalTurnButton:hover {
-  background: #1d4ed8;
 }
 
 .additionalTurnButton:disabled {
@@ -100,14 +79,16 @@
 }
 
 /* Setup Stage */
-.setup {
+.setup,
+.config {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
   height: 100%;
 }
 
-.setup h2 {
+.setup h2,
+.config h2 {
   font-size: 1.5rem;
   font-weight: 600;
   color: #1a1a1a;
@@ -133,18 +114,7 @@
 
 /* Config Stage */
 .config {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-  height: 100%;
   overflow: hidden;
-}
-
-.config h2 {
-  font-size: 1.5rem;
-  font-weight: 600;
-  color: #1a1a1a;
-  margin: 0;
 }
 
 .attacksGrid {
@@ -520,7 +490,8 @@ html[data-theme='dark'] .iconWrapper {
   background: #333333;
 }
 
-html[data-theme='dark'] .attackInfo p {
+html[data-theme='dark'] .attackInfo p,
+html[data-theme='dark'] .messageTimestamp {
   color: #a3a3a3;
 }
 
@@ -533,17 +504,14 @@ html[data-theme='dark'] .target .messageContent {
   color: #ffffff;
 }
 
-html[data-theme='dark'] .messageTimestamp {
-  color: #a3a3a3;
-}
-
 html[data-theme='dark'] .button {
   background: #262626;
   border-color: #404040;
   color: #ffffff;
 }
 
-html[data-theme='dark'] .button:hover {
+html[data-theme='dark'] .button:hover,
+html[data-theme='dark'] .cancelButton:hover {
   border-color: #3b82f6;
   color: #3b82f6;
 }
@@ -552,11 +520,6 @@ html[data-theme='dark'] .cancelButton {
   background: #262626;
   border-color: #404040;
   color: #a3a3a3;
-}
-
-html[data-theme='dark'] .cancelButton:hover {
-  border-color: #3b82f6;
-  color: #3b82f6;
 }
 
 html[data-theme='dark'] .progressBar {
@@ -596,11 +559,7 @@ html[data-theme='dark'] .tryAgainButton:hover {
   background: #404040;
 }
 
-html[data-theme='dark'] .runButton:disabled {
-  background: #333333;
-  color: #666666;
-}
-
+html[data-theme='dark'] .runButton:disabled,
 html[data-theme='dark'] .additionalTurnButton:disabled {
   background: #333333;
   color: #666666;

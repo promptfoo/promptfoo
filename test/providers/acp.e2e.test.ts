@@ -142,14 +142,14 @@ describe('AcpProvider E2E', () => {
         const provider = new AcpProvider({
           config: {
             command: command.split(/\s+/),
-            model: 'claude-sonnet-4-5',
+            model: process.env.ACP_E2E_MODEL || 'claude-sonnet-4-5',
             timeout: 60,
           },
         });
 
         const response = await provider.callApi('What is 1 + 1? Reply with just the number.');
 
-        // Should succeed regardless of whether agent supports model switching
+        // Set ACP_E2E_MODEL to a model supported by this agent.
         expect(response.error).toBeUndefined();
         expect(response.output).toBeTruthy();
         expect(response.output).toContain('2');

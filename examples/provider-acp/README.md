@@ -16,6 +16,8 @@ These examples demonstrate how to use the ACP (Agent Client Protocol) provider t
    - [Codex](https://www.npmjs.com/package/@agentclientprotocol/codex-acp) - `command: codex-acp`
    - [Cursor](https://github.com/blowmage/cursor-agent-acp-npm) - `command: cursor-agent-acp`
 
+Initialize the example with `npx promptfoo@latest init --example provider-acp`. Run only trusted agents. The agent runs with your user privileges even if it never requests permission.
+
 ## Examples
 
 ### Basic Usage
@@ -48,7 +50,7 @@ providers:
       working_dir: ./my-project # Agent's working directory
       timeout: 300 # Per-session timeout (seconds)
       model: claude-sonnet-4-5 # Model (if agent supports it)
-      permission_mode: auto_approve # deny (default) or auto_approve
+      permission_mode: deny # Only use auto_approve in a trusted environment
       env: # Custom environment variables
         CUSTOM_VAR: value
 ```

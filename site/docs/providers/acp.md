@@ -131,7 +131,11 @@ Model support depends on the agent. Not all agents expose a `model` config optio
 
 ## Permission Handling
 
-By default, the provider denies all permission requests (tools, file writes, shell commands). Set `permission_mode: auto_approve` to allow agents to use tools freely during evaluations.
+Only run trusted agents and project code. The agent runs with your user privileges and can read files, including credentials under your home directory. Neither a copied workspace nor the permission handler sandboxes the process. Use an isolated host for untrusted inputs.
+
+By default, Promptfoo cancels every ACP permission request. Opting into `auto_approve` grants each single-use request, including requests to execute commands or edit files. Test cases may restrict this setting to `deny`. Agents can perform actions without sending a request.
+
+The child receives a minimal environment plus explicit provider-level `env` and `config.env` overrides. `config.env` wins for duplicate keys. Use `inherit_process_env` only if the agent needs access to every environment variable on the host.
 
 ```yaml
 providers:
@@ -143,7 +147,7 @@ providers:
 
 | Mode           | Behavior                                                 |
 | -------------- | -------------------------------------------------------- |
-| `auto_approve` | Select the first `allow_once` or `allow_always` option   |
+| `auto_approve` | Select `allow_once` or cancel when unavailable           |
 | `deny`         | Return `cancelled` for all permission requests (default) |
 
 Use an array for executable paths or arguments containing spaces. To run each evaluation step in its own copy of a project, set `working_dir` and `copy_working_dir: true`. Promptfoo bypasses the provider response cache for these copies.

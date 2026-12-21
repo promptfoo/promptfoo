@@ -75,12 +75,16 @@ vi.mock('@agentclientprotocol/sdk', () => mockAcpSdk);
 
 // Mock child_process.spawn
 const mockChildProcess = {
-  once: vi.fn(),
+  once: vi.fn((event: string, listener: (...args: any[]) => void) => {
+    if (event === 'close') {
+      listener();
+    }
+  }),
   stdin: { write: vi.fn(), end: vi.fn() },
   stdout: { on: vi.fn(), pipe: vi.fn() },
   stderr: { on: vi.fn() },
   kill: vi.fn(),
-  pid: 12345,
+  pid: undefined,
   exitCode: null,
   signalCode: null,
 };
@@ -490,7 +494,7 @@ describe('AcpProvider', () => {
   // -------------------------------------------------------------------------
 
   describe('permission handling', () => {
-    it('should auto-approve with allow_once option', async () => {
+    it('denies permission by default', async () => {
       const provider = new AcpProvider({ config: { command: 'kiro-cli acp' } });
 
       sessionPromptCallback = () => {
@@ -503,8 +507,10 @@ describe('AcpProvider', () => {
 
       await provider.callApi('Do something');
 
-      // Verify onRequest was registered
-      expect(mockClientBuilder.onRequest).toHaveBeenCalled();
+      const handler = requestHandlers.get('client/session/requestPermission');
+      expect(handler!({ params: { options: [{ kind: 'allow_once', optionId: 'yes' }] } })).toEqual({
+        outcome: { outcome: 'cancelled' },
+      });
     });
 
     it('should deny permissions when configured', async () => {
@@ -596,42 +602,27 @@ describe('AcpProvider', () => {
   // -------------------------------------------------------------------------
 
   describe('buildEnv', () => {
-    it('should inherit full process env when configured', async () => {
-      const provider = new AcpProvider({
-        config: { command: 'kiro-cli acp', inherit_process_env: true },
-      });
-
-      sessionPromptCallback = () => {
-        emitSessionUpdate({
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'Done.' },
+    it.each([false, true])(
+      'propagates only the active trace when enabled (%s)',
+      async (enabled) => {
+        const { getTraceparent } = await import('../../src/tracing/genaiTracer');
+        const { spawn } = await import('node:child_process');
+        vi.mocked(getTraceparent).mockReturnValue('00-abc123-def456-01');
+        const provider = new AcpProvider({
+          config: {
+            command: 'kiro-cli acp',
+            inherit_process_env: true,
+            env: { TRACEPARENT: 'stale' },
+            deep_tracing: enabled,
+          },
         });
-      };
-      sessionNextUpdateResults = [{ kind: 'stop', response: { stopReason: 'end_turn' } }];
-
-      await provider.callApi('Hello');
-      expect(mockClientBuilder.connectWith).toHaveBeenCalled();
-    });
-
-    it('should inject TRACEPARENT when deep_tracing is enabled', async () => {
-      const { getTraceparent } = await import('../../src/tracing/genaiTracer');
-      vi.mocked(getTraceparent).mockReturnValue('00-abc123-def456-01');
-
-      const provider = new AcpProvider({
-        config: { command: 'kiro-cli acp', deep_tracing: true },
-      });
-
-      sessionPromptCallback = () => {
-        emitSessionUpdate({
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'Done.' },
-        });
-      };
-      sessionNextUpdateResults = [{ kind: 'stop', response: { stopReason: 'end_turn' } }];
-
-      await provider.callApi('Hello');
-      expect(mockClientBuilder.connectWith).toHaveBeenCalled();
-    });
+        await provider.callApi('Hello');
+        expect(mockClientBuilder.connectWith).toHaveBeenCalled();
+        const env = vi.mocked(spawn).mock.calls[0][2]?.env;
+        expect(env?.PATH).toBe(process.env.PATH);
+        expect(env?.TRACEPARENT).toBe(enabled ? '00-abc123-def456-01' : undefined);
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -660,6 +651,7 @@ describe('AcpProvider', () => {
       const result = handler!({
         params: {
           options: [
+            { optionId: 'persist', kind: 'allow_always' },
             { optionId: 'opt-1', kind: 'allow_once' },
             { optionId: 'opt-2', kind: 'deny' },
           ],

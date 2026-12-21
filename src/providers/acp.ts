@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 
 import { SpanStatusCode } from '@opentelemetry/api';
+import { onExit } from 'signal-exit';
 import { z } from 'zod';
 import cliState from '../cliState';
 import logger from '../logger';
@@ -120,10 +121,12 @@ function parseAcpConfig(config: AcpProviderConfig | undefined): AcpProviderConfi
 export class AcpProvider implements ApiProvider {
   public config: AcpProviderConfig;
   private providerId: string;
-  private readonly activeCalls = new Set<AbortController>();
+  private readonly activeCalls = new Map<AbortController, Promise<ProviderResponse>>();
+  readonly #env: EnvOverrides;
 
   constructor(options: { id?: string; config?: AcpProviderConfig; env?: EnvOverrides }) {
     this.config = parseAcpConfig(options.config);
+    this.#env = { ...options.env };
     this.providerId = options.id || 'acp';
     providerRegistry.register(this);
   }
@@ -133,9 +136,11 @@ export class AcpProvider implements ApiProvider {
   }
 
   async cleanup(): Promise<void> {
-    for (const call of this.activeCalls) {
-      call.abort();
+    const active = [...this.activeCalls];
+    for (const [controller] of active) {
+      controller.abort();
     }
+    await Promise.allSettled(active.map(([, result]) => result));
   }
 
   async shutdown(): Promise<void> {
@@ -152,9 +157,10 @@ export class AcpProvider implements ApiProvider {
     const signal = options?.abortSignal
       ? AbortSignal.any([options.abortSignal, lifecycle.signal])
       : lifecycle.signal;
-    this.activeCalls.add(lifecycle);
+    const result = this.callWithSignal(prompt, context, signal);
+    this.activeCalls.set(lifecycle, result);
     try {
-      return await this.callWithSignal(prompt, context, signal);
+      return await result;
     } finally {
       this.activeCalls.delete(lifecycle);
     }
@@ -170,7 +176,7 @@ export class AcpProvider implements ApiProvider {
     }
     const workspaceConfig = {
       working_dir: context?.prompt?.config?.working_dir ?? this.config.working_dir,
-      copy_working_dir: context?.prompt?.config?.copy_working_dir ?? this.config.copy_working_dir,
+      copy_working_dir: this.config.copy_working_dir || context?.prompt?.config?.copy_working_dir,
     };
     let isolated: boolean;
     try {
@@ -184,10 +190,25 @@ export class AcpProvider implements ApiProvider {
         this.config.basePath ?? cliState.basePath,
       ) || process.cwd();
 
-    // Check cache
+    const requestedMode = context?.prompt?.config?.permission_mode;
+    const approve =
+      this.config.permission_mode === 'auto_approve' &&
+      (requestedMode === undefined || requestedMode === 'auto_approve');
+    const agentEnv = this.buildEnv();
+    if (isolated) {
+      clearRepositoryEnv(agentEnv);
+    }
+
+    // Permission reductions and changes to the launch environment need a distinct cache identity.
     const { cached, cacheResult } = isolated
       ? {}
-      : await this.checkCache(prompt, workingDir, shouldBustProviderCache(context));
+      : await this.checkCache(
+          prompt,
+          workingDir,
+          shouldBustProviderCache(context),
+          agentEnv,
+          approve,
+        );
     if (signal.aborted) {
       return { output: '', error: 'ACP call aborted' };
     }
@@ -211,7 +232,7 @@ export class AcpProvider implements ApiProvider {
 
         let result: ProviderResponse;
         try {
-          result = await this.executeAcp(prompt, workingDir, isolated, signal);
+          result = await this.executeAcp(prompt, workingDir, agentEnv, approve, signal);
         } catch (err: unknown) {
           const error = err instanceof Error ? err.message : String(err);
           result = {
@@ -262,7 +283,8 @@ export class AcpProvider implements ApiProvider {
   private async executeAcp(
     prompt: string,
     workingDir: string,
-    isolated: boolean,
+    agentEnv: Record<string, string>,
+    approve: boolean,
     abortSignal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const startTime = Date.now();
@@ -286,10 +308,14 @@ export class AcpProvider implements ApiProvider {
     const { spawn } = await import('node:child_process');
     const { Writable, Readable } = await import('node:stream');
 
-    // Build environment
-    const agentEnv = this.buildEnv();
-    if (isolated) {
-      clearRepositoryEnv(agentEnv);
+    if (abortSignal?.aborted) {
+      return { output: '', error: 'ACP call aborted' };
+    }
+    if (this.config.deep_tracing) {
+      const traceparent = getTraceparent();
+      if (traceparent) {
+        agentEnv.TRACEPARENT = traceparent;
+      }
     }
 
     // Collect results
@@ -301,6 +327,8 @@ export class AcpProvider implements ApiProvider {
 
     // Declare outside try so finally can kill it
     let agentProcess: ReturnType<typeof spawn> | undefined;
+    let closed: Promise<void> | undefined;
+    let removeExitHandler: (() => void) | undefined;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     let abortHandler: (() => void) | undefined;
 
@@ -308,6 +336,7 @@ export class AcpProvider implements ApiProvider {
       // Spawn the agent process
       agentProcess = spawn(command[0], command.slice(1), {
         stdio: ['pipe', 'pipe', 'ignore'],
+        detached: process.platform !== 'win32',
         cwd: workingDir,
         env: agentEnv,
       });
@@ -315,6 +344,25 @@ export class AcpProvider implements ApiProvider {
       const processError = new Promise<never>((_, reject) => {
         agentProcess!.once('error', reject);
       });
+      const child = agentProcess;
+      // A launcher may exit while its workers still hold the protocol pipes open.
+      let groupPid = process.platform === 'win32' ? undefined : child.pid;
+      const killWorkers = () => {
+        if (groupPid) {
+          try {
+            process.kill(-groupPid, 'SIGKILL');
+          } catch {
+            // No workers left in this child's process group.
+          }
+          groupPid = undefined;
+        }
+      };
+      child.once('exit', killWorkers);
+      removeExitHandler = onExit(() => {
+        killWorkers();
+        child.kill('SIGKILL');
+      });
+      closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
       const input = Writable.toWeb(agentProcess.stdin!);
       const output = Readable.toWeb(agentProcess.stdout!);
       const stream = acpSdk.ndJsonStream(input, output);
@@ -322,22 +370,17 @@ export class AcpProvider implements ApiProvider {
       // Build the client with handlers and connect
       const clientBuilder = acpSdk.client({ name: 'promptfoo-acp' });
 
-      // Permission handler
-      if (this.config.permission_mode === 'auto_approve') {
-        clientBuilder.onRequest(acpSdk.methods.client.session.requestPermission, (ctx: any) => {
-          const opts = ctx.params.options || [];
-          const first = opts.find((o: any) => o.kind === 'allow_once' || o.kind === 'allow_always');
-          return {
-            outcome: first?.optionId
-              ? { outcome: 'selected', optionId: first.optionId }
-              : { outcome: 'cancelled' },
-          };
-        });
-      } else {
-        clientBuilder.onRequest(acpSdk.methods.client.session.requestPermission, () => ({
-          outcome: { outcome: 'cancelled' },
-        }));
-      }
+      clientBuilder.onRequest(acpSdk.methods.client.session.requestPermission, (ctx: any) => {
+        const allowed =
+          approve && !abortSignal?.aborted
+            ? ctx.params.options?.find((option: any) => option.kind === 'allow_once')
+            : undefined;
+        return {
+          outcome: allowed?.optionId
+            ? { outcome: 'selected', optionId: allowed.optionId }
+            : { outcome: 'cancelled' },
+        };
+      });
 
       // Session update notification handler
       clientBuilder.onNotification(acpSdk.methods.client.session.update, (ctx: any) => {
@@ -466,18 +509,22 @@ export class AcpProvider implements ApiProvider {
       if (abortSignal && abortHandler) {
         abortSignal.removeEventListener('abort', abortHandler);
       }
-      if (agentProcess?.pid && agentProcess.exitCode === null && agentProcess.signalCode === null) {
+      if (agentProcess && closed) {
         const child = agentProcess;
-        // ACP agents are per-call processes. Give them a chance to exit cleanly,
-        // then terminate an unresponsive agent so cancellation cannot hang the eval.
         const forceExit = setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) {
-            child.kill('SIGKILL');
+          child.kill('SIGKILL');
+          child.stdin?.destroy();
+          child.stdout?.destroy();
+        }, 500);
+        try {
+          if (child.pid && child.exitCode === null && child.signalCode === null) {
+            child.kill();
           }
-        }, 1000);
-        forceExit.unref();
-        child.once('exit', () => clearTimeout(forceExit));
-        child.kill();
+          await closed;
+        } finally {
+          clearTimeout(forceExit);
+          removeExitHandler?.();
+        }
       }
     }
 
@@ -575,17 +622,15 @@ export class AcpProvider implements ApiProvider {
       }
     }
 
-    // Apply provider-specific env
-    if (this.config.env) {
-      Object.assign(base, this.config.env);
+    for (const [name, value] of Object.entries({ ...this.#env, ...this.config.env })) {
+      if (value !== undefined) {
+        base[name] = value;
+      }
     }
-
-    // Propagate only the current trace, and only when opted in.
-    delete base.TRACEPARENT;
-    if (this.config.deep_tracing) {
-      const traceparent = getTraceparent();
-      if (traceparent) {
-        base['TRACEPARENT'] = traceparent;
+    // Always remove stale or explicitly configured trace parents.
+    for (const name of Object.keys(base)) {
+      if (name.toUpperCase() === 'TRACEPARENT') {
+        delete base[name];
       }
     }
 
@@ -605,6 +650,8 @@ export class AcpProvider implements ApiProvider {
     prompt: string,
     workingDir: string,
     bustCache: boolean,
+    agentEnv: Record<string, string>,
+    approve: boolean,
   ): Promise<{ cached?: ProviderResponse; cacheResult?: CacheCheckResult }> {
     if (this.config.inherit_process_env) {
       return {};
@@ -612,9 +659,8 @@ export class AcpProvider implements ApiProvider {
     try {
       // Command arguments and environment values can carry credentials. Keep the
       // configuration fingerprint usable only within this Promptfoo process.
-      const { env, ...config } = this.config;
       const configFingerprint = createHmac('sha256', configCacheKey)
-        .update(JSON.stringify({ ...config, env: env && Object.entries(env).sort() }))
+        .update(JSON.stringify({ ...this.config, env: Object.entries(agentEnv).sort(), approve }))
         .digest('hex');
       const cacheResult = await initializeAgenticCache(
         { cacheKeyPrefix: 'acp', workingDir, bustCache },
