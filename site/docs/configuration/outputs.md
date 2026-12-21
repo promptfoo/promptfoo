@@ -67,20 +67,42 @@ Export complete evaluation data:
 promptfoo eval --output results.json
 ```
 
-**Structure:**
+**Structure (abbreviated):**
 
 ```json
 {
-  "version": 3,
-  "timestamp": "2024-01-15T10:30:00Z",
+  "evalId": "eval-example",
   "results": {
-    "prompts": [...],
-    "providers": [...],
-    "outputs": [...],
-    "stats": {...}
+    "version": 3,
+    "timestamp": "2024-01-15T10:30:00Z",
+    "results": [
+      {
+        "success": true,
+        "score": 1,
+        "gradingResult": {
+          "pass": true,
+          "score": 1,
+          "reason": "All assertions passed",
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": { "type": "contains", "value": "hello" }
+            }
+          ]
+        }
+      }
+    ]
   }
 }
 ```
+
+Read CLI JSON rows from `results.results`. JSONL stores one row per line. For per-assertion details, read `gradingResult?.componentResults`. Components can nest for assertion sets. Preserve the hierarchy and treat missing grades as ungraded.
+
+`score` and the values in `namedScores` are JavaScript numbers. The `namedScores` map can be absent or `null`. Grading results omit the original decimal text and may lose precision. For exact decimal comparisons, save the source string separately before converting it to a number.
+
+If your integration depends on these fields, pin the Promptfoo package version and validate representative exports before upgrading.
 
 **Use when:** Integrating with other tools or performing custom analysis.
 
@@ -98,7 +120,7 @@ Each test case gets one row, with its prompt and provider results in separate co
 
 - Test variables
 - Prompt used
-- Model outputs
+- Model outputs, with booleans written as `true` or `false` and numeric zero as `0`
 - Pass/fail status
 - Latency
 - Token usage
@@ -422,14 +444,10 @@ Creates a shareable link with:
 
 ### Large Output Files
 
-For extensive evaluations:
+For large evals, use JSONL to process results one row at a time. If you only need scores and assertion verdicts in a JSON export, set `PROMPTFOO_STRIP_RESPONSE_OUTPUT=true` when running the eval:
 
-```yaml
-# Limit output size
-outputPath: results.json
-sharing:
-  # Exclude raw outputs from file
-  includeRawOutputs: false
+```bash
+PROMPTFOO_STRIP_RESPONSE_OUTPUT=true promptfoo eval --output results.json
 ```
 
 ### Encoding Issues

@@ -4,16 +4,17 @@ import path from 'path';
 
 import { Command } from 'commander';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { compareCommand, compareResults, renderComparison } from '../../src/commands/compare';
+import { compareCommand } from '../../src/commands/compare';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { compareResults, renderComparison } from '../../src/node/compare';
 import { ResultFailureReason } from '../../src/types/index';
+import { createEvaluateResult } from '../factories/eval';
 
 import type { EvaluateResult } from '../../src/types/index';
 
 vi.mock('../../src/logger');
-vi.mock('../../src/telemetry', () => ({ default: { record: vi.fn() } }));
 
 type Outcome = 'pass' | 'fail' | 'error';
 
@@ -23,36 +24,33 @@ function result(
   outcome: Outcome,
   overrides: Partial<EvaluateResult> = {},
 ): EvaluateResult {
-  return {
-    promptIdx: 0,
-    testIdx: 0,
-    testCase: { description, vars: { input: description ?? 'none' } },
-    promptId: 'prompt',
+  const vars = { input: description ?? 'none' };
+  return createEvaluateResult({
+    testCase: { description, vars },
     provider: { id: `id-${provider}`, label: provider },
-    prompt: { raw: 'Say {{input}}', label: 'Say {{input}}' },
-    vars: { input: description ?? 'none' },
+    vars,
     error: outcome === 'error' ? 'boom' : null,
-    failureReason:
-      outcome === 'error'
-        ? ResultFailureReason.ERROR
-        : outcome === 'fail'
-          ? ResultFailureReason.ASSERT
-          : ResultFailureReason.NONE,
+    failureReason: {
+      pass: ResultFailureReason.NONE,
+      fail: ResultFailureReason.ASSERT,
+      error: ResultFailureReason.ERROR,
+    }[outcome],
     success: outcome === 'pass',
     score: outcome === 'pass' ? 1 : 0,
     latencyMs: 100,
-    namedScores: {},
     ...overrides,
-  };
+  });
 }
 
 const side = (name: string, results: EvaluateResult[]) => ({ name, results });
+const compare = (a: EvaluateResult[], b: EvaluateResult[]) =>
+  compareResults(side('a', a), side('b', b));
 
 describe('compareResults', () => {
   it('scores only rows graded on both evals', () => {
-    const comparison = compareResults(
-      side('a', [result('t1', 'p', 'pass'), result('t2', 'p', 'error'), result('t3', 'p', 'pass')]),
-      side('b', [result('t1', 'p', 'pass'), result('t2', 'p', 'pass'), result('t3', 'p', 'error')]),
+    const comparison = compare(
+      [result('t1', 'p', 'pass'), result('t2', 'p', 'error'), result('t3', 'p', 'pass')],
+      [result('t1', 'p', 'pass'), result('t2', 'p', 'pass'), result('t3', 'p', 'error')],
     );
 
     expect(comparison.gradedOnBoth).toBe(1);
@@ -62,9 +60,9 @@ describe('compareResults', () => {
   });
 
   it('lists regressions and improvements per provider', () => {
-    const comparison = compareResults(
-      side('a', [result('t1', 'gpt', 'pass'), result('t1', 'claude', 'fail')]),
-      side('b', [result('t1', 'gpt', 'fail'), result('t1', 'claude', 'pass')]),
+    const comparison = compare(
+      [result('t1', 'gpt', 'pass'), result('t1', 'claude', 'fail')],
+      [result('t1', 'gpt', 'fail'), result('t1', 'claude', 'pass')],
     );
 
     expect(comparison.changes).toEqual([
@@ -82,9 +80,9 @@ describe('compareResults', () => {
   });
 
   it('counts provider labels that match object prototype properties', () => {
-    const comparison = compareResults(
-      side('a', [result('test', '__proto__', 'pass'), result('test', 'constructor', 'pass')]),
-      side('b', [result('test', '__proto__', 'fail'), result('test', 'constructor', 'pass')]),
+    const comparison = compare(
+      [result('test', '__proto__', 'pass'), result('test', 'constructor', 'pass')],
+      [result('test', '__proto__', 'fail'), result('test', 'constructor', 'pass')],
     );
 
     expect(Object.entries(comparison.a.byProvider)).toEqual([
@@ -95,16 +93,13 @@ describe('compareResults', () => {
   });
 
   it('matches by test and provider rather than position', () => {
-    const comparison = compareResults(
-      side('a', [
-        result('t1', 'p', 'pass', { testIdx: 0 }),
-        result('t2', 'p', 'fail', { testIdx: 1 }),
-      ]),
-      side('b', [
+    const comparison = compare(
+      [result('t1', 'p', 'pass', { testIdx: 0 }), result('t2', 'p', 'fail', { testIdx: 1 })],
+      [
         result('t2', 'p', 'fail', { testIdx: 0 }),
         result('t1', 'p', 'pass', { testIdx: 1 }),
         result('t3', 'p', 'pass', { testIdx: 2 }),
-      ]),
+      ],
     );
 
     expect(comparison.gradedOnBoth).toBe(2);
@@ -114,9 +109,9 @@ describe('compareResults', () => {
   });
 
   it('keys tests without a description by their vars', () => {
-    const comparison = compareResults(
-      side('a', [result(undefined, 'p', 'pass', { vars: { q: 1 } })]),
-      side('b', [result(undefined, 'p', 'fail', { vars: { q: 1 } })]),
+    const comparison = compare(
+      [result(undefined, 'p', 'pass', { vars: { q: 1 } })],
+      [result(undefined, 'p', 'fail', { vars: { q: 1 } })],
     );
 
     expect(comparison.changes).toEqual([
@@ -130,22 +125,25 @@ describe('compareResults', () => {
     const reordered = result(undefined, 'p', 'pass', {
       vars: { id: 4, input: [3, { x: 1, y: 2 }] },
     });
-    const comparison = compareResults(side('a', [a]), side('b', [b, reordered]));
+    const comparison = compare([a], [b, reordered]);
     expect(comparison.gradedOnBoth).toBe(1);
     expect(comparison.b.unmatched).toBe(1);
     expect(comparison.changes).toHaveLength(1);
   });
 
+  it('matches expanded cases with shared descriptions even when only one side has both', () => {
+    const en = result('language', 'p', 'pass', { vars: { lang: 'en' } });
+    const fr = result('language', 'p', 'fail', { vars: { lang: 'fr' }, testIdx: 1 });
+    const c = compare([en, fr], [{ ...fr, testIdx: 0 }]);
+    expect(c.gradedOnBoth).toBe(1);
+    expect(c.changes).toEqual([]);
+    expect(c.a.unmatched).toBe(1);
+  });
+
   it('pairs repeated rows of the same test in test order', () => {
-    const comparison = compareResults(
-      side('a', [
-        result('t1', 'p', 'fail', { testIdx: 1 }),
-        result('t1', 'p', 'pass', { testIdx: 0 }),
-      ]),
-      side('b', [
-        result('t1', 'p', 'pass', { testIdx: 0 }),
-        result('t1', 'p', 'pass', { testIdx: 1 }),
-      ]),
+    const comparison = compare(
+      [result('t1', 'p', 'fail', { testIdx: 1 }), result('t1', 'p', 'pass', { testIdx: 0 })],
+      [result('t1', 'p', 'pass', { testIdx: 0 }), result('t1', 'p', 'pass', { testIdx: 1 })],
     );
 
     expect(comparison.gradedOnBoth).toBe(2);
@@ -155,19 +153,19 @@ describe('compareResults', () => {
   });
 
   it('reports mean score and median latency over rows graded on both', () => {
-    const comparison = compareResults(
-      side('a', [
+    const comparison = compare(
+      [
         result('t1', 'p', 'pass', { latencyMs: 100 }),
         result('t2', 'p', 'pass', { latencyMs: 300 }),
         result('t3', 'p', 'fail', { latencyMs: 9000, score: 0.5 }),
         result('t4', 'p', 'pass', { latencyMs: 50000 }),
-      ]),
-      side('b', [
+      ],
+      [
         result('t1', 'p', 'pass'),
         result('t2', 'p', 'pass'),
         result('t3', 'p', 'pass'),
         result('t4', 'p', 'error'),
-      ]),
+      ],
     );
 
     expect(comparison.a.medianLatencyMs).toBe(300);
@@ -177,10 +175,7 @@ describe('compareResults', () => {
 
   it('renders the summary and changed rows as text', () => {
     const text = renderComparison(
-      compareResults(
-        side('evalA', [result('t1', 'p', 'pass')]),
-        side('evalB', [result('t1', 'p', 'fail')]),
-      ),
+      compare([result('t1', 'p', 'pass')], [result('t1', 'p', 'fail')]),
     );
 
     expect(text).toContain('1 rows graded on both evals.');
@@ -192,36 +187,36 @@ describe('compareResults', () => {
 
 describe('compareResults row identity', () => {
   it('falls back to the provider ID, then to "unknown"', () => {
-    const comparison = compareResults(
-      side('a', [
+    const comparison = compare(
+      [
         result('t1', 'x', 'pass', { provider: { id: 'openai:gpt' } }),
         result('t2', 'x', 'pass', { provider: undefined as any }),
-      ]),
-      side('b', [
+      ],
+      [
         result('t1', 'x', 'fail', { provider: { id: 'openai:gpt' } }),
         result('t2', 'x', 'fail', { provider: undefined as any }),
-      ]),
+      ],
     );
 
     expect(comparison.changes.map((change) => change.provider)).toEqual(['openai:gpt', 'unknown']);
   });
 
   it('uses the row description when the test case has none', () => {
-    const comparison = compareResults(
-      side('a', [result(undefined, 'p', 'pass', { description: 'from row' })]),
-      side('b', [result(undefined, 'p', 'fail', { description: 'from row' })]),
+    const comparison = compare(
+      [result(undefined, 'p', 'pass', { description: 'from row' })],
+      [result(undefined, 'p', 'fail', { description: 'from row' })],
     );
 
     expect(comparison.changes[0].test).toBe('from row');
   });
 
   it('ignores latencies that are not finite numbers', () => {
-    const comparison = compareResults(
-      side('a', [
+    const comparison = compare(
+      [
         result('t1', 'p', 'pass', { latencyMs: Number.NaN }),
         result('t2', 'p', 'pass', { latencyMs: 40 }),
-      ]),
-      side('b', [result('t1', 'p', 'pass'), result('t2', 'p', 'pass')]),
+      ],
+      [result('t1', 'p', 'pass'), result('t2', 'p', 'pass')],
     );
 
     expect(comparison.a.medianLatencyMs).toBe(40);
@@ -230,10 +225,7 @@ describe('compareResults row identity', () => {
 
 describe('renderComparison edge cases', () => {
   it('shows placeholders when no row is graded on both evals', () => {
-    const comparison = compareResults(
-      side('a', [result('t1', 'p', 'error')]),
-      side('b', [result('t1', 'p', 'pass')]),
-    );
+    const comparison = compare([result('t1', 'p', 'error')], [result('t1', 'p', 'pass')]);
 
     expect(comparison).toMatchObject({
       gradedOnBoth: 0,
@@ -246,9 +238,9 @@ describe('renderComparison edge cases', () => {
 
   it('names the prompt when the evals have several', () => {
     const text = renderComparison(
-      compareResults(
-        side('a', [result('t1', 'p', 'pass'), result('t1', 'p', 'pass', { promptIdx: 1 })]),
-        side('b', [result('t1', 'p', 'fail'), result('t1', 'p', 'fail', { promptIdx: 1 })]),
+      compare(
+        [result('t1', 'p', 'pass'), result('t1', 'p', 'pass', { promptIdx: 1 })],
+        [result('t1', 'p', 'fail'), result('t1', 'p', 'fail', { promptIdx: 1 })],
       ),
     );
 
@@ -276,13 +268,21 @@ describe('compare command', () => {
 
   async function run(...args: string[]) {
     const program = new Command();
-    compareCommand(program);
+    compareCommand(program, logger);
     await program.parseAsync(['node', 'promptfoo', 'compare', ...args]);
   }
 
-  function writeResultsFile(name: string, results: EvaluateResult[]): string {
+  async function compareJson(a: string, b: string) {
+    await run(a, b, '--json');
+    return JSON.parse(vi.mocked(logger.info).mock.calls[0][0] as string);
+  }
+
+  function writeResultsFile(name: string, results: EvaluateResult[], header = {}) {
     const file = path.join(tempDir, name);
-    fs.writeFileSync(file, JSON.stringify({ evalId: null, results: { version: 3, results } }));
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ evalId: null, results: { version: 3, ...header, results } }),
+    );
     return file;
   }
 
@@ -300,9 +300,7 @@ describe('compare command', () => {
     const a = writeResultsFile('a.json', [result('t1', 'p', 'pass')]);
     const b = writeResultsFile('b.json', [result('t1', 'p', 'fail')]);
 
-    await run(a, b, '--json');
-
-    const output = JSON.parse(vi.mocked(logger.info).mock.calls[0][0] as string);
+    const output = await compareJson(a, b);
     expect(output.gradedOnBoth).toBe(1);
     expect(output.changes).toEqual([
       { test: 't1', provider: 'p', promptIdx: 0, a: 'pass', b: 'fail' },
@@ -312,32 +310,19 @@ describe('compare command', () => {
 
   it('keeps provider-local positions when another provider is inserted', async () => {
     // Both retained rows are the second prompt of p. Its first prompt has no row in B.
-    const a = path.join(tempDir, 'a.json');
-    const b = path.join(tempDir, 'b.json');
     const prompts = [{ provider: 'p' }, { provider: 'p' }];
-    fs.writeFileSync(
-      a,
-      JSON.stringify({
-        results: {
-          version: 2,
-          table: { head: { prompts } },
-          results: [result('t', 'p', 'pass'), result('t', 'p', 'pass', { promptIdx: 1 })],
-        },
-      }),
+    const a = writeResultsFile(
+      'a.json',
+      [result('t', 'p', 'pass'), result('t', 'p', 'pass', { promptIdx: 1 })],
+      { version: 2, table: { head: { prompts } } },
     );
-    fs.writeFileSync(
-      b,
-      JSON.stringify({
-        results: {
-          version: 3,
-          prompts: [{ provider: 'extra' }, ...prompts],
-          results: [result('t', 'extra', 'pass'), result('t', 'p', 'fail', { promptIdx: 2 })],
-        },
-      }),
+    const b = writeResultsFile(
+      'b.json',
+      [result('t', 'extra', 'pass'), result('t', 'p', 'fail', { promptIdx: 2 })],
+      { prompts: [{ provider: 'extra' }, ...prompts] },
     );
 
-    await run(a, b, '--json');
-    const output = JSON.parse(vi.mocked(logger.info).mock.calls[0][0] as string);
+    const output = await compareJson(a, b);
     expect(output).toMatchObject({
       gradedOnBoth: 1,
       a: { unmatched: 1 },
@@ -356,9 +341,7 @@ describe('compare command', () => {
       result('t2', 'p', 'pass', { testIdx: 1 }),
     ]);
 
-    await run(idA, idB, '--json');
-
-    const output = JSON.parse(vi.mocked(logger.info).mock.calls[0][0] as string);
+    const output = await compareJson(idA, idB);
     expect(output.gradedOnBoth).toBe(1);
     expect(output.a).toMatchObject({ name: idA, errors: 1 });
     expect(output.changes).toEqual([

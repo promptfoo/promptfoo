@@ -85,7 +85,7 @@ async function main() {
   authCommand(program);
   cacheCommand(program);
   codeScansCommand(program);
-  compareCommand(program);
+  compareCommand(program, logger);
   configCommand(program);
   debugCommand(program, defaultConfig, defaultConfigPath);
   deleteCommand(program);
