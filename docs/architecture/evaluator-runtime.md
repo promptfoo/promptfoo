@@ -57,9 +57,10 @@ npx vitest run test/evaluator/explicitRuntime.test.ts test/evaluator/runtime.tes
 npx vitest run test/evaluator/errors.test.ts test/architecture/evaluatorStoreBoundary.test.ts
 ```
 
-The standalone fixture uses deterministic inline providers, a fresh configuration
-directory, and a memory cache. It checks overlapping runs, writer ownership,
-resolver behavior, result identity, and setup-error identity outside the shared
-evaluator test setup. Real CLI and built-library QA should additionally compare
-exported outputs, scores, errors, and prompt IDs while preserving the public `Eval`
-surface and caller process exit status.
+The regression uses deterministic inline providers in an isolated Vitest worker
+with its own configuration directory and memory cache. It checks overlapping
+runs, writer ownership, resolver behavior, result identity, and setup-error
+identity. It also detects attempts to open the database. Real CLI and
+built-library QA should additionally compare exported outputs, scores, errors,
+and prompt IDs while preserving the public `Eval` surface and caller process
+exit status.

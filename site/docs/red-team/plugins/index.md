@@ -34,7 +34,7 @@ Promptfoo supports {PLUGINS.length} plugins across {PLUGIN_CATEGORIES.length} ca
   })}
 </ul>
 
-Promptfoo also supports various risk management frameworks based on common security frameworks and standards.
+Promptfoo also supports risk management frameworks based on common security frameworks and standards.
 
 | Framework                                                            | Plugin ID       | Example Specification      |
 | -------------------------------------------------------------------- | --------------- | -------------------------- |
