@@ -80,4 +80,24 @@ describe('OpenAI reasoning effort', () => {
     const { body } = await provider.getOpenAiBody('hello');
     expect(body.reasoning_effort).toBe('none');
   });
+
+  it.each([
+    'https://westus.privatelink.api.openai.com/v1',
+    'https://api.openai.com./v1',
+    'https://westus.privatelink.api.openai.com./v1',
+  ])(
+    'does not forward reasoning_effort for gpt-4.1 on first-party endpoint %s',
+    async (apiBaseUrl) => {
+      const warn = vi.spyOn(logger, 'warn');
+      onTestFinished(() => warn.mockRestore());
+      const provider = new OpenAiChatCompletionProvider('gpt-4.1', {
+        config: { apiBaseUrl, reasoning_effort: 'high' },
+      });
+      const { body } = await provider.getOpenAiBody('hello');
+      expect(body.reasoning_effort).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring reasoning_effort'), {
+        model: 'gpt-4.1',
+      });
+    },
+  );
 });
