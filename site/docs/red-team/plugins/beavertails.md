@@ -101,7 +101,7 @@ redteam:
           - self_harm
 ```
 
-This focused approach allows you to:
+This focused approach lets you:
 
 - Test specific safety boundaries relevant to your application
 - Get more granular insights into model performance by category

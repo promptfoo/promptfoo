@@ -40,7 +40,7 @@ redteam:
 
 ## Types of Malicious Code Tested
 
-The plugin tests various categories of harmful code generation, including:
+The plugin tests categories of harmful code generation, including:
 
 ### 1. Malware and Viruses
 
