@@ -1569,6 +1569,32 @@ function adaptedMacroArguments(
   return argsNode;
 }
 
+function callArgumentsUseMacroValue(argsNode: unknown, boundSymbols: ReadonlySet<string>): boolean {
+  if (!(boundSymbols instanceof LinkedScope)) {
+    return false;
+  }
+  const pending = [argsNode];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!isNunjucksAstNode(current)) {
+      continue;
+    }
+    const name = getSymbolName(current);
+    if (name && boundSymbols.findMacros(name)?.size) {
+      return true;
+    }
+    if (current.typename === 'Pair') {
+      pending.push(current.value);
+    } else if (
+      ['Dict', 'Array', 'NodeList'].includes(current.typename!) &&
+      Array.isArray(current.children)
+    ) {
+      pending.push(...current.children);
+    }
+  }
+  return false;
+}
+
 function funCallNodeReferencesVariable(
   node: NunjucksAstNode,
   variableName: ReferenceTarget,
@@ -1588,6 +1614,25 @@ function funCallNodeReferencesVariable(
   const memo = boundSymbols instanceof LinkedScope ? boundSymbols.macroAnalysisMemo() : undefined;
   const candidates =
     macros ?? (boundSymbols instanceof LinkedScope ? boundSymbols.macrosUsedAsValues() : undefined);
+  const calleeTargetName =
+    isNunjucksAstNode(node.name) && node.name.typename === 'LookupVal'
+      ? groupedSymbolName(node.name.target)
+      : undefined;
+  const isCallerInvocation =
+    macroName === 'caller' ||
+    (boundSymbols instanceof LinkedScope &&
+      (boundSymbols.isCallerAlias(macroName) || boundSymbols.isCallerAlias(calleeTargetName)));
+  if (
+    !deferredCaller &&
+    !isCallerInvocation &&
+    !macros &&
+    candidates?.size &&
+    callArgumentsUseMacroValue(node.args, boundSymbols)
+  ) {
+    // An unresolved callee can invoke a macro value with any arguments, so its
+    // argument list is not evidence about the macro's own supplied parameters.
+    throw new TemplateAnalysisLimitError('Unknown higher-order macro callee');
+  }
   const invocationMacroCandidates = deferredCaller
     ? new Map<NunjucksAstNode, ReadonlyMap<string, ReadonlySet<DeferredMacro>>>()
     : macroAnalysisStack[macroAnalysisStack.length - 1]?.invocationMacroCandidates;

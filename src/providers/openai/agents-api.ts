@@ -382,7 +382,9 @@ function addUsage(left: Usage, right: Usage): Usage {
 function referencesVariable(template: string, names: string[]): boolean {
   return names.some((name) => {
     const reference = analyzeTemplateReference(template, name, { jsonMode: 'whole' });
-    return reference.parsed && reference.referenced;
+    // `referenced` already carries the textual safety envelope for indeterminate
+    // analysis, so config values still render when scope analysis is incomplete.
+    return reference.referenced;
   });
 }
 

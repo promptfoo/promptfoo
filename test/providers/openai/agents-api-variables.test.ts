@@ -101,4 +101,20 @@ describe('OpenAiAgentsApiProvider', () => {
       agent: { instructions: '{"researcher":"x"}' },
     });
   });
+
+  it('renders config values whose macro analysis is indeterminate', async () => {
+    await provider({
+      agent: {
+        instructions:
+          '{% macro h(x=topic) %}{{x}}{% endmacro %}{% set args=[] %}{{h.apply(0,args)}}',
+      },
+    }).callApi('hi', {
+      vars: { topic: 'ready' },
+      prompt: { raw: 'hi', label: 'test' },
+    });
+
+    expect(JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string)).toMatchObject({
+      agent: { instructions: 'ready' },
+    });
+  });
 });

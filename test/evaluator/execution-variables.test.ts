@@ -92,7 +92,12 @@ describeEvaluator('evaluator execution control', () => {
     };
     const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
 
-    await evaluate(testSuite, evalRecord, { maxConcurrency: targetConcurrency });
+    // Advance the fallback deterministically instead of relying on wall-clock
+    // scheduling, so a slow CI runner cannot serialize parallel calls.
+    vi.useFakeTimers();
+    const evaluation = evaluate(testSuite, evalRecord, { maxConcurrency: targetConcurrency });
+    await vi.advanceTimersByTimeAsync(1000);
+    await evaluation;
 
     expect(callApi).toHaveBeenCalledTimes(testCount);
     // Release the barrier if it's still held (e.g. serial path never tripped it).
