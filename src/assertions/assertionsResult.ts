@@ -634,10 +634,16 @@ function resolveNestedCopyCandidates(
     const nextResolvedPaths = new Set(
       candidates.filter((candidate) => candidate.resolved).map((candidate) => candidate.entryPath),
     );
-    if (
-      nextResolvedPaths.size === resolvedPaths.size &&
-      [...nextResolvedPaths].every((path) => resolvedPaths.has(path))
-    ) {
+    let unchanged = nextResolvedPaths.size === resolvedPaths.size;
+    if (unchanged) {
+      for (const path of nextResolvedPaths) {
+        if (!resolvedPaths.has(path)) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) {
       return;
     }
     resolvedPaths = nextResolvedPaths;
@@ -867,7 +873,13 @@ function nestedCopyEntryIndexes(
 // call's stamp while that call is still in flight. The stamps are
 // stripped from every returned and retained entry before the result
 // is stored, restoring any value the key held before, so provenance
-// never reaches a stored result.
+// never reaches a stored result. Cleanup retires every issued id
+// on every path, including a throw while stamping, while reading
+// the returned tree, or while walking it to strip: a clone cleanup
+// removes only this call's id from the clone metadata and never
+// retires the id itself, because the stamped entry it came from
+// may still carry another call's stamp, and the final sweep over
+// the stamped entries retires each id exactly once.
 const COMPONENT_RESULT_PROVENANCE_KEY = 'componentResultProvenance';
 
 // Stamps currently active on an entry, across every aggregation in
@@ -875,10 +887,7 @@ const COMPONENT_RESULT_PROVENANCE_KEY = 'componentResultProvenance';
 // before the first of them stamped it. Weak keys keep the registry
 // from retaining results.
 const activeProvenanceIds = new Set<string>();
-const activeProvenanceStamps = new WeakMap<
-  GradingResult,
-  { hadMetadata: boolean; hadKey: boolean; originalValue: unknown; ids: Set<string> }
->();
+const activeProvenanceStamps = new WeakMap<GradingResult, ActiveProvenanceStamp>();
 
 interface ComponentProvenance {
   // Builds the clone resolution map from the tree the scorer left
@@ -938,10 +947,17 @@ function receivedOccurrences(
   return occurrences;
 }
 
-type ActiveProvenanceStamp = {
+type ProvenanceOriginal = {
   hadMetadata: boolean;
   hadKey: boolean;
   originalValue: unknown;
+  // Stamp ids another in-flight call had placed in the value this
+  // entry inherited, so restoring a mixed genuine value does not
+  // resurrect a stamp that has since retired.
+  inheritedIds: string[];
+};
+
+type ActiveProvenanceStamp = ProvenanceOriginal & {
   ids: Set<string>;
 };
 
@@ -989,28 +1005,66 @@ function captureProvenanceOriginal(node: GradingResult): ActiveProvenanceStamp {
     hadMetadata,
     hadKey,
     originalValue: hadKey ? presentValue : undefined,
+    inheritedIds,
     ids: new Set(),
   };
 }
 
-function restoreProvenanceOriginalValue(
+// The stamp ids a metadata value carries, or none when reading the
+// metadata itself throws: cleanup must still retire the issued ids
+// even when one entry cannot be read.
+function provenanceValueIds(node: GradingResult): { ids: string[]; wasArray: boolean } {
+  try {
+    const value = node?.metadata?.[COMPONENT_RESULT_PROVENANCE_KEY];
+    return { ids: provenanceIdsInValue(value), wasArray: Array.isArray(value) };
+  } catch {
+    return { ids: [], wasArray: false };
+  }
+}
+
+// Writes the provenance key on an entry: the given value, or no key
+// at all when desired is undefined, dropping a metadata object the
+// stamp itself created once it is empty again. The metadata object
+// is rewritten in place first, so a shallow clone sharing it is
+// cleaned with the entry; a frozen metadata object falls back to
+// replacing the entry metadata, and an entry that allows neither
+// keeps its stamp, whose id is meaningless outside this call.
+function applyProvenanceValue(
   node: GradingResult,
-  original: { hadMetadata: boolean; hadKey: boolean; originalValue: unknown },
+  desired: { value: unknown } | undefined,
+  original: ProvenanceOriginal,
 ): void {
-  if (
-    !node.metadata ||
-    !hasStampableMetadata(node) ||
-    !(COMPONENT_RESULT_PROVENANCE_KEY in node.metadata)
-  ) {
+  let metadata: GradingResult['metadata'];
+  try {
+    metadata = node.metadata;
+  } catch {
+    return;
+  }
+  if (!metadata || (typeof metadata !== 'object' && typeof metadata !== 'function')) {
     return;
   }
   try {
-    if (original.hadKey) {
-      node.metadata[COMPONENT_RESULT_PROVENANCE_KEY] = original.originalValue;
+    if (desired) {
+      metadata[COMPONENT_RESULT_PROVENANCE_KEY] = desired.value;
     } else {
-      delete node.metadata[COMPONENT_RESULT_PROVENANCE_KEY];
-      if (Object.keys(node.metadata).length === 0 && !original.hadMetadata) {
+      delete metadata[COMPONENT_RESULT_PROVENANCE_KEY];
+      if (Object.keys(metadata).length === 0 && !original.hadMetadata) {
         delete node.metadata;
+      }
+    }
+    return;
+  } catch {
+    // Fall through to replacing the metadata object.
+  }
+  try {
+    if (desired) {
+      node.metadata = { ...metadata, [COMPONENT_RESULT_PROVENANCE_KEY]: desired.value };
+    } else {
+      const { [COMPONENT_RESULT_PROVENANCE_KEY]: _removed, ...rest } = metadata;
+      if (Object.keys(rest).length === 0 && !original.hadMetadata) {
+        delete node.metadata;
+      } else {
+        node.metadata = rest;
       }
     }
   } catch {
@@ -1019,15 +1073,80 @@ function restoreProvenanceOriginalValue(
   }
 }
 
+// Restores the value the provenance key held before stamping, with
+// any inherited stamp ids filtered out of a mixed genuine value so
+// a retired stamp never reappears in a stored result.
+function restoreProvenanceOriginalValue(node: GradingResult, original: ProvenanceOriginal): void {
+  if (!original.hadKey) {
+    applyProvenanceValue(node, undefined, original);
+    return;
+  }
+  const value = original.originalValue;
+  if (Array.isArray(value) && original.inheritedIds.length > 0) {
+    const genuine = value.filter(
+      (entry) => !(typeof entry === 'string' && original.inheritedIds.includes(entry)),
+    );
+    applyProvenanceValue(node, genuine.length > 0 ? { value: genuine } : undefined, original);
+    return;
+  }
+  applyProvenanceValue(node, { value }, original);
+}
+
 function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
   const token =
     globalThis.crypto?.randomUUID?.() ??
     `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   const issued = new Map<string, GradingResult>();
-  const stamped = new Map<
-    GradingResult,
-    { hadMetadata: boolean; hadKey: boolean; originalValue: unknown; id?: string }
-  >();
+  const stamped = new Map<GradingResult, ProvenanceOriginal & { id?: string }>();
+  // Issued ids not yet retired. Every id leaves this set exactly
+  // once, through retireStamp, on the stamped entry itself or in
+  // the final sweep, so no path can leave an id registered as
+  // still active after this call is done.
+  const pending = new Set<string>();
+  let stripCompleted = false;
+
+  // Retires one issued id: removes it from the active registry and
+  // from its stamped entry, leaving any other in-flight call stamp
+  // on that entry in place, with the pre-stamp value returning when
+  // the last stamp on the entry retires.
+  function retireStamp(id: string): void {
+    if (!pending.delete(id)) {
+      return;
+    }
+    activeProvenanceIds.delete(id);
+    const node = issued.get(id)!;
+    const active = activeProvenanceStamps.get(node);
+    if (active) {
+      active.ids.delete(id);
+      if (active.ids.size > 0) {
+        applyProvenanceValue(
+          node,
+          { value: active.ids.size === 1 ? [...active.ids][0] : [...active.ids] },
+          active,
+        );
+        return;
+      }
+      activeProvenanceStamps.delete(node);
+      restoreProvenanceOriginalValue(node, active);
+      return;
+    }
+    const original = stamped.get(node);
+    if (original) {
+      restoreProvenanceOriginalValue(node, original);
+    }
+  }
+
+  function sweepPendingStamps(): void {
+    for (const id of [...pending]) {
+      try {
+        retireStamp(id);
+      } catch {
+        pending.delete(id);
+        activeProvenanceIds.delete(id);
+      }
+    }
+  }
+
   const rootOccurrences = new Map<GradingResult, number>();
   for (const root of roots) {
     if (root && typeof root === 'object') {
@@ -1035,101 +1154,150 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
     }
   }
   const childOccurrences = new Map<GradingResult, Map<GradingResult, number>>();
-  const stack = [...roots];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if (!node || typeof node !== 'object' || stamped.has(node)) {
-      continue;
-    }
-    const id = `${token}:${issued.size}`;
-    let active: ActiveProvenanceStamp | undefined;
-    try {
-      if (!hasStampableMetadata(node)) {
-        throw new TypeError('primitive metadata cannot carry a provenance stamp');
+  let occurrences: Map<GradingResult, number>;
+  try {
+    const stack = [...roots];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (!node || typeof node !== 'object' || stamped.has(node)) {
+        continue;
       }
-      active = activeProvenanceStamps.get(node);
-      if (!active) {
-        active = captureProvenanceOriginal(node);
-        activeProvenanceStamps.set(node, active);
-      }
-      active.ids.add(id);
-      activeProvenanceIds.add(id);
-      setProvenanceStampValue(node, active.ids);
-      stamped.set(node, { ...active, id });
-      issued.set(id, node);
-    } catch {
-      if (active) {
-        active.ids.delete(id);
-        activeProvenanceIds.delete(id);
-        if (active.ids.size === 0) {
-          activeProvenanceStamps.delete(node);
+      const id = `${token}:${issued.size}`;
+      let active: ActiveProvenanceStamp | undefined;
+      try {
+        if (!hasStampableMetadata(node)) {
+          throw new TypeError('primitive metadata cannot carry a provenance stamp');
         }
-      }
-      // A frozen entry cannot be stamped; identity still resolves it
-      // for an in-process scorer, and a serialized clone of it reads
-      // as the scorer's own entry.
-      stamped.set(node, { hadMetadata: false, hadKey: false, originalValue: undefined });
-    }
-    if (Array.isArray(node.componentResults)) {
-      const children = new Map<GradingResult, number>();
-      for (const child of node.componentResults) {
-        if (child && typeof child === 'object') {
-          children.set(child, (children.get(child) ?? 0) + 1);
+        active = activeProvenanceStamps.get(node);
+        if (!active) {
+          active = captureProvenanceOriginal(node);
+          activeProvenanceStamps.set(node, active);
         }
-        stack.push(child);
+        active.ids.add(id);
+        activeProvenanceIds.add(id);
+        setProvenanceStampValue(node, active.ids);
+        stamped.set(node, { ...active, id });
+        issued.set(id, node);
+        pending.add(id);
+      } catch {
+        if (active) {
+          active.ids.delete(id);
+          activeProvenanceIds.delete(id);
+          // The stamp assignment is atomic, so a failed stamp left
+          // the prior value in place and needs no restore. Only a
+          // stamp that was written before a later step failed is
+          // rewritten here, to the remaining stamps or the
+          // pre-stamp value.
+          if (provenanceValueIds(node).ids.includes(id)) {
+            if (active.ids.size > 0) {
+              applyProvenanceValue(
+                node,
+                { value: active.ids.size === 1 ? [...active.ids][0] : [...active.ids] },
+                active,
+              );
+            } else {
+              restoreProvenanceOriginalValue(node, active);
+            }
+          }
+          if (active.ids.size === 0) {
+            activeProvenanceStamps.delete(node);
+          }
+        }
+        // A frozen entry cannot be stamped; identity still resolves it
+        // for an in-process scorer, and a serialized clone of it reads
+        // as the scorer's own entry.
+        stamped.set(node, {
+          hadMetadata: false,
+          hadKey: false,
+          originalValue: undefined,
+          inheritedIds: [],
+        });
       }
-      childOccurrences.set(node, children);
+      if (Array.isArray(node.componentResults)) {
+        const children = new Map<GradingResult, number>();
+        for (const child of node.componentResults) {
+          if (child && typeof child === 'object') {
+            children.set(child, (children.get(child) ?? 0) + 1);
+          }
+          stack.push(child);
+        }
+        childOccurrences.set(node, children);
+      }
     }
-  }
-  const occurrences = receivedOccurrences(rootOccurrences, childOccurrences, stamped.keys());
-
-  function provenanceIds(node: GradingResult): string[] {
-    return provenanceIdsInValue(node?.metadata?.[COMPONENT_RESULT_PROVENANCE_KEY]);
+    occurrences = receivedOccurrences(rootOccurrences, childOccurrences, stamped.keys());
+  } catch (err) {
+    // Stamping itself threw, for example reading a component list:
+    // retire every stamp already placed before the error escapes,
+    // so no entry keeps a stamp and no id stays registered active.
+    stripCompleted = true;
+    sweepPendingStamps();
+    throw err;
   }
 
   function provenanceId(node: GradingResult): string | undefined {
-    return provenanceIds(node).find((id) => issued.has(id));
+    return provenanceValueIds(node).ids.find((id) => issued.has(id));
+  }
+
+  // A returned clone, or an entry this call could not stamp that
+  // inherited a stamp through shared metadata, is cleaned through
+  // the issued id it carries. Only this call's id leaves the clone
+  // metadata value: the id itself is retired on the stamped entry
+  // it came from, never here, because that entry may still carry
+  // another in-flight call's stamp. Stamps placed on this exact
+  // entry by other calls stay; an inherited
+  // stamp from the original entry does not stay on the clone,
+  // because the other call will not strip this clone and the
+  // stored clone would keep it. When the clone shares the original
+  // entry metadata object, the other call stamp stays in that
+  // shared value until that call retires it on the original.
+  function restoreCloneStamp(
+    node: GradingResult,
+    own: (ProvenanceOriginal & { id?: string }) | undefined,
+  ): void {
+    const { ids: valueIds, wasArray } = provenanceValueIds(node);
+    const ourIds = valueIds.filter((id) => issued.has(id));
+    if (ourIds.length === 0) {
+      return;
+    }
+    const original = own ?? stamped.get(issued.get(ourIds[0])!);
+    if (!original) {
+      return;
+    }
+    const active = activeProvenanceStamps.get(node);
+    let sharedMetadata = false;
+    try {
+      sharedMetadata = ourIds.some((id) => {
+        const source = issued.get(id);
+        return source?.metadata != null && source.metadata === node.metadata;
+      });
+    } catch {
+      sharedMetadata = false;
+    }
+    const remaining = valueIds.filter(
+      (id) =>
+        !issued.has(id) && (active?.ids.has(id) || (sharedMetadata && activeProvenanceIds.has(id))),
+    );
+    if (remaining.length > 0) {
+      applyProvenanceValue(
+        node,
+        { value: remaining.length === 1 && !wasArray ? remaining[0] : remaining },
+        original,
+      );
+    } else {
+      restoreProvenanceOriginalValue(node, original);
+    }
   }
 
   // A stamped entry itself is restored whatever the scorer did to
-  // its stamp value; a returned clone is restored through the issued
-  // id it carries. Only this call's stamp is removed: stamps other
-  // in-flight aggregations placed on the same entry stay until those
-  // calls strip them, and the pre-stamp value returns with the last.
+  // its stamp value, by retiring its id. A clone is cleaned
+  // through the issued id it carries, without retiring it.
   function restoreStamp(node: GradingResult): void {
     const own = stamped.get(node);
-    const active = activeProvenanceStamps.get(node);
-    if (active && (own?.id !== undefined || provenanceId(node) !== undefined)) {
-      if (own?.id === undefined) {
-        for (const id of provenanceIds(node)) {
-          if (issued.has(id)) {
-            active.ids.delete(id);
-            activeProvenanceIds.delete(id);
-          }
-        }
-      } else {
-        active.ids.delete(own.id);
-        activeProvenanceIds.delete(own.id);
-      }
-      if (active.ids.size > 0) {
-        try {
-          if (hasStampableMetadata(node)) {
-            setProvenanceStampValue(node, active.ids);
-          }
-        } catch {
-          // A frozen entry keeps the remaining stamps as they stand.
-        }
-        return;
-      }
-      activeProvenanceStamps.delete(node);
-      restoreProvenanceOriginalValue(node, active);
+    if (own?.id !== undefined) {
+      retireStamp(own.id);
       return;
     }
-    const id = provenanceId(node);
-    const original = own ?? (id === undefined ? undefined : stamped.get(issued.get(id)!));
-    if (original) {
-      restoreProvenanceOriginalValue(node, original);
-    }
+    restoreCloneStamp(node, own);
   }
 
   return {
@@ -1163,20 +1331,41 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       return (entry) => clones.get(entry) ?? entry;
     },
     strip(returnedRoots) {
-      const visited = new Set<GradingResult>();
-      const walk = [...returnedRoots, ...stamped.keys()];
-      while (walk.length > 0) {
-        const node = walk.pop()!;
-        if (!node || typeof node !== 'object' || visited.has(node)) {
-          continue;
-        }
-        visited.add(node);
-        restoreStamp(node);
-        if (Array.isArray(node.componentResults)) {
-          for (const child of node.componentResults) {
-            walk.push(child);
+      if (stripCompleted) {
+        return;
+      }
+      stripCompleted = true;
+      try {
+        const visited = new Set<GradingResult>();
+        const walk = [...returnedRoots, ...stamped.keys()];
+        while (walk.length > 0) {
+          const node = walk.pop()!;
+          if (!node || typeof node !== 'object' || visited.has(node)) {
+            continue;
+          }
+          visited.add(node);
+          // One unreadable entry must not stop cleanup of the
+          // rest: restore and child reads are isolated per entry,
+          // and the sweep below retires any stamp this walk could
+          // not reach.
+          try {
+            restoreStamp(node);
+          } catch {
+            // The sweep still retires this entry stamp.
+          }
+          try {
+            if (Array.isArray(node.componentResults)) {
+              for (const child of node.componentResults) {
+                walk.push(child);
+              }
+            }
+          } catch {
+            // Children behind an unreadable list cannot be reached;
+            // their stamped originals are still swept below.
           }
         }
+      } finally {
+        sweepPendingStamps();
       }
     },
   };
@@ -1546,15 +1735,19 @@ export class AssertionsResult {
       // JSON) hands back clones that still resolve to the entries
       // they came from instead of reading as a raw list.
       const provenance = stampComponentProvenance(flattenedComponentResults);
+      // Whatever the scorer hands back is kept for cleanup, so a
+      // throw while validating or reading the returned tree still
+      // strips the stamps from its clones, not only from the
+      // retained flattened list.
+      let scoringReturn: unknown;
       try {
-        const normalized = asGradingResultWithSources(
-          await scoringFunction(normalizedNamedScores, {
-            threshold: this.threshold,
-            parentAssertionSet: this._parentAssertionSet,
-            componentResults: flattenedComponentResults,
-            tokensUsed: this.tokensUsed,
-          }),
-        );
+        scoringReturn = await scoringFunction(normalizedNamedScores, {
+          threshold: this.threshold,
+          parentAssertionSet: this._parentAssertionSet,
+          componentResults: flattenedComponentResults,
+          tokensUsed: this.tokensUsed,
+        });
+        const normalized = asGradingResultWithSources(scoringReturn);
         if (!normalized) {
           throw new Error('assertion scoring function must return a GradingResult');
         }
@@ -1625,7 +1818,11 @@ export class AssertionsResult {
           }),
         };
       } catch (err) {
-        provenance.strip([]);
+        provenance.strip(
+          scoringReturn && typeof scoringReturn === 'object'
+            ? [scoringReturn as GradingResult]
+            : [],
+        );
         this.result.pass = false;
         this.result.score = 0;
         this.result.reason = `Scoring function error: ${(err as Error).message}`;

@@ -2554,6 +2554,298 @@ describe('calculateGraderCalibration', () => {
     }
   });
 
+  it('retires provenance stamps when cleanup reaches a throwing clone first', async () => {
+    // Two aggregations share one nested grader group. The first
+    // scorer returns a shallow clone of the shared classifier under
+    // a deeper entry, sharing the classifier metadata object that
+    // carries both calls stamps, and the clone component list
+    // throws when read. Cleanup reaches the clone before the
+    // classifier itself: it must remove only the first call stamp
+    // from the shared metadata, keep the second call stamp for its
+    // still in-flight scorer, and retire every first-call stamp
+    // even though reading the clone children throws. The second
+    // scorer then serializes its components as a Python scoring
+    // function would and still resolves the grouped correct
+    // classifier beside the incorrect standalone classifier, 2
+    // scored at accuracy 1 / 2, with no provenance marker left.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const deep: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'deep ok',
+      assertion: { type: 'javascript', value: 'return true;' },
+    };
+    const sharedClassifier: GradingResult = {
+      ...classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1),
+      componentResults: [deep],
+    };
+    const sharedGroup: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'group ok',
+      componentResults: [sharedClassifier],
+    };
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    let markSecondEntered!: () => void;
+    const secondEntered = new Promise<void>((resolve) => {
+      markSecondEntered = resolve;
+    });
+    const secondParent = new AssertionsResult({});
+    secondParent.addResult({ index: 0, result: sharedGroup });
+    secondParent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const secondResultPromise = secondParent.testResult(async (_scores, context) => {
+      markSecondEntered();
+      await secondGate;
+      deep.componentResults = [];
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[],
+      };
+    });
+    await secondEntered;
+    const firstParent = new AssertionsResult({});
+    firstParent.addResult({ index: 0, result: sharedGroup });
+    firstParent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const firstResult = await firstParent.testResult(async (_scores, context) => {
+      const clone = { ...sharedClassifier };
+      Object.defineProperty(clone, 'componentResults', {
+        configurable: true,
+        get() {
+          throw new Error('clone component list unreadable');
+        },
+      });
+      deep.componentResults = [clone];
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults,
+      };
+    });
+    expect(firstResult.pass).toBe(false);
+    expect(firstResult.reason).toContain('Scoring function error');
+    // The second call is still in flight, so its stamp on the
+    // shared classifier survives the first call cleanup.
+    expect(sharedClassifier.metadata?.componentResultProvenance).toBeDefined();
+    releaseSecond();
+    const secondResult = await secondResultPromise;
+    expect(JSON.stringify(secondResult)).not.toContain('componentResultProvenance');
+    expect(JSON.stringify(firstResult)).not.toContain('componentResultProvenance');
+    const summary = calculateGraderCalibration([{ gradingResult: secondResult }]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.excludedAssertions).toBe(0);
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+  });
+
+  it('retires provenance stamps when stamping itself throws', async () => {
+    // The standalone classifier component list reads as absent
+    // while the flattened list and its snapshot are built, then
+    // throws when the stamping walk reads it, after that entry has
+    // already been stamped. The aggregation rejects and the scorer
+    // never runs, and no stamp is left on the entry or registered
+    // as still active.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const wrong = classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0);
+    let accesses = 0;
+    Object.defineProperty(wrong, 'componentResults', {
+      configurable: true,
+      get() {
+        accesses++;
+        if (accesses >= 3) {
+          throw new Error('component list unreadable');
+        }
+        return undefined;
+      },
+    });
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    parent.addResult({ index: 1, result: wrong });
+    let scorerRan = false;
+    await expect(
+      parent.testResult(async () => {
+        scorerRan = true;
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      }),
+    ).rejects.toThrow('component list unreadable');
+    expect(scorerRan).toBe(false);
+    expect(wrong.metadata).toEqual({ classification: { cat: 0.6, dog: 0.4 } });
+  });
+
+  it('strips returned clones when reading the scoring result throws', async () => {
+    // A scorer returns JSON clones whose group component list
+    // throws on the reads that validate and convert the returned
+    // result, then reads normally. The aggregation records a
+    // scoring error, and cleanup still strips every stamp from
+    // the returned clones and the retained flattened list.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    let returnedClones: GradingResult[] = [];
+    const result = await parent.testResult(async (_scores, context) => {
+      returnedClones = JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[];
+      const children = returnedClones[0].componentResults;
+      let accesses = 0;
+      Object.defineProperty(returnedClones[0], 'componentResults', {
+        configurable: true,
+        get() {
+          accesses++;
+          if (accesses <= 2) {
+            throw new Error('clone component list unreadable');
+          }
+          return children;
+        },
+      });
+      return { pass: true, score: 1, reason: 'custom scoring', componentResults: returnedClones };
+    });
+    expect(result.pass).toBe(false);
+    expect(result.reason).toContain('Scoring function error');
+    expect(JSON.stringify(returnedClones)).not.toContain('componentResultProvenance');
+    expect(JSON.stringify(result)).not.toContain('componentResultProvenance');
+  });
+
+  it('treats a retired provenance stamp as a genuine metadata value', async () => {
+    // A stamp value captured while a scorer ran is retired when
+    // that call cleanup finishes, including when the scorer
+    // returned clones. An entry in a later aggregation carrying
+    // that string as its own metadata keeps it: cleanup restores
+    // it instead of treating it as a stamp still in flight. The
+    // grouped correct classifier and the incorrect standalone
+    // classifier still count 2 at accuracy 1 / 2.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const firstParent = new AssertionsResult({});
+    firstParent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    firstParent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    let capturedStamp: unknown;
+    await firstParent.testResult(async (_scores, context) => {
+      capturedStamp = context!.componentResults![2].metadata?.componentResultProvenance;
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[],
+      };
+    });
+    expect(typeof capturedStamp).toBe('string');
+    const secondParent = new AssertionsResult({});
+    secondParent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    const wrong = classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0);
+    wrong.metadata = { ...wrong.metadata, componentResultProvenance: capturedStamp };
+    secondParent.addResult({ index: 1, result: wrong });
+    const result = await secondParent.testResult(async () => ({
+      pass: true,
+      score: 1,
+      reason: 'custom scoring',
+    }));
+    expect(wrong.metadata?.componentResultProvenance).toBe(capturedStamp);
+    const summary = calculateGraderCalibration([{ gradingResult: result }]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(2);
+    expect(summary!.accuracy).toBeCloseTo(0.5);
+  });
+
   it('does not serialize every subtree for deeply nested grader results', () => {
     // 2,000 nested wrappers with no classifier anywhere: keying each
     // occurrence by its whole serialized subtree made this quadratic

@@ -538,10 +538,10 @@ export class GraderCalibrationCalculator {
       node: GraderCalibrationGradingResult;
       exit?: boolean;
       inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
-      childrenFlattened: boolean;
+      childrenFlattened?: boolean;
       rawEntryIndexes?: Set<number>;
       copyEntryIndexes?: Set<number>;
-      path: string;
+      path?: string;
       nestedCopyEntries?: Map<string, Set<number>>;
     }[] = [
       {
@@ -576,16 +576,9 @@ export class GraderCalibrationCalculator {
         continue;
       }
       ancestors.add(node);
-      stack.push({
-        node,
-        exit: true,
-        inheritedAssertion: inherited,
-        childrenFlattened: flattened,
-        rawEntryIndexes: rawIndexes,
-        copyEntryIndexes: copyIndexes,
-        path: nodePath,
-        nestedCopyEntries: nestedEntries,
-      });
+      // The exit frame only removes the node from the ancestor set,
+      // so it carries nothing else.
+      stack.push({ node, exit: true });
       this.scoreComponentResult(node, inherited);
       const components = node.componentResults;
       if (!Array.isArray(components)) {
