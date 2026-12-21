@@ -11,8 +11,8 @@ import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
-import { HttpRateLimitError, isNonTransientHttpStatus } from '../util/fetch/errors';
 import { resolveProviderEnv } from './env';
+import { HttpRateLimitError, isNonTransientHttpStatus } from './fetch';
 import { getOpenAICacheReadInputTokens } from './openai/util';
 import { calculateCost, clampCachedTokens, getRequestTimeoutMs, parseChatPrompt } from './shared';
 
@@ -675,7 +675,7 @@ function resolveMistralApiKey(
     (namedKey ??
       getProviderEnvString(provider.env, 'MISTRAL_API_KEY') ??
       getEnvString('MISTRAL_API_KEY'))
-  );
+  )?.trim();
 }
 
 export class MistralChatCompletionProvider implements ApiProvider {

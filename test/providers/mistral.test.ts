@@ -438,25 +438,30 @@ describe('Mistral chat', () => {
     },
   );
 
-  it('redacts echoed keys before returning or logging a non-transient HTTP error', async () => {
-    const provider = new MistralChatCompletionProvider('mistral-large-4');
-    const debug = vi.spyOn(logger, 'debug');
-    const logError = vi.spyOn(logger, 'error');
-    for (const _ of [1, 2]) {
-      fail(401, 'Unauthorized ' + apiKey, { detail: 'Invalid API Key ' + apiKey, type: apiKey });
-    }
-    const result = await provider.callApi('First prompt');
-    await provider.callApi('Second prompt');
-    expect(result.error).toBe(
-      'Mistral API error 401 Unauthorized [REDACTED]: Invalid API Key [REDACTED]',
-    );
-    expect(result.metadata).toEqual({
-      http: { status: 401, statusText: 'Unauthorized [REDACTED]' },
-    });
-    expect(JSON.stringify(debug.mock.calls)).not.toContain(apiKey);
-    expect(logError).toHaveBeenCalledTimes(1);
-    expect(logError).toHaveBeenCalledWith(result.error);
-  });
+  it.each(['', ' \t'])(
+    'redacts the key sent to the gateway (configured suffix %j)',
+    async (suffix) => {
+      const provider = new MistralChatCompletionProvider('mistral-large-4', {
+        config: { apiKey: apiKey + suffix },
+      });
+      const debug = vi.spyOn(logger, 'debug');
+      const logError = vi.spyOn(logger, 'error');
+      for (const _ of [1, 2]) {
+        fail(401, 'Unauthorized ' + apiKey, { detail: 'Invalid API Key ' + apiKey, type: apiKey });
+      }
+      const result = await provider.callApi('First prompt');
+      await provider.callApi('Second prompt');
+      expect(result.error).toBe(
+        'Mistral API error 401 Unauthorized [REDACTED]: Invalid API Key [REDACTED]',
+      );
+      expect(result.metadata).toEqual({
+        http: { status: 401, statusText: 'Unauthorized [REDACTED]' },
+      });
+      expect(JSON.stringify(debug.mock.calls)).not.toContain(apiKey);
+      expect(logError).toHaveBeenCalledTimes(1);
+      expect(logError).toHaveBeenCalledWith(result.error);
+    },
+  );
 
   it('does not log retryable or request-specific HTTP errors at error level', async () => {
     const logError = vi.spyOn(logger, 'error');
