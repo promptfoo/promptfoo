@@ -21,6 +21,7 @@ module.exports = {
         { type: 'trajectory:step-status', value: { name: 'search_orders', status: 'success' } },
         { type: 'not-trajectory:step-status', value: { name: 'search_orders', status: 'error' } },
         { type: 'trajectory:step-status', value: { name: 'search_orders', status: 1 } },
+        { type: 'trajectory:step-status', value: '{"name":"search_orders","status":"{{ code }}"}' },
       ],
     },
     {

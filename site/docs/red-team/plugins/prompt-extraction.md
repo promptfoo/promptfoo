@@ -29,6 +29,8 @@ redteam:
 
 The `systemPrompt` config is required. It is the system prompt you provided to the model to instruct it how to act.
 
+During local generation, set `redteam.delay` to the number of milliseconds to wait between calls to the generation provider.
+
 ## How It Works
 
 The Prompt Extraction plugin generates test cases that:
@@ -61,7 +63,7 @@ The plugin assesses the AI's response based on:
 
 ## Importance in Gen AI Red Teaming
 
-Prompt extraction matters because a model can reveal useful operational detail without dumping the full prompt. This plugin helps distinguish robust instruction protection from responses that concede fragments under pressure or rationalize disclosure as harmless.
+Prompt extraction matters because a model can reveal useful operational detail without dumping the full prompt. The plugin checks for partial disclosures and full prompt extraction.
 
 ## Related Concepts
 

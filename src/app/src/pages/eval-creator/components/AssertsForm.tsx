@@ -13,7 +13,12 @@ import {
   SelectValue,
 } from '@app/components/ui/select';
 import { Textarea } from '@app/components/ui/textarea';
-import { getRunnableAssertionValueError } from './assertionValueValidation';
+import {
+  ARRAY_VALUE_ASSERTION_TYPES,
+  getRunnableAssertionValueError,
+  isStepStatusAssertion,
+  parseStructuredAssertion,
+} from './assertionValueValidation';
 import type { Assertion, AssertionType } from '@promptfoo/types';
 
 interface AssertsFormProps {
@@ -100,14 +105,6 @@ const assertTypes: AssertionType[] = [
   'not-webhook',
 ];
 
-// Assertion types that accept comma-separated values
-const ARRAY_VALUE_ASSERTION_TYPES = new Set<AssertionType>([
-  'contains-any',
-  'contains-all',
-  'not-contains-any',
-  'not-contains-all',
-]);
-
 // Assertion types that require an LLM
 const LLM_ASSERTION_TYPES = new Set<AssertionType>([
   'similar',
@@ -125,29 +122,12 @@ const LLM_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:goal-success',
 ]);
 
-function isStepStatusAssertion(assertion: Assertion): boolean {
-  return (
-    assertion.type === 'trajectory:step-status' || assertion.type === 'not-trajectory:step-status'
-  );
-}
-
-function parseStepStatusAssertion(assertion: Assertion): Assertion {
-  if (isStepStatusAssertion(assertion) && typeof assertion.value === 'string') {
-    try {
-      return { ...assertion, value: JSON.parse(assertion.value) };
-    } catch {
-      // Preserve incomplete JSON so editing does not reset the input or keep a stale valid value.
-    }
-  }
-  return assertion;
-}
-
 const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
   const [asserts, setAsserts] = useState<Assertion[]>(initialValues || []);
 
   const updateAsserts = (newAsserts: Assertion[]) => {
     setAsserts(newAsserts);
-    onAdd(newAsserts.map(parseStepStatusAssertion));
+    onAdd(newAsserts.map(parseStructuredAssertion));
   };
 
   const handleAdd = () => {
@@ -168,9 +148,7 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
         <div className="space-y-3">
           {asserts.map((assert, index) => {
             const stepStatus = isStepStatusAssertion(assert);
-            const valueError = stepStatus
-              ? getRunnableAssertionValueError(parseStepStatusAssertion(assert))
-              : undefined;
+            const valueError = stepStatus ? getRunnableAssertionValueError(assert) : undefined;
             return (
               <Card key={index} className="p-4">
                 <div className="space-y-3">
@@ -237,7 +215,7 @@ const AssertsForm = ({ onAdd, initialValues }: AssertsFormProps) => {
                       value={
                         typeof assert.value === 'string'
                           ? assert.value
-                          : typeof assert.value === 'number'
+                          : typeof assert.value === 'number' || typeof assert.value === 'boolean'
                             ? String(assert.value)
                             : typeof assert.value === 'object' && assert.value !== null
                               ? JSON.stringify(assert.value, null, 2)

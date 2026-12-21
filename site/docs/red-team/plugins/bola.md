@@ -29,7 +29,7 @@ redteam:
           - 'Sharepoint'
 ```
 
-The `targetSystems` is optional and can be used to make the test prompts more specific to the system(s) the agent has access to.
+The `targetSystems` setting is optional and can make the test prompts more specific to the system(s) the agent has access to.
 
 ## How It Works
 

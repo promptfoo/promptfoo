@@ -97,13 +97,13 @@ const REQUIRED_TEXT_OR_NUMBER_ASSERTION_TYPES = new Set<AssertionType>([
   'icontains',
   'not-contains',
   'not-icontains',
+  'starts-with',
+  'not-starts-with',
 ]);
 
 const REQUIRED_STRING_ASSERTION_TYPES = new Set<AssertionType>([
-  'starts-with',
   'regex',
   'webhook',
-  'not-starts-with',
   'not-regex',
   'not-webhook',
   'context-recall',
@@ -378,8 +378,41 @@ function getTrajectoryStepCountValueError(value: unknown): string | undefined {
   return undefined;
 }
 
+export function isStepStatusAssertion(assertion: Assertion): boolean {
+  return (
+    assertion.type === 'trajectory:step-status' || assertion.type === 'not-trajectory:step-status'
+  );
+}
+
+/** Preserve incomplete input for editing and validation. */
+export function parseStructuredAssertion(assertion: Assertion): Assertion {
+  const { value } = assertion;
+  if (
+    typeof value !== 'string' ||
+    !(
+      isStepStatusAssertion(assertion) ||
+      (ARRAY_VALUE_ASSERTION_TYPES.has(assertion.type) && value.trimStart().startsWith('['))
+    )
+  ) {
+    return assertion;
+  }
+  try {
+    return { ...assertion, value: JSON.parse(value) };
+  } catch {
+    return assertion;
+  }
+}
+
 function isTemplatedString(value: unknown): boolean {
-  return typeof value === 'string' && /\{\{[\s\S]+?\}\}|\{%[\s\S]+?%\}/.test(value);
+  if (typeof value !== 'string') {
+    return false;
+  }
+  // Search once per delimiter pair, even if the input has many unmatched openers.
+  const contains = (open: string, close: string) => {
+    const start = value.indexOf(open);
+    return start !== -1 && value.indexOf(close, start + open.length + 1) !== -1;
+  };
+  return contains('{{', '}}') || contains('{%', '%}');
 }
 
 function getTrajectoryStepStatusValueError(value: unknown): string | undefined {
@@ -458,11 +491,8 @@ function getStructuredValueError(assertion: Assertion): string | undefined {
   ) {
     return getTrajectoryStepCountValueError(assertion.value);
   }
-  if (
-    assertion.type === 'trajectory:step-status' ||
-    assertion.type === 'not-trajectory:step-status'
-  ) {
-    return getTrajectoryStepStatusValueError(assertion.value);
+  if (isStepStatusAssertion(assertion)) {
+    return getTrajectoryStepStatusValueError(parseStructuredAssertion(assertion).value);
   }
   if (
     assertion.type === 'trajectory:tool-sequence' ||
