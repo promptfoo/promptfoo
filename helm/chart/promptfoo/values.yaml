@@ -53,6 +53,15 @@ resources:
     cpu: 100m
     memory: 128Mi
 
+# Allow initialization to finish before liveness checks can restart the server.
+# Set startupProbe to null to disable it.
+startupProbe:
+  httpGet:
+    path: /health
+    port: http
+  periodSeconds: 5
+  failureThreshold: 30
+
 livenessProbe:
   httpGet:
     path: /
