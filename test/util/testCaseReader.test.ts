@@ -155,6 +155,28 @@ describe('local tabular test files', () => {
     ]);
   });
 
+  it('unwraps a top-level tests key from generated YAML and JSON test files', async () => {
+    write(
+      'generated.yaml',
+      'tests:\n  - vars:\n      city: Lyon\n  - vars:\n      city: Bordeaux\n',
+    );
+    write('generated.json', JSON.stringify({ tests: [{ vars: { city: 'Nice' } }] }));
+    write('empty-tests.yaml', 'tests: []\n');
+
+    await expect(readTests(['file://generated.yaml'], base)).resolves.toEqual([
+      { vars: { city: 'Lyon' } },
+      { vars: { city: 'Bordeaux' } },
+    ]);
+    await expect(readTests('file://generated.yaml', base)).resolves.toEqual([
+      { vars: { city: 'Lyon' } },
+      { vars: { city: 'Bordeaux' } },
+    ]);
+    await expect(readTests(['file://generated.json'], base)).resolves.toEqual([
+      { vars: { city: 'Nice' } },
+    ]);
+    await expect(readTests(['file://empty-tests.yaml'], base)).resolves.toEqual([]);
+  });
+
   const book = path.join(__dirname, '../../examples/simple-csv/tests.xlsx');
   it('reads the example workbook as test cases with variables and assertions', async () => {
     const rows = await readTests(book);

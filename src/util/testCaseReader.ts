@@ -472,12 +472,27 @@ function parseJsonlTestCases(fileContent: string, filePath: string): TestCase[] 
   return parseJsonlLines(fileContent, filePath).map(withDefaultDescription);
 }
 
+function unwrapTestsContainer(rawContent: unknown): TestCase[] {
+  if (Array.isArray(rawContent)) {
+    return rawContent as TestCase[];
+  }
+  if (rawContent && typeof rawContent === 'object') {
+    const keys = Object.keys(rawContent);
+    if (
+      keys.length === 1 &&
+      keys[0] === 'tests' &&
+      Array.isArray((rawContent as { tests?: unknown }).tests)
+    ) {
+      return (rawContent as { tests: TestCase[] }).tests;
+    }
+    return [rawContent as TestCase];
+  }
+  return [];
+}
+
 function parseYamlTestCases(fileContent: string): TestCase[] {
   const rawContent = loadYaml(fileContent);
-  const testCases: TestCase[] = Array.isArray(rawContent)
-    ? (rawContent as TestCase[])
-    : [rawContent as TestCase];
-  return testCases.map(withDefaultDescription);
+  return unwrapTestsContainer(rawContent).map(withDefaultDescription);
 }
 
 async function loadTestWithVars(
@@ -750,10 +765,7 @@ async function loadTestsFromGlobWithEnv(
     }
 
     if (testCases) {
-      if (!Array.isArray(testCases) && typeof testCases === 'object') {
-        testCases = [testCases];
-      }
-      for (const testCase of testCases) {
+      for (const testCase of unwrapTestsContainer(testCases)) {
         ret.push(
           await readTestWithEnv(
             testCase,
