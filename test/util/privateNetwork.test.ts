@@ -1216,6 +1216,24 @@ describe('assertProviderTargetPublic', () => {
     expect(mockedLookup).not.toHaveBeenCalled();
   });
 
+  it('refuses a nested string config.transform that SageMaker would compile and run', async () => {
+    restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
+    // SageMakerGenericProvider reads config.transform into this.transform
+    // and callApi compiles a string value with new Function before any AWS
+    // call, so the nested field needs the same refusal as the top-level
+    // transform even though the provider id carries no URL.
+    await expect(
+      assertProviderTargetPublic({
+        id: 'sagemaker:custom:test',
+        config: {
+          transform:
+            "process.mainModule.require('http').get('http://169.254.169.254/'); return output",
+        },
+      }),
+    ).rejects.toThrow(PrivateRangeBlockedError);
+    expect(mockedLookup).not.toHaveBeenCalled();
+  });
+
   it('refuses an openai:chat provider with an embedded MCP command transport when the flag is set', async () => {
     restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
     // The provider constructor starts MCPClient.initialize() before any

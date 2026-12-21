@@ -20,6 +20,7 @@ import { lookup } from 'node:dns/promises';
 import type { LookupAddress } from 'node:dns';
 
 import logger from '../../../src/logger';
+import { guardedSdkFetch } from '../../../src/providers/fetch';
 import { CloudAuthRedirectError } from '../../../src/util/fetch/cloudAuthRedirects';
 import { withPrivateRangeGuard } from '../../../src/util/fetch/guardContext';
 import { fetchWithProxy, fetchWithRetries } from '../../../src/util/fetch/index';
@@ -542,5 +543,85 @@ describe('fetchWithProxy guarded redirects (PROMPTFOO_BLOCK_PRIVATE_RANGES)', ()
     const secondBody = (secondCall[1] as { body?: unknown }).body;
     expect(secondBody).toBeInstanceOf(ReadableStream);
     expect(secondBody).not.toBe((firstCall[1] as { body?: unknown }).body);
+  });
+
+  it.each([
+    ['an early final response', () => new Response('too large', { status: 413 })],
+    ['a method downgrade', () => redirectResponse('https://public.example.com/next', 303)],
+  ])('cancels the spare upload-stream branch on %s', async (_label, firstResponse) => {
+    restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
+    // The transport abandons the dispatched tee branch (early rejection or
+    // a downgrade to GET); the source only sees cancellation once the spare
+    // branch is cancelled too.
+    const onCancel = vi.fn();
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('upload'));
+      },
+      cancel: onCancel,
+    });
+    let hops = 0;
+    mockedMonkeyPatchFetch.mockImplementation(async (_url, options) => {
+      const dispatched = (options as { body?: unknown }).body;
+      if (dispatched instanceof ReadableStream) {
+        void dispatched.cancel();
+      }
+      hops += 1;
+      return hops === 1 ? firstResponse() : new Response('ok', { status: 200 });
+    });
+
+    const response = await guardedFetch('https://public.example.com/submit', {
+      method: 'POST',
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    expect(response.status).toBe(hops === 1 ? 413 : 200);
+    await vi.waitFor(() => expect(onCancel).toHaveBeenCalledOnce());
+  });
+
+  it('cancels the spare upload-stream branch when the hop fails', async () => {
+    restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
+    const onCancel = vi.fn();
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('upload'));
+      },
+      cancel: onCancel,
+    });
+    mockedMonkeyPatchFetch.mockImplementation(async (_url, options) => {
+      const dispatched = (options as { body?: unknown }).body;
+      if (dispatched instanceof ReadableStream) {
+        void dispatched.cancel();
+      }
+      throw new TypeError('fetch failed');
+    });
+
+    await expect(
+      guardedFetch('https://public.example.com/submit', {
+        method: 'POST',
+        body,
+        duplex: 'half',
+        disableTransientRetries: true,
+      } as RequestInit),
+    ).rejects.toThrow('fetch failed');
+    await vi.waitFor(() => expect(onCancel).toHaveBeenCalledOnce());
+  });
+
+  it('leaves transient retries to the SDK in the guarded SDK fetch adapter', async () => {
+    restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
+    // SDKs such as the OpenAI assistant client already retry with their own
+    // budget; one adapter invocation must make one guarded request even on
+    // a transient 503.
+    mockedMonkeyPatchFetch.mockImplementation(
+      async () => new Response('unavailable', { status: 503 }),
+    );
+
+    const response = await withPrivateRangeGuard(() =>
+      guardedSdkFetch('https://public.example.com/v1', { method: 'POST', body: '{}' }),
+    );
+
+    expect(response.status).toBe(503);
+    expect(mockedMonkeyPatchFetch).toHaveBeenCalledOnce();
   });
 });

@@ -401,10 +401,33 @@ async function fetchWithRedirectValidation(
           // Leave the body untouched; the fetch below fails as before.
         }
       }
+      // The spare tee branch must be cancelled on every exit that does not
+      // replay it: both branches have to cancel before the source sees a
+      // cancellation, so leaving the spare open retains upload buffers and
+      // keeps file or network sources alive after an early final response,
+      // a method downgrade, or a failed hop.
+      let carriedBodyReplayed = false;
+      const cancelCarriedBody = () => {
+        if (carriedBody !== undefined && !carriedBodyReplayed) {
+          // Do not await: a tee branch cancel promise only settles once
+          // both branches have cancelled, and the dispatched branch may
+          // still be uploading when an early final response arrives.
+          // Firing the cancellation is what lets the source cancel as soon
+          // as the transport abandons its branch.
+          void carriedBody.cancel().catch(() => undefined);
+        }
+      };
 
-      const response = await monkeyPatchFetch(currentUrl, currentOptions);
+      let response: Response;
+      try {
+        response = await monkeyPatchFetch(currentUrl, currentOptions);
+      } catch (error) {
+        cancelCarriedBody();
+        throw error;
+      }
       const location = response.headers.get('location');
       if (!isRedirectStatus(response.status) || !location) {
+        cancelCarriedBody();
         return response;
       }
       // Discard the redirect response's body to release its socket before
@@ -413,6 +436,7 @@ async function fetchWithRedirectValidation(
       await response.body?.cancel().catch(() => undefined);
 
       if (hop === MAX_GUARDED_REDIRECT_HOPS) {
+        cancelCarriedBody();
         throw new PrivateRangeBlockedError(
           `PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing to follow more than ${MAX_GUARDED_REDIRECT_HOPS} redirects from ${JSON.stringify(sanitizeUrl(initialUrl))}`,
         );
@@ -420,7 +444,12 @@ async function fetchWithRedirectValidation(
 
       const nextUrl = new URL(location, currentUrl).toString();
       // Fail closed: a public URL must not redirect into private space.
-      await assertUrlResolvesPublic(nextUrl, 'http');
+      try {
+        await assertUrlResolvesPublic(nextUrl, 'http');
+      } catch (error) {
+        cancelCarriedBody();
+        throw error;
+      }
 
       const nextOptions = buildRedirectHopOptions(
         response.status,
@@ -432,6 +461,9 @@ async function fetchWithRedirectValidation(
       // preserved-method hop replays the carried branch.
       if (carriedBody !== undefined && nextOptions.body !== undefined) {
         nextOptions.body = carriedBody;
+        carriedBodyReplayed = true;
+      } else {
+        cancelCarriedBody();
       }
 
       logger.debug('[fetchWithProxy] Following guarded redirect', {

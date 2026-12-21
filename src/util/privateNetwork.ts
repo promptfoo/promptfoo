@@ -292,6 +292,7 @@ interface ProviderTarget {
     useHttps?: unknown;
     server?: unknown;
     servers?: unknown;
+    transform?: unknown;
     transformRequest?: unknown;
     transformResponse?: unknown;
     streamResponse?: unknown;
@@ -779,7 +780,16 @@ function refuseExecutableFields(providerOptions: ProviderTarget): void {
       'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing a WebSocket streamResponse transform',
     );
   }
-  for (const key of ['transformRequest', 'transformResponse', 'responseParser'] as const) {
+  // config.transform is the nested twin of the top-level transform:
+  // SageMakerGenericProvider reads it into this.transform and callApi
+  // compiles a string value with new Function before any AWS call, so a
+  // guarded route must refuse it the same way.
+  for (const key of [
+    'transform',
+    'transformRequest',
+    'transformResponse',
+    'responseParser',
+  ] as const) {
     const transform = config?.[key];
     if (typeof transform === 'string' && transform.length > 0) {
       throw new PrivateRangeBlockedError(
