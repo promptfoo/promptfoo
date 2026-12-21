@@ -730,6 +730,27 @@ describe('assertUrlResolvesPublic', () => {
     expect(mockedLookup).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { addresses: [] },
+    { addresses: [{ address: 'invalid', family: 4 }] },
+    {
+      addresses: [
+        { address: '93.184.216.34', family: 4 },
+        { address: '::1', family: 6 },
+      ],
+    },
+  ])('refuses incomplete or mixed DNS answers', async ({ addresses }) => {
+    mockedLookup.mockResolvedValue(addresses);
+    await expect(assertUrlResolvesPublic('https://example.test')).rejects.toThrow(
+      PrivateRangeBlockedError,
+    );
+  });
+
+  it('keeps public WebSocket addresses available for WebSocket providers', async () => {
+    await expect(assertUrlResolvesPublic('wss://93.184.216.34/')).resolves.toBeUndefined();
+    expect(mockedLookup).not.toHaveBeenCalled();
+  });
+
   it('throws when the hostname resolves to a private address', async () => {
     mockedLookup.mockResolvedValue([{ address: '10.1.2.3', family: 4 } as LookupAddress]);
     await expect(assertUrlResolvesPublic('https://internal.example.com/v1')).rejects.toThrow(

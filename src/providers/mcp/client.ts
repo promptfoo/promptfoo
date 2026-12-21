@@ -5,10 +5,13 @@ import cliState from '../../cliState';
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
 import { getEnvBool, getEnvInt, getProcessEnv } from '../../envars';
 import logger from '../../logger';
-import { isPrivateRangeGuardContextActive } from '../../util/fetch/guardContext';
-import { fetchWithProxy } from '../../util/fetch/index';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { isMissingPackageImportError } from '../../util/packageImportErrors';
+import {
+  type FetchOptions,
+  fetchWithProviderProxy as fetchWithProxy,
+  isPrivateRangeGuardContextActive,
+} from '../fetch';
 import { waitForPromiseWithAbort } from '../shared';
 import { withGenAIToolSpan } from '../tracing';
 import {
@@ -26,7 +29,6 @@ import type { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/cl
 import type { RequestOptions as MCPRequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 
-import type { FetchOptions } from '../../util/fetch/types';
 import type {
   MCPConfig,
   MCPOAuthClientCredentialsAuth,

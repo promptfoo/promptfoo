@@ -23,8 +23,8 @@ import { isProviderConfigFileReference } from './providerRef';
  * `POST /api/providers/discover`). Without a guard, the operator's process
  * becomes a proxy for cloud-metadata theft (169.254.169.254) and quiet
  * internal port scanning. When the flag is set, caller-supplied URLs are
- * resolved and rejected before any request is issued if every route to the
- * host stays inside private, loopback, or link-local space.
+ * resolved and rejected before any request is issued if any address for the
+ * host is in private, loopback, or link-local space.
  *
  * Scope note: this covers the server routes that fetch caller-chosen URLs
  * (`POST /api/providers/test`, `POST /api/providers/discover`,
@@ -205,7 +205,7 @@ export function isPrivateRangeBlockedMessage(message: unknown): boolean {
  * resolved (fail closed: an unverifiable target must not be fetched on an
  * exposed server).
  */
-export async function assertUrlResolvesPublic(rawUrl: string): Promise<void> {
+export async function assertUrlResolvesPublic(rawUrl: string, transport?: 'http'): Promise<void> {
   // A URL that still carries Nunjucks template syntax was never validated
   // as the target that will actually be fetched: providers render Nunjucks
   // templates in URL fields at call time (e.g. HttpProvider renders
@@ -235,7 +235,8 @@ export async function assertUrlResolvesPublic(rawUrl: string): Promise<void> {
   // schemes outside the http/https/ws/wss set this preflight ever
   // legitimately validates (e.g. file:, ws+unix:). A hostless or
   // unsupported-scheme target has no public network endpoint to verify.
-  if (parsed.hostname === '' || !['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+  const protocols = transport === 'http' ? ['http:', 'https:'] : ['http:', 'https:', 'ws:', 'wss:'];
+  if (!parsed.hostname || !protocols.includes(parsed.protocol)) {
     throw new PrivateRangeBlockedError(
       'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing to fetch provider URL with no resolvable host or unsupported scheme',
     );
@@ -258,6 +259,11 @@ export async function assertUrlResolvesPublic(rawUrl: string): Promise<void> {
   } catch (error) {
     throw new PrivateRangeBlockedError(
       `PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing to fetch provider URL whose host ${JSON.stringify(host)} could not be resolved: ${(error as Error).message}`,
+    );
+  }
+  if (addresses.length === 0 || addresses.some(({ address }) => !isIP(address))) {
+    throw new PrivateRangeBlockedError(
+      'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing to fetch provider URL with an unverifiable DNS response',
     );
   }
   const blocked = addresses.filter(({ address }) => isPrivateIpAddress(address));
@@ -428,7 +434,7 @@ function getUrlFromProviderId(id: string): string | undefined {
     // Not an absolute URL. The provider registry still accepts any `http:`-
     // prefixed id, so treat it as an HTTP target and let
     // assertUrlResolvesPublic fail closed on it.
-    if (/^https?:/i.test(candidate)) {
+    if (/^(?:https?|wss?):/i.test(candidate)) {
       return candidate;
     }
   }
@@ -927,10 +933,7 @@ export function getCallerSuppliedBaseUrls(providerOptions: ProviderTarget): stri
       'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing provider id with an unresolved template whose rendered target cannot be validated before loading',
     );
   }
-  if (
-    id.startsWith('file://') &&
-    (isProviderConfigFileReference(id) || containsTemplateSyntax(id))
-  ) {
+  if (id.startsWith('file://') && isProviderConfigFileReference(id)) {
     throw new PrivateRangeBlockedError(
       'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing file-backed provider reference whose expanded target cannot be validated before loading',
     );

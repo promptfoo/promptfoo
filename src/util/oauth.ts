@@ -53,7 +53,7 @@ export async function fetchOAuthToken(config: OAuthTokenConfig): Promise<OAuthTo
   // is actually fetched. Outside the guard this is skipped, so eval
   // behavior is unchanged.
   if (isPrivateRangeGuardContextActive()) {
-    await assertUrlResolvesPublic(config.tokenUrl);
+    await assertUrlResolvesPublic(config.tokenUrl, 'http');
   }
 
   logger.debug('[OAuth] Fetching new token');

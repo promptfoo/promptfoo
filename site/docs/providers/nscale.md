@@ -131,12 +131,12 @@ Use a returned `id` after the `nscale:` or `nscale:chat:` prefix.
 
 ### Embedding Models
 
-Nscale's embedding API reference demonstrates `Qwen3-Embedding-8B`. Confirm it in
+Nscale's embedding API reference shows `Qwen3-Embedding-8B`. Confirm it in
 your organization's `/v1/models` response before running an eval.
 
 ### Text-to-Image Models
 
-Nscale's image API reference demonstrates
+Nscale's image API reference shows
 `nscale:image:black-forest-labs/FLUX.1-schnell`. Confirm it in your organization's catalog before
 running an eval.
 

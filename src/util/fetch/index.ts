@@ -16,7 +16,7 @@ import { sha256 } from '../createHash';
 import { assertUrlResolvesPublic, PrivateRangeBlockedError } from '../privateNetwork';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
-import { createDecompressionInterceptor, stripDecompressionHeaders } from './decompress';
+import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
@@ -101,7 +101,7 @@ export function clearAgentCache(): void {
   activeAgents.clear(); // Outstanding calls close their dispatcher on last release.
   for (const agent of idleAgents.values()) {
     if (typeof agent.close === 'function') {
-      agent.close();
+      void agent.close();
     }
   }
   idleAgents.clear();
@@ -122,7 +122,7 @@ function createAgent(
   const agent = proxyUrl
     ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
     : new Agent({ ...options, connect: tlsOptions });
-  return agent.compose(createDecompressionInterceptor()).compose(stripDecompressionHeaders());
+  return agent.compose(createDecompressionInterceptor());
 }
 
 function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
@@ -221,12 +221,15 @@ function getFetchUrlString(url: RequestInfo): string | undefined {
 
 const MAX_GUARDED_REDIRECT_HOPS = 5;
 
-// Credentials dropped when a guarded redirect crosses origins, mirroring what
-// fetch strips automatically in 'follow' mode.
+// Remove the original origin's credentials and authority on guarded cross-origin redirects.
 const CROSS_ORIGIN_REDIRECT_DROP_HEADERS = new Set([
   'authorization',
   'cookie',
+  'host',
   'proxy-authorization',
+  'api-key',
+  'x-api-key',
+  'x-goog-api-key',
 ]);
 
 // Entity headers that must not survive a 301/302/303 downgrade to GET.
@@ -320,7 +323,7 @@ async function fetchWithRedirectValidation(
   // Providers can derive URLs after route preflight (for example raw HTTP
   // request targets and OAuth token endpoints). Validate the actual first
   // destination for every redirect mode before sending a request.
-  await assertUrlResolvesPublic(initialUrl);
+  await assertUrlResolvesPublic(initialUrl, 'http');
   let currentUrl = initialUrl;
   let currentOptions: FetchOptions & { dispatcher?: any } = {
     ...options,
@@ -417,7 +420,7 @@ async function fetchWithRedirectValidation(
 
       const nextUrl = new URL(location, currentUrl).toString();
       // Fail closed: a public URL must not redirect into private space.
-      await assertUrlResolvesPublic(nextUrl);
+      await assertUrlResolvesPublic(nextUrl, 'http');
 
       const nextOptions = buildRedirectHopOptions(
         response.status,
@@ -674,7 +677,7 @@ async function fetchWithTransientRetries(
           `Transient error (${response.status} ${response.statusText}), retry ${attempt + 1}/${maxTransientRetries} after ${backoffMs}ms`,
         );
       }
-      await sleep(backoffMs);
+      await sleepWithAbort(backoffMs, getEffectiveRequestSignal(url, options));
       continue;
     }
 
@@ -726,17 +729,15 @@ export function fetchWithTimeout(
  * Check if a response indicates rate limiting
  */
 export function isRateLimited(response: Response): boolean {
-  // These checks helps make sure we set up tests correctly.
   invariant(response.headers, 'Response headers are missing');
   invariant(response.status, 'Response status is missing');
 
-  // Check for OpenAI specific rate limit headers and status codes
   return (
-    response.headers.get('X-RateLimit-Remaining') === '0' ||
     response.status === 429 ||
-    // OpenAI specific error codes
-    response.headers.get('x-ratelimit-remaining-requests') === '0' ||
-    response.headers.get('x-ratelimit-remaining-tokens') === '0'
+    (!response.ok &&
+      (response.headers.get('X-RateLimit-Remaining') === '0' ||
+        response.headers.get('x-ratelimit-remaining-requests') === '0' ||
+        response.headers.get('x-ratelimit-remaining-tokens') === '0'))
   );
 }
 
@@ -774,7 +775,7 @@ export function computeRateLimitWaitMs(response: Response): number {
  */
 const RATE_LIMIT_JITTER_MS = 1000;
 
-async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
+export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
   if (!signal) {
     await sleep(waitTime);
     return;
@@ -1008,14 +1009,6 @@ export function isTransientError(response: Response): boolean {
 export type { FetchOptions } from './types';
 
 /**
- * Decide what to do with a rate-limited response inside `fetchWithRetries`.
- *
- * Throws on hard-quota fail-fast or retry exhaustion (with a structured
- * {@link HttpRateLimitError} for status 429, or a plain `Error` for the soft
- * `X-RateLimit-Remaining=0` 200 case). Otherwise sleeps via
- * {@link handleRateLimit} and returns so the caller can `continue` the loop.
- */
-/**
  * Returns a string form of a {@link RequestInfo} suitable for log output.
  * Strips basic-auth credentials and known sensitive query parameters (api_key,
  * token, password, signature, …) via {@link sanitizeUrl} so providers that
@@ -1027,6 +1020,7 @@ function urlForLog(url: RequestInfo): string {
   return sanitizeUrlForLogging(raw);
 }
 
+/** Classify HTTP throttling and either fail or wait to retry. */
 async function handleRateLimitedResponse(
   response: Response,
   url: RequestInfo,
@@ -1036,26 +1030,16 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  // Only the 429 path produces a structured error. A 200 OK with
-  // `X-RateLimit-Remaining=0` is a soft hint that we're approaching a limit —
-  // sleep and retry, but constructing a "Rate limit exceeded: HTTP 200 OK"
-  // error on retry exhaustion would be misleading and pointlessly buffers a
-  // 64 KB body peek on every successful call.
-  const isHardRateLimit = response.status === 429;
   const safeUrl = urlForLog(url);
 
-  // Classify a 429 up front: `HttpRateLimitError` derives `kind` from the body
-  // code / type and the Retry-After downgrade, so the fail-fast decision below
-  // sees the same classification callers do.
+  // Classify the 429 body and Retry-After before deciding whether to retry.
   let rateLimitError: HttpRateLimitError | undefined;
-  if (isHardRateLimit) {
+  if (response.status === 429) {
     const body = await peekRateLimitBody(response, logEnabled, signal);
     rateLimitError = buildHttpRateLimitError(response, body);
   }
 
-  // Hard quota failures (e.g. insufficient_quota) won't resolve on retry. Fail
-  // fast with a structured error so the caller can stop instead of amplifying
-  // load against an exhausted account.
+  // Quota errors won't recover by retrying this request.
   if (rateLimitError?.kind === 'quota') {
     if (logEnabled) {
       logger.debug(
@@ -1124,6 +1108,9 @@ export async function fetchWithRetries(
     new Headers(getFetchWithProxyHeaders(url, options)).get('x-promptfoo-silent') !== 'true';
 
   for (let i = 0; i <= maxRetries; i++) {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
     let response;
     try {
       // Disable transient retries in fetchWithProxy to avoid double-retrying
@@ -1189,3 +1176,8 @@ export async function fetchWithRetries(
   }
   throw new Error(`Request failed after ${maxRetries} retries: ${lastErrorMessage}`);
 }
+
+export {
+  isPrivateRangeGuardContextActive,
+  partitionInFlightKeyByGuardContext,
+} from './guardContext';

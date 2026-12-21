@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'crypto';
 
 import Anthropic from '@anthropic-ai/sdk';
-import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
+import { context as otelContext, type Span } from '@opentelemetry/api';
+import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
-import { isPrivateRangeGuardContextActive } from '../../util/fetch/guardContext';
-import { type FetchOptions, fetchWithProxy } from '../../util/fetch/index';
 import { resolveProviderApiKey } from '../credentials';
+import { guardedSdkFetch } from '../fetch';
 import {
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
   CLAUDE_CODE_USER_AGENT,
@@ -14,7 +15,7 @@ import {
   isCredentialExpired,
   loadClaudeCodeCredential,
 } from './claudeCodeAuth';
-import type { ClientOptions } from '@anthropic-ai/sdk';
+import type { ClientOptions, OpenTelemetryOptions } from '@anthropic-ai/sdk';
 import type { Cache } from 'cache-manager';
 
 import type { EnvOverrides } from '../../types/env';
@@ -111,23 +112,43 @@ function parseAnthropicCustomHeaders(value: string | undefined): Record<string, 
   return headers;
 }
 
+// Only W3C trace context, never baggage or another registered propagator's headers.
+const traceContextPropagator = new W3CTraceContextPropagator();
+
 /**
- * SDK transport for Anthropic-compatible providers. Outside a guarded server
- * route this is the plain global fetch, so eval behavior is unchanged.
- * Inside the private-range guard context it routes through fetchWithProxy,
- * so an SDK request to a public apiBaseUrl that redirects into private space
- * is validated hop by hop instead of being followed by the SDK's ordinary
- * fetch. The check runs at request time, not construction time, so a provider
- * loaded outside the guard and called inside it is still covered. Subclass
- * overrides of buildAnthropicClientOptions spread or wrap this fetch (the
- * Bedrock override wraps it with token injection), so the guard survives
- * them; the single `new Anthropic` call site in this file is the only SDK
- * client construction for the whole Anthropic family.
+ * The SDK client's `openTelemetry` option, with the SDK's own propagation off, and whether
+ * `traceRequestOptions` sends trace context instead. SDK spans are opt-in. The SDK reads its
+ * variables only from process.env, so `true` reads them through promptfoo's env layers.
  */
-const guardedAnthropicFetch: NonNullable<ClientOptions['fetch']> = (input, init) =>
-  isPrivateRangeGuardContextActive()
-    ? fetchWithProxy(input instanceof URL ? input.toString() : input, init as FetchOptions)
-    : globalThis.fetch(input, init);
+function resolveOpenTelemetry(option: AnthropicBaseOptions['openTelemetry'], env?: EnvOverrides) {
+  const read = (key: EnvVarKey) =>
+    (getProviderEnvString(env, key) ?? getEnvString(key))?.trim().toLowerCase();
+  let value: OpenTelemetryOptions | false | undefined;
+  if (option === true) {
+    const maxContentBytes = read('ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES');
+    value = {
+      traces: {
+        enabled: read('ANTHROPIC_OPEN_TELEMETRY') !== 'false',
+        contentMode:
+          read('ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE') === 'content'
+            ? 'content'
+            : 'metadata_only',
+        ...(maxContentBytes && /^\d+$/.test(maxContentBytes)
+          ? { maxContentBytes: Number(maxContentBytes) }
+          : {}),
+      },
+    };
+  } else if (option === false || (option && typeof option === 'object')) {
+    // The SDK reads a null `traces`, which YAML gives for a key with no children, as unset.
+    value = option as OpenTelemetryOptions | false;
+  }
+  return {
+    client: value ? { ...value, propagation: false } : (false as const),
+    propagate:
+      value !== false &&
+      (value?.propagation ?? read('ANTHROPIC_OPEN_TELEMETRY_PROPAGATION') !== 'false'),
+  };
+}
 
 function setCaseInsensitiveHeaderValue(
   headers: Record<string, string | null>,
@@ -263,6 +284,7 @@ export class AnthropicGenericProvider implements ApiProvider {
   claudeCodeCredential?: ClaudeCodeOAuthCredential;
   anthropic: Anthropic;
   label?: string;
+  private readonly propagateTrace: boolean;
   private readonly clientHasCustomHeaders: boolean;
   private readonly ephemeralCacheNamespace = randomUUID();
   private readonly ephemeralResponseCache = new Map<
@@ -352,14 +374,15 @@ export class AnthropicGenericProvider implements ApiProvider {
       setCaseInsensitiveHeaderValue(clientDefaultHeaders, 'authorization', `Bearer ${authToken}`);
     }
 
+    const telemetry = resolveOpenTelemetry(this.config.openTelemetry, this.env);
+    this.propagateTrace = telemetry.propagate;
     this.anthropic = new PromptfooAnthropicClient(
       this.buildAnthropicClientOptions({
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
-        fetch: guardedAnthropicFetch,
+        fetch: guardedSdkFetch,
         baseURL: this.getApiBaseUrl(),
-        // Promptfoo owns generation spans; SDK spans would duplicate traced requests.
-        openTelemetry: false,
+        openTelemetry: telemetry.client,
         ...(Object.keys(clientDefaultHeaders).length > 0
           ? { defaultHeaders: clientDefaultHeaders }
           : {}),
@@ -377,6 +400,39 @@ export class AnthropicGenericProvider implements ApiProvider {
    */
   protected buildAnthropicClientOptions(options: ClientOptions): ClientOptions {
     return options;
+  }
+
+  /**
+   * Sends trace context once the request's headers are final, so headers set in any config layer
+   * win, and records the request ID before a stream is read or an error is thrown. The middleware
+   * runs inside the SDK's span when it records one, otherwise inside promptfoo's.
+   */
+  protected traceRequestOptions(
+    span: Span,
+    traced: boolean,
+  ): Pick<Anthropic.RequestOptions, 'middleware'> {
+    const inject = this.propagateTrace && (this.anthropic.openTelemetry?.traces.enabled || traced);
+    if (!inject && !span.isRecording()) {
+      return {};
+    }
+    return {
+      middleware: [
+        async (request, next) => {
+          const { headers } = request;
+          if (inject && !headers.has('traceparent') && !headers.has('tracestate')) {
+            traceContextPropagator.inject(otelContext.active(), headers, {
+              set: (carrier, key, value) => carrier.set(key, value),
+            });
+          }
+          const response = await next(request);
+          const requestId = response.headers.get('request-id');
+          if (requestId) {
+            span.setAttribute('anthropic.request.id', requestId);
+          }
+          return response;
+        },
+      ],
+    };
   }
 
   id(): string {

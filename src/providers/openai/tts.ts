@@ -7,9 +7,9 @@ import {
   HttpRateLimitError,
   isAbortError,
 } from '../../util/fetch/errors';
-import { partitionInFlightKeyByGuardContext } from '../../util/fetch/guardContext';
 import { fetchWithRetries } from '../../util/fetch/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
+import { partitionInFlightKeyByGuardContext } from '../fetch';
 import { getRequestTimeoutMs } from '../shared';
 import { OpenAiGenericProvider } from './';
 import { convertPcm16ToWav } from './audio';

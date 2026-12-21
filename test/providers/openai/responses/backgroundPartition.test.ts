@@ -1,127 +1,54 @@
-import { createMockFetchResponse } from '../../mockProviderResponses';
-// Load-bearing: registers shared vi.mock / beforeEach hooks before any
-// module-under-test import below. See ./setup.ts for details.
-import './setup';
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as cache from '../../../../src/cache';
-import { disableCache, enableCache } from '../../../../src/cache';
-import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
+import { describe, expect, it, vi } from 'vitest';
 import { withPrivateRangeGuard } from '../../../../src/util/fetch/guardContext';
+import { createDeferred } from '../../../util/utils';
+import { http, responses } from './setup';
 
-const mockedFetchWithCache = vi.mocked(cache.fetchWithCache);
+vi.mock('node:dns/promises', () => ({
+  lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+}));
 
-const createCompletedResponse = () =>
-  createMockFetchResponse({
-    id: 'resp_123',
+const queued = { id: 'resp_123', status: 'queued', model: 'gpt-4o', output: [] };
+const completed = (text: string) =>
+  Response.json({
+    ...queued,
     status: 'completed',
-    model: 'gpt-4o',
-    output: [
-      {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'hello' }],
-      },
-    ],
-    usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
   });
 
-const createQueuedResponse = () =>
-  createMockFetchResponse({
-    id: 'resp_123',
-    status: 'queued',
-    model: 'gpt-4o',
-    output: [],
-  });
-
-describe('OpenAI responses guarded background-poll partition', () => {
-  beforeEach(() => {
-    mockedFetchWithCache.mockReset();
-    disableCache();
-  });
-
-  afterEach(() => {
-    enableCache();
-  });
-
-  it('does not let a guarded call join an unguarded in-flight background poll', async () => {
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-        apiBaseUrl: 'https://api.openai.com/v1',
-        background: true,
-      },
-    });
-
-    // The unguarded call's poll stays in flight while the guarded one starts.
-    // If the poll key had no guard-context component, the guarded call would
-    // join it and receive its response without ever executing the guarded
-    // transport, so a public URL that redirects into private space would go
-    // unvalidated for the guarded caller.
-    let pollCalls = 0;
-    let releasePoll!: (value: ReturnType<typeof createCompletedResponse>) => void;
-    const pollGate = new Promise<ReturnType<typeof createCompletedResponse>>((resolve) => {
-      releasePoll = resolve;
-    });
-    mockedFetchWithCache.mockImplementation(async (url, options) => {
-      const method = (options as { method?: string } | undefined)?.method;
-      if (method === 'GET' && String(url).includes('resp_123')) {
-        pollCalls++;
-        if (pollCalls === 1) {
-          return pollGate;
+describe('OpenAI background poll isolation', () => {
+  it.each([false, true])(
+    'shares a poll only within the guard (first guarded=%s)',
+    async (guarded) => {
+      const provider = responses({ background: true });
+      const firstPoll = createDeferred<Response>();
+      const pollRedirects: Request['redirect'][] = [];
+      http.mockImplementation(async (request) => {
+        if (request.method === 'POST') {
+          return Response.json(queued);
         }
-        return createCompletedResponse();
+        expect(request.method).toBe('GET');
+        expect(request.url).toContain('/responses/resp_123');
+        pollRedirects.push(request.redirect);
+        return pollRedirects.length === 1 ? firstPoll.promise : completed('second');
+      });
+
+      const run = () => provider.callApi('Hello');
+      const first = guarded ? withPrivateRangeGuard(run) : run();
+      try {
+        await vi.waitFor(() => expect(pollRedirects).toHaveLength(1));
+        const second = withPrivateRangeGuard(run);
+        // Two create requests plus one shared poll or two independent polls.
+        await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(guarded ? 3 : 4));
+        firstPoll.resolve(completed('first'));
+        const results = await Promise.all([first, second]);
+        expect(results.map(({ output }) => output)).toEqual([
+          'first',
+          guarded ? 'first' : 'second',
+        ]);
+        expect(pollRedirects).toEqual(guarded ? ['manual'] : ['follow', 'manual']);
+      } finally {
+        firstPoll.resolve(completed('first'));
       }
-      return createQueuedResponse();
-    });
-
-    const unguarded = provider.callApi('Hello');
-    await vi.waitFor(() => expect(pollCalls).toBe(1));
-    const guarded = withPrivateRangeGuard(() => provider.callApi('Hello'));
-    await vi.waitFor(() => expect(pollCalls).toBe(2));
-    releasePoll(createCompletedResponse());
-
-    const [unguardedResult, guardedResult] = await Promise.all([unguarded, guarded]);
-    expect(unguardedResult.output).toBe('hello');
-    expect(guardedResult.output).toBe('hello');
-  });
-
-  it('still coalesces two guarded background polls with each other', async () => {
-    const provider = new OpenAiResponsesProvider('gpt-4o', {
-      config: {
-        apiKey: 'test-key',
-        apiBaseUrl: 'https://api.openai.com/v1',
-        background: true,
-      },
-    });
-
-    let pollCalls = 0;
-    let releasePoll!: (value: ReturnType<typeof createCompletedResponse>) => void;
-    const pollGate = new Promise<ReturnType<typeof createCompletedResponse>>((resolve) => {
-      releasePoll = resolve;
-    });
-    mockedFetchWithCache.mockImplementation(async (url, options) => {
-      const method = (options as { method?: string } | undefined)?.method;
-      if (method === 'GET' && String(url).includes('resp_123')) {
-        pollCalls++;
-        if (pollCalls === 1) {
-          return pollGate;
-        }
-        return createCompletedResponse();
-      }
-      return createQueuedResponse();
-    });
-
-    const first = withPrivateRangeGuard(() => provider.callApi('Hello'));
-    await vi.waitFor(() => expect(pollCalls).toBe(1));
-    const second = withPrivateRangeGuard(() => provider.callApi('Hello'));
-    // Two creates plus one shared poll: the second call joins the first.
-    await vi.waitFor(() => expect(mockedFetchWithCache).toHaveBeenCalledTimes(3));
-    releasePoll(createCompletedResponse());
-
-    const [firstResult, secondResult] = await Promise.all([first, second]);
-    expect(pollCalls).toBe(1);
-    expect(firstResult.output).toBe('hello');
-    expect(secondResult.output).toBe('hello');
-  });
+    },
+  );
 });

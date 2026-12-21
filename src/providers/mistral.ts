@@ -11,8 +11,8 @@ import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
-import { partitionInFlightKeyByGuardContext } from '../util/fetch/guardContext';
 import { resolveProviderEnv } from './env';
+import { partitionInFlightKeyByGuardContext } from './fetch';
 import { calculateCost, getRequestTimeoutMs, parseChatPrompt } from './shared';
 
 import type { EnvVarKey } from '../envars';
@@ -691,7 +691,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
       };
     }
 
-    const message = data.choices[0].message;
+    const { message, finish_reason: finishReason } = data.choices[0];
     const normalizedContent = normalizeMistralContent(message.content);
     let output: MistralNormalizedContent;
     if (normalizedContent && message.tool_calls?.length) {
@@ -704,6 +704,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
 
     const result: ProviderResponse = {
       output,
+      ...(finishReason && { finishReason }),
       tokenUsage: getTokenUsage(data, cached),
       cached,
       cost: calculateMistralCost(

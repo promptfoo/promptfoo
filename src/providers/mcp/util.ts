@@ -1,6 +1,5 @@
 import { getProcessEnv } from '../../envars';
 import logger from '../../logger';
-import { isPrivateRangeGuardContextActive } from '../../util/fetch/guardContext';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { renderVarsInObject } from '../../util/index';
 import {
@@ -10,6 +9,7 @@ import {
   TOKEN_REFRESH_BUFFER_MS,
 } from '../../util/oauth';
 import { sanitizeObject } from '../../util/sanitizer';
+import { isPrivateRangeGuardContextActive } from '../fetch';
 import { waitForPromiseWithAbort } from '../shared';
 import { normalizeRenderedOAuthScopes } from './auth';
 

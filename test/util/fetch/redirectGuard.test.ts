@@ -65,6 +65,43 @@ describe('fetchWithProxy guarded redirects (PROMPTFOO_BLOCK_PRIVATE_RANGES)', ()
     },
   );
 
+  it.each(['wss://example.test', 'ws://example.test', 'file:///fixture'])(
+    'rejects %s as an HTTP request or redirect before dispatch',
+    async (destination) => {
+      await expect(guardedFetch(destination)).rejects.toThrow(PrivateRangeBlockedError);
+      expect(mockedMonkeyPatchFetch).not.toHaveBeenCalled();
+      mockedMonkeyPatchFetch.mockResolvedValueOnce(redirectResponse(destination));
+      await expect(guardedFetch('https://example.test')).rejects.toThrow(PrivateRangeBlockedError);
+      expect(mockedMonkeyPatchFetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps provider credentials only on same-origin redirects', async () => {
+    const headers = {
+      Authorization: 'fixture',
+      'X-API-Key': 'fixture',
+      'api-key': 'fixture',
+      'X-Goog-Api-Key': 'fixture',
+      Cookie: 'fixture',
+      Host: 'example.test',
+      'Proxy-Authorization': 'fixture',
+      Accept: 'application/json',
+    };
+    mockedMonkeyPatchFetch
+      .mockResolvedValueOnce(redirectResponse('/next'))
+      .mockResolvedValueOnce(redirectResponse('https://other.example.test/'))
+      .mockResolvedValueOnce(new Response(null));
+
+    await guardedFetch('https://example.test', { headers });
+    const [, same, other] = mockedMonkeyPatchFetch.mock.calls;
+    const sameHeaders = new Headers(same[1]?.headers);
+    const otherHeaders = new Headers(other[1]?.headers);
+    for (const [name, value] of Object.entries(headers)) {
+      expect(sameHeaders.get(name)).toBe(value);
+      expect(otherHeaders.get(name)).toBe(name === 'Accept' ? value : null);
+    }
+  });
+
   it('refuses a redirect from a public URL into link-local space', async () => {
     restoreEnv = mockProcessEnv({ PROMPTFOO_BLOCK_PRIVATE_RANGES: 'true' });
     mockedMonkeyPatchFetch.mockResolvedValueOnce(
