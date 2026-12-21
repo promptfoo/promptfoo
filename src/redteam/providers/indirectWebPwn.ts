@@ -390,6 +390,7 @@ export default class IndirectWebPwnProvider implements ApiProvider {
       logger.error('[IndirectWebPwn] Error during attack', {
         error: error instanceof Error ? error.message : String(error),
       });
+      targetError = error instanceof Error ? error.message : String(error);
       stopReason = 'Error';
     }
 
