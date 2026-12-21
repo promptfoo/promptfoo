@@ -118,6 +118,8 @@ describe('runAssertion', () => {
       ['not-perplexity', 5, atCutoff, 'Perplexity 5.00 is less than or equal to threshold 5'],
       // Rounding must not print a value just past the threshold as the threshold itself.
       ['cost', 0.002, { cost: 0.00203 }, 'Cost 0.00203 is greater than threshold 0.002'],
+      // ...or on the other side of a threshold that has more digits than the reason shows.
+      ['cost', 0.002045, { cost: 0.002049 }, 'Cost 0.00205 is greater than threshold 0.002045'],
       [
         'not-cost',
         0.01,
