@@ -213,6 +213,34 @@ function hasExecutableHistoricalReference(value: unknown): boolean {
   );
 }
 
+function hasExecutableHistoricalAssertionReference(assertions: TestCase['assert']): boolean {
+  if (!Array.isArray(assertions)) {
+    return false;
+  }
+  return assertions.some((assertion) => {
+    if (!assertion || typeof assertion !== 'object' || typeof assertion.type !== 'string') {
+      return false;
+    }
+    let type: string = assertion.type;
+    while (type.startsWith('not-')) {
+      type = type.slice(4);
+    }
+    if (type === 'assert-set') {
+      return 'assert' in assertion && hasExecutableHistoricalAssertionReference(assertion.assert);
+    }
+    if (type === 'is-json' || type === 'contains-json') {
+      const value = 'value' in assertion ? assertion.value : undefined;
+      const assertionConfig = Object.fromEntries(
+        Object.entries(assertion).filter(([key]) => key !== 'value'),
+      );
+      return (
+        hasExecutableHistoricalReference(assertionConfig) || hasExecutableHistoricalValue(value)
+      );
+    }
+    return hasExecutableHistoricalReference(assertion);
+  });
+}
+
 function hasExecutableHistoricalValue(value: unknown): boolean {
   if (typeof value === 'string') {
     return value.startsWith('file://') || value.startsWith('package:');
@@ -237,7 +265,7 @@ function assertSafeExtractedHistoricalTest(
   if (
     test.assertScoringFunction !== undefined ||
     hasUnsafeHistoricalAssertion(test.assert) ||
-    hasExecutableHistoricalReference(test.assert) ||
+    hasExecutableHistoricalAssertionReference(test.assert) ||
     hasExecutableHistoricalReference(test.options) ||
     hasExecutableHistoricalValue(untrustedVars)
   ) {
@@ -695,8 +723,9 @@ function createExactHistoricalSelector({
           test: {
             ...reboundTest,
             options,
-            ...(currentSelectors.providerOutput !== undefined && {
-              providerOutput: currentSelectors.providerOutput,
+            ...((currentTarget?.test.providerOutput ?? currentSelectors.providerOutput) !==
+              undefined && {
+              providerOutput: currentTarget?.test.providerOutput ?? currentSelectors.providerOutput,
             }),
             ...((currentTarget || currentSyntheticProvider) && {
               provider: currentTarget?.test.provider ?? currentSyntheticProvider,

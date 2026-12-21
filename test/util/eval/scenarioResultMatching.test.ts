@@ -164,6 +164,54 @@ describe('exact scenario result matching', () => {
     ).toBe(true);
   });
 
+  it('does not bind traced saved singular targets to providerless authored tests', () => {
+    const providerlessTest: TestCase = {
+      vars: { caseId: 'shared' },
+      metadata: { role: 'common' },
+    };
+    const scenario: Scenario = { config: [{}], tests: [providerlessTest] };
+    const suite: TestSuite = {
+      prompts: [],
+      providers: [],
+      tests: [providerlessTest],
+      scenarios: [scenario],
+    };
+    const tracedScenarioResult = {
+      ...failedResult({ caseId: 'shared' }, { role: 'common', conversationId: '__scenario_0__' }),
+      provider: { id: 'echo' },
+      metadata: { __promptfoo: { evalOrigin: 'scenario' } },
+      testCase: {
+        vars: { caseId: 'shared' },
+        metadata: {
+          role: 'common',
+          conversationId: '__scenario_0__',
+          tracingEnabled: true,
+          evaluationId: 'old-evaluation',
+        },
+        provider: { id: 'old-singular-target' },
+      },
+    } as unknown as EvaluateResult;
+    const tracedTopLevelResult = {
+      ...tracedScenarioResult,
+      metadata: { __promptfoo: { evalOrigin: 'top-level' } },
+      testCase: {
+        ...tracedScenarioResult.testCase,
+        metadata: {
+          role: 'common',
+          tracingEnabled: true,
+          evaluationId: 'old-evaluation',
+        },
+      },
+    } as EvaluateResult;
+
+    expect(
+      createScenarioResultClassifier(suite, scenario)
+        .forVariant(0)
+        .includesResult(tracedScenarioResult),
+    ).toBe(false);
+    expect(topLevelResultMatchContext(suite).includesResult(tracedTopLevelResult)).toBe(false);
+  });
+
   it.each([
     {
       name: 'an unsafe target label',

@@ -1672,6 +1672,7 @@ describe('evaluateOptions behavior', () => {
                   id: `file://${targetPath}`,
                   label: 'current-target',
                 },
+                providerOutput: 'source canned output',
               },
             ],
           },
@@ -1766,6 +1767,7 @@ describe('evaluateOptions behavior', () => {
         caseId: 'generated',
       });
       expect(selected[0].test.provider).toBe(test.provider);
+      expect(selected[0].test.providerOutput).toBe('source canned output');
       suite.scenarios![0].tests.push({
         ...test,
         vars: {
@@ -2138,6 +2140,19 @@ describe('evaluateOptions behavior', () => {
         provider: 'data-only',
         type: 'label-only',
       });
+      const schemaWithExecutableLookingPropertyNames = {
+        type: 'object',
+        properties: {
+          provider: { type: 'string' },
+          transform: { type: 'string' },
+          postprocess: { type: 'string' },
+        },
+      };
+      for (const type of ['is-json', 'contains-json'] as const) {
+        const assertion = { type, value: schemaWithExecutableLookingPropertyNames };
+        writeResult({ assert: [assertion] });
+        expect((await selection.select([], suite))[0].test.assert).toEqual([assertion]);
+      }
       for (const unsafe of [
         {
           options: {
@@ -2186,6 +2201,24 @@ describe('evaluateOptions behavior', () => {
                   value: 'Use the nested saved rubric',
                 },
               ],
+            },
+          ],
+        },
+        {
+          assert: [
+            {
+              type: 'is-json',
+              provider: 'file://./old-grader.js',
+              value: { type: 'object', properties: { provider: { type: 'string' } } },
+            },
+          ],
+        },
+        {
+          assert: [
+            {
+              type: 'contains-json',
+              postprocess: 'package:old-postprocess:transform',
+              value: { type: 'object', properties: { transform: { type: 'string' } } },
             },
           ],
         },

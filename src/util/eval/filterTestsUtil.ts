@@ -599,6 +599,8 @@ type AuthoredTargetCandidate = {
   generatedScenarioId?: string;
 };
 
+const RUNTIME_TEST_METADATA_KEYS = new Set(['conversationId', 'evaluationId', 'tracingEnabled']);
+
 function conflictsWithAuthoredTarget(
   result: EvaluateResult,
   candidates: AuthoredTargetCandidate[],
@@ -608,7 +610,7 @@ function conflictsWithAuthoredTarget(
   const matching = candidates.filter(
     (candidate) =>
       Object.keys(result.testCase?.metadata ?? {}).every(
-        (key) => key === 'conversationId' || key in (candidate.metadata ?? {}),
+        (key) => RUNTIME_TEST_METADATA_KEYS.has(key) || key in (candidate.metadata ?? {}),
       ) &&
       matchesScenarioCandidate(
         result,
