@@ -3,9 +3,9 @@ import crypto from 'node:crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import { type EnvVarKey, getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
-import { fetchWithProxy } from '../../util/fetch/index';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
+import { fetchWithProviderProxy as fetchWithProxy } from '../fetch';
 import { getRequestTimeoutMs } from '../shared';
 import { AzureGenericProvider } from './generic';
 

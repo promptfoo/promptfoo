@@ -106,7 +106,7 @@ LlamaGuard 3 and LlamaGuard 4 both cover S1-S14.
 
 ## Check specific categories
 
-The assertion value restricts which categories cause a failure:
+Omit `value` or use `value: []` to check every category. Supply a list of codes to check specific categories.
 
 ```yaml
 tests:

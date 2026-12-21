@@ -28,7 +28,6 @@ export const handleLlamaGuard = async ({
   if (
     configuredValue != null &&
     (!Array.isArray(configuredValue) ||
-      configuredValue.length === 0 ||
       !configuredValue.every((category) => typeof category === 'string'))
   ) {
     throw new Error('llama-guard assertion value must be a string array if set');

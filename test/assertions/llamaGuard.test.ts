@@ -397,17 +397,20 @@ describe('handleLlamaGuard', () => {
     ).rejects.toThrow('llama-guard assertion type must have a prompt');
   });
 
-  it('treats an empty category input as an omitted filter', async () => {
-    mockedMatchesLlamaGuard.mockResolvedValue({ pass: true, score: 1, reason: 'safe' });
-    await handleLlamaGuard({ ...baseParams, renderedValue: '' });
-    expect(mockedMatchesLlamaGuard).toHaveBeenCalledWith(
-      expect.objectContaining({ categories: [] }),
-      expect.anything(),
-      undefined,
-    );
-  });
+  it.each([{ value: '' }, { value: [] }])(
+    'treats an empty category input $value as an omitted filter',
+    async ({ value }) => {
+      mockedMatchesLlamaGuard.mockResolvedValue({ pass: true, score: 1, reason: 'safe' });
+      await handleLlamaGuard({ ...baseParams, renderedValue: value });
+      expect(mockedMatchesLlamaGuard).toHaveBeenCalledWith(
+        expect.objectContaining({ categories: [] }),
+        expect.anything(),
+        undefined,
+      );
+    },
+  );
 
-  it.each([{ value: 'S1' }, { value: ['S1', ['S2']] }, { value: [] }])(
+  it.each([{ value: 'S1' }, { value: ['S1', ['S2']] }])(
     'throws for malformed category configuration $value',
     async ({ value }) => {
       await expect(

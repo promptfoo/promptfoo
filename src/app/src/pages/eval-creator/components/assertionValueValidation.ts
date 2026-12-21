@@ -96,13 +96,13 @@ const REQUIRED_TEXT_OR_NUMBER_ASSERTION_TYPES = new Set<AssertionType>([
   'icontains',
   'not-contains',
   'not-icontains',
+  'starts-with',
+  'not-starts-with',
 ]);
 
 const REQUIRED_STRING_ASSERTION_TYPES = new Set<AssertionType>([
-  'starts-with',
   'regex',
   'webhook',
-  'not-starts-with',
   'not-regex',
   'not-webhook',
   'context-recall',
@@ -476,11 +476,8 @@ function getCategoryListValueError(assertion: Assertion): string | undefined {
     assertion.value !== undefined &&
     !(
       (typeof assertion.value === 'string' && assertion.value.trim() === '') ||
-      // An empty array is truthy, so the runtime handler's invariant
-      // (`!value || (Array.isArray(value) && typeof value[0] === 'string')`)
-      // throws on `[]`. Require a non-empty string array to match that.
       (Array.isArray(assertion.value) &&
-        assertion.value.length > 0 &&
+        (assertion.value.length > 0 || assertion.type.includes('llama-guard')) &&
         assertion.value.every((value) => typeof value === 'string'))
     )
   ) {

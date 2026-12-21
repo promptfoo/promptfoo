@@ -259,6 +259,8 @@ Control Claude Agent SDK's permissions for modifying files and running system co
 
 Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is omitted, including with SDK 0.3.286 and later. Set `permission_mode: auto` to opt into automatic permission classification.
 
+With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check is unavailable. If the SDK marks the turn as an error, Promptfoo returns a provider error and skips the response cache. Check `metadata.permissionDenials` for `auto_mode_unchecked` to see which calls could not be checked.
+
 | Mode                | Description                                                           |
 | ------------------- | --------------------------------------------------------------------- |
 | `default`           | Standard permissions                                                  |
@@ -389,6 +391,12 @@ providers:
 
       strict_mcp_config: true # Only use configured servers (true by default)
 ```
+
+Starting with SDK 0.3.333, Claude Code reads MCP server configuration over stdin by default.
+If you use `path_to_claude_code_executable` or `spawn_claude_code_process`, use Claude Code
+2.1.326 or newer with MCP servers, or switch to the bundled executable. Older versions fail at
+startup. Avoid `--sdk-url` with sensitive MCP settings because it forces the SDK to put server
+headers and environment variables on the command line, where other users may see them.
 
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`
@@ -795,6 +803,8 @@ Available sandbox options:
 | `ripgrep.command`                  | string   | Path to custom ripgrep executable                    |
 | `ripgrep.args`                     | string[] | Additional arguments for ripgrep                     |
 
+Starting with Claude Agent SDK 0.3.325, `autoAllowBashIfSandboxed` defaults to `false`. On macOS, Linux, and WSL, sandboxed Bash commands follow the normal permission flow by default.
+
 When `sandbox.enabled` is `true`, Claude Agent SDK defaults `failIfUnavailable` to `true`; set it to `false` only if you want the SDK to degrade gracefully when sandbox dependencies or platform support are missing.
 
 With Claude Agent SDK 0.3.296 or later, `sandbox` merges with an inline `settings.sandbox` object: explicit `sandbox` values take precedence, while deny and credential lists from both are combined. A `settings` file path cannot be combined with `sandbox`; use inline settings when configuring both.
@@ -979,6 +989,20 @@ providers:
 ```
 
 The options set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` for the SDK subprocess. Explicit typed options take precedence over `config.env` and provider environment overrides; those environment values still apply when the typed options are omitted.
+
+## Dynamic Workflows
+
+To evaluate [dynamic workflows](https://platform.claude.com/cookbook/claude-agent-sdk-08-dynamic-workflows), allow the `Workflow` tool and ask for a workflow in the prompt:
+
+```yaml
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      append_allowed_tools: [Workflow]
+      max_budget_usd: 1
+```
+
+A workflow runs in the background. When its completion starts a new turn of the main agent, the provider grades that turn's answer instead of the interim "workflow launched" message. This requires SDK 0.3.292 or later. A workflow can start several agents, so it uses more tokens.
 
 ## Handling AskUserQuestion Tool
 
