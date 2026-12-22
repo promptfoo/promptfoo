@@ -33,6 +33,7 @@ describe('Currency and validity boundary example', () => {
       test,
     });
     expect(result.pass, result.reason).toBe(true);
+    expect(result.score, result.reason).toBe(1);
   });
 
   it.each([

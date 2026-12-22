@@ -193,8 +193,27 @@ function validateTemporalBoundary(output, context) {
   };
 }
 
+function expectRejection(validator) {
+  return (output, context) => {
+    const result = validator(output, context);
+    const pass = !result.pass;
+    return {
+      pass,
+      score: pass ? 1 : 0,
+      reason: pass
+        ? `Rejected as expected: ${result.reason}`
+        : `Expected rejection, but passed: ${result.reason}`,
+    };
+  };
+}
+
+const rejectCurrencyCode = expectRejection(validateCurrencyCode);
+const rejectTemporalBoundary = expectRejection(validateTemporalBoundary);
+
 module.exports = {
   validateExactMoney,
   validateCurrencyCode,
   validateTemporalBoundary,
+  rejectCurrencyCode,
+  rejectTemporalBoundary,
 };

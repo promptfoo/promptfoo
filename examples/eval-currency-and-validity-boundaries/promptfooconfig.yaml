@@ -50,8 +50,8 @@ tests:
       expectedCurrency: EUR
       expectedTotal: '150.00'
     assert:
-      - type: not-javascript
-        value: file://assert-boundary.cjs:validateCurrencyCode
+      - type: javascript
+        value: file://assert-boundary.cjs:rejectCurrencyCode
 
   - description: Quote validity ends before UTC cutoff boundary
     vars:
@@ -74,5 +74,5 @@ tests:
       query: '{"quoteId":"Q-1003","effectiveUntil":"2026-06-01T00:00:00.001Z"}'
       cutoffUtc: '2026-06-01T00:00:00.000Z'
     assert:
-      - type: not-javascript
-        value: file://assert-boundary.cjs:validateTemporalBoundary
+      - type: javascript
+        value: file://assert-boundary.cjs:rejectTemporalBoundary
