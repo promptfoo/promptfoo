@@ -228,14 +228,15 @@ it.each([
 );
 
 it.each([
-  ['absent', /recorded ERROR/],
-  ['[', /Invalid regex/],
-  ['', /Invalid stored/],
-] as const)(
-  'preserves errors if a saved pattern cannot match (%s)',
-  async (filterPattern, error) => {
+  [{ filterPattern: 'absent' }, /recorded ERROR/],
+  [{ filterPattern: '[' }, /Invalid regex/],
+  [{ filterPattern: '' }, /Invalid stored/],
+  [{ filterMetadata: '[REDACTED]' }, /PROMPTFOO_STRIP_METADATA removed/],
+])(
+  'preserves errors if the saved test filters cannot be replayed (%j)',
+  async (runtimeOptions, error) => {
     const record = await create();
-    record.runtimeOptions = { filterPattern };
+    record.runtimeOptions = runtimeOptions;
     await record.save();
     const id = await seed(record);
     const config = override({ providers: ['echo'] });

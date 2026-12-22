@@ -336,6 +336,7 @@ export function isSecretEnvVarName(name: string): boolean {
  */
 export function sanitizeRuntimeOptions(
   options?: EvalRuntimeOptions,
+  { shouldStripMetadata }: { shouldStripMetadata?: boolean } = {},
 ): EvalRuntimeOptions | undefined {
   if (!options) {
     return undefined;
@@ -345,6 +346,10 @@ export function sanitizeRuntimeOptions(
   const sanitized = { ...options };
 
   delete sanitized.abortSignal;
+  if (shouldStripMetadata && sanitized.filterMetadata !== undefined) {
+    // Dropping the selector would let a retry of this copy run different tests.
+    sanitized.filterMetadata = REDACTED;
+  }
 
   const sanitizedEntries = sanitized as Record<string, unknown>;
   for (const [key, value] of Object.entries(sanitizedEntries)) {

@@ -20,6 +20,7 @@ import { ResultFailureReason } from '../../types/index';
 import { deduplicateTestCases } from '../../util/comparison';
 import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
+import { REDACTED } from '../sanitizer';
 import { filterTestsByResults } from './filterTestsUtil';
 
 import type { EvalRuntimeOptions, TestCase, TestSuite } from '../../types/index';
@@ -378,6 +379,11 @@ export async function restoreTestFilters(
   }
   if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)) {
     throw new Error('Invalid stored --filter-pattern');
+  }
+  if (metadata === REDACTED) {
+    throw new Error(
+      'PROMPTFOO_STRIP_METADATA removed the metadata filter from this copy. Retry or resume the original evaluation instead.',
+    );
   }
   if (metadata && !testSuite.tests?.length && testSuite.scenarios === undefined) {
     const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;

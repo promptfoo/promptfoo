@@ -608,6 +608,22 @@ it('stores the provider filter and exports replay options without live handles',
   }
 });
 
+it('hides the metadata selector in stripped exports but keeps it in the database', async () => {
+  const runtimeOptions = { filterMetadata: ['email=private-user'], filterPattern: 'greeting' };
+  const record = await Eval.create({ env: { PROMPTFOO_STRIP_METADATA: 'true' } }, [], {
+    runtimeOptions,
+  });
+  for (const ext of ['json', 'yaml']) {
+    const text = await artifact(ext, record);
+    expect(text).not.toContain('private-user');
+    expect((yaml.load(text) as { runtimeOptions: unknown }).runtimeOptions).toEqual({
+      filterMetadata: '[REDACTED]',
+      filterPattern: 'greeting',
+    });
+  }
+  expect((await Eval.findById(record.id))?.runtimeOptions).toEqual(runtimeOptions);
+});
+
 it.each([new RangeError('Invalid string length'), new Error('Array buffer allocation failed')])(
   'reports the saved row count and a streaming alternative after %s',
   async (error) => {
