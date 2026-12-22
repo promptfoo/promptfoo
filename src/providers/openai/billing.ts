@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { isBedrockGptProfileRegion } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -890,23 +891,20 @@ function getBedrockGptRates(
   route: BedrockPriceRoute,
   createdAt: number | undefined,
 ): OpenAITextRates | null {
-  const isGpt62 = GPT_6_2_MODELS.has(model);
   const ultrafast =
     tier === 'ultrafast' && ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'].includes(model);
   if (
     (!route.standardTier && !ultrafast) ||
     route.unpricedCacheWrite ||
     !route.region ||
-    route.govCloud ||
-    (isGpt62 && !/^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(route.region))
+    route.govCloud
   ) {
     return null;
   }
   if (
     route.runtime
-      ? !['us', 'global'].includes(route.profile ?? '')
-      : !isGpt62 &&
-        route.region !== 'us-east-1' &&
+      ? !isBedrockGptProfileRegion(route.profile, route.region)
+      : route.region !== 'us-east-1' &&
         !(model === 'gpt-6-astra' && route.standardTier && route.region === 'us-west-2')
   ) {
     return null;
@@ -915,6 +913,7 @@ function getBedrockGptRates(
   // CRIS uses global rates; Mantle and US profiles include the regional premium.
   // https://developers.openai.com/api/docs/guides/amazon-bedrock#pricing
   // https://aws.amazon.com/bedrock/pricing/ (GPT-6.2 Astra Ultrafast promotion)
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html#model-card-openai-gpt-6-3-astra-pricing
   const rates = ultrafast
     ? getUltrafastModelRates(model, inputTokens, createdAt)?.text
     : getBaseTextRates(model, inputTokens);
@@ -948,8 +947,7 @@ function getBedrockTextRates(
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
-  // No Bedrock rates are published for GPT-6.3 Astra.
-  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
+  if (billingModelName === 'gpt-6.3-astra-healthcare') {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -976,7 +974,7 @@ function getBedrockTextRates(
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
   if (
     runtimeGptProfile &&
-    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
+    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra)$/.test(
       billingModelName,
     )
   ) {
@@ -986,6 +984,7 @@ function getBedrockTextRates(
   if (
     runtimeGptProfile ||
     GPT_6_2_MODELS.has(billingModelName) ||
+    billingModelName === 'gpt-6.3-astra' ||
     billingModelName === 'gpt-6-astra' ||
     billingModelName === 'gpt-6.1-sol'
   ) {

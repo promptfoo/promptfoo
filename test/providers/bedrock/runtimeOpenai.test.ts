@@ -208,20 +208,21 @@ describe.each([
     serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
   }
 
-  it.each(['global.openai.gpt-6.3-astra', 'us.openai.gpt-6.3-astra'])(
-    'preserves %s without applying OpenAI prices',
-    async (model) => {
-      serveUsage();
-      const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
-      const body = await lastRequest().json();
-      expect(body).toMatchObject({
-        model,
-        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
-      });
-      expect(body).not.toHaveProperty('temperature');
-      expect(result.cost).toBeUndefined();
-    },
-  );
+  it.each([
+    ['global.openai.gpt-6.3-astra', 'eu-west-1', 0.04668],
+    ['us.openai.gpt-6.3-astra', 'ca-central-1', 0.051348],
+    ['us.openai.gpt-6.3-astra', 'eu-west-1', undefined],
+  ] as const)('prices %s on supported Runtime routes from %s', async (model, region, cost) => {
+    serveUsage();
+    const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });
+    const body = await lastRequest().json();
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expectCost(result.cost, cost);
+  });
 
   it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],
