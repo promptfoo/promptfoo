@@ -27,7 +27,7 @@ The answer relevance checker:
 2. Compares these questions with the original query using embedding similarity
 3. Calculates a relevance score based on the similarity scores
 
-A higher threshold requires the output to be more closely related to the original query.
+A higher threshold requires the output to be more closely related to the original query. Empty embeddings, mismatched dimensions, or non-finite values cause a grading error for both `answer-relevance` and `not-answer-relevance`.
 
 ### Example Configuration
 

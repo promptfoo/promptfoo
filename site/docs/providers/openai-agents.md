@@ -37,12 +37,15 @@ SDK 0.22.0, 0.23.0, and 0.23.1 pin `tar` 7.5.22 through `@openai/agents-core`. S
 ```json
 {
   "overrides": {
-    "@openai/agents-core@>=0.22.0 <0.23.3": {
-      "tar": "^8.1.0"
+    "@openai/agents-core": {
+      "tar@7.5.22": "^8.1.2",
+      "tar@8.0.4": "^8.1.2"
     }
   }
 }
 ```
+
+Put the version on `tar`, not on `@openai/agents-core`. A range on `@openai/agents-core` can cause npm to install a different version than the SDK requires.
 
 For inline agents, a global installation is also supported:
 

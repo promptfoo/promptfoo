@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { dump } from 'js-yaml';
 import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   InvalidToolCallError,
@@ -35,7 +36,7 @@ afterEach(async () => {
 
 function fixture(name: string, value: unknown) {
   const file = path.join(directory, name);
-  writeFileSync(file, JSON.stringify(value));
+  writeFileSync(file, name.endsWith('.yaml') ? dump(value) : JSON.stringify(value));
   return `file://${file}`;
 }
 
@@ -53,6 +54,13 @@ function configuredProvider(endpoint: 'chat' | 'responses', config: object) {
     : new OpenAiResponsesProvider('gpt-4.1', {
         config: OpenAiResponsesConfigInputSchema.parse(input),
       });
+}
+
+// Runtime configuration can resolve references from test vars after provider selection.
+function loadOpenAiProvider(endpoint: 'chat' | 'responses', config: object) {
+  return loadApiProvider('openai:' + endpoint + ':gpt-4.1', {
+    options: { config: { apiKey: 'fixture-key', ...config } },
+  });
 }
 
 function reply(endpoint: 'chat' | 'responses', text = 'ok') {
@@ -165,16 +173,80 @@ it.each(endpoints)(
       file,
       'exports.getTools = async () => [{ type: "function", function: { name: "{{ toolName }}" } }];',
     );
-    const provider = configuredProvider(endpoint, { tools: `file://${file}:getTools` });
-    reply(endpoint);
-    await provider.callApi('fixture', context({ toolName: 'loaded' }));
-    expect((await sent()).tools).toEqual(
-      endpoint === 'chat'
-        ? [{ type: 'function', function: { name: 'loaded' } }]
-        : [{ type: 'function', name: 'loaded' }],
-    );
+    const reference = `file://${file}:getTools`;
+    for (const provider of [
+      configuredProvider(endpoint, { tools: reference }),
+      await loadOpenAiProvider(endpoint, { tools: '{{ reference }}' }),
+    ]) {
+      reply(endpoint);
+      await provider.callApi('fixture', context({ toolName: 'loaded', reference }));
+      expect((await sent()).tools).toEqual(
+        endpoint === 'chat'
+          ? [{ type: 'function', function: { name: 'loaded' } }]
+          : [{ type: 'function', name: 'loaded' }],
+      );
+    }
   },
 );
+
+it.each(endpoints)(
+  'uses %s references selected by each prompt before provider defaults',
+  async (endpoint) => {
+    const missing = 'file://missing-provider-file.json';
+    const provider = await loadOpenAiProvider(endpoint, {
+      tools: missing,
+      response_format: missing,
+      ...(endpoint === 'chat' && { functions: missing }),
+    });
+    for (const name of ['first', 'second']) {
+      const description = 'from ' + name;
+      const definition = { name: '{{ name }}', description };
+      const vars = {
+        name,
+        toolsRef: fixture(name + '-tools.json', [{ type: 'function', function: definition }]),
+        functionsRef: fixture(name + '-functions.json', [definition]),
+        formatRef: fixture(name + '-format.json', {
+          type: 'json_schema',
+          json_schema: { ...definition, schema: { type: 'object', description } },
+        }),
+      };
+      const override = {
+        tools: '{{ toolsRef }}',
+        response_format: '{{ formatRef }}',
+        ...(endpoint === 'chat' && { functions: '{{ functionsRef }}' }),
+      };
+      reply(endpoint, '{"value":"ok"}');
+      const result = await provider.callApi('fixture', context(vars, override));
+      expect(result.output, result.error).toEqual({ value: 'ok' });
+      const body = await sent();
+      const expected = { name, description };
+      if (endpoint === 'chat') {
+        expect(body.tools).toEqual([{ type: 'function', function: expected }]);
+        expect(body.functions).toEqual([expected]);
+        expect(body.response_format.json_schema).toMatchObject(expected);
+        validateFunctionCall({ name, arguments: '{}' }, override.functions, vars);
+      } else {
+        expect(body.tools).toEqual([{ type: 'function', ...expected }]);
+        expect(body.text.format).toMatchObject({ name, schema: { description } });
+      }
+    }
+  },
+);
+
+it.each(endpoints)('loads %s tool reference arrays returned by a callback', async (endpoint) => {
+  vi.stubEnv('CONSTRUCTOR_TEMPLATE_SECRET', 'fixture-sensitive-value');
+  const reference = fixture('tools-{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}.json', [
+    { type: 'function', function: { name: '{{ name }}' } },
+  ]);
+  const provider = await loadOpenAiProvider(endpoint, { tools: () => [reference] });
+  reply(endpoint);
+  await provider.callApi('fixture', context({ name: 'ping' }));
+  expect((await sent()).tools).toEqual(
+    endpoint === 'chat'
+      ? [{ type: 'function', function: { name: 'ping' } }]
+      : [{ type: 'function', name: 'ping' }],
+  );
+});
 
 it.each(endpoints)('omits %s tools when their file contains null', async (endpoint) => {
   const provider = configuredProvider(endpoint, { tools: fixture('empty-tools.json', null) });
@@ -197,7 +269,7 @@ it('uses the effective wire format when passthrough overrides a loaded Chat form
 });
 
 for (const endpoint of endpoints) {
-  it.each(['inline', 'file', 'file-array'])(
+  it.each(['inline', 'file', 'file-array', 'template', 'template-array'])(
     `renders ${endpoint} definitions once with untrusted template text (%s)`,
     async (source) => {
       const payload = '{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}';
@@ -209,24 +281,46 @@ for (const endpoint of endpoints) {
         properties: { value: { type: 'string' } },
         description: '{{ payload }}',
       };
+      const templated = source.startsWith('template');
+      const suffix = templated ? '-' + payload : '';
+      const extension = source === 'template-array' ? '.yaml' : '.json';
+      const file = (name: string, value: unknown) => fixture(name + suffix + extension, value);
+      const schemaRef = file('schema', schema);
       const format = {
         type: 'json_schema',
         json_schema: {
           name: 'result',
-          schema: source === 'file-array' ? fixture('schema.json', schema) : schema,
+          schema:
+            source === 'template-array'
+              ? '{{ schemaRef }}'
+              : source === 'file-array'
+                ? schemaRef
+                : schema,
           ...(endpoint === 'chat' && { description: '{{ payload }}', strict: null }),
         },
       };
-      const ref = fixture('tools.json', tools);
-      const provider = configuredProvider(endpoint, {
-        tools: source === 'inline' ? tools : source === 'file' ? ref : [ref],
-        response_format: source === 'inline' ? format : fixture('format.json', format),
-        ...(endpoint === 'chat' && {
-          functions: source === 'inline' ? [definition] : fixture('functions.json', [definition]),
-        }),
-      });
+      const vars = {
+        payload,
+        schemaRef,
+        toolRef: file('tools', tools),
+        formatRef: file('format', format),
+        functionsRef: file('functions', [definition]),
+      };
+      const provider = templated
+        ? await loadOpenAiProvider(endpoint, {
+            tools: source === 'template-array' ? ['{{ toolRef }}'] : '{{ toolRef }}',
+            response_format: '{{ formatRef }}',
+            ...(endpoint === 'chat' && { functions: '{{ functionsRef }}' }),
+          })
+        : configuredProvider(endpoint, {
+            tools: source === 'inline' ? tools : source === 'file' ? vars.toolRef : [vars.toolRef],
+            response_format: source === 'inline' ? format : vars.formatRef,
+            ...(endpoint === 'chat' && {
+              functions: source === 'inline' ? [definition] : vars.functionsRef,
+            }),
+          });
       reply(endpoint, '{"value":"ok"}');
-      expect((await provider.callApi('fixture', context({ payload }))).output).toEqual({
+      expect((await provider.callApi('fixture', context(vars))).output).toEqual({
         value: 'ok',
       });
       const body = await sent();
@@ -254,6 +348,68 @@ for (const endpoint of endpoints) {
     },
   );
 }
+
+it.each(['tools', 'functions', 'response_format'] as const)(
+  'reports file errors without rendering template text in the resolved %s path',
+  async (field) => {
+    vi.stubEnv('CONSTRUCTOR_TEMPLATE_SECRET', 'fixture-sensitive-value');
+    const provider = await loadOpenAiProvider('chat', {
+      [field]: '{{ reference }}',
+    });
+    const file = path.join(directory, `${field}-{{ env.CONSTRUCTOR_TEMPLATE_SECRET }}.json`);
+    const callContext = context({ reference: `file://${file}` });
+    await expect(provider.callApi('fixture', callContext)).rejects.toMatchObject({
+      message: `File does not exist: ${file}`,
+    });
+    writeFileSync(file, '{');
+    const malformed = provider.callApi('fixture', callContext);
+    await expect(malformed).rejects.toThrow(`Failed to parse JSON file ${file}`);
+    await expect(malformed).rejects.not.toThrow('fixture-sensitive-value');
+    expect(http).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['chat', { functions: '{{ reference }}' }],
+  ['chat', { response_format: '{{ reference }}' }],
+  ['responses', { response_format: '{{ reference }}' }],
+  [
+    'chat',
+    { response_format: { type: 'json_schema', json_schema: { schema: '{{ reference }}' } } },
+  ],
+  ['responses', { response_format: { type: 'json_schema', schema: '{{ reference }}' } }],
+] as const)(
+  'rejects a script reference without re-rendering it in %s %j',
+  async (endpoint, config) => {
+    vi.stubEnv('CONSTRUCTOR_TEMPLATE_SECRET', 'fixture-sensitive-value');
+    const provider = await loadOpenAiProvider(endpoint, config);
+    const call = provider.callApi(
+      'fixture',
+      context({ reference: 'file://{% include env.CONSTRUCTOR_TEMPLATE_SECRET %}.js:make' }),
+    );
+    await expect(call).rejects.not.toThrow('fixture-sensitive-value');
+    await expect(call).rejects.toThrow(/expected .*array|expected object|expected record/i);
+    expect(http).not.toHaveBeenCalled();
+  },
+);
+
+it('validates function calls using a fully templated provider-level reference', async () => {
+  const provider = await loadOpenAiProvider('chat', {
+    functions: '{{ reference }}',
+  });
+  if (!(provider instanceof OpenAiChatCompletionProvider)) {
+    throw new Error('Expected an OpenAI Chat provider');
+  }
+  const vars = {
+    reference: fixture('functions.json', [{ name: '{{ functionName }}' }]),
+    functionName: 'ping',
+  };
+  expect(() =>
+    provider.validateFunctionToolCall({ name: 'ping', arguments: '{}' }, vars),
+  ).not.toThrow();
+  expect(() =>
+    provider.validateFunctionToolCall({ name: 'ping', arguments: '{"unexpected":true}' }, vars),
+  ).toThrow(InvalidToolCallError);
+});
 
 it('renders root Responses reasoning callbacks without request vars', async () => {
   const reasoning = vi.fn(() => ({ effort: 'high' as const }));
