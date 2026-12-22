@@ -886,10 +886,17 @@ async function doEvalWithEnv(
       );
     }
 
+    // Retry and resume cannot replay result filters or sampling, so saving metadata alone would
+    // select different tests.
+    const canReplayMetadata =
+      cmdObj.filterFailing === undefined &&
+      cmdObj.filterFailingOnly === undefined &&
+      cmdObj.filterErrorsOnly === undefined &&
+      filterSample === undefined;
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       filterFirstN,
-      filterMetadata,
+      filterMetadata: canReplayMetadata ? filterMetadata : undefined,
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
