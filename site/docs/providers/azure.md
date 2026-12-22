@@ -1074,16 +1074,17 @@ effort controls, and automatic handling of unsupported sampling parameters. Set
 
 ```yaml
 providers:
-  - id: anthropic:messages:claude-opus-5
+  - id: anthropic:messages:claude-sonnet-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
-      max_tokens: 1024
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
+      max_tokens: 4096
+      effort: low
 ```
 
 Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the `https://…/anthropic` prefix shown above.
 
-For example, deploy `claude-sonnet-5-6` or `claude-opus-5-6` and use its deployment name as the model ID. Check [Foundry hosting and data retention requirements](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) for your model.
+Set `AZURE_FOUNDRY_API_KEY` to your resource key. Use the default deployment name (`claude-sonnet-5-6` or `claude-opus-5-6`) so promptfoo can recognize the model and omit unsupported sampling parameters. Check [Foundry hosting and data retention requirements](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) for your model.
 
 :::warning
 `claude-mythos-5` is a gated research Preview and Azure documents Microsoft Entra ID as its only
@@ -1162,11 +1163,10 @@ command has no flag for it yet, so create the deployment via the REST API
 description: Azure Claude evaluation
 
 providers:
-  - id: anthropic:messages:claude-opus-5
-    label: claude-opus-5
+  - id: anthropic:messages:claude-opus-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
       max_tokens: 4096
       effort: medium
 
