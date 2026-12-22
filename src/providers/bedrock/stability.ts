@@ -1,4 +1,3 @@
-import { extractBase64FromDataUrl, toDataUri } from '../../util/dataUrl';
 import { AwsBedrockGenericProvider } from './base';
 import { resolveBedrockMantleRegion } from './mantle';
 import { getBedrockRuntimeBillingRegion } from './pricing';
@@ -49,7 +48,7 @@ function readImage(value: unknown) {
   } else {
     return undefined;
   }
-  return { data: toDataUri(mimeType, value), mimeType };
+  return { data: `data:${mimeType};base64,${value}`, mimeType };
 }
 
 export class BedrockStabilityProvider extends AwsBedrockGenericProvider implements ApiProvider {
@@ -84,7 +83,7 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
       for (const key of ['image', 'mask', 'init_image', 'style_image']) {
         const input = params[key];
         if (typeof input === 'string') {
-          params[key] = extractBase64FromDataUrl(input);
+          params[key] = input.replace(/^data:image\/[^,]+;base64,/i, '');
         }
       }
     }
