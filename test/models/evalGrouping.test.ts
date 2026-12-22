@@ -1,8 +1,10 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { evalResultsTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { queryGroupSummaries } from '../../src/models/evalGrouping';
 import { ResultFailureReason } from '../../src/types/index';
 
 type Outcome = 'pass' | 'fail' | 'error';
@@ -210,6 +212,38 @@ describe('Eval.getTablePage groupBy', () => {
     expect(page.body).toEqual([]);
     expect(page.filteredCount).toBe(0);
     expect(page.grouping).toEqual({ key: 'category', groups: [], rowGroups: [] });
+  });
+});
+
+describe('queryGroupSummaries', () => {
+  it('sizes prompts from more group/prompt rows than fit in a spread call', async () => {
+    // Above V8's argument limit, where `Math.max(...rows)` throws a RangeError.
+    const rowCount = 200_000;
+    const promptRows = Array.from({ length: rowCount }, (_, promptIdx) => ({
+      group_value: 'a',
+      prompt_idx: promptIdx,
+      pass_count: 1,
+      fail_count: 0,
+      error_count: 0,
+    }));
+    const db = await getDb();
+    const all = vi
+      .spyOn(db, 'all')
+      .mockResolvedValueOnce([{ group_value: 'a', test_count: 1 }])
+      .mockResolvedValueOnce(promptRows);
+
+    try {
+      const groups = await queryGroupSummaries({
+        whereSql: sql`1 = 1`,
+        groupBy: 'k',
+        numPrompts: 2,
+      });
+      expect(groups).toHaveLength(1);
+      expect(groups[0].prompts).toHaveLength(rowCount);
+      expect(groups[0].prompts[rowCount - 1]).toEqual(p(1, 0, 0));
+    } finally {
+      all.mockRestore();
+    }
   });
 });
 

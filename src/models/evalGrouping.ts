@@ -1,8 +1,16 @@
 import { type SQL, sql } from 'drizzle-orm';
 import { getDb } from '../database/index';
-import { ResultFailureReason } from '../types/index';
 
-import type { EvalTableGroup } from '../types/index';
+// ResultFailureReason.ERROR's persisted value. Kept structurally typed, like the group summary
+// below, so this module does not add a node-to-legacy-contracts dependency.
+const ERROR_FAILURE_REASON = 2;
+
+/** Structurally matches `EvalTableGroup` in `src/types/index.ts`. */
+interface GroupSummary {
+  value: string | null;
+  testCount: number;
+  prompts: { pass: number; fail: number; error: number }[];
+}
 
 interface GroupedTestRow {
   test_idx: number;
@@ -96,7 +104,7 @@ export async function queryGroupedTestIndices(
  */
 export async function queryGroupSummaries(
   opts: GroupQueryOptions & { numPrompts: number },
-): Promise<EvalTableGroup[]> {
+): Promise<GroupSummary[]> {
   const db = await getDb();
   const cte = groupedTestsCte(opts);
 
@@ -110,16 +118,20 @@ export async function queryGroupSummaries(
       tests.group_value AS group_value,
       filtered.prompt_idx AS prompt_idx,
       SUM(CASE WHEN filtered.success = 1 THEN 1 ELSE 0 END) AS pass_count,
-      SUM(CASE WHEN filtered.success = 0 AND filtered.failure_reason != ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) AS fail_count,
-      SUM(CASE WHEN filtered.failure_reason = ${ResultFailureReason.ERROR} THEN 1 ELSE 0 END) AS error_count
+      SUM(CASE WHEN filtered.success = 0 AND filtered.failure_reason != ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS fail_count,
+      SUM(CASE WHEN filtered.failure_reason = ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS error_count
     FROM filtered
     JOIN tests ON tests.test_idx = filtered.test_idx
     GROUP BY tests.group_value, filtered.prompt_idx`);
 
   // Older evals may lack prompt records; size by the results so no counts are dropped.
-  const promptCount = Math.max(opts.numPrompts, ...promptRows.map((row) => row.prompt_idx + 1));
+  // Reduce instead of spreading into Math.max: the row count is unbounded.
+  const promptCount = promptRows.reduce(
+    (max, row) => Math.max(max, row.prompt_idx + 1),
+    opts.numPrompts,
+  );
   const groups = countRows.map(
-    (row): EvalTableGroup => ({
+    (row): GroupSummary => ({
       value: row.group_value ?? null,
       testCount: Number(row.test_count),
       prompts: Array.from({ length: promptCount }, () => ({ pass: 0, fail: 0, error: 0 })),

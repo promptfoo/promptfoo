@@ -59,3 +59,18 @@ it('explains when the eval has no metadata keys', async () => {
   await userEvent.click(trigger());
   expect(await screen.findByText('No metadata keys in this eval')).toBeInTheDocument();
 });
+
+it('does not offer empty or whitespace-only metadata keys', async () => {
+  // Radix Select throws when an item has an empty value.
+  useTableStore.setState({ metadataKeys: ['', '   ', 'category'] });
+  renderSelector();
+  await userEvent.click(trigger());
+  expect(options()).toEqual(['None', 'category']);
+});
+
+it('explains when the eval only has blank metadata keys', async () => {
+  useTableStore.setState({ metadataKeys: ['', ' '] });
+  renderSelector();
+  await userEvent.click(trigger());
+  expect(await screen.findByText('No metadata keys in this eval')).toBeInTheDocument();
+});

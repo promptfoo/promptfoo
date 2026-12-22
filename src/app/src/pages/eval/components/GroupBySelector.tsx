@@ -17,9 +17,11 @@ export function GroupBySelector() {
   const { evalId, metadataKeys, metadataKeysLoading, metadataKeysError, fetchMetadataKeys } =
     useTableStore();
 
-  // Keep the active key selectable before the eval's keys have loaded.
-  const keys =
-    groupBy && !metadataKeys.includes(groupBy) ? [groupBy, ...metadataKeys] : metadataKeys;
+  // Keep the active key selectable before the eval's keys have loaded. Blank keys are dropped:
+  // Radix Select rejects an empty item value, and a blank label could not be told apart.
+  const keys = (
+    groupBy && !metadataKeys.includes(groupBy) ? [groupBy, ...metadataKeys] : metadataKeys
+  ).filter((key) => key.trim() !== '');
 
   const handleOpenChange = (open: boolean) => {
     if (open && evalId && !metadataKeysLoading && metadataKeys.length === 0) {
