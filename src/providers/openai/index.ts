@@ -86,10 +86,16 @@ export class OpenAiGenericProvider implements ApiProvider {
     return undefined;
   }
 
-  getFingerprintConfig() {
+  /** Custom headers for one row. Most adapters let the row config replace the provider headers. */
+  protected getRowHeaders(promptConfig?: OpenAiSharedOptions): OpenAiSharedOptions['headers'] {
+    return { ...this.config, ...promptConfig }.headers;
+  }
+
+  getFingerprintConfig(context?: { promptConfig?: OpenAiSharedOptions }) {
     // Resolve target settings with request precedence. Never include the environment itself.
     const apiBaseUrl = this.getApiUrl();
-    const organization = hasHeaderOverride(this.config.headers, OPENAI_ORGANIZATION_HEADER)
+    const headers = this.getRowHeaders(context?.promptConfig);
+    const organization = hasHeaderOverride(headers, OPENAI_ORGANIZATION_HEADER)
       ? undefined
       : this.getOrganization();
     return {

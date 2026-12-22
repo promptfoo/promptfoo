@@ -51,6 +51,11 @@ export class OpenAiAssistantProvider extends OpenAiGenericProvider {
   assistantConfig: OpenAiAssistantOptions;
   private loadedFunctionCallbacks: Record<string, Function> = {};
 
+  // Requests use only the provider headers.
+  protected override getRowHeaders() {
+    return this.config.headers;
+  }
+
   protected override getFingerprintOperation() {
     return 'assistant';
   }

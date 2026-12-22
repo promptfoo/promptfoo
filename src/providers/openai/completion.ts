@@ -38,6 +38,11 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       : super.getBillingModelName(config);
   }
 
+  // Requests use only the provider headers.
+  protected override getRowHeaders() {
+    return this.config.headers;
+  }
+
   protected override getFingerprintOperation() {
     return 'completion';
   }

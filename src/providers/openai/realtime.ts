@@ -481,6 +481,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     return 'inf';
   }
 
+  // Requests keep the provider headers that the row does not replace.
+  protected override getRowHeaders(promptConfig?: OpenAiRealtimeOptions) {
+    return { ...this.config.headers, ...promptConfig?.headers };
+  }
+
   protected override getFingerprintOperation() {
     return 'realtime';
   }
@@ -514,13 +519,13 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
   override getFingerprintConfig(context?: {
     conversationId?: unknown;
-    promptConfig?: { functionCallHandler?: unknown };
+    promptConfig?: OpenAiRealtimeOptions;
   }) {
     // Match callApi(): the handler of this row replaces the handler in this.config.
     // A row without a handler runs the one that is already there.
     const promptHandler = context?.promptConfig?.functionCallHandler;
     const config = {
-      ...super.getFingerprintConfig(),
+      ...super.getFingerprintConfig(context),
       ...(typeof promptHandler === 'function' && { functionCallHandler: promptHandler }),
     };
     return context && !hasConversationId(context.conversationId)

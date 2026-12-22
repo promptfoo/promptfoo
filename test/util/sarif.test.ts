@@ -555,6 +555,45 @@ describe('createSarifLog', () => {
     },
   );
 
+  it.each([
+    ['chat', OpenAiChatCompletionProvider, true],
+    ['responses', OpenAiResponsesProvider, true],
+    ['completion', OpenAiCompletionProvider, false],
+    ['realtime', OpenAiRealtimeProvider, false],
+  ])(
+    'identifies the OpenAI organization after a row replaces %s headers',
+    async (_, Provider, sent) => {
+      async function fingerprint(organization: string, headers?: Record<string, string>) {
+        const provider = new Provider('gpt-4.1', {
+          config: { apiKey: 'key', headers: { 'openai-organization': 'org-header' } },
+          env: { OPENAI_ORGANIZATION: organization },
+        });
+        provider.callApi = async () => ({ output: 'actual' });
+        const [row] = await runEval({
+          provider,
+          prompt: privateRow.prompt,
+          testIdx: 0,
+          promptIdx: 0,
+          repeatIndex: 0,
+          delay: 0,
+          isRedteam: false,
+          test: {
+            assert: [{ type: 'equals', value: 'expected' }],
+            ...(headers && { options: { headers } }),
+          },
+        });
+        const record = new Eval({});
+        await record.addResult(row);
+        const [result] = (await createSarifLog(record)).runs[0].results;
+        return result.partialFingerprints.promptfooResultHash;
+      }
+      // The provider header hides the environment organization until a row removes that header.
+      expect(await fingerprint('org-one')).toBe(await fingerprint('org-two'));
+      const [one, two] = [await fingerprint('org-one', {}), await fingerprint('org-two', {})];
+      expect(one !== two).toBe(sent);
+    },
+  );
+
   it('identifies the default Anthropic temperature', () => {
     const config = (options: ConstructorParameters<typeof AnthropicMessagesProvider>[1]) =>
       new AnthropicMessagesProvider('claude-sonnet-4-5', options).getFingerprintConfig();
