@@ -217,8 +217,8 @@ export class ImagineArtProvider implements ApiProvider {
         .replace(/\[/g, '(')
         .replace(/\]/g, ')');
       // Vision grading only inspects structured image content, and remote
-      // URLs are rejected there, so materialize the signed output URL as a
-      // data URI instead of leaving the judge with just the caption.
+      // URLs are rejected there, so materialize the signed output URL
+      // instead of leaving the judge with just the caption.
       const image = await downloadImage(url, signal);
       if (Date.now() >= deadline) {
         throw timeoutError();
@@ -424,6 +424,9 @@ async function downloadImage(
   } finally {
     reader.releaseLock();
   }
+  if (totalBytes === 0) {
+    throw new Error('ImagineArt image download returned an empty body');
+  }
   const buffer = Buffer.concat(chunks, totalBytes);
   const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const extension = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
@@ -432,5 +435,9 @@ async function downloadImage(
   if (!mimeType) {
     throw new Error('ImagineArt image download did not return an image');
   }
-  return { data: `data:${mimeType};base64,${buffer.toString('base64')}`, mimeType };
+  // Raw base64, not a data URI: evaluation externalizes data-URI images of
+  // 1 KiB or more to blob references, and blob-backed images cannot be
+  // graded, while raw base64 is preserved inline and materialized by the
+  // rubric grader using mimeType.
+  return { data: buffer.toString('base64'), mimeType };
 }

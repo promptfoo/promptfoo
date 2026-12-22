@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { extractAndStoreBinaryData } from '../../src/blobs/extractor';
 import { clearCache } from '../../src/cache';
+import { materializeImageOutputsForGrading } from '../../src/matchers/rubric';
 import { ImagineArtProvider } from '../../src/providers/imagineart';
 import { loadApiProvider } from '../../src/providers/index';
 
@@ -34,50 +36,61 @@ afterEach(async () => {
 });
 
 it('submits an image job, polls until completed, and returns markdown', async () => {
-  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
-    env: { IMAGINE_API_KEY: 'scoped' },
-    config: { aspect_ratio: '16:9', pollIntervalMs: 1 },
-  });
-  expect(provider.id()).toBe('imagineart:image:imagineart-2.0');
+  vi.useFakeTimers();
+  try {
+    const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+      env: { IMAGINE_API_KEY: 'scoped' },
+      config: { aspect_ratio: '16:9', pollIntervalMs: 1 },
+    });
+    expect(provider.id()).toBe('imagineart:image:imagineart-2.0');
 
-  submitOk();
-  respond({ status: 'success', data: { status: 'processing' } });
-  respond({
-    status: 'success',
-    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
-  });
-  imageOk();
+    submitOk();
+    respond({ status: 'success', data: { status: 'processing' } });
+    respond({
+      status: 'success',
+      data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+    });
+    imageOk();
 
-  const result = await provider.callApi('a [cat]\non a roof');
-  expect(result).toEqual({
-    output: '![a (cat) on a roof](https://cdn.example/cat.png)',
-    images: [
-      {
-        data: `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`,
-        mimeType: 'image/png',
-      },
-    ],
-    cached: false,
-  });
+    const resultPromise = provider.callApi('a [cat]\non a roof');
+    // Advance through the 1 ms poll sleep explicitly; test/AGENTS.md
+    // requires fake timers for timing-sensitive tests.
+    await vi.advanceTimersByTimeAsync(10);
+    const result = await resultPromise;
+    expect(result).toEqual({
+      output: '![a (cat) on a roof](https://cdn.example/cat.png)',
+      images: [
+        {
+          // Raw base64 (not a data URI) so blob externalization cannot turn
+          // the image into an ungradeable blob reference.
+          data: Buffer.from(pngBytes).toString('base64'),
+          mimeType: 'image/png',
+        },
+      ],
+      cached: false,
+    });
 
-  const [submitUrl, submitOpts] = fetch.mock.calls[0];
-  expect(String(submitUrl)).toBe(`${api}/image/generate`);
-  expect(submitOpts?.method).toBe('POST');
-  expect(new Headers(submitOpts?.headers).get('authorization')).toBe('Bearer scoped');
-  expect(JSON.parse(String(submitOpts?.body))).toEqual({
-    model: 'imagineart-2.0',
-    input: { prompt: 'a [cat]\non a roof', aspect_ratio: '16:9' },
-  });
+    const [submitUrl, submitOpts] = fetch.mock.calls[0];
+    expect(String(submitUrl)).toBe(`${api}/image/generate`);
+    expect(submitOpts?.method).toBe('POST');
+    expect(new Headers(submitOpts?.headers).get('authorization')).toBe('Bearer scoped');
+    expect(JSON.parse(String(submitOpts?.body))).toEqual({
+      model: 'imagineart-2.0',
+      input: { prompt: 'a [cat]\non a roof', aspect_ratio: '16:9' },
+    });
 
-  const [statusUrl, statusOpts] = fetch.mock.calls[1];
-  expect(String(statusUrl)).toBe(`${api}/generations/job-1/status`);
-  expect(new Headers(statusOpts?.headers).get('authorization')).toBe('Bearer scoped');
-  // The completed image is downloaded so vision grading sees the picture,
-  // and the API key is not sent to the output host.
-  const [downloadUrl, downloadOpts] = fetch.mock.calls[3];
-  expect(String(downloadUrl)).toBe('https://cdn.example/cat.png');
-  expect(new Headers(downloadOpts?.headers).get('authorization')).toBeNull();
-  expect(fetch).toHaveBeenCalledTimes(4);
+    const [statusUrl, statusOpts] = fetch.mock.calls[1];
+    expect(String(statusUrl)).toBe(`${api}/generations/job-1/status`);
+    expect(new Headers(statusOpts?.headers).get('authorization')).toBe('Bearer scoped');
+    // The completed image is downloaded so vision grading sees the picture,
+    // and the API key is not sent to the output host.
+    const [downloadUrl, downloadOpts] = fetch.mock.calls[3];
+    expect(String(downloadUrl)).toBe('https://cdn.example/cat.png');
+    expect(new Headers(downloadOpts?.headers).get('authorization')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('submits a video job with video-only inputs', async () => {
@@ -392,15 +405,20 @@ it('cancels an oversized chunked image download instead of buffering it', async 
   let cancelled = false;
   let pulls = 0;
   const chunk = new Uint8Array(11 * 1024 * 1024);
-  const body = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      pulls += 1;
-      controller.enqueue(chunk);
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
     },
-    cancel() {
-      cancelled = true;
-    },
-  });
+    // Without this, Node 24 prefetches a third chunk while the second is
+    // handled, so pulls would be 3 even though cancellation works.
+    { highWaterMark: 0 },
+  );
   fetch.mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'image/png' } }));
   const result = await provider.callApi('a cat');
   expect(result.error).toContain('20 MiB');
@@ -444,4 +462,60 @@ it('reports an empty image download body', async () => {
   const result = await provider.callApi('a cat');
   expect(result.error).toContain('empty body');
   expect(result.output).toBeUndefined();
+});
+
+it('preserves a realistic-sized image inline through evaluation and grading', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  // Above the 1 KiB blob-externalization threshold: a data URI here would
+  // become a blob reference during evaluation, and llm-rubric rejects
+  // blob-backed images instead of grading the picture.
+  const bigPng = new Uint8Array(4096).fill(7);
+  fetch.mockResolvedValueOnce(new Response(bigPng, { headers: { 'content-type': 'image/png' } }));
+
+  const result = await provider.callApi('a cat');
+  const expectedBase64 = Buffer.from(bigPng).toString('base64');
+  expect(result.images).toEqual([{ data: expectedBase64, mimeType: 'image/png' }]);
+
+  const evaluated = await extractAndStoreBinaryData(result);
+  expect(evaluated?.images?.[0].data).toBe(expectedBase64);
+  expect(evaluated?.images?.[0].blobRef).toBeUndefined();
+
+  const graded = materializeImageOutputsForGrading(evaluated?.images);
+  expect(graded.imageData).toEqual([
+    {
+      dataUri: `data:image/png;base64,${expectedBase64}`,
+      base64Data: expectedBase64,
+      mimeType: 'image/png',
+    },
+  ]);
+});
+
+it('rejects a zero-byte image stream instead of reporting success', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  const emptyBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.close();
+    },
+  });
+  fetch.mockResolvedValueOnce(
+    new Response(emptyBody, { headers: { 'content-type': 'image/png' } }),
+  );
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('empty body');
+  expect(result.output).toBeUndefined();
+  expect(result.images).toBeUndefined();
 });
