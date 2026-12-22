@@ -519,6 +519,42 @@ describe('createSarifLog', () => {
     expect(hashes[3]).toBe(hashes[2]);
   });
 
+  it.each([false, true])(
+    'identifies the Anthropic temperature after a row changes thinking (row target: %s)',
+    async (rowTarget) => {
+      const record = new Eval({});
+      for (const options of [{}, { thinking: { type: 'disabled' } }]) {
+        for (const temperature of ['0.1', '0.9']) {
+          const provider = new AnthropicMessagesProvider('claude-sonnet-4-5', {
+            config: { thinking: { type: 'enabled', budget_tokens: 1024 } },
+            env: { ANTHROPIC_TEMPERATURE: temperature },
+          });
+          provider.callApi = async () => ({ output: 'actual' });
+          const [row] = await runEval({
+            provider,
+            prompt: privateRow.prompt,
+            testIdx: 0,
+            promptIdx: 0,
+            repeatIndex: 0,
+            delay: 0,
+            isRedteam: false,
+            test: {
+              assert: [{ type: 'equals', value: 'expected' }],
+              options,
+              ...(rowTarget && { provider }),
+            },
+          });
+          await record.addResult(row);
+        }
+      }
+      const rows = (await createSarifLog(record)).runs[0].results;
+      const hashes = rows.map((row) => row.partialFingerprints.promptfooResultHash);
+      // Extended thinking does not send a temperature.
+      expect(hashes[1]).toBe(hashes[0]);
+      expect(hashes[3]).not.toBe(hashes[2]);
+    },
+  );
+
   it('identifies the default Anthropic temperature', () => {
     const config = (options: ConstructorParameters<typeof AnthropicMessagesProvider>[1]) =>
       new AnthropicMessagesProvider('claude-sonnet-4-5', options).getFingerprintConfig();

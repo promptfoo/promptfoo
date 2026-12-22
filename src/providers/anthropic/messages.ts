@@ -785,10 +785,12 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     return parseEnvFloat(this.env?.ANTHROPIC_TEMPERATURE ?? getEnvString('ANTHROPIC_TEMPERATURE'));
   }
 
-  override getFingerprintConfig() {
-    // Resolve sampling as callApi() does, because the temperature can come from the environment.
-    const { sampling } = resolveClaudeSamplingParams(this.config, {
-      thinkingEnabled: isClaudeThinkingEnabled(this.config.thinking),
+  override getFingerprintConfig(context?: { promptConfig?: Partial<AnthropicMessageOptions> }) {
+    // Resolve sampling as callApi() does. The row can override the provider config, and the
+    // temperature can come from the environment.
+    const config = { ...this.config, ...context?.promptConfig };
+    const { sampling } = resolveClaudeSamplingParams(config, {
+      thinkingEnabled: isClaudeThinkingEnabled(config.thinking),
       samplingParamsDeprecated: isSamplingParamsDeprecatedClaudeModel(this.modelName, {
         allowGenerationFallback: this.allowsClaudeGenerationFallback(),
       }),
