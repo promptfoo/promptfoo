@@ -93,6 +93,20 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Windows has no POSIX signals, so SIGTERM ends the child without running handlers',
   },
   {
+    file: 'providers/google/util.test.ts',
+    kind: 'skipIf',
+    linePattern: /^it\.skipIf\(process\.platform === 'win32'\)\($/,
+    reason:
+      'NTFS cannot create selector-like colon filenames, so this regression runs only on POSIX',
+  },
+  {
+    file: 'matchers/rubric-load-prompt.test.ts',
+    kind: 'skipIf',
+    linePattern: /^it\.skipIf\(process\.platform === 'win32'\)\($/,
+    reason:
+      'NTFS cannot create selector-like colon filenames, so this regression runs only on POSIX',
+  },
+  {
     file: 'smoke/extension-hooks.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!PYTHON_PATH\)\($/,

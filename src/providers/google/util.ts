@@ -3,6 +3,7 @@ import path from 'path';
 
 import Clone from 'rfdc';
 import { z } from 'zod';
+import cliState from '../../cliState';
 import { InvalidToolCallError } from '../../contracts/providers';
 import logger from '../../logger';
 import { extractBase64FromDataUrl, isDataUrl, parseDataUrl } from '../../util/dataUrl';
@@ -543,11 +544,19 @@ export async function loadGoogleTools(
     ? stripExecutableToolFileReferences(tools, vars, options.basePath)
     : tools;
   const loadedTools = requestTools
-    ? await maybeLoadToolsFromExternalFile(
-        requestTools,
-        options.skipExecutableToolFiles ? undefined : vars,
-        options.abortSignal,
-      )
+    ? options.basePath === undefined
+      ? await maybeLoadToolsFromExternalFile(
+          requestTools,
+          options.skipExecutableToolFiles ? undefined : vars,
+          options.abortSignal,
+        )
+      : await cliState.withBasePath(options.basePath, () =>
+          maybeLoadToolsFromExternalFile(
+            requestTools,
+            options.skipExecutableToolFiles ? undefined : vars,
+            options.abortSignal,
+          ),
+        )
     : [];
   const transformedTools = Array.isArray(loadedTools)
     ? (transformTools(loadedTools, 'google') as Tool[])
