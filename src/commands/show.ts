@@ -2,7 +2,12 @@ import chalk from 'chalk';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { generateTable, wrapTable } from '../table';
-import { getDatasetFromHash, getPromptFromHash, hasRecentEvalWithIdPrefix } from '../util/database';
+import {
+  getDatasetFromHash,
+  getPromptFromHash,
+  hasEvalWithId,
+  hasRecentEvalWithIdPrefix,
+} from '../util/database';
 import { printBorder, setupEnv } from '../util/index';
 import type { Command } from 'commander';
 
@@ -152,7 +157,7 @@ export async function showCommand(program: Command) {
         return handleEval();
       }
 
-      if (await hasRecentEvalWithIdPrefix(id)) {
+      if ((await hasEvalWithId(id)) || (await hasRecentEvalWithIdPrefix(id))) {
         return handleEval(id);
       }
 

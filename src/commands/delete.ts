@@ -2,7 +2,12 @@ import confirm from '@inquirer/confirm';
 import logger from '../logger';
 import Eval from '../models/eval';
 import telemetry from '../telemetry';
-import { deleteAllEvals, deleteEval, hasRecentEvalWithIdPrefix } from '../util/database';
+import {
+  deleteAllEvals,
+  deleteEval,
+  hasEvalWithId,
+  hasRecentEvalWithIdPrefix,
+} from '../util/database';
 import { setupEnv } from '../util/index';
 import type { Command } from 'commander';
 
@@ -39,7 +44,7 @@ export function deleteCommand(program: Command) {
         name: 'delete',
       });
 
-      if (await hasRecentEvalWithIdPrefix(id)) {
+      if ((await hasEvalWithId(id)) || (await hasRecentEvalWithIdPrefix(id))) {
         return handleEvalDelete(id, cmdObj.envPath);
       }
 
