@@ -37,6 +37,38 @@ function expectEndpoint(workspace: string, key: string) {
 }
 
 describe('Databricks chat endpoints', () => {
+  it.each(['system.ai.gpt-6-3-astra', 'system.ai.amazon-ergo-1-0'])(
+    'routes %s through Unity Gateway with model defaults',
+    async (model) => {
+      const provider = await loadApiProvider('databricks:' + model, {
+        options: { env: providerEnv },
+      });
+      expect((await provider.callApi('hello')).output).toBe('answer');
+      const [sent] = request.mock.calls[0];
+      expect(sent.url).toBe('https://provider.test/ai-gateway/mlflow/v1/chat/completions');
+      expect(sent.headers.get('authorization')).toBe('Bearer provider-token');
+      const body = await sent.json();
+      expect(body.model).toBe(model);
+      expect(body).not.toHaveProperty('temperature');
+      expect(body).not.toHaveProperty('max_tokens');
+    },
+  );
+
+  it('applies GPT request rules without changing the service name', async () => {
+    const model = 'system.ai.gpt-6-3-astra';
+    const provider = await loadApiProvider('databricks:' + model, {
+      options: {
+        env: providerEnv,
+        config: { temperature: 0.5, max_tokens: 1024, reasoning_effort: 'low' },
+      },
+    });
+    expect((await provider.callApi('hello')).output).toBe('answer');
+    const body = await request.mock.calls[0][0].json();
+    expect(body).toMatchObject({ model, max_completion_tokens: 1024, reasoning_effort: 'low' });
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('temperature');
+  });
+
   it.each([
     ['databricks-meta-llama-3-3-70b-instruct', true],
     ['customer-endpoint', false],
