@@ -1054,6 +1054,33 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
+    test: (providerPath: string) => providerPath.startsWith('imagineart:'),
+    create: async (
+      providerPath: string,
+      providerOptions: ProviderOptions,
+      context: LoadApiProviderContext,
+    ) => {
+      const { ImagineArtProvider } = await import('./imagineart');
+      const splits = providerPath.split(':');
+      const modelType = splits[1];
+      const modelName = splits.slice(2).join(':');
+      if (modelType === 'image' || modelType === 'video') {
+        if (!modelName) {
+          throw new Error(
+            `Invalid imagineart provider path: ${providerPath}. Model name is required. Use: imagineart:${modelType}:<model_name>`,
+          );
+        }
+        return new ImagineArtProvider(modelType, modelName, {
+          ...providerOptions,
+          env: providerOptions.env ?? context.env,
+        });
+      }
+      throw new Error(
+        `Invalid imagineart provider path: ${providerPath}. Use: imagineart:image:<model_name> or imagineart:video:<model_name>`,
+      );
+    },
+  },
+  {
     test: (providerPath: string) => providerPath.startsWith('localai:'),
     create: async (
       providerPath: string,

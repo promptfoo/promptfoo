@@ -365,6 +365,9 @@ type EnvVars = {
   // Hyperbolic
   HYPERBOLIC_API_KEY?: string;
 
+  // ImagineArt
+  IMAGINE_API_KEY?: string;
+
   // Langfuse
   LANGFUSE_BASE_URL?: string;
   LANGFUSE_HOST?: string;
