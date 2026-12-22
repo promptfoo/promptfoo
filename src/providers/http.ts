@@ -23,11 +23,11 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
 import {
-  isPythonFile,
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
   pathExists,
 } from '../util/file';
+import { isPythonFile } from '../util/fileExtensions';
 import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
 import { renderVarsInObject } from '../util/index';
 import invariant from '../util/invariant';

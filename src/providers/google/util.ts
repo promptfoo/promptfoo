@@ -505,16 +505,16 @@ export function removeDeprecatedGeminiGenerationParams<T>(
   return sanitized as T;
 }
 
-function stripExecutableToolFileReferencesFromValue(tools: unknown): unknown {
+function stripExecutableToolFileReferencesFromValue(tools: unknown, basePath?: string): unknown {
   if (typeof tools === 'string' && tools.startsWith('file://')) {
-    const { filePath } = parseFileUrl(tools);
+    const { filePath } = parseFileUrl(tools, { basePath });
     if (filePath.endsWith('.py') || isJavascriptFile(filePath)) {
       return undefined;
     }
   }
   if (Array.isArray(tools)) {
     return tools.flatMap((tool) => {
-      const strippedTool = stripExecutableToolFileReferencesFromValue(tool);
+      const strippedTool = stripExecutableToolFileReferencesFromValue(tool, basePath);
       return strippedTool === undefined ? [] : [strippedTool];
     });
   }
@@ -524,18 +524,23 @@ function stripExecutableToolFileReferencesFromValue(tools: unknown): unknown {
 export function stripExecutableToolFileReferences(
   tools: unknown,
   vars?: Record<string, VarValue>,
+  basePath?: string,
 ): unknown {
-  return stripExecutableToolFileReferencesFromValue(renderVarsInObject(tools, vars));
+  return stripExecutableToolFileReferencesFromValue(renderVarsInObject(tools, vars), basePath);
 }
 
 /** Load and normalize configured tools using the shared file and variable handling. */
 export async function loadGoogleTools(
   tools: unknown,
   vars?: Record<string, VarValue>,
-  options: { skipExecutableToolFiles?: boolean; abortSignal?: AbortSignal } = {},
+  options: {
+    skipExecutableToolFiles?: boolean;
+    abortSignal?: AbortSignal;
+    basePath?: string;
+  } = {},
 ): Promise<Tool[]> {
   const requestTools = options.skipExecutableToolFiles
-    ? stripExecutableToolFileReferences(tools, vars)
+    ? stripExecutableToolFileReferences(tools, vars, options.basePath)
     : tools;
   const loadedTools = requestTools
     ? await maybeLoadToolsFromExternalFile(
@@ -2163,7 +2168,7 @@ export function resolveGoogleConfigFileReference(reference: string, basePath?: s
     return reference;
   }
 
-  const { filePath } = parseFileUrl(reference);
+  const { filePath } = parseFileUrl(reference, { basePath });
   const isAbsolute = path.isAbsolute(filePath) || path.win32.isAbsolute(filePath);
   return `file://${isAbsolute ? filePath : path.resolve(basePath, filePath)}`;
 }

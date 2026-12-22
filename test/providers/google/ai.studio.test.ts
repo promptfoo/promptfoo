@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
+import cliState from '../../../src/cliState';
 import {
   AIStudioChatProvider,
   AIStudioEmbeddingProvider,
@@ -974,6 +975,23 @@ describe('AI Studio file inputs', () => {
     });
     expect((await provider.callApi('hi')).output).toBe('answer');
     expect(await body()).not.toHaveProperty('tools');
+  });
+
+  it('skips a literal-# executable tools filename resolved through basePath when functions are disabled', async () => {
+    await writeFile(path.join(root, 'tools#1.py'), 'raise Exception("loaded a Python tool")');
+    const previousBasePath = cliState.basePath;
+    cliState.basePath = root;
+    try {
+      const provider = chat({
+        basePath: root,
+        tools: 'file://tools#1.py:get_tools' as unknown as GoogleProviderConfig['tools'],
+        tool_choice: 'none',
+      });
+      expect((await provider.callApi('hi')).output).toBe('answer');
+      expect(await body()).not.toHaveProperty('tools');
+    } finally {
+      cliState.basePath = previousBasePath;
+    }
   });
 
   it('loads inline, JSON and YAML tools while skipping executable entries in a disabled list', async () => {

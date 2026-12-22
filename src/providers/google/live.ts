@@ -732,7 +732,7 @@ export class GoogleLiveProvider implements ApiProvider {
     // Disabled mode removes executable Python/JS tool refs before loading so non-function
     // tools stay available without executing user code.
     const configTools = toolsDisabled
-      ? stripExecutableToolFileReferences(config.tools, context?.vars)
+      ? stripExecutableToolFileReferences(config.tools, context?.vars, promptBasePath)
       : config.tools;
     const fileTools = configTools
       ? await maybeLoadToolsFromExternalFile(configTools, context?.vars)

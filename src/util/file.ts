@@ -23,8 +23,6 @@ import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
 
-export { isPythonFile } from './fileExtensions';
-
 export { localFilePath };
 
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
