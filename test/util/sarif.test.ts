@@ -21,6 +21,9 @@ import { AzureRealtimeProvider } from '../../src/providers/azure/realtime';
 import { AzureResponsesProvider } from '../../src/providers/azure/responses';
 import { AwsBedrockConverseProvider } from '../../src/providers/bedrock/converse';
 import { AwsBedrockCompletionProvider } from '../../src/providers/bedrock/index';
+import { ElevenLabsTTSProvider } from '../../src/providers/elevenlabs/tts';
+import * as pronunciation from '../../src/providers/elevenlabs/tts/pronunciation';
+import * as voiceDesign from '../../src/providers/elevenlabs/tts/voice-design';
 import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { HttpProvider } from '../../src/providers/http';
@@ -36,6 +39,7 @@ import { PythonProvider } from '../../src/providers/pythonCompletion';
 import { RubyProvider } from '../../src/providers/rubyCompletion';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { SequenceProvider } from '../../src/providers/sequence';
+import { XAIVoiceProvider } from '../../src/providers/xai/voice';
 import { PythonWorkerPool } from '../../src/python/workerPool';
 import {
   type ApiProvider,
@@ -49,6 +53,8 @@ import { readStandaloneTestsFile, readTestConfig } from '../../src/util/testCase
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
+
+import type { ElevenLabsTTSConfig } from '../../src/providers/elevenlabs/tts/types';
 
 async function add(record: Eval, result: Partial<EvaluateResult>) {
   await record.addResult(createEvaluateResult(result));
@@ -458,11 +464,16 @@ describe('createSarifLog', () => {
     expect(new Set(hashes).size).toBe(providers.length);
   });
 
-  it.each([false, true])(
-    'identifies the realtime handler of the current row (row target: %s)',
-    async (rowTarget) => {
+  it.each([
+    ['OpenAI', OpenAiRealtimeProvider, false],
+    ['OpenAI', OpenAiRealtimeProvider, true],
+    ['xAI', XAIVoiceProvider, false],
+    ['xAI', XAIVoiceProvider, true],
+  ])(
+    'identifies the %s realtime handler of the current row (row target: $2)',
+    async (_, Provider, rowTarget) => {
       async function fingerprint(handlers: (() => Promise<string>)[]) {
-        const provider = new OpenAiRealtimeProvider('gpt-realtime', { config: { apiKey: 'key' } });
+        const provider = new Provider('voice-model', { config: { apiKey: 'key' } });
         // The real adapter also keeps the handler of the last row in its config.
         provider.callApi = async (_prompt, context) => {
           provider.config.functionCallHandler = context?.prompt.config.functionCallHandler;
@@ -495,6 +506,54 @@ describe('createSarifLog', () => {
       expect(await fingerprint([current, async () => 'other'])).not.toBe(original);
     },
   );
+
+  it('identifies authored ElevenLabs settings instead of generated IDs', async () => {
+    let created = 0;
+    using _dictionary = vi
+      .spyOn(pronunciation, 'createPronunciationDictionary')
+      .mockImplementation(async (_client, name) => {
+        created++;
+        return { id: `dict-${created}`, name, version_id: `v-${created}` };
+      });
+    using _voice = vi.spyOn(voiceDesign, 'designVoice').mockImplementation(async () => {
+      created++;
+      return { voiceId: `voice-${created}` } as Awaited<ReturnType<typeof voiceDesign.designVoice>>;
+    });
+    async function fingerprint(config: Partial<ElevenLabsTTSConfig>) {
+      const before = created;
+      const provider = new ElevenLabsTTSProvider('elevenlabs:tts', {
+        config: { apiKey: 'key', ...config },
+      });
+      if (config.pronunciationRules || config.voiceDesign) {
+        await vi.waitFor(() => expect(created).toBeGreaterThan(before));
+      }
+      provider.callApi = async () => ({ output: 'actual' });
+      const [row] = await runEval({
+        provider,
+        prompt: privateRow.prompt,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        delay: 0,
+        isRedteam: false,
+        test: { assert: [{ type: 'equals', value: 'expected' }] },
+      });
+      const record = new Eval({});
+      await record.addResult(row);
+      const [result] = (await createSarifLog(record)).runs[0].results;
+      return result.partialFingerprints.promptfooResultHash;
+    }
+    const rules = (text: string) => ({
+      pronunciationRules: [{ word: 'API', pronunciation: text }],
+    });
+    const design = (description: string) => ({ voiceDesign: { description } });
+    const locator = (id: string) => ({ pronunciationDictionaryId: id });
+    for (const build of [rules, design, locator]) {
+      const original = await fingerprint(build('first'));
+      expect(await fingerprint(build('first'))).toBe(original);
+      expect(await fingerprint(build('second'))).not.toBe(original);
+    }
+  });
 
   it.each([
     ['Python', PythonProvider],

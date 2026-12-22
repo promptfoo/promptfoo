@@ -214,6 +214,16 @@ export class XAIVoiceProvider implements ApiProvider {
     this.env = options.env;
   }
 
+  getFingerprintConfig(context?: { promptConfig?: XAIVoiceOptions }) {
+    // Match callApi(): the handler of this row replaces the handler in this.config.
+    const promptHandler = context?.promptConfig?.functionCallHandler;
+    return {
+      ...this.config,
+      modelName: this.modelName,
+      ...(typeof promptHandler === 'function' && { functionCallHandler: promptHandler }),
+    };
+  }
+
   id(): string {
     return `xai:voice:${this.modelName}`;
   }
