@@ -101,6 +101,21 @@ tests:
 
 A runnable comparison lives in [examples/provider-moonshot](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-moonshot).
 
+### Kimi K3.2 Flash
+
+At launch, Moonshot requires [separate API access](https://platform.kimi.ai/docs/pricing/chat) for Kimi K3.2 Flash. If `kimi-k3.2-flash` appears in your account's [model list](https://platform.kimi.ai/docs/api/list-models), use the following configuration. Leave sampling and reasoning settings unset to use the model's defaults.
+
+```yaml
+providers:
+  - id: moonshot:kimi-k3.2-flash
+    config:
+      inputCost: 0.0000003
+      cacheReadCost: 0.000000006
+      outputCost: 0.0000012
+```
+
+These optional USD per-token rates reflect [Moonshot's announced pricing](https://www.kimi.ai/blog/kimi-k3-2-flash). Adjust them to match your account.
+
 ## API Details
 
 - Base URL: `https://api.moonshot.ai/v1` (global). China-mainland keys use `https://api.moonshot.cn/v1` — point at it with `apiBaseUrl`, since the global and China platforms issue region-locked keys.

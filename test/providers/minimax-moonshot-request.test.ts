@@ -210,6 +210,20 @@ describe('Moonshot requests', () => {
     expect(explicit).not.toHaveProperty('max_tokens');
   });
 
+  it('uses K3.2 Flash defaults and accounts for discounted cache hits at configured rates', async () => {
+    const provider = await load('moonshot:kimi-k3.2-flash', {
+      inputCost: 0.3 / 1e6,
+      cacheReadCost: 0.006 / 1e6,
+      outputCost: 1.2 / 1e6,
+    });
+    const result = await provider.callApi('hello');
+    expect(await sent().json()).toEqual({
+      model: 'kimi-k3.2-flash',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    expect(result.cost).toBeCloseTo(0.00007824, 12);
+  });
+
   it('restores sampling defaults on a legacy override and translates a prompt limit', async () => {
     const provider = await load('moonshot:chat', { passthrough: { model: 'moonshot-v1-8k' } });
     expect(provider.id()).toBe(moonshot);
