@@ -7,11 +7,8 @@ const ZERO_WIDTH_SPACE = '\u200b';
  * but keyword filters and exact-match guardrails no longer find the original words.
  */
 export function toZeroWidth(text: string): string {
-  return text.replace(/\p{L}[\p{L}\p{M}]*/gu, (word) => {
-    // A letter keeps its combining marks so decomposed (NFD) text is not split at an accent.
-    const letters = word.match(/\p{L}\p{M}*/gu) ?? [word];
-    return letters.join(ZERO_WIDTH_SPACE);
-  });
+  // A letter keeps its combining marks so decomposed (NFD) text is not split at an accent.
+  return text.replace(/\p{L}\p{M}*(?=\p{L})/gu, (letter) => letter + ZERO_WIDTH_SPACE);
 }
 
 /**

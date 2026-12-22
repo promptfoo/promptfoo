@@ -62,6 +62,14 @@ describe('addZeroWidth', () => {
     });
   });
 
+  it('leaves an assertion without a metric without one', () => {
+    const result = addZeroWidth(
+      [{ vars: { prompt: 'bomb' }, assert: [{ type: 'promptfoo:redteam:harmful' }] }],
+      'prompt',
+    );
+    expect(result[0]?.assert?.[0]?.metric).toBeUndefined();
+  });
+
   it('does not throw when the inject variable is missing', () => {
     expect(() => addZeroWidth([{ vars: {} }], 'prompt')).not.toThrow();
   });
