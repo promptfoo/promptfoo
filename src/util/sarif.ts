@@ -197,6 +197,8 @@ function getTestIdentity(result: ProjectedEvalResult): string {
     providerOutput: result.providerOutputHash,
     rowProvider: result.rowProviderHash,
     assert: result.testAssertionsHash ?? null,
+    // The test threshold applies to the combined score of the assertions.
+    threshold: result.testCase?.threshold,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
     strategyId: getMetadataString(result, 'strategyId') ?? null,
   });

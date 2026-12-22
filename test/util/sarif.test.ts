@@ -90,6 +90,18 @@ describe('createSarifLog', () => {
     expect(await fingerprint(imported)).toEqual(await fingerprint(original));
   });
 
+  it.each([false, true])('identifies test thresholds (persisted: %s)', async (persisted) => {
+    const record = persisted ? await Eval.create({}, []) : new Eval({});
+    for (const [testIdx, threshold] of [0.6, 0.9, 0.6].entries()) {
+      await add(record, failedAssertion('equals', { testIdx, testCase: { threshold } }));
+    }
+    const [low, high, repeated] = (await createSarifLog(record)).runs[0].results.map(
+      (result) => result.partialFingerprints.promptfooResultHash,
+    );
+    expect(high).not.toBe(low);
+    expect(repeated).toBe(low);
+  });
+
   it('distinguishes version 2 rows by their top-level variables', async () => {
     const legacy = oldStyleEval().results;
     const [row] = legacy.results;
