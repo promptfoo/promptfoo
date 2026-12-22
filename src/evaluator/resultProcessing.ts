@@ -860,10 +860,22 @@ export function rememberConversationTurn(turn: object, inputHash: string) {
   authoredTurnHashes.set(turn, inputHash);
 }
 
+function getAdapterFingerprintConfig(provider: ApiProvider, conversationId: unknown) {
+  const config = provider.getFingerprintConfig?.({ conversationId });
+  if (config !== undefined) {
+    return config;
+  }
+  // An explicit ID can hide the model, which many adapters keep outside their config.
+  const modelName = 'modelName' in provider ? provider.modelName : undefined;
+  return typeof modelName === 'string' && !provider.id().includes(modelName)
+    ? { ...provider.config, modelName }
+    : undefined;
+}
+
 // Some adapters keep settings private. Retain only their digest on the result.
 export function hashPrivateProviderConfig(provider: ApiProvider, test: AtomicTestCase) {
   const config = getTargetDefaults(
-    provider.getFingerprintConfig?.({ conversationId: test.metadata?.conversationId }),
+    getAdapterFingerprintConfig(provider, test.metadata?.conversationId),
   );
   if (provider.transform) {
     return hash(
@@ -892,7 +904,7 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
     id: target.id(),
     label: target.label,
     config: getTargetDefaults(
-      target.getFingerprintConfig?.({ conversationId: result.testCase.metadata?.conversationId }) ??
+      getAdapterFingerprintConfig(target, result.testCase.metadata?.conversationId) ??
         target.config,
     ),
   };
@@ -937,7 +949,11 @@ export function sanitizeResultInputs({
   }
   // Runtime history is absent from the stored test case. Keep turn order and
   // repeated inputs, but exclude generated responses and provider metadata.
-  if (Array.isArray(vars?._conversation)) {
+  // An imported row keeps its digest, because its stored history can be redacted.
+  if (
+    typeof metadata?.__promptfoo?.conversationInputsHash !== 'string' &&
+    Array.isArray(vars?._conversation)
+  ) {
     const inputs = vars._conversation.map((turn) => {
       const entry = asRecord(turn);
       // Explicitly supplied histories have no evaluator-side identity.

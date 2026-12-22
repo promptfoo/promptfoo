@@ -11,6 +11,7 @@ import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import { HttpProvider } from '../../src/providers/http';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
@@ -70,6 +71,23 @@ describe('createSarifLog', () => {
     const record = await Eval.create({}, []);
     record.recordResultPersistenceFailure(createEvaluateResult(failedAssertion('equals')));
     await expect(createSarifLog(record)).rejects.toThrow(/incomplete/i);
+  });
+
+  it('keeps the fingerprint of a redacted conversation after export and import', async () => {
+    const secret = 'sk-' + 'a1B2c3D4'.repeat(6);
+    async function fingerprint(record: Eval) {
+      return (await createSarifLog(record)).runs[0].results[0].partialFingerprints;
+    }
+    const vars = { _conversation: [{ input: secret, output: 'answer' }] };
+    const original = await Eval.create({}, []);
+    await add(original, failedAssertion('equals', { testCase: { vars }, vars }));
+    const [row] = (await original.toResultsFile()).results.results as EvaluateResult[];
+    expect(row.vars._conversation).toHaveLength(1);
+    expect(JSON.stringify(row)).not.toContain(secret);
+
+    const imported = await Eval.create({}, []);
+    await imported.addResult(row);
+    expect(await fingerprint(imported)).toEqual(await fingerprint(original));
   });
 
   it('distinguishes version 2 rows by their top-level variables', async () => {
@@ -187,6 +205,10 @@ describe('createSarifLog', () => {
     [
       'OpenAI model with a shared provider ID',
       (model: string) => new OpenAiChatCompletionProvider(model, { id: 'app' }),
+    ],
+    [
+      'Anthropic model with a shared provider ID',
+      (model: string) => new AnthropicMessagesProvider(model, { id: 'app' }),
     ],
     [
       'OpenAI endpoint',
