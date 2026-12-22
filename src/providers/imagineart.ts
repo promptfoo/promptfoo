@@ -298,7 +298,7 @@ export class ImagineArtProvider implements ApiProvider {
         }
         const waitMs =
           err.retryAfterMs ??
-          (err.resetAt !== undefined ? Math.max(0, err.resetAt - Date.now()) : undefined);
+          (err.resetAt === undefined ? undefined : Math.max(0, err.resetAt - Date.now()));
         return { waitMs };
       }
       if (err instanceof Error && err.name !== 'AbortError' && /\b429\b/.test(err.message)) {
