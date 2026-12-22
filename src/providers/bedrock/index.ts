@@ -2,8 +2,11 @@ import dedent from 'dedent';
 import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import { maybeLoadFromExternalFile } from '../../util/file';
-import { maybeLoadToolsFromExternalFile, renderVarsInObject } from '../../util/index';
+import {
+  maybeLoadFromExternalFileWithVars,
+  maybeLoadToolsFromExternalFile,
+  renderVarsInObject,
+} from '../../util/index';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
@@ -561,15 +564,18 @@ function renderPegasusSchema(
   schema: BedrockPegasusGenerationOptions['responseFormat' | 'segment_definitions'],
   vars?: Record<string, VarValue>,
 ) {
-  // Resolve static files before rendering so dataset values cannot select a local file.
-  const value =
-    typeof schema === 'string'
-      ? maybeLoadFromExternalFile(schema, undefined, { skipPathRendering: true })
-      : schema;
-  if (typeof value === 'string') {
+  if (typeof schema !== 'string') {
+    return renderVarsInObject(schema, vars);
+  }
+  if (!schema.startsWith('file://') || /\{[{%#]/.test(schema)) {
     throw new Error('Pegasus schemas require an inline object or array, or a static file:// path.');
   }
-  return renderVarsInObject(value, vars);
+  // Keep test variables out of the file loader. Only render the contents of the authored file.
+  const loaded: unknown = maybeLoadFromExternalFileWithVars(schema);
+  if (!loaded || typeof loaded !== 'object') {
+    throw new Error('Pegasus schema files must contain an object or array.');
+  }
+  return renderVarsInObject(loaded, vars);
 }
 
 // =============================================================================

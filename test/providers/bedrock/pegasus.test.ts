@@ -236,21 +236,22 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
     });
   });
 
-  it.each(['responseFormat', 'segment_definitions'])(
-    'prevents test variables from selecting a local %s file',
-    async (field) => {
-      const config = {
-        region: 'us-east-1',
-        mediaSource: { base64String: 'AAAA' },
-        [field]: '{{ schema.uri }}',
-      };
-      const provider = new AwsBedrockCompletionProvider(PROFILE, { config });
-      const invoke = mockInvoke(provider, {});
-      const vars = { schema: { uri: 'file://package.json' } };
-      await expect(provider.callApi('Describe', context(vars))).rejects.toThrow('static file://');
-      expect(invoke).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    ['responseFormat', '{{ schema.uri }}'],
+    ['responseFormat', 'file://{{ schema.path }}'],
+    ['segment_definitions', '{{ schema.uri }}'],
+  ])('prevents test variables from selecting a local %s file via %s', async (field, template) => {
+    const config = {
+      region: 'us-east-1',
+      mediaSource: { base64String: 'AAAA' },
+      [field]: template,
+    };
+    const provider = new AwsBedrockCompletionProvider(PROFILE, { config });
+    const invoke = mockInvoke(provider, {});
+    const vars = { schema: { uri: 'file://package.json', path: 'package.json' } };
+    await expect(provider.callApi('Describe', context(vars))).rejects.toThrow('static file://');
+    expect(invoke).not.toHaveBeenCalled();
+  });
 
   async function expectRejectedMedia(mediaSource: unknown, message: string) {
     const config = { region: 'us-east-1', mediaSource };
