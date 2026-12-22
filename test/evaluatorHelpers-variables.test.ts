@@ -1139,6 +1139,16 @@ describe('evaluatorHelpers', () => {
       expect(renderedPrompt).toBe('anonymous');
     });
 
+    it('should render a conjunction when its left operand is missing', async () => {
+      const renderedPrompt = await renderPrompt(
+        toPrompt('{{v}}'),
+        { v: "{{ user and 'member' }}" },
+        {},
+      );
+
+      expect(renderedPrompt).toBe('');
+    });
+
     it('should apply an or fallback inside a parenthesized binary chain', async () => {
       const renderedPrompt = await renderPrompt(
         toPrompt('{{v}}'),

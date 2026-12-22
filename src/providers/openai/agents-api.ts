@@ -9,7 +9,7 @@ import {
   sanitizeObject,
   sanitizeUrlForLogging,
 } from '../../util/sanitizer';
-import { analyzeTemplateReference } from '../../util/templates';
+import { analyzeTemplateReference, isTemplateParseable } from '../../util/templates';
 import { sleepWithAbort } from '../../util/time';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { decodeUrlComponent } from '../urlEncoding';
@@ -380,10 +380,13 @@ function addUsage(left: Usage, right: Usage): Usage {
 }
 
 function referencesVariable(template: string, names: string[]): boolean {
+  if (!isTemplateParseable(template)) {
+    return false;
+  }
   return names.some((name) => {
     const reference = analyzeTemplateReference(template, name, { jsonMode: 'whole' });
-    // `referenced` already carries the textual safety envelope for indeterminate
-    // analysis, so config values still render when scope analysis is incomplete.
+    // Keep rendering values whose scope analysis is bounded out, while syntax
+    // failures above stay literal instead of reaching the Nunjucks renderer.
     return reference.referenced;
   });
 }

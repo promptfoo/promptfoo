@@ -117,4 +117,20 @@ describe('OpenAiAgentsApiProvider', () => {
       agent: { instructions: 'ready' },
     });
   });
+
+  it('preserves invalid template literals in config values when a variable name occurs outside braces', async () => {
+    const command = "docker inspect -f '{{.State.Running}}' app";
+    await provider({
+      agent: { instructions: 'Use {{app}}' },
+      environment: { type: 'openai_hosted', setup_commands: [{ command }] },
+    }).callApi('hi', {
+      vars: { app: 'web' },
+      prompt: { raw: 'hi', label: 'test' },
+    });
+
+    expect(JSON.parse(vi.mocked(fetchWithRetries).mock.calls[0][1]!.body as string)).toMatchObject({
+      agent: { instructions: 'Use web' },
+      environment: { setup_commands: [{ command }] },
+    });
+  });
 });

@@ -978,6 +978,26 @@ describe('analyzeTemplateReference', () => {
     expect(extractRequiredVariablesFromTemplate('{{ user or "anonymous" }}')).toEqual([]);
   });
 
+  it('keeps standalone conjunctions undefined-safe in required mode', () => {
+    expect(extractRequiredVariablesFromTemplate("{{ user and 'member' }}")).toEqual([]);
+    expect(extractRequiredVariablesFromTemplate('{{ user and fallback | trim }}')).toEqual([
+      'fallback',
+    ]);
+  });
+
+  it('stays indeterminate when an empty loop else branch rebinds an outer macro', () => {
+    const template =
+      "{% macro a() %}ok{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set f=a %}{% for i in [] %}{% else %}{% set f=h %}{% endfor %}{{f()}}";
+    expect(getNunjucksEngine().renderString(template, { _conversation: 'history' })).toBe(
+      'warmuphistory',
+    );
+    expect(analyzeTemplateReference(template, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+    expect(extractRequiredVariablesFromTemplate(template)).toBeUndefined();
+  });
+
   it('defers unused call-block defaults in required mode', () => {
     const value = '{% macro m() %}ok{% endmacro %}{% call(x=missing) m() %}unused{% endcall %}';
     expect(extractRequiredVariablesFromTemplate(value)).toEqual([]);

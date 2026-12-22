@@ -770,7 +770,21 @@ function forLikeNodeReferencesVariable(
       }
     }
   }
-  return astChildReferencesVariable(node, 'else_', variableName, boundSymbols);
+  const elseSummary = createConditionalSummary();
+  if (astChildReferencesVariable(node, 'else_', variableName, boundSymbols, elseSummary)) {
+    return true;
+  }
+  if (boundSymbols instanceof LinkedScope) {
+    for (const name of elseSummary.setBindings) {
+      if (
+        boundSymbols.has(name) &&
+        (elseSummary.macroBindings.has(name) || boundSymbols.findMacroBinding(name))
+      ) {
+        throw new TemplateAnalysisLimitError('Outer macro rebinding inside a loop else branch');
+      }
+    }
+  }
+  return false;
 }
 
 function isSuppliedParamName(
@@ -2325,7 +2339,7 @@ function inlineIfNodeReferencesVariable(
   );
 }
 
-function orNodeReferencesVariable(
+function logicalNodeReferencesVariable(
   node: NunjucksAstNode,
   variableName: RequiredReferenceTarget,
   boundSymbols: ReadonlySet<string>,
@@ -2418,11 +2432,15 @@ function astReferencesVariable(
   const memo = boundSymbols instanceof LinkedScope ? boundSymbols.macroAnalysisMemo() : undefined;
   consumeAnalysisWork(memo);
   if (
-    node.typename === 'Or' &&
+    (node.typename === 'Or' || node.typename === 'And') &&
     typeof variableName === 'object' &&
     'excludeOrOperands' in variableName
   ) {
-    return orNodeReferencesVariable(node, variableName as RequiredReferenceTarget, boundSymbols);
+    return logicalNodeReferencesVariable(
+      node,
+      variableName as RequiredReferenceTarget,
+      boundSymbols,
+    );
   }
 
   const conditionalHandler = CONDITIONAL_HANDLERS[node.typename!];
@@ -2906,6 +2924,11 @@ export function analyzeTemplateReference(
   }
 
   return analyzeTemplateString(template, variableName, options.nunjucksFilters);
+}
+
+/** Distinguish Nunjucks syntax failures from valid templates whose scope analysis is indeterminate. */
+export function isTemplateParseable(template: string): boolean {
+  return parseNunjucksTemplate(template).ok;
 }
 
 /**
