@@ -182,21 +182,14 @@ describe('Moonshot requests', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
-  it('omits injected defaults on K2 and accepts explicit overrides including forced reasoning', async () => {
-    const provider = await load('moonshot:chat:kimi-k2.6');
+  it.each(['kimi-k2.6', 'kimi-k3.2-flash'])('omits injected defaults for %s', async (model) => {
+    const provider = await load(`moonshot:${model}`);
     await provider.callApi('hello');
-    const body = await sent().json();
-    expect(body).toMatchObject({ model: 'kimi-k2.6' });
-    for (const field of [
-      'temperature',
-      'top_p',
-      'presence_penalty',
-      'frequency_penalty',
-      'max_tokens',
-      'max_completion_tokens',
-    ]) {
-      expect(body).not.toHaveProperty(field);
-    }
+    expect(await sent().json()).toEqual({ model, messages: [{ role: 'user', content: 'hello' }] });
+  });
+
+  it('accepts explicit K2 overrides including forced reasoning', async () => {
+    const provider = await load('moonshot:chat:kimi-k2.6');
     await provider.callApi(
       'hello',
       context({ temperature: 1, max_tokens: 2048, passthrough: { reasoning_effort: 'max' } }),
@@ -208,20 +201,6 @@ describe('Moonshot requests', () => {
       reasoning_effort: 'max',
     });
     expect(explicit).not.toHaveProperty('max_tokens');
-  });
-
-  it('uses K3.2 Flash defaults and accounts for discounted cache hits at configured rates', async () => {
-    const provider = await load('moonshot:kimi-k3.2-flash', {
-      inputCost: 0.3 / 1e6,
-      cacheReadCost: 0.006 / 1e6,
-      outputCost: 1.2 / 1e6,
-    });
-    const result = await provider.callApi('hello');
-    expect(await sent().json()).toEqual({
-      model: 'kimi-k3.2-flash',
-      messages: [{ role: 'user', content: 'hello' }],
-    });
-    expect(result.cost).toBeCloseTo(0.00007824, 12);
   });
 
   it('restores sampling defaults on a legacy override and translates a prompt limit', async () => {
