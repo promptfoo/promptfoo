@@ -1009,6 +1009,44 @@ it('writes distinct Sheets columns for a shared label, preserving each score and
   );
 });
 
+it('keeps every Sheets column when a provider runs twice or a test skips one', async () => {
+  const destination = 'https://docs.google.com/spreadsheets/d/1234567890/edit#gid=2';
+  // e.g. the same model at two temperatures, without labels
+  const prompts = [0, 1].map(() =>
+    createCompletedPrompt('Template', { label: 'same', provider: 'echo' }),
+  );
+  const record = new Eval({}, { prompts, vars: ['input'] });
+  const result = (testIdx: number, promptIdx: number, input: string, output: string) => ({
+    vars: { input },
+    testCase: { vars: { input } },
+    testIdx,
+    promptIdx,
+    prompt: prompts[promptIdx],
+    response: { output },
+  });
+  await add(record, result(0, 0, 'both', 'cold'));
+  await add(record, result(0, 1, 'both', 'hot'));
+  await add(record, result(1, 1, 'second only', 'hot'));
+
+  await writeOutput(destination, record, null);
+
+  expect(writeCsvToGoogleSheet).toHaveBeenCalledExactlyOnceWith(
+    [
+      {
+        input: 'both',
+        '[echo] same': expect.stringContaining('cold'),
+        '[echo] same (2)': expect.stringContaining('hot'),
+      },
+      {
+        input: 'second only',
+        '[echo] same': '',
+        '[echo] same (2)': expect.stringContaining('hot'),
+      },
+    ],
+    destination,
+  );
+});
+
 it('warns once only when a failed save affects a JSONL artifact', () => {
   const warning = vi.spyOn(logger, 'warn');
   const record = new Eval({});
