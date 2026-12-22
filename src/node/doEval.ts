@@ -46,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
+import { filterTests, restoreTestFilters } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -140,7 +140,7 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
-  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  await restoreTestFilters(configs.testSuite, evalRecord.runtimeOptions);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -715,6 +715,8 @@ async function doEvalWithEnv(
       ? resumeFilterRange
       : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
     const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
+    const metadata = cmdObj.filterMetadata ?? commandLineOptions?.filterMetadata;
+    const filterMetadata = metadata?.length ? metadata : undefined;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     const hasActiveTestFilter =
@@ -723,7 +725,7 @@ async function doEvalWithEnv(
       cmdObj.filterFailingOnly !== undefined ||
       cmdObj.filterErrorsOnly !== undefined ||
       filterFirstN !== undefined ||
-      cmdObj.filterMetadata !== undefined ||
+      filterMetadata !== undefined ||
       cmdObj.filterPattern !== undefined ||
       filterSample !== undefined;
     const shouldApplyFiltersToImplicitDefaultTest =
@@ -741,7 +743,7 @@ async function doEvalWithEnv(
         failingOnly: cmdObj.filterFailingOnly,
         errorsOnly: cmdObj.filterErrorsOnly,
         firstN: filterFirstN,
-        metadata: cmdObj.filterMetadata,
+        metadata: filterMetadata,
         pattern: cmdObj.filterPattern,
         range: hasScenarios ? undefined : filterRange,
         sample: filterSample,
@@ -887,6 +889,7 @@ async function doEvalWithEnv(
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       filterFirstN,
+      filterMetadata,
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',

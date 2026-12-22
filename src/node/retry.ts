@@ -15,7 +15,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { restoreTestPattern } from '../util/eval/filterTests';
+import { restoreTestFilters } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
@@ -76,7 +76,7 @@ async function resolveRetryConfigs(
   const configs = cmdObj.config
     ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
     : await resolveConfigs(providerFilterOptions, originalEval.config);
-  await restoreTestPattern(configs.testSuite, filterPattern);
+  await restoreTestFilters(configs.testSuite, originalEval.runtimeOptions);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider

@@ -22,7 +22,7 @@ import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
 import { filterTestsByResults } from './filterTestsUtil';
 
-import type { TestCase, TestSuite } from '../../types/index';
+import type { EvalRuntimeOptions, TestCase, TestSuite } from '../../types/index';
 
 /**
  * Logs a warning when a filter returns no tests.
@@ -369,14 +369,21 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 
 // Scenario tests are already filtered in the saved config or when loading retry -c.
 // Restore plain test selection before the evaluator assigns indices to both groups.
-export async function restoreTestPattern(testSuite: TestSuite, pattern?: string) {
-  if (pattern === undefined) {
+export async function restoreTestFilters(
+  testSuite: TestSuite,
+  { filterPattern: pattern, filterMetadata: metadata }: EvalRuntimeOptions = {},
+) {
+  if (pattern === undefined && metadata === undefined) {
     return;
   }
-  if (typeof pattern !== 'string' || !pattern) {
+  if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)) {
     throw new Error('Invalid stored --filter-pattern');
   }
-  testSuite.tests = await filterTests(testSuite, { pattern });
+  if (metadata && !testSuite.tests?.length && testSuite.scenarios === undefined) {
+    const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
+    testSuite.tests = [{ metadata: defaults?.metadata }];
+  }
+  testSuite.tests = await filterTests(testSuite, { pattern, metadata });
   if (!testSuite.tests.length) {
     // An implicit test could otherwise take the place of a missing error row.
     testSuite.scenarios ??= [];
