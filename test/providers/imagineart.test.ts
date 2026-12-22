@@ -599,3 +599,59 @@ it('rejects a zero-byte image stream instead of reporting success', async () => 
   expect(result.output).toBeUndefined();
   expect(result.images).toBeUndefined();
 });
+
+it('rejects an explicit non-image content type instead of trusting the URL suffix', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  let cancelled = false;
+  const htmlBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('<html>not a picture</html>'));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  fetch.mockResolvedValueOnce(
+    new Response(htmlBody, { headers: { 'content-type': 'text/html; charset=utf-8' } }),
+  );
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('did not return an image');
+  expect(result.output).toBeUndefined();
+  expect(result.images).toBeUndefined();
+  expect(cancelled).toBe(true);
+});
+
+it.each([
+  ['generic binary', 'application/octet-stream'],
+  ['missing', undefined],
+])(
+  'infers the image type from the URL suffix for a %s content type',
+  async (_label, contentType) => {
+    const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+      config: { pollIntervalMs: 1 },
+    });
+    submitOk();
+    respond({
+      status: 'success',
+      data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+    });
+    fetch.mockResolvedValueOnce(
+      new Response(
+        pngBytes,
+        contentType ? { headers: { 'content-type': contentType } } : undefined,
+      ),
+    );
+    const result = await provider.callApi('a cat');
+    expect(result.error).toBeUndefined();
+    expect(result.images).toEqual([
+      { data: Buffer.from(pngBytes).toString('base64'), mimeType: 'image/png' },
+    ]);
+  },
+);

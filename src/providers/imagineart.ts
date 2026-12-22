@@ -380,6 +380,16 @@ const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   avif: 'image/avif',
 };
 
+// Only a missing or generic binary Content-Type may fall back to the URL
+// suffix. An explicit non-image type (for example an HTML error page served
+// from a .png URL) must not be relabeled as an image.
+const GENERIC_BINARY_CONTENT_TYPES = new Set([
+  'application/octet-stream',
+  'application/x-binary',
+  'application/x-octet-stream',
+  'binary/octet-stream',
+]);
+
 async function downloadImage(
   url: string,
   signal: AbortSignal,
@@ -423,6 +433,18 @@ async function downloadImage(
     await response.body?.cancel().catch(() => undefined);
     throw new Error(`ImagineArt image download failed (${response.status})`);
   }
+  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const extension = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
+  const mimeType =
+    contentType && /^image\/[a-z0-9][a-z0-9.+-]*$/.test(contentType)
+      ? contentType
+      : !contentType || GENERIC_BINARY_CONTENT_TYPES.has(contentType)
+        ? IMAGE_MIME_BY_EXTENSION[extension]
+        : undefined;
+  if (!mimeType) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error('ImagineArt image download did not return an image');
+  }
   const declaredBytes = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMAGE_BYTES) {
     await response.body?.cancel().catch(() => undefined);
@@ -457,13 +479,6 @@ async function downloadImage(
     throw new Error('ImagineArt image download returned an empty body');
   }
   const buffer = Buffer.concat(chunks, totalBytes);
-  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-  const extension = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
-  const mimeType =
-    contentType?.startsWith('image/') === true ? contentType : IMAGE_MIME_BY_EXTENSION[extension];
-  if (!mimeType) {
-    throw new Error('ImagineArt image download did not return an image');
-  }
   // Raw base64, not a data URI: evaluation externalizes data-URI images of
   // 1 KiB or more to blob references, and blob-backed images cannot be
   // graded, while raw base64 is preserved inline and materialized by the
