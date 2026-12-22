@@ -127,18 +127,16 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
     ) {
       return { error: 'Stability AI filtered the request or failed to generate an image.' };
     }
-    const images = [];
-    if (Array.isArray(result?.images)) {
-      for (const value of result.images) {
-        const image = readImage(value);
-        if (!image) {
-          return { error: 'Invalid image in Stability AI response.' };
-        }
-        images.push(image);
-      }
-    }
-    if (!images.length) {
+    if (!Array.isArray(result?.images) || !result.images.length) {
       return { error: 'No images in Stability AI response.' };
+    }
+    const images = [];
+    for (const value of result.images) {
+      const image = readImage(value);
+      if (!image) {
+        return { error: 'Invalid image in Stability AI response.' };
+      }
+      images.push(image);
     }
     const region = getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint);
     const priced =
