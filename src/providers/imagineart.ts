@@ -10,8 +10,10 @@
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { isHttpRateLimitError } from '../util/fetch/errors';
 import { ellipsize } from '../util/text';
-import { getRequestTimeoutMs } from './shared';
+import { sleep } from '../util/time';
+import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './shared';
 import { formatVideoOutput } from './video/utils';
 
 import type { EnvOverrides } from '../types/env';
@@ -108,7 +110,7 @@ export class ImagineArtProvider implements ApiProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return {
@@ -138,7 +140,31 @@ export class ImagineArtProvider implements ApiProvider {
       }
     }
 
+    const abortSignal = callApiOptions?.abortSignal;
+    const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    // One deadline for the whole generation: aborting it interrupts the
+    // submit, each poll, the shared fetch layer's retry waits, and the
+    // sleeps between polls, so a short timeoutMs cannot be outlived by a
+    // single request's own (much longer) request timeout.
+    const deadlineController = new AbortController();
+    const deadlineTimer = setTimeout(
+      () => deadlineController.abort(),
+      Math.min(timeoutMs, 2_147_483_647),
+    );
+    const signal = abortSignal
+      ? AbortSignal.any([abortSignal, deadlineController.signal])
+      : deadlineController.signal;
+    const timeoutError = () =>
+      new Error(`ImagineArt ${this.modelType} generation timed out after ${timeoutMs / 1000}s`);
+    const requestTimeoutMs = () =>
+      Math.max(1, Math.min(getRequestTimeoutMs(), deadline - Date.now()));
+
     try {
+      throwIfAborted(abortSignal);
+      if (Date.now() >= deadline) {
+        throw timeoutError();
+      }
       logger.debug('[ImagineArt] Generation request', {
         modelType: this.modelType,
         model: this.modelName,
@@ -154,8 +180,9 @@ export class ImagineArtProvider implements ApiProvider {
             Authorization: `Bearer ${this.apiKey}`,
           },
           body: JSON.stringify({ model: this.modelName, input }),
+          signal,
         },
-        getRequestTimeoutMs(),
+        requestTimeoutMs(),
         'json',
         true,
       );
@@ -173,7 +200,12 @@ export class ImagineArtProvider implements ApiProvider {
         return { error: 'ImagineArt submit returned no generation id' };
       }
 
-      const url = await this.pollForCompletion(apiBase, jobId, config);
+      const url = await this.pollForCompletion(apiBase, jobId, config, {
+        signal,
+        deadline,
+        timeoutError,
+        requestTimeoutMs,
+      });
       if (this.modelType === 'video') {
         return { output: formatVideoOutput(prompt, url), cached: false };
       }
@@ -183,11 +215,21 @@ export class ImagineArtProvider implements ApiProvider {
         .replace(/\]/g, ')');
       return { output: `![${ellipsize(sanitizedPrompt, 50)}](${url})`, cached: false };
     } catch (err) {
+      if (abortSignal?.aborted) {
+        // Caller cancellation (eval cancelled / maxEvalTimeMs) propagates.
+        throwIfAborted(abortSignal);
+        throw err;
+      }
+      if (deadlineController.signal.aborted) {
+        return { error: `ImagineArt API call error: ${timeoutError().message}` };
+      }
       if (err instanceof Error && err.name === 'AbortError') {
         throw err;
       }
       const message = err instanceof Error ? err.message : String(err);
       return { error: `ImagineArt API call error: ${message}` };
+    } finally {
+      clearTimeout(deadlineTimer);
     }
   }
 
@@ -195,29 +237,47 @@ export class ImagineArtProvider implements ApiProvider {
     apiBase: string,
     jobId: string,
     config: ImagineArtConfig,
+    budget: {
+      signal: AbortSignal;
+      deadline: number;
+      timeoutError: () => Error;
+      requestTimeoutMs: () => number;
+    },
   ): Promise<string> {
     const pollIntervalMs = config.pollIntervalMs ?? POLL_INTERVAL_MS;
-    const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const deadline = Date.now() + timeoutMs;
 
     for (;;) {
-      const url = await this.checkStatus(apiBase, jobId);
-      if (url) {
-        return url;
+      if (Date.now() >= budget.deadline) {
+        throw budget.timeoutError();
       }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `ImagineArt ${this.modelType} generation timed out after ${timeoutMs / 1000}s`,
-        );
+      const result = await this.checkStatus(apiBase, jobId, budget);
+      if (result.url) {
+        // A response that lands after the deadline is not a success.
+        if (Date.now() >= budget.deadline) {
+          throw budget.timeoutError();
+        }
+        return result.url;
       }
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      const remainingMs = budget.deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw budget.timeoutError();
+      }
+      // Honor the server's backoff when it asks for longer than the poll
+      // interval, but never sleep past the generation deadline.
+      const waitMs = Math.min(Math.max(pollIntervalMs, result.waitMs ?? 0), remainingMs);
+      await waitForPromiseWithAbort(sleep(waitMs), budget.signal);
     }
   }
 
-  // Returns the output URL when the job has completed, or undefined while it
-  // is still running. Polls count toward the rate limit, so a 429 (whether it
-  // comes back as a response or an exhausted-retry error) means wait.
-  private async checkStatus(apiBase: string, jobId: string): Promise<string | undefined> {
+  // Returns the output URL when the job has completed, or a wait hint while
+  // it is still running. Polls count toward the rate limit, so a throttled
+  // poll (whether it comes back as a response or an exhausted-retry error)
+  // means wait, not fail. A hard quota 429 is fatal and surfaces at once.
+  private async checkStatus(
+    apiBase: string,
+    jobId: string,
+    budget: { signal: AbortSignal; requestTimeoutMs: () => number },
+  ): Promise<{ url?: string; waitMs?: number }> {
     let response: Awaited<ReturnType<typeof fetchWithCache>>;
     try {
       response = await fetchWithCache(
@@ -225,20 +285,30 @@ export class ImagineArtProvider implements ApiProvider {
         {
           method: 'GET',
           headers: { Authorization: `Bearer ${this.apiKey}` },
+          signal: budget.signal,
         },
-        getRequestTimeoutMs(),
+        budget.requestTimeoutMs(),
         'json',
         true,
       );
     } catch (err) {
+      if (isHttpRateLimitError(err)) {
+        if (err.kind === 'quota') {
+          throw err;
+        }
+        const waitMs =
+          err.retryAfterMs ??
+          (err.resetAt !== undefined ? Math.max(0, err.resetAt - Date.now()) : undefined);
+        return { waitMs };
+      }
       if (err instanceof Error && err.name !== 'AbortError' && /\b429\b/.test(err.message)) {
-        return undefined;
+        return {};
       }
       throw err;
     }
 
     if (response.status === 429) {
-      return undefined;
+      return { waitMs: retryAfterMsFromHeaders(response.headers ?? {}) };
     }
     const body = response.data as ImagineArtStatusResponse;
     if (response.status < 200 || response.status >= 300) {
@@ -249,7 +319,7 @@ export class ImagineArtProvider implements ApiProvider {
       throw new Error(`ImagineArt ${this.modelType} generation failed: ${errorDetail(data)}`);
     }
     if (data.status !== 'completed') {
-      return undefined;
+      return {};
     }
     const outputs = this.modelType === 'image' ? data.images : data.videos;
     const first = outputs?.[0];
@@ -257,6 +327,26 @@ export class ImagineArtProvider implements ApiProvider {
     if (!url) {
       throw new Error(`ImagineArt job ${jobId} completed without output URLs`);
     }
-    return url;
+    return { url };
   }
+}
+
+function retryAfterMsFromHeaders(headers: Record<string, string>): number | undefined {
+  const lower = Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+  const retryAfterMs = Number(lower['retry-after-ms']);
+  if (lower['retry-after-ms'] && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
+    return retryAfterMs;
+  }
+  const retryAfter = lower['retry-after'];
+  if (!retryAfter) {
+    return undefined;
+  }
+  const seconds = Number(retryAfter);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return seconds * 1000;
+  }
+  const resetAt = Date.parse(retryAfter);
+  return Number.isFinite(resetAt) ? Math.max(0, resetAt - Date.now()) : undefined;
 }
