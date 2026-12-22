@@ -893,6 +893,25 @@ export function assertOpenAiApiModel(
 }
 
 const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
+  // https://developers.openai.com/api/docs/pricing#cyber-models
+  ...modelsWithCost(['gpt-6-cyber'], {
+    input: 20 / 1e6,
+    output: 100 / 1e6,
+    longContext: {
+      threshold: GPT_LONG_CONTEXT_THRESHOLD,
+      input: 40 / 1e6,
+      output: 150 / 1e6,
+    },
+  }),
+  ...modelsWithCost(['gpt-6.2-cyber'], {
+    input: 40 / 1e6,
+    output: 200 / 1e6,
+    longContext: {
+      threshold: GPT_LONG_CONTEXT_THRESHOLD,
+      input: 80 / 1e6,
+      output: 300 / 1e6,
+    },
+  }),
   ...modelsWithCost(['computer-use-preview', 'computer-use-preview-2025-03-11'], {
     input: 3 / 1e6,
     output: 12 / 1e6,

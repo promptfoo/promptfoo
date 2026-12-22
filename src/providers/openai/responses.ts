@@ -77,6 +77,7 @@ import {
 } from './prepare';
 import {
   isOpenAiShortOutputLimit,
+  OPENAI_GPT6_CYBER_MODELS,
   OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS,
   OpenAiChatOnlyRequestError,
   requiresOpenAiChat,
@@ -879,6 +880,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-6.3-astra-healthcare',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
+    ...OPENAI_GPT6_CYBER_MODELS,
     // GPT-5.6 models
     'gpt-5.6-cyber',
     'gpt-5.6',

@@ -100,6 +100,8 @@ describe('Bedrock Responses routing', () => {
 
   it.each([
     [astra, 'us-west-2'],
+    ['openai.gpt-6.2-cyber', 'us-east-1'],
+    ['openai.gpt-6-cyber', 'us-east-1'],
     ['openai.gpt-6.1-sol', 'us-east-1'],
     ['openai.gpt-6.1-terra', 'us-east-1'],
     ['openai.gpt-5.6-cyber', 'us-east-2'],

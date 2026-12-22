@@ -208,20 +208,41 @@ describe.each([
     serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
   }
 
-  it.each(['global.openai.gpt-6.3-astra', 'us.openai.gpt-6.3-astra'])(
-    'preserves %s without applying OpenAI prices',
-    async (model) => {
-      serveUsage();
-      const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
-      const body = await lastRequest().json();
-      expect(body).toMatchObject({
-        model,
-        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
-      });
-      expect(body).not.toHaveProperty('temperature');
-      expect(result.cost).toBeUndefined();
-    },
-  );
+  it.each([
+    'global.openai.gpt-6.3-astra',
+    'us.openai.gpt-6.3-astra',
+    'global.openai.gpt-6.2-cyber',
+    'us.openai.gpt-6.2-cyber',
+  ])('preserves %s without applying OpenAI prices', async (model) => {
+    serveUsage();
+    const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
+    const body = await lastRequest().json();
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('preserves the GPT-6 Cyber profile with reasoning disabled', async () => {
+    const model = 'us.openai.gpt-6-cyber';
+    serveUsage();
+    await call(model, { reasoning_effort: 'none' });
+    expect(await lastRequest().json()).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'none' } : { reasoning: { effort: 'none' } }),
+    });
+  });
+
+  it('rejects disabled reasoning for GPT-6.2 Cyber', async () => {
+    const provider = new Provider('us.openai.gpt-6.2-cyber', {
+      config: { reasoning_effort: 'none' },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow(
+      'GPT-6.2 Cyber supports reasoning effort low',
+    );
+  });
 
   it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],
