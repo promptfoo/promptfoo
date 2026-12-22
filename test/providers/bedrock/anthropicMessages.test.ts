@@ -344,6 +344,18 @@ describe('Claude 5.5 profiles and billing', () => {
 
   const east = 'us-gov-east-1';
   const west = 'us-gov-west-1';
+
+  it('bills Fable 5.1 on GovCloud Mantle at the published regional rates', async () => {
+    const provider = createProvider(fable51, { config: { apiKey, region: west } });
+    send.mockResolvedValueOnce(
+      reply(fable51, { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 20 }),
+    );
+    expect((await provider.callApi('hello')).cost).toBeCloseTo(
+      (100 * 12 + 10 * 60 + 20 * 0.3) / 1e6,
+      12,
+    );
+  });
+
   it.each([
     [haiku55, 0.000018],
     [sonnet55, 0.00036],
@@ -442,6 +454,7 @@ describe('Claude 5.5 profiles and billing', () => {
   it.each([
     [opus48, 36],
     [opus, 36],
+    ['anthropic.claude-sonnet-4-5-20250929-v1:0', 21.6],
     ['anthropic.claude-sonnet-5', 14.4],
   ] as const)('keeps the GovCloud rate for %s', (model, bill) => {
     expect(calculateBedrockCost(model, 1e6, 1e6, 0, 0, 'us-gov-west-1')).toBeCloseTo(bill, 12);

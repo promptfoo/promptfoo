@@ -1019,6 +1019,8 @@ API key or generates one from AWS credentials. The Mythos models require provide
 Fable 5.1 also supports Mantle in **GovCloud West**: use
 `bedrock:messages:anthropic.claude-fable-5-1` with `region: us-gov-west-1`.
 Set `config.apiBaseUrl` when AWS provides a custom Anthropic endpoint.
+For Fable 5.1, Fable 5.2, and Mythos 5.2, Promptfoo uses AWS's GovCloud rates
+when estimating costs in GovCloud, including prompt cache reads and writes.
 
 [Claude Fable 5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5.html)
 supports Bedrock Runtime and Converse through its base `anthropic.claude-fable-5`
