@@ -850,7 +850,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           ? 'between_tools'
           : 'disabled';
         logger.warn(
-          `${modelWarningName} only accepts thinking.type "${lowest}" at effort "high" or below (got "${effort}"), so thinking.type "${requested.type}" has been omitted.`,
+          `${modelWarningName} only accepts thinking.type "${lowest}" at effort "high" or below (got "${effort}"), so thinking.type "${requested.type}" has been omitted. Lower effort to "high" to use "${lowest}".`,
         );
       }
     }
