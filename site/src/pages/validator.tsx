@@ -12,7 +12,7 @@ const DEFAULT_INPUT = `prompts:
   - "Write a tweet about {{topic}}"
 
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
   - anthropic:messages:claude-sonnet-4-6
 
 tests:

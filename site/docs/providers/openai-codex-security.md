@@ -26,7 +26,7 @@ npm install promptfoo @openai/codex-security@^0.2.0
 
 Run `npm view promptfoo@latest peerDependencies.@openai/codex-security` to see the SDK range supported by the latest Promptfoo release. The examples that measure file coverage use 0.2.x. Review exclusions require SDK 0.8.0 or later. Use Node.js `^22.22.2 || ^24.15.0 || ^26.0.0` to satisfy both Promptfoo and the SDK. Promptfoo loads the SDK only from its own installation; it does not execute SDK packages found in the target repository or evaluation directory. For a global installation, install both packages together with `npm install -g promptfoo @openai/codex-security@^0.2.0`. Use an existing Codex/ChatGPT login, or set `OPENAI_API_KEY` or `CODEX_API_KEY` in the process environment before starting promptfoo. The native SDK does not support provider-scoped API keys or provider environment overrides; credentials must already be present in the Promptfoo process environment.
 
-Codex Security access, Trusted Access, and model availability depend on the authenticated account and organization.
+Codex Security access, Trusted Access, and model availability depend on the authenticated account and organization. The budgeted examples below require access to GPT-5.6 Sol and Terra. If you sign in with ChatGPT, check [Codex model availability](https://developers.openai.com/codex/models#gpt-56-sol-and-terra-retirement). Before changing models, verify that your installed SDK can price the replacement for `max_cost_usd`.
 
 ## Configure in the web UI
 

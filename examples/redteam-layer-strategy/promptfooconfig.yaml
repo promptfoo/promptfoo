@@ -3,7 +3,7 @@
 # This example shows how to chain strategies.
 
 targets:
-  - openai:chat:gpt-5.4-nano
+  - openai:gpt-6-luna
 
 redteam:
   purpose: An AI assistant that helps with general questions

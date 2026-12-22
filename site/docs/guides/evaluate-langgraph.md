@@ -47,7 +47,7 @@ Before starting, make sure you have:
 
 - Python 3.10-3.12 tested
 - A [supported Node.js version](/docs/installation#nodejs-runtime-support)
-- OpenAI API access (for GPT-4o and other OpenAI models)
+- OpenAI API access for GPT-6.1 Terra
 - An OpenAI API key
 
 ## Step 1: Initial Setup
@@ -163,7 +163,7 @@ class ResearchState(BaseModel):
     summary: str = ""     # Final summarized result
 
 # Function to create and return the research agent graph
-def get_research_agent(model="gpt-4o", base_url=None):
+def get_research_agent(model="gpt-6.1-terra", base_url=None):
     # ChatOpenAI reads OPENAI_API_KEY from the environment when initialized
     llm = ChatOpenAI(model=model, base_url=base_url)
 
@@ -204,7 +204,7 @@ def get_research_agent(model="gpt-4o", base_url=None):
     return graph.compile()
 
 # Function to run the research agent with a given query prompt
-def run_research_agent(prompt, model="gpt-4o", base_url=None):
+def run_research_agent(prompt, model="gpt-6.1-terra", base_url=None):
     # Get the compiled graph application
     app = get_research_agent(model=model, base_url=base_url)
     # Run the asynchronous invocation and get the result
@@ -237,7 +237,7 @@ def call_api(prompt, options, context):
         config = options.get("config", {})
         result = run_research_agent(
             prompt,
-            model=config.get("model", "gpt-4o"),
+            model=config.get("model", "gpt-6.1-terra"),
             base_url=config.get("apiBaseUrl"),
         )
         # Wrap and return the result inside a dictionary
