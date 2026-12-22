@@ -392,9 +392,7 @@ const GENERIC_BINARY_CONTENT_TYPES = new Set([
 
 // Best-effort body cancellation: a body that is already closed or errored
 // has nothing left to stop, so a failed cancel must not mask the real error.
-async function cancelBody(
-  body: { cancel: () => Promise<void> } | null | undefined,
-): Promise<void> {
+async function cancelBody(body: { cancel: () => Promise<void> } | null | undefined): Promise<void> {
   try {
     await body?.cancel();
   } catch {
