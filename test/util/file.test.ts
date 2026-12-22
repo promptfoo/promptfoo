@@ -128,6 +128,18 @@ describe('maybeLoadFromExternalFile', () => {
     ]);
   });
 
+  it('skips blank lines in CSV files', () => {
+    write('colors.csv', 'color\nred\n\ngreen\n\n');
+    write('people.csv', 'name,team\r\nada,core\r\n\r\nbo,web\r\n\r\n');
+    expect(maybeLoadFromExternalFile(['file://colors.csv', 'file://people.csv'])).toEqual([
+      ['red', 'green'],
+      [
+        { name: 'ada', team: 'core' },
+        { name: 'bo', team: 'web' },
+      ],
+    ]);
+  });
+
   it('combines objects and array elements from glob matches without including empty YAML', () => {
     const suite = path.join(base, 'suite[blue]');
     write('suite[blue]/1.yaml', '- first\n- second');
