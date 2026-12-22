@@ -257,6 +257,11 @@ export const awsProviderFactories: ProviderFactory[] = [
         return new AwsBedrockConverseProvider(modelName, providerOptions);
       }
 
+      if (textRoute?.apiMode === 'invoke' && /^(?:us\.)?stability\./.test(textRoute.modelId)) {
+        const { BedrockStabilityProvider } = await import('../bedrock/stability');
+        return new BedrockStabilityProvider(textRoute.modelId, providerOptions);
+      }
+
       // Handle Luma Ray video model
       // Supports: bedrock:luma.ray-v2:0 or bedrock:video:luma.ray-v2:0
       // Note: Luma model IDs include version after colon (e.g., luma.ray-v2:0)
