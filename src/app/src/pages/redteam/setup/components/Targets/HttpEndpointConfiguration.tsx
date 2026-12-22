@@ -121,7 +121,7 @@ Content-Type: application/json
     `{
   "response": "Hello! How can I help you today?",
   "metadata": {
-    "model": "gpt-3.5-turbo",
+    "model": "your-served-model-name",
     "tokens": 12
   }
 }`,
