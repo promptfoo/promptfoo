@@ -248,6 +248,16 @@ Please choose one of the following options:
     return getAzureApiBaseUrl(this);
   }
 
+  getFingerprintConfig() {
+    // The endpoint can come from the environment. Never include the environment itself.
+    const apiBaseUrl = this.getApiBaseUrl();
+    return {
+      ...this.config,
+      deploymentName: this.deploymentName,
+      ...(apiBaseUrl && { apiBaseUrl }),
+    };
+  }
+
   id(): string {
     return `azure:${this.deploymentName}`;
   }

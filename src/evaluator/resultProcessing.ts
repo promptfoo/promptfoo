@@ -843,17 +843,27 @@ export function rememberExpandedVars(
   }
 }
 
-// An extension hook can return the variables as a new object. Keep their authored
-// digest, and add only the variables that the hook changed.
-export function rememberHookedVars(before: AtomicTestCase['vars'], after: AtomicTestCase['vars']) {
-  const digest = before && authoredVarsHashes.get(before);
-  if (!digest || !before || !after || before === after) {
+// Capture the variables before an extension hook runs, because it can change them in place.
+export function captureHookVars(vars: AtomicTestCase['vars']) {
+  const digest = vars && authoredVarsHashes.get(vars);
+  return digest ? { digest, varHashes: captureAuthoredVars(vars, undefined).varHashes } : undefined;
+}
+
+// A hook can also return the variables as a new object. Keep their authored digest,
+// and add only the variables that the hook changed.
+export function rememberHookedVars(
+  before: ReturnType<typeof captureHookVars>,
+  after: AtomicTestCase['vars'],
+) {
+  if (!before || !after) {
     return;
   }
+  const { digest, varHashes } = before;
+  const missing = hashResultInput(undefined);
   const changes = Object.fromEntries(
-    [...new Set([...Object.keys(before), ...Object.keys(after)])]
-      .filter((key) => hashResultInput(before[key]) !== hashResultInput(after[key]))
-      .map((key) => [key, hashResultInput(after[key])]),
+    [...new Set([...Object.keys(varHashes), ...Object.keys(after)])]
+      .map((key) => [key, hashResultInput(after[key])])
+      .filter(([key, value]) => (varHashes[key] ?? missing) !== value),
   );
   authoredVarsHashes.set(
     after,

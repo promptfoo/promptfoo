@@ -12,6 +12,8 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
+import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
+import { AzureFoundryAgentProvider } from '../../src/providers/azure/foundry-agent';
 import { HttpProvider } from '../../src/providers/http';
 import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
@@ -235,6 +237,28 @@ describe('createSarifLog', () => {
       (model: string) =>
         new AnthropicMessagesProvider('claude-sonnet-5-5', {
           env: { ANTHROPIC_BASE_URL: `https://${model}.example` },
+        }),
+    ],
+    [
+      'Azure endpoint',
+      (model: string, index: number) =>
+        new AzureChatCompletionProvider('gpt-4.1', {
+          env: { AZURE_API_BASE_URL: `https://${model}.example`, AZURE_API_KEY: `key-${index}` },
+        }),
+    ],
+    [
+      'Azure Foundry project',
+      (model: string) =>
+        new AzureFoundryAgentProvider('agent', {
+          env: { AZURE_AI_PROJECT_URL: `https://${model}.example`, AZURE_API_KEY: 'key' },
+        }),
+    ],
+    [
+      'Azure deployment with a shared provider ID',
+      (model: string) =>
+        new AzureChatCompletionProvider(model, {
+          id: 'app',
+          env: { AZURE_API_BASE_URL: 'https://azure.example', AZURE_API_KEY: 'key' },
         }),
     ],
     [

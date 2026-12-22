@@ -114,6 +114,7 @@ import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
 import {
   captureAuthoredVars,
+  captureHookVars,
   PROMPTFOO_METADATA_KEY,
   rememberExpandedVars,
   rememberHookedVars,
@@ -2491,10 +2492,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    const varsBeforeHook = captureHookVars(evalStep.test.vars);
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
-    rememberHookedVars(evalStep.test.vars, beforeEachOut.test.vars);
+    rememberHookedVars(varsBeforeHook, beforeEachOut.test.vars);
     evalStep.test = beforeEachOut.test;
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.

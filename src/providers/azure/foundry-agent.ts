@@ -354,6 +354,10 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     }
   }
 
+  getFingerprintConfig() {
+    return { ...super.getFingerprintConfig(), projectUrl: this.projectUrl };
+  }
+
   private initializeClient(): Promise<FoundryProjectClient> {
     this.projectClient ??= this.createProjectClient().catch((error) => {
       this.projectClient = undefined;

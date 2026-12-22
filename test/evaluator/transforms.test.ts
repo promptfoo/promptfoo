@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -8,7 +9,7 @@ import { createSarifLog } from '../../src/util/sarif';
 import { createDeferred } from '../util/utils';
 import { evaluateSuite } from './helpers';
 
-import type { ApiProvider, TestSuite } from '../../src/types/index';
+import type { ApiProvider, AtomicTestCase, TestSuite } from '../../src/types/index';
 
 const provider: ApiProvider = { id: () => 'provider', callApi: async () => ({ output: 'raw' }) };
 
@@ -90,6 +91,45 @@ describe('evaluator transforms', () => {
     expect(changed[0]).not.toBe(original[0]);
     expect(changed[1]).not.toBe(original[1]);
     expect(await fingerprints('news')).toEqual(changed);
+  });
+
+  it.each([
+    [
+      'changes variables in place',
+      (test: AtomicTestCase, topic: string) => {
+        test.vars!.topic = topic;
+      },
+    ],
+    [
+      'replaces variables on the same test',
+      (test: AtomicTestCase, topic: string) => {
+        test.vars = { ...test.vars, topic };
+      },
+    ],
+  ])('keeps fingerprints distinct when a beforeEach hook %s', async (_, change) => {
+    let topic = '';
+    using _module = vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeEach: ({ test }: { test: AtomicTestCase }) => change(test, topic),
+    });
+    async function fingerprint(nextTopic: string) {
+      topic = nextTopic;
+      const record = await evaluateSuite({
+        providers: [provider],
+        prompts: [{ raw: '{{topic}} {{question}}', label: 'prompt' }],
+        defaultTest: {
+          options: { transformVars: '({ ...vars, sessionId: context.uuid })' },
+          assert: [{ type: 'equals', value: 'expected' }],
+        },
+        tests: [{ vars: { question: 'first' } }],
+        extensions: ['file://extension.js:beforeEach'],
+      });
+      const rows = (await createSarifLog(record)).runs[0].results;
+      expect(rows).toHaveLength(1);
+      return rows[0].partialFingerprints.promptfooResultHash;
+    }
+    const news = await fingerprint('news');
+    expect(await fingerprint('news')).toBe(news);
+    expect(await fingerprint('weather')).not.toBe(news);
   });
 
   it('retains expanded choices and callable input transforms in fingerprints', async () => {
