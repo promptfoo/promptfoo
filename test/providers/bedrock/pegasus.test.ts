@@ -1,4 +1,8 @@
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
 import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions/index';
 import { withCacheEnabled } from '../../../src/cache';
 import {
   AwsBedrockCompletionProvider,
@@ -6,6 +10,8 @@ import {
   getHandlerForModel,
 } from '../../../src/providers/bedrock/index';
 import { awsProviderFactories } from '../../../src/providers/families/aws';
+import * as files from '../../../src/util/file';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
 aroundEach((run) => withCacheEnabled(false, run));
 afterEach(() => vi.restoreAllMocks());
@@ -154,11 +160,17 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
     expect(result.cost).toBeUndefined();
   });
 
-  it('forwards an S3 source, clip bounds, and structured output', async () => {
+  it('forwards an S3 source, clip bounds, and a schema from a static file', async ({
+    onTestFinished,
+  }) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const schemaPath = path.join(dir, 'response.json');
     const responseFormat = {
       type: 'json_schema',
       jsonSchema: { type: 'object', properties: { summary: { type: 'string' } } },
     };
+    await writeFile(schemaPath, JSON.stringify(responseFormat));
     const provider = new AwsBedrockCompletionProvider(PROFILE, {
       config: {
         region: 'us-east-1',
@@ -167,13 +179,15 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
         },
         start_time: 2,
         end_time: 8.5,
-        responseFormat,
+        responseFormat: 'file://' + schemaPath,
       } as any,
     });
     const invokeModel = mockInvoke(provider, { message: '{"summary":"ok"}', stopReason: 'stop' });
+    const load = vi.spyOn(files, 'maybeLoadFromExternalFileWithVars');
 
     const result = await provider.callApi('Summarize', context({ clip: 'intro' }));
 
+    expect(load).toHaveBeenCalledWith('file://' + schemaPath);
     expect(JSON.parse(invokeModel.mock.calls[0][0].body)).toEqual({
       inputPrompt: 'Summarize',
       mediaSource: {
@@ -237,9 +251,25 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
   });
 
   it.each([
+    ['general', { message: 'A red square' }],
+    ['time_based_metadata', { segments: [{ start_sec: 0, end_sec: 6, summary: 'A red square' }] }],
+  ] as const)('fails not-finish-reason for truncated %s output', async (analysis_mode, output) => {
+    const config = { region: 'us-east-1', mediaSource: { base64String: 'AAAA' }, analysis_mode };
+    const provider = new AwsBedrockCompletionProvider(PROFILE, { config });
+    mockInvoke(provider, { ...output, stopReason: 'length' });
+    const grade = await runAssertion({
+      assertion: { type: 'not-finish-reason', value: 'length' },
+      test: {},
+      providerResponse: await provider.callApi('Describe'),
+    });
+    expect(grade).toMatchObject({ pass: false, score: 0 });
+  });
+
+  it.each([
     ['responseFormat', '{{ schema.uri }}'],
     ['responseFormat', 'file://{{ schema.path }}'],
     ['segment_definitions', '{{ schema.uri }}'],
+    ['segment_definitions', 'file://{{ schema.path }}'],
   ])('prevents test variables from selecting a local %s file via %s', async (field, template) => {
     const config = {
       region: 'us-east-1',
@@ -248,8 +278,10 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
     };
     const provider = new AwsBedrockCompletionProvider(PROFILE, { config });
     const invoke = mockInvoke(provider, {});
+    const load = vi.spyOn(files, 'maybeLoadFromExternalFileWithVars');
     const vars = { schema: { uri: 'file://package.json', path: 'package.json' } };
     await expect(provider.callApi('Describe', context(vars))).rejects.toThrow('static file://');
+    expect(load).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
   });
 
