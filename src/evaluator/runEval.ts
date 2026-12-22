@@ -1490,7 +1490,7 @@ export async function runEvalInternal(
     }),
   );
 
-  const providerConfigHash = hashPrivateProviderConfig(provider);
+  const providerConfigHash = hashPrivateProviderConfig(provider, test);
   function withProviderIdentity(metadata: EvaluateResult['metadata']) {
     return providerConfigHash
       ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, providerConfigHash } }

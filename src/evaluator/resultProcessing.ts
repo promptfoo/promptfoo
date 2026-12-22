@@ -831,8 +831,10 @@ export function rememberConversationTurn(turn: object, inputHash: string) {
 }
 
 // Some adapters keep settings private. Retain only their digest on the result.
-export function hashPrivateProviderConfig(provider: ApiProvider) {
-  const config = getTargetDefaults(provider.getFingerprintConfig?.());
+export function hashPrivateProviderConfig(provider: ApiProvider, test: AtomicTestCase) {
+  const config = getTargetDefaults(
+    provider.getFingerprintConfig?.({ conversationId: test.metadata?.conversationId }),
+  );
   if (provider.transform) {
     return hash(
       'sha256',
@@ -859,7 +861,10 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
   const identity = {
     id: target.id(),
     label: target.label,
-    config: getTargetDefaults(target.getFingerprintConfig?.() ?? target.config),
+    config: getTargetDefaults(
+      target.getFingerprintConfig?.({ conversationId: result.testCase.metadata?.conversationId }) ??
+        target.config,
+    ),
   };
   const rowProviderHash = hash('sha256', stableStringify(serializeForHash(identity)));
   return {

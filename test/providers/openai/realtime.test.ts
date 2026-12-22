@@ -512,6 +512,15 @@ describe('persistent turns', () => {
     expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
   });
 
+  it('fingerprints stateless turns the same before and after the first call', async () => {
+    const p = provider();
+    const first = p.getFingerprintConfig({});
+    expect(first).toMatchObject({ maintainContext: false });
+    expect(p.getFingerprintConfig({ conversationId: 0 })).toMatchObject({ maintainContext: true });
+    await turn(p, context());
+    expect(p.getFingerprintConfig({})).toEqual(first);
+  });
+
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);

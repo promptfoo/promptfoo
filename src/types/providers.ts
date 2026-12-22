@@ -151,7 +151,7 @@ export interface ApiProvider extends MinimalApiProvider {
   supportsEmbeddingCancellation?: boolean;
   config?: any;
   /** Effective configuration for hashing when the adapter keeps it out of serialized results. */
-  getFingerprintConfig?(): unknown;
+  getFingerprintConfig?(context?: { conversationId?: unknown }): unknown;
   delay?: number;
   /** True when callApi applies delay itself and the evaluator should not wait again. */
   handlesOwnDelay?: boolean;

@@ -168,6 +168,10 @@ type RealtimeUserContent =
       image_url: string;
     };
 
+function hasConversationId(id: unknown): boolean {
+  return typeof id === 'number' || (typeof id === 'string' && id !== '');
+}
+
 export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   static OPENAI_REALTIME_MODELS = OPENAI_REALTIME_MODELS;
 
@@ -504,6 +508,13 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     }
   }
 
+  override getFingerprintConfig(context?: { conversationId?: unknown }) {
+    const config = super.getFingerprintConfig();
+    return context && !hasConversationId(context.conversationId)
+      ? { ...config, maintainContext: false }
+      : config;
+  }
+
   // Resolve a tool-iteration cap with a sane default and clamp on absurd values.
   private getMaxToolIterations(): number {
     return resolveMaxToolIterations(this.config.maxToolIterations);
@@ -770,16 +781,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       this.config.functionCallHandler = context.prompt.config.functionCallHandler;
     }
 
-    // If no conversationId is provided in the metadata, set maintainContext to false
-    const conversationId =
-      context?.test && 'metadata' in context.test
-        ? (context.test.metadata as Record<string, any>)?.conversationId
-        : undefined;
-
-    if (
-      conversationId === '' ||
-      (typeof conversationId !== 'string' && typeof conversationId !== 'number')
-    ) {
+    if (!hasConversationId(context?.test?.metadata?.conversationId)) {
       this.config.maintainContext = false;
     }
 
