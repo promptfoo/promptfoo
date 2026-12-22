@@ -7,9 +7,9 @@ import {
 describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile validation', (mode) => {
   it.each([
     'zai.glm-5.3',
-    'moonshotai.kimi-k3',
     'openai.gpt-5.6-cyber',
     'openai.gpt-daybreak-blue-5.6-sol',
+    'moonshotai.kimi-k3',
     'xai.grok-4.6',
     'xai.grok-4.7',
     'openai.gpt-5.6-sol',

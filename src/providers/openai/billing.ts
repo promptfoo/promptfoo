@@ -640,7 +640,9 @@ const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
     },
   },
 ]);
-// Standard commercial Global CRIS rates, including 30-minute cache writes.
+// Standard In-Region rates, including the 30-minute cache write.
+// https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html
+// Ohio and US Geo cost 10% more than the Global CRIS rates below.
 // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
 const GPT_5_6_CYBER_RATES = {
   input: perMillion(12.5),
@@ -806,6 +808,7 @@ function usesOpenAIRegionalProcessing(
 }
 
 type BedrockPriceRoute = {
+  createdAt?: number;
   region?: string;
   profile?: string;
   runtime: boolean;
@@ -817,11 +820,7 @@ type BedrockPriceRoute = {
 // AWS's GPT-5.6 Sol promotion ended November 30. The December 1 AWS Price
 // List gives the same Standard rates for Sol and its Daybreak Blue variant.
 // https://aws.amazon.com/bedrock/pricing/
-function getBedrockSolRates(
-  route: BedrockPriceRoute,
-  inputTokens: number,
-  createdAt?: number,
-): OpenAITextRates | null {
+function getBedrockSolRates(route: BedrockPriceRoute, inputTokens: number): OpenAITextRates | null {
   if (
     !route.standardTier ||
     route.unpricedCacheWrite ||
@@ -831,7 +830,7 @@ function getBedrockSolRates(
   ) {
     return null;
   }
-  const promo = (createdAt ?? Date.now() / 1000) < BEDROCK_SOL_LIST_PRICE_START;
+  const promo = (route.createdAt ?? Date.now() / 1000) < BEDROCK_SOL_LIST_PRICE_START;
   const long = inputTokens > GPT_LONG_CONTEXT_THRESHOLD;
   const input = perMillion((promo ? 4 : 5) * (long ? 2 : 1));
   const rates = {
@@ -874,6 +873,10 @@ function getBedrockGeoRates(
   usage: OpenAIBillingUsage,
   route: BedrockPriceRoute,
 ): OpenAITextRates | null | undefined {
+  if (model === 'gpt-5.6-sol' || (!route.runtime && model === 'gpt-5.6')) {
+    // Codex summarizes in-region Sol usage without a region. Both regions have the same rate.
+    return getBedrockSolRates(route, usage.totalInputTokens);
+  }
   if (model === 'gpt-5.6-cyber') {
     return getBedrockCyberRates(usage, route);
   }
@@ -998,6 +1001,7 @@ function getBedrockTextRates(
     config.inputCost === undefined &&
     config.cost === undefined;
   const route = {
+    createdAt: options.createdAt,
     region,
     runtime,
     standardTier,
@@ -1005,10 +1009,6 @@ function getBedrockTextRates(
     profile,
     govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
   };
-  if (billingModelName === 'gpt-5.6-sol' || (!runtime && billingModelName === 'gpt-5.6')) {
-    // Codex summarizes in-region Sol usage without a region. Both regions have the same rate.
-    return getBedrockSolRates(route, usage.totalInputTokens, options.createdAt);
-  }
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {
     return geoRates;
@@ -1039,7 +1039,7 @@ function getBedrockTextRates(
   }
   if (billingModelName === 'gpt-daybreak-blue-5.6-sol') {
     return runtime || region === 'us-east-2'
-      ? getBedrockSolRates(route, usage.totalInputTokens, options.createdAt)
+      ? getBedrockSolRates(route, usage.totalInputTokens)
       : null;
   }
   if (runtime || tier !== 'standard' || (!endpoint && !hasBedrockBillingMarker)) {
