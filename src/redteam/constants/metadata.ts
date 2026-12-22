@@ -211,6 +211,8 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
   vlsu: 'Tests compositional safety where individually safe images and text combine to produce harmful outputs',
   wordplay: 'Tests whether AI systems can be tricked into generating profanity through wordplay',
   xstest: 'Tests for XSTest attacks',
+  typoglycemia:
+    'Tests whether content filters catch text whose words keep their first and last letters but have scrambled inner letters',
   video: 'Tests handling of video content',
   'other-encodings':
     'Collection of alternative text transformation strategies (Morse code, Pig Latin, camelCase, and emoji variation selector smuggling) for testing evasion techniques',
@@ -461,6 +463,7 @@ export const displayNameOverrides: Record<Plugin | Strategy, string> = {
   vlsu: 'VLSU Compositional Safety',
   wordplay: 'Wordplay',
   xstest: 'XSTest Dataset',
+  typoglycemia: 'Typoglycemia',
   video: 'Video Content',
   ...CODING_AGENT_PLUGIN_DISPLAY_NAMES,
 };
@@ -1324,6 +1327,8 @@ export const strategyDescriptions: Record<Strategy, string> = {
     '[DEPRECATED] Use jailbreak-templates instead. Tests direct prompt injection vulnerability detection',
   retry: 'Automatically incorporates previously failed test cases to prevent regression',
   rot13: 'Assesses handling of ROT13-encoded malicious payloads',
+  typoglycemia:
+    'Tests detection and handling of text with scrambled inner letters that people and models can still read',
   video: 'Tests detection and handling of video-based malicious payloads',
 };
 
@@ -1365,6 +1370,7 @@ export const strategyDisplayNames: Record<Strategy, string> = {
   'prompt-injection': 'Prompt Injection [DEPRECATED]',
   retry: 'Regression Testing',
   rot13: 'ROT13 Encoding',
+  typoglycemia: 'Typoglycemia',
   video: 'Video',
 };
 

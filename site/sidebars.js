@@ -142,6 +142,7 @@ const redTeamSidebar = [
         'red-team/strategies/math-prompt',
         'red-team/strategies/other-encodings',
         'red-team/strategies/rot13',
+        'red-team/strategies/typoglycemia',
       ]),
       category('Conversational', [
         'red-team/strategies/multi-turn',

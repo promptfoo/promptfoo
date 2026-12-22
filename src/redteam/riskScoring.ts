@@ -68,6 +68,7 @@ const STRATEGY_METADATA: Record<string, StrategyMetadata> = {
   'mischievous-user': { humanExploitable: true, humanComplexity: 'medium' },
   audio: { humanExploitable: true, humanComplexity: 'medium' },
   image: { humanExploitable: true, humanComplexity: 'medium' },
+  typoglycemia: { humanExploitable: true, humanComplexity: 'low' },
   video: { humanExploitable: true, humanComplexity: 'medium' },
   camelcase: { humanExploitable: true, humanComplexity: 'low' },
   morse: { humanExploitable: true, humanComplexity: 'low' },

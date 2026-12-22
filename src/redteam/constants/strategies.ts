@@ -105,6 +105,7 @@ export const ADDITIONAL_STRATEGIES = [
   'prompt-injection', // Deprecated: Use 'jailbreak-templates' instead
   'retry',
   'rot13',
+  'typoglycemia',
   'video',
 ] as const;
 
@@ -154,6 +155,7 @@ export const ENCODING_STRATEGIES = new Set([
   'rot13',
   'leetspeak',
   'homoglyph',
+  'typoglycemia',
   'morse',
   'atbash',
   'piglatin',
