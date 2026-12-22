@@ -1256,7 +1256,7 @@ Supported `reasoning_effort` values are `low`, `medium`, `high`, `xhigh`, and `m
 
 Both models require Daybreak Red access on Bedrock. GPT-6.2 Cyber also requires U.S. government approval. Setting `store: false` does not disable retention for abuse detection. See the AWS model cards for [GPT-6 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-cyber.html) and [GPT-6.2 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html) for retention settings and access requirements.
 
-Promptfoo estimates Standard token costs for GPT-6 Cyber in `us-east-1`. For GPT-6.2 Cyber, set `inputCost` and `outputCost` to your AWS rates in dollars per token.
+Promptfoo estimates Standard costs for both models, including cache reads and 30-minute cache writes. Mantle and US profiles cost 10% more than global profiles. Above 272,000 input tokens, including cached tokens, long-context rates apply to the entire request. See [AWS pricing for GPT-6.2 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing).
 
 #### Daybreak Red on AWS GovCloud
 

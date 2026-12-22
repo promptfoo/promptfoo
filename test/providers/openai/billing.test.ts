@@ -694,6 +694,7 @@ describe('Bedrock OpenAI model card rates', () => {
     ['gpt-6.1-sol', 'us-east-1', 'ultrafast', 3.650955, 7.2689364],
     ['gpt-6-astra', 'us-west-2', 'default', 3.0427375, 6.057997],
     ['gpt-6-cyber', 'us-east-1', 'default', 6.085475, 12.115994],
+    ['gpt-6.2-cyber', 'us-east-1', 'default', 12.16985, 24.229788],
     ['gpt-6-astra', 'us-east-1', 'ultrafast', 18.256425, 36.347982],
   ] as const)(
     'prices %s on Mantle in %s (%s)',
@@ -723,7 +724,8 @@ describe('Bedrock OpenAI model card rates', () => {
     ['gpt-6.1-sol', 'us-east-2', 'default'],
     ['gpt-6-astra', 'us-west-2', 'ultrafast'],
     ['gpt-6-cyber', 'us-west-2', 'default'],
-    ['gpt-6.2-cyber', 'us-east-1', 'default'],
+    ['gpt-6.2-cyber', 'us-west-2', 'default'],
+    ['gpt-6.2-cyber', 'us-east-1', 'priority'],
   ])('leaves unsupported %s %s %s rates unknown', (model, region, serviceTier) => {
     const options = { provider: 'bedrock', region, serviceTier };
     expect(catalogCost(model, mixedCache, options)).toBeUndefined();

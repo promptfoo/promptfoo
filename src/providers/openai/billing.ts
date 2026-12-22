@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { isBedrockGptProfileRegion } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import { OPENAI_GPT6_CYBER_MODELS } from './routing';
@@ -952,8 +953,8 @@ function getBedrockTextRates(
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
-  // Do not use direct OpenAI prices for models without verified Bedrock rates.
-  if (GPT_6_3_ASTRA_MODELS.has(billingModelName) || billingModelName === 'gpt-6.2-cyber') {
+  // No Bedrock rates are published for GPT-6.3 Astra.
+  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -977,16 +978,17 @@ function getBedrockTextRates(
   if (geoRates !== undefined) {
     return geoRates;
   }
-  // GPT-6 Cyber has verified regional and global Standard rates in N. Virginia.
-  // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.csv
-  if (billingModelName === 'gpt-6-cyber') {
-    return region === 'us-east-1'
-      ? getBedrockGptRates(billingModelName, usage.totalInputTokens, tier, route, options.createdAt)
-      : null;
+  // Cyber Standard rates are published for Mantle and US/global Runtime profiles.
+  // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing
+  const isCyber = OPENAI_GPT6_CYBER_MODELS.some((model) => model === billingModelName);
+  if (isCyber && runtime && !isBedrockGptProfileRegion(profile, region ?? '')) {
+    return null;
   }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
   if (
     runtimeGptProfile &&
+    !isCyber &&
     !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
       billingModelName,
     )
@@ -996,6 +998,7 @@ function getBedrockTextRates(
   }
   if (
     runtimeGptProfile ||
+    isCyber ||
     GPT_6_2_MODELS.has(billingModelName) ||
     billingModelName === 'gpt-6-astra' ||
     billingModelName === 'gpt-6.1-sol'

@@ -209,20 +209,21 @@ describe.each([
   }
 
   it.each([
-    'global.openai.gpt-6.3-astra',
-    'us.openai.gpt-6.3-astra',
-    'global.openai.gpt-6.2-cyber',
-    'us.openai.gpt-6.2-cyber',
-  ])('preserves %s without applying OpenAI prices', async (model) => {
+    ['global.openai.gpt-6.3-astra', 'us-east-1', undefined],
+    ['us.openai.gpt-6.3-astra', 'us-east-1', undefined],
+    ['global.openai.gpt-6.2-cyber', 'eu-west-1', 0.2334],
+    ['us.openai.gpt-6.2-cyber', 'ca-central-1', 0.25674],
+    ['us.openai.gpt-6.2-cyber', 'eu-west-1', undefined],
+  ] as const)('preserves %s and uses Bedrock rates in %s', async (model, region, expected) => {
     serveUsage();
-    const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
+    const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });
     const body = await lastRequest().json();
     expect(body).toMatchObject({
       model,
       ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
     });
     expect(body).not.toHaveProperty('temperature');
-    expect(result.cost).toBeUndefined();
+    expectCost(result.cost, expected);
   });
 
   it('preserves the GPT-6 Cyber profile with reasoning disabled', async () => {
