@@ -113,7 +113,7 @@ import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
 import {
-  hashAuthoredVars,
+  captureAuthoredVars,
   PROMPTFOO_METADATA_KEY,
   rememberExpandedVars,
   rememberTransformedVars,
@@ -1118,7 +1118,7 @@ async function applyInputTransform(
     return;
   }
 
-  const digest = hashAuthoredVars(testCase.vars, inputTransform);
+  const authored = captureAuthoredVars(testCase.vars, inputTransform);
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1134,7 +1134,7 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   const mergedVars = { ...testCase.vars, ...transformedVars };
-  rememberTransformedVars(mergedVars, digest);
+  rememberTransformedVars(mergedVars, authored);
   testCase.vars = mergedVars;
 }
 
@@ -3072,6 +3072,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     );
   }
 
+  private async savePartialEval(
+    processingContext: EvalProcessingContext,
+    prompts: CompletedPrompt[],
+  ) {
+    this.store.setVars(Array.from(processingContext.vars));
+    await this.store.appendPrompts(prompts);
+    // Early exits skip finalizeEvaluation(). Record that rows are missing, so a
+    // reopened evaluation does not look complete.
+    if (this.store.persisted && this.store.resultPersistenceFailed) {
+      await this.store.save();
+    }
+  }
+
   private async saveInterruptedEval({
     ciProgressReporter,
     globalTimeout,
@@ -3092,8 +3105,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     progressBarManager?.removeLogInterceptor();
     progressBarManager?.stop();
     ciProgressReporter?.finish();
-    this.store.setVars(Array.from(processingContext.vars));
-    await this.store.appendPrompts(prompts);
+    await this.savePartialEval(processingContext, prompts);
     return this.store.evaluation;
   }
 
@@ -3118,8 +3130,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     progressBarManager?.stop();
     ciProgressReporter?.error(`Target unavailable (HTTP ${processingContext.targetErrorStatus})`);
-    this.store.setVars(Array.from(processingContext.vars));
-    await this.store.appendPrompts(prompts);
+    await this.savePartialEval(processingContext, prompts);
     return this.store.evaluation;
   }
 

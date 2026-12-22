@@ -68,6 +68,35 @@ describe('evaluator transforms', () => {
     expect(JSON.stringify(log)).not.toContain('private-');
   });
 
+  it('keeps a row fingerprint when other expanded choices change', async () => {
+    async function fingerprints(question: string[]) {
+      const record = await evaluateSuite({
+        providers: [provider],
+        prompts: [{ raw: '{{question}}', label: 'prompt' }],
+        defaultTest: { assert: [{ type: 'equals', value: 'expected' }] },
+        tests: [
+          {
+            vars: { question },
+            options: { transformVars: '({ ...vars, sessionId: context.uuid })' },
+          },
+        ],
+      });
+      const { results } = await record.toEvaluateSummary();
+      const rows = (await createSarifLog(record)).runs[0].results;
+      expect(rows).toHaveLength(question.length);
+      return Object.fromEntries(
+        rows.map((row, index) => [
+          results[index].vars.question,
+          row.partialFingerprints.promptfooResultHash,
+        ]),
+      );
+    }
+    const original = await fingerprints(['a', 'b']);
+    expect(original.a).not.toBe(original.b);
+    expect(await fingerprints(['b', 'a'])).toEqual(original);
+    expect(await fingerprints(['a', 'b', 'c'])).toMatchObject(original);
+  });
+
   it('distinguishes provider transforms without exporting their source', async () => {
     const hashes = new Set<string>();
     for (const transform of [

@@ -268,6 +268,35 @@ describe('evaluator execution control', () => {
     }
   });
 
+  it.each(['interrupted', 'target unavailable'])(
+    'keeps the missing result marker after an early exit (%s)',
+    async (exit) => {
+      const controller = new AbortController();
+      const provider = createMockProvider({ response: { output: 'answer' } });
+      provider.callApi.mockImplementation(async () => {
+        if (exit === 'interrupted') {
+          controller.abort();
+          return { output: 'answer' };
+        }
+        return { error: 'Forbidden', metadata: { http: { status: 403, statusText: 'Forbidden' } } };
+      });
+      const suite = { ...singleStep(provider), tests: [{}, {}] };
+      const record = await Eval.create({}, suite.prompts);
+      vi.spyOn(record, 'addResult').mockRejectedValue(new Error('save failed'));
+      const finalSave = vi.spyOn(record, 'save');
+      onTestFinished(() => {
+        vi.restoreAllMocks();
+      });
+
+      await evaluate(suite, record, { abortSignal: controller.signal, maxConcurrency: 1 });
+
+      expect(provider.callApi).toHaveBeenCalledTimes(1);
+      expect(finalSave).toHaveBeenCalledTimes(1);
+      expect(record.hasIncompleteResults).toBe(true);
+      expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(true);
+    },
+  );
+
   it('counts a provider error with partial output as an error and gives it no credit', async () => {
     const provider = createMockProvider({
       response: {

@@ -783,33 +783,63 @@ function hashResultInput(input: unknown) {
 // Keep the digest separate from variables passed to templates and providers.
 const authoredVarsHashes = new WeakMap<object, string>();
 
-export function hashAuthoredVars(vars: AtomicTestCase['vars'], transformVars: unknown) {
-  return hashResultInput({ vars, transformVars: serializeForHash(transformVars) });
+interface AuthoredVars {
+  varHashes: Record<string, string>;
+  transformVars: unknown;
 }
 
-export function rememberTransformedVars(vars: object, digest: string) {
-  authoredVarsHashes.set(vars, digest);
+const authoredVarsInputs = new WeakMap<object, AuthoredVars>();
+
+// Capture the variables before the transform runs, because it can change them in place.
+export function captureAuthoredVars(
+  vars: AtomicTestCase['vars'],
+  transformVars: unknown,
+): AuthoredVars {
+  return {
+    varHashes: Object.fromEntries(
+      Object.entries(vars ?? {}).map(([key, value]) => [key, hashResultInput(value)]),
+    ),
+    transformVars: serializeForHash(transformVars),
+  };
+}
+
+export function rememberTransformedVars(vars: object, authored: AuthoredVars) {
+  authoredVarsInputs.set(vars, authored);
+  authoredVarsHashes.set(vars, hashResultInput(authored));
 }
 
 export function rememberExpandedVars(
   vars: AtomicTestCase['vars'],
   combinations: AtomicTestCase['vars'][],
 ) {
-  const digest = vars && authoredVarsHashes.get(vars);
-  if (!digest || !vars) {
+  const authored = vars && authoredVarsInputs.get(vars);
+  if (!authored || !vars) {
     return;
   }
-  // Include only expanded choices. Scalar values can contain a fresh session ID.
   for (const combination of combinations) {
-    if (combination) {
-      const choices = Object.fromEntries(
-        Object.entries(combination).filter(([key, value]) => value !== vars[key]),
-      );
-      authoredVarsHashes.set(
-        combination,
-        Object.keys(choices).length ? hashResultInput({ digest, choices }) : digest,
-      );
+    if (!combination) {
+      continue;
     }
+    const varHashes = { ...authored.varHashes };
+    const transformedChoices: Record<string, string> = {};
+    // Include only expanded choices. Scalar values can contain a fresh session ID.
+    for (const [key, value] of Object.entries(combination)) {
+      if (value === vars[key]) {
+        continue;
+      }
+      // A choice replaces its authored list, so the other choices do not change the row.
+      // A list that the transform made has no authored choice to select.
+      const isAuthoredList = varHashes[key] === hashResultInput(vars[key]);
+      (isAuthoredList ? varHashes : transformedChoices)[key] = hashResultInput(value);
+    }
+    authoredVarsHashes.set(
+      combination,
+      hashResultInput({
+        ...authored,
+        varHashes,
+        ...(Object.keys(transformedChoices).length && { transformedChoices }),
+      }),
+    );
   }
 }
 
