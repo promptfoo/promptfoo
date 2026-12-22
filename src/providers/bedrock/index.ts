@@ -2203,9 +2203,9 @@ ${prompt}
       modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      const isPegasus12 = modelName?.endsWith('twelvelabs.pegasus-1-2-v1:0');
+      // Application profile ARNs conceal the version. Let AWS validate version-specific options.
       if (
-        isPegasus12 &&
+        modelName?.endsWith('twelvelabs.pegasus-1-2-v1:0') &&
         [
           config.analysis_mode,
           config.start_time,
@@ -2227,7 +2227,11 @@ ${prompt}
           'TwelveLabs Pegasus requires config.mediaSource with a non-empty base64String or s3Location.uri.',
         );
       }
-      if (s3 && !isPegasus12 && (typeof s3.bucketOwner !== 'string' || !s3.bucketOwner.trim())) {
+      if (
+        s3 &&
+        modelName?.endsWith('twelvelabs.pegasus-1-5-v1:0') &&
+        (typeof s3.bucketOwner !== 'string' || !s3.bucketOwner.trim())
+      ) {
         throw new Error(
           'TwelveLabs Pegasus requires mediaSource.s3Location.bucketOwner for S3 videos.',
         );

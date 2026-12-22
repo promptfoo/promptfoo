@@ -40,25 +40,29 @@ describe('TwelveLabs Pegasus 1.2 on Bedrock InvokeModel', () => {
     },
   );
 
-  it('accepts an S3 location without a bucket owner and reports truncation', async () => {
-    const config = {
-      region: 'us-east-1',
-      mediaSource: { s3Location: { uri: 's3://fixture-bucket/intro.mp4' } },
-      responseFormat: { jsonSchema: { type: 'object' } },
-      maxOutputTokens: 64,
-    };
-    const provider = new AwsBedrockCompletionProvider(model, { config });
-    const invoke = mockInvoke(provider, { message: '{"summary":', finishReason: 'length' });
-    const result = await provider.callApi('Summarize');
-    expect(JSON.parse(invoke.mock.calls[0][0].body)).toEqual({
-      inputPrompt: 'Summarize',
-      mediaSource: config.mediaSource,
-      responseFormat: config.responseFormat,
-      maxOutputTokens: 64,
-    });
-    expect(result).toMatchObject({ output: '{"summary":', finishReason: 'length' });
-    expect(result.cost).toBeUndefined();
-  });
+  it.each([model, 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123'])(
+    'accepts an S3 location without a bucket owner and reports truncation via %s',
+    async (id) => {
+      const config = {
+        region: 'us-east-1',
+        inferenceModelType: 'twelvelabs' as const,
+        mediaSource: { s3Location: { uri: 's3://fixture-bucket/intro.mp4' } },
+        responseFormat: { jsonSchema: { type: 'object' } },
+        maxOutputTokens: 64,
+      };
+      const provider = new AwsBedrockCompletionProvider(id, { config });
+      const invoke = mockInvoke(provider, { message: '{"summary":', finishReason: 'length' });
+      const result = await provider.callApi('Summarize');
+      expect(JSON.parse(invoke.mock.calls[0][0].body)).toEqual({
+        inputPrompt: 'Summarize',
+        mediaSource: config.mediaSource,
+        responseFormat: config.responseFormat,
+        maxOutputTokens: 64,
+      });
+      expect(result).toMatchObject({ output: '{"summary":', finishReason: 'length' });
+      expect(result.cost).toBeUndefined();
+    },
+  );
 
   it('rejects Pegasus 1.5 options before dispatch', async () => {
     const config = { region: 'us-east-1', mediaSource: { base64String: 'AAAA' }, start_time: 0 };

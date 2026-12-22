@@ -1732,6 +1732,9 @@ to the model ID. It accepts `mediaSource` with an optional S3 `bucketOwner`, `te
 `maxOutputTokens` (up to 4096), and `responseFormat` with just `jsonSchema`. Clip bounds
 and segmentation require 1.5. AWS lists 1.2 as [Legacy, with end of life on March 22, 2027](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-twelvelabs-pegasus-v1-2.html).
 
+For an inference profile ARN, set `inferenceModelType: twelvelabs`. When the ARN hides
+the Pegasus version, AWS validates the version-specific options, including `bucketOwner`.
+
 Define schemas inline or use a static `file://` path in the provider config. Test variables
 can supply values inside a schema. Both versions report the finish reason, so you can
 assert `finish-reason` equals `stop` to detect truncation. Promptfoo reports token counts
