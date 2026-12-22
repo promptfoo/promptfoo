@@ -410,6 +410,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       modelName: this.modelName,
       apiHost: this.getApiHost(),
       apiVersion: this.getApiVersion(),
+      projectId: GoogleAuthManager.resolveConfiguredProjectId(this.config, this.env),
       publisher: this.getPublisher(),
       region: this.getRegion(),
     };

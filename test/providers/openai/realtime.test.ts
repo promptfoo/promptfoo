@@ -521,7 +521,7 @@ describe('persistent turns', () => {
     expect(p.getFingerprintConfig({})).toEqual(first);
   });
 
-  it('fingerprints the handler of the current row, not of an earlier row', async () => {
+  it('fingerprints the handler that the current row runs', async () => {
     const configured = async () => 'configured';
     const current = async () => 'current';
     const earlier = async () => 'earlier';
@@ -529,9 +529,14 @@ describe('persistent turns', () => {
     const row = { promptConfig: { functionCallHandler: current } };
     const first = p.getFingerprintConfig(row);
     expect(first.functionCallHandler).toBe(current);
+    expect(p.getFingerprintConfig({}).functionCallHandler).toBe(configured);
     await turn(p, context(undefined, { functionCallHandler: earlier }));
     expect(p.getFingerprintConfig(row)).toEqual(first);
-    expect(p.getFingerprintConfig({}).functionCallHandler).toBe(configured);
+    // A row without a handler runs the handler that the earlier row left.
+    const inherited = p.getFingerprintConfig({}).functionCallHandler;
+    expect(inherited).toBe(earlier);
+    await turn(p, context());
+    expect(p.config.functionCallHandler).toBe(inherited);
   });
 
   it('treats an empty conversation ID as stateless', async () => {

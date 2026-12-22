@@ -511,6 +511,24 @@ export class GoogleAuthManager {
     return { client, projectId };
   }
 
+  /** Get the project ID from the config or environment, without an authentication request. */
+  static resolveConfiguredProjectId(
+    config: { projectId?: string },
+    env?: EnvOverrides,
+  ): string | undefined {
+    const project = resolveProviderEnv(env, [
+      'VERTEX_PROJECT_ID',
+      'GOOGLE_PROJECT_ID',
+      'GOOGLE_CLOUD_PROJECT',
+    ]);
+    if (project && project.name !== 'GOOGLE_CLOUD_PROJECT' && !config.projectId) {
+      logger.debug(
+        `[Google] ${project.name} is not a standard SDK env var. Consider using GOOGLE_CLOUD_PROJECT.`,
+      );
+    }
+    return config.projectId || project?.value;
+  }
+
   /**
    * Resolve project ID from multiple sources.
    *
@@ -534,17 +552,7 @@ export class GoogleAuthManager {
     },
     env?: EnvOverrides,
   ): Promise<string> {
-    const project = resolveProviderEnv(env, [
-      'VERTEX_PROJECT_ID',
-      'GOOGLE_PROJECT_ID',
-      'GOOGLE_CLOUD_PROJECT',
-    ]);
-    if (project && project.name !== 'GOOGLE_CLOUD_PROJECT' && !config.projectId) {
-      logger.debug(
-        `[Google] ${project.name} is not a standard SDK env var. Consider using GOOGLE_CLOUD_PROJECT.`,
-      );
-    }
-    const configuredProjectId = config.projectId || project?.value;
+    const configuredProjectId = this.resolveConfiguredProjectId(config, env);
     if (configuredProjectId) {
       return configuredProjectId;
     }

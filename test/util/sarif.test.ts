@@ -256,6 +256,13 @@ describe('createSarifLog', () => {
           env: { VERTEX_API_HOST: 'vertex.example', GOOGLE_CLOUD_LOCATION: model },
         }),
     ],
+    ...['GOOGLE_CLOUD_PROJECT', 'VERTEX_PROJECT_ID'].map(
+      (name) =>
+        [
+          `Vertex project from ${name}`,
+          (model: string) => new VertexChatProvider('gemini-3.8-flash', { env: { [name]: model } }),
+        ] as const,
+    ),
     [
       'Google AI Studio endpoint',
       (model: string, index: number) =>

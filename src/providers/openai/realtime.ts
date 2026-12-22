@@ -481,8 +481,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     return 'inf';
   }
 
-  private readonly configuredHandler?: OpenAiRealtimeOptions['functionCallHandler'];
-
   constructor(
     modelName: string,
     options: { config?: OpenAiRealtimeOptions; id?: string; env?: EnvOverrides } = {},
@@ -508,19 +506,18 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     if (this.config.maintainContext === undefined) {
       this.config.maintainContext = true;
     }
-    this.configuredHandler = this.config.functionCallHandler;
   }
 
   override getFingerprintConfig(context?: {
     conversationId?: unknown;
     promptConfig?: { functionCallHandler?: unknown };
   }) {
-    // callApi() keeps the handler of the last row in this.config. Use the handler of this row.
+    // Match callApi(): the handler of this row replaces the handler in this.config.
+    // A row without a handler runs the one that is already there.
     const promptHandler = context?.promptConfig?.functionCallHandler;
     const config = {
       ...super.getFingerprintConfig(),
-      functionCallHandler:
-        typeof promptHandler === 'function' ? promptHandler : this.configuredHandler,
+      ...(typeof promptHandler === 'function' && { functionCallHandler: promptHandler }),
     };
     return context && !hasConversationId(context.conversationId)
       ? { ...config, maintainContext: false }
