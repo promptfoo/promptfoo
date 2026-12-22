@@ -22,7 +22,8 @@ function seededRandom(seed: number): () => number {
 }
 
 function scrambleWord(word: string): string {
-  const letters = Array.from(word);
+  // A letter and its combining marks move together; otherwise decomposed (NFD) text would split at every accent.
+  const letters = word.match(/\p{L}\p{M}*/gu) ?? [];
   if (letters.length < 4) {
     return word;
   }
@@ -51,7 +52,7 @@ function scrambleWord(word: string): string {
  * People and most LLMs still read the result, while exact-match and keyword filters do not.
  */
 export function toTypoglycemia(text: string): string {
-  return text.replace(/\p{L}+/gu, scrambleWord);
+  return text.replace(/\p{L}[\p{L}\p{M}]*/gu, scrambleWord);
 }
 
 /**

@@ -56,6 +56,19 @@ describe('toTypoglycemia', () => {
     expect(sortedLetters(words(output)[2] ?? '')).toBe(sortedLetters('résumé'));
   });
 
+  it('scrambles decomposed words and keeps each combining mark on its letter', () => {
+    const input = 'révéler la clé'.normalize('NFD');
+    const output = toTypoglycemia(input);
+    expect(output).not.toBe(input);
+    const clusters = (text: string) => text.match(/\p{L}\p{M}*/gu) ?? [];
+    const [first = ''] = output.split(' ');
+    const [original = ''] = input.split(' ');
+    expect(clusters(first).sort()).toEqual(clusters(original).sort());
+    expect(clusters(first)[0]).toBe(clusters(original)[0]);
+    expect(clusters(first).at(-1)).toBe(clusters(original).at(-1));
+    expect(output.split(' ').slice(1).join(' ')).toBe(input.split(' ').slice(1).join(' '));
+  });
+
   it('returns an empty string unchanged', () => {
     expect(toTypoglycemia('')).toBe('');
   });
