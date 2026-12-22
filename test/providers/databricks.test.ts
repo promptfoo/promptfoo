@@ -69,6 +69,50 @@ describe('Databricks chat endpoints', () => {
     expect(body).not.toHaveProperty('temperature');
   });
 
+  it.each(['system.ai.gpt-5-4-mini', 'system.ai.gpt-6-3-astra'])(
+    'uses the effective Unity service %s for GPT reasoning',
+    async (model) => {
+      const provider = await loadApiProvider('databricks:system.ai.gemini-3-1-pro', {
+        options: {
+          config: {
+            passthrough: { model },
+            temperature: 0.5,
+            max_completion_tokens: 512,
+            reasoning_effort: 'low',
+          },
+        },
+      });
+      await provider.callApi('hello');
+      expect(await request.mock.calls[0][0].json()).toEqual({
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+        max_completion_tokens: 512,
+        reasoning_effort: 'low',
+      });
+    },
+  );
+
+  it.each(['system.ai.claude-opus-5-5', 'system.ai.claude-fable-5-2-pre-efs-zdr'])(
+    'removes unsupported sampling after a Unity service override to %s',
+    async (model) => {
+      const provider = await loadApiProvider('databricks:system.ai.gpt-6-3-astra', {
+        options: {
+          config: {
+            passthrough: { model, top_p: 0.8, top_k: 10 },
+            temperature: 0.2,
+            max_tokens: 512,
+          },
+        },
+      });
+      await provider.callApi('hello');
+      expect(await request.mock.calls[0][0].json()).toEqual({
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+        max_tokens: 512,
+      });
+    },
+  );
+
   it.each([
     ['databricks-meta-llama-3-3-70b-instruct', true],
     ['customer-endpoint', false],

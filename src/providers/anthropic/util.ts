@@ -530,6 +530,10 @@ export function clampMaxTokensForThinkingBudget(
 }
 
 export function normalizeAnthropicModelName(modelName: string): string {
+  // Databricks Unity Gateway exposes Claude services in the system.ai schema.
+  if (modelName.startsWith('system.ai.claude-')) {
+    return modelName.slice('system.ai.'.length).replace(/-pre-efs-zdr$/, '');
+  }
   const normalized = modelName.replace(
     /^(?:(?:global|us|us-gov|eu|jp|au|in|ca)\.)?anthropic\./,
     '',
