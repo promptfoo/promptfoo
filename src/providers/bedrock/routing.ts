@@ -88,7 +88,7 @@ export function getBedrockModelRouteError(
   const knownGpt =
     /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra)|6-(?:astra|luna|sol)|6\.1-(?:sol|terra)))$/.exec(
       profileModel,
-    )?.[1];
+    )?.[1] ?? /(?:^|\.)(gpt-daybreak-blue-6-(?:sol|luna))$/.exec(profileModel)?.[1];
   const supportedGptProfile =
     profileModel === `us.openai.${knownGpt}` ||
     profileModel === `global.openai.${knownGpt}` ||

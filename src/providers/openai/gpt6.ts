@@ -36,7 +36,9 @@ export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
       baseModel,
     );
   const variant =
-    versioned?.[1] ?? /(?:^|[.-])gpt-6-(astra|sol|luna)(?:[-:]|$)/.exec(baseModel)?.[1];
+    versioned?.[1] ??
+    /(?:^|[.-])gpt-6-(astra|sol|luna)(?:[-:]|$)/.exec(baseModel)?.[1] ??
+    /(?:^|\.)gpt-daybreak-blue-6-(sol|luna)$/.exec(baseModel)?.[1];
   return variant as Gpt6Variant | undefined;
 }
 

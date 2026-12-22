@@ -10,6 +10,8 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'moonshotai.kimi-k3',
     'xai.grok-4.6',
     'xai.grok-4.7',
+    'openai.gpt-daybreak-blue-6-sol',
+    'openai.gpt-daybreak-blue-6-luna',
     'openai.gpt-5.6-sol',
   ])('rejects unsupported profiles for the known model %s', (model) => {
     for (const prefix of ['eu.', 'fabricated.', 'us.eu.', '']) {

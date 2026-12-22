@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { isBedrockGptProfileRegion } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -727,7 +728,7 @@ export function getBedrockBillingEndpoint(
 /** System inference profile IDs and ARNs identify both the model and its billing geography. */
 export function getBedrockGptInferenceProfile(modelId: string) {
   const match =
-    /^(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
+    /^(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-(?:daybreak-blue-)?\d[^/]*)$/.exec(
       modelId,
     );
   return match && { scope: match[1], model: match[2] };
@@ -991,6 +992,23 @@ function getBedrockTextRates(
   ) {
     return getBedrockGptRates(
       billingModelName,
+      usage.totalInputTokens,
+      tier,
+      route,
+      options.createdAt,
+    );
+  }
+  // AWS lists the same Standard prices for Daybreak Blue and regular GPT-6 Sol/Luna.
+  // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+  if (
+    billingModelName === 'gpt-daybreak-blue-6-sol' ||
+    billingModelName === 'gpt-daybreak-blue-6-luna'
+  ) {
+    if (runtime && !isBedrockGptProfileRegion(profile, region ?? '')) {
+      return null;
+    }
+    return getBedrockGptRates(
+      billingModelName.replace('daybreak-blue-', ''),
       usage.totalInputTokens,
       tier,
       route,

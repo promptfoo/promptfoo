@@ -910,6 +910,20 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  ['openai.gpt-daybreak-blue-6-sol', 2.2],
+  ['openai.gpt-daybreak-blue-6-luna', 0.11],
+] as const)('uses the Daybreak Blue ID and regional rates for %s', async (model, input) => {
+  const provider = await load(model, { reasoning_effort: 'high', temperature: 0.5 });
+  const result = await provider.callApi('hello');
+  const body = await sentBody();
+  expect(body).toMatchObject({ model, reasoning: { effort: 'high' } });
+  expect(body).not.toHaveProperty('temperature');
+  expect(body).not.toHaveProperty('access_programs');
+  expect(sent().url).toBe(endpoint('us-east-1'));
+  expect(result.cost).toBeCloseTo((10 * input + 5 * input * 5) / 1e6, 12);
+});
+
 it.each(['us-east-1', 'us-west-2'])(
   'honors the regional Ultrafast contract for GPT-6 Astra in %s',
   async (region) => {
