@@ -2,9 +2,9 @@ import * as fsPromises from 'fs/promises';
 
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
-import { getAssertionsIdentity } from './assertionIdentity';
 import { sha256 } from './createHash';
 import {
+  getAssertionsIdentity,
   getPromptIdentity,
   getTargetDefaults,
   getTargetOverrides,

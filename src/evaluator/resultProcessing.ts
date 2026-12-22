@@ -8,13 +8,13 @@ import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
 import { isApiProvider, isProviderOptions } from '../types/providers';
-import { getAssertionsIdentity } from '../util/assertionIdentity';
 import {
   GRADING_PROVIDER_TYPE_KEYS,
   isProviderTypeMap,
   providerDeclarations,
 } from '../util/gradingProvider';
 import {
+  getAssertionsIdentity,
   getPromptAffixes,
   getPromptIdentity,
   getTargetDefaults,

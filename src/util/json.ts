@@ -5,6 +5,8 @@ import { generateIdFromPrompt } from '../prompts/id';
 import invariant from '../util/invariant';
 import { createCircularReplacer } from './circularReplacer';
 import { sha256 } from './createHash';
+import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
+import { mapTestProviderRefs } from './sanitizer';
 import { loadYaml } from './yamlLoad';
 
 import type { EvaluateResult, Prompt, ResultFailureReason } from '../types/index';
@@ -619,6 +621,38 @@ export function getTargetDefaults(config: unknown) {
     return settings;
   }
   return config;
+}
+
+function removeBasePath(provider: unknown): unknown {
+  if (
+    !provider ||
+    typeof provider !== 'object' ||
+    ('id' in provider && typeof provider.id === 'function')
+  ) {
+    return provider;
+  }
+  if (Array.isArray(provider)) {
+    return provider.map(removeBasePath);
+  }
+  if (isProviderTypeMap(provider)) {
+    return {
+      ...provider,
+      ...Object.fromEntries(
+        GRADING_PROVIDER_TYPE_KEYS.filter((type) => type in provider).map((type) => [
+          type,
+          removeBasePath(provider[type]),
+        ]),
+      ),
+    };
+  }
+  return 'config' in provider
+    ? { ...provider, config: getTargetDefaults(provider.config) }
+    : provider;
+}
+
+/** Remove the checkout directory that provider loading adds to each grader config. */
+export function getAssertionsIdentity(assertions: EvaluateResult['testCase']['assert']) {
+  return mapTestProviderRefs({ assert: assertions }, removeBasePath).assert;
 }
 
 export function getTargetOverrides(config: EvaluateResult['prompt']['config']) {
