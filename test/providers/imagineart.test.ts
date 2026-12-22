@@ -13,9 +13,7 @@ function respond(data: unknown, status = 200) {
 const pngBytes = new Uint8Array([137, 80, 78, 71]);
 
 function imageOk() {
-  fetch.mockResolvedValueOnce(
-    new Response(pngBytes, { headers: { 'content-type': 'image/png' } }),
-  );
+  fetch.mockResolvedValueOnce(new Response(pngBytes, { headers: { 'content-type': 'image/png' } }));
 }
 
 function submitOk(jobId = 'job-1') {
@@ -221,11 +219,13 @@ it('waits out Retry-After after the fetch layer exhausts its poll retries', asyn
       // Five throttled polls exhaust the shared fetch layer's retries and it
       // throws a structured rate-limit error carrying Retry-After; the
       // provider waits that long and polls again instead of failing.
-      ...Array.from({ length: 5 }, () => () =>
-        Response.json(
-          { error: { code: 'rate_limit_exceeded', message: 'slow down' } },
-          { status: 429, headers: { 'retry-after-ms': '5000' } },
-        ),
+      ...Array.from(
+        { length: 5 },
+        () => () =>
+          Response.json(
+            { error: { code: 'rate_limit_exceeded', message: 'slow down' } },
+            { status: 429, headers: { 'retry-after-ms': '5000' } },
+          ),
       ),
       () =>
         Response.json({

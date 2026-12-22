@@ -428,9 +428,7 @@ async function downloadImage(
   const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const extension = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
   const mimeType =
-    contentType?.startsWith('image/') === true
-      ? contentType
-      : IMAGE_MIME_BY_EXTENSION[extension];
+    contentType?.startsWith('image/') === true ? contentType : IMAGE_MIME_BY_EXTENSION[extension];
   if (!mimeType) {
     throw new Error('ImagineArt image download did not return an image');
   }
