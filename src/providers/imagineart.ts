@@ -224,7 +224,11 @@ export class ImagineArtProvider implements ApiProvider {
         throw timeoutError();
       }
       return {
-        output: `![${ellipsize(sanitizedPrompt, 50)}](${url})`,
+        // A plain link, not Markdown image syntax: the eval table renders
+        // the structured image below, and a Markdown image of the remote
+        // URL would display the same picture a second time (plus another
+        // request to the signed CDN URL, which may have expired by then).
+        output: `[Image: ${ellipsize(sanitizedPrompt, 50)}](${url})`,
         images: [image],
         cached: false,
       };

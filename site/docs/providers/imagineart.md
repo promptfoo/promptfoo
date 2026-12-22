@@ -7,7 +7,7 @@ keywords: [ImagineArt, image generation, video generation, AI images, promptfoo 
 
 # ImagineArt
 
-The `imagineart` provider calls the [ImagineArt](https://www.imagine.art) generation API. Generation is asynchronous: promptfoo submits a job and polls until it completes, then returns the output as a markdown image or video link.
+The `imagineart` provider calls the [ImagineArt](https://www.imagine.art) generation API. Generation is asynchronous: promptfoo submits a job and polls until it completes, then returns the output as a link to the generated file. Image results also include the downloaded picture as structured image content, so vision graders (for example `llm-rubric` with a vision-capable model) grade the actual image rather than its caption.
 
 ## Setup
 

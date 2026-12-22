@@ -35,7 +35,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it('submits an image job, polls until completed, and returns markdown', async () => {
+it('submits an image job, polls until completed, and returns a link plus structured image', async () => {
   vi.useFakeTimers();
   try {
     const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
@@ -58,7 +58,9 @@ it('submits an image job, polls until completed, and returns markdown', async ()
     await vi.advanceTimersByTimeAsync(10);
     const result = await resultPromise;
     expect(result).toEqual({
-      output: '![a (cat) on a roof](https://cdn.example/cat.png)',
+      // Plain link, not Markdown image syntax, so the eval table renders
+      // the structured image once instead of duplicating it from the URL.
+      output: '[Image: a (cat) on a roof](https://cdn.example/cat.png)',
       images: [
         {
           // Raw base64 (not a data URI) so blob externalization cannot turn
