@@ -929,28 +929,67 @@ export function hashPrivateProviderConfig(
     : hash('sha256', stableStringify(serializeForHash(config)));
 }
 
+function getLiveProviderIdentity(
+  provider: ApiProvider,
+  test: AtomicTestCase = {},
+  promptConfig?: Prompt['config'],
+) {
+  return {
+    id: provider.id(),
+    label: provider.label,
+    config: getTargetDefaults(
+      getAdapterFingerprintConfig(provider, test, promptConfig) ?? provider.config,
+    ),
+  };
+}
+
+// Serialization redacts live graders. Hash their full configuration before that.
+function hashLiveGraderAssertions(assertions: AtomicTestCase['assert']) {
+  let hasLiveGrader = false;
+  const getIdentity = (provider: unknown): unknown => {
+    if (isApiProvider(provider)) {
+      hasLiveGrader = true;
+      return { ...getLiveProviderIdentity(provider), transform: provider.transform };
+    }
+    if (Array.isArray(provider)) {
+      return provider.map(getIdentity);
+    }
+    return isProviderTypeMap(provider)
+      ? Object.fromEntries(
+          Object.entries(provider).map(([key, value]) => [key, getIdentity(value)]),
+        )
+      : provider;
+  };
+  const identity = mapTestProviderRefs({ assert: assertions }, getIdentity).assert;
+  return hasLiveGrader
+    ? hash('sha256', stableStringify(serializeForHash(getAssertionsIdentity(identity))))
+    : undefined;
+}
+
 // A row can call a different target from the suite column. Snapshot only its
 // declared identity before provider serialization removes credentials and methods.
 export function serializeResultForStorage(result: EvaluateResult): EvaluateResult {
   const target = result.testCase?.provider;
-  if (!isApiProvider(target)) {
+  const testAssertionsHash = hashLiveGraderAssertions(result.testCase?.assert);
+  const rowProviderHash = isApiProvider(target)
+    ? hash(
+        'sha256',
+        stableStringify(
+          serializeForHash(getLiveProviderIdentity(target, result.testCase, result.prompt.config)),
+        ),
+      )
+    : undefined;
+  if (!testAssertionsHash && !rowProviderHash) {
     return serializeResultProviderRefs(result);
   }
-  const identity = {
-    id: target.id(),
-    label: target.label,
-    config: getTargetDefaults(
-      getAdapterFingerprintConfig(target, result.testCase, result.prompt.config) ?? target.config,
-    ),
-  };
-  const rowProviderHash = hash('sha256', stableStringify(serializeForHash(identity)));
   return {
     ...serializeResultProviderRefs(result),
     metadata: {
       ...result.metadata,
       [PROMPTFOO_METADATA_KEY]: {
         ...asRecord(result.metadata?.[PROMPTFOO_METADATA_KEY]),
-        rowProviderHash,
+        ...(rowProviderHash && { rowProviderHash }),
+        ...(testAssertionsHash && { testAssertionsHash }),
       },
     },
   };
@@ -1005,7 +1044,10 @@ export function sanitizeResultInputs({
       stableStringify(serializeForHash(getTargetDefaults(provider.config))),
     );
   }
-  if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
+  if (
+    typeof metadata?.__promptfoo?.testAssertionsHash !== 'string' &&
+    !isDeepStrictEqual(testCase?.assert, sanitized?.assert)
+  ) {
     hashes.testAssertionsHash = hash(
       'sha256',
       stableStringify(serializeForHash(getAssertionsIdentity(testCase.assert))),

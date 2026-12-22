@@ -677,6 +677,45 @@ describe('createSarifLog', () => {
     }
   });
 
+  it.each(['memory', 'single', 'batch'])('identifies live assertion graders (%s)', async (mode) => {
+    const shapes: ((grader: ApiProvider) => EvaluateResult['testCase']['assert'])[] = [
+      (provider) => [{ type: 'llm-rubric', value: 'rubric', provider }],
+      (embedding) => [{ type: 'similar', value: 'text', provider: { embedding } }],
+      (provider) => [
+        { type: 'assert-set', assert: [{ type: 'llm-rubric', value: 'rubric', provider }] },
+      ],
+    ];
+    for (const shape of shapes) {
+      const record = mode === 'memory' ? new Eval({}) : await Eval.create({}, []);
+      const rows = ['private-east', 'private-west', 'private-east'].map((tenant, testIdx) => {
+        const config = {
+          apiKey: 'private-key',
+          basePath: `/runner/${testIdx}`,
+          headers: { 'X-Routing-Key': tenant },
+        };
+        const grader = new OpenAiChatCompletionProvider('gpt-4.1', { config });
+        return createEvaluateResult(
+          failedAssertion('llm-rubric', { testIdx, testCase: { assert: shape(grader) } }),
+        );
+      });
+      if (mode === 'batch') {
+        await EvalResult.createManyFromEvaluateResult(rows, record.id);
+      } else {
+        for (const row of rows) {
+          await record.addResult(row);
+        }
+      }
+      const log = await createSarifLog(record);
+      const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+      expect(hashes).toHaveLength(3);
+      expect(hashes[1]).not.toBe(hashes[0]);
+      expect(hashes[2]).toBe(hashes[0]);
+      expect(JSON.stringify([log, await record.getResults()])).not.toMatch(
+        /private-(east|west|key)/,
+      );
+    }
+  });
+
   it.each([false, true])('ignores grader checkout paths (persisted: %s)', async (persisted) => {
     for (const secret of [{}, { apiKey: 'private-key' }]) {
       const record = persisted ? await Eval.create({}, []) : new Eval({});
