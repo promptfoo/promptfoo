@@ -888,8 +888,15 @@ export function rememberConversationTurn(turn: object, inputHash: string) {
   authoredTurnHashes.set(turn, inputHash);
 }
 
-function getAdapterFingerprintConfig(provider: ApiProvider, conversationId: unknown) {
-  const config = provider.getFingerprintConfig?.({ conversationId });
+function getAdapterFingerprintConfig(
+  provider: ApiProvider,
+  test: AtomicTestCase,
+  promptConfig: Prompt['config'],
+) {
+  const config = provider.getFingerprintConfig?.({
+    conversationId: test.metadata?.conversationId,
+    promptConfig,
+  });
   if (config !== undefined) {
     return config;
   }
@@ -899,10 +906,12 @@ function getAdapterFingerprintConfig(provider: ApiProvider, conversationId: unkn
 }
 
 // Some adapters keep settings private. Retain only their digest on the result.
-export function hashPrivateProviderConfig(provider: ApiProvider, test: AtomicTestCase) {
-  const config = getTargetDefaults(
-    getAdapterFingerprintConfig(provider, test.metadata?.conversationId),
-  );
+export function hashPrivateProviderConfig(
+  provider: ApiProvider,
+  test: AtomicTestCase,
+  promptConfig: Prompt['config'],
+) {
+  const config = getTargetDefaults(getAdapterFingerprintConfig(provider, test, promptConfig));
   if (provider.transform) {
     return hash(
       'sha256',
@@ -930,8 +939,7 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
     id: target.id(),
     label: target.label,
     config: getTargetDefaults(
-      getAdapterFingerprintConfig(target, result.testCase.metadata?.conversationId) ??
-        target.config,
+      getAdapterFingerprintConfig(target, result.testCase, result.prompt.config) ?? target.config,
     ),
   };
   const rowProviderHash = hash('sha256', stableStringify(serializeForHash(identity)));

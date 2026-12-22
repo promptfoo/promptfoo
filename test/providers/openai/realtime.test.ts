@@ -521,6 +521,19 @@ describe('persistent turns', () => {
     expect(p.getFingerprintConfig({})).toEqual(first);
   });
 
+  it('fingerprints the handler of the current row, not of an earlier row', async () => {
+    const configured = async () => 'configured';
+    const current = async () => 'current';
+    const earlier = async () => 'earlier';
+    const p = provider({ functionCallHandler: configured });
+    const row = { promptConfig: { functionCallHandler: current } };
+    const first = p.getFingerprintConfig(row);
+    expect(first.functionCallHandler).toBe(current);
+    await turn(p, context(undefined, { functionCallHandler: earlier }));
+    expect(p.getFingerprintConfig(row)).toEqual(first);
+    expect(p.getFingerprintConfig({}).functionCallHandler).toBe(configured);
+  });
+
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);

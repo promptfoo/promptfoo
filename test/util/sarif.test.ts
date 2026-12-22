@@ -14,9 +14,12 @@ import EvalResult from '../../src/models/evalResult';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { AzureFoundryAgentProvider } from '../../src/providers/azure/foundry-agent';
+import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
+import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { HttpProvider } from '../../src/providers/http';
 import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { OpenAiRealtimeProvider } from '../../src/providers/openai/realtime';
 import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
 import { OpenClawToolInvokeProvider } from '../../src/providers/openclaw/tools';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
@@ -240,6 +243,27 @@ describe('createSarifLog', () => {
         }),
     ],
     [
+      'Vertex gateway',
+      (model: string) =>
+        new VertexChatProvider('gemini-3.8-flash', {
+          env: { VERTEX_API_HOST: `${model}.example` },
+        }),
+    ],
+    [
+      'Vertex region behind a gateway',
+      (model: string) =>
+        new VertexChatProvider('gemini-3.8-flash', {
+          env: { VERTEX_API_HOST: 'vertex.example', GOOGLE_CLOUD_LOCATION: model },
+        }),
+    ],
+    [
+      'Google AI Studio endpoint',
+      (model: string, index: number) =>
+        new AIStudioChatProvider('gemini-3.8-flash', {
+          env: { GOOGLE_API_HOST: `${model}.example`, GOOGLE_API_KEY: `key-${index}` },
+        }),
+    ],
+    [
       'Azure endpoint',
       (model: string, index: number) =>
         new AzureChatCompletionProvider('gpt-4.1', {
@@ -320,6 +344,44 @@ describe('createSarifLog', () => {
       expect(JSON.stringify(log)).not.toContain('private-');
     });
   });
+
+  it.each([false, true])(
+    'identifies the realtime handler of the current row (row target: %s)',
+    async (rowTarget) => {
+      async function fingerprint(handlers: (() => Promise<string>)[]) {
+        const provider = new OpenAiRealtimeProvider('gpt-realtime', { config: { apiKey: 'key' } });
+        // The real adapter also keeps the handler of the last row in its config.
+        provider.callApi = async (_prompt, context) => {
+          provider.config.functionCallHandler = context?.prompt.config.functionCallHandler;
+          return { output: 'actual' };
+        };
+        const record = new Eval({});
+        for (const [testIdx, functionCallHandler] of handlers.entries()) {
+          const [row] = await runEval({
+            provider,
+            prompt: { ...privateRow.prompt, config: { functionCallHandler } },
+            testIdx,
+            promptIdx: 0,
+            repeatIndex: 0,
+            delay: 0,
+            isRedteam: false,
+            test: {
+              assert: [{ type: 'equals', value: 'expected' }],
+              ...(rowTarget && { provider }),
+            },
+          });
+          await record.addResult(row);
+        }
+        const rows = (await createSarifLog(record)).runs[0].results;
+        return rows.at(-1)?.partialFingerprints.promptfooResultHash;
+      }
+      const current = async () => 'current';
+      const original = await fingerprint([async () => 'first', current]);
+      expect(original).toBeDefined();
+      expect(await fingerprint([async () => 'second', current])).toBe(original);
+      expect(await fingerprint([current, async () => 'other'])).not.toBe(original);
+    },
+  );
 
   it.each(['vars', 'authored history', 'explicit history'])(
     'identifies file references relative to the suite in %s',
