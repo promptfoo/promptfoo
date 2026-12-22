@@ -1,4 +1,3 @@
-import dedent from 'dedent';
 import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
@@ -1056,10 +1055,7 @@ export const formatPromptLlama3Instruct = (
 
   for (const message of messages) {
     const textContent = extractTextContent(message.content, modelName);
-    formattedPrompt += dedent`
-      <|start_header_id|>${message.role}<|end_header_id|>
-
-      ${textContent}<|eot_id|>`;
+    formattedPrompt += `<|start_header_id|>${message.role}<|end_header_id|>\n\n${textContent}<|eot_id|>`;
   }
 
   formattedPrompt += '<|start_header_id|>assistant<|end_header_id|>';
@@ -1082,10 +1078,7 @@ export const formatPromptLlama32Vision = (
   for (const message of messages) {
     const { text, images } = extractTextAndImages(message.content);
     allImages.push(...images);
-    formattedPrompt += dedent`
-      <|start_header_id|>${message.role}<|end_header_id|>
-
-      ${text}<|eot_id|>`;
+    formattedPrompt += `<|start_header_id|>${message.role}<|end_header_id|>\n\n${text}<|eot_id|>`;
   }
 
   formattedPrompt += '<|start_header_id|>assistant<|end_header_id|>';
@@ -1098,9 +1091,7 @@ export const formatPromptLlama4 = (messages: LlamaMessage[], modelName?: string)
 
   for (const message of messages) {
     const textContent = extractTextContent(message.content, modelName);
-    formattedPrompt += dedent`<|header_start|>${message.role}<|header_end|>
-
-${textContent}<|eot|>`;
+    formattedPrompt += `<|header_start|>${message.role}<|header_end|>\n\n${textContent}<|eot|>`;
   }
 
   // Add assistant header for completion
