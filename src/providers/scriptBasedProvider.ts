@@ -32,8 +32,10 @@ export function createScriptBasedProviderFactory(
 
       // Check file extension only if fileExtension is provided
       if (fileExtension && providerPath.startsWith('file://')) {
+        // Cloud configs resolve scripts from the working directory, not the config basePath.
+        const isCloudConfig = providerOptions?.config?.isCloudConfig === true;
         return matchesScriptFileExtension(localFilePath(providerPath), fileExtension, {
-          basePath: providerOptions?.config?.basePath,
+          basePath: isCloudConfig ? process.cwd() : providerOptions?.config?.basePath,
         });
       }
 
