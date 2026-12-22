@@ -49,8 +49,9 @@ function stringifyCell(cell: CellValue | null | undefined): string {
     return String(cell ?? '');
   }
   const [date, time] = cell.toISOString().slice(0, 19).split('T');
-  // A time without a date is on day zero of Excel's 1900 date system.
-  if (date === '1899-12-31') {
+  // A time without a date is on day zero of the workbook's date system, 1900 or 1904. The reader does
+  // not say which system that is, so midnight on 1904-01-01 stays a date.
+  if (date === '1899-12-31' || (date === '1904-01-01' && time !== '00:00:00')) {
     return time;
   }
   return time === '00:00:00' ? date : `${date}T${time}`;

@@ -49,6 +49,19 @@ it('writes dates and times as ISO text without a time zone', async () => {
   ]);
 });
 
+it('reads a time from a workbook with the 1904 date system', async () => {
+  read.mockResolvedValueOnce([
+    {
+      sheet: 'Cells',
+      data: [
+        ['time', 'date'],
+        [new Date('1904-01-01T06:00:00Z'), new Date('1904-01-01T00:00:00Z')],
+      ],
+    },
+  ]);
+  expect(await parseXlsxFile('file.xlsx')).toEqual([{ time: '06:00:00', date: '1904-01-01' }]);
+});
+
 it('preserves prototype-named headers as ordinary cells', async () => {
   read.mockResolvedValueOnce([
     {
