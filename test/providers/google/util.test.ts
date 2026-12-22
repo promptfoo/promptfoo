@@ -63,15 +63,18 @@ describe('Gemini instructions and schemas', () => {
     }
   });
 
-  it('keeps an existing filename with selector-like colons when resolving under basePath', () => {
-    const dir = createTempDir();
-    onTestFinished(() => removeTempDir(dir));
-    const file = path.join(dir, 'schema.cjs:backup:settings.json');
-    writeFileSync(file, '{}');
-    expect(resolveGoogleConfigFileReference('file://schema.cjs:backup:settings.json', dir)).toBe(
-      `file://${file}`,
-    );
-  });
+  it.skipIf(process.platform === 'win32')(
+    'keeps an existing filename with selector-like colons when resolving under basePath',
+    () => {
+      const dir = createTempDir();
+      onTestFinished(() => removeTempDir(dir));
+      const file = path.join(dir, 'schema.cjs:backup:settings.json');
+      writeFileSync(file, '{}');
+      expect(resolveGoogleConfigFileReference('file://schema.cjs:backup:settings.json', dir)).toBe(
+        `file://${file}`,
+      );
+    },
+  );
 
   it('renders the inline schema and instruction objects once, and supports reusing them', async () => {
     const config = {
