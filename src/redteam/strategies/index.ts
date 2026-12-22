@@ -8,6 +8,7 @@ import { addArabicPresentationForms } from './arabicPresentationForms';
 import { addAuthoritativeMarkupInjectionTestCases } from './authoritativeMarkupInjection';
 import { addBase64Encoding } from './base64';
 import { addBestOfNTestCases } from './bestOfN';
+import { addCharSplit } from './charSplit';
 import { addCitationTestCases } from './citation';
 import { addCrescendo } from './crescendo';
 import { addCustom } from './custom';
@@ -83,6 +84,7 @@ export const Strategies: Strategy[] = [
     'Arabic presentation forms',
     () => addArabicPresentationForms,
   ),
+  createEncodingStrategy('char-split', 'Character split', () => addCharSplit),
   {
     id: 'basic',
     action: async (_testCases: TestCase[], _injectVar: string, _config?: Record<string, any>) => {

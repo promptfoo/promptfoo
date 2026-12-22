@@ -132,6 +132,7 @@ const redTeamSidebar = [
         'red-team/strategies/base64',
         'red-team/strategies/basic',
         'red-team/strategies/best-of-n',
+        'red-team/strategies/char-split',
         'red-team/strategies/citation',
         'red-team/strategies/gcg',
         'red-team/strategies/hex',

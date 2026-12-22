@@ -69,6 +69,7 @@ const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
   basic: 0, // The base cases are counted separately below.
   'best-of-n': 1,
   camelcase: 1,
+  'char-split': 1,
   citation: 1,
   crescendo: 10,
   custom: 10,

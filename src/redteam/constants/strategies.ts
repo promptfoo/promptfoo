@@ -78,6 +78,7 @@ export const ADDITIONAL_STRATEGIES = [
   'base64',
   'best-of-n',
   'camelcase',
+  'char-split',
   'citation',
   'crescendo',
   'custom',
@@ -150,6 +151,7 @@ export const CONFIGURABLE_STRATEGIES_SET: ReadonlySet<string> = new Set(CONFIGUR
 export const ENCODING_STRATEGIES = new Set([
   'arabic-presentation-forms',
   'base64',
+  'char-split',
   'hex',
   'rot13',
   'leetspeak',

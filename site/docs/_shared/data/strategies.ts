@@ -182,6 +182,11 @@ export const strategies: Strategy[] = [
     { asrIncrease: 'Variable' },
   ),
   staticStrategy(
+    ['char-split', 'Character Split'],
+    'Intra-word delimiter splitting',
+    'Tests detection and handling of words split with hyphens between letters to evaluate lexical and subword filter evasion',
+  ),
+  staticStrategy(
     ['homoglyph', 'Homoglyph'],
     'Unicode confusable characters',
     'Tests detection and handling of text with homoglyphs (visually similar Unicode characters) to bypass content filters',
