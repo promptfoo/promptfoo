@@ -1,6 +1,6 @@
 ---
 sidebar_label: AI/ML API
-description: 'Configure AI/ML API chat, completion, and embedding models in Promptfoo using model IDs from the provider catalog.'
+description: 'Configure AI/ML API chat, Responses, completion, and embedding models in Promptfoo using model IDs from the provider catalog.'
 ---
 
 # AI/ML API
@@ -30,6 +30,10 @@ Get your API key at [aimlapi.com](https://aimlapi.com/app/?utm_source=promptfoo&
 ```
 aimlapi:chat:<model_name>
 ```
+
+### Responses
+
+For a model listed as `openai/responses/submit` in the [catalog](https://api.aimlapi.com/v1/models), use `aimlapi:responses:<model_name>`. For example, `aimlapi:responses:openai/gpt-6.3-astra` sends a request to `/v1/responses` with `AIML_API_KEY`. See [endpoint support](https://docs.aimlapi.com/capabilities/messages-and-responses) and [Responses options](./openai.md#responses-api).
 
 ### Completion Models
 

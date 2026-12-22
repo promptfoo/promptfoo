@@ -1,6 +1,7 @@
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
+import { OpenAiResponsesProvider } from './openai/responses';
 
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider, ProviderOptions } from '../types/index';
@@ -26,6 +27,15 @@ export function createAimlApiProvider(
     } as OpenAiCompletionOptions,
   };
 
+  if (type === 'responses') {
+    if (!modelName) {
+      throw new Error('Use aimlapi:responses:<model> with a model ID from the provider catalog.');
+    }
+    return new OpenAiResponsesProvider(modelName, {
+      ...openaiOptions,
+      id: options.id ?? providerPath,
+    });
+  }
   if (type === 'chat') {
     return new OpenAiChatCompletionProvider(modelName, openaiOptions);
   } else if (type === 'completion') {

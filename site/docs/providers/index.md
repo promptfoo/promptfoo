@@ -57,7 +57,7 @@ providers:
 | [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b`                                                          |
 | [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:gpt-5.2`                                                                                   |
 | [Cloudera](./cloudera.md)                               | Cloudera AI Inference Service                                    | `cloudera:llama-2-13b-chat`                                                                                           |
-| [CometAPI](./cometapi.md)                               | 500+ AI models from multiple providers via unified API           | `cometapi:chat:gpt-6-luna` or `cometapi:image:gpt-image-2.6-flare`                                                    |
+| [CometAPI](./cometapi.md)                               | OpenAI-compatible text and image models                          | `cometapi:responses:gpt-6.3-astra` or `cometapi:image:gpt-image-2.6-sunburst`                                         |
 | [Cohere](./cohere.md)                                   | Cohere chat, embeddings, and audio transcription                 | `cohere:command-a-03-2025`, `cohere:transcription`                                                                    |
 | [Databricks](./databricks.md)                           | Databricks Foundation Model APIs                                 | `databricks:databricks-meta-llama-3-3-70b-instruct`                                                                   |
 | [DeepSeek](./deepseek.md)                               | DeepSeek's language models                                       | `deepseek:deepseek-flash`                                                                                             |
@@ -126,7 +126,11 @@ providers:
 
 ## Provider Syntax
 
-Providers are specified using various syntax options:
+Pick an ID from your endpoint's model list. Check the region, supported inputs and API before using an example. A router may require a publisher prefix, while a private endpoint may require a deployment name.
+
+For a new OpenAI-compatible model, select [Chat Completions or Responses](./openai.md). Use `omitDefaults: true` if the endpoint rejects default sampling or token limits. Set a supported output limit explicitly and run a small eval before changing a saved comparison.
+
+Common formats include the following.
 
 1. Simple string format:
 
