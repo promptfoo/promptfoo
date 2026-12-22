@@ -87,6 +87,11 @@ export class PythonProvider implements ApiProvider {
     return `python:${this.scriptPath}:${this.functionName || 'default'}`;
   }
 
+  getFingerprintConfig() {
+    // initialize() replaces file references in this.config. Use the declared config for every row.
+    return this.options?.config;
+  }
+
   /**
    * Resolve configuration file references and start the worker pool.
    */

@@ -781,6 +781,22 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     );
   }
 
+  private getEnvTemperature(): number | undefined {
+    return parseEnvFloat(this.env?.ANTHROPIC_TEMPERATURE ?? getEnvString('ANTHROPIC_TEMPERATURE'));
+  }
+
+  override getFingerprintConfig() {
+    // Resolve sampling as callApi() does, because the temperature can come from the environment.
+    const { sampling } = resolveClaudeSamplingParams(this.config, {
+      thinkingEnabled: isClaudeThinkingEnabled(this.config.thinking),
+      samplingParamsDeprecated: isSamplingParamsDeprecatedClaudeModel(this.modelName, {
+        allowGenerationFallback: this.allowsClaudeGenerationFallback(),
+      }),
+      defaultTemperature: this.getEnvTemperature() ?? 0,
+    });
+    return { ...super.getFingerprintConfig(), ...sampling };
+  }
+
   /**
    * Reconcile a requested thinking config with what the target model actually accepts, and
    * report whether the request will end up thinking.
@@ -1019,9 +1035,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       }
     }
 
-    const envTemperature = parseEnvFloat(
-      this.env?.ANTHROPIC_TEMPERATURE ?? getEnvString('ANTHROPIC_TEMPERATURE'),
-    );
+    const envTemperature = this.getEnvTemperature();
     // The rules Claude enforces for temperature, top_p, top_k, and thinking live in one helper
     // shared with the Vertex and Bedrock paths.
     const { sampling, warnings: samplingWarnings } = resolveClaudeSamplingParams(config, {

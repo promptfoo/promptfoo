@@ -11,6 +11,7 @@ import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { AnthropicCompletionProvider } from '../../src/providers/anthropic/completion';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import { AzureAssistantProvider } from '../../src/providers/azure/assistant';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
@@ -31,8 +32,11 @@ import { OpenAiRealtimeProvider } from '../../src/providers/openai/realtime';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
 import { OpenClawToolInvokeProvider } from '../../src/providers/openclaw/tools';
+import { PythonProvider } from '../../src/providers/pythonCompletion';
+import { RubyProvider } from '../../src/providers/rubyCompletion';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { SequenceProvider } from '../../src/providers/sequence';
+import { PythonWorkerPool } from '../../src/python/workerPool';
 import {
   type ApiProvider,
   type EvaluateResult,
@@ -281,6 +285,20 @@ describe('createSarifLog', () => {
         }),
     ],
     [
+      'Anthropic temperature',
+      (model: string) =>
+        new AnthropicMessagesProvider('claude-sonnet-4-5', {
+          env: { ANTHROPIC_TEMPERATURE: model === 'private-a' ? '0.1' : '0.9' },
+        }),
+    ],
+    [
+      'Anthropic completion temperature',
+      (model: string) =>
+        new AnthropicCompletionProvider('claude-2.1', {
+          env: { ANTHROPIC_TEMPERATURE: model === 'private-a' ? '0.1' : '0.9' },
+        }),
+    ],
+    [
       'Bedrock region',
       (model: string) =>
         new AwsBedrockCompletionProvider('amazon.nova-lite-v1:0', { env: { AWS_REGION: model } }),
@@ -461,6 +479,57 @@ describe('createSarifLog', () => {
       expect(await fingerprint([current, async () => 'other'])).not.toBe(original);
     },
   );
+
+  it.each([
+    ['Python', PythonProvider],
+    ['Ruby', RubyProvider],
+  ])('identifies a %s target before and after it loads its config files', async (_, Provider) => {
+    using _pool = vi.spyOn(PythonWorkerPool.prototype, 'initialize').mockResolvedValue();
+    const basePath = createTempDir();
+    onTestFinished(() => removeTempDir(basePath));
+    fs.writeFileSync(path.join(basePath, 'settings.json'), '{"mode":"loaded"}');
+    const provider = new Provider('provider.script', {
+      config: { basePath, settings: 'file://settings.json' },
+    });
+    provider.callApi = async () => {
+      await provider.initialize();
+      return { output: 'actual' };
+    };
+    const record = new Eval({});
+    for (const rowTarget of [false, false, true, true]) {
+      const [row] = await runEval({
+        provider,
+        prompt: privateRow.prompt,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        delay: 0,
+        isRedteam: false,
+        test: {
+          assert: [{ type: 'equals', value: 'expected' }],
+          ...(rowTarget && { provider }),
+        },
+      });
+      await record.addResult(row);
+    }
+    expect(provider.config).toMatchObject({ settings: { mode: 'loaded' } });
+    const rows = (await createSarifLog(record)).runs[0].results;
+    const hashes = rows.map((row) => row.partialFingerprints.promptfooResultHash);
+    expect(hashes[1]).toBe(hashes[0]);
+    expect(hashes[3]).toBe(hashes[2]);
+  });
+
+  it('identifies the default Anthropic temperature', () => {
+    const config = (options: ConstructorParameters<typeof AnthropicMessagesProvider>[1]) =>
+      new AnthropicMessagesProvider('claude-sonnet-4-5', options).getFingerprintConfig();
+    const env = { ANTHROPIC_TEMPERATURE: '0.9' };
+    expect(config({ env: { ANTHROPIC_TEMPERATURE: '0' } })).toEqual(
+      config({ config: { temperature: 0 }, env }),
+    );
+    expect(
+      config({ config: { thinking: { type: 'enabled', budget_tokens: 1024 } }, env }),
+    ).not.toHaveProperty('temperature');
+  });
 
   it.each(['vars', 'authored history', 'explicit history'])(
     'identifies file references relative to the suite in %s',

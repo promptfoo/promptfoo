@@ -78,6 +78,11 @@ export class RubyProvider implements ApiProvider {
     this.id = () => options?.id ?? `ruby:${this.scriptPath}:${this.functionName || 'default'}`;
   }
 
+  getFingerprintConfig() {
+    // initialize() replaces file references in this.config. Use the declared config for every row.
+    return this.options?.config;
+  }
+
   /**
    * Process any file:// references in the configuration
    * This should be called after initialization

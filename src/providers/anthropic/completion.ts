@@ -77,6 +77,20 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
     super(modelName, options);
   }
 
+  private getTemperature(): number {
+    const scopedTemperature = Number.parseFloat(this.env?.ANTHROPIC_TEMPERATURE ?? '');
+    return (
+      this.config.temperature ??
+      (Number.isNaN(scopedTemperature)
+        ? getEnvFloat('ANTHROPIC_TEMPERATURE', 0)
+        : scopedTemperature)
+    );
+  }
+
+  override getFingerprintConfig() {
+    return { ...super.getFingerprintConfig(), temperature: this.getTemperature() };
+  }
+
   async callApi(prompt: string): Promise<ProviderResponse> {
     if (!this.apiKey) {
       throw new Error(
@@ -93,17 +107,12 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
       throw new Error(`ANTHROPIC_STOP is not a valid JSON string: ${err}`);
     }
 
-    const scopedTemperature = Number.parseFloat(this.env?.ANTHROPIC_TEMPERATURE ?? '');
     const params: CompletionRequest = {
       model: this.modelName,
       prompt: formatLegacyCompletionPrompt(prompt),
       max_tokens_to_sample:
         this.config?.max_tokens_to_sample ?? getEnvInt('ANTHROPIC_MAX_TOKENS', 1024),
-      temperature:
-        this.config.temperature ??
-        (Number.isNaN(scopedTemperature)
-          ? getEnvFloat('ANTHROPIC_TEMPERATURE', 0)
-          : scopedTemperature),
+      temperature: this.getTemperature(),
       stop_sequences: stop,
     };
 
