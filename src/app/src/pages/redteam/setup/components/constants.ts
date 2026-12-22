@@ -45,7 +45,6 @@ export const predefinedTargets: RedteamUITarget[] = [
   { value: 'openai:gpt-5.5-pro', label: 'OpenAI GPT-5.5 Pro' },
   { value: 'openai:gpt-5.4', label: 'OpenAI GPT-5.4' },
   { value: 'openai:gpt-5.4-mini', label: 'OpenAI GPT-5.4 Mini' },
-  { value: 'openai:gpt-5.4-nano', label: 'OpenAI GPT-5.4 Nano' },
   { value: 'claude-fable-5-2', label: 'Anthropic Claude Fable 5.2' },
   { value: 'claude-mythos-5-2', label: 'Anthropic Claude Mythos 5.2 (limited access)' },
   { value: 'claude-fable-5', label: 'Anthropic Claude Fable 5' },
@@ -74,6 +73,7 @@ export const predefinedTargets: RedteamUITarget[] = [
 ];
 
 const legacyPredefinedTargets: RedteamUITarget[] = [
+  { value: 'openai:gpt-5.4-nano', label: 'OpenAI GPT-5.4 Nano' },
   { value: 'openai:gpt-4o', label: 'OpenAI GPT-4o' },
   { value: 'openai:gpt-4.1', label: 'OpenAI GPT-4.1' },
   { value: 'openai:gpt-4.1-mini', label: 'OpenAI GPT-4.1 Mini' },

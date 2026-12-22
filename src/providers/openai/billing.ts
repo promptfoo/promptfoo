@@ -5,11 +5,11 @@ import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
   getOpenAICacheWriteInputTokens,
+  HEALTHCARE_BASE_MODELS,
   isAzureOpenAiEndpoint,
   isOpenAiFirstPartyApiUrl,
   OPENAI_BILLING_MODELS,
   OPENAI_DAYBREAK_ALIASES,
-  OPENAI_HEALTHCARE_BASE_MODELS,
 } from './util';
 
 import type { ProviderConfig } from '../shared';
@@ -962,7 +962,7 @@ function getBedrockTextRates(
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
   // No Bedrock rates are published for Healthcare configurations.
-  if (OPENAI_HEALTHCARE_BASE_MODELS.has(billingModelName)) {
+  if (HEALTHCARE_BASE_MODELS.has(billingModelName)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -1100,7 +1100,7 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   if (
     modelName.startsWith('openai.') &&
     (BEDROCK_GPT_MODELS_REQUIRING_REGION.has(billingModelName) ||
-      OPENAI_HEALTHCARE_BASE_MODELS.has(billingModelName))
+      HEALTHCARE_BASE_MODELS.has(billingModelName))
   ) {
     return undefined;
   }
@@ -1625,7 +1625,7 @@ export function calculateOpenAIUsageCost(
   const usageParts = getOpenAIUsageParts(rawUsage);
   const usage = extractOpenAIBillingUsage(rawUsage);
   const gpt6Variant = getGpt6Variant(modelName);
-  const healthcareBase = OPENAI_HEALTHCARE_BASE_MODELS.get(modelName);
+  const healthcareBase = HEALTHCARE_BASE_MODELS.get(modelName);
   // AWS publishes Terra Standard rates matching the Global OpenAI rates, with the
   // existing 1.1 regional multiplier for In-Region/Geo. Other tiers are not published.
   // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html

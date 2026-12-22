@@ -8,7 +8,7 @@ import {
 import {
   getOpenAICompletionTokenDetails,
   getTokenUsage,
-  OPENAI_HEALTHCARE_BASE_MODELS,
+  HEALTHCARE_BASE_MODELS,
 } from '../../../src/providers/openai/util';
 
 function catalogCost(
@@ -1011,22 +1011,23 @@ describe('mixed cache lifetimes', () => {
     },
   );
 
-  it.each([
-    'gpt-6.2-astra',
-    'gpt-6.2-sol',
-    'gpt-6.3-astra',
-    ...OPENAI_HEALTHCARE_BASE_MODELS.keys(),
-  ])('requires explicit prices for unpublished %s rates', (model) => {
-    for (const options of [
-      { serviceTier: 'flex' },
-      { apiUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1' },
-      { provider: 'bedrock' },
-      { provider: 'azure' },
-    ]) {
-      expect(catalogCost(model, mixedCache, options)).toBeUndefined();
-      expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, options)).toBeCloseTo(0.006, 10);
-    }
-  });
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', ...HEALTHCARE_BASE_MODELS.keys()])(
+    'requires explicit prices for unpublished %s rates',
+    (model) => {
+      for (const options of [
+        { serviceTier: 'flex' },
+        { apiUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1' },
+        { provider: 'bedrock' },
+        { provider: 'azure' },
+      ]) {
+        expect(catalogCost(model, mixedCache, options)).toBeUndefined();
+        expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, options)).toBeCloseTo(
+          0.006,
+          10,
+        );
+      }
+    },
+  );
 
   it.each([
     [272_000, 0.27995, 0.821],

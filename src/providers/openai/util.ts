@@ -16,7 +16,7 @@ import type { ProviderConfig } from '../shared';
 export const GPT_LONG_CONTEXT_THRESHOLD = 272_000;
 
 // Healthcare configurations share their base models' Standard text rates.
-export const OPENAI_HEALTHCARE_BASE_MODELS = new Map(
+export const HEALTHCARE_BASE_MODELS = new Map(
   [
     'gpt-6.3-astra',
     'gpt-6.2-astra',
@@ -906,7 +906,7 @@ export function assertOpenAiApiModel(
 }
 
 const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
-  ...Array.from(OPENAI_HEALTHCARE_BASE_MODELS, ([id, baseModel]) => ({
+  ...Array.from(HEALTHCARE_BASE_MODELS, ([id, baseModel]) => ({
     id,
     cost: OPENAI_CHAT_AND_RETIRED_MODELS.find((model) => model.id === baseModel)?.cost,
   })),
