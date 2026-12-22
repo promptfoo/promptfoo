@@ -48,6 +48,10 @@ export class AzureRealtimeProvider extends AzureGenericProvider {
   private nextStatelessProviderId = 0;
   private registeredForShutdown = false;
 
+  protected override getFingerprintOperation() {
+    return 'realtime';
+  }
+
   constructor(deploymentName: string, options: ProviderOptions = {}) {
     super(deploymentName, options);
   }

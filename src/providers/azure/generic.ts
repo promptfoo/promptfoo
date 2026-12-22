@@ -248,12 +248,18 @@ Please choose one of the following options:
     return getAzureApiBaseUrl(this);
   }
 
+  /** API operation for adapters that share a provider ID. */
+  protected getFingerprintOperation(): string | undefined {
+    return undefined;
+  }
+
   getFingerprintConfig() {
     // The endpoint can come from the environment. Never include the environment itself.
     const apiBaseUrl = this.getApiBaseUrl();
     return {
       ...this.config,
       deploymentName: this.deploymentName,
+      operation: this.getFingerprintOperation(),
       ...(apiBaseUrl && { apiBaseUrl }),
     };
   }

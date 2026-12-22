@@ -38,6 +38,10 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
       : super.getBillingModelName(config);
   }
 
+  protected override getFingerprintOperation() {
+    return 'completion';
+  }
+
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<OpenAiCompletionOptions>, 'config' | 'id' | 'env'> = {},

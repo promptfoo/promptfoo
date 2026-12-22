@@ -15,6 +15,10 @@ import type {
 } from '../../types/index';
 
 export class AzureCompletionProvider extends AzureGenericProvider {
+  protected override getFingerprintOperation() {
+    return 'completion';
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,

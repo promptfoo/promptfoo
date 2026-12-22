@@ -81,6 +81,11 @@ export class OpenAiGenericProvider implements ApiProvider {
     return {};
   }
 
+  /** API operation for adapters that share a provider ID. */
+  protected getFingerprintOperation(): string | undefined {
+    return undefined;
+  }
+
   getFingerprintConfig() {
     // Resolve target settings with request precedence. Never include the environment itself.
     const apiBaseUrl = this.getApiUrl();
@@ -90,6 +95,7 @@ export class OpenAiGenericProvider implements ApiProvider {
     return {
       ...this.config,
       modelName: this.modelName,
+      operation: this.getFingerprintOperation(),
       ...(apiBaseUrl !== this.getApiUrlDefault() && { apiBaseUrl }),
       ...(organization && { organization }),
     };

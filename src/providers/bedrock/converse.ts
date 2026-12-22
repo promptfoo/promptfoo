@@ -776,6 +776,10 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     }
   }
 
+  override getFingerprintConfig() {
+    return { ...super.getFingerprintConfig(), operation: 'converse' };
+  }
+
   id(): string {
     return `bedrock:converse:${this.modelName}`;
   }

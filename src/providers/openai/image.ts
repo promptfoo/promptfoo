@@ -957,6 +957,10 @@ export async function processApiResponse(
 export class OpenAiImageProvider extends OpenAiGenericProvider {
   config: OpenAiImageOptions;
 
+  protected override getFingerprintOperation() {
+    return 'image';
+  }
+
   constructor(
     modelName: string,
     options: { config?: OpenAiImageOptions; id?: string; env?: EnvOverrides } = {},

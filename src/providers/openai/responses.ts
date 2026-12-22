@@ -916,6 +916,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
   private readonly preserveChatDefaults: boolean;
   private chatFallback?: OpenAiChatCompletionProvider;
 
+  protected override getFingerprintOperation() {
+    return 'responses';
+  }
+
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<OpenAiResponsesConfig>, 'config' | 'id' | 'env'> & {

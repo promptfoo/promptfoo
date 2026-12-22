@@ -481,6 +481,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     return 'inf';
   }
 
+  protected override getFingerprintOperation() {
+    return 'realtime';
+  }
+
   constructor(
     modelName: string,
     options: { config?: OpenAiRealtimeOptions; id?: string; env?: EnvOverrides } = {},

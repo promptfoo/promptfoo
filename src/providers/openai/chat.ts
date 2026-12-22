@@ -360,6 +360,10 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   private lastInitializationWaitCancelled = false;
   private loadedFunctionCallbacks: Record<string, Function> = {};
 
+  protected override getFingerprintOperation() {
+    return 'chat';
+  }
+
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<OpenAiChatConfig>, 'config' | 'id' | 'env'> & {

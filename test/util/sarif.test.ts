@@ -12,19 +12,29 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
+import { AzureAssistantProvider } from '../../src/providers/azure/assistant';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
+import { AzureCompletionProvider } from '../../src/providers/azure/completion';
 import { AzureFoundryAgentProvider } from '../../src/providers/azure/foundry-agent';
+import { AzureRealtimeProvider } from '../../src/providers/azure/realtime';
+import { AzureResponsesProvider } from '../../src/providers/azure/responses';
+import { AwsBedrockConverseProvider } from '../../src/providers/bedrock/converse';
+import { AwsBedrockCompletionProvider } from '../../src/providers/bedrock/index';
 import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { HttpProvider } from '../../src/providers/http';
 import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { OpenAiCompletionProvider } from '../../src/providers/openai/completion';
+import { OpenAiImageProvider } from '../../src/providers/openai/image';
 import { OpenAiRealtimeProvider } from '../../src/providers/openai/realtime';
+import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
 import { OpenClawToolInvokeProvider } from '../../src/providers/openclaw/tools';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { SequenceProvider } from '../../src/providers/sequence';
 import {
+  type ApiProvider,
   type EvaluateResult,
   type EvaluateSummaryV2,
   ResultFailureReason,
@@ -271,6 +281,16 @@ describe('createSarifLog', () => {
         }),
     ],
     [
+      'Bedrock region',
+      (model: string) =>
+        new AwsBedrockCompletionProvider('amazon.nova-lite-v1:0', { env: { AWS_REGION: model } }),
+    ],
+    [
+      'Bedrock Converse region',
+      (model: string) =>
+        new AwsBedrockConverseProvider('amazon.nova-lite-v1:0', { env: { AWS_REGION: model } }),
+    ],
+    [
       'Azure endpoint',
       (model: string, index: number) =>
         new AzureChatCompletionProvider('gpt-4.1', {
@@ -350,6 +370,58 @@ describe('createSarifLog', () => {
       expect(hashes[0]).not.toBe(hashes[1]);
       expect(JSON.stringify(log)).not.toContain('private-');
     });
+  });
+
+  it.each<[string, ApiProvider[]]>([
+    [
+      'OpenAI',
+      [
+        OpenAiChatCompletionProvider,
+        OpenAiCompletionProvider,
+        OpenAiResponsesProvider,
+        OpenAiRealtimeProvider,
+        OpenAiImageProvider,
+      ].map((Provider) => new Provider('shared-model', { config: { apiKey: 'key' } })),
+    ],
+    [
+      'Azure',
+      [
+        AzureChatCompletionProvider,
+        AzureCompletionProvider,
+        AzureResponsesProvider,
+        AzureRealtimeProvider,
+        AzureAssistantProvider,
+      ].map(
+        (Provider) =>
+          new Provider('shared-model', { config: { apiKey: 'key', apiHost: 'azure.example' } }),
+      ),
+    ],
+    [
+      'Bedrock',
+      [AwsBedrockCompletionProvider, AwsBedrockConverseProvider].map(
+        (Provider) => new Provider('amazon.nova-lite-v1:0', { id: 'app' }),
+      ),
+    ],
+  ])('identifies %s API operations that share a model and provider ID', async (_, providers) => {
+    expect(new Set(providers.map((provider) => provider.id())).size).toBe(1);
+    const record = new Eval({});
+    for (const provider of providers) {
+      provider.callApi = async () => ({ output: 'actual' });
+      const [row] = await runEval({
+        provider,
+        prompt: privateRow.prompt,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        delay: 0,
+        isRedteam: false,
+        test: { assert: [{ type: 'equals', value: 'expected' }] },
+      });
+      await record.addResult(row);
+    }
+    const rows = (await createSarifLog(record)).runs[0].results;
+    const hashes = rows.map((row) => row.partialFingerprints.promptfooResultHash);
+    expect(new Set(hashes).size).toBe(providers.length);
   });
 
   it.each([false, true])(
