@@ -299,6 +299,40 @@ tests:
 - **Maximum size**: 20MB per image
 - **Resolution**: Up to 2048x2048 pixels optimal
 
+### Audio transcription
+
+For recorded speech, use the [multipart HTTP provider](./http.md#sending-multipartform-data) with Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions). The `mistral:` chat route does not upload audio files.
+
+This eval uploads `sample.wav` from the config directory once per model and grades the returned text. Choose [transcription models](https://docs.mistral.ai/models) available to your account and replace the expected phrase with one from your recording.
+
+```yaml
+prompts:
+  - voxtral-mini-transcribe-3-1
+  - voxtral-small-transcribe-3-1
+providers:
+  - id: http
+    config:
+      url: https://api.mistral.ai/v1/audio/transcriptions
+      headers:
+        Authorization: 'Bearer {{env.MISTRAL_API_KEY}}'
+      multipart:
+        parts:
+          - kind: field
+            name: model
+            value: '{{prompt}}'
+          - kind: file
+            name: file
+            contentType: audio/wav
+            source:
+              type: path
+              path: file://sample.wav
+      transformResponse: json.text
+tests:
+  - assert:
+      - type: icontains
+        value: good morning
+```
+
 ## Function Calling & Tool Use
 
 Mistral models support advanced function calling for building AI agents and tools:
