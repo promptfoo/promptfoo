@@ -118,6 +118,15 @@ describe('METEOR matching', () => {
     expect(result.score).toBe(101 / 128);
   });
 
+  it.each(['。', '．', '.。．'])('strips trailing full stops %s in either text', async (suffix) => {
+    const sentence = '北京 今天 下雨';
+    // Three exact matches in one chunk give F-mean 1 with a fragmentation penalty of 1/54.
+    expect((await score(sentence + suffix, sentence)).score).toBeCloseTo(53 / 54, 12);
+    expect((await score(sentence, sentence + suffix)).score).toBeCloseTo(53 / 54, 12);
+    // A full stop inside a word stays.
+    expect((await score('北京。今天下雨', '北京今天下雨')).score).toBe(0);
+  });
+
   it('inverts the computed score and threshold result', async () => {
     const result = await score('cat dog', 'cat dog bird', { inverse: true, threshold: 0.7 });
 

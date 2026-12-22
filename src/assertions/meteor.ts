@@ -246,6 +246,16 @@ async function calculateSingleMeteorScore(
   return (1 - penalty) * fmean;
 }
 
+// Strip ASCII (.), ideographic (。) and fullwidth (．) full stops from the end of a word, as GLEU
+// does, so that a sentence that ends in 。 still matches its reference.
+function stripTrailingFullStops(word: string): string {
+  let end = word.length;
+  while (end > 0 && '.。．'.includes(word[end - 1])) {
+    end--;
+  }
+  return word.slice(0, end);
+}
+
 async function calculateMeteorScore(
   candidate: string,
   references: string[],
@@ -260,8 +270,8 @@ async function calculateMeteorScore(
   const scores = await Promise.all(
     references.map((reference) =>
       calculateSingleMeteorScore(
-        reference.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
-        candidate.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
+        reference.split(/\s+/).map(stripTrailingFullStops),
+        candidate.split(/\s+/).map(stripTrailingFullStops),
         alpha,
         beta,
         gamma,
