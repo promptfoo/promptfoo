@@ -129,6 +129,7 @@ const redTeamSidebar = [
     items: [
       category('Single-Turn', [
         'red-team/strategies/arabic-presentation-forms',
+        'red-team/strategies/zero-width',
         'red-team/strategies/base64',
         'red-team/strategies/basic',
         'red-team/strategies/best-of-n',
