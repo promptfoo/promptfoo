@@ -977,6 +977,8 @@ and Sonnet 5.5 Messages IDs also work on Mantle in GovCloud West. The [Haiku](ht
 and [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
 model cards list available profiles and in-region endpoints.
 
+For in-region Runtime Messages, use a bare model ID such as `bedrock:messages:anthropic.claude-sonnet-5-5` and set `config.region` to `eu-west-2` for any of the three models or `ap-northeast-2` for Opus. Regional profiles also include `in.anthropic.claude-haiku-5-5`, `ca.anthropic.claude-sonnet-5-5`, and `jp.anthropic.claude-sonnet-5-5`.
+
 Promptfoo omits unsupported sampling parameters and converts manual thinking
 budgets to adaptive thinking for these models. Haiku accepts disabled thinking at
 effort `high` or below. For Sonnet, promptfoo converts disabled thinking to
