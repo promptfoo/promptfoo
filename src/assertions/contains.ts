@@ -24,10 +24,14 @@ function handleContainsValue(
   let value = valueFromScript ?? renderedValue;
   const normalization = mode === 'single' && !ignoreCase ? assertion.normalizeUnicode : undefined;
   const normalizedOutput = normalizeForComparison(outputString, normalization);
-  const includes = (item: unknown) =>
-    ignoreCase
-      ? outputString.toLowerCase().includes(String(item).toLowerCase())
-      : normalizedOutput.includes(normalizeForComparison(String(item), normalization));
+  let lowercaseOutput: string | undefined;
+  const includes = (item: unknown) => {
+    if (ignoreCase) {
+      lowercaseOutput ??= outputString.toLowerCase();
+      return lowercaseOutput.includes(String(item).toLowerCase());
+    }
+    return normalizedOutput.includes(normalizeForComparison(String(item), normalization));
+  };
   let matches: boolean;
   let expectation: () => string;
   if (mode === 'single') {
