@@ -390,6 +390,18 @@ const GENERIC_BINARY_CONTENT_TYPES = new Set([
   'binary/octet-stream',
 ]);
 
+// Best-effort body cancellation: a body that is already closed or errored
+// has nothing left to stop, so a failed cancel must not mask the real error.
+async function cancelBody(
+  body: { cancel: () => Promise<void> } | null | undefined,
+): Promise<void> {
+  try {
+    await body?.cancel();
+  } catch {
+    // Already closed or errored.
+  }
+}
+
 async function downloadImage(
   url: string,
   signal: AbortSignal,
@@ -421,7 +433,7 @@ async function downloadImage(
     }
     // Cancel the redirect body so the connection is not left streaming
     // after this call has moved on (or given up).
-    await response.body?.cancel().catch(() => undefined);
+    await cancelBody(response.body);
     if (redirects >= 5) {
       throw new Error('ImagineArt image download redirected too many times');
     }
@@ -430,7 +442,7 @@ async function downloadImage(
   if (!response.ok) {
     // Same for error bodies: an unfinished stream must not keep
     // transferring after the provider call has already failed.
-    await response.body?.cancel().catch(() => undefined);
+    await cancelBody(response.body);
     throw new Error(`ImagineArt image download failed (${response.status})`);
   }
   const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
@@ -442,12 +454,12 @@ async function downloadImage(
         ? IMAGE_MIME_BY_EXTENSION[extension]
         : undefined;
   if (!mimeType) {
-    await response.body?.cancel().catch(() => undefined);
+    await cancelBody(response.body);
     throw new Error('ImagineArt image download did not return an image');
   }
   const declaredBytes = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMAGE_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
+    await cancelBody(response.body);
     throw new Error('ImagineArt image exceeds the 20 MiB grading limit');
   }
   if (!response.body) {
@@ -467,7 +479,7 @@ async function downloadImage(
       }
       totalBytes += value.byteLength;
       if (totalBytes > MAX_IMAGE_BYTES) {
-        await reader.cancel().catch(() => undefined);
+        await cancelBody(reader);
         throw new Error('ImagineArt image exceeds the 20 MiB grading limit');
       }
       chunks.push(value);

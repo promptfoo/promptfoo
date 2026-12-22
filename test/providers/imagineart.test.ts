@@ -100,6 +100,20 @@ it('submits an image job, polls until completed, and returns a link plus structu
   }
 });
 
+it('exposes provider identity and key requirement', () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    id: 'custom-id',
+    config: { apiKey: 'explicit' },
+  });
+  expect(provider.id()).toBe('custom-id');
+  expect(provider.toString()).toBe('[ImagineArt Image Provider imagineart-2.0]');
+  expect(provider.getApiKey()).toBe('explicit');
+  expect(provider.requiresApiKey()).toBe(true);
+
+  const video = new ImagineArtProvider('video', 'happy-wan');
+  expect(video.toString()).toBe('[ImagineArt Video Provider happy-wan]');
+});
+
 it('submits a video job with video-only inputs', async () => {
   const provider = new ImagineArtProvider('video', 'happy-wan', {
     config: {
@@ -462,6 +476,9 @@ it('cancels an unsuccessful image response body before failing', async () => {
   const body = new ReadableStream<Uint8Array>({
     cancel() {
       cancelled = true;
+      // A body that is already errored rejects cancellation; that must not
+      // mask the download error itself.
+      return Promise.reject(new Error('already closed'));
     },
   });
   fetch.mockResolvedValueOnce(new Response(body, { status: 410 }));
