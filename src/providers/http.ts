@@ -1704,6 +1704,12 @@ export class HttpProvider implements ApiProvider {
         .filter(([, value]) => typeof value === 'function')
         .map(([key]) => [key, options.config[key]]),
     );
+    if (typeof this.config.session?.responseParser === 'function') {
+      this.#fingerprintCallbacks.session = {
+        ...this.config.session,
+        responseParser: options.config.session.responseParser,
+      };
+    }
     validateMultipartConfig(this.config);
     if (!this.config.tokenEstimation && cliState.config?.redteam) {
       this.config.tokenEstimation = { enabled: true, multiplier: 1.3 };

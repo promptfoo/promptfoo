@@ -228,6 +228,22 @@ describe('createSarifLog', () => {
         }),
     ],
     [
+      'HTTP session callback',
+      (model: string) =>
+        new HttpProvider('https://agent.example/api', {
+          config: {
+            body: { session: '{{sessionId}}' },
+            session: {
+              url: 'https://agent.example/session',
+              responseParser:
+                model === 'private-a'
+                  ? ({ body }: { body: { first: string } }) => body.first
+                  : ({ body }: { body: { second: string } }) => body.second,
+            },
+          },
+        }),
+    ],
+    [
       'exec',
       (model: string, index: number) =>
         new ScriptCompletionProvider('node script.js', {
