@@ -89,6 +89,11 @@ export class AI21ChatCompletionProvider implements ApiProvider {
     this.config = config || {};
   }
 
+  // The endpoint can come from the environment, which the stored config does not contain.
+  getFingerprintConfig() {
+    return { ...this.config, modelName: this.modelName, apiBaseUrl: this.getApiUrl() };
+  }
+
   id(): string {
     return `ai21:${this.modelName}`;
   }

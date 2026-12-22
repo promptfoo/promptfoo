@@ -541,6 +541,15 @@ export class OllamaCompletionProvider implements ApiProvider {
     this.config = config || {};
   }
 
+  // The endpoint can come from the environment, which the stored config does not contain.
+  getFingerprintConfig() {
+    return {
+      ...this.config,
+      modelName: this.modelName,
+      apiBaseUrl: getOllamaApiUrl(this.env, 'generate'),
+    };
+  }
+
   id(): string {
     return `ollama:completion:${this.modelName}`;
   }
@@ -667,6 +676,15 @@ export class OllamaChatProvider implements ApiProvider {
     this.modelName = modelName;
     this.id = id ? () => id : this.id;
     this.config = config || {};
+  }
+
+  // The endpoint can come from the environment, which the stored config does not contain.
+  getFingerprintConfig() {
+    return {
+      ...this.config,
+      modelName: this.modelName,
+      apiBaseUrl: getOllamaApiUrl(this.env, 'chat'),
+    };
   }
 
   id(): string {

@@ -220,6 +220,7 @@ export class XAIVoiceProvider implements ApiProvider {
     return {
       ...this.config,
       modelName: this.modelName,
+      apiBaseUrl: this.getApiUrl(),
       ...(typeof promptHandler === 'function' && { functionCallHandler: promptHandler }),
     };
   }

@@ -11,6 +11,7 @@ import { runEval } from '../../src/evaluator/runEval';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
+import { AI21ChatCompletionProvider } from '../../src/providers/ai21';
 import { AnthropicCompletionProvider } from '../../src/providers/anthropic/completion';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import { AzureAssistantProvider } from '../../src/providers/azure/assistant';
@@ -27,7 +28,10 @@ import * as voiceDesign from '../../src/providers/elevenlabs/tts/voice-design';
 import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { HttpProvider } from '../../src/providers/http';
-import { OllamaChatProvider } from '../../src/providers/ollama';
+import { LlamaProvider } from '../../src/providers/llama';
+import { LocalAiChatProvider } from '../../src/providers/localai';
+import { MistralChatCompletionProvider } from '../../src/providers/mistral';
+import { OllamaChatProvider, OllamaCompletionProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiCompletionProvider } from '../../src/providers/openai/completion';
 import { OpenAiImageProvider } from '../../src/providers/openai/image';
@@ -271,6 +275,26 @@ describe('createSarifLog', () => {
           id: 'ollama:chat:llama3.1',
         }),
     ],
+    ...(
+      [
+        ['OLLAMA_BASE_URL', (env) => new OllamaChatProvider('llama3.1', { env })],
+        ['OLLAMA_BASE_URL', (env) => new OllamaCompletionProvider('llama3.1', { env })],
+        ['LOCALAI_BASE_URL', (env) => new LocalAiChatProvider('llama3.1', { env })],
+        ['LLAMA_BASE_URL', (env) => new LlamaProvider('llama3.1', { env })],
+        ['AI21_API_BASE_URL', (env) => new AI21ChatCompletionProvider('jamba-mini', { env })],
+        [
+          'MISTRAL_API_BASE_URL',
+          (env) => new MistralChatCompletionProvider('mistral-tiny', { env }),
+        ],
+        ['XAI_API_BASE_URL', (env) => new XAIVoiceProvider('grok-voice', { env })],
+      ] as [string, (env: Record<string, string>) => ApiProvider][]
+    ).map(
+      ([name, create]) =>
+        [
+          `${create({}).id()} endpoint from ${name}`,
+          (model: string) => create({ [name]: `https://${model}.example/v1` }),
+        ] as const,
+    ),
     [
       'Anthropic gateway',
       (model: string) =>
@@ -506,6 +530,29 @@ describe('createSarifLog', () => {
       expect(await fingerprint([current, async () => 'other'])).not.toBe(original);
     },
   );
+
+  it('distinguishes Ollama chat and completion targets with a shared provider ID', async () => {
+    const hashes = new Set<string>();
+    for (const Provider of [OllamaChatProvider, OllamaCompletionProvider]) {
+      const provider = new Provider('llama3.1', { id: 'app' });
+      provider.callApi = async () => ({ output: 'actual' });
+      const [row] = await runEval({
+        provider,
+        prompt: privateRow.prompt,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        delay: 0,
+        isRedteam: false,
+        test: { assert: [{ type: 'equals', value: 'expected' }] },
+      });
+      const record = new Eval({});
+      await record.addResult(row);
+      const [result] = (await createSarifLog(record)).runs[0].results;
+      hashes.add(result.partialFingerprints.promptfooResultHash);
+    }
+    expect(hashes.size).toBe(2);
+  });
 
   it('identifies authored ElevenLabs settings instead of generated IDs', async () => {
     let created = 0;

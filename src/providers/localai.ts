@@ -40,6 +40,11 @@ class LocalAiGenericProvider implements ApiProvider {
     this.id = id ? () => id : this.id;
   }
 
+  // The endpoint can come from the environment, which the stored config does not contain.
+  getFingerprintConfig() {
+    return { ...this.config, modelName: this.modelName, apiBaseUrl: this.apiBaseUrl };
+  }
+
   id(): string {
     return `localai:${this.modelName}`;
   }
