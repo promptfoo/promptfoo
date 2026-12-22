@@ -16,6 +16,7 @@ import {
 import {
   getAssertionsIdentity,
   getPromptAffixes,
+  getPromptExportName,
   getPromptIdentity,
   getTargetDefaults,
   getTargetOverrides,
@@ -798,6 +799,11 @@ function hashScorer(scorer: NonNullable<AtomicTestCase['assertScoringFunction']>
     : hash('sha256', stableStringify(serializeForHash(scorer)));
 }
 
+export function hashPromptExport(prompt: Prompt) {
+  const name = getPromptExportName(prompt);
+  return name && hash('sha256', name);
+}
+
 // Keep the digest separate from variables passed to templates and providers.
 const authoredVarsHashes = new WeakMap<object, string>();
 
@@ -923,13 +929,32 @@ function getAdapterFingerprintConfig(
   return typeof modelName === 'string' ? { ...provider.config, modelName } : undefined;
 }
 
+// The loader adds the suite directory to each config. Keep only a directory that the
+// user wrote, relative to the suite, because it can select a different script.
+function getTargetSettings(
+  provider: ApiProvider,
+  test: AtomicTestCase,
+  promptConfig: Prompt['config'],
+) {
+  const config = getTargetDefaults(getAdapterFingerprintConfig(provider, test, promptConfig));
+  const authored = providerDeclarations.get(provider)?.basePath;
+  const basePath =
+    authored && path.relative(cliState.basePath || process.cwd(), path.resolve(authored));
+  return basePath
+    ? {
+        ...asRecord(config ?? getTargetDefaults(provider.config)),
+        basePath: basePath.split(path.sep).join('/'),
+      }
+    : config;
+}
+
 // Some adapters keep settings private. Retain only their digest on the result.
 export function hashPrivateProviderConfig(
   provider: ApiProvider,
   test: AtomicTestCase,
   promptConfig: Prompt['config'],
 ) {
-  const config = getTargetDefaults(getAdapterFingerprintConfig(provider, test, promptConfig));
+  const config = getTargetSettings(provider, test, promptConfig);
   if (provider.transform) {
     return hash(
       'sha256',
@@ -954,9 +979,7 @@ function getLiveProviderIdentity(
   return {
     id: provider.id(),
     label: provider.label,
-    config: getTargetDefaults(
-      getAdapterFingerprintConfig(provider, test, promptConfig) ?? provider.config,
-    ),
+    config: getTargetSettings(provider, test, promptConfig) ?? getTargetDefaults(provider.config),
   };
 }
 
@@ -1010,6 +1033,27 @@ export function serializeResultForStorage(result: EvaluateResult): EvaluateResul
       },
     },
   };
+}
+
+const IDENTITY_DIGEST_KEYS = [
+  'providerConfigHash',
+  'promptExportHash',
+  'rowProviderHash',
+  'targetOverridesHash',
+  'conversationInputsHash',
+  'testAssertionsHash',
+  'testScorerHash',
+  'testVarsHash',
+  'testOptionsHash',
+  'providerOutputHash',
+];
+
+// A stored digest replaces the hash of the row, so the target must not supply one.
+export function removeIdentityDigests(metadata: Record<string, unknown>) {
+  const internal = asRecord(metadata[PROMPTFOO_METADATA_KEY]);
+  for (const key of internal ? IDENTITY_DIGEST_KEYS : []) {
+    delete internal![key];
+  }
 }
 
 // Keep digests for inputs that redaction or export can remove.

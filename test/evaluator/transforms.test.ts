@@ -8,7 +8,8 @@ import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { loadApiProviders } from '../../src/providers/index';
+import { readPrompts } from '../../src/prompts';
+import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
 import * as python from '../../src/python/pythonUtils';
 import { createSarifLog } from '../../src/util/sarif';
 import { createDeferred } from '../util/utils';
@@ -241,6 +242,118 @@ module.exports = Object.assign(make(0), { strict: make(0.1), lenient: make(0.2) 
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('ignores identity digests that the target returns', async () => {
+    const digest = 'a'.repeat(64);
+    const spoof = Object.fromEntries(
+      [
+        'providerConfigHash',
+        'promptExportHash',
+        'rowProviderHash',
+        'targetOverridesHash',
+        'conversationInputsHash',
+        'testAssertionsHash',
+        'testScorerHash',
+        'testVarsHash',
+        'testOptionsHash',
+        'providerOutputHash',
+      ].map((key) => [key, digest]),
+    );
+    const fingerprint = async (question: string, metadata?: Record<string, unknown>) => {
+      const record = await evaluateSuite({
+        providers: [{ ...provider, callApi: async () => ({ output: 'raw', metadata }) }],
+        prompts: [{ raw: '{{question}}', label: 'prompt' }],
+        tests: [{ vars: { question }, assert: [{ type: 'equals', value: 'expected' }] }],
+      });
+      expect(JSON.stringify((await record.toEvaluateSummary()).results[0].metadata)).not.toContain(
+        digest,
+      );
+      const [result] = (await createSarifLog(record)).runs[0].results;
+      return result.partialFingerprints.promptfooResultHash;
+    };
+    const first = await fingerprint('first');
+    expect(await fingerprint('first', { __promptfoo: { ...spoof } })).toBe(first);
+    expect(await fingerprint('second', { __promptfoo: { ...spoof } })).toBe(
+      await fingerprint('second'),
+    );
+    expect(await fingerprint('second')).not.toBe(first);
+  });
+
+  it('distinguishes targets by an authored execution directory, not by the checkout', async () => {
+    const previousBasePath = cliState.basePath;
+    const fingerprint = async (checkout: string, directory?: string) => {
+      cliState.basePath = checkout;
+      const target = await loadApiProvider('exec:node provider.js', {
+        basePath: checkout,
+        options: { config: directory ? { basePath: path.join(checkout, directory) } : {} },
+      });
+      target.callApi = async () => ({ output: 'raw' });
+      const record = await evaluateSuite({
+        providers: [target],
+        prompts: [{ raw: 'input', label: 'prompt' }],
+        tests: [{ assert: [{ type: 'equals', value: 'expected' }] }],
+      });
+      const [result] = (await createSarifLog(record)).runs[0].results;
+      return result.partialFingerprints.promptfooResultHash;
+    };
+    try {
+      const first = path.resolve('/checkout/first');
+      const second = path.resolve('/checkout/second');
+      const hashes = [
+        await fingerprint(first),
+        await fingerprint(first, 'a'),
+        await fingerprint(first, 'b'),
+      ];
+      expect(new Set(hashes).size).toBe(3);
+      expect([
+        await fingerprint(second),
+        await fingerprint(second, 'a'),
+        await fingerprint(second, 'b'),
+      ]).toEqual(hashes);
+      // A saved evaluation can contain the directory that loading added.
+      expect(await fingerprint(first, '.')).toBe(hashes[0]);
+    } finally {
+      cliState.basePath = previousBasePath;
+    }
+  });
+
+  it.each(['prompts.py', 'prompts.cjs'])(
+    'distinguishes the exports of a prompt file with a shared label (%s)',
+    async (file) => {
+      using _python = vi.spyOn(python, 'runPython').mockResolvedValue('input');
+      const directory = await mkdtemp(path.join(tmpdir(), 'prompts-'));
+      try {
+        await writeFile(
+          path.join(directory, file),
+          file.endsWith('.py')
+            ? 'def strict(context): ...\ndef lenient(context): ...'
+            : 'const make = (text) => () => text;\nmodule.exports = { strict: make("a"), lenient: make("b") };',
+        );
+        const fingerprints = async (names: string[]) => {
+          const prompts = await readPrompts(
+            names.map((name) => ({
+              id: `file://${path.join(directory, file)}:${name}`,
+              label: 'shared',
+            })),
+          );
+          expect(prompts.map((prompt) => typeof prompt.function)).toEqual(['function', 'function']);
+          const record = await evaluateSuite({
+            providers: [provider],
+            prompts,
+            tests: [{ assert: [{ type: 'equals', value: 'expected' }] }],
+          });
+          const { results } = (await createSarifLog(record)).runs[0];
+          expect(results).toHaveLength(names.length);
+          return results.map((row) => row.partialFingerprints.promptfooResultHash);
+        };
+        const [strict, lenient] = await fingerprints(['strict', 'lenient']);
+        expect(strict).not.toBe(lenient);
+        expect(await fingerprints(['lenient', 'strict'])).toEqual([lenient, strict]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('distinguishes provider transforms without exporting their source', async () => {
     const hashes = new Set<string>();

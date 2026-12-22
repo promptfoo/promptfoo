@@ -51,7 +51,9 @@ import { transform } from '../util/transform';
 import {
   hashConversationTurn,
   hashPrivateProviderConfig,
+  hashPromptExport,
   rememberConversationTurn,
+  removeIdentityDigests,
 } from './resultProcessing';
 import type winston from 'winston';
 
@@ -949,7 +951,9 @@ function sanitizeResponseMetadata(response: ProviderResponse) {
     return;
   }
   const sanitizedMetadata = safeJsonStringify(response.metadata);
-  response.metadata = sanitizedMetadata ? JSON.parse(sanitizedMetadata) : {};
+  const metadata = sanitizedMetadata ? JSON.parse(sanitizedMetadata) : {};
+  removeIdentityDigests(metadata);
+  response.metadata = metadata;
 }
 
 function updateConversationHistory({
@@ -1490,10 +1494,18 @@ export async function runEvalInternal(
     }),
   );
 
+  const promptExportHash = hashPromptExport(prompt);
   let providerConfigHash = hashPrivateProviderConfig(provider, test, state.setup.prompt.config);
-  function withProviderIdentity(metadata: EvaluateResult['metadata']) {
-    return providerConfigHash
-      ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, providerConfigHash } }
+  function withRowIdentity(metadata: EvaluateResult['metadata']) {
+    return providerConfigHash || promptExportHash
+      ? {
+          ...metadata,
+          __promptfoo: {
+            ...metadata?.__promptfoo,
+            ...(providerConfigHash && { providerConfigHash }),
+            ...(promptExportHash && { promptExportHash }),
+          },
+        }
       : metadata;
   }
 
@@ -1702,10 +1714,8 @@ export async function runEvalInternal(
       deferredGradingPromises.set(rows[0], deferredGrading.finally(workspace.remove));
       workspace = undefined;
     }
-    if (providerConfigHash) {
-      for (const row of rows) {
-        row.metadata = withProviderIdentity(row.metadata);
-      }
+    for (const row of rows) {
+      row.metadata = withRowIdentity(row.metadata);
     }
     return rows;
   } catch (err) {
@@ -1746,7 +1756,7 @@ export async function runEvalInternal(
         testIdx: testIndex,
         testCase: test,
         promptId: prompt.id || '',
-        metadata: withProviderIdentity(metadata),
+        metadata: withRowIdentity(metadata),
         ...providerAccounting,
         ...getTraceLinkage(traceContext, evalId),
       },

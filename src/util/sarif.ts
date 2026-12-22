@@ -376,6 +376,7 @@ export async function createSarifLog(
             authoredPrompt?.hash ?? result.promptHash,
             getTestIdentity(result),
             finding.rule.id,
+            ...(result.promptExportHash ? [result.promptExportHash] : []),
           ]),
         ),
       },

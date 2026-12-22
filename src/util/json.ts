@@ -1,7 +1,7 @@
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { getEnvBool, getEnvString } from '../envars';
-import { generateIdFromPrompt } from '../prompts/id';
+import { generateIdFromPrompt, promptExportNames } from '../prompts/id';
 import invariant from '../util/invariant';
 import { createCircularReplacer } from './circularReplacer';
 import { sha256 } from './createHash';
@@ -676,6 +676,10 @@ export function getTargetOverrides(config: EvaluateResult['prompt']['config']) {
     ...overrides
   } = config ?? {};
   return overrides;
+}
+
+export function getPromptExportName(prompt: Prompt) {
+  return prompt.function && promptExportNames.get(prompt.function);
 }
 
 // Stripped JSON may pass through multiple exports. Keep both parts of the

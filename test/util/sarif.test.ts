@@ -29,7 +29,7 @@ import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import { VertexChatProvider } from '../../src/providers/google/vertex';
 import { HttpProvider } from '../../src/providers/http';
 import { LlamaProvider } from '../../src/providers/llama';
-import { LocalAiChatProvider } from '../../src/providers/localai';
+import { LocalAiChatProvider, LocalAiCompletionProvider } from '../../src/providers/localai';
 import { MistralChatCompletionProvider } from '../../src/providers/mistral';
 import { OllamaChatProvider, OllamaCompletionProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
@@ -531,9 +531,12 @@ describe('createSarifLog', () => {
     },
   );
 
-  it('distinguishes Ollama chat and completion targets with a shared provider ID', async () => {
+  it.each([
+    ['Ollama', [OllamaChatProvider, OllamaCompletionProvider]],
+    ['LocalAI', [LocalAiChatProvider, LocalAiCompletionProvider]],
+  ])('distinguishes %s chat and completion targets with a shared ID', async (_, adapters) => {
     const hashes = new Set<string>();
-    for (const Provider of [OllamaChatProvider, OllamaCompletionProvider]) {
+    for (const Provider of adapters) {
       const provider = new Provider('llama3.1', { id: 'app' });
       provider.callApi = async () => ({ output: 'actual' });
       const [row] = await runEval({

@@ -18,6 +18,7 @@ interface LocalAiCompletionOptions {
 }
 
 class LocalAiGenericProvider implements ApiProvider {
+  protected readonly operation?: string;
   modelName: string;
   apiBaseUrl: string;
   config: LocalAiCompletionOptions;
@@ -42,7 +43,12 @@ class LocalAiGenericProvider implements ApiProvider {
 
   // The endpoint can come from the environment, which the stored config does not contain.
   getFingerprintConfig() {
-    return { ...this.config, modelName: this.modelName, apiBaseUrl: this.apiBaseUrl };
+    return {
+      ...this.config,
+      modelName: this.modelName,
+      operation: this.operation,
+      apiBaseUrl: this.apiBaseUrl,
+    };
   }
 
   id(): string {
@@ -60,6 +66,8 @@ class LocalAiGenericProvider implements ApiProvider {
 }
 
 export class LocalAiChatProvider extends LocalAiGenericProvider {
+  protected override readonly operation = 'chat';
+
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
     const body = {
@@ -161,6 +169,8 @@ export class LocalAiEmbeddingProvider extends LocalAiGenericProvider {
 }
 
 export class LocalAiCompletionProvider extends LocalAiGenericProvider {
+  protected override readonly operation = 'completion';
+
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     const body = {
       model: this.modelName,
