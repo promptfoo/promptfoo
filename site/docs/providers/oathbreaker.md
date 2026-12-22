@@ -1,7 +1,7 @@
 ---
 title: Oathbreaker
 sidebar_label: Oathbreaker
-description: Configure Oathbreaker's abliterated GLM, DeepSeek and Kimi models in promptfoo using the OpenAI-compatible provider, with reasoning effort and output limits.
+description: Configure Oathbreaker's abliterated GLM-5.3, DeepSeek V4.1 Flash, Kimi K3.1 Pro, and Qwen4 35B-A3B models in promptfoo using the OpenAI-compatible provider, with reasoning effort and output limits.
 ---
 
 # Oathbreaker
@@ -39,8 +39,10 @@ providers:
 
 ## Configuration
 
-List model IDs with an authenticated `GET https://oathbreaker.ai/v1/models` request. Check the [API reference](https://oathbreaker.ai/docs) for supported parameters and limits.
+List model IDs and context limits with `GET https://oathbreaker.ai/v1/models` (no key required). Check the [API reference](https://oathbreaker.ai/docs) for supported parameters and limits.
 
+- Context windows are 1,048,576 tokens on the GLM-5.3 models and 524,288 (`context_length`) on DeepSeek V4.1 Flash, Kimi K3.1 Pro, and Qwen4 35B-A3B.
+- All models except `oathbreaker-glm-5.3` accept inline base64 data-URL image input (PNG, JPEG, WebP, or GIF, up to 64 images and 4 MiB of base64 data per request; remote image URLs are refused). `oathbreaker-glm-5.3` is text-only.
 - Set `passthrough.reasoning_effort` to control reasoning. `max_tokens` covers both reasoning and the answer.
 - Set `showThinking: false` to keep reasoning text out of the output used by assertions.
 - Unset `OPENAI_PRESENCE_PENALTY` and `OPENAI_FREQUENCY_PENALTY` if the API rejects these inherited options.
