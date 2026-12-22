@@ -87,6 +87,11 @@ it('submits an image job, polls until completed, and returns markdown', async ()
     const [downloadUrl, downloadOpts] = fetch.mock.calls[3];
     expect(String(downloadUrl)).toBe('https://cdn.example/cat.png');
     expect(new Headers(downloadOpts?.headers).get('authorization')).toBeNull();
+    // Redirects are followed manually (each hop revalidated) and the signed
+    // URL is kept out of the fetch log, whose clone-and-read would also
+    // buffer the whole image body.
+    expect(downloadOpts?.redirect).toBe('manual');
+    expect(new Headers(downloadOpts?.headers).get('x-promptfoo-silent')).toBe('true');
     expect(fetch).toHaveBeenCalledTimes(4);
   } finally {
     vi.useRealTimers();
@@ -389,6 +394,79 @@ it('reports an image download failure instead of returning caption-only output',
   const result = await provider.callApi('a cat');
   expect(result.error).toContain('image download failed (410)');
   expect(result.output).toBeUndefined();
+});
+
+it('refuses an image redirect that downgrades to HTTP', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+    },
+  });
+  fetch.mockResolvedValueOnce(
+    new Response(body, { status: 302, headers: { location: 'http://cdn.example/cat.png' } }),
+  );
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('non-HTTPS');
+  expect(result.output).toBeUndefined();
+  // The downgrade target is never requested, and the redirect body is
+  // cancelled instead of being left streaming.
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(cancelled).toBe(true);
+});
+
+it('follows an HTTPS image redirect after revalidating the target', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  fetch.mockResolvedValueOnce(
+    new Response(null, {
+      status: 302,
+      headers: { location: 'https://images.example/cat.png' },
+    }),
+  );
+  imageOk();
+  const result = await provider.callApi('a cat');
+  expect(result.images?.[0].mimeType).toBe('image/png');
+  expect(String(fetch.mock.calls[3][0])).toBe('https://images.example/cat.png');
+  expect(fetch.mock.calls[3][1]?.redirect).toBe('manual');
+});
+
+it('cancels an unsuccessful image response body before failing', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  // A streaming error body that never finishes on its own: without
+  // cancellation it would keep transferring after callApi has failed.
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+    },
+  });
+  fetch.mockResolvedValueOnce(new Response(body, { status: 410 }));
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('image download failed (410)');
+  expect(result.output).toBeUndefined();
+  expect(cancelled).toBe(true);
 });
 
 it('cancels an oversized chunked image download instead of buffering it', async () => {

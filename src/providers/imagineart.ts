@@ -380,18 +380,43 @@ async function downloadImage(
   url: string,
   signal: AbortSignal,
 ): Promise<{ data: string; mimeType: string }> {
+  // Follow redirects manually so every hop is revalidated before the next
+  // request is issued: native redirect following would happily downgrade
+  // an HTTPS output URL to cleartext HTTP, and the signed URL must not be
+  // logged (the fetch logger clones and reads the whole response body,
+  // which would also defeat the byte limit below).
   let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error('ImagineArt returned an invalid image URL');
+  let response: Response;
+  for (let redirects = 0; ; redirects++) {
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error('ImagineArt returned an invalid image URL');
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      throw new Error('ImagineArt returned a non-HTTPS image URL');
+    }
+    response = await fetchWithProxy(url, {
+      signal,
+      redirect: 'manual',
+      headers: { 'x-promptfoo-silent': 'true' },
+    });
+    const location = response.headers.get('location');
+    if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
+      break;
+    }
+    // Cancel the redirect body so the connection is not left streaming
+    // after this call has moved on (or given up).
+    await response.body?.cancel().catch(() => undefined);
+    if (redirects >= 5) {
+      throw new Error('ImagineArt image download redirected too many times');
+    }
+    url = new URL(location, parsed).toString();
   }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
-    throw new Error('ImagineArt returned a non-HTTPS image URL');
-  }
-
-  const response = await fetchWithProxy(url, { signal });
   if (!response.ok) {
+    // Same for error bodies: an unfinished stream must not keep
+    // transferring after the provider call has already failed.
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(`ImagineArt image download failed (${response.status})`);
   }
   const declaredBytes = Number(response.headers.get('content-length'));
