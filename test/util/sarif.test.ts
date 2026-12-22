@@ -17,10 +17,15 @@ import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
 import { OpenClawToolInvokeProvider } from '../../src/providers/openclaw/tools';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { SequenceProvider } from '../../src/providers/sequence';
-import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
+import {
+  type EvaluateResult,
+  type EvaluateSummaryV2,
+  ResultFailureReason,
+} from '../../src/types/index';
 import { writeOutput } from '../../src/util/output';
 import { createSarifLog, resolveReportConfigPath } from '../../src/util/sarif';
 import { readStandaloneTestsFile, readTestConfig } from '../../src/util/testCaseReader';
+import { oldStyleEval } from '../factories/data/eval/database_records';
 import { createCompletedPrompt, createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
 
@@ -65,6 +70,24 @@ describe('createSarifLog', () => {
     const record = await Eval.create({}, []);
     record.recordResultPersistenceFailure(createEvaluateResult(failedAssertion('equals')));
     await expect(createSarifLog(record)).rejects.toThrow(/incomplete/i);
+  });
+
+  it('distinguishes version 2 rows by their top-level variables', async () => {
+    const legacy = oldStyleEval().results;
+    const [row] = legacy.results;
+    const rows = ['first', 'second', 'first'].map((expected) => ({
+      ...row,
+      success: false,
+      vars: { expected },
+    }));
+    const record = new Eval({});
+    record.oldResults = { ...legacy, results: rows } as unknown as EvaluateSummaryV2;
+
+    const [first, second, repeated] = (await createSarifLog(record)).runs[0].results.map(
+      (result) => result.partialFingerprints.promptfooResultHash,
+    );
+    expect(second).not.toBe(first);
+    expect(repeated).toBe(first);
   });
 
   it('rejects incomplete results after saving and reopening the evaluation', async () => {

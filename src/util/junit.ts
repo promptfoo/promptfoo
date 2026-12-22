@@ -140,8 +140,10 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     needsSarifFields && result.testCase?.assert
       ? getInputHash(stored?.testAssertionsHash, result.testCase.assert)
       : undefined;
+  // Version 2 rows have no test case and keep their variables on the result.
+  const vars = result.testCase || !('vars' in result) ? result.testCase?.vars : result.vars;
   const testVarsHash = needsSarifFields
-    ? getInputHash(stored?.testVarsHash, result.testCase?.vars ?? null)
+    ? getInputHash(stored?.testVarsHash, vars ?? null)
     : undefined;
   const options = needsSarifFields ? getTestOptionsIdentity(result.testCase?.options) : undefined;
   const testOptionsHash =
