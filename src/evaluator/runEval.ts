@@ -1490,7 +1490,7 @@ export async function runEvalInternal(
     }),
   );
 
-  const providerConfigHash = hashPrivateProviderConfig(provider, test, state.setup.prompt.config);
+  let providerConfigHash = hashPrivateProviderConfig(provider, test, state.setup.prompt.config);
   function withProviderIdentity(metadata: EvaluateResult['metadata']) {
     return providerConfigHash
       ? { ...metadata, __promptfoo: { ...metadata?.__promptfoo, providerConfigHash } }
@@ -1518,6 +1518,8 @@ export async function runEvalInternal(
       vars: state.vars,
     });
     setup = rendered.setup;
+    // A prompt function can return a config that changes the request.
+    providerConfigHash = hashPrivateProviderConfig(provider, test, setup.prompt.config);
     if (!test.providerOutput) {
       const activeProvider = isApiProvider(test.provider) ? test.provider : provider;
       workspace = await createAgentWorkspaceForConfig(

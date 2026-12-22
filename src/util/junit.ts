@@ -2,6 +2,7 @@ import * as fsPromises from 'fs/promises';
 
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
+import { getAssertionsIdentity } from './assertionIdentity';
 import { sha256 } from './createHash';
 import {
   getPromptIdentity,
@@ -138,12 +139,13 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
   const needsSarifFields = includeSarifFields && !result.success;
   const testAssertionsHash =
     needsSarifFields && result.testCase?.assert
-      ? getInputHash(stored?.testAssertionsHash, result.testCase.assert)
+      ? getInputHash(stored?.testAssertionsHash, getAssertionsIdentity(result.testCase.assert))
       : undefined;
   // Version 2 rows have no test case and keep their variables on the result.
   const vars = result.testCase || !('vars' in result) ? result.testCase?.vars : result.vars;
   const testVarsHash = needsSarifFields
-    ? getInputHash(stored?.testVarsHash, vars ?? null)
+    ? // Export can remove an empty object, so it is the same as absent variables.
+      getInputHash(stored?.testVarsHash, vars && Object.keys(vars).length > 0 ? vars : null)
     : undefined;
   const options = needsSarifFields ? getTestOptionsIdentity(result.testCase?.options) : undefined;
   const testOptionsHash =

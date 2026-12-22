@@ -8,6 +8,7 @@ import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
 import { isApiProvider, isProviderOptions } from '../types/providers';
+import { getAssertionsIdentity } from '../util/assertionIdentity';
 import {
   GRADING_PROVIDER_TYPE_KEYS,
   isProviderTypeMap,
@@ -1005,7 +1006,10 @@ export function sanitizeResultInputs({
     );
   }
   if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
-    hashes.testAssertionsHash = hash('sha256', stableStringify(serializeForHash(testCase.assert)));
+    hashes.testAssertionsHash = hash(
+      'sha256',
+      stableStringify(serializeForHash(getAssertionsIdentity(testCase.assert))),
+    );
   }
   // Storage drops functions, so keep a digest of the custom scorer.
   if (testCase?.assertScoringFunction) {

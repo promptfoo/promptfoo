@@ -563,7 +563,11 @@ describe('createSarifLog', () => {
   ])(
     'identifies the OpenAI organization after a row replaces %s headers',
     async (_, Provider, sent) => {
-      async function fingerprint(organization: string, headers?: Record<string, string>) {
+      async function fingerprint(
+        organization: string,
+        headers?: Record<string, string>,
+        dynamic = false,
+      ) {
         const provider = new Provider('gpt-4.1', {
           config: { apiKey: 'key', headers: { 'openai-organization': 'org-header' } },
           env: { OPENAI_ORGANIZATION: organization },
@@ -571,7 +575,10 @@ describe('createSarifLog', () => {
         provider.callApi = async () => ({ output: 'actual' });
         const [row] = await runEval({
           provider,
-          prompt: privateRow.prompt,
+          prompt: {
+            ...privateRow.prompt,
+            ...(dynamic && { function: async () => ({ prompt: 'input', config: { headers } }) }),
+          },
           testIdx: 0,
           promptIdx: 0,
           repeatIndex: 0,
@@ -579,7 +586,7 @@ describe('createSarifLog', () => {
           isRedteam: false,
           test: {
             assert: [{ type: 'equals', value: 'expected' }],
-            ...(headers && { options: { headers } }),
+            ...(headers && !dynamic && { options: { headers } }),
           },
         });
         const record = new Eval({});
@@ -589,8 +596,11 @@ describe('createSarifLog', () => {
       }
       // The provider header hides the environment organization until a row removes that header.
       expect(await fingerprint('org-one')).toBe(await fingerprint('org-two'));
-      const [one, two] = [await fingerprint('org-one', {}), await fingerprint('org-two', {})];
-      expect(one !== two).toBe(sent);
+      for (const dynamic of [false, true]) {
+        const one = await fingerprint('org-one', {}, dynamic);
+        const two = await fingerprint('org-two', {}, dynamic);
+        expect(one !== two).toBe(sent);
+      }
     },
   );
 
@@ -649,6 +659,52 @@ describe('createSarifLog', () => {
       const [a, b] = (await createSarifLog(record)).runs[0].results;
       expect.soft(a.partialFingerprints).toEqual(b.partialFingerprints);
     }
+  });
+
+  it.each([false, true])('ignores grader checkout paths (persisted: %s)', async (persisted) => {
+    for (const secret of [{}, { apiKey: 'private-key' }]) {
+      const record = persisted ? await Eval.create({}, []) : new Eval({});
+      for (const [testIdx, [basePath, model]] of [
+        ['/runner/a', 'a'],
+        ['/runner/b', 'a'],
+        ['/runner/b', 'b'],
+      ].entries()) {
+        const grader = { id: 'openai:gpt-4.1', config: { ...secret, basePath, model } };
+        const testCase: EvaluateResult['testCase'] = {
+          assert: [
+            { type: 'llm-rubric', value: 'rubric', provider: grader },
+            { type: 'similar', value: 'text', provider: { embedding: grader } },
+            {
+              type: 'assert-set',
+              assert: [{ type: 'llm-rubric', value: 'rubric', provider: grader }],
+            },
+          ],
+        };
+        await add(record, failedAssertion('llm-rubric', { testIdx, testCase }));
+      }
+      const hashes = (await createSarifLog(record)).runs[0].results.map(
+        (row) => row.partialFingerprints.promptfooResultHash,
+      );
+      expect(hashes[0]).toBe(hashes[1]);
+      expect(hashes[1]).not.toBe(hashes[2]);
+    }
+  });
+
+  it('identifies empty variables after an export strips them', async () => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const record = new Eval({});
+    await add(record, failedAssertion('equals', { testCase: { vars: {} } }));
+    const original = await createSarifLog(record);
+    vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'true');
+    const exported = record.results[0].toEvaluateResult(undefined, { forExport: true });
+    expect(exported.testCase.vars).toBeUndefined();
+    const imported = new Eval({});
+    await imported.addResult(JSON.parse(JSON.stringify(exported)));
+    expect((await createSarifLog(imported)).runs[0].results[0].partialFingerprints).toEqual(
+      original.runs[0].results[0].partialFingerprints,
+    );
   });
 
   it('ignores generated scenario ordinals and preserves authored conversation IDs', async () => {
