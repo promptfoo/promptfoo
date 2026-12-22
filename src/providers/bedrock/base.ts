@@ -52,7 +52,7 @@ export interface BedrockOptions {
   endpoint?: string;
 }
 
-type ClientKind = 'runtime' | 'agents' | 'knowledgeBase';
+type ClientKind = 'runtime' | 'agents' | 'knowledgeBase' | 'rerank';
 type ClientOptions = Pick<
   BedrockRuntimeClientConfig,
   | 'region'
@@ -290,8 +290,12 @@ export abstract class AwsBedrockGenericProvider {
     kind: ClientKind,
     makeClient: (options: ClientOptions) => Client,
   ): Promise<Client> {
+    const useRuntimeSettings = kind === 'runtime' || kind === 'rerank';
     const { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials } =
-      this.clientSettings(kind === 'runtime');
+      this.clientSettings(useRuntimeSettings);
+    if (kind === 'rerank' && apiKey) {
+      throw new Error('Bedrock Rerank requires AWS credentials. Remove the Bedrock API key.');
+    }
     const environmentCredentials = profile || apiKey ? undefined : readEnvironmentCredentials();
     const configuredCredentials = scopedCredentials ?? (await this.getCredentials(apiKey));
     if (kind !== 'runtime' && (configuredCredentials || apiKey)) {
@@ -314,7 +318,7 @@ export abstract class AwsBedrockGenericProvider {
       ...(handler ? { requestHandler: handler } : {}),
       ...(credentials ? { credentials } : {}),
       ...(selectedProfile ? { profile: selectedProfile } : {}),
-      ...(kind === 'runtime' && endpoint ? { endpoint } : {}),
+      ...(useRuntimeSettings && endpoint ? { endpoint } : {}),
     };
     if (kind === 'runtime') {
       if (bearer) {
@@ -331,7 +335,7 @@ export abstract class AwsBedrockGenericProvider {
     });
   }
 
-  protected async createAgentRuntimeClient(kind: 'agents' | 'knowledgeBase') {
+  protected async createAgentRuntimeClient(kind: 'agents' | 'knowledgeBase' | 'rerank') {
     try {
       const { BedrockAgentRuntimeClient } = await import('@aws-sdk/client-bedrock-agent-runtime');
       return this.createClient(kind, (options) => new BedrockAgentRuntimeClient(options));

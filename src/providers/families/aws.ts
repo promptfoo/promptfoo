@@ -86,6 +86,11 @@ export const awsProviderFactories: ProviderFactory[] = [
       const textRoute = getBedrockTextRoute(providerPath);
       const httpOptions = { ...providerOptions, id: providerOptions.id ?? providerPath };
 
+      if (modelType === 'rerank') {
+        const { AwsBedrockRerankProvider } = await import('../bedrock/rerank');
+        return new AwsBedrockRerankProvider(modelName, httpOptions);
+      }
+
       if (modelType === 'runtime') {
         if (!textRoute?.modelId) {
           throw new Error(
