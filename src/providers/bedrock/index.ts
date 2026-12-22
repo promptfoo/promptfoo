@@ -40,6 +40,7 @@ import {
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
 } from './routing';
+import { getStandardRuntimeRates } from './runtimeTokenRates';
 import {
   ERGO_EMPTY_LENGTH_ERROR,
   INFERENCE_PROFILE_PREFIX,
@@ -2847,15 +2848,19 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         : grok47
           ? (output.service_tier ?? grokTier)
           : undefined;
+      // The new regional rates cover only Standard requests without cache usage.
+      const regional = getStandardRuntimeRates(this.modelName.toLowerCase());
+      const billedTier = regional ? (response.serviceTier ?? output.service_tier) : serviceTier;
+      const details = regional ? output.usage?.prompt_tokens_details : undefined;
       const cost = calculateBedrockInvokeModelCost(
         this.modelName,
         billable.prompt,
         tokenUsage.completion,
-        billable.cacheReadInputTokens,
-        billable.cacheWriteInputTokens,
+        billable.cacheReadInputTokens ?? coerceStrToNum(details?.cached_tokens),
+        billable.cacheWriteInputTokens ?? coerceStrToNum(details?.cache_write_tokens),
         getBedrockRuntimeBillingRegion(region, this.config.endpoint),
         coerceStrToNum(output.usage?.cache_creation?.ephemeral_1h_input_tokens),
-        serviceTier ? { type: serviceTier } : undefined,
+        billedTier ? { type: billedTier } : undefined,
       );
 
       const result = {
