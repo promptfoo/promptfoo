@@ -2,11 +2,8 @@ import dedent from 'dedent';
 import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import {
-  maybeLoadFromExternalFileWithVars,
-  maybeLoadToolsFromExternalFile,
-  renderVarsInObject,
-} from '../../util/index';
+import { maybeLoadFromExternalFile } from '../../util/file';
+import { maybeLoadToolsFromExternalFile, renderVarsInObject } from '../../util/index';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
@@ -23,7 +20,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { getChatFinishFields } from '../finishReason';
+import { getChatFinishFields, getFinishFields } from '../finishReason';
 import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import {
   AwsBedrockGenericProvider,
@@ -536,7 +533,7 @@ interface BedrockOpenAICompatGenerationOptions extends BedrockQwenGenerationOpti
 }
 
 /**
- * Options for TwelveLabs Pegasus 1.5 video understanding over `InvokeModel`. Field names
+ * Options for TwelveLabs Pegasus video understanding over `InvokeModel`. Field names
  * follow the AWS request schema; the rendered prompt is sent as `inputPrompt`.
  */
 interface BedrockPegasusGenerationOptions extends BedrockOptions {
@@ -544,8 +541,8 @@ interface BedrockPegasusGenerationOptions extends BedrockOptions {
   mediaSource?: {
     /** Base64-encoded video, up to 25 MB. */
     base64String?: string;
-    /** S3 object in the request region. */
-    s3Location?: { uri: string; bucketOwner: string };
+    /** S3 object in the request region. Pegasus 1.5 requires the owner. */
+    s3Location?: { uri: string; bucketOwner?: string };
   };
   /** `time_based_metadata` returns segments and does not send the prompt. */
   analysis_mode?: 'general' | 'time_based_metadata';
@@ -558,6 +555,21 @@ interface BedrockPegasusGenerationOptions extends BedrockOptions {
   segment_time_format?: 'seconds' | 'hh:mm:ss.fff';
   /** Segment types to extract in `time_based_metadata` mode; accepts `file://`. */
   segment_definitions?: Record<string, unknown>[] | string;
+}
+
+function renderPegasusSchema(
+  schema: BedrockPegasusGenerationOptions['responseFormat' | 'segment_definitions'],
+  vars?: Record<string, VarValue>,
+) {
+  // Resolve static files before rendering so dataset values cannot select a local file.
+  const value =
+    typeof schema === 'string'
+      ? maybeLoadFromExternalFile(schema, undefined, { skipPathRendering: true })
+      : schema;
+  if (typeof value === 'string') {
+    throw new Error('Pegasus schemas require an inline object or array, or a static file:// path.');
+  }
+  return renderVarsInObject(value, vars);
 }
 
 // =============================================================================
@@ -2180,7 +2192,7 @@ ${prompt}
     tokenUsage: getOpenAiCompatibleTokenUsage,
   },
   /**
-   * TwelveLabs Pegasus 1.5 video understanding. The video comes from `mediaSource`: base64
+   * TwelveLabs Pegasus video understanding. The video comes from `mediaSource`: base64
    * (for example a `file://` video var) or an S3 object in the request region.
    */
   TWELVELABS_PEGASUS: {
@@ -2188,9 +2200,22 @@ ${prompt}
       config: BedrockPegasusGenerationOptions,
       prompt: string,
       _stop?: string[],
-      _modelName?: string,
+      modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
+      const isPegasus12 = modelName?.endsWith('twelvelabs.pegasus-1-2-v1:0');
+      if (
+        isPegasus12 &&
+        [
+          config.analysis_mode,
+          config.start_time,
+          config.end_time,
+          config.segment_time_format,
+          config.segment_definitions,
+        ].some((option) => option !== undefined)
+      ) {
+        throw new Error('Clip and segmentation options require TwelveLabs Pegasus 1.5.');
+      }
       const mediaSource = renderVarsInObject(config.mediaSource, vars);
       const s3 = mediaSource?.s3Location;
       if (s3 && mediaSource.base64String !== undefined) {
@@ -2202,7 +2227,7 @@ ${prompt}
           'TwelveLabs Pegasus requires config.mediaSource with a non-empty base64String or s3Location.uri.',
         );
       }
-      if (s3 && (typeof s3.bucketOwner !== 'string' || !s3.bucketOwner.trim())) {
+      if (s3 && !isPegasus12 && (typeof s3.bucketOwner !== 'string' || !s3.bucketOwner.trim())) {
         throw new Error(
           'TwelveLabs Pegasus requires mediaSource.s3Location.bucketOwner for S3 videos.',
         );
@@ -2225,18 +2250,14 @@ ${prompt}
         config.maxOutputTokens,
         getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
       );
-      addConfigParam(
-        params,
-        'responseFormat',
-        maybeLoadFromExternalFileWithVars(config.responseFormat, vars),
-      );
+      addConfigParam(params, 'responseFormat', renderPegasusSchema(config.responseFormat, vars));
       addConfigParam(params, 'start_time', config.start_time);
       addConfigParam(params, 'end_time', config.end_time);
       addConfigParam(params, 'segment_time_format', config.segment_time_format);
       addConfigParam(
         params,
         'segment_definitions',
-        maybeLoadFromExternalFileWithVars(config.segment_definitions, vars),
+        renderPegasusSchema(config.segment_definitions, vars),
       );
       return params;
     },
@@ -2488,6 +2509,11 @@ export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
   'us.writer.palmyra-x4-v1:0': BEDROCK_MODEL.OPENAI_COMPAT,
   'writer.palmyra-vision-7b': BEDROCK_MODEL.OPENAI_COMPAT,
 
+  'twelvelabs.pegasus-1-2-v1:0': BEDROCK_MODEL.TWELVELABS_PEGASUS,
+  'us.twelvelabs.pegasus-1-2-v1:0': BEDROCK_MODEL.TWELVELABS_PEGASUS,
+  'eu.twelvelabs.pegasus-1-2-v1:0': BEDROCK_MODEL.TWELVELABS_PEGASUS,
+  'apac.twelvelabs.pegasus-1-2-v1:0': BEDROCK_MODEL.TWELVELABS_PEGASUS,
+  'global.twelvelabs.pegasus-1-2-v1:0': BEDROCK_MODEL.TWELVELABS_PEGASUS,
   // TwelveLabs Pegasus 1.5 video understanding is served only through US and global profiles.
   'us.twelvelabs.pegasus-1-5-v1:0': BEDROCK_MODEL.TWELVELABS_PEGASUS,
   'global.twelvelabs.pegasus-1-5-v1:0': BEDROCK_MODEL.TWELVELABS_PEGASUS,
@@ -2872,6 +2898,8 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       }
       return {
         ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+        ...(model === BEDROCK_MODEL.TWELVELABS_PEGASUS &&
+          getFinishFields(output?.stopReason ?? output?.finishReason)),
         output: model.output(mergedConfig, output),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),

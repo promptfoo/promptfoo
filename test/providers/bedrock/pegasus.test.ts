@@ -22,9 +22,52 @@ function mockInvoke(provider: AwsBedrockCompletionProvider, response: unknown) {
   return invokeModel;
 }
 
-function context(vars: Record<string, string>) {
+function context(vars: Record<string, string | Record<string, string>>) {
   return { vars, prompt: { raw: 'prompt', label: 'prompt' } };
 }
+
+describe('TwelveLabs Pegasus 1.2 on Bedrock InvokeModel', () => {
+  const model = 'twelvelabs.pegasus-1-2-v1:0';
+
+  it.each(['', 'apac.', 'eu.', 'us.', 'global.'])(
+    'routes the %s ID to InvokeModel',
+    async (prefix) => {
+      const id = prefix + model;
+      expect(getHandlerForModel(id)).toBe(BEDROCK_MODEL.TWELVELABS_PEGASUS);
+      await expect(factory.create(`bedrock:converse:${id}`, {}, {})).rejects.toThrow(
+        'Pegasus 1.2 requires InvokeModel',
+      );
+    },
+  );
+
+  it('accepts an S3 location without a bucket owner and reports truncation', async () => {
+    const config = {
+      region: 'us-east-1',
+      mediaSource: { s3Location: { uri: 's3://fixture-bucket/intro.mp4' } },
+      responseFormat: { jsonSchema: { type: 'object' } },
+      maxOutputTokens: 64,
+    };
+    const provider = new AwsBedrockCompletionProvider(model, { config });
+    const invoke = mockInvoke(provider, { message: '{"summary":', finishReason: 'length' });
+    const result = await provider.callApi('Summarize');
+    expect(JSON.parse(invoke.mock.calls[0][0].body)).toEqual({
+      inputPrompt: 'Summarize',
+      mediaSource: config.mediaSource,
+      responseFormat: config.responseFormat,
+      maxOutputTokens: 64,
+    });
+    expect(result).toMatchObject({ output: '{"summary":', finishReason: 'length' });
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('rejects Pegasus 1.5 options before dispatch', async () => {
+    const config = { region: 'us-east-1', mediaSource: { base64String: 'AAAA' }, start_time: 0 };
+    const provider = new AwsBedrockCompletionProvider('us.' + model, { config });
+    const invoke = mockInvoke(provider, {});
+    await expect(provider.callApi('Describe')).rejects.toThrow('require TwelveLabs Pegasus 1.5');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
 
 describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
   it.each([PROFILE, 'global.twelvelabs.pegasus-1-5-v1:0'])('routes %s to Pegasus', (model) => {
@@ -101,6 +144,7 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
     });
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('A red square moves right.');
+    expect(result.finishReason).toBe('stop');
     expect(result.tokenUsage).toEqual({ prompt: 131, completion: 37, total: 168, numRequests: 1 });
     // AWS bills Pegasus per second of video, which the response does not report.
     expect(result.cost).toBeUndefined();
@@ -163,8 +207,8 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
       definition_errors: [],
       input_tokens: 1880,
       output_tokens: 89,
-      stopReason: 'stop',
-      finish_reason: 'stop',
+      stopReason: 'length',
+      finish_reason: 'length',
     });
 
     const result = await provider.callApi('ignored', context({}));
@@ -179,6 +223,7 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
       segment_definitions,
     });
     expect(result.output).toEqual({ segments, definition_errors: [] });
+    expect(result.finishReason).toBe('length');
     expect(result.tokenUsage).toEqual({
       prompt: 1880,
       completion: 89,
@@ -186,6 +231,22 @@ describe('TwelveLabs Pegasus 1.5 on Bedrock InvokeModel', () => {
       numRequests: 1,
     });
   });
+
+  it.each(['responseFormat', 'segment_definitions'])(
+    'prevents test variables from selecting a local %s file',
+    async (field) => {
+      const config = {
+        region: 'us-east-1',
+        mediaSource: { base64String: 'AAAA' },
+        [field]: '{{ schema.uri }}',
+      };
+      const provider = new AwsBedrockCompletionProvider(PROFILE, { config });
+      const invoke = mockInvoke(provider, {});
+      const vars = { schema: { uri: 'file://package.json' } };
+      await expect(provider.callApi('Describe', context(vars))).rejects.toThrow('static file://');
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
 
   async function expectRejectedMedia(mediaSource: unknown, message: string) {
     const config = { region: 'us-east-1', mediaSource };

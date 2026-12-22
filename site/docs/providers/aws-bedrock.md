@@ -1692,7 +1692,8 @@ providers:
 or AWS model cards to confirm which of these models are enabled in your target region. Use
 `aws bedrock list-foundation-models` for direct foundation model IDs and
 `aws bedrock list-inference-profiles` for inference profiles such as Writer Palmyra's `us.`
-route — availability varies by model and region. TwelveLabs Pegasus uses a separate video-understanding request schema, not Converse or this chat handler; see [TwelveLabs Pegasus](#twelvelabs-pegasus). TwelveLabs Marengo uses a [model-specific embedding schema](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-marengo-3.html). Use a custom provider for versions or input types without a documented built-in adapter.
+route — availability varies by model and region. See [TwelveLabs Pegasus](#twelvelabs-pegasus)
+for video understanding. TwelveLabs Marengo uses a [model-specific embedding schema](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-marengo-3.html). Use a custom provider for versions or input types without a documented built-in adapter.
 
 ### TwelveLabs Pegasus (Video Understanding) {#twelvelabs-pegasus}
 
@@ -1701,8 +1702,8 @@ answers prompts about a video through `InvokeModel`. It is served only through t
 `us.twelvelabs.pegasus-1-5-v1:0` and `global.twelvelabs.pegasus-1-5-v1:0` inference
 profiles, and Converse does not serve it. The rendered prompt is sent as
 `inputPrompt`, and the video comes from `mediaSource`, whose strings are rendered with test
-vars. A `file://` video var loads as base64 (up to 25 MB); larger videos use an S3 object in
-the request region.
+vars. A `file://` video var loads as base64 (up to 25 MB). For larger videos, use an S3 object
+in the request region and specify its `bucketOwner`.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
@@ -1720,12 +1721,22 @@ tests:
       video: file://clip.mp4
 ```
 
-Other request fields use the AWS names: `temperature`, `responseFormat` (`json_schema` with
+Pegasus 1.5 also accepts `temperature`, `responseFormat` (with `type: json_schema` and
 `jsonSchema`), `start_time`, `end_time`, `analysis_mode`, `segment_time_format`, and
-`segment_definitions`. With `analysis_mode: time_based_metadata`, promptfoo omits the prompt
-and returns `{ segments, definition_errors }` as the output. Token usage is reported, but cost
-is not: AWS bills Pegasus per second of video plus output tokens, and the response does not
-include the video duration. See [AWS pricing](https://aws.amazon.com/bedrock/pricing/).
+`segment_definitions`. With `analysis_mode: time_based_metadata`, Promptfoo omits the prompt
+and returns `{ segments, definition_errors }` as the output.
+
+For [Pegasus 1.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-pegasus.html),
+use `bedrock:twelvelabs.pegasus-1-2-v1:0` or prepend `us.`, `eu.`, `apac.`, or `global.`
+to the model ID. It accepts `mediaSource` with an optional S3 `bucketOwner`, `temperature`,
+`maxOutputTokens` (up to 4096), and `responseFormat` with just `jsonSchema`. Clip bounds
+and segmentation require 1.5. AWS lists 1.2 as [Legacy, with end of life on March 22, 2027](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-twelvelabs-pegasus-v1-2.html).
+
+Define schemas inline or use a static `file://` path in the provider config. Test variables
+can supply values inside a schema. Both versions report the finish reason, so you can
+assert `finish-reason` equals `stop` to detect truncation. Promptfoo reports token counts
+when available and omits cost because [AWS pricing](https://aws.amazon.com/bedrock/pricing/)
+depends on video duration, which the response does not include.
 
 ## Model-graded tests
 

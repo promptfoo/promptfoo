@@ -43,6 +43,12 @@ export function getBedrockModelRouteError(
   if (mode !== 'invoke' && /^(?:us|global)\.twelvelabs\.pegasus-1-5-v1:0$/.test(profileModel)) {
     return 'TwelveLabs Pegasus 1.5 requires InvokeModel. Use bedrock:' + profileModel + '.';
   }
+  if (
+    mode !== 'invoke' &&
+    /^(?:(?:us|eu|apac|global)\.)?twelvelabs\.pegasus-1-2-v1:0$/.test(profileModel)
+  ) {
+    return 'TwelveLabs Pegasus 1.2 requires InvokeModel. Use bedrock:' + profileModel + '.';
+  }
   if (/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(profileModel)) {
     if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
       const api = mode === 'chat' ? 'chat' : 'responses';
