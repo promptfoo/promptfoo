@@ -268,6 +268,7 @@ export async function runRuby<T = unknown>(
       [wrapperPath, absPath, method, tempJsonPath, outputPath],
       {
         env: getProcessEnv(),
+        maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
         ...(options.abortSignal ? { signal: options.abortSignal } : {}),
       },
     );

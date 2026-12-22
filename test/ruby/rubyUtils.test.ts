@@ -59,6 +59,15 @@ end`;
   expect(error).not.toHaveBeenCalledWith(expect.stringContaining('plain progress'));
 });
 
+it('tolerates a script that prints more than the 1 MiB default of execFile', async () => {
+  execute.mockImplementation(runChild);
+  const script = `def report(input)
+  puts 'x' * (1536 * 1024)
+  { output: input }
+end`;
+  await expect(runRubyCode(script, 'report', ['done'])).resolves.toEqual({ output: 'done' });
+});
+
 it('kills an aborted Ruby subprocess and waits for close before removing the request', async () => {
   const controller = new AbortController();
   const reason = new Error('embedding cancelled');

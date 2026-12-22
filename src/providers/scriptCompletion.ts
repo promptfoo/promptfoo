@@ -104,6 +104,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       const options = {
         ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),
         env: getProcessEnv(),
+        maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
       };
 
       const child = execFile(command, scriptArgs, options, async (error, stdout, stderr) => {

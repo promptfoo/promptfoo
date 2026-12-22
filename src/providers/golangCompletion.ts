@@ -148,6 +148,7 @@ export class GolangProvider implements ApiProvider {
           const execution = execFileAsync(file, args, {
             ...(cwd ? { cwd } : {}),
             env,
+            maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
             ...(abortSignal ? { signal: abortSignal } : {}),
           });
           const closed =

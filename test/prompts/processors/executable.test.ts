@@ -106,6 +106,11 @@ describe('executable prompts', () => {
     return prompt.function!(context);
   }
 
+  it('returns a prompt above the 1 MiB default of execFile', async () => {
+    const size = 1.5 * 1024 * 1024;
+    expect(await runNode(`process.stdout.write("x".repeat(${size}))`)).toHaveLength(size);
+  });
+
   it('runs a quoted argument list in the configured directory and appends context as JSON', async () => {
     const output = await runNode(
       'console.error("progress"); console.log(JSON.stringify([process.argv[2], JSON.parse(process.argv[3])]))',
