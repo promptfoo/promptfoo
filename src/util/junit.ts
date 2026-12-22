@@ -180,6 +180,7 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     promptId: projected.promptId,
     promptHash: needsSarifFields ? getPromptIdentity(result.prompt).hash : undefined,
     testAssertionsHash,
+    testScorerHash: needsSarifFields ? stored?.testScorerHash : undefined,
     testVarsHash,
     conversationId: metadata?.conversationId,
     conversationInputsHash: needsSarifFields ? stored?.conversationInputsHash : undefined,

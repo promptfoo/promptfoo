@@ -223,6 +223,13 @@ describe('createSarifLog', () => {
       (model: string) => new AnthropicMessagesProvider(model, { id: 'app' }),
     ],
     [
+      'Anthropic gateway',
+      (model: string) =>
+        new AnthropicMessagesProvider('claude-sonnet-5-5', {
+          env: { ANTHROPIC_BASE_URL: `https://${model}.example` },
+        }),
+    ],
+    [
       'OpenAI endpoint',
       (model: string) =>
         new OpenAiChatCompletionProvider('gpt-4.1', {

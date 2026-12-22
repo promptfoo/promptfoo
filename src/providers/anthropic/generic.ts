@@ -462,6 +462,16 @@ export class AnthropicGenericProvider implements ApiProvider {
     return this.config?.apiBaseUrl || (envUrl === '' ? 'https://api.anthropic.com' : envUrl);
   }
 
+  getFingerprintConfig() {
+    // The endpoint can come from the environment. Never include the environment itself.
+    const apiBaseUrl = this.getApiBaseUrl();
+    return {
+      ...this.config,
+      modelName: this.modelName,
+      ...(apiBaseUrl && apiBaseUrl !== 'https://api.anthropic.com' && { apiBaseUrl }),
+    };
+  }
+
   protected getCacheIdentityHash(): string {
     return hashAnthropicCacheValue({
       apiBaseUrl: this.getApiBaseUrl(),

@@ -939,6 +939,7 @@ export function sanitizeResultInputs({
     targetOverridesHash?: string;
     conversationInputsHash?: string;
     testAssertionsHash?: string;
+    testScorerHash?: string;
     testVarsHash?: string;
     testOptionsHash?: string;
     providerOutputHash?: string;
@@ -971,6 +972,13 @@ export function sanitizeResultInputs({
   }
   if (!isDeepStrictEqual(testCase?.assert, sanitized?.assert)) {
     hashes.testAssertionsHash = hash('sha256', stableStringify(serializeForHash(testCase.assert)));
+  }
+  // Storage drops functions, so keep a digest of the custom scorer.
+  if (testCase?.assertScoringFunction) {
+    hashes.testScorerHash = hash(
+      'sha256',
+      stableStringify(serializeForHash(testCase.assertScoringFunction)),
+    );
   }
   // JSON export can strip variables even when sanitization leaves them unchanged.
   if (

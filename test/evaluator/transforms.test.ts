@@ -97,6 +97,24 @@ describe('evaluator transforms', () => {
     expect(await fingerprints(['a', 'b', 'c'])).toMatchObject(original);
   });
 
+  it('distinguishes custom scoring functions without exporting their source', async () => {
+    const record = await evaluateSuite({
+      providers: [provider],
+      prompts: [{ raw: 'input', label: 'prompt' }],
+      tests: [
+        () => ({ pass: false, score: 0, reason: 'private-first' }),
+        () => ({ pass: false, score: 0, reason: 'private-second' }),
+      ].map((assertScoringFunction) => ({
+        assert: [{ type: 'equals', value: 'expected' }],
+        assertScoringFunction,
+      })),
+    });
+    const log = await createSarifLog(record);
+    const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
+    expect(new Set(hashes).size).toBe(2);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
   it('distinguishes provider transforms without exporting their source', async () => {
     const hashes = new Set<string>();
     for (const transform of [
