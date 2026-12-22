@@ -306,6 +306,7 @@ Your Excel file should have column headers in the first row, with each subsequen
 - First row must contain column headers
 - Column names become variable names in your prompts
 - Empty cells are treated as empty strings
+- Dates and times become ISO text, such as `2026-01-05`, `2026-01-05T14:30:00` or `14:30:00`, whatever format Excel shows them in
 - Use `__expected` columns for assertions (same as CSV)
 
 ### CSV with Assertions

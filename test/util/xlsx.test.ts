@@ -29,6 +29,26 @@ it('maps headers and stringifies cells, using empty strings for missing values',
   ]);
 });
 
+it('writes dates and times as ISO text without a time zone', async () => {
+  read.mockResolvedValueOnce([
+    {
+      sheet: 'Cells',
+      data: [
+        ['date', 'datetime', 'time', new Date('2026-02-01T00:00:00Z')],
+        [
+          new Date('2026-01-05T00:00:00Z'),
+          new Date('2026-01-05T14:30:00Z'),
+          new Date('1899-12-31T09:15:00Z'),
+          5,
+        ],
+      ],
+    },
+  ]);
+  expect(await parseXlsxFile('file.xlsx')).toEqual([
+    { date: '2026-01-05', datetime: '2026-01-05T14:30:00', time: '09:15:00', '2026-02-01': '5' },
+  ]);
+});
+
 it('preserves prototype-named headers as ordinary cells', async () => {
   read.mockResolvedValueOnce([
     {
