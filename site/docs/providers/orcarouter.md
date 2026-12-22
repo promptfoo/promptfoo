@@ -97,7 +97,9 @@ providers:
       showThinking: false # Hide thinking content from output (default: true)
 ```
 
-Promptfoo omits `temperature` for Claude Opus 4 and later, OpenAI GPT-5 and o-series, and DeepSeek Reasoner/R1 models. For other models that do not support sampling parameters, set `omitDefaults: true` and leave sampling parameters unset in your config and environment.
+Promptfoo checks the primary model and rendered `models` list. If a known Claude model rejects sampling, Promptfoo omits `temperature`, `top_p` and `top_k`. It omits a forced tool choice only when every named model rejects it.
+
+Promptfoo also omits `temperature` for Claude Opus 4 and later, OpenAI GPT-5 and o-series, and DeepSeek Reasoner/R1. For an alias such as `orcarouter/auto`, choose settings supported by all candidate models. To avoid sending sampling parameters, set `omitDefaults: true` and leave them unset in your config and environment.
 
 ## Features
 

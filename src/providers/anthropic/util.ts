@@ -537,15 +537,15 @@ export function normalizeAnthropicModelName(modelName: string): string {
 }
 
 /** Shared gateways may use opaque deployment aliases. Only match complete known model IDs. */
-export function isKnownClaudeModelWithDeprecatedSampling(modelId: string): boolean {
-  const canonical = normalizeAnthropicModelName(modelId)
+export function getGatewayClaudeCapabilities(modelId: string) {
+  // Only the fine-tune base identifies the model. Later fields are user-defined.
+  const model = /(?:^|\/)ft:([^:]+)(?::|$)/.exec(modelId)?.[1] ?? modelId;
+  const leaf = model.slice(model.lastIndexOf('/') + 1);
+  const canonical = normalizeAnthropicModelName(leaf)
     .replace(/-v\d+:\d+$/, '') // Bedrock revision
     .replace(/(?:[-@]\d{8}|-latest)$/, '') // dated snapshot or model alias
     .replace(/(\d)\.(\d)/, '$1-$2'); // OpenRouter uses dotted versions
-  return CLAUDE_MODEL_FAMILIES.some(
-    ({ match, samplingParamsDeprecated }) =>
-      samplingParamsDeprecated && match.exec(canonical)?.[0] === canonical,
-  );
+  return CLAUDE_MODEL_FAMILIES.find(({ match }) => match.exec(canonical)?.[0] === canonical);
 }
 
 /**

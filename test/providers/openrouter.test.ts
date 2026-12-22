@@ -69,6 +69,49 @@ describe('OpenRouter requests', () => {
     expect(instance.config.apiBaseUrl).toBe(apiBaseUrl);
   });
 
+  it('keeps the variant, reasoning, budget and tools when all routes reject forced choice', async () => {
+    const model = 'anthropic/claude-opus-5.6:nitro';
+    const models = ['anthropic/claude-sonnet-5.6'];
+    const tools = [{ type: 'function', function: { name: 'lookup' } }];
+    const reasoning = { effort: 'low' };
+    reply(completion);
+    await provider(
+      {
+        models,
+        max_tokens: 4096,
+        passthrough: {
+          temperature: 0.2,
+          top_p: 0.7,
+          top_k: 10,
+          tool_choice: 'required',
+          tools,
+          reasoning,
+        },
+      },
+      model,
+    ).callApi('hi');
+    const body = await request().json();
+    expect(body).toMatchObject({ model, models, tools, max_tokens: 4096, reasoning });
+    for (const field of ['temperature', 'top_p', 'top_k', 'tool_choice']) {
+      expect(body).not.toHaveProperty(field);
+    }
+  });
+
+  it('resolves prompt fallbacks before filtering sampling, keeping mixed-route tool constraints', async () => {
+    const secondary = 'anthropic/claude-sonnet-5.6';
+    reply(completion);
+    await provider({ models: ['ignored'], temperature: 0.7, tool_choice: 'required' }).callApi(
+      'hi',
+      {
+        vars: { secondary },
+        prompt: { raw: 'hi', label: 'hi', config: { models: ['{{ secondary }}'] } },
+      },
+    );
+    const body = await request().json();
+    expect(body).toMatchObject({ model, models: [secondary], tool_choice: 'required' });
+    expect(body).not.toHaveProperty('temperature');
+  });
+
   const env = {
     OPENROUTER_API_KEY: 'scoped-router-key',
     CUSTOM_OPENROUTER_KEY: 'scoped-custom-key',

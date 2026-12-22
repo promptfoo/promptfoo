@@ -9,7 +9,28 @@ const haiku = 'claude-haiku-5-5';
 describe.each([
   { route: 'Chat Completions', Provider: OpenAiChatCompletionProvider },
   { route: 'Responses', Provider: OpenAiResponsesProvider },
-])('$route Claude sampling parameters', ({ Provider }) => {
+])('$route Claude gateway restrictions', ({ Provider }) => {
+  it.each([
+    ['required', undefined],
+    [{ type: 'function', function: { name: 'lookup' } }, undefined],
+    ['auto', 'auto'],
+    ['none', 'none'],
+  ])('handles tool choice %j after model overrides', async (tool_choice, expected) => {
+    const { body } = await new Provider('custom', {
+      config: { ...endpoint, passthrough: { model: 'anthropic/claude-sonnet-5-6', tool_choice } },
+    }).getOpenAiBody('hi');
+    expect(body.tool_choice).toEqual(expected);
+  });
+
+  it('recognizes OpenRouter variants on an OpenAI-compatible endpoint', async () => {
+    const model = 'anthropic/claude-sonnet-5.6:nitro';
+    const { body } = await new Provider(model, {
+      config: { apiBaseUrl: 'https://openrouter.ai/api/v1', passthrough: sampling },
+    }).getOpenAiBody('hi');
+    expect(body.model).toBe(model);
+    expect(body).not.toHaveProperty('temperature');
+  });
+
   it('omits the built-in default temperature on Haiku', async () => {
     const { body } = await new Provider(haiku, { config: endpoint }).getOpenAiBody('hi');
     expect(body).not.toHaveProperty('temperature');
@@ -48,6 +69,7 @@ describe.each([
     ['gpt-4.1', undefined],
     ['claude-haiku-4-5', undefined],
     ['prod-claude-router-5', undefined],
+    ['anthropic/claude-sonnet-5.6:tenant', undefined],
     ['claude-tenant-proxy-claude-haiku-5-5', undefined],
     ['claude-haiku-5-5-internal-example', undefined],
     ['prod-claude-haiku-5-5-router', undefined],

@@ -7,6 +7,7 @@ import { getExplicitProviderEnv } from '../envOverrides';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { normalizeFinishReason } from '../util/finishReason';
+import { getGatewayClaudeCapabilities } from './anthropic/util';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { hasActiveTracingSpan } from './tracing';
 import type { LanguageModelUsage, ProviderMetadata } from 'ai';
@@ -22,6 +23,7 @@ import type {
   ProviderResponse,
 } from '../types/providers';
 import type { TokenUsage } from '../types/shared';
+import type { ClaudeEffort } from './anthropic/types';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 /**
@@ -49,6 +51,7 @@ export interface VercelAiConfig {
   presencePenalty?: number;
   stopSequences?: string[];
   providerOptions?: {
+    anthropic?: { effort?: ClaudeEffort };
     openai?: {
       reasoningEffort?: OpenAiCompletionOptions['reasoning_effort'];
       serviceTier?: NonNullable<OpenAiCompletionOptions['service_tier']>;
@@ -182,13 +185,18 @@ function withSdkTraceContext<T>(context: CallApiContextParams | undefined, fn: (
   return otelContext.with(parentContext, fn);
 }
 
-// Only these OpenAI options are forwarded and included in the generation cache key.
+// Allowlist the options forwarded to the SDK and included in the generation cache key.
 function getSdkProviderOptions(config: VercelAiConfig) {
   const { reasoningEffort, serviceTier } = config.providerOptions?.openai ?? {};
-  if (reasoningEffort === undefined && serviceTier === undefined) {
+  const effort = config.providerOptions?.anthropic?.effort;
+  const hasOpenAiOptions = reasoningEffort !== undefined || serviceTier !== undefined;
+  if (!hasOpenAiOptions && effort === undefined) {
     return undefined;
   }
-  return { openai: { reasoningEffort, serviceTier } };
+  return {
+    ...(hasOpenAiOptions && { openai: { reasoningEffort, serviceTier } }),
+    ...(effort !== undefined && { anthropic: { effort } }),
+  };
 }
 
 /** Picks defined generation options from config. */
@@ -421,6 +429,11 @@ export class VercelAiProvider implements ApiProvider {
       return { error: 'Request aborted' };
     }
     const config = { ...this.config, apiKey: resolveApiKey(this.config, this.env) };
+    if (getGatewayClaudeCapabilities(this.modelName)?.samplingParamsDeprecated) {
+      delete config.temperature;
+      delete config.topP;
+      delete config.topK;
+    }
     // The SDK can resolve a request-scoped OIDC token when no API key is configured.
     const cacheEnabled = isCacheEnabled() && Boolean(config.apiKey);
     const cache = await getCache();

@@ -5,7 +5,7 @@ import { buildHttpRateLimitError } from '../../util/fetch';
 import { getAjv, safeJsonStringify } from '../../util/json';
 import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
-import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
+import { getGatewayClaudeCapabilities } from '../anthropic/util';
 import { calculateCost } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { prepareOpenAiFunctions } from './prepare';
@@ -776,19 +776,35 @@ export function isOpenAiFirstPartyApiUrl(apiUrl?: string): boolean {
   }
 }
 
-/** Apply Claude's wire-format restriction after prompt and passthrough overrides are merged. */
-export function omitDeprecatedClaudeSamplingParams(body: Record<string, unknown>): void {
-  if (typeof body.model !== 'string') {
-    return;
-  }
-  // Only the fine-tune base identifies the model; later fields are user-defined.
-  const fineTuneBase = /(?:^|\/)ft:([^:]+)(?::|$)/.exec(body.model)?.[1];
-  const model = fineTuneBase ?? body.model;
-  const leaf = model.slice(model.lastIndexOf('/') + 1);
-  if (isKnownClaudeModelWithDeprecatedSampling(leaf)) {
+/** Routing fields must be resolved before applying restrictions to the final request. */
+export function applyClaudeGatewayRules(
+  body: Record<string, unknown>,
+  router?: 'openrouter' | 'orcarouter',
+): void {
+  const models = router && Array.isArray(body.models) ? [body.model, ...body.models] : [body.model];
+  const families = models.map((model) => {
+    if (typeof model !== 'string') {
+      return undefined;
+    }
+    // OpenRouter suffixes select routing variants. Keep the full ID on the wire.
+    const id =
+      router === 'openrouter' && model.startsWith('anthropic/') ? model.split(':', 1)[0] : model;
+    return getGatewayClaudeCapabilities(id);
+  });
+  if (families.some((family) => family?.samplingParamsDeprecated)) {
     delete body.temperature;
     delete body.top_p;
     delete body.top_k;
+  }
+  // A mixed route may satisfy a forced choice. Never relax its tool constraint.
+  if (
+    (body.tool_choice === 'required' || getRecord(body.tool_choice)?.type === 'function') &&
+    families.every((family) => family?.forcedToolChoiceUnsupported)
+  ) {
+    logger.warn(
+      'Forced tool choice is not supported on the selected Claude models. Omitting tool_choice.',
+    );
+    delete body.tool_choice;
   }
 }
 

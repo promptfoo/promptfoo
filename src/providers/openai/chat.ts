@@ -62,6 +62,7 @@ import {
 import { assertChatHasNoResponseHistory } from './routing';
 import {
   appendOpenAiApiPath,
+  applyClaudeGatewayRules,
   assertOpenAiApiModel,
   formatOpenAiError,
   getOpenAiChatChoiceError,
@@ -77,7 +78,6 @@ import {
   normalizeOpenAiBillingModelName,
   normalizeOpenAiServiceTierForWire,
   OPENAI_CHAT_MODELS,
-  omitDeprecatedClaudeSamplingParams,
   validateFunctionCall,
 } from './util';
 import type OpenAI from 'openai';
@@ -700,7 +700,21 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       bridgesGptChatTools: this.bridgesGptChatTools,
     });
 
-    omitDeprecatedClaudeSamplingParams(body);
+    const system = this.usesOpenRouter() ? 'openrouter' : this.getGenAISystem();
+    const router = system === 'openrouter' || system === 'orcarouter' ? system : undefined;
+    if (router) {
+      // Preserve each router's passthrough precedence and render the route before
+      // checking the model restrictions shared by a single fallback request.
+      const routing = config as { models?: unknown; route?: unknown };
+      const [first, second] = router === 'openrouter' ? [body, routing] : [routing, body];
+      for (const key of ['models', 'route'] as const) {
+        const value = promptConfig?.[key] ?? first[key] ?? second[key];
+        if (value !== undefined) {
+          body[key] = renderVarsInObject(value, context?.vars);
+        }
+      }
+    }
+    applyClaudeGatewayRules(body, router);
 
     return {
       body,

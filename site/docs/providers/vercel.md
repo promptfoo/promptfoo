@@ -85,7 +85,9 @@ providers:
       streaming: true
 ```
 
-When using Claude 5, omit `temperature`, `topP`, and `topK`.
+### Claude
+
+Use the IDs in [Vercel's Claude catalog](https://vercel.com/ai-gateway/models/labs/anthropic), such as `vercel:anthropic/claude-opus-5.6` and `vercel:anthropic/claude-sonnet-5.6`. Promptfoo omits `temperature`, `topP`, and `topK` for these models. Set `providerOptions.anthropic.effort` to adjust [reasoning effort](https://ai-sdk.dev/providers/ai-sdk-providers/anthropic#effort).
 
 ### GPT-6.2
 
@@ -124,7 +126,7 @@ The `vercel:` provider reports the gateway's USD charge from `providerMetadata.g
 | `temperature`      | number   | Controls randomness; range depends on the model |
 | `maxTokens`        | number   | Maximum number of tokens to generate            |
 | `maxRetries`       | number   | Retry attempts for a failed request             |
-| `providerOptions`  | object   | OpenAI `reasoningEffort` and `serviceTier`      |
+| `providerOptions`  | object   | Anthropic effort or OpenAI effort and tier      |
 | `topP`             | number   | Nucleus sampling parameter                      |
 | `topK`             | number   | Top-k sampling parameter                        |
 | `frequencyPenalty` | number   | Penalizes frequent tokens                       |
@@ -179,10 +181,13 @@ Use Vercel's streaming API for text generation. Promptfoo collects the chunks an
 
 ```yaml
 providers:
-  - id: vercel:anthropic/claude-sonnet-5
+  - id: vercel:anthropic/claude-sonnet-5.6
     config:
       streaming: true
-      maxTokens: 2000
+      maxTokens: 4096
+      providerOptions:
+        anthropic:
+          effort: medium
 ```
 
 The provider normalizes the AI SDK's `tool-calls` and `content-filter` finish reasons to `tool_calls` and `content_filter`. Use the [`finish-reason` assertion](/docs/configuration/expected-outputs/deterministic/#finish-reason) with these values, or `stop` and `length`, for both streaming and non-streaming responses.
