@@ -275,15 +275,15 @@ If you need more advanced features or enterprise capabilities, you can migrate t
 | `google:gemini-4-carbon`       | `vertex:gemini-4-carbon`                    | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-neon`         | `vertex:gemini-4-neon`                      | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-hydrogen`     | `vertex:gemini-4-hydrogen`                  | Vertex supports `global`, `us`, and `eu` |
-| `google:gemini-4-argon`        | `vertex:gemini-4-argon`                     | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.8-flash`      | `vertex:gemini-3.8-flash`                   | Vertex supports `global`, `us`, and `eu` |
-| `google:gemini-3.6-flash`      | `vertex:gemini-3.6-flash`                   | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.5-flash-lite` | `vertex:gemini-3.5-flash-lite`              | Vertex supports `global`, `us`, and `eu` |
 | `GOOGLE_API_KEY`               | `GOOGLE_CLOUD_PROJECT` + auth               | Vertex uses Google Cloud authentication  |
 | Simple API key                 | Multiple auth methods                       | Vertex supports ADC, service accounts    |
 | Global endpoint                | Global, regional, or multi-region endpoints | Availability depends on the model        |
 
-Example migration:
+The Gemini API routes existing Argon requests to Carbon. Use `vertex:gemini-4-carbon` to keep that model when migrating. Vertex retires 3.6 and 3.7 Flash on January 28, 2027. Google recommends `vertex:gemini-4-hydrogen` for those deployments. See the [Vertex retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions).
+
+To migrate a Flash eval, change the provider prefix and authentication settings.
 
 ```yaml
 # Before (Google AI Studio)
@@ -818,7 +818,7 @@ prompts:
     ]
 
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
 ```
 
 ### Safety Settings
@@ -920,7 +920,7 @@ Set `service_tier` to select standard, Flex, or Priority inference. Promptfoo in
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       service_tier: priority # standard, flex, or priority
       generationConfig:
@@ -935,7 +935,7 @@ Promptfoo can reference an existing explicit cache with `passthrough`; cache cre
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       passthrough:
         cachedContent: cachedContents/example-cache
@@ -1038,7 +1038,7 @@ OpenAI-style prompt history with `tool_calls` and `tool_call_id` is converted to
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       tools:
         - functionDeclarations:
@@ -1256,11 +1256,11 @@ For more details, see the [Google AI Studio documentation on URL Context](https:
 
 ### File Search
 
-Both new models support retrieval against an existing Gemini File Search store. Promptfoo forwards the store name and optional metadata filter; create and populate the store using the Gemini API before running an eval.
+Gemini 3.8 Flash can retrieve documents from a File Search store. Create and populate the store using the Gemini API before running an eval. Promptfoo forwards the store name and optional metadata filter.
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       tools:
         - fileSearch:
@@ -1273,7 +1273,7 @@ See Google's [File Search guide](https://ai.google.dev/gemini-api/docs/generate-
 
 ### Computer Use (Preview)
 
-Gemini 3.8 Flash is Google's recommended model for the preview Computer Use tool; Gemini 3.7 Flash and 3.5 Flash-Lite also support it. Promptfoo forwards the tool declaration and exposes returned action calls; the application under test is responsible for executing actions, returning screenshots and function responses, and preserving thought signatures between turns.
+Use Gemini 3.8 Flash or 3.5 Flash-Lite for the preview Computer Use tool. Promptfoo forwards the tool declaration and exposes returned action calls; the application under test is responsible for executing actions, returning screenshots and function responses, and preserving thought signatures between turns.
 
 ```yaml
 providers:

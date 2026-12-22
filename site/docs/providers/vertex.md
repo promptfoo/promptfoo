@@ -128,8 +128,11 @@ Google's [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterpris
 | Gemini 2.5 Pro, Flash, and Flash-Lite                                                                       | October 20, 2026     |
 | Gemini 3.6 Flash and 3.7 Flash                                                                              | January 28, 2027     |
 | [Gemini Omni 1.1 Flash preview](https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-1-flash) | January 28, 2027     |
+| Gemini 2.5 Flash Image                                                                                      | March 15, 2027       |
+| `gemini-live-2.5-flash-native-audio`                                                                        | March 31, 2027       |
+| `text-embedding-004`, `text-embedding-005`, `text-multilingual-embedding-002`, `multimodalembedding@001`    | April 1, 2027        |
 
-Use Gemini 3.8 Flash or 3.5 Flash-Lite for Gemini 2.5 text workloads. Google recommends Gemini 4 Hydrogen for 3.6 and 3.7 Flash, and Omni 1.2 Flash for video. Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex. The [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
+Use Gemini 3.8 Flash or 3.5 Flash-Lite for Gemini 2.5 text workloads. Google recommends Gemini 4 Hydrogen for 3.6 and 3.7 Flash, Gemini 3.1 Flash-Lite Image for 2.5 Flash Image, and Omni 1.2 Flash for video. For native audio use [Gemini 3.8 Live](#live-api). For vector search see [embedding models](#embedding-models). Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex. The [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
 :::
 
 ### Gemini Decisions (preview)
