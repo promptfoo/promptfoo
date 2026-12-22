@@ -93,7 +93,8 @@ export class ImagineArtProvider implements ApiProvider {
   }
 
   toString(): string {
-    return `[ImagineArt ${this.modelType === 'image' ? 'Image' : 'Video'} Provider ${this.modelName}]`;
+    const label = this.modelType === 'image' ? 'Image' : 'Video';
+    return `[ImagineArt ${label} Provider ${this.modelName}]`;
   }
 
   getApiKey(): string | undefined {
@@ -112,7 +113,8 @@ export class ImagineArtProvider implements ApiProvider {
     if (!this.apiKey) {
       return {
         error:
-          'ImagineArt API key is not set. Set the IMAGINE_API_KEY environment variable or add `apiKey` to the provider config.',
+          'ImagineArt API key is not set. Set the IMAGINE_API_KEY environment variable ' +
+            'or add `apiKey` to the provider config.',
       };
     }
 
@@ -161,7 +163,9 @@ export class ImagineArtProvider implements ApiProvider {
       const submitData = submit.data as ImagineArtSubmitResponse;
       if (submit.status < 200 || submit.status >= 300) {
         return {
-          error: `ImagineArt ${this.modelType} submit failed (${submit.status}): ${errorDetail(submitData)}`,
+          error:
+            `ImagineArt ${this.modelType} submit failed (${submit.status}): ` +
+            errorDetail(submitData),
         };
       }
       const jobId = submitData.data?.id;
@@ -182,7 +186,8 @@ export class ImagineArtProvider implements ApiProvider {
       if (err instanceof Error && err.name === 'AbortError') {
         throw err;
       }
-      return { error: `ImagineArt API call error: ${err instanceof Error ? err.message : String(err)}` };
+      const message = err instanceof Error ? err.message : String(err);
+      return { error: `ImagineArt API call error: ${message}` };
     }
   }
 

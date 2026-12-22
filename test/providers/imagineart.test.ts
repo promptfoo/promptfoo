@@ -64,7 +64,13 @@ it('submits an image job, polls until completed, and returns markdown', async ()
 
 it('submits a video job with video-only inputs', async () => {
   const provider = new ImagineArtProvider('video', 'happy-wan', {
-    config: { apiKey: 'explicit', resolution: '720P', duration: 5, generate_audio: true, pollIntervalMs: 1 },
+    config: {
+      apiKey: 'explicit',
+      resolution: '720P',
+      duration: 5,
+      generate_audio: true,
+      pollIntervalMs: 1,
+    },
   });
   expect(provider.id()).toBe('imagineart:video:happy-wan');
 
