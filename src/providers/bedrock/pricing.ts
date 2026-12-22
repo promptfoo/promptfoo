@@ -593,7 +593,7 @@ export function calculateBedrockCost(
   if (regionalRates) {
     if (
       !region ||
-      !Object.hasOwn(regionalRates, region) ||
+      !Object.prototype.hasOwnProperty.call(regionalRates, region) ||
       (serviceTier && serviceTier.type !== 'default') ||
       cacheReadTokens !== 0 ||
       cacheWriteTokens !== 0 ||

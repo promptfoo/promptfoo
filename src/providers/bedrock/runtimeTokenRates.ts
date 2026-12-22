@@ -137,5 +137,7 @@ const standardRuntimeRates: Record<string, Rates> = {
 };
 
 export function getStandardRuntimeRates(modelId: string): Rates | undefined {
-  return Object.hasOwn(standardRuntimeRates, modelId) ? standardRuntimeRates[modelId] : undefined;
+  return Object.prototype.hasOwnProperty.call(standardRuntimeRates, modelId)
+    ? standardRuntimeRates[modelId]
+    : undefined;
 }
