@@ -489,7 +489,7 @@ providers:
         cyber: daybreak_blue
 ```
 
-For reduced refusals on eligible general-purpose models such as `gpt-6.3-astra`, `gpt-6.1-sol`, or `gpt-6-sol`, explicitly request `daybreak_blue` even if your project has Red access. Use `standard` to request standard safeguards on general-purpose models. See [OpenAI's Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak) for eligibility and project setup. For AWS deployments, see [Daybreak Red on Bedrock](./aws-bedrock.md#daybreak-red-on-commercial-aws).
+For reduced refusals on general-purpose models, explicitly request `daybreak_blue`. OpenAI lists Red approval as a requirement for `gpt-6.3-astra` and `gpt-6.1-sol`. Either Blue or Red approval is sufficient for `gpt-6-sol`. Use `standard` to request standard safeguards on general-purpose models. See [OpenAI's Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak) for eligibility and project setup. For AWS deployments, see [Daybreak Red on Bedrock](./aws-bedrock.md#daybreak-red-on-commercial-aws).
 
 The selected program is available in the provider response's `raw.access_programs.cyber` when OpenAI returns it. Existing `config.passthrough.access_programs` settings continue to work and override the named option.
 

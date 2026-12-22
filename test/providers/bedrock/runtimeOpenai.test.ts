@@ -208,9 +208,51 @@ describe.each([
     serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
   }
 
+  it.each(['global.openai.gpt-6.3-astra', 'us.openai.gpt-6.3-astra'])(
+    'preserves %s without applying OpenAI prices',
+    async (model) => {
+      serveUsage();
+      const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
+      const body = await lastRequest().json();
+      expect(body).toMatchObject({
+        model,
+        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+      });
+      expect(body).not.toHaveProperty('temperature');
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
   it.each([
-    ['global.openai.gpt-6.3-astra', 'us-east-1', undefined],
-    ['us.openai.gpt-6.3-astra', 'us-east-1', undefined],
+    ['2027-03-01T07:59:59Z', 0.0042768],
+    ['2027-03-01T08:00:00Z', 0.0085536],
+  ] as const)(
+    'uses the GPT-6.2 Astra response timestamp %s for Runtime Ultrafast',
+    async (date, expected) => {
+      serve({
+        ...reply,
+        [mode === 'chat' ? 'created' : 'created_at']: Date.parse(date) / 1000,
+        service_tier: 'ultrafast',
+      });
+      const model = 'us.openai.gpt-6.2-astra';
+      const result = await call(model, {
+        region: 'us-east-1',
+        reasoning_effort: 'max',
+        temperature: 0.5,
+      });
+      expect(result.cost).toBeCloseTo(expected, 10);
+      const request = lastRequest();
+      expect(request.url).toBe(`https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/${path}`);
+      const body = await request.json();
+      expect(body).toMatchObject({
+        model,
+        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+      });
+      expect(body).not.toHaveProperty('temperature');
+    },
+  );
+
+  it.each([
     ['global.openai.gpt-6.2-cyber', 'eu-west-1', 0.2334],
     ['us.openai.gpt-6.2-cyber', 'ca-central-1', 0.25674],
     ['us.openai.gpt-6.2-cyber', 'eu-west-1', undefined],
@@ -244,35 +286,6 @@ describe.each([
       'GPT-6.2 Cyber supports reasoning effort low',
     );
   });
-
-  it.each([
-    ['2027-03-01T07:59:59Z', 0.0042768],
-    ['2027-03-01T08:00:00Z', 0.0085536],
-  ] as const)(
-    'uses the GPT-6.2 Astra response timestamp %s for Runtime Ultrafast',
-    async (date, expected) => {
-      serve({
-        ...reply,
-        [mode === 'chat' ? 'created' : 'created_at']: Date.parse(date) / 1000,
-        service_tier: 'ultrafast',
-      });
-      const model = 'us.openai.gpt-6.2-astra';
-      const result = await call(model, {
-        region: 'us-east-1',
-        reasoning_effort: 'max',
-        temperature: 0.5,
-      });
-      expect(result.cost).toBeCloseTo(expected, 10);
-      const request = lastRequest();
-      expect(request.url).toBe(`https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/${path}`);
-      const body = await request.json();
-      expect(body).toMatchObject({
-        model,
-        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
-      });
-      expect(body).not.toHaveProperty('temperature');
-    },
-  );
 
   describe('GPT-6.1 Sol Ultrafast billing', () => {
     it.each([

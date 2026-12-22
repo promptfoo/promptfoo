@@ -987,8 +987,8 @@ function getBedrockTextRates(
   }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
   if (
-    runtimeGptProfile &&
     !isCyber &&
+    runtimeGptProfile &&
     !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
       billingModelName,
     )
