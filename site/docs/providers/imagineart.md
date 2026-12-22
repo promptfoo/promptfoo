@@ -47,7 +47,7 @@ providers:
 | ---------------- | ------- | ----------------------------------------------------------------- |
 | `apiKey`         | string  | API key, as an alternative to `IMAGINE_API_KEY`                   |
 | `apiBaseUrl`     | string  | API base URL (default `https://api.imagine.art/v1`)               |
-| `aspect_ratio`   | string  | Output aspect ratio, for example `1:1`, `16:9`, or `9:16`        |
+| `aspect_ratio`   | string  | Output aspect ratio, for example `1:1`, `16:9`, or `9:16`         |
 | `resolution`     | string  | Output resolution where the model supports it, for example `720P` |
 | `duration`       | number  | Video duration in seconds (video models only)                     |
 | `generate_audio` | boolean | Generate audio with the video (video models only)                 |
@@ -56,6 +56,6 @@ providers:
 
 ## Environment Variables
 
-| Variable          | Description                          |
-| ----------------- | ------------------------------------ |
-| `IMAGINE_API_KEY` | Your API key for ImagineArt          |
+| Variable          | Description                 |
+| ----------------- | --------------------------- |
+| `IMAGINE_API_KEY` | Your API key for ImagineArt |
