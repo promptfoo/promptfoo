@@ -1,7 +1,8 @@
+import invariant from '../util/invariant';
 import { VALID_FILE_EXTENSIONS } from './constants';
 import { generateIdFromPrompt } from './id';
 
-import type { Prompt } from '../types/index';
+import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../types/index';
 
 /**
  * Determines if a string is a valid file path.
@@ -93,4 +94,24 @@ export function normalizeInput(
  */
 export function hashPrompt(prompt: Prompt): string {
   return generateIdFromPrompt(prompt);
+}
+
+export interface ScriptPromptInput<Config = unknown> {
+  vars: Record<string, VarValue>;
+  provider?: ApiProvider;
+  config?: Config;
+}
+
+/** Pass provider identity to the script while the live provider stays in Node. */
+export function toScriptContext(context: ScriptPromptInput): PromptFunctionContext {
+  const provider = context?.provider;
+  invariant(provider?.id, 'provider.id is required');
+  return {
+    vars: context.vars,
+    provider: {
+      id: typeof provider.id === 'function' ? provider.id() : provider.id,
+      label: provider.label,
+    },
+    config: context.config ?? {},
+  };
 }
