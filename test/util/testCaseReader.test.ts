@@ -175,6 +175,20 @@ describe('local tabular test files', () => {
       { vars: { city: 'Nice' } },
     ]);
     await expect(readTests(['file://empty-tests.yaml'], base)).resolves.toEqual([]);
+
+    write('rows/vars.yaml', 'city: Marseille\n');
+    write('rows/provider.py', 'def call_api(p, o, c):\n    return {"output": p}\n');
+    const wrappedFile = write(
+      'rows/wrapped.yaml',
+      'tests:\n  - vars: vars.yaml\n    provider: file://provider.py\n',
+    );
+    expect(resolveTestsWatchPaths(['file://rows/wrapped.yaml'], base)).toEqual(
+      expect.arrayContaining([
+        wrappedFile,
+        path.join(base, 'rows', 'vars.yaml'),
+        path.join(base, 'rows', 'provider.py'),
+      ]),
+    );
   });
 
   const book = path.join(__dirname, '../../examples/simple-csv/tests.xlsx');
@@ -660,5 +674,11 @@ describe('remote tests', () => {
       'Failed to parse JSONL test file az://account/container/tests.jsonl?<redacted> on line 2:',
     );
     await expect(result).rejects.not.toThrow('SECRETSIG');
+  });
+
+  it.each(['not a test dataset', ''])('rejects scalar or empty Azure blob YAML %j', async (raw) => {
+    const uri = 'az://account/container/tests.yaml';
+    vi.mocked(readAzureBlobText).mockResolvedValue(raw);
+    await expect(readTests(uri)).rejects.toThrow();
   });
 });

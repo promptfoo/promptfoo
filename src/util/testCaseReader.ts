@@ -485,9 +485,8 @@ function unwrapTestsContainer(rawContent: unknown): TestCase[] {
     ) {
       return (rawContent as { tests: TestCase[] }).tests;
     }
-    return [rawContent as TestCase];
   }
-  return [];
+  return [rawContent as TestCase];
 }
 
 function parseYamlTestCases(fileContent: string): TestCase[] {
@@ -1015,7 +1014,7 @@ function collectNestedFileReferences(
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
-    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    const rows = unwrapTestsContainer(parsed);
     const varsFiles = rows.flatMap((row) =>
       row && (typeof row.vars === 'string' || Array.isArray(row.vars))
         ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath)
