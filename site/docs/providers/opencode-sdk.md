@@ -25,15 +25,23 @@ If Promptfoo starts a local server, [install the OpenCode CLI](https://opencode.
 
 ### 2. Install SDK Package
 
+The SDK pins an older cross-spawn release. Add this scoped override to your project's root `package.json` before installing to keep that dependency on a patched, compatible version:
+
+```json
+{
+  "overrides": {
+    "@opencode-ai/sdk": {
+      "cross-spawn": "^7.1.2"
+    }
+  }
+}
+```
+
 ```bash
 npm install promptfoo @opencode-ai/sdk@^1.19.6
 ```
 
-:::note
-
-SDK 1.19.6 pins an older Windows launcher. In npm projects, add `"overrides": { "@opencode-ai/sdk": { "cross-spawn": "^7.1.2" } }` to your root `package.json` before installing. Verify the result with `npm ls cross-spawn`. Promptfoo's own overrides do not carry over to your project.
-
-:::
+Promptfoo independently starts the OpenCode CLI with cross-spawn 8 and uses the SDK's public client entrypoints. Keep the SDK's scoped override on version 7 if your application also calls its server helpers, which require that version's API.
 
 ## Setup
 

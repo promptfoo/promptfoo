@@ -20,9 +20,9 @@ concurrency:
 env:
   VITE_TELEMETRY_DISABLED: 1
   NPM_CONFIG_AUDIT: 'false'
-  # Keep required check names stable. Packed builds exercise each supported
-  # major's minimum while unit tests also cover the latest Node 24 and 26.
-  NODE_FLOORS: '{"22.22":"22.22.2","24.x":"24.15.0","26.x":"26.0.0"}'
+  # Keep required check names stable. Packed builds use the CI minimum
+  # for each major. Unit tests also cover the latest Node 24 and 26.
+  NODE_FLOORS: '{"22.22":"22.22.2","24.x":"24.15.0","26.x":"26.15.1"}'
 jobs:
   ci-config:
     name: CI Config
@@ -96,8 +96,9 @@ jobs:
       - name: Use Node ${{ matrix.node }}
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
-          check-latest: ${{ matrix.node == '24.x' }}
+          # Exclude older cached versions while testing the latest Node 24 and 26.
+          node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || format('^{0}', fromJSON(env.NODE_FLOORS)[matrix.node]) }}
+          check-latest: ${{ matrix.node != '22.22' }}
           # Windows already caches node_modules below; compressing npm's download cache
           # again can stall post-job cleanup long after the tests finish.
           cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
@@ -116,13 +117,13 @@ jobs:
           ruby-version: '4.0.9'
 
       # Cache node_modules to speed up installs (especially on Windows where npm ci is slow)
-      # Key includes OS and Node version since native modules are platform/version specific
+      # Include copied local dependency bytes as well as platform and locked registry inputs.
       - name: Cache node_modules
         id: cache-node-modules
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'vendor/rimraf-compat/**') }}
 
       - &use-npm-11
         name: Use npm 11
@@ -141,20 +142,19 @@ jobs:
           ${{ matrix.node == '26.x' && 'npm rebuild better-sqlite3' || '' }}
 
       - name: Test
-        # Treat a post-run forks-worker crash (all tests already passed, then the
-        # worker dies on teardown -> "Worker exited unexpectedly") as non-fatal in
-        # CI. Real test/assertion failures still fail; see vitest.config.ts.
-        env:
-          PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS: 'true'
         run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts' || '' }}
+        # Preserve npm's -- separator on Windows so Vitest receives shards and exclusions.
+        shell: bash
 
       - name: Test process fixtures without parallel workers
+        shell: bash
         # Cold npm and Python processes can miss deadlines when competing
         # with test forks. Run these unchanged suites once per Windows Node version.
         if: startsWith(matrix.os, 'windows-') && matrix.shard == 1
         run: npm run test -- test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts --maxWorkers=1
 
       - name: Test real filesystem MCP integration
+        shell: bash
         # Linux runs this in the integration job. Also cover Windows Node 24 on
         # PRs and main, plus the existing macOS Node 24 main lane.
         if: matrix.node == '24.x' && ((runner.os == 'Windows' && matrix.shard == 1) || runner.os == 'macOS')
@@ -473,7 +473,12 @@ jobs:
 
       - name: Validate lockfile origins and integrity
         run: |
-          for lock in package-lock.json code-scan-action/package-lock.json; do
+          projection=$(node scripts/prepareLockfileLint.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP")
+          # A generated, non-permissive config prevents inherited tool exclusions.
+          cd "$(dirname "$projection")"
+          for lock in "$projection" "$GITHUB_WORKSPACE/code-scan-action/package-lock.json"; do
+            test -f "$lock"
+            test -s "$lock"
             "$RUNNER_TEMP/promptfoo-ci-tools/node_modules/.bin/lockfile-lint" \
               --path "$lock" --allowed-hosts npm --validate-https --validate-integrity
           done
@@ -515,11 +520,21 @@ jobs:
       contents: read
     steps:
       - name: Install shfmt 3.12.0
+        timeout-minutes: 3
         run: |
-          curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \
-            --header 'Accept: application/octet-stream' \
-            https://api.github.com/repos/mvdan/sh/releases/assets/270490140 \
-            --output "$RUNNER_TEMP/shfmt"
+          # Either public endpoint for the pinned asset can fail on its own: the download
+          # host with a 5xx, the unauthenticated API with a 403. Try both; the checksum
+          # decides whether the result is usable.
+          for url in \
+            https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64 \
+            https://api.github.com/repos/mvdan/sh/releases/assets/270490140; do
+            if curl --fail --location --retry 3 --retry-max-time 30 \
+              --connect-timeout 15 --max-time 60 \
+              --header 'Accept: application/octet-stream' \
+              --output "$RUNNER_TEMP/shfmt" "$url"; then
+              break
+            fi
+          done
           printf '%s  %s\n' 'd9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea' "$RUNNER_TEMP/shfmt" | sha256sum --check
           chmod +x "$RUNNER_TEMP/shfmt"
 
