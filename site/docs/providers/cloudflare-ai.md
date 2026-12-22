@@ -65,9 +65,7 @@ For [Clairic](https://developers.cloudflare.com/workers-ai/models/clairic/) and
 `state` and typed `fields`. The [ticket routing example](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-decision-models)
 compares their enum predictions with SubQ Snap and ScaleDown Toolcall.
 
-[Clef 2](https://developers.cloudflare.com/workers-ai/models/clef-2/) also uses the HTTP provider.
-POST to `/ai/run/@cf/cloudflare/clef-2` with `model: clef-2`, `state` and [typed questions](https://developers.cloudflare.com/workers-ai/concepts/decision-models/).
-Read the predictions from `result.answers`.
+For [Clef 2](https://developers.cloudflare.com/workers-ai/models/clef-2/), use the HTTP provider. POST to `/accounts/{account_id}/ai/run/@cf/cloudflare/clef-2` with `model: clef-2`, `state` and [typed questions](https://developers.cloudflare.com/workers-ai/concepts/decision-models/). Read the predictions from `result.answers`.
 
 ## Provider Types
 
@@ -96,7 +94,7 @@ For generating text embeddings:
 
 ```yaml
 providers:
-  - cloudflare-ai:embedding:@cf/google/embeddinggemma-2
+  - cloudflare-ai:embedding:@cf/google/embeddinggemma-300m
   - cloudflare-ai:embedding:@cf/baai/bge-large-en-v1.5
 ```
 
@@ -114,7 +112,7 @@ available through `cloudflare-ai:chat:`.
 
 ```yaml
 providers:
-  - id: cloudflare-ai:chat:@cf/deepseek-ai/deepseek-v4.1-flash-1214
+  - id: cloudflare-ai:chat:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b
     config:
       accountId: your_account_id_here
       temperature: 0.7
@@ -143,11 +141,9 @@ providers:
 
 ### Embedding Configuration
 
-[EmbeddingGemma 2](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/) accepts text through the embeddings endpoint. When changing embedding models, regenerate any stored vectors and recalibrate similarity thresholds.
-
 ```yaml
 providers:
-  - id: cloudflare-ai:embedding:@cf/google/embeddinggemma-2
+  - id: cloudflare-ai:embedding:@cf/google/embeddinggemma-300m
     config:
       accountId: your_account_id_here
 ```

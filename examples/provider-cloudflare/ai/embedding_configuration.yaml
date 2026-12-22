@@ -6,11 +6,14 @@ defaultTest:
   options:
     provider:
       embedding:
-        id: cloudflare-ai:embedding:@cf/google/embeddinggemma-2
+        id: cloudflare-ai:embedding:@cf/google/embeddinggemma-300m
+        config:
+          accountId: your_account_id_here
 
 providers:
   - id: cloudflare-ai:chat:@cf/meta/llama-3.3-70b-instruct-fp8-fast
     config:
+      accountId: your_account_id_here
       # ===============
       # API key is loaded from CLOUDFLARE_API_KEY environment variable
       # Alternatively, use custom environment variable names:
