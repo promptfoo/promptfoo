@@ -152,15 +152,28 @@ it('reports a submit error', async () => {
 });
 
 it('times out a job that never completes', async () => {
-  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
-    config: { pollIntervalMs: 1, timeoutMs: 5 },
-  });
-  submitOk();
-  fetch.mockImplementation(async () =>
-    Response.json({ status: 'success', data: { status: 'processing' } }),
-  );
-  const result = await provider.callApi('a cat');
-  expect(result.error).toContain('timed out');
+  vi.useFakeTimers();
+  try {
+    const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+      config: { pollIntervalMs: 100, timeoutMs: 1000 },
+    });
+    submitOk();
+    fetch.mockImplementation(async () =>
+      Response.json({ status: 'success', data: { status: 'processing' } }),
+    );
+    const resultPromise = provider.callApi('a cat');
+    // Flush the submit and first poll so a processing status has actually
+    // been observed before the clock moves; otherwise a busy worker could
+    // exhaust a real budget during submission and pass without polling.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await resultPromise;
+    expect(result.error).toContain('timed out');
+    expect(fetch.mock.calls.length).toBeGreaterThan(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('recovers when a poll is throttled and then completes', async () => {
@@ -287,21 +300,30 @@ it('surfaces a fatal quota 429 immediately instead of polling until timeout', as
 });
 
 it('stops polling when the caller aborts', async () => {
-  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
-    config: { pollIntervalMs: 60_000 },
-  });
-  submitOk();
-  respond({ status: 'success', data: { status: 'processing' } });
+  vi.useFakeTimers();
+  try {
+    const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+      config: { pollIntervalMs: 60_000 },
+    });
+    submitOk();
+    respond({ status: 'success', data: { status: 'processing' } });
 
-  const controller = new AbortController();
-  const resultPromise = provider.callApi('a cat', undefined, {
-    abortSignal: controller.signal,
-  });
-  // Let the submit and first poll land so the provider is in the poll sleep.
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-  controller.abort();
-  await expect(resultPromise).rejects.toMatchObject({ name: 'AbortError' });
-  expect(fetch).toHaveBeenCalledTimes(2);
+    const controller = new AbortController();
+    const resultPromise = provider.callApi('a cat', undefined, {
+      abortSignal: controller.signal,
+    });
+    // Let the submit and first poll land so the provider is in the poll sleep.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    controller.abort();
+    await expect(resultPromise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // The 60s poll sleep must be cleared on abort, not left referenced
+    // after callApi finishes (the deadline timer is cleared in finally).
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('does not return a completion that lands after the timeout budget', async () => {
@@ -353,5 +375,73 @@ it('reports an image download failure instead of returning caption-only output',
   fetch.mockResolvedValueOnce(new Response('gone', { status: 410 }));
   const result = await provider.callApi('a cat');
   expect(result.error).toContain('image download failed (410)');
+  expect(result.output).toBeUndefined();
+});
+
+it('cancels an oversized chunked image download instead of buffering it', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  // No Content-Length: two 11 MiB chunks cross the 20 MiB limit while
+  // streaming, so the reader must cancel rather than read to the end.
+  let cancelled = false;
+  let pulls = 0;
+  const chunk = new Uint8Array(11 * 1024 * 1024);
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  fetch.mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'image/png' } }));
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('20 MiB');
+  expect(result.output).toBeUndefined();
+  expect(cancelled).toBe(true);
+  expect(pulls).toBe(2);
+});
+
+it('rejects an image whose declared length exceeds the limit', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  fetch.mockResolvedValueOnce(
+    new Response(pngBytes, {
+      headers: {
+        'content-type': 'image/png',
+        'content-length': String(21 * 1024 * 1024),
+      },
+    }),
+  );
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('20 MiB');
+  expect(result.output).toBeUndefined();
+});
+
+it('reports an empty image download body', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  fetch.mockResolvedValueOnce(new Response(null, { headers: { 'content-type': 'image/png' } }));
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('empty body');
   expect(result.output).toBeUndefined();
 });

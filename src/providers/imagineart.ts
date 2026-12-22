@@ -13,8 +13,8 @@ import logger from '../logger';
 import { isHttpRateLimitError } from '../util/fetch/errors';
 import { fetchWithProxy } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
-import { sleep } from '../util/time';
-import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './shared';
+import { sleepWithAbort } from '../util/time';
+import { getRequestTimeoutMs, throwIfAborted } from './shared';
 import { formatVideoOutput } from './video/utils';
 
 import type { EnvOverrides } from '../types/env';
@@ -279,7 +279,9 @@ export class ImagineArtProvider implements ApiProvider {
       // Honor the server's backoff when it asks for longer than the poll
       // interval, but never sleep past the generation deadline.
       const waitMs = Math.min(Math.max(pollIntervalMs, result.waitMs ?? 0), remainingMs);
-      await waitForPromiseWithAbort(sleep(waitMs), budget.signal);
+      // Abort-aware sleep: cancellation clears the timer instead of leaving
+      // it referenced after callApi has finished.
+      await sleepWithAbort(waitMs, budget.signal);
     }
   }
 
@@ -394,12 +396,35 @@ async function downloadImage(
   }
   const declaredBytes = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMAGE_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error('ImagineArt image exceeds the 20 MiB grading limit');
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.byteLength > MAX_IMAGE_BYTES) {
-    throw new Error('ImagineArt image exceeds the 20 MiB grading limit');
+  if (!response.body) {
+    throw new Error('ImagineArt image download returned an empty body');
   }
+  // Read incrementally so the limit bounds memory even when the response is
+  // chunked or omits Content-Length; cancel as soon as it is exceeded
+  // instead of buffering the whole body first.
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_IMAGE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('ImagineArt image exceeds the 20 MiB grading limit');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const buffer = Buffer.concat(chunks, totalBytes);
   const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const extension = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
   const mimeType =
