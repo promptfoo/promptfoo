@@ -265,7 +265,8 @@ const KNOWN_BAD_RELEASES = new Map([
   // GHSA-4h7h-rv7c-7m2v, GHSA-3gg2-335m-rxc6.
   // GHSA-92p4-j3wq-jmqx, GHSA-39q9-qp46-w8xg, GHSA-h25j-2p75-qj33, GHSA-74fm-fwc7-3fwp.
   // Hono 4.13.23 fixes reserved methods, constrained alternatives, and scheme-less paths.
-  ['hono', '<4.13.23'],
+  // GHSA-fchq-xxfc-3c5m fixes Host validation in the AWS Lambda and Lambda@Edge adapters.
+  ['hono', '<4.13.26'],
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
