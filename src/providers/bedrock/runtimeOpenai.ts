@@ -64,6 +64,7 @@ function capabilityName(model: string): string {
 }
 
 const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
+  'zai.glm-5.4',
   'amazon.ergo-1.0',
   'zai.glm-5.3',
   'moonshotai.kimi-k3',

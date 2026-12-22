@@ -6,6 +6,7 @@ import {
 
 describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile validation', (mode) => {
   it.each([
+    'zai.glm-5.4',
     'zai.glm-5.3',
     'moonshotai.kimi-k3',
     'xai.grok-4.6',
@@ -73,7 +74,7 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
   it.each([
     'eu.openai.gpt-7-future',
     'arn:aws:bedrock:us-east-1:123456789012:custom-model/my.eu.openai.gpt-5.6-sol',
-    'eu.zai.glm-5.4',
+    'eu.zai.glm-future',
     'eu.moonshotai.kimi-k4',
     'eu.xai.grok-4.8',
     'vendor.future-model',

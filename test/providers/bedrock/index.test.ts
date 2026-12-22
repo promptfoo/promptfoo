@@ -1134,6 +1134,25 @@ describe('Bedrock InvokeModel', () => {
     );
   });
 
+  it('prices GLM 5.4 InvokeModel cache usage at the served tier', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      {
+        ...openaiResponse({
+          prompt_tokens: 1000,
+          completion_tokens: 1000,
+          prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+        }),
+        service_tier: 'flex',
+      },
+      { service_tier: 'priority', reasoning_effort: 'max' },
+    );
+    expect(send.mock.calls[0][0].headers['x-amzn-bedrock-service-tier']).toBe('priority');
+    expect(body()).toMatchObject({ reasoning_effort: 'max' });
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeCloseTo(0.0028035, 12);
+  });
+
   const grok = 'us.xai.grok-4.7';
   const kimi = 'us.moonshotai.kimi-k3';
   it.each([

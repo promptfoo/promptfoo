@@ -11,7 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { isBedrockErgoProfile } from './routing';
+import { isBedrockErgoProfile, isBedrockGlm54Profile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -443,9 +443,9 @@ export function getBedrockPricing(
   normalizedModelId: string,
   region?: string,
 ): BedrockPricing | undefined {
-  // GLM 5.3 has profile-specific rates in calculateBedrockCost. Never inherit
+  // GLM 5.3 and 5.4 have profile-specific rates in calculateBedrockCost. Never inherit
   // GLM 5's substring match for a bare or otherwise unsupported model ID.
-  if (normalizedModelId.includes('zai.glm-5.3')) {
+  if (/zai\.glm-5\.[34]/.test(normalizedModelId)) {
     return undefined;
   }
   if (normalizedModelId.includes('openai.gpt-oss-') && region) {
@@ -671,6 +671,10 @@ export function calculateBedrockCost(
   }
   if (/(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.test(normalizedModelId)) {
     return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });
+  }
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html
+  if (isBedrockGlm54Profile(normalizedModelId)) {
+    return profileCost({ input: 1.4, output: 4.4, read: 0.26, write: 1.75 });
   }
   if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
     // AWS publishes Standard rates for these profiles, with a separate cached-input rate.

@@ -26,6 +26,15 @@ describe('Bedrock Runtime model compatibility', () => {
     },
   );
 
+  it.each(['mantle', 'responses', 'messages', 'converse'])(
+    'rejects the bare GLM 5.4 ID on %s',
+    async (api) => {
+      await expect(factory.create(`bedrock:${api}:zai.glm-5.4`, {}, {} as never)).rejects.toThrow(
+        'us.zai.glm-5.4',
+      );
+    },
+  );
+
   it.each([
     'anthropic.claude-fable-5-1',
     'anthropic.claude-mythos-5-1',
@@ -168,6 +177,8 @@ describe('Bedrock Runtime model compatibility', () => {
     'us.xai.grok-4.7',
     'global.xai.grok-4.7',
     'us.zai.glm-5.3',
+    'us.zai.glm-5.4',
+    'global.zai.glm-5.4',
     'global.zai.glm-5.3',
     'us.moonshotai.kimi-k3',
     'global.moonshotai.kimi-k3',
@@ -218,6 +229,8 @@ describe('Bedrock Runtime pricing', () => {
   it.each([
     ['us.xai.grok-4.7', 2.2, 6.6, 0.55, 0],
     ['us.zai.glm-5.3', 1.848, 5.808, 0.3432, 2.31],
+    ['us.zai.glm-5.4', 1.54, 4.84, 0.286, 1.925],
+    ['global.zai.glm-5.4', 1.4, 4.4, 0.26, 1.75],
     ['global.zai.glm-5.3', 1.68, 5.28, 0.312, 2.1],
     ['global.xai.grok-4.7', 2, 6, 0.5, 0],
     ['us.moonshotai.kimi-k3', 3.3, 16.5, 0.33, 4.125],
@@ -274,9 +287,9 @@ describe('Bedrock Runtime pricing', () => {
     expect(provider.id()).toBe(`bedrock:converse:${arn}`);
   });
 
-  it('does not reuse GLM 5 pricing for a bare GLM 5.3 ID', () => {
-    expect(getBedrockPricing('us.zai.glm-5.3', 'us-east-1')).toBeUndefined();
-    expect(calculateBedrockCost('zai.glm-5.3', 800, 500)).toBeUndefined();
+  it.each(['zai.glm-5.3', 'zai.glm-5.4'])('does not reuse GLM 5 pricing for %s', (id) => {
+    expect(getBedrockPricing(`us.${id}`, 'us-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(id, 800, 500)).toBeUndefined();
   });
 
   it.each([
