@@ -384,7 +384,7 @@ describe('Bedrock Responses billing', () => {
   };
 
   it.each([
-    [sol, 0.014938, 1.991],
+    [sol, 0.0214225, 2.497],
     [terra, 0.008569, 0.9988],
     [luna, 0.0008569, 0.09988],
   ] as const)(
@@ -424,7 +424,7 @@ describe('Bedrock Responses billing', () => {
       usage: { ...usage, input_tokens: 1000, output_tokens: 500 },
     });
     const provider = createProvider(sol, { config: { tools: [{ type: 'web_search_preview' }] } });
-    expect((await provider.callApi('hello')).cost).toBeCloseTo(0.0254, 10);
+    expect((await provider.callApi('hello')).cost).toBeCloseTo(0.032, 10);
   });
 
   it('honors the effective model for capabilities and billing', async () => {
@@ -906,7 +906,7 @@ it.each([false, true])(
     expect(body).toMatchObject({ model, reasoning: { effort: 'high' } });
     expect(body).not.toHaveProperty('temperature');
     expect(sent().url).toBe(endpoint('us-east-2'));
-    expect(result.cost).toBeCloseTo((10 * 4.4 + 5 * 22) / 1e6, 12);
+    expect(result.cost).toBeCloseTo((10 * 5.5 + 5 * 33) / 1e6, 12);
   },
 );
 

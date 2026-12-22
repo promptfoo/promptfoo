@@ -242,3 +242,36 @@ describe('Bedrock Ergo profile pricing', () => {
     expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeUndefined();
   });
 });
+
+describe('Bedrock Converse Daybreak 5.6 profiles', () => {
+  it.each([
+    ['global.openai.gpt-5.6-cyber', 'us-east-1', 0.0855625],
+    ['us.openai.gpt-daybreak-blue-5.6-sol', 'us-east-1', 0.0376475],
+    [
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+      'us-gov-east-1',
+      0.115509375,
+    ],
+  ] as const)(
+    'prices uncached input and cache meters separately for %s',
+    (model, region, expected) => {
+      expect(calculateBedrockCost(model, 700, 1000, 200, 100, region)).toBeCloseTo(expected, 12);
+    },
+  );
+
+  it('uses long-context rates only for Blue and rejects mismatched regions', () => {
+    const cyber = 'us.openai.gpt-5.6-cyber';
+    expect(calculateBedrockCost(cyber, 272_000, 100, 1, 0, 'us-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(cyber, 100, 100, 0, 0, 'us-gov-east-1')).toBeUndefined();
+    expect(
+      calculateBedrockCost(
+        'global.openai.gpt-daybreak-blue-5.6-sol',
+        272_000,
+        100,
+        1,
+        0,
+        'us-east-1',
+      ),
+    ).toBeCloseTo(2.724501, 12);
+  });
+});

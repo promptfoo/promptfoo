@@ -14,6 +14,7 @@ import { getResponsesTokenUsage } from '../responses/processor';
 import { BedrockChatStreamError, collectBedrockChatStream } from './chatStream';
 import { resolveBedrockMantleRegion } from './mantle';
 import { BedrockMantleChatProvider } from './mantleChat';
+import { getBedrockCapabilityModelName } from './openaiModels';
 import { BedrockOpenAiResponsesProvider } from './openaiResponses';
 import {
   calculateBedrockCost,
@@ -57,10 +58,11 @@ function runtimeOptions<Config extends { apiBaseUrl?: string }>(options: Runtime
 }
 
 function capabilityName(model: string): string {
-  return model
-    .replace(/^arn:[^:]+:bedrock:[^:]+:[^:]*:(?:foundation-model|inference-profile)\//, '')
-    .replace(/^(?:us-gov|us|eu|apac|global|jp|au|in|ca)\./, '')
-    .replace(/^(?:openai|xai)\./, '');
+  return getBedrockCapabilityModelName(
+    model
+      .replace(/^arn:[^:]+:bedrock:[^:]+:[^:]*:(?:foundation-model|inference-profile)\//, '')
+      .replace(/^(?:us-gov|us|eu|apac|global|jp|au|in|ca)\./, ''),
+  );
 }
 
 const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([

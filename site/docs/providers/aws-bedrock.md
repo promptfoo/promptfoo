@@ -1250,7 +1250,7 @@ Where the model supports explicit caching, set a stable `prompt_cache_key` and p
 
 #### Daybreak Red on AWS GovCloud
 
-To use GPT-5.6 Cyber in AWS GovCloud (US-East), set `region: us-gov-east-1`. Your organization needs OpenAI Daybreak Red approval and AWS must provision access for your account. [Access requirements](https://openai.com/index/daybreak-red-aws-govcloud/)
+For in-region GPT-5.6 Cyber on Mantle, set `region: us-gov-east-1`. For cross-region inference from either GovCloud Region, use the [Runtime profile](#gpt-56-daybreak-on-runtime). Your organization needs OpenAI Daybreak Red approval and AWS must provision access for your account. [Access requirements](https://openai.com/index/daybreak-red-aws-govcloud/)
 
 ```yaml
 providers:
@@ -1480,6 +1480,28 @@ and [Responses](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-r
 references for current endpoint and model support. Runtime does not expose `GET /models`;
 use `aws bedrock list-foundation-models` and `aws bedrock list-inference-profiles`.
 Existing `bedrock:mantle:<id>` and bare frontier-model selectors continue to use Mantle.
+
+#### GPT-5.6 Daybreak on Runtime {#gpt-56-daybreak-on-runtime}
+
+Use `bedrock:runtime:responses:`, `bedrock:runtime:chat:`, or `bedrock:converse:` followed by a system inference profile ID. Your account needs access to the corresponding Daybreak model.
+
+| Model                                                                                                                             | Commercial profiles                                                              | GovCloud profile              |
+| --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------- |
+| [GPT-5.6 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html)                         | `us.openai.gpt-5.6-cyber`, `global.openai.gpt-5.6-cyber`                         | `us-gov.openai.gpt-5.6-cyber` |
+| [Daybreak Blue GPT-5.6 Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-56-sol.html) | `us.openai.gpt-daybreak-blue-5.6-sol`, `global.openai.gpt-daybreak-blue-5.6-sol` | Unavailable                   |
+
+Promptfoo estimates Standard costs using the profile, total input, cache reads, cache writes, and output. It leaves the estimate unset when a Runtime Chat or Responses reply lacks cache-write counts or when Cyber input exceeds 272,000 tokens. For both GPT-5.6 Sol and Daybreak Blue GPT-5.6 Sol, the [AWS promotion](https://aws.amazon.com/bedrock/pricing/) ended December 1, 2026 at 00:00 UTC. Promptfoo uses the response creation time when available.
+
+[GPT-5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html) also supports `us-gov.openai.gpt-5.4` from either GovCloud Region. Its card only lists in-region prices. To estimate Runtime cost, set `inputCost` and `outputCost` in dollars per token.
+
+To call Cyber on Runtime from either GovCloud Region, select the `us-gov.` profile and set the source Region explicitly.
+
+```yaml
+providers:
+  - id: bedrock:runtime:responses:us-gov.openai.gpt-5.6-cyber
+    config:
+      region: us-gov-west-1
+```
 
 ### Mantle Chat Completions (`bedrock:mantle:`) {#mantle-chat-completions}
 

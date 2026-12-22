@@ -11,6 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
+import { isBedrockGptProfileRegion } from './openaiModels';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
@@ -541,23 +542,21 @@ export function calculateBedrockCost(
   }
 
   const normalizedModelId = modelId.toLowerCase();
-  // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
-  // list of priced variants and returns no cost for the others.
+  // GPT-6, GPT-5.6 Sol and Daybreak 5.6 profiles share Runtime billing with the HTTP adapters.
   const gptProfile =
     /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-6(?:\.\d+)?-[a-z]+)$/.exec(
+      normalizedModelId,
+    ) ??
+    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-5\.6-(?:sol|cyber)|gpt-daybreak-blue-5\.6-sol)$/.exec(
       normalizedModelId,
     );
   if (gptProfile) {
     const [, arnRegion, profile, model] = gptProfile;
     const sourceRegion = region ?? arnRegion;
-    const sourceRegionPattern =
-      profile === 'us'
-        ? /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/
-        : /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       (arnRegion && region && arnRegion !== region) ||
-      !sourceRegionPattern.test(sourceRegion ?? '') ||
+      !isBedrockGptProfileRegion(profile, sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
         (count) => !Number.isSafeInteger(count) || count < 0,
       ) ||
@@ -587,21 +586,27 @@ export function calculateBedrockCost(
     );
   }
   const govCloudProfile =
-    /^(?:arn:aws-us-gov:bedrock:us-gov-(?:east|west)-1:\d{12}:inference-profile\/)?us-gov\.openai\.(gpt-5\.6-(?:terra|luna))$/.exec(
+    /^(?:arn:aws-us-gov:bedrock:us-gov-(?:east|west)-1:\d{12}:inference-profile\/)?us-gov\.openai\.(gpt-5\.6-(?:terra|luna|cyber))$/.exec(
       normalizedModelId,
     );
   if (govCloudProfile) {
     if (
       (region && !/^us-gov-(?:east|west)-1$/.test(region)) ||
       (serviceTier?.type && serviceTier.type !== 'default') ||
-      cacheWrite1hTokens > 0
+      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
+        (count) => !Number.isSafeInteger(count) || count < 0,
+      ) ||
+      cacheWrite1hTokens !== 0
     ) {
       return undefined;
     }
     const rates = getBedrockGovCloudTextRates(
       govCloudProfile[1],
       promptTokens + cacheReadTokens + cacheWriteTokens,
-    )!;
+    );
+    if (!rates) {
+      return undefined;
+    }
     return (
       promptTokens * rates.input +
       cacheReadTokens * rates.cachedInput +
