@@ -74,6 +74,31 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
   const getTable = (id: string) => api.get(`/api/eval/${id}/table`);
   beforeEach(() => clearEvalTables());
 
+  it('matches numeric metadata using the suggested text without coercing other labels', async () => {
+    const evaluation = await EvalFactory.createEmpty();
+    for (const [testIdx, batch] of [1, '1', '01', true, 1.5].entries()) {
+      await evaluation.addResult(createEvaluateResult({ testIdx, metadata: { batch } }));
+    }
+    const { body } = await api
+      .get(`/api/eval/${evaluation.id}/metadata-values`)
+      .query({ key: 'batch' })
+      .expect(200);
+    const expected = { '1': [0, 1], '01': [2], '1.5': [4] };
+    for (const [value, indices] of Object.entries(expected)) {
+      expect(body.values).toContain(value);
+      const filter = JSON.stringify({
+        type: 'metadata',
+        operator: 'equals',
+        field: 'batch',
+        value,
+      });
+      const { body: page } = await getTable(evaluation.id).query({ filter }).expect(200);
+      expect(page.table.body.map((row: { testIdx: number }) => row.testIdx)).toEqual(indices);
+      expect(page.filteredCount).toBe(indices.length);
+      expect(page.filteredMetrics).toMatchObject([{ testPassCount: indices.length }]);
+    }
+  });
+
   it('returns null metrics when displaying all rows', async () => {
     const evaluation = await createResults();
     const { body } = await getTable(evaluation.id).query({ filterMode: 'all' }).expect(200);
