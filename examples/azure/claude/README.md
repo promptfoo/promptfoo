@@ -1,6 +1,8 @@
-# Compare Claude models on Microsoft Foundry
+# azure/claude (Compare Claude models on Microsoft Foundry)
 
 This example compares explanations from Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5. Haiku grades all three models with `llm-rubric`, including its own answers. Both generation and grading use the [Foundry Messages endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) and incur inference charges.
+
+## Setup
 
 Check [region availability](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners) and data retention requirements. Deploy the models with their default names (`claude-opus-5-6`, `claude-sonnet-5-6` and `claude-haiku-5-5`) so promptfoo can recognize their request parameters.
 
