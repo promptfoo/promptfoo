@@ -114,7 +114,7 @@ export class ImagineArtProvider implements ApiProvider {
       return {
         error:
           'ImagineArt API key is not set. Set the IMAGINE_API_KEY environment variable ' +
-            'or add `apiKey` to the provider config.',
+          'or add `apiKey` to the provider config.',
       };
     }
 
@@ -201,56 +201,10 @@ export class ImagineArtProvider implements ApiProvider {
     const deadline = Date.now() + timeoutMs;
 
     for (;;) {
-      let response: Awaited<ReturnType<typeof fetchWithCache>>;
-      try {
-        response = await fetchWithCache(
-          `${apiBase}/generations/${encodeURIComponent(jobId)}/status`,
-          {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${this.apiKey}` },
-          },
-          getRequestTimeoutMs(),
-          'json',
-          true,
-        );
-      } catch (err) {
-        // The fetch layer may surface an exhausted 429 as an error instead
-        // of a response; either way it means wait for the next poll.
-        if (err instanceof Error && err.name !== 'AbortError' && /\b429\b/.test(err.message)) {
-          if (Date.now() >= deadline) {
-            throw new Error(
-              `ImagineArt ${this.modelType} generation timed out after ${timeoutMs / 1000}s`,
-            );
-          }
-          await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
-          continue;
-        }
-        throw err;
+      const url = await this.checkStatus(apiBase, jobId);
+      if (url) {
+        return url;
       }
-
-      // Polls count toward the rate limit; a 429 means wait, not fail.
-      if (response.status !== 429) {
-        const body = response.data as ImagineArtStatusResponse;
-        if (response.status < 200 || response.status >= 300) {
-          throw new Error(
-            `ImagineArt status check failed (${response.status}): ${errorDetail(body)}`,
-          );
-        }
-        const data = body.data ?? {};
-        if (data.status === 'completed') {
-          const outputs = this.modelType === 'image' ? data.images : data.videos;
-          const first = outputs?.[0];
-          const url = typeof first === 'string' ? first : first?.url;
-          if (!url) {
-            throw new Error(`ImagineArt job ${jobId} completed without output URLs`);
-          }
-          return url;
-        }
-        if (data.status === 'failed') {
-          throw new Error(`ImagineArt ${this.modelType} generation failed: ${errorDetail(data)}`);
-        }
-      }
-
       if (Date.now() >= deadline) {
         throw new Error(
           `ImagineArt ${this.modelType} generation timed out after ${timeoutMs / 1000}s`,
@@ -258,5 +212,51 @@ export class ImagineArtProvider implements ApiProvider {
       }
       await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
     }
+  }
+
+  // Returns the output URL when the job has completed, or undefined while it
+  // is still running. Polls count toward the rate limit, so a 429 (whether it
+  // comes back as a response or an exhausted-retry error) means wait.
+  private async checkStatus(apiBase: string, jobId: string): Promise<string | undefined> {
+    let response: Awaited<ReturnType<typeof fetchWithCache>>;
+    try {
+      response = await fetchWithCache(
+        `${apiBase}/generations/${encodeURIComponent(jobId)}/status`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${this.apiKey}` },
+        },
+        getRequestTimeoutMs(),
+        'json',
+        true,
+      );
+    } catch (err) {
+      if (err instanceof Error && err.name !== 'AbortError' && /\b429\b/.test(err.message)) {
+        return undefined;
+      }
+      throw err;
+    }
+
+    if (response.status === 429) {
+      return undefined;
+    }
+    const body = response.data as ImagineArtStatusResponse;
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`ImagineArt status check failed (${response.status}): ${errorDetail(body)}`);
+    }
+    const data = body.data ?? {};
+    if (data.status === 'failed') {
+      throw new Error(`ImagineArt ${this.modelType} generation failed: ${errorDetail(data)}`);
+    }
+    if (data.status !== 'completed') {
+      return undefined;
+    }
+    const outputs = this.modelType === 'image' ? data.images : data.videos;
+    const first = outputs?.[0];
+    const url = typeof first === 'string' ? first : first?.url;
+    if (!url) {
+      throw new Error(`ImagineArt job ${jobId} completed without output URLs`);
+    }
+    return url;
   }
 }
