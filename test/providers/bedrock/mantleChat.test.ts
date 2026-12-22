@@ -94,7 +94,10 @@ it('uses the bare /v1 route for GPT OSS', async () => {
 });
 
 it('forwards Gemma reasoning on the /openai/v1 route', async () => {
-  await create('google.gemma-4-31b', { config: { reasoning_effort: 'high' } }).callApi('hello');
+  const result = await create('google.gemma-4-31b', {
+    config: { reasoning_effort: 'high' },
+  }).callApi('hello');
+  expect(result.cost).toBeCloseTo(0.00034, 10);
   expectEndpoint(`${east}/openai/v1`);
   expect(body().reasoning_effort).toBe('high');
 });

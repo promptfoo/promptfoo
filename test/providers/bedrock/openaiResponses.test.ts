@@ -66,6 +66,65 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('Gemma 4 on Mantle', () => {
+  it.each([
+    ['google.gemma-4-31b', undefined, undefined, 0.14, 0.4],
+    ['google.gemma-4-e2b', 'eu-central-1', 'priority', 0.084, 0.168],
+    ['responses:google.gemma-4-26b-a4b', 'us-gov-west-1', 'flex', 0.078, 0.24],
+  ] as const)('routes and prices %s in %s', async (route, region, service_tier, input, output) => {
+    const client = await load(route, { region, service_tier, reasoning_effort: 'high' });
+    const response = await client.callApi('hello');
+    expect(sent().url).toBe(endpoint(region ?? 'us-east-1'));
+    const body = await sentBody();
+    expect(body).toMatchObject({
+      model: route.replace(/^responses:/, ''),
+      reasoning: { effort: 'high' },
+    });
+    expect(body.service_tier).toBe(service_tier);
+    expect(response.output).toBe('Paris');
+    expect(response.cost).toBeCloseTo((10 * input + 5 * output) / 1_000_000, 12);
+  });
+
+  it.each(['completion', 'converse', 'runtime:responses', 'runtime:chat'])(
+    'rejects %s before dispatch',
+    async (api) => {
+      await expect(load(`${api}:google.gemma-4-e2b`)).rejects.toThrow(
+        'Gemma 4 requires Bedrock Mantle',
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('uses the wire model, AWS endpoint and returned tier when estimating cost', async () => {
+    const client = await load('google.gemma-4-31b', {
+      apiBaseUrl: 'https://bedrock-mantle.eu-central-1.api.aws/openai/v1',
+      region: 'us-east-1',
+      service_tier: 'priority',
+      passthrough: { model: 'google.gemma-4-e2b' },
+    });
+    reply({ service_tier: 'default' });
+    const result = await client.callApi('hello');
+    expect(result.cost).toBeCloseTo((10 * 0.048 + 5 * 0.096) / 1_000_000, 12);
+  });
+
+  it('rejects overrides outside Gemma 4', async () => {
+    const client = await load('google.gemma-4-e2b');
+    await expect(
+      client.callApi('hello', prompt({ passthrough: { model: 'google.gemma-3-4b-it' } })),
+    ).rejects.toThrow('Configure a separate provider');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('leaves unlisted regions unpriced and respects explicit rates', async () => {
+    const model = 'google.gemma-4-31b';
+    const region = 'ap-south-1';
+    const client = await load(model, { region });
+    expect((await client.callApi('hello')).cost).toBeUndefined();
+    const custom = await load(model, { region, inputCost: 0.001, outputCost: 0.002 });
+    expect((await custom.callApi('hello')).cost).toBeCloseTo(0.02);
+  });
+});
+
 describe('Bedrock Responses routing', () => {
   it.each([
     'us.openai.gpt-5.6-sol',
@@ -73,6 +132,7 @@ describe('Bedrock Responses routing', () => {
     'global.openai.gpt-5.5',
     'openai.gpt-oss-120b-1:0',
     'us.openai.gpt-oss-120b',
+    'google.gemma-4-future',
     'xai.other-model',
     'us.xai.grok-4.6',
     'anthropic.claude-opus-4-8',

@@ -1,3 +1,4 @@
+import { getGemma4MantleRates, isBedrockGemma4Model } from '../bedrock/gemma';
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
@@ -956,6 +957,9 @@ function getBedrockTextRates(
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
   const runtime = endpoint ? endpoint.service === 'runtime' : profile !== undefined;
+  if (isBedrockGemma4Model(modelId)) {
+    return runtime ? null : getGemma4MantleRates(modelId, region, options.serviceTier);
+  }
   const standardTier = [undefined, null, 'default', 'standard'].includes(options.serviceTier);
   const unpricedCacheWrite =
     usage.cacheWrite12hInputTokens > 0 &&

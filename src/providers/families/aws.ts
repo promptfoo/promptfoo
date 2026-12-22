@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 
 import { AwsBedrockConverseProvider } from '../bedrock/converse';
+import { isBedrockGemma4Model } from '../bedrock/gemma';
 import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../bedrock/index';
 import {
   assertBedrockModelRoute,
@@ -111,9 +112,10 @@ export const awsProviderFactories: ProviderFactory[] = [
       // These shorthands moved from the native SDK to Mantle. Its HTTP clients
       // cannot honor an AWS Runtime endpoint configured through the SDK.
       if (
-        ['anthropic.claude-haiku-4-5', 'openai.gpt-oss-20b', 'openai.gpt-oss-120b'].includes(
-          bareModelName,
-        ) &&
+        (isBedrockGemma4Model(bareModelName) ||
+          ['anthropic.claude-haiku-4-5', 'openai.gpt-oss-20b', 'openai.gpt-oss-120b'].includes(
+            bareModelName,
+          )) &&
         !providerOptions.config?.apiBaseUrl &&
         (await hasConfiguredRuntimeEndpoint())
       ) {

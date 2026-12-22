@@ -1,3 +1,4 @@
+import { isBedrockGemma4Model } from './gemma';
 import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
 
 // Pure routing helpers shared by the provider factory and browser configuration UI.
@@ -48,6 +49,9 @@ export function getBedrockModelRouteError(
     if (!isBedrockErgoProfile(modelName)) {
       return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
     }
+  }
+  if (isBedrockGemma4Model(profileModel) && mode !== 'chat' && mode !== 'responses') {
+    return `Gemma 4 requires Bedrock Mantle. Use bedrock:responses:${profileModel} or bedrock:mantle:${profileModel}.`;
   }
   if (mode !== 'runtime-chat' && mode !== 'runtime-responses') {
     return undefined;
@@ -203,7 +207,11 @@ export function isBedrockGrokModel(modelName: string): boolean {
 }
 
 export function isBedrockMantleResponsesModel(modelName: string): boolean {
-  return isBedrockOpenAiResponsesModel(modelName) || isBedrockGrokModel(modelName);
+  return (
+    isBedrockOpenAiResponsesModel(modelName) ||
+    isBedrockGrokModel(modelName) ||
+    isBedrockGemma4Model(modelName)
+  );
 }
 
 export function requiresBedrockAnthropicMessagesModel(modelName: string): boolean {
@@ -243,8 +251,11 @@ export function getBedrockTextRoute(id: string):
   if (explicitMode === 'responses' || explicitMode === 'chat' || explicitMode === 'messages') {
     return { apiMode: explicitMode, modelId };
   }
-  // Only bare IDs and legacy completion/converse aliases get automatic Responses routing.
-  if ((explicitMode || parts.length === 0) && isBedrockMantleResponsesModel(modelId)) {
+  // Legacy completion/converse aliases select Responses for OpenAI frontier and Grok only.
+  if (
+    (parts.length === 0 || (explicitMode && !isBedrockGemma4Model(modelId))) &&
+    isBedrockMantleResponsesModel(modelId)
+  ) {
     return { apiMode: 'responses', modelId };
   }
   if (requiresBedrockAnthropicMessagesModel(modelId) || modelId === 'anthropic.claude-haiku-4-5') {
