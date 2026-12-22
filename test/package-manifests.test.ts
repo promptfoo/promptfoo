@@ -257,14 +257,16 @@ const KNOWN_BAD_RELEASES = new Map([
   ['fast-xml-builder', '<=1.3.1'], // GHSA-g62r-xqpr-7fwx, GHSA-h3p6-m7c4-2ccm; depth and enabled sanitizer fixes.
   ['fast-xml-parser', '<=5.12.0'], // GHSA-7cfw-w2rf-f3jc; XML validator fixes.
   // GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249, GHSA-hp5p-9wvv-f553.
-  ['glob', '<14.0.8 || 15.0.0'],
+  // Include the ignore-root fixes in 14.0.9 and 15.0.3.
+  ['glob', '<14.0.9 || >=15.0.0 <15.0.3'],
   ['image-size', '>=0.6.3 <=2.0.2'], // GHSA-5p2g-fcmc-qvqq, GHSA-w3rx-r6r6-pgpr
   // Also covers GHSA-hxh3-vqpv-xpqv and GHSA-5r4p-p66f-jhc7.
   // GHSA-4m76-xfj5-7975, GHSA-46wx-v44x-9hh2, GHSA-h7mg-cq63-vhpq,
   // GHSA-4h7h-rv7c-7m2v, GHSA-3gg2-335m-rxc6.
   // GHSA-92p4-j3wq-jmqx, GHSA-39q9-qp46-w8xg, GHSA-h25j-2p75-qj33, GHSA-74fm-fwc7-3fwp.
   // Hono 4.13.23 fixes reserved methods, constrained alternatives, and scheme-less paths.
-  ['hono', '<4.13.23'],
+  // GHSA-fchq-xxfc-3c5m fixes Host validation in the AWS Lambda and Lambda@Edge adapters.
+  ['hono', '<4.13.26'],
   ['http-proxy-middleware', '>=2.0.9 <=2.0.10'], // GHSA-vp89-2qrg-8fwc; bounded body-helper range.
   ['ibm-cloud-sdk-core', '5.6.3'], // Escaped quotes expose JSON secret suffixes in debug logs (#11472)
   ['joi', '>=17.1.1 <17.13.9'], // GHSA-4528-x5fx-h6hg
