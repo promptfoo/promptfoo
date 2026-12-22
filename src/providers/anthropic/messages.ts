@@ -45,6 +45,7 @@ import {
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isBetweenToolsLowestThinkingClaudeModel,
+  isClaude56Model,
   isClaudeSonnet55Model,
   isClaudeThinkingEnabled,
   isDisabledThinkingRejectedAtEffort,
@@ -829,11 +830,15 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         );
         this.manualThinkingConversionWarned = true;
       }
-    } else if (requested?.type === 'disabled' && !this.disabledThinkingRemovalWarned) {
+    } else if (
+      (requested?.type === 'disabled' ||
+        (requested?.type === 'between_tools' && alwaysOnAdaptiveThinking)) &&
+      !this.disabledThinkingRemovalWarned
+    ) {
       const betweenTools = isBetweenToolsLowestThinkingClaudeModel(this.modelName);
       if (alwaysOnAdaptiveThinking) {
         logger.warn(
-          `Adaptive thinking is always on for ${modelWarningName}. thinking.type "disabled" has been omitted.`,
+          `Adaptive thinking is always on for ${modelWarningName}. thinking.type "${requested.type}" has been omitted.`,
         );
         this.disabledThinkingRemovalWarned = true;
       } else if (isDisabledThinkingRejectedAtEffort(this.modelName, effort)) {
@@ -996,7 +1001,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     );
 
     // Legacy budget-based thinking and the models flagged in CLAUDE_MODEL_FAMILIES
-    // (Fable/Mythos 5.1 and 5.2, Opus 5.5, Sonnet 5.5) reject forced tool use.
+    // (Fable/Mythos 5.1 and 5.2, Opus and Sonnet 5.5 and 5.6) reject forced tool use.
     // Earlier adaptive models, including Fable 5, accept forced choices. Do not gate
     // this on thinkingEnabled: doing so would silently change their tool-routing evals.
     const modelRejectsForcedToolChoice = isForcedToolChoiceUnsupportedClaudeModel(this.modelName);
@@ -1273,8 +1278,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         }
       }
 
-      // Sonnet 5.5 returns progress between tool calls in thinking blocks.
-      const outputMessage = isClaudeSonnet55Model(this.modelName)
+      // Sonnet 5.5 and both 5.6 models return progress between tool calls in thinking blocks.
+      const includeProgress =
+        isClaudeSonnet55Model(this.modelName) || isClaude56Model(this.modelName);
+      const outputMessage = includeProgress
         ? {
             ...message,
             content: [

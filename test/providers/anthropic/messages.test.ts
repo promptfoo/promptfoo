@@ -974,6 +974,8 @@ describe('AnthropicMessagesProvider', () => {
       [model, { thinking: between, stream: true }, progress],
       [model, { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
       [model, { thinking: between, showThinking: false }, 'Done'],
+      ['claude-opus-5-6', { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
+      ['claude-sonnet-5-6', { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
       ['claude-sonnet-4-6', { thinking: { type: 'adaptive' } }, final],
     ] as const)('reports MCP progress from %s with %j', async (model, config, expected) => {
       const provider = mcpProvider(config, model);
@@ -2216,6 +2218,8 @@ describe('AnthropicMessagesProvider', () => {
     ['claude-fable-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
     ['claude-mythos-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
     ['claude-opus-5-5', 'Claude Opus 5.5'],
+    ['claude-opus-5-6', 'Claude Opus 5.6'],
+    ['claude-sonnet-5-6', 'Claude Sonnet 5.6'],
   ])('always-on thinking for %s', (model, name) => {
     it('converts a manual budget, preserving display, and warns about unsupported sampling', async () => {
       const warn = vi.spyOn(logger, 'warn');
@@ -2255,6 +2259,8 @@ describe('AnthropicMessagesProvider', () => {
     ['claude-mythos-5-2', { type: 'tool', name: 'get_weather' }],
     ['claude-mythos-5-1', { type: 'tool', name: 'get_weather' }],
     ['claude-opus-5-5', { type: 'any' }],
+    ['claude-opus-5-6', { type: 'any' }],
+    ['claude-sonnet-5-6', { type: 'tool', name: 'get_weather' }],
     ['claude-sonnet-5-5', { type: 'tool', name: 'get_weather' }],
   ] as const)('omits unsupported forced tool_choice on %s', async (model, tool_choice) => {
     const warn = vi.spyOn(logger, 'warn');
@@ -2285,6 +2291,23 @@ describe('AnthropicMessagesProvider', () => {
     });
     expect(params).toMatchObject({ tools: weatherTools, tool_choice: { type } });
   });
+
+  it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
+    'omits migrated between_tools even at low effort on %s',
+    async (model) => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams(model, {
+        thinking: { type: 'between_tools' },
+        effort: 'low',
+      });
+      expect(params).not.toHaveProperty('thinking');
+      expect(params.output_config).toEqual({ effort: 'low' });
+      expect(params.max_tokens).toBe(2048);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('thinking.type "between_tools" has been omitted'),
+      );
+    },
+  );
 
   describe('claude-sonnet-5-5 thinking', () => {
     it('sends disabled thinking as between_tools, the lowest setting the API accepts', async () => {

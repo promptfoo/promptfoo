@@ -8,6 +8,8 @@ describe('predefinedTargets', () => {
     expect(values).toContain('claude-opus-4-6');
     expect(values).toContain('claude-fable-5-2');
     expect(values).toContain('claude-mythos-5-2');
+    expect(values).toContain('claude-opus-5-6');
+    expect(values).toContain('claude-sonnet-5-6');
     expect(values).toContain('claude-opus-5-5');
     expect(values).toContain('claude-sonnet-5-5');
     expect(values).toContain('claude-haiku-5-5');

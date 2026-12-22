@@ -44,8 +44,8 @@ export const ANTHROPIC_MODELS = [
     output: 0.5 / 1e6,
     longContext: { threshold: 100_000, input: 0.5 / 1e6, output: 2.5 / 1e6 },
   }),
-  // Claude Opus 5.5 — 1M context billed at a flat rate.
-  ...modelsWithCost(['claude-opus-5-5'], {
+  // Claude Opus 5.5 and 5.6 — 1M context billed at a flat rate.
+  ...modelsWithCost(['claude-opus-5-6', 'claude-opus-5-5'], {
     input: 4 / 1e6, // $4 / MTok
     output: 20 / 1e6, // $20 / MTok
   }),
@@ -57,7 +57,7 @@ export const ANTHROPIC_MODELS = [
     input: 5 / 1e6, // $5 / MTok
     output: 25 / 1e6, // $25 / MTok
   }),
-  ...modelsWithCost(['claude-sonnet-5-5'], {
+  ...modelsWithCost(['claude-sonnet-5-6', 'claude-sonnet-5-5'], {
     input: 2 / 1e6, // $2 / MTok
     output: 10 / 1e6, // $10 / MTok
   }),
@@ -201,10 +201,12 @@ const CLAUDE_MYTHOS_PREVIEW_RE = /(^|[^a-z0-9])claude-mythos-preview(?![a-z0-9])
 const CLAUDE_FABLE_MYTHOS_51_PATTERN = /(^|[^a-z0-9])claude-(?:fable|mythos)-5-1(?![a-z0-9])/i;
 const CLAUDE_FABLE_MYTHOS_52_PATTERN = /(^|[^a-z0-9])claude-(?:fable|mythos)-5-2(?![a-z0-9])/i;
 const CLAUDE_HAIKU_55_PATTERN = /(^|[^a-z0-9])claude-haiku-5-5(?![a-z0-9])/i;
+const CLAUDE_OPUS_56_PATTERN = /(^|[^a-z0-9])claude-opus-5-6(?![a-z0-9])/i;
 const CLAUDE_OPUS_55_PATTERN = /(^|[^a-z0-9])claude-opus-5-5(?![a-z0-9])/i;
 // `claude-opus-5-5` must not read as Opus 5: a single-digit `-N` suffix is a point release, not
 // a dated snapshot, so it is excluded while `claude-opus-5-20260801`-style suffixes still match.
 const CLAUDE_OPUS_5_PATTERN = /(^|[^a-z0-9])claude-opus-5(?!-[0-9](?![0-9]))(?![a-z0-9])/i;
+const CLAUDE_SONNET_56_PATTERN = /(^|[^a-z0-9])claude-sonnet-5-6(?![a-z0-9])/i;
 const CLAUDE_SONNET_55_PATTERN = /(^|[^a-z0-9])claude-sonnet-5-5(?![a-z0-9])/i;
 // Like Opus 5: `claude-sonnet-5-5` is a point release, not a Sonnet 5 dated snapshot.
 const CLAUDE_SONNET_5_PATTERN = /(^|[^a-z0-9])claude-sonnet-5(?!-[0-9](?![0-9]))(?![a-z0-9])/i;
@@ -233,7 +235,7 @@ interface ClaudeModelFamily {
   samplingParamsDeprecated?: boolean;
   /** Thinking is always on; `thinking: { type: 'disabled' }` is rejected. */
   alwaysOnAdaptiveThinking?: boolean;
-  /** Rejects forced tool use even with adaptive thinking (Fable/Mythos 5.1 and 5.2). */
+  /** Rejects forced tool use even with adaptive thinking. */
   forcedToolChoiceUnsupported?: boolean;
   /**
    * Omitting `thinking` runs adaptive thinking rather than no thinking, so requests that never
@@ -308,18 +310,19 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
     alwaysOnAdaptiveThinking: true,
     regionalPremium: true,
   },
-  // Opus 5.5 always thinks, like Fable/Mythos 5.1: `thinking: { type: 'disabled' }` and manual
-  // budgets are rejected at every effort level, as are forced `tool_choice` values (verified
-  // live). Unlike Opus 5, lowering `effort` is the only way to reduce thinking.
-  {
-    match: CLAUDE_OPUS_55_PATTERN,
-    warningName: 'Claude Opus 5.5',
+  // Opus 5.5 and both 5.6 models accept only adaptive thinking at every effort level.
+  ...[
+    { match: CLAUDE_OPUS_56_PATTERN, warningName: 'Claude Opus 5.6' },
+    { match: CLAUDE_SONNET_56_PATTERN, warningName: 'Claude Sonnet 5.6' },
+    { match: CLAUDE_OPUS_55_PATTERN, warningName: 'Claude Opus 5.5' },
+  ].map((family) => ({
+    ...family,
     samplingParamsDeprecated: true,
     alwaysOnAdaptiveThinking: true,
     forcedToolChoiceUnsupported: true,
     regionalPremium: true,
     cacheReadMultiplier: 0.05,
-  },
+  })),
   // Opus 5 thinks by default (omitting `thinking` runs adaptive, unlike Opus 4.7/4.8) and
   // still accepts `disabled`, but only at effort `high` or below.
   {
@@ -384,6 +387,11 @@ function hasClaudeCapability(modelId: string, capability: ClaudeCapability): boo
 /** Matches Claude Haiku 5.5 model IDs across hosting providers. */
 export function isClaudeHaiku55Model(modelId: string): boolean {
   return CLAUDE_HAIKU_55_PATTERN.test(modelId);
+}
+
+/** Matches Claude Opus 5.6 and Sonnet 5.6 model IDs. */
+export function isClaude56Model(modelId: string): boolean {
+  return CLAUDE_OPUS_56_PATTERN.test(modelId) || CLAUDE_SONNET_56_PATTERN.test(modelId);
 }
 
 /** Matches Claude Opus 5.5 model IDs. */
@@ -656,8 +664,8 @@ export function resolveClaudeSamplingParams(
 /**
  * Normalize a Claude thinking config for models that deprecate manual
  * budget-based thinking: an `enabled` budget converts to adaptive thinking
- * (preserving `display`), and `disabled` is omitted on always-on adaptive
- * thinking models (Fable 5 / Mythos 5), which reject it. `disabled` is also
+ * (preserving `display`), and `disabled` and `between_tools` are omitted on
+ * models that require adaptive thinking. `disabled` is also
  * omitted on effort-capped models (Opus 5, Sonnet 5.5) when `effort` is high
  * enough that turning thinking off would 400, and otherwise becomes
  * `between_tools` on models that use it in place of `disabled` (Sonnet 5.5).
@@ -684,11 +692,14 @@ export function normalizeClaudeThinkingConfig<
   ) {
     return { type: 'adaptive', ...(thinking.display ? { display: thinking.display } : {}) };
   }
+  if (
+    (thinking?.type === 'disabled' || thinking?.type === 'between_tools') &&
+    isAlwaysOnAdaptiveThinkingClaudeModel(modelId)
+  ) {
+    return undefined;
+  }
   if (thinking?.type === 'disabled') {
-    if (
-      isAlwaysOnAdaptiveThinkingClaudeModel(modelId) ||
-      isDisabledThinkingRejectedAtEffort(modelId, effort)
-    ) {
+    if (isDisabledThinkingRejectedAtEffort(modelId, effort)) {
       return undefined;
     }
     if (isBetweenToolsLowestThinkingClaudeModel(modelId)) {

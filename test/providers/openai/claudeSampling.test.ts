@@ -17,6 +17,8 @@ describe.each([
 
   it.each([
     [haiku, undefined],
+    ['anthropic/claude-opus-5.6', undefined],
+    ['anthropic/claude-sonnet-5.6', undefined],
     ['claude-opus-5-5', undefined],
     ['anthropic/claude-sonnet-5-5', undefined],
     ['anthropic/claude-opus-4.7', undefined],

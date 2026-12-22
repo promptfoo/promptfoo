@@ -2104,6 +2104,9 @@ describe('Vertex Claude', () => {
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'high' }, disabled, 32],
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'xhigh' }, undefined, 32],
     ['claude-opus-5', { max_tokens: 32, effort: 'low' }, undefined, 32],
+    ['claude-opus-5-6', { thinking: manual }, adaptive, 2048],
+    ['claude-sonnet-5-6', { thinking: disabled }, undefined, 2048],
+    ['claude-sonnet-5-6', { thinking: between }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled, effort: 'low' }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled }, undefined, 2048],
     ['claude-opus-5-5', { thinking: manual, effort: 'high' }, adaptive, 2048],
@@ -2236,6 +2239,8 @@ describe('Vertex Claude', () => {
   );
 
   it.each([
+    ['claude-opus-5-6', 'global', 0.00004],
+    ['claude-sonnet-5-6', 'us', 0.000022],
     ['claude-fable-5', 'us-central1', 0.00011],
     ['claude-fable-5-1', 'us-central1', 0.00011],
     ['claude-fable-5-2', 'us-central1', 0.000088],

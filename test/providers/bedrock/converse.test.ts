@@ -1059,6 +1059,8 @@ describe('Converse tool configuration', () => {
   it.each([
     ['global.anthropic.claude-opus-5-5', 'not supported on Claude Opus 5.5'],
     [sonnet55, 'not supported on Claude Sonnet 5.5'],
+    ['us.anthropic.claude-opus-5-6', 'not supported on Claude Opus 5.6'],
+    ['global.anthropic.claude-sonnet-5-6', 'not supported on Claude Sonnet 5.6'],
   ])('omits forced choice for %s and explains the restriction', async (model, warning) => {
     const warn = vi.spyOn(logger, 'warn');
     const { toolConfig } = await request({ tools: [weather], toolChoice: 'any' }, model);

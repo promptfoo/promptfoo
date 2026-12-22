@@ -155,7 +155,7 @@ Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy da
 - `vertex:claude-fable-5` - Claude Fable 5 with a 1M-token context window and always-on adaptive thinking
 
 Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for the adaptive-only
-Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Haiku 5.5, and Opus 4.7/4.8.
+Claude models, including Fable/Mythos 5, Opus and Sonnet 5 through 5.6, Haiku 5.5, and Opus 4.7/4.8.
 For the other Claude models it applies the rules the Anthropic API enforces, with a warning: no
 `temperature` alongside `top_p`, and with extended thinking no `temperature` or `top_k` and a `top_p`
 of at least 0.95.
@@ -176,6 +176,10 @@ The `claude-mythos-5`, `claude-mythos-5-1`, and `claude-mythos-5-2` IDs require 
 **Claude 4.8:**
 
 - `vertex:claude-opus-4-8` - Claude 4.8 Opus for complex reasoning and agentic coding. Use `config.region: global` for the global endpoint; US and EU multi-region endpoints are also supported where enabled on your project. Like Opus 4.7, promptfoo automatically omits `temperature`, `top_p`, and `top_k` (deprecated for this model).
+
+**Claude Opus 5.6 and Sonnet 5.6**
+
+Use `vertex:claude-opus-5-6` or `vertex:claude-sonnet-5-6` with `config.region: global` for the global endpoint. Both models always use adaptive thinking. Set `config.effort` to control how much they think. It defaults to `medium`. Promptfoo omits `disabled` and `between_tools` thinking settings and forced tool choices.
 
 **Claude Opus 5.5:**
 
@@ -232,8 +236,7 @@ The following models have been retired on Vertex AI according to [Google's partn
 Supported Claude models require explicit access enablement through the [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/publishers). Navigate to the Model Garden, search for "Claude", and enable the supported models you need.
 :::
 
-Claude context limits vary by model. Fable and Mythos 5 through 5.2, Opus 5.5, Opus 5, and
-Sonnet 5 have a 1M-token context window.
+Claude context limits vary by model. Fable and Mythos 5 through 5.2 and Opus and Sonnet 5 through 5.6 have a 1M-token context window.
 
 Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset. A setting in a prompt's `config` overrides the provider's value.
 

@@ -1,6 +1,7 @@
 import {
   CLAUDE_REGIONAL_ENDPOINT_PREMIUM,
   calculateCacheInputCost,
+  isClaude56Model,
   isClaudeFableOrMythos5Model,
   isClaudeHaiku55Model,
   isClaudeOpus5Model,
@@ -73,6 +74,9 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   'anthropic.claude-fable-5-1': { input: 10, output: 50 },
   'anthropic.claude-mythos-5-1': { input: 10, output: 50 },
   'anthropic.claude-fable-5': { input: 10, output: 50 },
+  // AmazonBedrockFoundationModels Standard Global rates (2026-12-21).
+  'anthropic.claude-opus-5-6': { input: 4, output: 20 },
+  'anthropic.claude-sonnet-5-6': { input: 2, output: 10 },
   // Claude Opus 5.5. Must precede Opus 5: lookup is first-match `includes()`, and
   // `anthropic.claude-opus-5-5` contains `anthropic.claude-opus-5`. Cache reads bill at
   // 0.05x input ($0.20) per the AWS price list (see calculateCacheInputCost).
@@ -335,6 +339,8 @@ const EU_SOUTH_1_AND_EU_WEST_1_PRICING: Record<string, BedrockPricing> = {
 const US_GOV_PRICING: Record<string, BedrockPricing> = {
   // AWS publishes GovCloud rates directly; do not apply the commercial regional premium again.
   'anthropic.claude-opus-4-8': { input: 6, output: 30 },
+  'anthropic.claude-opus-5-6': { input: 4.8, output: 24 },
+  'anthropic.claude-sonnet-5-6': { input: 2.4, output: 12 },
   'anthropic.claude-opus-5-5': { input: 4.8, output: 24 },
   'anthropic.claude-opus-5': { input: 6, output: 30 },
   'anthropic.claude-sonnet-5-5': { input: 2.4, output: 12 },
@@ -727,7 +733,7 @@ export function calculateBedrockCost(
  * reported Claude 5 cost. Keep that fail-closed behavior for legacy Runtime models instead of
  * emitting a plausible but incorrect cost.
  *
- * Claude 5 models (Fable 5, Mythos 5, Opus 5, Opus 5.5, Sonnet 5, and Sonnet 5.5) have verified Runtime rates, so they
+ * The Claude 5 models listed below have verified Runtime rates, so they
  * report cost on the default `bedrock:` InvokeModel path — without this, `bedrock:anthropic.claude-opus-5`
  * reports token usage but `cost: 0`. Legacy Claude (e.g. Sonnet/Opus 4.x) stays fail-closed.
  */
@@ -760,6 +766,7 @@ export function calculateBedrockInvokeModelCost(
     !isClaudeHaiku55Model(normalizedModelId) &&
     !isClaudeOpus5Model(normalizedModelId) &&
     !isClaudeOpus55Model(normalizedModelId) &&
+    !isClaude56Model(normalizedModelId) &&
     !isClaudeSonnet55Model(normalizedModelId) &&
     !isClaudeSonnet5Model(normalizedModelId) &&
     !BEDROCK_INVOKE_PRICING_MODEL_PREFIXES.some((prefix) => normalizedModelId.includes(prefix))

@@ -8,6 +8,8 @@ description: 'Configure Anthropic Claude models in Promptfoo: authentication, to
 
 This provider supports the [Anthropic Claude](https://www.anthropic.com/claude) series of models.
 
+For [Claude 5.6](#claude-opus-56-and-sonnet-56-notes), use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`.
+
 For TypeScript or API authoring, `promptfoo/contracts` exports `AnthropicProviderOptionsInputSchema` and `AnthropicProviderOptionsInput` for explicit `anthropic:messages:<model>` and legacy `anthropic:completion:<model>` routes. Each config schema also exports a matching `*InputJsonSchema`. These portable contracts check serializable input without resolving credentials, connecting to MCP servers, loading files, or applying execution defaults; runtime and YAML editor validation remain unchanged. Shorthand model IDs and Agent SDK providers use their existing runtime configuration paths.
 
 > **Note:** Anthropic models can also be accessed through [Azure AI Foundry](/docs/providers/azure/#using-claude-models), [AWS Bedrock](/docs/providers/aws-bedrock/), [Google Vertex](/docs/providers/vertex/), and [Cloudflare AI Gateway](/docs/providers/cloudflare-gateway/#provider-specific-options).
@@ -662,6 +664,32 @@ which Promptfoo excludes from the output.
 
 Both models use a 1M-token context window and support up to 128K output tokens. Mythos 5 access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
 
+### Claude Opus 5.6 and Sonnet 5.6 notes
+
+[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) and
+[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide)
+always use adaptive thinking. Both default to `medium` effort. To minimize thinking,
+set `effort: low`. Promptfoo converts manual budgets to adaptive thinking and omits
+`disabled`, `between_tools`, sampling parameters, and forced tool choices.
+
+Opus 5.6 requires [30-day data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+unless your organization qualifies for zero data retention on this model.
+
+Both models have a 1M-token context window. Thinking counts toward `max_tokens`.
+For multi-turn prompts, keep the conversation preceding each signed thinking block
+unchanged. Set `thinking.display` to `summarized` to see progress between tool calls.
+
+```yaml
+providers:
+  - id: anthropic:messages:claude-sonnet-5-6
+    config:
+      effort: low
+      max_tokens: 16000
+      thinking:
+        type: adaptive
+        display: summarized
+```
+
 ### Claude Opus 5.5 notes
 
 Opus 5.5 is priced below Opus 5 and has the same context window, maximum output, and tokenizer.
@@ -864,7 +892,7 @@ thinking:
   type: 'disabled'
 ```
 
-Not accepted on Opus 5.5 or Fable/Mythos 5, 5.1, and 5.2, where thinking is always on,
+Not accepted on Opus 5.5/5.6, Sonnet 5.6, or Fable/Mythos 5, 5.1, and 5.2, where thinking is always on,
 nor on Opus 5 or Haiku 5.5 above `effort: high`. Promptfoo omits it in both cases and warns.
 On Sonnet 5.5, it becomes `between_tools` at `high` effort or below and is omitted at higher effort.
 
@@ -884,10 +912,10 @@ or `budget_tokens`. At `xhigh` or `max`, Promptfoo omits it so the model uses ad
 `display` controls the reasoning text returned by the API. Omitting that text does
 not disable thinking or remove its token cost:
 
-| Value          | Behavior                                                                                                                                                                                                            |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'omitted'`    | **Default** on Fable 5/5.1/5.2, Mythos 5/5.1/5.2, Opus 5.5, Opus 5, Opus 4.7/4.8, Sonnet 5.5, Sonnet 5, and Haiku 5.5. The `thinking` block is returned with empty text plus a signature for multi-turn continuity. |
-| `'summarized'` | Returns a readable summary of the reasoning. Default on Claude 4.6 and earlier.                                                                                                                                     |
+| Value          | Behavior                                                                                                                                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'omitted'`    | **Default** on Fable 5/5.1/5.2, Mythos 5/5.1/5.2, Opus 4.7/4.8/5/5.5/5.6, Sonnet 5/5.5/5.6, and Haiku 5.5. The `thinking` block is returned with empty text plus a signature for multi-turn continuity. |
+| `'summarized'` | Returns a readable summary of the reasoning. Default on Claude 4.6 and earlier.                                                                                                                         |
 
 Set `display: summarized` to request a readable summary:
 
@@ -905,8 +933,8 @@ Promptfoo omits `temperature` and `top_k` when thinking is enabled, and clamps
 controls, all three parameters are omitted.
 
 Forced tool use (`tool_choice` type `any` or `tool`) is incompatible with manual
-thinking and with Opus 5.5, Sonnet 5.5, and Fable/Mythos 5.1 and 5.2. Promptfoo omits it with a
-warning in those cases; use `auto` or `none`. Other adaptive models accept forced
+thinking and with Opus 5.5/5.6, Sonnet 5.5/5.6, and Fable/Mythos 5.1 and 5.2. Promptfoo omits it with a
+warning in those cases. Use `auto` or `none`. Other adaptive models accept forced
 tool use.
 
 Example response with thinking enabled:
@@ -980,8 +1008,8 @@ providers:
       effort: high
 ```
 
-Fable 5/5.1/5.2, Opus 5.5, Opus 5, Opus 4.6–4.8, Sonnet 5.5, Sonnet 5, Sonnet 4.6, and Haiku 5.5 all support up to **128K** output
-tokens; the 4.5 generation caps at 64K. The `output-128k-2025-02-19` beta feature is specific to
+Fable 5/5.1/5.2, Opus 5/5.5/5.6, Opus 4.6–4.8, Sonnet 4.6/5/5.5/5.6, and Haiku 5.5 all support up to **128K** output
+tokens. The 4.5 generation caps at 64K. The `output-128k-2025-02-19` beta feature is specific to
 Claude 3.7 Sonnet and is not needed on any current model.
 
 When using extended output:
@@ -1007,14 +1035,14 @@ providers:
 
 Support varies by model — sending an unsupported level returns a 400:
 
-| Model                                                                                         | Supported levels                            |
-| --------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Fable/Mythos 5, 5.1, and 5.2, Opus 5.5, Opus 5, Sonnet 5.5, Sonnet 5, Haiku 5.5, Opus 4.7/4.8 | `low`, `medium`, `high`, `xhigh`, `max`     |
-| Opus 4.6, Sonnet 4.6                                                                          | `low`, `medium`, `high`, `max` (no `xhigh`) |
-| Opus 4.5                                                                                      | `low`, `medium`, `high`                     |
-| Sonnet 4.5, Haiku 4.5                                                                         | Not supported — omit `effort`               |
+| Model                                                                                   | Supported levels                            |
+| --------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Fable/Mythos 5, 5.1, and 5.2, Opus 5/5.5/5.6, Sonnet 5/5.5/5.6, Haiku 5.5, Opus 4.7/4.8 | `low`, `medium`, `high`, `xhigh`, `max`     |
+| Opus 4.6, Sonnet 4.6                                                                    | `low`, `medium`, `high`, `max` (no `xhigh`) |
+| Opus 4.5                                                                                | `low`, `medium`, `high`                     |
+| Sonnet 4.5, Haiku 4.5                                                                   | Not supported — omit `effort`               |
 
-The API defaults to `medium` on Opus 5.5 and Haiku 5.5 and `high` on the other models that
+The API defaults to `medium` on Opus 5.5/5.6, Sonnet 5.6, and Haiku 5.5, and to `high` on the other models that
 support effort. Set it explicitly when comparing models. See Anthropic's
 [effort guide](https://platform.claude.com/docs/en/build-with-claude/effort) for model-specific guidance.
 

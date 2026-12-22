@@ -90,6 +90,28 @@ afterEach(() => {
 
 describe('Bedrock Messages routes and request bodies', () => {
   it.each([
+    ['global.anthropic.claude-opus-5-6', 'us-east-1', 0.000044],
+    ['in.anthropic.claude-sonnet-5-6', 'ap-south-1', 0.0000242],
+    ['us-gov.anthropic.claude-opus-5-6', 'us-gov-west-1', 0.0000528],
+    ['us-gov.anthropic.claude-sonnet-5-6', 'us-gov-east-1', 0.0000264],
+  ] as const)('routes and prices Runtime Messages for %s', async (model, region, cost) => {
+    const provider = await load(`bedrock:messages:${model}`, { region, apiKey });
+    send.mockResolvedValueOnce(
+      reply(model, {
+        input_tokens: 5,
+        output_tokens: 1,
+        cache_read_input_tokens: 20,
+      }),
+    );
+    const result = await provider.callApi('hello');
+    expect(sent().url).toBe(
+      `https://bedrock-runtime.${region}.amazonaws.com/anthropic/v1/messages`,
+    );
+    expect(sent().body.model).toBe(model);
+    expect(result.cost).toBeCloseTo(cost, 12);
+  });
+
+  it.each([
     [fable, 'us-east-1', mantle],
     [mythos, 'us-east-1', mantle],
     [`us.${fable51}`, 'us-west-2', runtime],
