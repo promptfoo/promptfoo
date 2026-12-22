@@ -495,7 +495,28 @@ describe('Bedrock Responses billing', () => {
     expect((await provider.callApi('hello')).cost).toBeCloseTo(0.00229, 12);
   });
 
-  it.each(['batch', 'flex', 'fast', 'priority'])(
+  it.each([
+    [grok, 'us-east-2', 'flex', 0.001145],
+    [grok, 'us-gov-west-1', 'priority', 0.004809],
+    ['xai.grok-4.6', 'us-west-2', 'default', 0.00517],
+    ['xai.grok-4.6', 'us-gov-east-1', 'flex', 0.003102],
+  ] as const)(
+    'prices %s on Mantle in %s at the returned %s tier',
+    async (model, region, service_tier, expected) => {
+      reply({
+        service_tier,
+        usage: {
+          input_tokens: 1000,
+          output_tokens: 500,
+          input_tokens_details: { cached_tokens: 200 },
+        },
+      });
+      const result = await createProvider(model, { config: { region } }).callApi('hello');
+      expect(result.cost).toBeCloseTo(expected, 12);
+    },
+  );
+
+  it.each(['batch', 'fast', 'reserved'])(
     'leaves Grok cost unset for an unpriced %s tier',
     async (service_tier) => {
       reply({ service_tier });

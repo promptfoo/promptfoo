@@ -32,7 +32,8 @@ export function getBedrockMantleBillingModelName(model: string): string {
   const name = model.replace(/^(openai|xai)\./, '');
   return /^gpt-5\.6(?:-|$)/.test(name) ||
     name === 'gpt-daybreak-blue-5.6-sol' ||
-    name === 'grok-4.3'
+    name === 'grok-4.3' ||
+    name === 'grok-4.6'
     ? `bedrock:${name}`
     : name;
 }

@@ -641,13 +641,17 @@ export function calculateBedrockCost(
     }
     return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
   }
-  if (/(?:^|:inference-profile\/)(us|global)\.xai\.grok-4\.7$/.test(normalizedModelId)) {
-    if (cacheWriteTokens > 0) {
+  function grokProfileCost(): number | undefined {
+    // Grok 4.6 has verified non-default tiers on its HTTP APIs only.
+    if (
+      cacheWriteTokens > 0 ||
+      (normalizedModelId.endsWith('grok-4.6') && serviceTier && serviceTier.type !== 'default')
+    ) {
       return undefined;
     }
     const govCloud =
       region?.startsWith('us-gov-') || normalizedModelId.startsWith('arn:aws-us-gov:');
-    // Grok 4.7's geographic ID is shared by the commercial and GovCloud partitions.
+    // Both geographic IDs are shared by the commercial and GovCloud partitions.
     if (!isGlobalEndpoint && !region && !normalizedModelId.startsWith('arn:')) {
       return undefined;
     }
@@ -673,15 +677,7 @@ export function calculateBedrockCost(
     return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });
   }
   if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
-    // AWS publishes Standard rates for these profiles, with a separate cached-input rate.
-    // No other service tier or cache-write price is established by the model card.
-    if ((serviceTier?.type && serviceTier.type !== 'default') || cacheWriteTokens > 0) {
-      return undefined;
-    }
-    const [input, output, cachedInput] = isGlobalEndpoint ? [2, 6, 0.5] : [2.2, 6.6, 0.55];
-    return (
-      (promptTokens * input + cacheReadTokens * cachedInput + completionTokens * output) / 1_000_000
-    );
+    return grokProfileCost();
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {

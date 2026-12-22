@@ -647,7 +647,44 @@ const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
       output: perMillion(2.5),
     },
   },
+  {
+    models: ['grok-4.6'],
+    rates: {
+      input: perMillion(2.2),
+      cachedInput: perMillion(0.55),
+      output: perMillion(6.6),
+    },
+  },
 ]);
+
+// The Grok 4.3/4.6 model cards specify the commercial rates, tiers, and Mantle regions.
+// The AWS Price List also lists the GovCloud rates for Grok 4.6.
+// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/index.csv
+function getMantleGrokRates(
+  model: 'grok-4.3' | 'grok-4.6',
+  route: BedrockPriceRoute,
+  serviceTier: string | null | undefined,
+  unpricedWrite: boolean,
+): OpenAITextRates | null {
+  const regions =
+    model === 'grok-4.3'
+      ? ['us-east-1', 'us-east-2', 'us-west-2', 'us-gov-west-1']
+      : ['us-west-2', 'us-gov-east-1'];
+  if (
+    route.runtime ||
+    unpricedWrite ||
+    !regions.includes(route.region ?? '') ||
+    (!route.standardTier && serviceTier !== 'priority' && serviceTier !== 'flex')
+  ) {
+    return null;
+  }
+  const tierMultiplier = serviceTier === 'priority' ? 1.75 : serviceTier === 'flex' ? 0.5 : 1;
+  return applyRateMultiplier(
+    BEDROCK_MANTLE_TEXT_RATES[model],
+    tierMultiplier * (route.govCloud ? 1.2 : 1),
+  );
+}
+
 // Standard In-Region rates, including the 30-minute cache write.
 // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html
 const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
@@ -969,6 +1006,18 @@ function getBedrockTextRates(
     profile,
     govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
   };
+  const grokModel = billingModelName.replace(/^xai\./, '');
+  if (grokModel === 'grok-4.3' || grokModel === 'grok-4.6') {
+    // No cache-write price is published. An explicit input rate covers all input tokens.
+    return getMantleGrokRates(
+      grokModel,
+      route,
+      options.serviceTier,
+      usage.cacheWriteInputTokens > 0 &&
+        config.inputCost === undefined &&
+        config.cost === undefined,
+    );
+  }
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {
     return geoRates;
