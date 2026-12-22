@@ -333,6 +333,35 @@ tests:
         value: good morning
 ```
 
+### Text to speech
+
+Mistral's synchronous [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. This eval uses a [preset voice](https://docs.mistral.ai/studio/audio/text-to-speech/voices), attaches the recording to the result, and checks its WAV header. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
+
+```yaml
+prompts: ['Good morning.']
+providers:
+  - id: http
+    config:
+      method: POST
+      url: https://api.mistral.ai/v1/audio/speech
+      headers:
+        Authorization: 'Bearer {{env.MISTRAL_API_KEY}}'
+        Content-Type: application/json
+      body:
+        model: voxtral-mini-tts-3-1
+        voice_id: voice_478
+        response_format: wav
+        input: '{{prompt}}'
+      transformResponse: |
+        ({ output: 'speech', audio: { data: json.audio_data, format: 'wav' } })
+tests:
+  - assert:
+      - type: javascript
+        value: |
+          const wav = Buffer.from(context.providerResponse.audio?.data ?? '', 'base64');
+          return wav.length > 44 && wav.toString('ascii', 0, 4) === 'RIFF' && wav.toString('ascii', 8, 12) === 'WAVE';
+```
+
 ## Function Calling & Tool Use
 
 Mistral models support advanced function calling for building AI agents and tools:
