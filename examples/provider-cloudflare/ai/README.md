@@ -29,7 +29,7 @@ export CLOUDFLARE_API_KEY=your_api_key_here
 
 ### Basic Usage (`chat_config.yaml`)
 
-Compares the latest flagship chat models:
+Compares two chat models.
 
 - `cloudflare-ai:chat:@cf/openai/gpt-oss-120b` - OpenAI's production, general purpose, high reasoning model
 - `cloudflare-ai:chat:@cf/meta/llama-4-scout-17b-16e-instruct` - Meta's Llama 4 Scout with native multimodal capabilities
@@ -47,26 +47,12 @@ Demonstrates OpenAI-compatible parameters with Cloudflare AI:
 Shows embedding generation and similarity testing:
 
 - Chat: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (optimized 70B model with fp8 quantization)
-- Embedding: `@cf/google/embeddinggemma-300m` (state-of-the-art embedding model trained on 100+ languages)
+- Embedding: `@cf/google/embeddinggemma-2` (text input, 768 dimensions by default)
 - Similarity assertion testing with configurable thresholds
 
 ## Provider Types
 
-Cloudflare AI supports three provider types:
-
-1. **Chat**: `cloudflare-ai:chat:model-name` - Conversational AI and instruction following
-2. **Completion**: `cloudflare-ai:completion:model-name` - Text completion and generation
-3. **Embedding**: `cloudflare-ai:embedding:model-name` - Text embeddings for similarity and search
-
-## Featured Models (2025)
-
-This example showcases the latest flagship models:
-
-- **OpenAI GPT-OSS-120B** (`@cf/openai/gpt-oss-120b`) - Production-ready, high reasoning capabilities
-- **Meta Llama 4 Scout** (`@cf/meta/llama-4-scout-17b-16e-instruct`) - Multimodal with mixture-of-experts
-- **Meta Llama 3.3 70B Fast** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) - Speed-optimized 70B model
-- **Mistral Small 3.1** (`@cf/mistralai/mistral-small-3.1-24b-instruct`) - Enhanced vision and 128K context
-- **EmbeddingGemma-300M** (`@cf/google/embeddinggemma-300m`) - Multilingual embeddings (100+ languages)
+Use `cloudflare-ai:chat:<model>` or `cloudflare-ai:embedding:<model>` with an ID from the [Workers AI model catalog](https://developers.cloudflare.com/workers-ai/models/). Rebuild stored embeddings and check your similarity thresholds when changing models.
 
 ## OpenAI Compatibility
 
