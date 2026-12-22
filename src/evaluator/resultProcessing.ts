@@ -843,6 +843,24 @@ export function rememberExpandedVars(
   }
 }
 
+// An extension hook can return the variables as a new object. Keep their authored
+// digest, and add only the variables that the hook changed.
+export function rememberHookedVars(before: AtomicTestCase['vars'], after: AtomicTestCase['vars']) {
+  const digest = before && authoredVarsHashes.get(before);
+  if (!digest || !before || !after || before === after) {
+    return;
+  }
+  const changes = Object.fromEntries(
+    [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter((key) => hashResultInput(before[key]) !== hashResultInput(after[key]))
+      .map((key) => [key, hashResultInput(after[key])]),
+  );
+  authoredVarsHashes.set(
+    after,
+    Object.keys(changes).length ? hashResultInput({ digest, changes }) : digest,
+  );
+}
+
 // Keep authored identities out of the history exposed to templates and providers.
 // A rendered turn can contain earlier model answers even in its input field.
 const authoredTurnHashes = new WeakMap<object, string>();
@@ -865,11 +883,9 @@ function getAdapterFingerprintConfig(provider: ApiProvider, conversationId: unkn
   if (config !== undefined) {
     return config;
   }
-  // An explicit ID can hide the model, which many adapters keep outside their config.
+  // Many adapters keep the model outside their config, and an explicit ID can hide it.
   const modelName = 'modelName' in provider ? provider.modelName : undefined;
-  return typeof modelName === 'string' && !provider.id().includes(modelName)
-    ? { ...provider.config, modelName }
-    : undefined;
+  return typeof modelName === 'string' ? { ...provider.config, modelName } : undefined;
 }
 
 // Some adapters keep settings private. Retain only their digest on the result.

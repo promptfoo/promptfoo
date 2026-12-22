@@ -3,6 +3,7 @@ import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { loadApiProviders } from '../../src/providers/index';
+import * as python from '../../src/python/pythonUtils';
 import { createSarifLog } from '../../src/util/sarif';
 import { createDeferred } from '../util/utils';
 import { evaluateSuite } from './helpers';
@@ -51,6 +52,44 @@ describe('evaluator transforms', () => {
     expect(changed[0]).not.toBe(original[0]);
     expect(changed[1]).not.toBe(original[1]);
     expect(await fingerprints('first', '({ sessionId: context.uuid })')).not.toEqual(original);
+  });
+
+  it('keeps authored variables across a serialized beforeEach hook', async () => {
+    let addedTopic: string | undefined;
+    using _python = vi
+      .spyOn(python, 'runPython')
+      .mockImplementation(async (_file, _hook, [context]) => {
+        const copy = JSON.parse(JSON.stringify(context));
+        if (addedTopic) {
+          copy.test.vars.topic = addedTopic;
+        }
+        return copy;
+      });
+    async function fingerprints(topic?: string) {
+      addedTopic = topic;
+      const record = await evaluateSuite(
+        {
+          providers: [provider],
+          prompts: [{ raw: '{{_conversation | length}} {{question}}', label: 'chat' }],
+          defaultTest: {
+            options: { transformVars: '({ ...vars, sessionId: context.uuid })' },
+            assert: [{ type: 'equals', value: 'expected' }],
+          },
+          tests: [{ vars: { question: 'first' } }, { vars: { question: 'final' } }],
+          extensions: ['file://hook.py:beforeEach'],
+        },
+        { maxConcurrency: 1 },
+      );
+      const rows = (await createSarifLog(record)).runs[0].results;
+      expect(rows).toHaveLength(2);
+      return rows.map((row) => row.partialFingerprints.promptfooResultHash);
+    }
+    const original = await fingerprints();
+    expect(await fingerprints()).toEqual(original);
+    const changed = await fingerprints('news');
+    expect(changed[0]).not.toBe(original[0]);
+    expect(changed[1]).not.toBe(original[1]);
+    expect(await fingerprints('news')).toEqual(changed);
   });
 
   it('retains expanded choices and callable input transforms in fingerprints', async () => {

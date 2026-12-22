@@ -116,6 +116,7 @@ import {
   captureAuthoredVars,
   PROMPTFOO_METADATA_KEY,
   rememberExpandedVars,
+  rememberHookedVars,
   rememberTransformedVars,
   sanitizeResultForJsonlArtifact,
 } from './resultProcessing';
@@ -2493,6 +2494,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
+    rememberHookedVars(evalStep.test.vars, beforeEachOut.test.vars);
     evalStep.test = beforeEachOut.test;
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.

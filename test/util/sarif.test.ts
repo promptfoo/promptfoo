@@ -13,6 +13,7 @@ import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import { HttpProvider } from '../../src/providers/http';
+import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenClawAgentProvider } from '../../src/providers/openclaw/agent';
 import { OpenClawToolInvokeProvider } from '../../src/providers/openclaw/tools';
@@ -221,6 +222,13 @@ describe('createSarifLog', () => {
     [
       'Anthropic model with a shared provider ID',
       (model: string) => new AnthropicMessagesProvider(model, { id: 'app' }),
+    ],
+    [
+      'Ollama model that is part of a shared provider ID',
+      (model: string) =>
+        new OllamaChatProvider(model === 'private-a' ? 'llama3' : 'llama3.1', {
+          id: 'ollama:chat:llama3.1',
+        }),
     ],
     [
       'Anthropic gateway',
