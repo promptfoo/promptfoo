@@ -10,6 +10,14 @@ function respond(data: unknown, status = 200) {
   fetch.mockResolvedValueOnce(Response.json(data, { status }));
 }
 
+const pngBytes = new Uint8Array([137, 80, 78, 71]);
+
+function imageOk() {
+  fetch.mockResolvedValueOnce(
+    new Response(pngBytes, { headers: { 'content-type': 'image/png' } }),
+  );
+}
+
 function submitOk(jobId = 'job-1') {
   respond({ status: 'success', data: { id: jobId } }, 202);
 }
@@ -40,10 +48,17 @@ it('submits an image job, polls until completed, and returns markdown', async ()
     status: 'success',
     data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
   });
+  imageOk();
 
   const result = await provider.callApi('a [cat]\non a roof');
   expect(result).toEqual({
     output: '![a (cat) on a roof](https://cdn.example/cat.png)',
+    images: [
+      {
+        data: `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`,
+        mimeType: 'image/png',
+      },
+    ],
     cached: false,
   });
 
@@ -59,7 +74,12 @@ it('submits an image job, polls until completed, and returns markdown', async ()
   const [statusUrl, statusOpts] = fetch.mock.calls[1];
   expect(String(statusUrl)).toBe(`${api}/generations/job-1/status`);
   expect(new Headers(statusOpts?.headers).get('authorization')).toBe('Bearer scoped');
-  expect(fetch).toHaveBeenCalledTimes(3);
+  // The completed image is downloaded so vision grading sees the picture,
+  // and the API key is not sent to the output host.
+  const [downloadUrl, downloadOpts] = fetch.mock.calls[3];
+  expect(String(downloadUrl)).toBe('https://cdn.example/cat.png');
+  expect(new Headers(downloadOpts?.headers).get('authorization')).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(4);
 });
 
 it('submits a video job with video-only inputs', async () => {
@@ -161,12 +181,14 @@ it('recovers when a poll is throttled and then completes', async () => {
       status: 'success',
       data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
     });
+    imageOk();
 
     const resultPromise = provider.callApi('a cat');
     await vi.advanceTimersByTimeAsync(10_000);
     const result = await resultPromise;
     expect(result.output).toContain('https://cdn.example/cat.png');
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(result.images?.[0].mimeType).toBe('image/png');
+    expect(fetch).toHaveBeenCalledTimes(4);
   } finally {
     vi.useRealTimers();
   }
@@ -178,28 +200,46 @@ it('waits out Retry-After after the fetch layer exhausts its poll retries', asyn
     const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
       config: { pollIntervalMs: 1 },
     });
-    submitOk();
-    // Five throttled polls exhaust the shared fetch layer's retries and it
-    // throws a structured rate-limit error carrying Retry-After; the
-    // provider waits that long and polls again instead of failing.
-    for (let i = 0; i < 5; i++) {
-      fetch.mockResolvedValueOnce(
+    // Record when each status poll is issued so the test fails if the
+    // provider discards Retry-After and polls again after pollIntervalMs.
+    const pollTimes: number[] = [];
+    const queue: Array<() => Response> = [
+      () => Response.json({ status: 'success', data: { id: 'job-1' } }, { status: 202 }),
+      // Five throttled polls exhaust the shared fetch layer's retries and it
+      // throws a structured rate-limit error carrying Retry-After; the
+      // provider waits that long and polls again instead of failing.
+      ...Array.from({ length: 5 }, () => () =>
         Response.json(
           { error: { code: 'rate_limit_exceeded', message: 'slow down' } },
-          { status: 429, headers: { 'retry-after-ms': '10' } },
+          { status: 429, headers: { 'retry-after-ms': '5000' } },
         ),
-      );
-    }
-    respond({
-      status: 'success',
-      data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+      ),
+      () =>
+        Response.json({
+          status: 'success',
+          data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+        }),
+      () => new Response(pngBytes, { headers: { 'content-type': 'image/png' } }),
+    ];
+    fetch.mockImplementation(async (url) => {
+      if (String(url).includes('/generations/')) {
+        pollTimes.push(Date.now());
+      }
+      const next = queue.shift();
+      if (!next) {
+        throw new Error('unexpected request');
+      }
+      return next();
     });
 
     const resultPromise = provider.callApi('a cat');
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(120_000);
     const result = await resultPromise;
     expect(result.output).toContain('https://cdn.example/cat.png');
-    expect(fetch).toHaveBeenCalledTimes(7);
+    expect(fetch).toHaveBeenCalledTimes(8);
+    expect(pollTimes).toHaveLength(6);
+    // The sixth poll comes at least the advertised 5s after the final 429.
+    expect(pollTimes[5] - pollTimes[4]).toBeGreaterThanOrEqual(5000);
   } finally {
     vi.useRealTimers();
   }
@@ -265,26 +305,53 @@ it('stops polling when the caller aborts', async () => {
 });
 
 it('does not return a completion that lands after the timeout budget', async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+      config: { pollIntervalMs: 1, timeoutMs: 1000 },
+    });
+    submitOk();
+    fetch.mockImplementationOnce(
+      async () =>
+        new Promise<Response>((resolve) => {
+          setTimeout(
+            () =>
+              resolve(
+                Response.json({
+                  status: 'success',
+                  data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+                }),
+              ),
+            2000,
+          );
+        }),
+    );
+    const resultPromise = provider.callApi('a cat');
+    // Flush the submit so the status request is actually in flight before
+    // the clock moves; otherwise this could pass without polling at all.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    const result = await resultPromise;
+    expect(result.error).toContain('timed out');
+    expect(result.output).toBeUndefined();
+    expect(result.images).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports an image download failure instead of returning caption-only output', async () => {
   const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
-    config: { pollIntervalMs: 1, timeoutMs: 30 },
+    config: { pollIntervalMs: 1 },
   });
   submitOk();
-  fetch.mockImplementationOnce(
-    async () =>
-      new Promise<Response>((resolve) => {
-        setTimeout(
-          () =>
-            resolve(
-              Response.json({
-                status: 'success',
-                data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
-              }),
-            ),
-          200,
-        );
-      }),
-  );
+  respond({
+    status: 'success',
+    data: { status: 'completed', images: [{ url: 'https://cdn.example/cat.png' }] },
+  });
+  fetch.mockResolvedValueOnce(new Response('gone', { status: 410 }));
   const result = await provider.callApi('a cat');
-  expect(result.error).toContain('timed out');
+  expect(result.error).toContain('image download failed (410)');
   expect(result.output).toBeUndefined();
 });

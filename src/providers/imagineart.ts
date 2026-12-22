@@ -11,6 +11,7 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { isHttpRateLimitError } from '../util/fetch/errors';
+import { fetchWithProxy } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
 import { sleep } from '../util/time';
 import { getRequestTimeoutMs, throwIfAborted, waitForPromiseWithAbort } from './shared';
@@ -27,6 +28,8 @@ import type {
 const IMAGINEART_API_BASE = 'https://api.imagine.art/v1';
 const POLL_INTERVAL_MS = 3000;
 const DEFAULT_TIMEOUT_MS = 600000;
+// Matches the multimodal grading cap: a larger image could not be graded anyway.
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 export type ImagineArtModelType = 'image' | 'video';
 
@@ -213,7 +216,18 @@ export class ImagineArtProvider implements ApiProvider {
         .replace(/\r?\n|\r/g, ' ')
         .replace(/\[/g, '(')
         .replace(/\]/g, ')');
-      return { output: `![${ellipsize(sanitizedPrompt, 50)}](${url})`, cached: false };
+      // Vision grading only inspects structured image content, and remote
+      // URLs are rejected there, so materialize the signed output URL as a
+      // data URI instead of leaving the judge with just the caption.
+      const image = await downloadImage(url, signal);
+      if (Date.now() >= deadline) {
+        throw timeoutError();
+      }
+      return {
+        output: `![${ellipsize(sanitizedPrompt, 50)}](${url})`,
+        images: [image],
+        cached: false,
+      };
     } catch (err) {
       if (abortSignal?.aborted) {
         // Caller cancellation (eval cancelled / maxEvalTimeMs) propagates.
@@ -349,4 +363,51 @@ function retryAfterMsFromHeaders(headers: Record<string, string>): number | unde
   }
   const resetAt = Date.parse(retryAfter);
   return Number.isFinite(resetAt) ? Math.max(0, resetAt - Date.now()) : undefined;
+}
+
+const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+};
+
+async function downloadImage(
+  url: string,
+  signal: AbortSignal,
+): Promise<{ data: string; mimeType: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('ImagineArt returned an invalid image URL');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error('ImagineArt returned a non-HTTPS image URL');
+  }
+
+  const response = await fetchWithProxy(url, { signal });
+  if (!response.ok) {
+    throw new Error(`ImagineArt image download failed (${response.status})`);
+  }
+  const declaredBytes = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMAGE_BYTES) {
+    throw new Error('ImagineArt image exceeds the 20 MiB grading limit');
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error('ImagineArt image exceeds the 20 MiB grading limit');
+  }
+  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const extension = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
+  const mimeType =
+    contentType?.startsWith('image/') === true
+      ? contentType
+      : IMAGE_MIME_BY_EXTENSION[extension];
+  if (!mimeType) {
+    throw new Error('ImagineArt image download did not return an image');
+  }
+  return { data: `data:${mimeType};base64,${buffer.toString('base64')}`, mimeType };
 }
