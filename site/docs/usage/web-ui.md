@@ -34,6 +34,26 @@ See [`promptfoo view`](/docs/usage/command-line#promptfoo-view) for CLI options.
 
 ![Display mode dropdown](/img/docs/web-ui-display-mode.png)
 
+## Grouping results
+
+Use **Group by** in the toolbar to group table rows by a test [metadata](/docs/configuration/test-cases#test-structure) key, such as a category. Each group starts with a header row showing the group's value, its number of tests, and the pass rate of each prompt. Click a header to collapse or expand its rows.
+
+Set the key on each test, in `defaultTest`, or with a [`__metadata:<key>` column](/docs/configuration/test-cases#metadata-in-csv) in a CSV file:
+
+```yaml
+tests:
+  - vars:
+      question: What is the capital of France?
+    metadata:
+      category: geography
+  - vars:
+      question: What is 2 + 2?
+    metadata:
+      category: math
+```
+
+Groups are sorted by value. Tests without a value for the key are shown last, under **Ungrouped**. Array and object values are grouped by their JSON text. Grouping works with search, filters, and display modes: test counts and pass rates cover all results that match them, not only the current page. Rows of a group stay together when the table spans several pages.
+
 ## Table Settings
 
 ![Table Settings dialog](/img/docs/web-ui-table-settings.png)
@@ -140,6 +160,7 @@ Viewer state syncs to the URL—bookmark or share filtered views:
 | ------------ | ---------------------------------------------------------------- |
 | `filterMode` | `all`, `failures`, `passes`, `errors`, `different`, `highlights` |
 | `search`     | Any text                                                         |
+| `groupBy`    | A metadata key, such as `category`                               |
 
 ```text
 /eval/abc123?filterMode=failures&search=timeout

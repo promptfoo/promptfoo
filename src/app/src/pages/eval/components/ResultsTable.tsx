@@ -57,8 +57,14 @@ import EvalOutputPromptDialog from './EvalOutputPromptDialog';
 import { useFilterMode } from './FilterModeProvider';
 import { ProviderDisplay } from './ProviderDisplay';
 import { type ProviderDef } from './providerConfig';
+import {
+  buildGroupedTableItems,
+  ResultsTableGroupHeaderRow,
+  useCollapsedGroups,
+} from './ResultsTableGroups';
 import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
 import TruncatedText from './TruncatedText';
+import { useGroupBy } from './useGroupBy';
 import { useHeaderCollapse } from './useHeaderCollapse';
 import VariableMarkdownCell from './VariableMarkdownCell';
 import type {
@@ -1624,10 +1630,13 @@ function ResultsTable({
     fetchEvalData,
     isFetching,
     filters,
+    grouping,
   } = useTableStore();
   const { inComparisonMode, comparisonEvalIds, renderMarkdown, stickyHeader, setStickyHeader } =
     useResultsViewSettingsStore();
   const { setFilterMode } = useFilterMode();
+  const [groupBy] = useGroupBy();
+  const { collapsedGroups, toggleGroup } = useCollapsedGroups(groupBy);
 
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -1869,6 +1878,7 @@ function ResultsTable({
     filterMode,
     debouncedSearchText,
     appliedFiltersString,
+    groupBy,
   });
 
   React.useEffect(() => {
@@ -1878,12 +1888,14 @@ function ResultsTable({
       filterMode,
       debouncedSearchText,
       appliedFiltersString,
+      groupBy,
     };
     if (
       previousControls.failureFilter === failureFilter &&
       previousControls.filterMode === filterMode &&
       previousControls.debouncedSearchText === debouncedSearchText &&
-      previousControls.appliedFiltersString === appliedFiltersString
+      previousControls.appliedFiltersString === appliedFiltersString &&
+      previousControls.groupBy === groupBy
     ) {
       return;
     }
@@ -1891,7 +1903,14 @@ function ResultsTable({
     clearRowDeepLink();
     // Use functional update to avoid stale closure over pagination state
     setPagination((prev) => ({ ...prev, pageIndex: 0 }));
-  }, [clearRowDeepLink, failureFilter, filterMode, debouncedSearchText, appliedFiltersString]);
+  }, [
+    clearRowDeepLink,
+    failureFilter,
+    filterMode,
+    debouncedSearchText,
+    appliedFiltersString,
+    groupBy,
+  ]);
 
   // Add a ref to track the current evalId to compare with new values
   const previousEvalIdRef = useRef<string | null>(null);
@@ -1928,6 +1947,7 @@ function ResultsTable({
       filterMode,
       searchText: debouncedSearchText,
       filters: Object.values(filters.values).filter(isFilterApplied),
+      groupBy,
       skipSettingEvalId: true, // Don't change evalId when paginating or filtering
     });
   }, [
@@ -1935,6 +1955,7 @@ function ResultsTable({
     pagination.pageIndex,
     pagination.pageSize,
     filterMode,
+    groupBy,
     comparisonEvalIds,
     debouncedSearchText,
     fetchEvalData,
@@ -2425,19 +2446,36 @@ function ResultsTable({
         >
           <ResultsTableColumnGroup reactTable={reactTable} />
           <tbody>
-            {reactTable.getRowModel().rows.map((row) => (
-              <ResultsTableBodyRow
-                key={row.id}
-                row={row}
-                pageSize={pagination.pageSize}
-                headVars={head.vars}
-                injectVarName={injectVarName}
-                maxTextLength={maxTextLength}
-                lightboxOpen={lightboxOpen}
-                lightboxImage={lightboxImage}
-                toggleLightbox={toggleLightbox}
-              />
-            ))}
+            {buildGroupedTableItems(
+              reactTable.getRowModel().rows,
+              grouping?.key === groupBy ? grouping : null,
+              body.length,
+              collapsedGroups,
+            ).map((item) =>
+              item.type === 'group' ? (
+                <ResultsTableGroupHeaderRow
+                  key={`group-${item.groupKey}`}
+                  value={item.value}
+                  group={item.group}
+                  groupBy={groupBy ?? ''}
+                  colSpan={reactTable.getVisibleLeafColumns().length}
+                  collapsed={collapsedGroups.has(item.groupKey)}
+                  onToggle={() => toggleGroup(item.groupKey)}
+                />
+              ) : (
+                <ResultsTableBodyRow
+                  key={item.row.id}
+                  row={item.row}
+                  pageSize={pagination.pageSize}
+                  headVars={head.vars}
+                  injectVarName={injectVarName}
+                  maxTextLength={maxTextLength}
+                  lightboxOpen={lightboxOpen}
+                  lightboxImage={lightboxImage}
+                  toggleLightbox={toggleLightbox}
+                />
+              ),
+            )}
           </tbody>
         </table>
       </div>

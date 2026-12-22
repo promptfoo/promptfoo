@@ -1,0 +1,218 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { getDb } from '../../src/database/index';
+import { evalResultsTable } from '../../src/database/tables';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
+import { ResultFailureReason } from '../../src/types/index';
+
+type Outcome = 'pass' | 'fail' | 'error';
+
+interface StoredTest {
+  metadata: Record<string, unknown>;
+  outcomes: [Outcome, Outcome];
+  output?: string;
+}
+
+const prompts = [
+  { raw: 'prompt a', label: 'prompt a', provider: 'echo' },
+  { raw: 'prompt b', label: 'prompt b', provider: 'echo' },
+];
+
+const weirdKey = 'odd "key".with\\chars';
+
+// Index in this array is the test index.
+const tests: StoredTest[] = [
+  { metadata: { category: 'b' }, outcomes: ['pass', 'fail'] }, // 0
+  { metadata: { category: 'a' }, outcomes: ['pass', 'pass'] }, // 1
+  { metadata: {}, outcomes: ['fail', 'fail'] }, // 2: missing -> ungrouped
+  { metadata: { category: '' }, outcomes: ['pass', 'error'] }, // 3: empty -> ungrouped
+  { metadata: { category: 'a' }, outcomes: ['fail', 'pass'], output: 'needle' }, // 4
+  { metadata: { category: 'Food & "Drink"' }, outcomes: ['pass', 'pass'] }, // 5
+  { metadata: { category: true }, outcomes: ['error', 'pass'] }, // 6
+  { metadata: { category: 3 }, outcomes: ['pass', 'pass'], output: 'needle' }, // 7
+  { metadata: { category: 'b', [weirdKey]: 'x' }, outcomes: ['fail', 'fail'] }, // 8
+  { metadata: { category: null }, outcomes: ['pass', 'pass'] }, // 9: null -> ungrouped
+];
+
+async function store(rows: StoredTest[]) {
+  const record = await Eval.create({}, prompts, { completedPrompts: prompts });
+  const db = await getDb();
+  await db.insert(evalResultsTable).values(
+    rows.flatMap(({ metadata, outcomes, output = 'output' }, testIdx) =>
+      outcomes.map((outcome, promptIdx) => ({
+        id: `${record.id}-${testIdx}-${promptIdx}`,
+        evalId: record.id,
+        testIdx,
+        promptIdx,
+        testCase: { metadata },
+        prompt: prompts[promptIdx],
+        provider: { id: 'echo' },
+        success: outcome === 'pass',
+        score: outcome === 'pass' ? 1 : 0,
+        failureReason:
+          outcome === 'pass'
+            ? ResultFailureReason.NONE
+            : outcome === 'error'
+              ? ResultFailureReason.ERROR
+              : ResultFailureReason.ASSERT,
+        response: { output },
+        metadata: metadata as Record<string, string>,
+      })),
+    ),
+  );
+  return record;
+}
+
+// Expected order: values ascending (SQLite text order), ungrouped last, then testIdx.
+const groupedOrder = [7, 5, 1, 4, 0, 8, 6, 2, 3, 9];
+const rowGroupsInOrder = ['3', 'Food & "Drink"', 'a', 'a', 'b', 'b', 'true', null, null, null];
+
+// Combine with a metadata filter that matches every row to exercise the complex-filter path.
+const matchAllFilter = JSON.stringify({
+  type: 'metadata',
+  field: 'category',
+  operator: 'exists',
+  value: '',
+  logicOperator: 'or',
+});
+const matchMissingFilter = JSON.stringify({
+  type: 'metadata',
+  field: 'category',
+  operator: 'not_contains',
+  value: 'zzz',
+  logicOperator: 'or',
+});
+
+let record: Eval;
+beforeAll(async () => {
+  await runDbMigrations();
+  // Another eval with the same metadata must not leak into the summary.
+  await store([{ metadata: { category: 'a' }, outcomes: ['pass', 'pass'] }]);
+  // Load like the table route does, so prompts come from the stored eval.
+  record = (await Eval.findById((await store(tests)).id))!;
+});
+
+describe('Eval.getTablePage groupBy', () => {
+  it('leaves the ungrouped result unchanged and without a grouping field', async () => {
+    const page = await record.getTablePage({});
+    expect(page.body.map((row) => row.testIdx)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(page).not.toHaveProperty('grouping');
+    expect(Object.keys(page).sort()).toEqual(['body', 'filteredCount', 'head', 'id', 'totalCount']);
+  });
+
+  it('orders rows by group value with ungrouped tests last', async () => {
+    const page = await record.getTablePage({ groupBy: 'category' });
+    expect(page.body.map((row) => row.testIdx)).toEqual(groupedOrder);
+    expect(page.filteredCount).toBe(10);
+    expect(page.totalCount).toBe(10);
+    expect(page.grouping?.key).toBe('category');
+    expect(page.grouping?.rowGroups).toEqual(rowGroupsInOrder);
+  });
+
+  it('summarises every group with per-prompt pass, fail and error counts', async () => {
+    const page = await record.getTablePage({ groupBy: 'category', limit: 1 });
+    expect(page.grouping?.groups).toEqual([
+      { value: '3', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
+      { value: 'Food & "Drink"', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
+      { value: 'a', testCount: 2, prompts: [p(1, 1, 0), p(2, 0, 0)] },
+      { value: 'b', testCount: 2, prompts: [p(1, 1, 0), p(0, 2, 0)] },
+      { value: 'true', testCount: 1, prompts: [p(0, 0, 1), p(1, 0, 0)] },
+      { value: null, testCount: 3, prompts: [p(2, 1, 0), p(1, 1, 1)] },
+    ]);
+  });
+
+  it('keeps groups contiguous when a page boundary splits a group', async () => {
+    const first = await record.getTablePage({ groupBy: 'category', offset: 0, limit: 3 });
+    const second = await record.getTablePage({ groupBy: 'category', offset: 3, limit: 3 });
+    const last = await record.getTablePage({ groupBy: 'category', offset: 9, limit: 3 });
+
+    expect(first.body.map((row) => row.testIdx)).toEqual([7, 5, 1]);
+    expect(first.grouping?.rowGroups).toEqual(['3', 'Food & "Drink"', 'a']);
+    expect(second.body.map((row) => row.testIdx)).toEqual([4, 0, 8]);
+    expect(second.grouping?.rowGroups).toEqual(['a', 'b', 'b']);
+    expect(last.body.map((row) => row.testIdx)).toEqual([9]);
+    expect(last.grouping?.rowGroups).toEqual([null]);
+    // Group summaries describe the whole filtered set on every page.
+    expect(second.grouping?.groups).toEqual(first.grouping?.groups);
+  });
+
+  it('composes with filter modes', async () => {
+    const page = await record.getTablePage({ groupBy: 'category', filterMode: 'failures' });
+    expect(page.body.map((row) => row.testIdx)).toEqual([4, 0, 8, 2]);
+    expect(page.filteredCount).toBe(4);
+    expect(page.grouping?.rowGroups).toEqual(['a', 'b', 'b', null]);
+    // Only failing results are counted, as with the filtered prompt metrics.
+    expect(page.grouping?.groups).toEqual([
+      { value: 'a', testCount: 1, prompts: [p(0, 1, 0), p(0, 0, 0)] },
+      { value: 'b', testCount: 2, prompts: [p(0, 1, 0), p(0, 2, 0)] },
+      { value: null, testCount: 1, prompts: [p(0, 1, 0), p(0, 1, 0)] },
+    ]);
+  });
+
+  it('composes with search on the optimized path', async () => {
+    const page = await record.getTablePage({ groupBy: 'category', searchQuery: 'needle' });
+    expect(page.body.map((row) => row.testIdx)).toEqual([7, 4]);
+    expect(page.filteredCount).toBe(2);
+    expect(page.grouping?.groups.map((group) => [group.value, group.testCount])).toEqual([
+      ['3', 1],
+      ['a', 1],
+    ]);
+  });
+
+  it('selects the same rows as the ungrouped page on the complex-filter path', async () => {
+    const filters = [matchAllFilter, matchMissingFilter];
+    const [grouped, ungrouped] = await Promise.all([
+      record.getTablePage({ groupBy: 'category', filters, limit: 100 }),
+      record.getTablePage({ filters, limit: 100 }),
+    ]);
+    expect(grouped.filteredCount).toBe(ungrouped.filteredCount);
+    expect([...grouped.body.map((row) => row.testIdx)].sort((a, b) => a - b)).toEqual(
+      ungrouped.body.map((row) => row.testIdx),
+    );
+    expect(grouped.body.map((row) => row.testIdx)).toEqual(groupedOrder);
+  });
+
+  it('applies metadata filters before grouping', async () => {
+    const onlyB = JSON.stringify({
+      type: 'metadata',
+      field: 'category',
+      operator: 'equals',
+      value: 'b',
+      logicOperator: 'and',
+    });
+    const page = await record.getTablePage({ groupBy: 'category', filters: [onlyB] });
+    expect(page.body.map((row) => row.testIdx)).toEqual([0, 8]);
+    expect(page.grouping?.groups).toEqual([
+      { value: 'b', testCount: 2, prompts: [p(1, 1, 0), p(0, 2, 0)] },
+    ]);
+  });
+
+  it('groups by keys containing quotes, dots and backslashes', async () => {
+    const page = await record.getTablePage({ groupBy: weirdKey });
+    expect(page.body.map((row) => row.testIdx)).toEqual([8, 0, 1, 2, 3, 4, 5, 6, 7, 9]);
+    expect(page.grouping?.groups.map((group) => [group.value, group.testCount])).toEqual([
+      ['x', 1],
+      [null, 9],
+    ]);
+  });
+
+  it('treats a key that is SQL text as a plain key', async () => {
+    const page = await record.getTablePage({ groupBy: `category') FROM eval_results; --` });
+    expect(page.filteredCount).toBe(10);
+    expect(page.grouping?.groups).toEqual([
+      { value: null, testCount: 10, prompts: [p(6, 3, 1), p(6, 3, 1)] },
+    ]);
+    expect((await record.getTablePage({})).body).toHaveLength(10);
+  });
+
+  it('returns an empty page and no groups when nothing matches', async () => {
+    const page = await record.getTablePage({ groupBy: 'category', searchQuery: 'absent' });
+    expect(page.body).toEqual([]);
+    expect(page.filteredCount).toBe(0);
+    expect(page.grouping).toEqual({ key: 'category', groups: [], rowGroups: [] });
+  });
+});
+
+function p(pass: number, fail: number, error: number) {
+  return { pass, fail, error };
+}

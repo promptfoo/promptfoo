@@ -16,6 +16,7 @@ import type { Policy, PolicyObject } from '@promptfoo/redteam/types';
 import type {
   EvalResultsFilterMode,
   EvalTableDTO,
+  EvalTableGrouping,
   EvaluateStats,
   EvaluateTable,
   PromptMetrics,
@@ -209,12 +210,17 @@ interface FetchEvalOptions {
   skipSettingEvalId?: boolean;
   skipLoadingState?: boolean;
   filters?: ResultsFilter[];
+  /** Metadata key to group rows by; null or omitted for no grouping. */
+  groupBy?: string | null;
 }
 
 type EvalTableQuery = {
   evalId: string;
   options: Required<
-    Pick<FetchEvalOptions, 'pageIndex' | 'pageSize' | 'filterMode' | 'searchText' | 'filters'>
+    Pick<
+      FetchEvalOptions,
+      'pageIndex' | 'pageSize' | 'filterMode' | 'searchText' | 'filters' | 'groupBy'
+    >
   >;
 };
 
@@ -303,6 +309,9 @@ interface TableState {
    * Set automatically by fetchEvalData from API response.
    */
   stats: EvaluateStats | null;
+
+  /** Group summaries and per-row groups for the loaded page; null when not grouping. */
+  grouping: EvalTableGrouping | null;
 
   fetchEvalData: (id: string, options?: FetchEvalOptions) => Promise<EvalTableDTO | null>;
   activeEvalQuery: EvalTableQuery | null;
@@ -588,6 +597,7 @@ export const useTableStore = create<TableState>()(
       set(() => ({ filteredMetrics: metrics })),
 
     stats: null,
+    grouping: null,
 
     highlightedResultsCount: 0,
     userRatedResultsCount: 0,
@@ -609,11 +619,12 @@ export const useTableStore = create<TableState>()(
         skipSettingEvalId = false,
         skipLoadingState = false,
         filters = [],
+        groupBy = null,
       } = options;
 
       const query: EvalTableQuery = {
         evalId: id,
-        options: { pageIndex, pageSize, filterMode, searchText, filters },
+        options: { pageIndex, pageSize, filterMode, searchText, filters, groupBy },
       };
       const pendingForeground = foregroundEvalRequest;
       if (
@@ -683,6 +694,10 @@ export const useTableStore = create<TableState>()(
           url.searchParams.set('search', searchText);
         }
 
+        if (groupBy) {
+          url.searchParams.set('groupBy', groupBy);
+        }
+
         filters.forEach((filter) => {
           url.searchParams.append(
             'filter',
@@ -728,6 +743,7 @@ export const useTableStore = create<TableState>()(
             filteredMetrics: data.filteredMetrics || null,
             // Store evaluation-level stats including durationMs
             stats: data.stats || null,
+            grouping: data.grouping ?? null,
             filters: {
               ...prevState.filters,
               options: {

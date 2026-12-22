@@ -19,6 +19,7 @@ import './Eval.css';
 import { useToast } from '@app/hooks/useToast';
 import logger from '../../../../../logger';
 import { useFilterMode } from './FilterModeProvider';
+import { useGroupBy } from './useGroupBy';
 import {
   buildEvalUrlWithSearchParams,
   parseEvalOutputPromptHash,
@@ -77,6 +78,10 @@ export default function Eval({ fetchId }: EvalOptions) {
   } = useTableStore();
 
   const { filterMode } = useFilterMode();
+  const [groupBy] = useGroupBy();
+  // Read at load time only; ResultsTable refetches when grouping changes.
+  const groupByRef = useRef(groupBy);
+  groupByRef.current = groupBy;
 
   const { setInComparisonMode, setComparisonEvalIds } = useResultsViewSettingsStore();
 
@@ -132,6 +137,7 @@ export default function Eval({ fetchId }: EvalOptions) {
             ? activeEvalQuery.options
             : {
                 filterMode,
+                groupBy: groupByRef.current,
                 filters: Object.values(filters.values).filter((filter) =>
                   filter.type === 'metadata'
                     ? Boolean(filter.value && filter.field)

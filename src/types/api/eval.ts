@@ -102,6 +102,12 @@ export const EvalTableQuerySchema = z
       .union([z.string(), z.array(z.string())])
       .transform((v) => (Array.isArray(v) ? v : v ? [v] : []))
       .prefault([]),
+    // Metadata key to group rows by. Empty means no grouping.
+    groupBy: z
+      .string()
+      .max(256)
+      .optional()
+      .transform((v) => v || undefined),
   })
   .refine((query) => query.format || query.limit <= EVAL_TABLE_MAX_PAGE_SIZE, {
     message: `limit must be less than or equal to ${EVAL_TABLE_MAX_PAGE_SIZE}`,
@@ -130,6 +136,20 @@ export const EvalTableResponseSchema = z
     version: z.number(),
     id: z.string(),
     stats: z.unknown(),
+    // Only present when the request set `groupBy`.
+    grouping: z
+      .object({
+        key: z.string(),
+        groups: z.array(
+          z.object({
+            value: z.string().nullable(),
+            testCount: z.number(),
+            prompts: z.array(z.object({ pass: z.number(), fail: z.number(), error: z.number() })),
+          }),
+        ),
+        rowGroups: z.array(z.string().nullable()),
+      })
+      .optional(),
   })
   .passthrough();
 

@@ -62,6 +62,8 @@ tests:
       difficulty: easy
 ```
 
+Use metadata to [filter tests](#metadata-in-csv) with `--filter-metadata` or to [group results](/docs/usage/web-ui#grouping-results) in the web viewer.
+
 ### Repeating an Individual Test
 
 Set `options.repeat` to a positive integer to run one test case multiple times:
