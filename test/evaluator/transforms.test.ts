@@ -1,4 +1,9 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
@@ -192,6 +197,49 @@ describe('evaluator transforms', () => {
     const hashes = log.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash);
     expect(new Set(hashes).size).toBe(2);
     expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
+  it.each([
+    ['scorer.py', 'scorer.py:func'],
+    ['scorer.cjs', './scorer.cjs'],
+  ])('distinguishes the exports of a scoring file (%s)', async (file, sameScorer) => {
+    using _python = vi
+      .spyOn(python, 'runPython')
+      .mockResolvedValue({ pass: false, score: 0, reason: 'low' });
+    const directory = await mkdtemp(path.join(tmpdir(), 'scorer-'));
+    const previousBasePath = cliState.basePath;
+    cliState.basePath = directory;
+    try {
+      await writeFile(
+        path.join(directory, 'scorer.cjs'),
+        `const make = (score) => () => ({ pass: false, score, reason: 'low' });
+module.exports = Object.assign(make(0), { strict: make(0.1), lenient: make(0.2) });`,
+      );
+      const fingerprint = async (reference: string) => {
+        const record = await evaluateSuite({
+          providers: [provider],
+          prompts: [{ raw: 'input', label: 'prompt' }],
+          tests: [
+            {
+              assert: [{ type: 'equals', value: 'expected' }],
+              assertScoringFunction: `file://${reference}`,
+            },
+          ],
+        });
+        const { results } = (await createSarifLog(record)).runs[0];
+        expect(results).toHaveLength(1);
+        return results[0].partialFingerprints.promptfooResultHash;
+      };
+      const original = await fingerprint(file);
+      expect(await fingerprint(sameScorer)).toBe(original);
+      expect(await fingerprint(path.join(directory, file))).toBe(original);
+      const strict = await fingerprint(`${file}:strict`);
+      const lenient = await fingerprint(`${file}:lenient`);
+      expect(new Set([original, strict, lenient]).size).toBe(3);
+    } finally {
+      cliState.basePath = previousBasePath;
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('distinguishes provider transforms without exporting their source', async () => {

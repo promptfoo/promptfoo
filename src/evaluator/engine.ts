@@ -118,6 +118,7 @@ import {
   PROMPTFOO_METADATA_KEY,
   rememberExpandedVars,
   rememberHookedVars,
+  rememberScorerReference,
   rememberTransformedVars,
   sanitizeResultForJsonlArtifact,
 } from './resultProcessing';
@@ -1232,10 +1233,9 @@ async function prepareTestCaseForEval(
 
   if (typeof testCase.assertScoringFunction === 'string') {
     const { filePath: resolvedPath, functionName } = parseFileUrl(testCase.assertScoringFunction);
-    testCase.assertScoringFunction = await loadFunction<ScoringFunction>({
-      filePath: resolvedPath,
-      functionName,
-    });
+    const scorer = await loadFunction<ScoringFunction>({ filePath: resolvedPath, functionName });
+    rememberScorerReference(scorer, resolvedPath, functionName);
+    testCase.assertScoringFunction = scorer;
   }
 }
 

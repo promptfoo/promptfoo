@@ -781,6 +781,23 @@ function hashResultInput(input: unknown) {
   return hash('sha256', stableStringify(serialized === undefined ? null : JSON.parse(serialized)));
 }
 
+// Loading replaces a scorer reference with a function. Python wrappers all have the
+// same source, and JavaScript exports can differ only in values they close over.
+const scorerReferences = new WeakMap<Function, string>();
+
+export function rememberScorerReference(scorer: Function, filePath: string, functionName?: string) {
+  const file = path.resolve(cliState.basePath || process.cwd(), filePath);
+  const name = functionName || (file.endsWith('.py') ? 'func' : '');
+  scorerReferences.set(scorer, `file://${file}${name && `:${name}`}`);
+}
+
+function hashScorer(scorer: NonNullable<AtomicTestCase['assertScoringFunction']>) {
+  const reference = typeof scorer === 'function' ? scorerReferences.get(scorer) : undefined;
+  return reference
+    ? hashResultInput({ reference, source: serializeForHash(scorer) })
+    : hash('sha256', stableStringify(serializeForHash(scorer)));
+}
+
 // Keep the digest separate from variables passed to templates and providers.
 const authoredVarsHashes = new WeakMap<object, string>();
 
@@ -1055,10 +1072,7 @@ export function sanitizeResultInputs({
   }
   // Storage drops functions, so keep a digest of the custom scorer.
   if (testCase?.assertScoringFunction) {
-    hashes.testScorerHash = hash(
-      'sha256',
-      stableStringify(serializeForHash(testCase.assertScoringFunction)),
-    );
+    hashes.testScorerHash = hashScorer(testCase.assertScoringFunction);
   }
   // JSON export can strip variables even when sanitization leaves them unchanged.
   if (
