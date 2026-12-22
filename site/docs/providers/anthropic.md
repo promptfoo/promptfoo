@@ -8,7 +8,7 @@ description: 'Configure Anthropic Claude models in Promptfoo: authentication, to
 
 This provider supports the [Anthropic Claude](https://www.anthropic.com/claude) series of models.
 
-For [Claude 5.6](#claude-opus-56-and-sonnet-56-notes), use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`.
+Use `anthropic:messages:<model-id>` with an ID from [Anthropic’s catalog](https://platform.claude.com/docs/en/models/overview), such as [Claude Opus or Sonnet 5.6](#claude-opus-56-and-sonnet-56-notes).
 
 For TypeScript or API authoring, `promptfoo/contracts` exports `AnthropicProviderOptionsInputSchema` and `AnthropicProviderOptionsInput` for explicit `anthropic:messages:<model>` and legacy `anthropic:completion:<model>` routes. Each config schema also exports a matching `*InputJsonSchema`. These portable contracts check serializable input without resolving credentials, connecting to MCP servers, loading files, or applying execution defaults; runtime and YAML editor validation remain unchanged. Shorthand model IDs and Agent SDK providers use their existing runtime configuration paths.
 
@@ -666,29 +666,9 @@ Both models use a 1M-token context window and support up to 128K output tokens. 
 
 ### Claude Opus 5.6 and Sonnet 5.6 notes
 
-[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) and
-[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide)
-always use adaptive thinking. Both default to `medium` effort. To minimize thinking,
-set `effort: low`. Promptfoo converts manual budgets to adaptive thinking and omits
-`disabled`, `between_tools`, sampling parameters, and forced tool choices.
+Use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`. Check Anthropic’s [data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements) before sending prompts.
 
-Opus 5.6 requires [30-day data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
-unless your organization qualifies for zero data retention on this model.
-
-Both models have a 1M-token context window. Thinking counts toward `max_tokens`.
-For multi-turn prompts, keep the conversation preceding each signed thinking block
-unchanged. Set `thinking.display` to `summarized` to see progress between tool calls.
-
-```yaml
-providers:
-  - id: anthropic:messages:claude-sonnet-5-6
-    config:
-      effort: low
-      max_tokens: 16000
-      thinking:
-        type: adaptive
-        display: summarized
-```
+Both models always use adaptive thinking. Set `effort: low` to reduce thinking or `thinking: { type: adaptive, display: summarized }` to see progress between tool calls. Promptfoo converts manual thinking budgets to adaptive thinking and omits `disabled`, `between_tools`, sampling controls and forced tool choices. Keep the messages preceding each signed thinking block unchanged when replaying a conversation.
 
 ### Claude Opus 5.5 notes
 
@@ -892,9 +872,7 @@ thinking:
   type: 'disabled'
 ```
 
-Not accepted on Opus 5.5/5.6, Sonnet 5.6, or Fable/Mythos 5, 5.1, and 5.2, where thinking is always on,
-nor on Opus 5 or Haiku 5.5 above `effort: high`. Promptfoo omits it in both cases and warns.
-On Sonnet 5.5, it becomes `between_tools` at `high` effort or below and is omitted at higher effort.
+Promptfoo warns and omits `disabled` if the model always uses thinking or the selected effort requires it. On Sonnet 5.5, Promptfoo uses `between_tools` at `high` effort or below.
 
 4. Between tools (Claude Sonnet 5.5 only):
 
@@ -909,13 +887,7 @@ or `budget_tokens`. At `xhigh` or `max`, Promptfoo omits it so the model uses ad
 
 #### Thinking `display`
 
-`display` controls the reasoning text returned by the API. Omitting that text does
-not disable thinking or remove its token cost:
-
-| Value          | Behavior                                                                                                                                                                                                |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'omitted'`    | **Default** on Fable 5/5.1/5.2, Mythos 5/5.1/5.2, Opus 4.7/4.8/5/5.5/5.6, Sonnet 5/5.5/5.6, and Haiku 5.5. The `thinking` block is returned with empty text plus a signature for multi-turn continuity. |
-| `'summarized'` | Returns a readable summary of the reasoning. Default on Claude 4.6 and earlier.                                                                                                                         |
+With `display: omitted`, the thinking block contains a signature and no text. Thinking still counts toward token usage. The default display [depends on the model](https://platform.claude.com/docs/en/build-with-claude/thinking).
 
 Set `display: summarized` to request a readable summary:
 
@@ -932,10 +904,7 @@ Promptfoo omits `temperature` and `top_k` when thinking is enabled, and clamps
 `top_p` to `[0.95, 1.0]` on models that support it. On models without sampling
 controls, all three parameters are omitted.
 
-Forced tool use (`tool_choice` type `any` or `tool`) is incompatible with manual
-thinking and with Opus 5.5/5.6, Sonnet 5.5/5.6, and Fable/Mythos 5.1 and 5.2. Promptfoo omits it with a
-warning in those cases. Use `auto` or `none`. Other adaptive models accept forced
-tool use.
+Promptfoo warns and omits a forced `tool_choice` (`any` or `tool`) when the model or thinking mode rejects it. Use `auto` or `none` in that case.
 
 Example response with thinking enabled:
 
@@ -1001,16 +970,14 @@ For longer responses, raise `max_tokens` and enable streaming:
 providers:
   - id: anthropic:messages:claude-sonnet-5
     config:
-      max_tokens: 64000 # Sonnet 5 supports up to 128K output tokens
+      max_tokens: 64000
       stream: true # Required above 21,333 output tokens
       thinking:
         type: 'adaptive'
       effort: high
 ```
 
-Fable 5/5.1/5.2, Opus 5/5.5/5.6, Opus 4.6–4.8, Sonnet 4.6/5/5.5/5.6, and Haiku 5.5 all support up to **128K** output
-tokens. The 4.5 generation caps at 64K. The `output-128k-2025-02-19` beta feature is specific to
-Claude 3.7 Sonnet and is not needed on any current model.
+Check the [output limit for your model](https://platform.claude.com/docs/en/models/overview) before raising `max_tokens`.
 
 When using extended output:
 
@@ -1033,18 +1000,7 @@ providers:
       effort: xhigh # Options: low, medium, high, xhigh, max
 ```
 
-Support varies by model — sending an unsupported level returns a 400:
-
-| Model                                                                                   | Supported levels                            |
-| --------------------------------------------------------------------------------------- | ------------------------------------------- |
-| Fable/Mythos 5, 5.1, and 5.2, Opus 5/5.5/5.6, Sonnet 5/5.5/5.6, Haiku 5.5, Opus 4.7/4.8 | `low`, `medium`, `high`, `xhigh`, `max`     |
-| Opus 4.6, Sonnet 4.6                                                                    | `low`, `medium`, `high`, `max` (no `xhigh`) |
-| Opus 4.5                                                                                | `low`, `medium`, `high`                     |
-| Sonnet 4.5, Haiku 4.5                                                                   | Not supported — omit `effort`               |
-
-The API defaults to `medium` on Opus 5.5/5.6, Sonnet 5.6, and Haiku 5.5, and to `high` on the other models that
-support effort. Set it explicitly when comparing models. See Anthropic's
-[effort guide](https://platform.claude.com/docs/en/build-with-claude/effort) for model-specific guidance.
+Check [Anthropic’s effort guide](https://platform.claude.com/docs/en/build-with-claude/effort) for supported levels and defaults. Set `effort` explicitly when comparing models. An unsupported level can cause a 400 error.
 
 This can be combined with other features like structured outputs:
 

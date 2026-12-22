@@ -146,6 +146,8 @@ Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Mig
 
 Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy dated IDs with the `@` separator, such as `claude-haiku-4-5@20251001`. See the [Google-managed Claude model IDs](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#api-model-ids) and [Google's partner model shutdown schedule](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/partner-models).
 
+For example, use `vertex:claude-opus-5-6` or `vertex:claude-sonnet-5-6` with `config.region: global`. See the [Claude 5.6 thinking settings](./anthropic.md#claude-opus-56-and-sonnet-56-notes).
+
 **Claude 5:**
 
 - `vertex:claude-fable-5-2` - Claude Fable 5.2 with always-on adaptive thinking
@@ -154,8 +156,7 @@ Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy da
 - `vertex:claude-mythos-5-1` - Claude Mythos 5.1 (provider approval required)
 - `vertex:claude-fable-5` - Claude Fable 5 with a 1M-token context window and always-on adaptive thinking
 
-Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for the adaptive-only
-Claude models, including Fable/Mythos 5, Opus and Sonnet 5 through 5.6, Haiku 5.5, and Opus 4.7/4.8.
+Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for Claude models that reject sampling controls.
 For the other Claude models it applies the rules the Anthropic API enforces, with a warning: no
 `temperature` alongside `top_p`, and with extended thinking no `temperature` or `top_k` and a `top_p`
 of at least 0.95.
@@ -176,10 +177,6 @@ The `claude-mythos-5`, `claude-mythos-5-1`, and `claude-mythos-5-2` IDs require 
 **Claude 4.8:**
 
 - `vertex:claude-opus-4-8` - Claude 4.8 Opus for complex reasoning and agentic coding. Use `config.region: global` for the global endpoint; US and EU multi-region endpoints are also supported where enabled on your project. Like Opus 4.7, promptfoo automatically omits `temperature`, `top_p`, and `top_k` (deprecated for this model).
-
-**Claude Opus 5.6 and Sonnet 5.6**
-
-Use `vertex:claude-opus-5-6` or `vertex:claude-sonnet-5-6` with `config.region: global` for the global endpoint. Both models always use adaptive thinking. Set `config.effort` to control how much they think. It defaults to `medium`. Promptfoo omits `disabled` and `between_tools` thinking settings and forced tool choices.
 
 **Claude Opus 5.5:**
 
@@ -236,7 +233,7 @@ The following models have been retired on Vertex AI according to [Google's partn
 Supported Claude models require explicit access enablement through the [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/publishers). Navigate to the Model Garden, search for "Claude", and enable the supported models you need.
 :::
 
-Claude context limits vary by model. Fable and Mythos 5 through 5.2 and Opus and Sonnet 5 through 5.6 have a 1M-token context window.
+Check [Anthropic’s model catalog](https://platform.claude.com/docs/en/models/overview) for context and output limits.
 
 Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset. A setting in a prompt's `config` overrides the provider's value.
 

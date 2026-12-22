@@ -1083,7 +1083,7 @@ providers:
 
 Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the `https://…/anthropic` prefix shown above.
 
-For Claude 5.6, deploy `claude-sonnet-5-6` or `claude-opus-5-6`. Opus requires Hosted on Anthropic. Check its [data retention requirement](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry#models-that-require-data-retention).
+For example, deploy `claude-sonnet-5-6` or `claude-opus-5-6` and use its deployment name as the model ID. Check [Foundry hosting and data retention requirements](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) for your model.
 
 :::warning
 `claude-mythos-5` is a gated research Preview and Azure documents Microsoft Entra ID as its only
@@ -1104,9 +1104,7 @@ providers:
       max_tokens: 4096
 ```
 
-For Claude 5 and Opus 4.7/4.8 deployments with recognizable model names, promptfoo
-omits unsupported `temperature`, `top_p`, and `top_k` values. Fable/Mythos 5.1 and 5.2,
-Opus 5.5 and 5.6, and Sonnet 5.5 and 5.6 also omit forced `tool_choice` values. Use `auto` or `none`.
+For recognized Claude models, Promptfoo omits sampling controls and forced tool choices when the model rejects them.
 
 If your Azure deployment uses a custom alias, set `modelName` to the underlying Claude model ID. Promptfoo uses it for request compatibility and cost estimates while continuing to send the deployment name to Azure:
 

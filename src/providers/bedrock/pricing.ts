@@ -1,14 +1,9 @@
 import {
   CLAUDE_REGIONAL_ENDPOINT_PREMIUM,
   calculateCacheInputCost,
-  isClaude56Model,
-  isClaudeFableOrMythos5Model,
+  hasClaudeBedrockInvokePricing,
   isClaudeHaiku55Model,
-  isClaudeOpus5Model,
-  isClaudeOpus55Model,
   isClaudeRegionalPremiumModel,
-  isClaudeSonnet5Model,
-  isClaudeSonnet55Model,
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
@@ -728,14 +723,8 @@ export function calculateBedrockCost(
 /**
  * Calculate InvokeModel cost only for models whose Runtime rates are verified here.
  *
- * The broader table preserves existing Converse cost coverage, but several legacy entries are
- * stale or refer to different variants. Before this shared calculator existed, InvokeModel only
- * reported Claude 5 cost. Keep that fail-closed behavior for legacy Runtime models instead of
- * emitting a plausible but incorrect cost.
- *
- * The Claude 5 models listed below have verified Runtime rates, so they
- * report cost on the default `bedrock:` InvokeModel path — without this, `bedrock:anthropic.claude-opus-5`
- * reports token usage but `cost: 0`. Legacy Claude (e.g. Sonnet/Opus 4.x) stays fail-closed.
+ * Some legacy Converse rates do not apply to InvokeModel, so only use the table
+ * for explicitly supported models.
  */
 export function calculateBedrockInvokeModelCost(
   modelId: string,
@@ -762,13 +751,7 @@ export function calculateBedrockInvokeModelCost(
   if (
     !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
-    !isClaudeFableOrMythos5Model(normalizedModelId) &&
-    !isClaudeHaiku55Model(normalizedModelId) &&
-    !isClaudeOpus5Model(normalizedModelId) &&
-    !isClaudeOpus55Model(normalizedModelId) &&
-    !isClaude56Model(normalizedModelId) &&
-    !isClaudeSonnet55Model(normalizedModelId) &&
-    !isClaudeSonnet5Model(normalizedModelId) &&
+    !hasClaudeBedrockInvokePricing(normalizedModelId) &&
     !BEDROCK_INVOKE_PRICING_MODEL_PREFIXES.some((prefix) => normalizedModelId.includes(prefix))
   ) {
     return undefined;

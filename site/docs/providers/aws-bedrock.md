@@ -960,12 +960,7 @@ providers:
 
 Messages uses Runtime for supported inference profiles and selects an in-region Runtime or Mantle endpoint for bare IDs. Authenticate with a Bedrock API key or AWS credentials.
 
-[Opus 5.6](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html) and
-[Sonnet 5.6](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html)
-require a Runtime inference profile for all three APIs. Use `global.anthropic.claude-opus-5-6`
-or `global.anthropic.claude-sonnet-5-6` for global routing. Both offer `us.` profiles and Sonnet also offers `in.`.
-Check the model cards for source Regions and Opus data retention requirements.
-Both models always use adaptive thinking. Promptfoo omits sampling parameters and forced tool choices.
+Use a Runtime inference profile for Claude 5.6, such as `bedrock:global.anthropic.claude-opus-5-6` or `bedrock:global.anthropic.claude-sonnet-5-6`. The same profile IDs work with `bedrock:converse:` and `bedrock:messages:`. Check the [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html) and [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html) model cards for regional profiles and data retention requirements.
 
 Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)
 

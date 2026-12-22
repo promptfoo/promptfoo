@@ -45,10 +45,7 @@ import {
   getTokenUsage,
   isAlwaysOnAdaptiveThinkingClaudeModel,
   isBetweenToolsLowestThinkingClaudeModel,
-  isClaude56Model,
-  isClaudeSonnet55Model,
   isClaudeThinkingEnabled,
-  isDisabledThinkingRejectedAtEffort,
   isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
   normalizeAnthropicModelName,
@@ -56,6 +53,7 @@ import {
   outputFromMessage,
   parseMessages,
   processAnthropicTools,
+  reportsClaudeToolProgress,
   resolveClaudeSamplingParams,
 } from './util';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -821,7 +819,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   } {
     const { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName } = flags;
 
-    if ((samplingParamsDeprecated || alwaysOnAdaptiveThinking) && requested?.type === 'enabled') {
+    const resolved = normalizeClaudeThinkingConfig(this.modelName, requested, effort, {
+      allowGenerationFallback: samplingParamsDeprecated,
+    });
+    if (requested?.type === 'enabled' && resolved?.type === 'adaptive') {
       if (!this.manualThinkingConversionWarned) {
         logger.warn(
           alwaysOnAdaptiveThinking
@@ -831,42 +832,29 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         this.manualThinkingConversionWarned = true;
       }
     } else if (
-      (requested?.type === 'disabled' ||
-        (requested?.type === 'between_tools' && alwaysOnAdaptiveThinking)) &&
+      (requested?.type === 'disabled' || requested?.type === 'between_tools') &&
+      requested.type !== resolved?.type &&
       !this.disabledThinkingRemovalWarned
     ) {
-      const betweenTools = isBetweenToolsLowestThinkingClaudeModel(this.modelName);
-      if (alwaysOnAdaptiveThinking) {
-        logger.warn(
-          `Adaptive thinking is always on for ${modelWarningName}. thinking.type "${requested.type}" has been omitted.`,
-        );
-        this.disabledThinkingRemovalWarned = true;
-      } else if (isDisabledThinkingRejectedAtEffort(this.modelName, effort)) {
-        logger.warn(
-          `${modelWarningName} only accepts thinking.type "${betweenTools ? 'between_tools' : 'disabled'}" at effort "high" or below (got "${effort}"), so thinking.type "disabled" has been omitted. Lower effort to "high" if you need thinking off.`,
-        );
-        this.disabledThinkingRemovalWarned = true;
-      } else if (betweenTools) {
+      this.disabledThinkingRemovalWarned = true;
+      if (resolved?.type === 'between_tools') {
         logger.warn(
           `${modelWarningName} does not accept thinking.type "disabled", so it has been sent as "between_tools", the model's lowest setting, which turns off up-front thinking. Set thinking.type "between_tools" to silence this warning.`,
         );
-        this.disabledThinkingRemovalWarned = true;
+      } else if (alwaysOnAdaptiveThinking) {
+        logger.warn(
+          `Adaptive thinking is always on for ${modelWarningName}. thinking.type "${requested.type}" has been omitted.`,
+        );
+      } else {
+        const lowest = isBetweenToolsLowestThinkingClaudeModel(this.modelName)
+          ? 'between_tools'
+          : 'disabled';
+        logger.warn(
+          `${modelWarningName} only accepts thinking.type "${lowest}" at effort "high" or below (got "${effort}"), so thinking.type "${requested.type}" has been omitted.`,
+        );
       }
-    } else if (
-      requested?.type === 'between_tools' &&
-      !this.disabledThinkingRemovalWarned &&
-      isBetweenToolsLowestThinkingClaudeModel(this.modelName) &&
-      isDisabledThinkingRejectedAtEffort(this.modelName, effort)
-    ) {
-      logger.warn(
-        `${modelWarningName} only accepts thinking.type "between_tools" at effort "high" or below (got "${effort}"), so it has been omitted and the model thinks adaptively. Lower effort to "high" to turn off up-front thinking.`,
-      );
-      this.disabledThinkingRemovalWarned = true;
     }
 
-    const resolved = normalizeClaudeThinkingConfig(this.modelName, requested, effort, {
-      allowGenerationFallback: samplingParamsDeprecated,
-    });
     const thinkingEnabled = alwaysOnAdaptiveThinking || isClaudeThinkingEnabled(resolved);
     // Deliberately NOT folded into thinkingEnabled: adaptive thinking is compatible with a
     // forced tool_choice (verified against the live API on Opus 5 and Opus 4.8), so treating
@@ -1001,7 +989,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     );
 
     // Legacy budget-based thinking and the models flagged in CLAUDE_MODEL_FAMILIES
-    // (Fable/Mythos 5.1 and 5.2, Opus and Sonnet 5.5 and 5.6) reject forced tool use.
+    // reject forced tool use.
     // Earlier adaptive models, including Fable 5, accept forced choices. Do not gate
     // this on thinkingEnabled: doing so would silently change their tool-routing evals.
     const modelRejectsForcedToolChoice = isForcedToolChoiceUnsupportedClaudeModel(this.modelName);
@@ -1162,6 +1150,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
     const shouldUseResponseCache =
       isCacheEnabled() &&
+      !this.mcpClient && // Prompt overrides can mask the provider's active MCP session.
       config.mcp?.enabled !== true &&
       this.shouldCacheResponses() &&
       !this.hasCustomHeaders() &&
@@ -1278,9 +1267,8 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         }
       }
 
-      // Sonnet 5.5 and both 5.6 models return progress between tool calls in thinking blocks.
-      const includeProgress =
-        isClaudeSonnet55Model(this.modelName) || isClaude56Model(this.modelName);
+      // sendMessage already merges paused turns. Only MCP continuations need earlier progress.
+      const includeProgress = toolCalls.length > 0 && reportsClaudeToolProgress(this.modelName);
       const outputMessage = includeProgress
         ? {
             ...message,

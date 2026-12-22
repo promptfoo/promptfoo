@@ -1075,8 +1075,8 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.cost).toBeCloseTo(0.00041275, 10);
     });
 
-    it('runs tools again after cleanup and keeps MCP responses out of the cache', async () => {
-      const provider = mcpProvider();
+    it('runs tools again after cleanup and bypasses the cache even with prompt MCP overrides', async () => {
+      const provider = mcpProvider({}, 'claude-sonnet-5-6');
       const cache = await getCache();
       const read = vi.spyOn(cache, 'get');
       const write = vi.spyOn(cache, 'set');
@@ -1086,7 +1086,11 @@ describe('AnthropicMessagesProvider', () => {
       expect((await provider.callApi('Find companies')).output).toBe('First');
       await provider.cleanup();
       expect(servers[0].transport).toBeUndefined();
-      expect((await provider.callApi('Find companies')).output).toBe('Second');
+      const context = {
+        prompt: { raw: 'Find companies', label: 'Find', config: { mcp: { timeout: 5000 } } },
+        vars: {},
+      };
+      expect((await provider.callApi('Find companies', context)).output).toBe('Second');
       expect(searchCompanies).toHaveBeenCalledTimes(2);
       expect(read).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
@@ -1467,18 +1471,25 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
-    it('includes each Sonnet 5.5 thinking block once when progress repeats across a pause', async () => {
-      const thinking = { type: 'thinking', thinking: 'Searching', signature: 'sig' };
-      reply(
-        { ...pausedTurn, content: [thinking, pausedTurn.content[1]] },
-        { ...finishedTurn, content: [thinking, { type: 'text', text: 'Done' }] },
-      );
-      const provider = createProvider('claude-sonnet-5-5');
-      const expected =
-        'Thinking: Searching\nSignature: sig\n\nThinking: Searching\nSignature: sig\n\nDone';
-      const result = await provider.callApi('Research');
-      expect(result.output).toBe(expected);
-    });
+    it.each(['claude-sonnet-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'])(
+      'preserves each thinking block across a pause and cache replay on %s',
+      async (model) => {
+        const thinking = { type: 'thinking', thinking: 'Searching', signature: 'sig' };
+        reply(
+          { ...pausedTurn, content: [thinking, pausedTurn.content[1]] },
+          { ...finishedTurn, content: [thinking, { type: 'text', text: 'Done' }] },
+        );
+        const provider = createProvider(model);
+        const expected =
+          'Thinking: Searching\nSignature: sig\n\nThinking: Searching\nSignature: sig\n\nDone';
+        const result = await provider.callApi('Research');
+        expect(result.output).toBe(expected);
+        expect(await provider.callApi('Research')).toMatchObject({
+          cached: true,
+          output: expected,
+        });
+      },
+    );
 
     it('does not start an already cancelled turn', async () => {
       const provider = createProvider();

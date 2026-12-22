@@ -253,27 +253,42 @@ interface ClaudeModelFamily {
    * `between_tools`, which turns off up-front thinking (Sonnet 5.5).
    */
   betweenToolsReplacesDisabledThinking?: boolean;
+  /** Reports progress between tool calls in thinking blocks. */
+  toolProgress?: boolean;
+  /** Runtime rates are verified for Bedrock InvokeModel. */
+  bedrockInvokePricing?: boolean;
   /** 10% premium on Bedrock regional / Vertex regional+multi-region endpoints vs global. */
   regionalPremium?: boolean;
   /** Cache-read price as a fraction of the input rate, when it differs from the usual 0.1. */
   cacheReadMultiplier?: number;
 }
 
+const CLAUDE_5 = {
+  samplingParamsDeprecated: true,
+  regionalPremium: true,
+  bedrockInvokePricing: true,
+};
+
+const ALWAYS_ADAPTIVE_OPUS_SONNET = {
+  ...CLAUDE_5,
+  alwaysOnAdaptiveThinking: true,
+  forcedToolChoiceUnsupported: true,
+  cacheReadMultiplier: 0.05,
+};
+
 /**
  * Single source of truth for Claude model capabilities. Adding a model is a new row here
- * (plus, if a provider branches on it by name, a thin `isClaude<Model>Model` accessor)
  * instead of editing several parallel OR-chains. Regional-premium coverage follows
  * Anthropic's "Claude 4.5 models and beyond" pricing (Sonnet 4.5, Haiku 4.5, Opus 4.5, and
  * every later model); Opus 4.1 and earlier retain base pricing on all endpoints.
  */
 const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   {
+    ...CLAUDE_5,
     match: CLAUDE_HAIKU_55_PATTERN,
     warningName: 'Claude Haiku 5.5',
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
     disabledThinkingEffortCapped: true,
-    regionalPremium: true,
   },
   {
     match: CLAUDE_MYTHOS_PREVIEW_RE,
@@ -286,75 +301,70 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   // Fable/Mythos 5.2 keep the 5.1 request rules (verified live): thinking can't be disabled,
   // sampling params and forced `tool_choice` return 400, and cache reads cost 0.025x input.
   {
+    ...CLAUDE_5,
     match: CLAUDE_FABLE_MYTHOS_52_PATTERN,
     warningName: 'Claude Fable 5.2 and Claude Mythos 5.2',
-    samplingParamsDeprecated: true,
     alwaysOnAdaptiveThinking: true,
     forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
     cacheReadMultiplier: 0.025,
   },
   {
+    ...CLAUDE_5,
     match: CLAUDE_FABLE_MYTHOS_51_PATTERN,
     warningName: 'Claude Fable 5.1 and Claude Mythos 5.1',
-    samplingParamsDeprecated: true,
     alwaysOnAdaptiveThinking: true,
     forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
     cacheReadMultiplier: 0.025,
   },
   {
+    ...CLAUDE_5,
     match: CLAUDE_FABLE_MYTHOS_5_PATTERN,
     warningName: 'Claude Fable 5 and Claude Mythos 5',
-    samplingParamsDeprecated: true,
     alwaysOnAdaptiveThinking: true,
-    regionalPremium: true,
   },
-  // Opus 5.5 and both 5.6 models accept only adaptive thinking at every effort level.
-  ...[
-    { match: CLAUDE_OPUS_56_PATTERN, warningName: 'Claude Opus 5.6' },
-    { match: CLAUDE_SONNET_56_PATTERN, warningName: 'Claude Sonnet 5.6' },
-    { match: CLAUDE_OPUS_55_PATTERN, warningName: 'Claude Opus 5.5' },
-  ].map((family) => ({
-    ...family,
-    samplingParamsDeprecated: true,
-    alwaysOnAdaptiveThinking: true,
-    forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
-    cacheReadMultiplier: 0.05,
-  })),
+  {
+    ...ALWAYS_ADAPTIVE_OPUS_SONNET,
+    match: CLAUDE_OPUS_56_PATTERN,
+    warningName: 'Claude Opus 5.6',
+    toolProgress: true,
+  },
+  {
+    ...ALWAYS_ADAPTIVE_OPUS_SONNET,
+    match: CLAUDE_SONNET_56_PATTERN,
+    warningName: 'Claude Sonnet 5.6',
+    toolProgress: true,
+  },
+  { ...ALWAYS_ADAPTIVE_OPUS_SONNET, match: CLAUDE_OPUS_55_PATTERN, warningName: 'Claude Opus 5.5' },
   // Opus 5 thinks by default (omitting `thinking` runs adaptive, unlike Opus 4.7/4.8) and
   // still accepts `disabled`, but only at effort `high` or below.
   {
+    ...CLAUDE_5,
     match: CLAUDE_OPUS_5_PATTERN,
     warningName: 'Claude Opus 5',
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
     disabledThinkingEffortCapped: true,
-    regionalPremium: true,
   },
   // Sonnet 5.5 replaces disabled thinking with between_tools at effort high or below.
   {
+    ...CLAUDE_5,
     match: CLAUDE_SONNET_55_PATTERN,
     warningName: 'Claude Sonnet 5.5',
     cacheReadMultiplier: 0.05,
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
     disabledThinkingEffortCapped: true,
     betweenToolsReplacesDisabledThinking: true,
+    toolProgress: true,
     forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
   },
   // Sonnet 5, like Opus 5, thinks by default: a request that omits `thinking` still returns
   // thinking blocks and bills thinking tokens against `max_tokens` (verified live — an
   // omitted block returned `['thinking', 'text']` with `thinking_tokens: 59`). Opus 4.7/4.8
   // are the models where omitting it means no thinking at all.
   {
+    ...CLAUDE_5,
     match: CLAUDE_SONNET_5_PATTERN,
     warningName: 'Claude Sonnet 5',
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
-    regionalPremium: true,
   },
   // Opus 4.7 and 4.8 share behavior and warning wording.
   {
@@ -389,34 +399,12 @@ export function isClaudeHaiku55Model(modelId: string): boolean {
   return CLAUDE_HAIKU_55_PATTERN.test(modelId);
 }
 
-/** Matches Claude Opus 5.6 and Sonnet 5.6 model IDs. */
-export function isClaude56Model(modelId: string): boolean {
-  return CLAUDE_OPUS_56_PATTERN.test(modelId) || CLAUDE_SONNET_56_PATTERN.test(modelId);
+export function reportsClaudeToolProgress(modelId: string): boolean {
+  return hasClaudeCapability(modelId, 'toolProgress');
 }
 
-/** Matches Claude Opus 5.5 model IDs. */
-export function isClaudeOpus55Model(modelId: string): boolean {
-  return CLAUDE_OPUS_55_PATTERN.test(modelId);
-}
-
-/** Matches Claude Opus 5 model IDs (not `claude-opus-4-5`, `-5-5`, or `-50`). */
-export function isClaudeOpus5Model(modelId: string): boolean {
-  return CLAUDE_OPUS_5_PATTERN.test(modelId);
-}
-
-/** Matches the Claude 5 Fable and Mythos model IDs, including point releases such as 5.2. */
-export function isClaudeFableOrMythos5Model(modelId: string): boolean {
-  return CLAUDE_FABLE_MYTHOS_5_PATTERN.test(modelId);
-}
-
-/** Matches Claude Sonnet 5.5 model IDs. */
-export function isClaudeSonnet55Model(modelId: string): boolean {
-  return CLAUDE_SONNET_55_PATTERN.test(modelId);
-}
-
-/** Matches Claude Sonnet 5 model IDs (not `claude-sonnet-4-5`, `-5-5`, or `-50`). */
-export function isClaudeSonnet5Model(modelId: string): boolean {
-  return CLAUDE_SONNET_5_PATTERN.test(modelId);
+export function hasClaudeBedrockInvokePricing(modelId: string): boolean {
+  return hasClaudeCapability(modelId, 'bedrockInvokePricing');
 }
 
 export function isForcedToolChoiceUnsupportedClaudeModel(modelId: string): boolean {
@@ -692,26 +680,20 @@ export function normalizeClaudeThinkingConfig<
   ) {
     return { type: 'adaptive', ...(thinking.display ? { display: thinking.display } : {}) };
   }
-  if (
-    (thinking?.type === 'disabled' || thinking?.type === 'between_tools') &&
-    isAlwaysOnAdaptiveThinkingClaudeModel(modelId)
-  ) {
-    return undefined;
-  }
-  if (thinking?.type === 'disabled') {
-    if (isDisabledThinkingRejectedAtEffort(modelId, effort)) {
+  if (thinking?.type === 'disabled' || thinking?.type === 'between_tools') {
+    if (isAlwaysOnAdaptiveThinkingClaudeModel(modelId)) {
       return undefined;
     }
-    if (isBetweenToolsLowestThinkingClaudeModel(modelId)) {
+    const betweenTools = isBetweenToolsLowestThinkingClaudeModel(modelId);
+    if (
+      (thinking.type === 'disabled' || betweenTools) &&
+      isDisabledThinkingRejectedAtEffort(modelId, effort)
+    ) {
+      return undefined;
+    }
+    if (thinking.type === 'disabled' && betweenTools) {
       return { type: 'between_tools' };
     }
-  }
-  if (
-    thinking?.type === 'between_tools' &&
-    isBetweenToolsLowestThinkingClaudeModel(modelId) &&
-    isDisabledThinkingRejectedAtEffort(modelId, effort)
-  ) {
-    return undefined;
   }
   return thinking;
 }
