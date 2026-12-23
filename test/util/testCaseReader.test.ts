@@ -212,6 +212,20 @@ describe('local tabular test files', () => {
     ]);
   });
 
+  it('decodes supplementary Unicode entities in Excel variables and expectations', async () => {
+    // The workbook spells the same character as hexadecimal and decimal XML references.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-unicode-entities.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: '🙂' }, assert: [{ type: 'equals', value: '🙂' }] },
+    ]);
+  });
+
+  it('rejects an illegal XML character reference in an Excel cell', async () => {
+    await expect(
+      readTests(path.join(__dirname, '../fixtures/xlsx-invalid-entity.xlsx')),
+    ).rejects.toThrow(/Failed to parse Excel file.*invalid character reference/);
+  });
+
   it('explains how to install the optional workbook reader', async () => {
     vi.doMock('read-excel-file/node', () => {
       throw new Error('unavailable');
