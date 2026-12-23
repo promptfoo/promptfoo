@@ -1008,6 +1008,13 @@ tests:
     await expect(resolveFiles({ ...base, ...config })).rejects.toThrow(location);
   });
 
+  it.each(['select-best', 'max-score'])('rejects %s inside an assert-set', async (type) => {
+    const assert = [{ type: 'assert-set', assert: [valid, { type }] }];
+    await expect(resolveFiles({ ...base, tests: [{ assert }] })).rejects.toThrow(
+      `Invalid assertion at tests[0].assert[0].assert[1]:\n${type} compares the outputs`,
+    );
+  });
+
   it('preserves nested assertion sets, plugin types and explicit nulls for evaluation', async () => {
     const assert = [
       { type: 'assert-set', assert: [valid, { type: 'contains', value: 'substring' }] },
