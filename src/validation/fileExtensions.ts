@@ -135,7 +135,8 @@ function parseRubyFileReference(
 
   const rubySeparator = rubyMarker + '.rb'.length;
   const functionName = filePath.slice(rubySeparator + 1);
-  if (!functionName || /[\\/]/.test(functionName)) {
+  const isDivideOperator = functionName === '/' || functionName.endsWith('./');
+  if (!functionName || (!isDivideOperator && /[\\/]/.test(functionName))) {
     return undefined;
   }
 

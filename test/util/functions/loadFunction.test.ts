@@ -178,6 +178,16 @@ it('should preserve non-executable Ruby-looking paths', () => {
   });
 });
 
+it('should preserve a Ruby operator method selector without treating data paths as selectors', () => {
+  expect(parsePromptScriptPath('grader.rb:Validator./')).toEqual({
+    filePath: 'grader.rb',
+    functionName: 'Validator./',
+  });
+  expect(parsePromptScriptPath('fixtures.rb:old/readme.txt')).toEqual({
+    filePath: 'fixtures.rb:old/readme.txt',
+  });
+});
+
 it('should preserve a JavaScript selector whose export ends in .py', () => {
   expect(parseFileUrl('file://script.js:Class.py')).toEqual({
     filePath: 'script.js',

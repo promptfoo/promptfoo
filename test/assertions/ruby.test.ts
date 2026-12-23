@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import cliState from '../../src/cliState';
+import { setupTempFiles } from '../util/tempFiles';
 
-describe('inline Ruby assertions', () => {
+describe('Ruby assertions', () => {
+  const files = setupTempFiles();
   it('rejects a partially numeric score', async () => {
     const result = await runAssertion({
       assertion: { type: 'ruby', value: '"0.8 points"' },
@@ -92,6 +95,26 @@ end`;
       pass: false,
       score: 0,
       reason: `Ruby code returned true\n${value}`,
+    });
+  });
+
+  it('dispatches a file assertion to a Ruby operator method', async () => {
+    files.write(
+      'grader.rb',
+      `class Validator
+  def self./(output, _context)
+    { pass_: output == "ok", score: 1, reason: "operator selector" }
+  end
+end
+`,
+    );
+    await cliState.withBasePath(files.directory, async () => {
+      const result = await runAssertion({
+        assertion: { type: 'ruby', value: 'file://grader.rb:Validator./' },
+        test: {},
+        providerResponse: { output: 'ok' },
+      });
+      expect(result).toMatchObject({ pass: true, score: 1, reason: 'operator selector' });
     });
   });
 });
