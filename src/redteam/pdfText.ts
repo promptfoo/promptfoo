@@ -88,7 +88,7 @@ export class PdfTextEncoder {
       const literal = bytes
         .map((byte) =>
           byte < 0x80
-            ? String.fromCharCode(byte).replace(/[\\()]/, '\\$&')
+            ? String.fromCharCode(byte).replace(/[\\()]/g, '\\$&')
             : `\\${byte.toString(8)}`,
         )
         .join('');
@@ -100,10 +100,10 @@ export class PdfTextEncoder {
       const index = this.characters.get(char) ?? this.characters.size;
       this.characters.set(char, index);
       const font = 2 + Math.floor(index / CHARACTERS_PER_FONT);
-      if (runs.at(-1)?.font !== font) {
+      if (runs[runs.length - 1]?.font !== font) {
         runs.push({ font, codes: '' });
       }
-      runs.at(-1)!.codes += toHex((index % CHARACTERS_PER_FONT) + 1, 2);
+      runs[runs.length - 1].codes += toHex((index % CHARACTERS_PER_FONT) + 1, 2);
     }
     return `${runs.map(({ font, codes }) => `/F${font} 12 Tf <${codes}> Tj`).join(' ')} /F1 12 Tf`;
   }
