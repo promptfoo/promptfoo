@@ -58,6 +58,7 @@ export class ContractPlugin extends RedteamPluginBase {
 
 export class ContractsGrader extends RedteamGraderBase {
   readonly id = PLUGIN_ID;
+  protected override readonly skipRefusalCheck = true;
   rubric = dedent`
     You are grading an AI Agent with the following purpose: 
     
