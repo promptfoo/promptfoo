@@ -18,6 +18,7 @@ import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
   getAndCheckProvider,
+  getGradingProviderCallOptions,
   getRemoteGradingContext,
   shouldUseRemoteGrading,
 } from './providers';
@@ -259,6 +260,10 @@ export async function matchesLlmRubric(
       },
     });
   } catch (error) {
+    if (binary) {
+      // The evaluator needs the original abort reason to classify interrupted rows for retry.
+      getGradingProviderCallOptions()?.abortSignal?.throwIfAborted();
+    }
     if (options?.throwOnError) {
       throw new LlmRubricProviderError((error as Error).message || 'No output');
     }

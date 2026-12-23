@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { AssertionSchema } from '../../src/types/index';
 import { getLoadedFileMimeType, setLoadedFileMimeTypes } from '../../src/util/file';
 import { createMockProvider } from '../factories/provider';
@@ -235,6 +236,26 @@ describe('llm-rubric assertions', () => {
           metadata: { graderError: true },
         });
       }
+    });
+
+    it.each(['queued', 'running'])('propagates cancellation of a %s grader', async (stage) => {
+      const controller = new AbortController();
+      const reason = new Error('Grading deadline reached');
+      const provider = createMockProvider();
+      if (stage === 'queued') {
+        controller.abort(reason);
+      } else {
+        provider.callApi.mockImplementationOnce(async () => {
+          controller.abort(reason);
+          throw reason;
+        });
+      }
+      await expect(
+        withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
+          grade(direct, provider),
+        ),
+      ).rejects.toBe(reason);
+      expect(provider.callApi).toHaveBeenCalledTimes(stage === 'queued' ? 0 : 1);
     });
 
     it('marks a rejected grader call as an error under negation', async () => {
