@@ -14,9 +14,10 @@ import {
   projectTestCase,
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
-  sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
+  sanitizePromptForDb,
   sanitizeProvider,
+  sanitizeTestCaseForDb,
   serializeResultProviderRefs,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
@@ -87,16 +88,16 @@ export default class EvalResult {
     // `testCase` and `prompt` can contain a resolved runtime provider under
     // `options.provider` or `config.provider` (used for llm-rubric judging); that
     // provider may hold a live SDK client with credentials (Anthropic apiKey, etc.)
-    // and circular references — see `sanitizeForDbWithSecrets`. Other fields go
+    // and circular references — see `sanitizeTestCaseForDb` / `sanitizePromptForDb`. Other fields go
     // through the lighter `sanitizeForDb` which only strips circular refs /
     // non-serializable values.
     const args = {
       id: crypto.randomUUID(),
       evalId,
-      testCase: sanitizeForDbWithSecrets(testCase),
+      testCase: sanitizeTestCaseForDb(testCase, metadata),
       promptIdx: result.promptIdx,
       testIdx: result.testIdx,
-      prompt: sanitizeForDbWithSecrets(prompt),
+      prompt: sanitizePromptForDb(prompt, testCase?.metadata, metadata),
       promptId: hashPrompt(prompt),
       error: error?.toString(),
       success,
@@ -161,8 +162,8 @@ export default class EvalResult {
         } = result;
         const sanitizedResult = {
           ...rest,
-          testCase: sanitizeForDbWithSecrets(result.testCase),
-          prompt: sanitizeForDbWithSecrets(result.prompt),
+          testCase: sanitizeTestCaseForDb(result.testCase, result.metadata),
+          prompt: sanitizePromptForDb(result.prompt, result.testCase?.metadata, result.metadata),
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),

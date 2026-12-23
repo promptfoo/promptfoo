@@ -15,6 +15,8 @@ import {
   isSecretField,
   mapTestProviderRefs,
   REDACTED,
+  restoreVerifiedRedteamPrompt,
+  restoreVerifiedRedteamVars,
   sanitizeObject,
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
@@ -467,7 +469,7 @@ export function sanitizeForDb<T>(obj: T): T {
  * the judge provider end up in the Eval results both in the DB and in the
  * polling response served by `/api/eval/job/:id`.
  */
-export function sanitizeForDbWithSecrets<T>(obj: T): T {
+function sanitizeForDbWithSecrets<T>(obj: T): T {
   if (obj === null || obj === undefined) {
     return obj;
   }
@@ -477,6 +479,44 @@ export function sanitizeForDbWithSecrets<T>(obj: T): T {
     // match the behavior of `sanitizeConfigForOutput` in `src/util/output.ts`.
     maxDepth: Number.POSITIVE_INFINITY,
   }) as T;
+}
+
+export function sanitizeTestCaseForDb<T extends AtomicTestCase | undefined>(
+  testCase: T,
+  fallbackMetadata?: unknown,
+): T {
+  if (!testCase) {
+    return testCase;
+  }
+  const sanitized = sanitizeForDbWithSecrets(testCase);
+  if (sanitized && typeof sanitized === 'object' && 'vars' in sanitized && sanitized.vars) {
+    const restoredVars = restoreVerifiedRedteamVars(
+      sanitized.vars,
+      testCase.vars,
+      testCase.metadata,
+      fallbackMetadata,
+    );
+    if (restoredVars !== sanitized.vars) {
+      return { ...sanitized, vars: restoredVars };
+    }
+  }
+  return sanitized;
+}
+
+export function sanitizePromptForDb<T extends Prompt | undefined>(
+  prompt: T,
+  primaryMetadata?: unknown,
+  fallbackMetadata?: unknown,
+): T {
+  if (!prompt) {
+    return prompt;
+  }
+  return restoreVerifiedRedteamPrompt(
+    sanitizeForDbWithSecrets(prompt),
+    prompt,
+    primaryMetadata,
+    fallbackMetadata,
+  );
 }
 
 // Headers that may carry credentials, session state, or PII / org-level identifiers
@@ -976,12 +1016,14 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
     stripOutput: shouldStripResponseOutput,
   });
 
+  const sourceTestCase = artifactResult.testCase as AtomicTestCase | undefined;
+
   return {
     ...result,
-    ...(artifactResult.testCase
+    ...(sourceTestCase
       ? {
           testCase: projectTestCase(
-            sanitizeForDbWithSecrets(artifactResult.testCase as AtomicTestCase),
+            sanitizeTestCaseForDb(sourceTestCase, artifactResult.metadata),
             {
               stripMetadata: shouldStripMetadata,
               stripVars: shouldStripTestVars,
@@ -994,12 +1036,23 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
     ...(artifactResult.vars === undefined
       ? {}
       : {
-          vars: shouldStripTestVars ? {} : sanitizeForDbWithSecrets(artifactResult.vars),
+          vars: shouldStripTestVars
+            ? {}
+            : restoreVerifiedRedteamVars(
+                sanitizeForDbWithSecrets(artifactResult.vars),
+                artifactResult.vars,
+                sourceTestCase?.metadata,
+                artifactResult.metadata,
+              ),
         }),
     ...(artifactResult.prompt
       ? {
           prompt: projectPrompt(
-            sanitizeForDbWithSecrets(artifactResult.prompt as Prompt),
+            sanitizePromptForDb(
+              artifactResult.prompt as Prompt,
+              sourceTestCase?.metadata,
+              artifactResult.metadata,
+            ),
             shouldStripPromptText,
           ),
         }
