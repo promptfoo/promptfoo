@@ -75,7 +75,7 @@ it('keeps the requested file when both extension spellings exist', async () => {
   }
 });
 
-it('registers the loader for transitive TypeScript imports in a fresh process', ({ task }) => {
+it('loads transitive TypeScript imports without deleting unrelated temp files', ({ task }) => {
   write('packaged/package.json', '{"type":"module"}');
   const entries = ['plain #100%', 'packaged'].map((name) => {
     write(name + '/helper.ts', `export const answer = (n:number) => '${name} ' + n`);
@@ -93,14 +93,24 @@ it('registers the loader for transitive TypeScript imports in a fresh process', 
     const load = file => importModule(file, 'run').then(run => run(), err => err.message);
     console.log(JSON.stringify(await Promise.all(process.argv.slice(1).map(load))));
   `;
+  const tempDir = files.directory;
+  const unrelatedFile = write('tsx/unrelated.txt', 'keep');
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script, ...entries], {
     timeout: task.timeout,
     killSignal: 'SIGKILL',
     cwd: path.resolve(__dirname, '..'),
-    env: { ...process.env, NODE_OPTIONS: '' },
+    env: {
+      ...process.env,
+      NODE_OPTIONS: '',
+      TSX_DISABLE_CACHE: '',
+      TMPDIR: tempDir,
+      TMP: tempDir,
+      TEMP: tempDir,
+    },
     encoding: 'utf8',
   });
   expect(JSON.parse(out.trim().split('\n').pop()!)).toEqual(['plain #100% 42', 'packaged 42']);
+  expect(fs.readFileSync(unrelatedFile, 'utf8')).toBe('keep');
 });
 
 it('loads a function exported directly from a CommonJS file', async () => {
