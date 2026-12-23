@@ -2391,6 +2391,26 @@ function filterArgumentsUseMacros(args: unknown, scope: LinkedScope): boolean {
   return false;
 }
 
+function replaceInvokesMacroReplacement(args: unknown, scope: LinkedScope): boolean {
+  if (!isNunjucksAstNode(args) || !Array.isArray(args.children) || args.children.length < 3) {
+    return false;
+  }
+  const target = args.children[1];
+  if (
+    isNunjucksAstNode(target) &&
+    target.typename === 'Literal' &&
+    (typeof target.value === 'string' || typeof target.value === 'number')
+  ) {
+    // Plain string targets concatenate the replacement instead of calling it.
+    return false;
+  }
+  // Regex targets go through String.replace, which invokes a callable replacement.
+  return filterArgumentsUseMacros(
+    { typename: 'NodeList', children: args.children.slice(2), fields: ['children'] },
+    scope,
+  );
+}
+
 function filterNodeReferencesVariable(
   node: NunjucksAstNode,
   variableName: ReferenceTarget,
@@ -2410,7 +2430,12 @@ function filterNodeReferencesVariable(
     const filterName = getSymbolName(node.name);
     const canInvokeMacros =
       !isNunjucksFilter(filterName) || boundSymbols.hasFilterOverride(filterName);
-    if (canInvokeMacros && filterArgumentsUseMacros(node.args, boundSymbols)) {
+    if (
+      (canInvokeMacros && filterArgumentsUseMacros(node.args, boundSymbols)) ||
+      (filterName === 'replace' &&
+        !boundSymbols.hasFilterOverride(filterName) &&
+        replaceInvokesMacroReplacement(node.args, boundSymbols))
+    ) {
       throw new TemplateAnalysisLimitError('Custom filters can invoke macro-valued arguments');
     }
   }

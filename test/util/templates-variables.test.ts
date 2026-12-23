@@ -744,6 +744,32 @@ describe('analyzeTemplateReference', () => {
     expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
   });
 
+  it('does not certify a negative when regex replace invokes a macro replacement', () => {
+    const value =
+      "{% macro h() %}{{_conversation}}{% endmacro %}{{'history'|replace(r/history/g, h)}}";
+    expect(getNunjucksEngine().renderString(value, { _conversation: 'replaced' })).toBe('replaced');
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+    expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
+  });
+
+  it('keeps literal-target replace analysis deterministic around macro values', () => {
+    const value =
+      "{% macro h() %}{{_conversation}}{% endmacro %}{{'history'|replace('history', h)}}";
+    expect(extractRequiredVariablesFromTemplate(value)).toEqual([]);
+
+    const macroTarget =
+      "{% macro h() %}{{_conversation}}{% endmacro %}{{'history'|replace(h, 'x')}}";
+    expect(extractRequiredVariablesFromTemplate(macroTarget)).toEqual([]);
+
+    const renderedReplacement =
+      "{% macro h() %}x{% endmacro %}{{'history'|replace(r/history/g, h())}}";
+    expect(getNunjucksEngine().renderString(renderedReplacement, {})).toBe('x');
+    expect(extractRequiredVariablesFromTemplate(renderedReplacement)).toEqual([]);
+  });
+
   it('does not treat a rendered macro result as a macro-valued filter input', () => {
     const value = "{% macro h(x=purpose) %}{{x ~ ''}}{% endmacro %}{{h('ok')|custom_upper}}";
     expect(
