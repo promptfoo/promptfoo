@@ -4,7 +4,7 @@ import { getDb } from '../../src/database/index';
 import { evalResultsTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { queryGroupSummaries } from '../../src/models/evalGrouping';
+import { queryGroupedTestIndices, queryGroupSummaries } from '../../src/models/evalGrouping';
 import { ResultFailureReason } from '../../src/types/index';
 
 type Outcome = 'pass' | 'fail' | 'error';
@@ -215,7 +215,65 @@ describe('Eval.getTablePage groupBy', () => {
   });
 });
 
+describe('malformed metadata', () => {
+  it('treats a row with invalid metadata JSON as ungrouped', async () => {
+    const legacy = await store([
+      { metadata: { category: 'a' }, outcomes: ['pass', 'pass'] },
+      { metadata: { category: 'b' }, outcomes: ['pass', 'fail'] },
+    ]);
+    const db = await getDb();
+    // The json_extract(metadata, ...) expression indexes reject malformed JSON on write, so
+    // such a row can only exist in a database without them. Drop them to build that state.
+    const metadataIndexes = await db.all<{ name: string; sql: string }>(
+      sql`SELECT name, sql FROM sqlite_master
+        WHERE type = 'index' AND tbl_name = 'eval_results' AND sql LIKE '%json_extract(metadata%'`,
+    );
+    expect(metadataIndexes.length).toBeGreaterThan(0);
+
+    try {
+      for (const metadataIndex of metadataIndexes) {
+        await db.run(sql.raw(`DROP INDEX \`${metadataIndex.name}\``));
+      }
+      await db.run(
+        sql`UPDATE eval_results SET metadata = '{"category": "b"' WHERE eval_id = ${legacy.id} AND test_idx = 1`,
+      );
+      const opts = { whereSql: sql`eval_id = ${legacy.id}`, groupBy: 'category' };
+
+      await expect(queryGroupedTestIndices({ ...opts, offset: 0, limit: 10 })).resolves.toEqual({
+        testIndices: [0, 1],
+        rowGroups: ['a', null],
+        filteredCount: 2,
+      });
+      await expect(queryGroupSummaries({ ...opts, numPrompts: 2 })).resolves.toEqual([
+        { value: 'a', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] },
+        { value: null, testCount: 1, prompts: [p(1, 0, 0), p(0, 1, 0)] },
+      ]);
+    } finally {
+      await db.run(sql`DELETE FROM eval_results WHERE eval_id = ${legacy.id}`);
+      for (const metadataIndex of metadataIndexes) {
+        await db.run(sql.raw(metadataIndex.sql));
+      }
+    }
+  });
+});
+
 describe('queryGroupSummaries', () => {
+  it('counts a provider error that was manually rated as a pass once, as a pass', async () => {
+    const rated = await store([{ metadata: { category: 'a' }, outcomes: ['pass', 'error'] }]);
+    const db = await getDb();
+    // The rating route sets success but leaves failure_reason as ERROR.
+    await db.run(
+      sql`UPDATE eval_results SET success = 1 WHERE eval_id = ${rated.id} AND prompt_idx = 1`,
+    );
+
+    const groups = await queryGroupSummaries({
+      whereSql: sql`eval_id = ${rated.id}`,
+      groupBy: 'category',
+      numPrompts: 2,
+    });
+    expect(groups).toEqual([{ value: 'a', testCount: 1, prompts: [p(1, 0, 0), p(1, 0, 0)] }]);
+  });
+
   it('sizes prompts from more group/prompt rows than fit in a spread call', async () => {
     // Above V8's argument limit, where `Math.max(...rows)` throws a RangeError.
     const rowCount = 200_000;

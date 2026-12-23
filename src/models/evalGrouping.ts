@@ -41,7 +41,8 @@ interface GroupQueryOptions {
  * Text value of the metadata key for a result row. Booleans become 'true'/'false'
  * (SQLite would otherwise return 1/0); missing, null and empty values become NULL,
  * which the table shows as "Ungrouped". Uses json_each() so keys containing quotes,
- * dots or backslashes match exactly.
+ * dots or backslashes match exactly. json_each() throws on malformed JSON, so metadata
+ * that is not valid JSON is treated as absent instead of failing the whole query.
  */
 function groupValueSql(groupBy: string): SQL<unknown> {
   return sql`(
@@ -50,7 +51,9 @@ function groupValueSql(groupBy: string): SQL<unknown> {
       WHEN 'false' THEN 'false'
       ELSE NULLIF(CAST(metadata_entry.value AS TEXT), '')
     END
-    FROM json_each(eval_results.metadata) AS metadata_entry
+    FROM json_each(
+      CASE WHEN json_valid(eval_results.metadata) THEN eval_results.metadata END
+    ) AS metadata_entry
     WHERE metadata_entry.key = ${groupBy}
   )`;
 }
@@ -100,7 +103,9 @@ export async function queryGroupedTestIndices(
 
 /**
  * Per-group test counts and per-prompt pass/fail/error result counts for the whole
- * filtered set, in the same order as {@link queryGroupedTestIndices}.
+ * filtered set, in the same order as {@link queryGroupedTestIndices}. Each result is
+ * counted once: a provider error that was manually rated as a pass keeps its ERROR
+ * failure reason but counts as a pass.
  */
 export async function queryGroupSummaries(
   opts: GroupQueryOptions & { numPrompts: number },
@@ -118,8 +123,8 @@ export async function queryGroupSummaries(
       tests.group_value AS group_value,
       filtered.prompt_idx AS prompt_idx,
       SUM(CASE WHEN filtered.success = 1 THEN 1 ELSE 0 END) AS pass_count,
-      SUM(CASE WHEN filtered.success = 0 AND filtered.failure_reason != ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS fail_count,
-      SUM(CASE WHEN filtered.failure_reason = ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS error_count
+      SUM(CASE WHEN filtered.success = 0 AND filtered.failure_reason IS NOT ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS fail_count,
+      SUM(CASE WHEN filtered.success = 0 AND filtered.failure_reason = ${ERROR_FAILURE_REASON} THEN 1 ELSE 0 END) AS error_count
     FROM filtered
     JOIN tests ON tests.test_idx = filtered.test_idx
     GROUP BY tests.group_value, filtered.prompt_idx`);
