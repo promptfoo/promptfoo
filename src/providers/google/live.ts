@@ -732,7 +732,7 @@ export class GoogleLiveProvider implements ApiProvider {
     // Load and validate tools before starting the stateful worker or creating a WebSocket.
     // Disabled mode removes executable Python/JS tool refs before loading so non-function
     // tools stay available without executing user code.
-    const toolsBasePath = promptConfig?.tools === undefined ? this.config.basePath : promptBasePath;
+    const toolsBasePath = promptConfig?.tools == null ? this.config.basePath : promptBasePath;
     const configTools = toolsDisabled
       ? stripExecutableToolFileReferences(config.tools, context?.vars, toolsBasePath)
       : config.tools;

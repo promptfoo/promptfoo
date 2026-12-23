@@ -291,7 +291,7 @@ export class GeminiImageProvider implements ApiProvider {
       skipExecutableToolFiles: toolsDisabled,
       abortSignal: options?.abortSignal,
       basePath:
-        promptConfig?.tools === undefined
+        promptConfig?.tools == null
           ? this.config.basePath
           : (promptConfig?.basePath ?? this.config.basePath),
     });

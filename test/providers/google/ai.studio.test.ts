@@ -1010,6 +1010,33 @@ describe('AI Studio file inputs', () => {
     }
   });
 
+  it.each([
+    ['a different prompt tools file', true],
+    ['no prompt tools file', false],
+  ])(
+    'resolves inherited provider tools from the provider basePath when prompt tools are null (%s)',
+    async (_, promptFilePresent) => {
+      const providerDir = path.join(root, 'provider');
+      const promptDir = path.join(root, 'prompt');
+      await mkdir(providerDir);
+      await mkdir(promptDir);
+      await writeFile(path.join(providerDir, 'tools.json'), JSON.stringify({ googleSearch: {} }));
+      if (promptFilePresent) {
+        await writeFile(path.join(promptDir, 'tools.json'), JSON.stringify({ codeExecution: {} }));
+      }
+      const provider = chat({
+        basePath: providerDir,
+        tools: 'file://tools.json' as unknown as GoogleProviderConfig['tools'],
+      });
+      const promptConfig = {
+        tools: null,
+        basePath: promptDir,
+      } as unknown as GoogleProviderConfig;
+      expect((await provider.callApi('hi', context(promptConfig))).output).toBe('answer');
+      expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+    },
+  );
+
   it('loads inline, JSON and YAML tools while skipping executable entries in a disabled list', async () => {
     await writeFile(path.join(root, 'tools.json'), JSON.stringify({ googleSearch: {} }));
     await writeFile(path.join(root, 'tools.yaml'), 'codeExecution: {}');
