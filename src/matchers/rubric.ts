@@ -898,24 +898,25 @@ function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): str
   const parsed = parseStructuredPrompt(prompt);
   if (isChatMessageArray(parsed)) {
     const index = parsed.map((message) => message.role).lastIndexOf('user');
-    if (index < 0) {
-      parsed.push({ role: 'user', content: BINARY_RUBRIC_INSTRUCTIONS });
-    } else {
-      const user = parsed[index];
-      const { content } = user;
-      if (typeof content === 'string') {
-        parsed[index] = { ...user, content: append(content) };
+    const user = parsed[index];
+    const format = getMultimodalPromptFormat(provider);
+    if (format === 'google' && parsed.every((message) => Array.isArray(message.parts))) {
+      const instruction = { text: BINARY_RUBRIC_INSTRUCTIONS };
+      if (user && Array.isArray(user.parts)) {
+        user.parts = [...user.parts, instruction];
       } else {
-        const format = getMultimodalPromptFormat(provider);
-        parsed[index] = {
-          ...user,
-          content: appendMediaToContent(
-            content,
-            [buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format)],
-            format,
-          ),
-        };
+        parsed.push({ role: 'user', parts: [instruction] });
       }
+    } else if (!user) {
+      parsed.push({ role: 'user', content: BINARY_RUBRIC_INSTRUCTIONS });
+    } else if (typeof user.content === 'string') {
+      user.content = append(user.content);
+    } else {
+      // Only the new part needs formatting. Existing parts may be native file references.
+      const instruction = buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format);
+      user.content = Array.isArray(user.content)
+        ? [...user.content, instruction]
+        : appendMediaToContent(user.content, [instruction], format);
     }
     return JSON.stringify(parsed);
   }

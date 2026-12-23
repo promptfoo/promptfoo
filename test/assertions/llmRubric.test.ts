@@ -258,6 +258,35 @@ describe('llm-rubric assertions', () => {
       expect(message.content).toContain('Return exactly one JSON object');
     });
 
+    it('preserves Responses attachments when adding instructions', async () => {
+      const provider = createMockProvider({ id: 'openai:responses:gpt-4.1', response: accepted });
+      const file = { type: 'input_file', file_id: 'file-example' };
+      const request = [{ role: 'user', content: [file] }];
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual([
+        {
+          role: 'user',
+          content: [
+            file,
+            { type: 'input_text', text: expect.stringContaining('Return exactly one JSON object') },
+          ],
+        },
+      ]);
+    });
+
+    it.each(['user', 'model'])('keeps native Gemini parts with a %s message', async (role) => {
+      const provider = createMockProvider({ id: 'vertex:gemini-pro', response: accepted });
+      const part = { text: 'Evaluate the answer' };
+      const request = [{ role, parts: [part] }];
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      const instructions = { text: expect.stringContaining('Return exactly one JSON object') };
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual(
+        role === 'user'
+          ? [{ role, parts: [part, instructions] }]
+          : [...request, { role: 'user', parts: [instructions] }],
+      );
+    });
+
     it('retains the native message envelope and grounding options', async () => {
       const provider = createMockProvider({ response: accepted });
       const request = {
