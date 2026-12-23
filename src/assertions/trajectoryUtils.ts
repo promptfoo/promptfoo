@@ -1,6 +1,7 @@
 import {
   COMMAND_ATTRIBUTE_KEYS,
   getFirstStringAttribute,
+  getLangfuseToolName,
   getToolNameFromAttributes,
   isLangfuseTool,
   SEARCH_ATTRIBUTE_KEYS,
@@ -140,7 +141,7 @@ function isCommandToolName(
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};
 
-  const directMatch = getToolNameFromAttributes(attributes, span.name);
+  const directMatch = getToolNameFromAttributes(attributes);
   if (directMatch) {
     return directMatch;
   }
@@ -183,7 +184,7 @@ function extractToolName(span: TraceSpan): string | undefined {
     }
   }
 
-  return undefined;
+  return getLangfuseToolName(attributes, span.name);
 }
 
 function extractToolArgs(span: TraceSpan): unknown {

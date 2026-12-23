@@ -35,6 +35,19 @@ it('preserves explicit tool names and arguments ahead of Langfuse fallbacks', ()
   expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup', args: { id: 4 } });
 });
 
+it.each(['app.tool', 'toolName'])(
+  'prefers a custom %s attribute over the Langfuse span name',
+  (key) => {
+    const span = observation('tool', { [key]: 'lookup_customer' }, 'invoke');
+    expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup_customer' });
+  },
+);
+
+it('preserves the parsed MCP tool name on Langfuse observations', () => {
+  const span = observation('tool', {}, 'mcp server/lookup_customer');
+  expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup_customer' });
+});
+
 it('does not turn non-tool observations or empty names into tool calls', () => {
   for (const span of [
     observation('span'),
