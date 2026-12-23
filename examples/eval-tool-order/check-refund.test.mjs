@@ -1,7 +1,6 @@
-import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
 
+import { expect, test } from 'vitest';
 import checkRefund from './check-refund.mjs';
 
 const good = JSON.parse(readFileSync(new URL('./standard.json', import.meta.url), 'utf8'));
@@ -9,7 +8,7 @@ const [verify, read, refund] = good.calls;
 
 test('accepts both saved JSON and parsed traces', () => {
   for (const value of [good, JSON.stringify(good)]) {
-    assert.equal(checkRefund(value).pass, true);
+    expect(checkRefund(value).pass).toBe(true);
   }
 });
 
@@ -23,14 +22,14 @@ for (const [label, calls, reason] of [
 ]) {
   test(label, () => {
     const result = checkRefund({ version: 1, calls });
-    assert.equal(result.pass, false);
-    assert.equal(result.score, 0);
-    assert.ok(result.reason.includes(reason));
+    expect(result.pass).toBe(false);
+    expect(result.score).toBe(0);
+    expect(result.reason).toContain(reason);
   });
 }
 
 test('rejects unreadable or incompatible traces', () => {
   for (const value of ['broken', null, {}, { version: 2, calls: good.calls }]) {
-    assert.equal(checkRefund(value).pass, false);
+    expect(checkRefund(value).pass).toBe(false);
   }
 });

@@ -3,9 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "test": "vitest run"
   },
   "dependencies": {
     "agent-vcr": "0.4.0"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
   }
 }
