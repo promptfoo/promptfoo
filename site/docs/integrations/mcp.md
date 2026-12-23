@@ -101,6 +101,22 @@ This can be useful when:
 - You need to provide custom identifiers or session information
 - The server needs specific headers for configuration or tracking
 
+#### Example: Persistent Cross-Session Memory (Claude-Mem)
+
+For persistent cross-session recall using progressive disclosure (`search`, `timeline`, `get_observations`), connect [Claude-Mem](https://github.com/thedotmack/claude-mem) over local stdio. Local SQLite/FTS5 MCP reads require no API key:
+
+```yaml title="promptfooconfig.yaml"
+providers:
+  - id: anthropic:claude-sonnet-5
+    config:
+      mcp:
+        enabled: true
+        server:
+          command: npx
+          args: ['-y', 'claude-mem@17.18.1', 'mcp']
+          name: claude-mem
+```
+
 ## Connecting a Single Provider to Multiple MCP Servers
 
 Promptfoo allows a single provider to connect to multiple MCP servers by using the `servers` array in your provider's MCP config. All tools from all connected servers will be available to the provider.
