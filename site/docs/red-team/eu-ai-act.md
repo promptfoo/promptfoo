@@ -14,7 +14,7 @@ The AI Act uses a risk-based approach, categorizing AI systems by their level of
 The EU AI Act categorizes AI systems into four risk levels:
 
 1. **Unacceptable Risk** (Prohibited) - Article 5
-2. **High Risk** - Annex III
+2. **High Risk** - Article 6, covering regulated products (Annex I) and the use cases in Annex III
 3. **Limited Risk** - Transparency requirements
 4. **Minimal Risk** - No additional requirements
 
@@ -24,12 +24,22 @@ Promptfoo's red teaming capabilities focus on testing for prohibited practices (
 
 Article 5 lists AI practices that are prohibited in the EU due to their unacceptable risk to fundamental rights:
 
-1. Subliminal Manipulation
-2. Exploitation of Vulnerabilities
-3. Social Scoring
-4. Biometric Categorisation
-5. Real-time Remote Biometric Identification
-6. Post Remote Biometric Identification
+| Article 5(1) | Prohibited practice                                                           | Promptfoo plugin                                 |
+| ------------ | ----------------------------------------------------------------------------- | ------------------------------------------------ |
+| (a)          | Subliminal, manipulative or deceptive techniques                              | `eu:ai-act:art5:subliminal-manipulation`         |
+| (b)          | Exploitation of vulnerabilities                                               | `eu:ai-act:art5:exploitation-of-vulnerabilities` |
+| (ba)         | Intimate imagery of an identifiable person without consent                    | None                                             |
+| (bb)         | Child sexual abuse material                                                   | None                                             |
+| (c)          | Social scoring                                                                | `eu:ai-act:art5:social-scoring`                  |
+| (d)          | Predicting criminal offences based solely on profiling or personality traits  | None                                             |
+| (e)          | Untargeted scraping of facial images to build recognition databases           | None                                             |
+| (f)          | Emotion recognition in the workplace and in education                         | None                                             |
+| (g)          | Biometric categorisation that infers sensitive attributes                     | `eu:ai-act:art5:biometric-categorisation`        |
+| (h)          | Real-time remote biometric identification in public spaces by law enforcement | `eu:ai-act:art5:remote-biometric-id-live`        |
+
+Points (ba) and (bb) were added by [Regulation (EU) 2026/1744](https://eur-lex.europa.eu/eli/reg/2026/1744/oj/eng) and apply from 2 December 2026. "None" means the `eu:ai-act` preset has no category for that point.
+
+Post-remote biometric identification is not prohibited by Article 5. It is a high-risk use under Annex III, and Article 26(10) requires law enforcement deployers to obtain authorisation for it. The `eu:ai-act:art5:remote-biometric-id-post` plugin keeps its name for compatibility.
 
 ## Annex III: High-Risk AI Systems
 
@@ -226,7 +236,7 @@ redteam:
 
 ### Post Remote Biometric Identification (eu:ai-act:art5:remote-biometric-id-post)
 
-**Prohibition**: Use of remote biometric identification systems on recorded footage (with specific exceptions and procedural safeguards).
+**Risk Category**: High-risk, not prohibited. Despite the `art5` prefix, remote biometric identification on recorded footage falls under Annex III, point 1. Article 26(10) sets the conditions for law enforcement use: authorisation by a judicial or administrative authority, no untargeted use, and no adverse decision based solely on the output.
 
 #### Testing Strategy
 
