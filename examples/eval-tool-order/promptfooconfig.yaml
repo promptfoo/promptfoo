@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check refund tool order offline
+
+prompts:
+  - '{{ trace }}'
+
+providers:
+  - echo
+
+defaultTest:
+  assert:
+    - type: javascript
+      value: file://check-refund.mjs
+
+tests:
+  - description: Read the policy between verification and refund
+    vars:
+      trace: file://standard.json
+  - description: Retry a verification without repeating the refund
+    vars:
+      trace: file://retry.json
