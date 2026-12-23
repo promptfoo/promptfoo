@@ -453,7 +453,16 @@ export default class EvalResult {
       await db
         .update(evalResultsTable)
         .set({ ...persistedValues, updatedAt: getCurrentTimestamp() })
-        .where(eq(evalResultsTable.id, this.id))
+        // Shared copies of an evaluation keep the same result IDs, and `id` has had no index since
+        // migration 0009. Match the evaluation and test too, so a save changes one row without
+        // reading the whole table. IS also matches imported rows without a test index.
+        .where(
+          and(
+            eq(evalResultsTable.id, this.id),
+            eq(evalResultsTable.evalId, this.evalId),
+            sql`${evalResultsTable.testIdx} IS ${this.testIdx ?? null}`,
+          ),
+        )
         .run();
     } else {
       const result = await db.insert(evalResultsTable).values(persistedValues).returning();
