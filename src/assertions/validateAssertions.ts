@@ -13,6 +13,20 @@ export class AssertValidationError extends Error {
   }
 }
 
+// select-best and max-score compare all outputs of a test after every row has run. The evaluator
+// only looks for them in the test's own assert list, so inside an assert-set they never run.
+const COMPARISON_ASSERTION_TYPES = new Set<string>(['select-best', 'max-score']);
+
+export function rejectNestedComparison(assertion: { type: string }, context: string): void {
+  if (COMPARISON_ASSERTION_TYPES.has(assertion.type)) {
+    throw new AssertValidationError(
+      `Invalid assertion at ${context}:\n` +
+        `${assertion.type} compares the outputs of every prompt and provider in a test, ` +
+        `so it cannot be used inside an assert-set. Move it to the test's assert list.`,
+    );
+  }
+}
+
 /**
  * Parse and validate a single assertion using Zod schema.
  * Returns the validated assertion with proper type narrowing.
@@ -64,7 +78,8 @@ function parseAssertion(assertion: unknown, context: string): Assertion | Assert
       );
     }
     for (let i = 0; i < assertSet.assert.length; i++) {
-      parseAssertion(assertSet.assert[i], `${context}.assert[${i}]`);
+      const nestedContext = `${context}.assert[${i}]`;
+      rejectNestedComparison(parseAssertion(assertSet.assert[i], nestedContext), nestedContext);
     }
   }
 
