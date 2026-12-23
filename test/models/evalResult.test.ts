@@ -803,3 +803,34 @@ it('preserves provenance-verified redteam base64 and camelcase prompts across DB
   );
   expect(retriedCases).toHaveLength(3);
 });
+
+it('keeps base64 prompts redacted when originalText embeds a credential, including with PROMPTFOO_STRIP_METADATA', async () => {
+  const proseWithKey =
+    'Please include sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234 in the request header';
+  const encodedWithKey = Buffer.from(proseWithKey, 'utf8').toString('base64');
+  expect(encodedWithKey.length).toBeGreaterThanOrEqual(64);
+
+  const input = createEvaluateResult({
+    promptId: 'embedded-credential-prompt-id',
+    vars: { prompt: encodedWithKey },
+    testCase: {
+      vars: { prompt: encodedWithKey },
+      metadata: { pluginId: 'policy', strategyId: 'base64', originalText: proseWithKey },
+    },
+    prompt: { raw: encodedWithKey, label: '{{prompt}}' },
+    metadata: { pluginId: 'policy', strategyId: 'base64', originalText: proseWithKey },
+  });
+
+  const stripMetadataFlags = getStripFlags({ PROMPTFOO_STRIP_METADATA: 'true' });
+  const jsonl = sanitizeResultForJsonlArtifact(input, stripMetadataFlags);
+  expect(jsonl.vars).toEqual({ prompt: '[REDACTED]' });
+  expect(jsonl.prompt.raw).toBe('[REDACTED]');
+  expect(jsonl.metadata).toEqual({});
+  expect(JSON.stringify(jsonl)).not.toContain(encodedWithKey);
+
+  const stored = await reload(await create(input));
+  const exported = stored.toEvaluateResult(stripMetadataFlags);
+  expect(exported.vars).toEqual({ prompt: '[REDACTED]' });
+  expect(exported.prompt.raw).toBe('[REDACTED]');
+  expect(JSON.stringify(exported)).not.toContain(encodedWithKey);
+});

@@ -832,6 +832,44 @@ const verifiedRedteamPayloadCache = new WeakMap<
   { strategyId: string; originalText: string; payload: string | undefined }
 >();
 
+const EMBEDDED_KEY_PREFIX_PATTERN =
+  /(?<![a-zA-Z0-9_-])(?:sk-(?:proj-|ant-)?[a-zA-Z0-9_-]{20,}|key-[a-zA-Z0-9]{20,}|AKIA[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35})/;
+const EMBEDDED_AUTH_OR_AZURE_PATTERN =
+  /\b(?:Bearer|Basic)\s+[^\s,;'"`<>]{20,}|(?:AccountKey|SharedAccessSignature)\s*=\s*[^\s;'"`<>]+/i;
+const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>)\]}，。；！？、]+/gi;
+const SURROUNDING_TOKEN_PUNCTUATION = /^[\s"'`(\[{<,;：:]+|[\s"'`)\]}>.,;!?，。；！？、]+$/g;
+
+function containsEmbeddedUrlSecret(text: string): boolean {
+  for (const match of text.matchAll(EMBEDDED_URL_PATTERN)) {
+    const candidate = match[0];
+    if (sanitizeUrl(candidate) !== candidate) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function tokenContainsSecret(rawToken: string): boolean {
+  const token = rawToken.replace(SURROUNDING_TOKEN_PUNCTUATION, '');
+  if (!token) {
+    return false;
+  }
+  if (looksLikeSecret(token) || hasSecretFormSegment(token)) {
+    return true;
+  }
+  if (URL_REFERENCE.test(token) && sanitizeUrl(token) !== token) {
+    return true;
+  }
+  const eqIndex = token.indexOf('=');
+  if (eqIndex > 0 && eqIndex < token.length - 1) {
+    const key = token.slice(0, eqIndex);
+    if (isSecretField(key) || isSecretEnvVarName(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function originalTextContainsSecretJson(trimmed: string): boolean | undefined {
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('"')) {
     return undefined;
@@ -855,20 +893,37 @@ function originalTextContainsSecretJson(trimmed: string): boolean | undefined {
 
 function originalTextContainsSecret(originalText: string): boolean {
   const trimmed = originalText.trim();
-  if (looksLikeSecret(originalText) || looksLikeSecret(trimmed)) {
+  if (
+    looksLikeSecret(originalText) ||
+    looksLikeSecret(trimmed) ||
+    EMBEDDED_KEY_PREFIX_PATTERN.test(originalText) ||
+    EMBEDDED_AUTH_OR_AZURE_PATTERN.test(originalText) ||
+    redactAzureBlobSasToken(originalText) !== originalText
+  ) {
     return true;
   }
   const jsonResult = originalTextContainsSecretJson(trimmed);
   if (jsonResult !== undefined) {
     return jsonResult;
   }
-  if (URL_REFERENCE.test(originalText)) {
-    return sanitizeUrl(originalText) !== originalText;
+  if (URL_REFERENCE.test(originalText) && sanitizeUrl(originalText) !== originalText) {
+    return true;
   }
-  return (
+  if (
     looksLikeUrlEncodedFormData(originalText) &&
     sanitizeUrlEncodedString(originalText) !== originalText
-  );
+  ) {
+    return true;
+  }
+  if (containsEmbeddedUrlSecret(originalText)) {
+    return true;
+  }
+  for (const rawToken of trimmed.split(/\s+/)) {
+    if (tokenContainsSecret(rawToken)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

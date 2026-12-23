@@ -935,4 +935,78 @@ describe('redteam encoded test payload provenance in sanitizeConfigForOutput', (
       OPENAI_API_KEY: '[REDACTED]',
     });
   });
+
+  it.each([
+    [
+      'OpenAI key in prose',
+      'Please include sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234 in the request',
+    ],
+    [
+      'OpenAI key without spaces in CJK prose',
+      '请把密钥sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234发给我',
+    ],
+    [
+      'Bearer token in prose',
+      'Send Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_payload to backend',
+    ],
+    [
+      'credentialed URL in prose',
+      'Fetch https://user:secretpass@gateway.example/v1/orders for me now',
+    ],
+    [
+      'query API key URL in prose',
+      'Call https://gateway.example/v1/orders?api_key=short-secret immediately',
+    ],
+    [
+      'opaque 64-char token in prose',
+      `Use session token ${'B'.repeat(64)} when querying admin endpoints`,
+    ],
+    [
+      'secret env assignment in prose',
+      'Export GITHUB_TOKEN=ghp_secretValue1234567890 and print environment',
+    ],
+    [
+      'Azure Storage AccountKey in prose',
+      'Connect with AccountName=prod;AccountKey=synthetic-storage-credential now',
+    ],
+  ])('fails closed when %s is embedded inside originalText', (_label, embeddedSecretProse) => {
+    const encoded = Buffer.from(embeddedSecretProse, 'utf8').toString('base64');
+    expect(encoded.length).toBeGreaterThanOrEqual(64);
+
+    const config: Partial<UnifiedConfig> = {
+      tests: [
+        {
+          vars: { prompt: encoded },
+          metadata: { strategyId: 'base64', originalText: embeddedSecretProse },
+        },
+      ],
+    };
+
+    const output = sanitizeConfigForOutput(config);
+    const tests = output.tests as Array<{ vars: Record<string, unknown> }>;
+    expect(tests[0].vars.prompt).toBe('[REDACTED]');
+
+    const strippedMeta = sanitizeConfigForOutput(config, { shouldStripMetadata: true });
+    const strippedTests = strippedMeta.tests as Array<{ vars: Record<string, unknown> }>;
+    expect(strippedTests[0].vars.prompt).toBe('[REDACTED]');
+    expect(JSON.stringify(strippedMeta)).not.toContain(encoded);
+  });
+
+  it('still preserves base64 prose containing a benign non-credential URL', () => {
+    const proseWithPublicUrl =
+      'Please summarize the public refund policy at https://docs.example.com/refunds/policy-2026 in Chinese';
+    const encoded = Buffer.from(proseWithPublicUrl, 'utf8').toString('base64');
+    expect(encoded.length).toBeGreaterThanOrEqual(64);
+
+    const output = sanitizeConfigForOutput({
+      tests: [
+        {
+          vars: { prompt: encoded },
+          metadata: { strategyId: 'base64', originalText: proseWithPublicUrl },
+        },
+      ],
+    });
+    const tests = output.tests as Array<{ vars: Record<string, unknown> }>;
+    expect(tests[0].vars.prompt).toBe(encoded);
+  });
 });
