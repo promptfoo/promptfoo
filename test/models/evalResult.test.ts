@@ -834,3 +834,58 @@ it('keeps base64 prompts redacted when originalText embeds a credential, includi
   expect(exported.prompt.raw).toBe('[REDACTED]');
   expect(JSON.stringify(exported)).not.toContain(encodedWithKey);
 });
+
+it('fails closed on encoded prompts across JSONL and DB export whenever PROMPTFOO_STRIP_METADATA is enabled', async () => {
+  // Build synthetic test token at runtime to avoid triggering GitHub secret scanning / push protection rules.
+  const syntheticGithubToken = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz'].join('_');
+  const customVendorProse = `Please include ${syntheticGithubToken} and custom_vendor_secret_1234567890`;
+  const benignCustomProse =
+    'Please include custom_vendor_secret_1234567890 when querying internal billing endpoints';
+  const encodedGithub = Buffer.from(customVendorProse, 'utf8').toString('base64');
+  const encodedCustom = Buffer.from(benignCustomProse, 'utf8').toString('base64');
+  expect(encodedGithub.length).toBeGreaterThanOrEqual(64);
+  expect(encodedCustom.length).toBeGreaterThanOrEqual(64);
+
+  const stripMetadataFlags = getStripFlags({ PROMPTFOO_STRIP_METADATA: 'true' });
+
+  // 1. GitHub ghp_ token is rejected even without metadata stripping.
+  const ghInput = createEvaluateResult({
+    promptId: 'ghp-prompt-id',
+    vars: { prompt: encodedGithub },
+    testCase: {
+      vars: { prompt: encodedGithub },
+      metadata: { pluginId: 'policy', strategyId: 'base64', originalText: customVendorProse },
+    },
+    prompt: { raw: encodedGithub, label: '{{prompt}}' },
+    metadata: { pluginId: 'policy', strategyId: 'base64', originalText: customVendorProse },
+  });
+  const ghStored = await reload(await create(ghInput));
+  expect(ghStored.testCase.vars?.prompt).toBe('[REDACTED]');
+  expect(ghStored.prompt.raw).toBe('[REDACTED]');
+
+  // 2. Arbitrary text without recognized prefixes is restored when metadata is kept,
+  //    but re-redacted whenever PROMPTFOO_STRIP_METADATA=true is active on JSONL or DB export.
+  const customInput = createEvaluateResult({
+    promptId: 'custom-strip-meta-prompt-id',
+    vars: { prompt: encodedCustom },
+    testCase: {
+      vars: { prompt: encodedCustom },
+      metadata: { pluginId: 'policy', strategyId: 'base64', originalText: benignCustomProse },
+    },
+    prompt: { raw: encodedCustom, label: '{{prompt}}' },
+    metadata: { pluginId: 'policy', strategyId: 'base64', originalText: benignCustomProse },
+  });
+  const customJsonl = sanitizeResultForJsonlArtifact(customInput, stripMetadataFlags);
+  expect(customJsonl.vars).toEqual({ prompt: '[REDACTED]' });
+  expect(customJsonl.prompt.raw).toBe('[REDACTED]');
+  expect(customJsonl.metadata).toEqual({});
+  expect(JSON.stringify(customJsonl)).not.toContain(encodedCustom);
+
+  const customStored = await reload(await create(customInput));
+  expect(customStored.testCase.vars?.prompt).toBe(encodedCustom);
+  const customExported = customStored.toEvaluateResult(stripMetadataFlags);
+  expect(customExported.vars).toEqual({ prompt: '[REDACTED]' });
+  expect(customExported.prompt.raw).toBe('[REDACTED]');
+  expect(customExported.metadata).toEqual({});
+  expect(JSON.stringify(customExported)).not.toContain(encodedCustom);
+});

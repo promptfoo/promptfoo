@@ -484,12 +484,19 @@ function sanitizeForDbWithSecrets<T>(obj: T): T {
 export function sanitizeTestCaseForDb<T extends AtomicTestCase | undefined>(
   testCase: T,
   fallbackMetadata?: unknown,
+  options?: { skipRedteamRestore?: boolean },
 ): T {
   if (!testCase) {
     return testCase;
   }
   const sanitized = sanitizeForDbWithSecrets(testCase);
-  if (sanitized && typeof sanitized === 'object' && 'vars' in sanitized && sanitized.vars) {
+  if (
+    !options?.skipRedteamRestore &&
+    sanitized &&
+    typeof sanitized === 'object' &&
+    'vars' in sanitized &&
+    sanitized.vars
+  ) {
     const restoredVars = restoreVerifiedRedteamVars(
       sanitized.vars,
       testCase.vars,
@@ -507,16 +514,16 @@ export function sanitizePromptForDb<T extends Prompt | undefined>(
   prompt: T,
   primaryMetadata?: unknown,
   fallbackMetadata?: unknown,
+  options?: { skipRedteamRestore?: boolean },
 ): T {
   if (!prompt) {
     return prompt;
   }
-  return restoreVerifiedRedteamPrompt(
-    sanitizeForDbWithSecrets(prompt),
-    prompt,
-    primaryMetadata,
-    fallbackMetadata,
-  );
+  const sanitized = sanitizeForDbWithSecrets(prompt);
+  if (options?.skipRedteamRestore) {
+    return sanitized;
+  }
+  return restoreVerifiedRedteamPrompt(sanitized, prompt, primaryMetadata, fallbackMetadata);
 }
 
 // Headers that may carry credentials, session state, or PII / org-level identifiers
@@ -1023,7 +1030,9 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
     ...(sourceTestCase
       ? {
           testCase: projectTestCase(
-            sanitizeTestCaseForDb(sourceTestCase, artifactResult.metadata),
+            sanitizeTestCaseForDb(sourceTestCase, artifactResult.metadata, {
+              skipRedteamRestore: shouldStripMetadata,
+            }),
             {
               stripMetadata: shouldStripMetadata,
               stripVars: shouldStripTestVars,
@@ -1038,12 +1047,14 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
       : {
           vars: shouldStripTestVars
             ? {}
-            : restoreVerifiedRedteamVars(
-                sanitizeForDbWithSecrets(artifactResult.vars),
-                artifactResult.vars,
-                sourceTestCase?.metadata,
-                artifactResult.metadata,
-              ),
+            : shouldStripMetadata
+              ? sanitizeForDbWithSecrets(artifactResult.vars)
+              : restoreVerifiedRedteamVars(
+                  sanitizeForDbWithSecrets(artifactResult.vars),
+                  artifactResult.vars,
+                  sourceTestCase?.metadata,
+                  artifactResult.metadata,
+                ),
         }),
     ...(artifactResult.prompt
       ? {
@@ -1052,6 +1063,7 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
               artifactResult.prompt as Prompt,
               sourceTestCase?.metadata,
               artifactResult.metadata,
+              { skipRedteamRestore: shouldStripMetadata },
             ),
             shouldStripPromptText,
           ),

@@ -481,9 +481,15 @@ export default class EvalResult {
       stripOutput: shouldStripResponseOutput,
     });
 
-    const prompt = projectPrompt(this.prompt, shouldStripPromptText);
+    const basePrompt = shouldStripMetadata
+      ? sanitizePromptForDb(this.prompt, undefined, undefined, { skipRedteamRestore: true })
+      : this.prompt;
+    const prompt = projectPrompt(basePrompt, shouldStripPromptText);
 
-    const testCase = projectTestCase(this.testCase, {
+    const baseTestCase = shouldStripMetadata
+      ? sanitizeTestCaseForDb(this.testCase, undefined, { skipRedteamRestore: true })
+      : this.testCase;
+    const testCase = projectTestCase(baseTestCase, {
       stripMetadata: shouldStripMetadata,
       stripVars: shouldStripTestVars,
       stripOutput: shouldStripResponseOutput,
@@ -531,7 +537,7 @@ export default class EvalResult {
       testCase,
       testIdx: this.testIdx,
       tokenUsage,
-      vars: shouldStripTestVars ? {} : this.testCase.vars || {},
+      vars: shouldStripTestVars ? {} : baseTestCase.vars || {},
       metadata: shouldStripMetadata
         ? {}
         : projectOutputMetadata(

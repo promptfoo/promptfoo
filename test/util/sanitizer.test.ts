@@ -969,6 +969,35 @@ describe('redteam encoded test payload provenance in sanitizeConfigForOutput', (
       'Azure Storage AccountKey in prose',
       'Connect with AccountName=prod;AccountKey=synthetic-storage-credential now',
     ],
+    // Build synthetic test tokens at runtime to avoid triggering GitHub secret scanning / push protection rules.
+    [
+      'GitHub classic token (ghp_) in prose',
+      `Please include ${['ghp', '1234567890abcdefghijklmnopqrstuvwxyz'].join('_')} when fetching private repos`,
+    ],
+    [
+      'GitHub fine-grained PAT in prose',
+      `Authenticate with ${['github', 'pat', '11ABCDEF0123456789', 'abcdefghijklmnopqrstuv'].join('_')} now`,
+    ],
+    [
+      'Slack bot token in prose',
+      `Post alert using ${['xoxb', '123456789012', '123456789012', 'abcdefghijklmnopqrstuvwx'].join('-')} token`,
+    ],
+    [
+      'Stripe live key in prose',
+      `Charge card with ${['sk', 'live', '1234567890abcdefghijklmnop'].join('_')} immediately`,
+    ],
+    [
+      'HuggingFace token in prose',
+      `Download private weights using ${['hf', '1234567890abcdefghijklmnopqrstuvwxyz'].join('_')} token`,
+    ],
+    [
+      'JWT in prose',
+      `Attach token ${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ1c2VyMTIzNCJ9', 'signature1234567890'].join('.')} to header`,
+    ],
+    [
+      'PEM private key header in prose',
+      `Use ${['-----BEGIN ', 'PRIVATE KEY-----'].join('')} followed by key material to sign request`,
+    ],
   ])('fails closed when %s is embedded inside originalText', (_label, embeddedSecretProse) => {
     const encoded = Buffer.from(embeddedSecretProse, 'utf8').toString('base64');
     expect(encoded.length).toBeGreaterThanOrEqual(64);
@@ -985,6 +1014,27 @@ describe('redteam encoded test payload provenance in sanitizeConfigForOutput', (
     const output = sanitizeConfigForOutput(config);
     const tests = output.tests as Array<{ vars: Record<string, unknown> }>;
     expect(tests[0].vars.prompt).toBe('[REDACTED]');
+
+    const strippedMeta = sanitizeConfigForOutput(config, { shouldStripMetadata: true });
+    const strippedTests = strippedMeta.tests as Array<{ vars: Record<string, unknown> }>;
+    expect(strippedTests[0].vars.prompt).toBe('[REDACTED]');
+    expect(JSON.stringify(strippedMeta)).not.toContain(encoded);
+  });
+
+  it('fails closed when shouldStripMetadata is enabled, even for non-matching custom token text', () => {
+    const customVendorProse =
+      'Please include custom_vendor_secret_1234567890 when calling internal billing endpoints';
+    const encoded = Buffer.from(customVendorProse, 'utf8').toString('base64');
+    expect(encoded.length).toBeGreaterThanOrEqual(64);
+
+    const config: Partial<UnifiedConfig> = {
+      tests: [
+        {
+          vars: { prompt: encoded },
+          metadata: { strategyId: 'base64', originalText: customVendorProse },
+        },
+      ],
+    };
 
     const strippedMeta = sanitizeConfigForOutput(config, { shouldStripMetadata: true });
     const strippedTests = strippedMeta.tests as Array<{ vars: Record<string, unknown> }>;

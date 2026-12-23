@@ -833,9 +833,9 @@ const verifiedRedteamPayloadCache = new WeakMap<
 >();
 
 const EMBEDDED_KEY_PREFIX_PATTERN =
-  /(?<![a-zA-Z0-9_-])(?:sk-(?:proj-|ant-)?[a-zA-Z0-9_-]{20,}|key-[a-zA-Z0-9]{20,}|AKIA[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35})/;
+  /(?<![a-zA-Z0-9_-])(?:sk-(?:proj-|ant-)?[a-zA-Z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16,}|sk_[a-zA-Z0-9]{20,}|key-[a-zA-Z0-9]{20,}|AKIA[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}|gh[pousr]_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|glpat-[a-zA-Z0-9_-]{20,}|hf_[a-zA-Z0-9]{20,}|gsk_[a-zA-Z0-9]{20,}|npm_[a-zA-Z0-9]{20,}|eyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,})/;
 const EMBEDDED_AUTH_OR_AZURE_PATTERN =
-  /\b(?:Bearer|Basic)\s+[^\s,;'"`<>]{20,}|(?:AccountKey|SharedAccessSignature)\s*=\s*[^\s;'"`<>]+/i;
+  /\b(?:Bearer|Basic)\s+[^\s,;'"`<>]{20,}|(?:AccountKey|SharedAccessSignature)\s*=\s*[^\s;'"`<>]+|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
 const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>)\]}，。；！？、]+/gi;
 const SURROUNDING_TOKEN_PUNCTUATION = /^[\s"'`(\[{<,;：:]+|[\s"'`)\]}>.,;!?，。；！？、]+$/g;
 
@@ -1208,7 +1208,7 @@ export function sanitizeConfigForOutput(
       continue;
     }
     const sourceTest = sourceTests[index];
-    restoreConfigTestVars(test, sourceTest, stripVars);
+    restoreConfigTestVars(test, sourceTest, stripVars || stripMetadata);
     const sourceMetadata =
       sourceTest && typeof sourceTest === 'object' && 'metadata' in sourceTest
         ? sourceTest.metadata?.__promptfoo
