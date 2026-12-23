@@ -103,6 +103,20 @@ export function getOpenAIChatOutputLimitFromEnv(): number | undefined {
   return getOpenAICompletionTokenLimitFromEnv() ?? getEnvInt('OPENAI_MAX_TOKENS');
 }
 
+/** The defaults that apply, because neither the config nor its passthrough sets them. */
+export function omitConfiguredSettings(
+  defaults: Record<string, unknown>,
+  config: object,
+): Record<string, unknown> {
+  const settings = config as Record<string, unknown> & { passthrough?: object };
+  return Object.fromEntries(
+    Object.entries(defaults).filter(
+      ([key, value]) =>
+        value !== undefined && settings[key] == null && !(key in (settings.passthrough ?? {})),
+    ),
+  );
+}
+
 export function getOpenAICompletionTokenLimitFromEnv(): number | undefined {
   return getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
 }

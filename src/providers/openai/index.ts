@@ -91,6 +91,13 @@ export class OpenAiGenericProvider implements ApiProvider {
     return { ...this.config, ...promptConfig }.headers;
   }
 
+  /** Settings that a request takes from the environment, because the config leaves them out. */
+  protected getEnvironmentSettings(
+    _promptConfig?: OpenAiSharedOptions,
+  ): Record<string, unknown> | undefined {
+    return undefined;
+  }
+
   getFingerprintConfig(context?: { promptConfig?: OpenAiSharedOptions }) {
     // Resolve target settings with request precedence. Never include the environment itself.
     const apiBaseUrl = this.getApiUrl();
@@ -104,6 +111,7 @@ export class OpenAiGenericProvider implements ApiProvider {
       operation: this.getFingerprintOperation(),
       ...(apiBaseUrl !== this.getApiUrlDefault() && { apiBaseUrl }),
       ...(organization && { organization }),
+      ...this.getEnvironmentSettings(context?.promptConfig),
     };
   }
 

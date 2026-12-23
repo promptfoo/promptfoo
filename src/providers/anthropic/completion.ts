@@ -87,8 +87,16 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
     );
   }
 
+  private getMaxTokens(): number {
+    return this.config?.max_tokens_to_sample ?? getEnvInt('ANTHROPIC_MAX_TOKENS', 1024);
+  }
+
   override getFingerprintConfig() {
-    return { ...super.getFingerprintConfig(), temperature: this.getTemperature() };
+    return {
+      ...super.getFingerprintConfig(),
+      temperature: this.getTemperature(),
+      max_tokens_to_sample: this.getMaxTokens(),
+    };
   }
 
   async callApi(prompt: string): Promise<ProviderResponse> {
@@ -110,8 +118,7 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
     const params: CompletionRequest = {
       model: this.modelName,
       prompt: formatLegacyCompletionPrompt(prompt),
-      max_tokens_to_sample:
-        this.config?.max_tokens_to_sample ?? getEnvInt('ANTHROPIC_MAX_TOKENS', 1024),
+      max_tokens_to_sample: this.getMaxTokens(),
       temperature: this.getTemperature(),
       stop_sequences: stop,
     };

@@ -31,6 +31,7 @@ import {
   getOpenAIDefaultMaxTokens,
   getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
+  omitConfiguredSettings,
   parseChatPrompt,
   throwIfAborted,
   transformToolChoice,
@@ -364,6 +365,74 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     return 'chat';
   }
 
+  /** Capabilities of the model that the request names, which passthrough can replace. */
+  private getRequestCapabilities(config: OpenAiChatConfig) {
+    const passthroughModel = config.passthrough && Reflect.get(config.passthrough, 'model');
+    const capabilityModelName = this.normalizeCapabilityModelName(
+      typeof passthroughModel === 'string' ? passthroughModel : this.getCapabilityModelName(),
+    ).replace(/(^|\/)ft:/, '$1');
+    // Repeating the configured model must preserve subclass capabilities, such as
+    // Mantle Grok's completion cap and temperature support.
+    const usesConfiguredCapabilities =
+      capabilityModelName ===
+      this.normalizeCapabilityModelName(this.getCapabilityModelName()).replace(/(^|\/)ft:/, '$1');
+    const isGPT6Model = isGpt6Model(capabilityModelName);
+    return {
+      capabilityModelName,
+      isGPT5Model: this.isGPT5Model(capabilityModelName),
+      isGPT6Model,
+      isReasoningModel: usesConfiguredCapabilities
+        ? this.isReasoningModel()
+        : this.isReasoningCapabilityModel(capabilityModelName),
+      supportsTemperature:
+        isGPT6Model ||
+        (usesConfiguredCapabilities
+          ? this.supportsTemperature()
+          : this.supportsTemperatureForCapabilityModel(capabilityModelName)),
+    };
+  }
+
+  // Match getOpenAiBody(). The model decides which environment settings a request uses.
+  protected override getEnvironmentSettings(promptConfig?: OpenAiChatConfig) {
+    const config: OpenAiChatConfig = { ...this.config, ...promptConfig };
+    const { isGPT5Model, isGPT6Model, isReasoningModel, supportsTemperature } =
+      this.getRequestCapabilities(config);
+    const maxTokens = getEnvInt('OPENAI_MAX_TOKENS');
+    const maxCompletionTokens = getEnvInt('OPENAI_MAX_COMPLETION_TOKENS');
+    let outputLimit: Record<string, unknown> = {};
+    if (isGPT6Model) {
+      const isOpenRouter = this.usesOpenRouter();
+      const usesMaxTokens =
+        isOpenRouter ||
+        getGpt6ChatReasoningEffort(this.config, promptConfig, (value) => value) === 'none';
+      if (resolveGpt6ChatOutputCap(this.config, promptConfig, isOpenRouter, {}) === undefined) {
+        outputLimit = {
+          max_completion_tokens: maxCompletionTokens ?? (usesMaxTokens ? maxTokens : undefined),
+        };
+      }
+    } else if (
+      !this.shorthand ||
+      !isOpenAiFirstPartyApiUrl(this.getApiUrl()) ||
+      resolveShorthandOutputLimit(this.config, promptConfig) === undefined
+    ) {
+      if (isReasoningModel) {
+        outputLimit = { max_completion_tokens: maxCompletionTokens };
+      } else if (!isGPT5Model) {
+        outputLimit = { max_tokens: maxTokens };
+      }
+    }
+    return omitConfiguredSettings(
+      {
+        ...outputLimit,
+        temperature: supportsTemperature ? getEnvFloat('OPENAI_TEMPERATURE') : undefined,
+        top_p: getEnvFloat('OPENAI_TOP_P'),
+        presence_penalty: getEnvFloat('OPENAI_PRESENCE_PENALTY'),
+        frequency_penalty: getEnvFloat('OPENAI_FREQUENCY_PENALTY'),
+      },
+      config,
+    );
+  }
+
   constructor(
     modelName: string,
     options: Pick<ProviderOptions<OpenAiChatConfig>, 'config' | 'id' | 'env'> & {
@@ -495,16 +564,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
 
-    const passthroughModel = typeof overrides.model === 'string' ? overrides.model : undefined;
-    const capabilityModelName = this.normalizeCapabilityModelName(
-      passthroughModel ?? this.getCapabilityModelName(),
-    ).replace(/(^|\/)ft:/, '$1');
-    // Repeating the configured model must preserve subclass capabilities, such as
-    // Mantle Grok's completion cap and temperature support.
-    const usesConfiguredCapabilities =
-      capabilityModelName ===
-      this.normalizeCapabilityModelName(this.getCapabilityModelName()).replace(/(^|\/)ft:/, '$1');
-    const isGPT5Model = this.isGPT5Model(capabilityModelName);
+    const { capabilityModelName, isGPT5Model, isGPT6Model, isReasoningModel, supportsTemperature } =
+      this.getRequestCapabilities(config);
     const isOSeriesModel =
       capabilityModelName.startsWith('o1') ||
       capabilityModelName.startsWith('o3') ||
@@ -512,11 +573,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       capabilityModelName.includes('/o1') ||
       capabilityModelName.includes('/o3') ||
       capabilityModelName.includes('/o4');
-    const isGPT6Model = isGpt6Model(capabilityModelName);
     const isOpenRouterGpt6 = isGPT6Model && this.usesOpenRouter();
-    const isReasoningModel = usesConfiguredCapabilities
-      ? this.isReasoningModel()
-      : this.isReasoningCapabilityModel(capabilityModelName);
     const nativeShorthand = this.shorthand && isOpenAiFirstPartyApiUrl(this.getApiUrl());
     if (nativeShorthand) {
       assertChatHasNoResponseHistory(config, 'openai');
@@ -539,11 +596,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     }
 
-    const supportsTemperature =
-      isGPT6Model ||
-      (usesConfiguredCapabilities
-        ? this.supportsTemperature()
-        : this.supportsTemperatureForCapabilityModel(capabilityModelName));
     const temperature = supportsTemperature
       ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults))
       : undefined;

@@ -789,14 +789,39 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     // Resolve sampling as callApi() does. The row can override the provider config, and the
     // temperature can come from the environment.
     const config = { ...this.config, ...context?.promptConfig };
+    const samplingParamsDeprecated = isSamplingParamsDeprecatedClaudeModel(this.modelName, {
+      allowGenerationFallback: this.allowsClaudeGenerationFallback(),
+    });
     const { sampling } = resolveClaudeSamplingParams(config, {
       thinkingEnabled: isClaudeThinkingEnabled(config.thinking),
-      samplingParamsDeprecated: isSamplingParamsDeprecatedClaudeModel(this.modelName, {
-        allowGenerationFallback: this.allowsClaudeGenerationFallback(),
-      }),
+      samplingParamsDeprecated,
       defaultTemperature: this.getEnvTemperature() ?? 0,
     });
-    return { ...super.getFingerprintConfig(), ...sampling };
+    const effort =
+      getOutputSettings(context?.promptConfig).effort ?? getOutputSettings(this.config).effort;
+    const thinking = normalizeClaudeThinkingConfig(this.modelName, config.thinking, effort, {
+      allowGenerationFallback: samplingParamsDeprecated,
+    });
+    return {
+      ...super.getFingerprintConfig(),
+      ...sampling,
+      max_tokens: this.getMaxTokens(config, thinking),
+    };
+  }
+
+  /**
+   * Size the output limit. Some models think even when `thinking` is omitted, and such a
+   * request needs headroom or it truncates mid-answer.
+   */
+  private getMaxTokens(
+    config: Partial<AnthropicMessageOptions>,
+    thinking: ClaudeThinkingConfig | undefined,
+  ): number {
+    const defaultMaxTokens = claudeThinkingConsumesTokens(this.modelName, thinking) ? 2048 : 1024;
+    return clampMaxTokensForThinkingBudget(
+      config.max_tokens ?? getEnvInt('ANTHROPIC_MAX_TOKENS', defaultMaxTokens),
+      thinking,
+    );
   }
 
   /**
@@ -829,12 +854,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
      * model sampling capabilities before applying legacy extended-thinking restrictions.
      */
     thinkingEnabled: boolean;
-    /**
-     * Thinking will consume output tokens, including the Opus 5 / Sonnet 5 case where an omitted
-     * `thinking` field still runs adaptive. Only used to size the default `max_tokens`:
-     * a request that thinks by default needs headroom or it truncates mid-answer.
-     */
-    thinkingConsumesTokens: boolean;
   } {
     const { samplingParamsDeprecated, alwaysOnAdaptiveThinking, modelWarningName } = flags;
 
@@ -881,11 +900,11 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       allowGenerationFallback: samplingParamsDeprecated,
     });
     const thinkingEnabled = alwaysOnAdaptiveThinking || isClaudeThinkingEnabled(resolved);
-    // Deliberately NOT folded into thinkingEnabled: adaptive thinking is compatible with a
-    // forced tool_choice (verified against the live API on Opus 5 and Opus 4.8), so treating
-    // thinks-by-default as "thinking enabled" would silently drop a user's tool_choice.
-    const thinkingConsumesTokens = claudeThinkingConsumesTokens(this.modelName, resolved);
-    return { thinking: resolved, thinkingEnabled, thinkingConsumesTokens };
+    // Thinking by default is deliberately NOT folded into thinkingEnabled: adaptive thinking is
+    // compatible with a forced tool_choice (verified against the live API on Opus 5 and Opus 4.8),
+    // so treating it as "thinking enabled" would silently drop a user's tool_choice. Only
+    // getMaxTokens() considers it.
+    return { thinking: resolved, thinkingEnabled };
   }
 
   /**
@@ -1002,11 +1021,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     });
     const alwaysOnAdaptiveThinking = isAlwaysOnAdaptiveThinkingClaudeModel(this.modelName);
     const modelWarningName = getClaudeModelWarningName(this.modelName) ?? 'this Claude model';
-    const {
-      thinking: resolvedThinking,
-      thinkingEnabled,
-      thinkingConsumesTokens,
-    } = this.resolveModelThinking(
+    const { thinking: resolvedThinking, thinkingEnabled } = this.resolveModelThinking(
       // Provider config wins over a thinking block embedded in the prompt.
       config.thinking ?? thinking,
       effort,
@@ -1091,11 +1106,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       ...(resolvedSystem && resolvedSystem.length > 0 ? { system: resolvedSystem } : {}),
       // resolvedThinking, not the raw config: a sampling-deprecated model has already had
       // its manual budget converted to adaptive, and there is nothing left to clamp against.
-      max_tokens: clampMaxTokensForThinkingBudget(
-        config.max_tokens ??
-          getEnvInt('ANTHROPIC_MAX_TOKENS', thinkingConsumesTokens ? 2048 : 1024),
-        resolvedThinking,
-      ),
+      max_tokens: this.getMaxTokens(config, resolvedThinking),
       messages: extractedMessages,
       stream: shouldStream,
       ...sampling,

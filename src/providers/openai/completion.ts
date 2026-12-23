@@ -2,7 +2,12 @@ import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
-import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
+import {
+  getRequestTimeoutMs,
+  omitConfiguredSettings,
+  rethrowCallerAbort,
+  throwIfAborted,
+} from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
@@ -41,6 +46,26 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
   // Requests use only the provider headers.
   protected override getRowHeaders() {
     return this.config.headers;
+  }
+
+  protected override getEnvironmentSettings(promptConfig?: Partial<OpenAiCompletionOptions>) {
+    const passthrough =
+      promptConfig && 'passthrough' in promptConfig
+        ? promptConfig.passthrough
+        : this.config.passthrough;
+    return omitConfiguredSettings(
+      {
+        max_tokens: getEnvInt('OPENAI_MAX_TOKENS'),
+        temperature: getEnvFloat('OPENAI_TEMPERATURE'),
+        top_p: getEnvFloat('OPENAI_TOP_P'),
+        presence_penalty: getEnvFloat('OPENAI_PRESENCE_PENALTY'),
+        frequency_penalty: getEnvFloat('OPENAI_FREQUENCY_PENALTY'),
+        best_of: getEnvInt('OPENAI_BEST_OF'),
+        // The environment has precedence over config.stop.
+        stop: getEnvString('OPENAI_STOP') || undefined,
+      },
+      { ...this.config, stop: undefined, passthrough },
+    );
   }
 
   protected override getFingerprintOperation() {
