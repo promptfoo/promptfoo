@@ -576,7 +576,11 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       | (CompletionOptions & Partial<GoogleProviderConfig>)
       | undefined;
     const configTools = promptConfig?.tools ?? this.config.tools;
-    const basePath = options.basePath ?? promptConfig?.basePath ?? this.config.basePath;
+    const basePath =
+      options.basePath ??
+      (promptConfig?.tools === undefined
+        ? this.config.basePath
+        : (promptConfig?.basePath ?? this.config.basePath));
     const normalizedTools = await loadGoogleTools(configTools, context?.vars, {
       ...options,
       basePath,

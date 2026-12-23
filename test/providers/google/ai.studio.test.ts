@@ -1077,6 +1077,46 @@ describe('AI Studio file inputs', () => {
       });
     },
   );
+
+  it('resolves inherited provider tools from the provider basePath when a prompt only overrides basePath', async () => {
+    const providerDir = path.join(root, 'provider');
+    const promptDir = path.join(root, 'prompt');
+    await mkdir(providerDir);
+    await mkdir(promptDir);
+    await writeFile(path.join(providerDir, 'tools.json'), JSON.stringify([{ googleSearch: {} }]));
+    await writeFile(path.join(promptDir, 'tools.json'), JSON.stringify([{ codeExecution: {} }]));
+    const provider = chat({
+      basePath: providerDir,
+      tools: 'file://tools.json' as unknown as GoogleProviderConfig['tools'],
+    });
+    await provider.callApi('hi', {
+      prompt: { raw: 'hi', label: 'prompt', config: { basePath: promptDir } },
+      vars: {},
+    });
+    expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+  });
+
+  it('resolves prompt tools from the prompt basePath when the prompt supplies tools', async () => {
+    const providerDir = path.join(root, 'provider');
+    const promptDir = path.join(root, 'prompt');
+    await mkdir(providerDir);
+    await mkdir(promptDir);
+    await writeFile(path.join(providerDir, 'tools.json'), JSON.stringify([{ googleSearch: {} }]));
+    await writeFile(path.join(promptDir, 'tools.json'), JSON.stringify([{ codeExecution: {} }]));
+    const provider = chat({ basePath: providerDir });
+    await provider.callApi('hi', {
+      prompt: {
+        raw: 'hi',
+        label: 'prompt',
+        config: {
+          basePath: promptDir,
+          tools: 'file://tools.json' as unknown as GoogleProviderConfig['tools'],
+        },
+      },
+      vars: {},
+    });
+    expect((await body()).tools).toEqual([{ codeExecution: {} }]);
+  });
 });
 
 describe('AI Studio usage and pricing', () => {
