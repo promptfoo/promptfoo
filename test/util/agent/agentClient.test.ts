@@ -75,6 +75,27 @@ describe('createAgentClient', () => {
     await vi.waitFor(() => expect(peer.engine.clientsCount).toBe(0));
   });
 
+  it('closes the WebSocket if the Engine.IO handshake times out', async () => {
+    const { server, origin } = await websocketPeer();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = createAgentClient({
+      agent: 'scanner',
+      host: origin,
+      auth: { apiKey: 'test' },
+      timeoutMs: 500,
+    });
+
+    // Confirm the WebSocket is open without sending the Engine.IO greeting.
+    const [peer] = await once(server, 'connection');
+    peer.ping();
+    await once(peer, 'pong');
+
+    vi.advanceTimersByTime(500);
+    await expect(pending).rejects.toThrow('Connection timeout after 500ms');
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(server.clients.size).toBe(0));
+  });
+
   it('rejects malformed compression before sending credentials', async () => {
     const { server, origin } = await websocketPeer();
     const message = vi.fn();

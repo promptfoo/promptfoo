@@ -124,7 +124,12 @@ export async function createAgentClient<
       clearTimeout(timeoutId);
       socket.io.reconnection(false);
       socket.removeAllListeners();
+
+      // Engine.IO can defer closing until the handshake completes, even if the peer stays silent.
+      const { engine } = socket.io;
+      const openingTransport = engine?.readyState === 'opening' ? engine.transport : undefined;
       socket.close();
+      openingTransport?.close();
     };
 
     const socket = io(host, {
