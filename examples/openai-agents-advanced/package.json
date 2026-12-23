@@ -9,5 +9,11 @@
     "@openai/agents": "^0.23.0",
     "promptfoo": "latest",
     "zod": "^4.3.6"
+  },
+  "overrides": {
+    "@openai/agents-core": {
+      "tar@7.5.22": "^8.1.2",
+      "tar@8.0.4": "^8.1.2"
+    }
   }
 }
