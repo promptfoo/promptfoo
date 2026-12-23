@@ -1176,7 +1176,7 @@ describe('evaluator execution control', () => {
     const fresh = {
       ...answer,
       // The fresh call reports an explicit incurred cost; the pause path must
-      // prefer it over the reported cost, as accumulateResponseCost does.
+      // prefer it over the reported cost when totalling retained responses.
       incurredCost: 0.1,
       tokenUsage: { ...answer.tokenUsage, numRequests: 1 },
     };
@@ -1218,6 +1218,44 @@ describe('evaluator execution control', () => {
     ]);
     expect(target.callApi).toHaveBeenCalledTimes(2);
     expect(strategy.callApi).toHaveBeenCalledOnce();
+  });
+
+  it('does not keep the last target incurred cost when a pause retains multiple targets', async () => {
+    const controller = new AbortController();
+    const target = createMockProvider({ id: 'billable-target' });
+    target.callApi
+      .mockResolvedValueOnce({
+        output: 'first answer',
+        cost: 0.25,
+        incurredCost: 0.25,
+        tokenUsage: { total: 2, numRequests: 1 },
+      })
+      .mockResolvedValueOnce({
+        output: 'second answer',
+        cost: 0.25,
+        incurredCost: 0.25,
+        tokenUsage: { total: 3, numRequests: 1 },
+      });
+    const strategy = createMockProvider({
+      callApi: async () => {
+        await callTargetProvider(target, 'first');
+        await callTargetProvider(target, 'second');
+        controller.abort();
+        throw controller.signal.reason;
+      },
+    });
+    const suite = singleStep(strategy);
+    const record = await evaluateSuite(suite, {
+      maxConcurrency: 1,
+      pauseSignal: controller.signal,
+    });
+    const { results } = await resume(suite, record);
+    expect(results).toHaveLength(1);
+    expect(results[0].cost).toBe(0.5);
+    // An omitted incurredCost means the full cost was incurred, so either
+    // representation must total $0.50, not the last response's $0.25.
+    expect(results[0].response?.incurredCost ?? results[0].cost).toBe(0.5);
+    expect(target.callApi).toHaveBeenCalledTimes(2);
   });
 
   it('leaves a retried call resumable when CLI pause interrupts its next attempt', async () => {
