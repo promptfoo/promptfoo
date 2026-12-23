@@ -224,3 +224,29 @@ it('lets explicit redactions override token counters', () => {
     ),
   ).toEqual({ 'prompt.tokens': '[REDACTED]', 'gen_ai.usage.input_tokens': '[REDACTED]' });
 });
+
+it('masks URL credentials before truncating span attributes and preserves safe values', () => {
+  const query = 'token=private&region=us';
+  const safeQuery = 'token=%5BREDACTED%5D&region=us';
+  const url = 'https://user:pass@example.org/path?' + query;
+  const safeUrl = 'https://***:***@example.org/path?' + safeQuery;
+  expect(
+    sanitizeTraceAttributes({
+      'url.full': url,
+      'url.query': query,
+      'url.fragment': query,
+      'url.original': 'https://example.org/%2f?label=a%20b',
+      'http.target': '/path?token=' + 'x'.repeat(500),
+      nested: { 'HTTP.URL': [url] },
+      query: 'unchanged',
+    }),
+  ).toEqual({
+    'url.full': safeUrl,
+    'url.query': safeQuery,
+    'url.fragment': safeQuery,
+    'url.original': 'https://example.org/%2f?label=a%20b',
+    'http.target': '/path?token=%5BREDACTED%5D',
+    nested: { 'HTTP.URL': [safeUrl] },
+    query: 'unchanged',
+  });
+});
