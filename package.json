@@ -76,7 +76,7 @@
     "modelAuditSchema:generate": "python3 scripts/generate_modelaudit_schema.py && npx @biomejs/biome format --write site/static/schemas/modelaudit site/static/examples/modelaudit",
     "dev:app": "npm run dev --prefix src/app",
     "storybook": "npm run storybook --prefix src/app",
-    "dev:server": "tsx watch src/server/index.ts",
+    "dev:server": "node scripts/devServer.ts",
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:app\"",
     "f": "node scripts/styleChangedFiles.ts format",
     "format:check": "npx @biomejs/biome check && prettier --check '**/*.{css,scss,html,md,mdc,mdx,yaml,yml}'",
