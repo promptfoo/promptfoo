@@ -1,8 +1,12 @@
 import { renderToString } from 'react-dom/server';
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
+import { loadYaml } from '../utils/yaml';
 import Home from './index';
 import styles from './index.module.css';
 
@@ -90,9 +94,6 @@ it('offers the open-source quickstart and a shared setup dialog without changing
     'id',
     'invoice-example',
   );
-  const file = screen.getByRole('link', { name: 'invoice-access.yaml' });
-  expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
-  expect(file).toHaveAttribute('download', 'invoice-access.yaml');
 
   const setup = screen.getByText('OpenAI-hosted Promptfoo').closest('dialog')!;
   setup.showModal = vi.fn();
@@ -122,6 +123,21 @@ it('separates legacy guardrails from the hosted offer and links the worked examp
   );
   fireEvent.click(screen.getByRole('button', { name: /For CISOs/ }));
   expect(screen.getByText(/Which failures would stop this release/)).toBeVisible();
+});
+
+it('ships the local, key-free eval described in the walkthrough', () => {
+  render(<Home />);
+  const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
+  expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
+  expect(file.download).toBe('invoice-access.yaml');
+
+  const asset = path.join(__dirname, '../../static', file.pathname);
+  expect(loadYaml(readFileSync(asset, 'utf8'))).toMatchObject({
+    providers: ['echo'],
+    sharing: false,
+    prompts: [{ label: 'Before the fix' }, { label: 'After the fix' }],
+    tests: [{ vars: { invoice: 'INV-101' } }, { vars: { invoice: 'INV-102' } }],
+  });
 });
 
 it('copies the invoice command and selects it for manual copy if clipboard access fails', async () => {
