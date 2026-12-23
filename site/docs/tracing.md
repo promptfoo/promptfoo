@@ -266,6 +266,8 @@ Use trajectory assertions when your spans identify tools, commands, searches, re
 
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
 
+For [`trajectory:goal-success`](/docs/configuration/expected-outputs/model-graded/#trajectorygoal-success), `omittedCount` counts the compacted steps left out of the judge's summary. If the omitted range contains OpenTelemetry `ERROR` spans, `omittedErrorCount` counts each failed attempt, including repeated attempts, and `firstOmittedErrorIndex` gives the first failure's one-based position in the original trajectory.
+
 Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.
 
 For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`.
