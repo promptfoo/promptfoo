@@ -31,6 +31,7 @@ type ServerOptions = {
   status?: 200 | 400 | 401;
   errorPayload?: unknown;
   failStreamAt?: number;
+  stallStream?: boolean;
   /** One stop reason per response, so a `pause_turn` first response makes the turn resume. */
   stopReasons?: string[];
 };
@@ -77,6 +78,7 @@ async function createMessagesServer({
   status = 200,
   errorPayload,
   failStreamAt,
+  stallStream,
   stopReasons = ['end_turn'],
 }: ServerOptions) {
   const requests: {
@@ -123,6 +125,13 @@ async function createMessagesServer({
     const stopReason = stopReasons[Math.min(requests.length, stopReasons.length) - 1];
     if (body.stream) {
       response.writeHead(200, { 'content-type': 'text/event-stream', 'request-id': requestId });
+      if (stallStream) {
+        response.write('event: ping\ndata: {"type":"ping"}\n\n');
+        // Bound the fixture even if the SDK stops enforcing the timeout.
+        const fallback = setTimeout(() => response.end(streamPayload(stopReason)), 2_000);
+        response.on('close', () => clearTimeout(fallback));
+        return;
+      }
       response.end(
         failStreamAt === requests.length
           ? 'event: ping\ndata: {"type":"ping"}\n\n'
@@ -447,8 +456,38 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests[0].traceparent).toBe(traceparentOf(chatSpan!.spanContext()));
   });
 
+  it('ends a silent stream after the configured idle timeout without retrying', async () => {
+    const { requests, result } = await callProvider(
+      { stream: true, streamIdleTimeout: 100 },
+      { stallStream: true },
+    );
+    expect(result.error).toContain('streamIdleTimeout');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body).not.toHaveProperty('streamIdleTimeout');
+  });
+
+  it('disables the SDK idle timer when explicitly set to null', async () => {
+    const { provider, requests, result } = await callProvider({
+      stream: true,
+      streamIdleTimeout: null,
+    });
+    expect(provider.anthropic.streamIdleTimeout).toBeNull();
+    expect(result.output).toBe('pong');
+    expect(requests[0].body).not.toHaveProperty('streamIdleTimeout');
+  });
+
+  it('rejects a stream idle timeout that would overflow a Node timer', () => {
+    expect(
+      () =>
+        new AnthropicMessagesProvider('claude-sonnet-4-6', {
+          config: { apiKey: 'local-qa-key', streamIdleTimeout: 2_147_483_648 },
+        }),
+    ).toThrow('streamIdleTimeout');
+  });
+
   it('sends trace context and records the request ID for streamed responses', async () => {
-    const { chatSpan, requests, result, spans } = await callProvider({ stream: true });
+    const { chatSpan, provider, requests, result, spans } = await callProvider({ stream: true });
+    expect(provider.anthropic.streamIdleTimeout).toBe(300_000);
 
     expect(requests).toMatchObject([{ body: { stream: true } }]);
     expect(result).toMatchObject({ output: 'pong', tokenUsage: { prompt: 3, completion: 1 } });

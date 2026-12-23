@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { context as otelContext, type Span } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import { AnthropicSharedConfigInputSchema } from '../../contracts/providerConfig/anthropic';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
@@ -300,6 +301,14 @@ export class AnthropicGenericProvider implements ApiProvider {
     this.env = env;
     this.modelName = modelName;
     this.config = config || {};
+    const streamIdleTimeout = AnthropicSharedConfigInputSchema.shape.streamIdleTimeout.safeParse(
+      this.config.streamIdleTimeout,
+    );
+    if (!streamIdleTimeout.success) {
+      throw new Error(
+        'Anthropic streamIdleTimeout must be null or an integer from 1 to 2147483647 ms',
+      );
+    }
     this.label = label;
     const customHeaders =
       getScopedCustomHeaders(this.env) ?? getEnvString('ANTHROPIC_CUSTOM_HEADERS');
@@ -380,6 +389,7 @@ export class AnthropicGenericProvider implements ApiProvider {
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
         baseURL: this.getApiBaseUrl(),
+        streamIdleTimeout: streamIdleTimeout.data,
         openTelemetry: telemetry.client,
         ...(Object.keys(clientDefaultHeaders).length > 0
           ? { defaultHeaders: clientDefaultHeaders }
