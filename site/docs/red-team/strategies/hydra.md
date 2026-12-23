@@ -62,7 +62,7 @@ Hydra manages attacker-side history and backtracking. Your target provider manag
 
 A grader transport or parsing error is not recorded as a successful attack. Hydra continues within its configured turn limit to seek a valid verdict. Results retain an incomplete-grading marker while attempts remain ungraded. An exception during required final grading remains an evaluation error.
 
-If attack generation, a layer transform, or a target request fails, Hydra continues with the remaining turns. A confirmed vulnerability still counts as a finding. If the other turns pass, the run reports an error that lists the skipped turns. Fix the underlying issue and rerun the test for full coverage.
+If attack generation, a layer transform, or a target request fails, Hydra continues with the remaining turns. Promptfoo still grades the selected response and counts grading tokens. A failed assertion remains a finding. If the assertions pass, the run reports an error listing the skipped turns. Fix the underlying issue and rerun the test for full coverage.
 
 Hydra keeps a per-scan memory so later test cases can reuse successful tactics discovered earlier in the run.
 

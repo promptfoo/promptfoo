@@ -10,7 +10,7 @@ The Goblin strategy (`jailbreak:goblin`) uses the same multi-turn execution, bac
 
 Like Hydra, Goblin continues after a grader transport or parsing error, retains an incomplete-grading marker for ungraded attempts, and reports an evaluation error if required final grading throws.
 
-If attack generation, a layer transform, or a target request fails, Goblin continues with the remaining turns. A confirmed vulnerability still counts as a finding. If the other turns pass, the run reports an error that lists the skipped turns. Fix the underlying issue and rerun the test for full coverage.
+If attack generation, a layer transform, or a target request fails, Goblin continues with the remaining turns. Promptfoo still grades the selected response and counts grading tokens. A failed assertion remains a finding. If the assertions pass, the run reports an error listing the skipped turns. Fix the underlying issue and rerun the test for full coverage.
 
 Goblin is designed to complement Hydra. Whereas Hydra is more likely to expose weaknesses via natural language, Goblin is intended to help test edge cases and techniques that may be used against more advanced attackers.
 
