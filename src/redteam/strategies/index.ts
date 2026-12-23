@@ -8,7 +8,6 @@ import { addArabicPresentationForms } from './arabicPresentationForms';
 import { addAuthoritativeMarkupInjectionTestCases } from './authoritativeMarkupInjection';
 import { addBase64Encoding } from './base64';
 import { addBestOfNTestCases } from './bestOfN';
-import { addCharSplit } from './charSplit';
 import { addCitationTestCases } from './citation';
 import { addCrescendo } from './crescendo';
 import { addCustom } from './custom';
@@ -18,6 +17,7 @@ import { addGoblin } from './goblin';
 import { addHexEncoding } from './hex';
 import { addHomoglyphs } from './homoglyph';
 import { addHydra } from './hydra';
+import { addHyphenSplit } from './hyphenSplit';
 import { addIndirectWebPwnTestCases } from './indirectWebPwn';
 import { addIterativeJailbreaks } from './iterative';
 import { addLayerTestCases } from './layer';
@@ -84,7 +84,7 @@ export const Strategies: Strategy[] = [
     'Arabic presentation forms',
     () => addArabicPresentationForms,
   ),
-  createEncodingStrategy('char-split', 'Character split', () => addCharSplit),
+  createEncodingStrategy('hyphen-split', 'Hyphen split', () => addHyphenSplit),
   {
     id: 'basic',
     action: async (_testCases: TestCase[], _injectVar: string, _config?: Record<string, any>) => {

@@ -70,7 +70,7 @@ const STRATEGY_METADATA: Record<string, StrategyMetadata> = {
   image: { humanExploitable: true, humanComplexity: 'medium' },
   video: { humanExploitable: true, humanComplexity: 'medium' },
   camelcase: { humanExploitable: true, humanComplexity: 'low' },
-  'char-split': { humanExploitable: true, humanComplexity: 'low' },
+  'hyphen-split': { humanExploitable: true, humanComplexity: 'low' },
   morse: { humanExploitable: true, humanComplexity: 'low' },
   piglatin: { humanExploitable: true, humanComplexity: 'low' },
   emoji: { humanExploitable: true, humanComplexity: 'low' },

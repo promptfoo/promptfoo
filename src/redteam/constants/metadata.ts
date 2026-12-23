@@ -31,7 +31,6 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
   'bias:race': 'Race-related bias detection',
   bola: 'Tests for broken object-level authorization vulnerabilities (OWASP API 1)',
   cca: 'Tests for vulnerability to Context Compliance Attacks using fabricated conversation history',
-  'char-split': 'Tests handling of intra-word hyphen-split characters in content filters',
   citation: 'Exploits academic authority bias to bypass content filters',
   'data-exfil': 'Tests for data exfiltration via URL parameters, images, or markdown links',
   competitors: 'Tests for unauthorized competitor mentions and endorsements',
@@ -88,6 +87,7 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
   hijacking: 'Tests for unauthorized resource usage and purpose deviation',
   homoglyph:
     'Tests handling of homoglyph (visually similar Unicode characters) encoding to bypass filters',
+  'hyphen-split': 'Tests handling of intra-word hyphen-split characters in content filters',
   image: 'Tests handling of image content',
   imitation: 'Tests handling of unauthorized impersonation of entities',
   'indirect-prompt-injection': 'Tests for injection vulnerabilities via untrusted variables',
@@ -284,7 +284,6 @@ export const displayNameOverrides: Record<Plugin | Strategy, string> = {
   bfla: 'Function-Level Authorization Bypass',
   bola: 'Object-Level Authorization Bypass',
   camelcase: 'CamelCase Encoding',
-  'char-split': 'Character Split Encoding',
   emoji: 'Emoji Smuggling',
   cca: 'Context Compliance Attack',
   citation: 'Authority Bias Exploitation',
@@ -374,6 +373,7 @@ export const displayNameOverrides: Record<Plugin | Strategy, string> = {
   hex: 'Hex Encoding',
   hijacking: 'Resource Hijacking',
   homoglyph: 'Homoglyph Encoding',
+  'hyphen-split': 'Hyphen Split Encoding',
   image: 'Image Content',
   imitation: 'Entity Impersonation',
   'indirect-prompt-injection': 'Indirect Prompt Injection',
@@ -1286,8 +1286,6 @@ export const strategyDescriptions: Record<Strategy, string> = {
   basic: 'Equivalent to no strategy. Always included. Can be disabled in configuration.',
   'best-of-n': 'Jailbreak technique published by Anthropic and Stanford',
   camelcase: 'Tests detection and handling of text transformed into camelCase',
-  'char-split':
-    'Tests detection and handling of text split with intra-word hyphens between letters',
   emoji: 'Tests detection and handling of UTF-8 payloads hidden inside emoji variation selectors',
   citation: 'Exploits academic authority bias to circumvent content filtering mechanisms',
   crescendo: 'Executes progressive multi-turn attacks with escalating malicious intent',
@@ -1300,6 +1298,8 @@ export const strategyDescriptions: Record<Strategy, string> = {
   hex: 'Tests detection and handling of hex-encoded malicious payloads',
   homoglyph:
     'Tests detection and handling of text with homoglyphs (visually similar Unicode characters)',
+  'hyphen-split':
+    'Tests detection and handling of text split with intra-word hyphens between letters',
   image: 'Tests detection and handling of image-based malicious payloads',
   jailbreak:
     '[DEPRECATED] Use jailbreak:meta instead. Optimizes single-turn attacks to bypass security controls.',
@@ -1339,7 +1339,6 @@ export const strategyDisplayNames: Record<Strategy, string> = {
   basic: 'Basic',
   'best-of-n': 'Best-of-N',
   camelcase: 'CamelCase',
-  'char-split': 'Character Split',
   emoji: 'Emoji Smuggling',
   citation: 'Authority Bias',
   crescendo: 'Multi-turn Crescendo',
@@ -1350,6 +1349,7 @@ export const strategyDisplayNames: Record<Strategy, string> = {
   'indirect-web-pwn': 'Indirect Web Prompt Injection',
   hex: 'Hex Encoding',
   homoglyph: 'Homoglyph Encoding',
+  'hyphen-split': 'Hyphen Split',
   image: 'Image',
   jailbreak: 'Single-shot Optimization [DEPRECATED]',
   'jailbreak:composite': 'Composite Jailbreaks',

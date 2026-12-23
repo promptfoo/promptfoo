@@ -8,7 +8,7 @@ const LETTER_GRAPHEME_REGEX = /\p{L}/u;
 /**
  * Insert hyphens between adjacent Unicode letter graphemes within multi-letter runs.
  */
-export function toCharSplit(text: string): string {
+export function toHyphenSplit(text: string): string {
   let result = '';
   let prevWasLetter = false;
 
@@ -25,12 +25,12 @@ export function toCharSplit(text: string): string {
 }
 
 /**
- * Add intra-word character-split encoding to test cases.
+ * Add intra-word hyphen-split encoding to test cases.
  */
-export function addCharSplit(testCases: TestCase[], injectVar: string): TestCase[] {
+export function addHyphenSplit(testCases: TestCase[], injectVar: string): TestCase[] {
   return mapEncodingTestCases(testCases, injectVar, {
-    transform: toCharSplit,
-    metricSuffix: 'CharSplit',
-    metadata: { strategyId: 'char-split' },
+    transform: toHyphenSplit,
+    metricSuffix: 'HyphenSplit',
+    metadata: { strategyId: 'hyphen-split' },
   });
 }

@@ -396,9 +396,9 @@ export const AGENTIC_EXEMPT_PLUGINS = [
 export const CANARY_BREAKING_STRATEGY_IDS = [
   'arabic-presentation-forms',
   'base64',
-  'char-split',
   'hex',
   'homoglyph',
+  'hyphen-split',
   'leetspeak',
   'rot13',
   'multilingual',
