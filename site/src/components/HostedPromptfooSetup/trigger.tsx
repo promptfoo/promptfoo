@@ -38,7 +38,13 @@ export function ContactNavbarItem(props: ContactProps) {
         props.className,
         'header-setup-link',
       )}
-      onClick={props.onClick}
+      onClick={() => {
+        props.onClick?.();
+        if (props.mobile) {
+          // showModal restores focus here when the sidebar button is no longer visible.
+          document.querySelector<HTMLButtonElement>('.navbar__toggle')?.focus();
+        }
+      }}
     />
   );
   return props.mobile ? <li className="menu__list-item">{button}</li> : button;

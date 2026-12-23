@@ -15,9 +15,12 @@ it('keeps the normal contact link outside the homepage', () => {
 
 it('closes the mobile menu and opens hosted setup on the homepage', () => {
   const closeMenu = vi.fn();
-  const showSetup = vi.fn();
+  const showSetup = vi.fn(() => expect(screen.getByRole('button', { name: 'Menu' })).toHaveFocus());
   render(
     <OpenHostedSetup.Provider value={showSetup}>
+      <button className="navbar__toggle" type="button">
+        Menu
+      </button>
       <ul>
         <ContactNavbarItem {...contact} mobile onClick={closeMenu} />
       </ul>

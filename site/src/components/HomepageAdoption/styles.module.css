@@ -6,7 +6,7 @@
   width: 95%;
   max-width: 1120px;
   margin: 0 auto 18px;
-  padding: 20px 0 18px;
+  padding: 14px 0 18px;
   border-block: 1px solid var(--line);
   line-height: 1.5;
 }
@@ -22,6 +22,18 @@
 
 .usage {
   padding: 0 6.9% 0 1.1%;
+}
+
+.usage h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+}
+
+.label span {
+  display: inline-block;
 }
 
 .label {
@@ -41,9 +53,9 @@
 
 .metrics {
   display: grid;
-  grid-template-columns: 1fr 1fr 0.74fr;
+  grid-template-columns: 0.82fr 1fr 1fr;
   gap: 18px;
-  margin-top: 12px;
+  margin-top: 8px;
   color: var(--muted);
   font-size: 15px;
   letter-spacing: -0.025em;
@@ -86,6 +98,7 @@
 
 .how {
   flex-shrink: 0;
+  min-height: 28px;
   padding: 0;
   border: none;
   background: none;
@@ -101,25 +114,16 @@
 
 .companies {
   gap: clamp(14px, 1.9vw, 29px);
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 .companies h2 {
   margin: 0;
+  text-wrap: balance;
   font-size: clamp(21px, 1.95vw, 26px);
   font-weight: 735;
   line-height: 1.17;
   letter-spacing: -0.041em;
-}
-
-.companies p {
-  max-width: 308px;
-  margin: 7px 0 0;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.45;
-  letter-spacing: -0.018em;
-  text-wrap: pretty;
 }
 
 .dots {
@@ -130,35 +134,13 @@
   aspect-ratio: 1;
 }
 
-.dots span,
-.legend span::before {
+.dots span {
   border-radius: 50%;
   background: var(--dot, #e1e3e4);
 }
 
-.repeat {
-  --dot: var(--pf-red-dark);
-}
-
-.match {
-  --dot: #ec9e88;
-}
-
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  margin: 13px 0 8px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.legend span::before {
-  content: '';
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 6px;
+.dots .active {
+  background: var(--pf-red-dark);
 }
 
 @media (max-width: 1130px) {
@@ -191,10 +173,6 @@
     flex-basis: clamp(75px, 9vw, 98px);
     gap: 3px;
   }
-
-  .companies p {
-    font-size: 13px;
-  }
 }
 
 @media (max-width: 900px) {
@@ -226,10 +204,6 @@
     padding: 18px 0 0;
     border-left: none;
     border-top: 1px solid var(--line);
-  }
-
-  .companies p {
-    max-width: 420px;
   }
 
   .companies h2 {

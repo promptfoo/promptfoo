@@ -73,3 +73,10 @@ p.hint {
     font-size: 14px;
   }
 }
+
+@media (max-height: 350px) {
+  .message {
+    min-height: 0;
+    max-height: 36dvh;
+  }
+}

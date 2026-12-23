@@ -33,6 +33,8 @@
 }
 
 .content {
+  /* Keep keyboard focus clear of the 52px sticky header. */
+  scroll-padding-block: 56px 4px;
   padding: 0 var(--gutter) 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -40,6 +42,7 @@
 
 .header,
 .actions {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -109,6 +112,11 @@
   color: white;
 }
 
+.content a {
+  color: var(--dialog-accent);
+  text-decoration: underline;
+}
+
 .content p + p {
   margin-top: 10px;
 }
@@ -118,5 +126,15 @@
 @media (max-width: 500px) {
   .actions {
     font-size: 13px;
+  }
+}
+
+@media (max-height: 350px) {
+  .header {
+    position: static;
+  }
+
+  .content {
+    scroll-padding-block: 4px;
   }
 }
