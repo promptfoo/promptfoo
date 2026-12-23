@@ -103,6 +103,7 @@ import {
   resolveAssertionFileUrl,
   resolveJavaScriptFileFunction,
 } from './utils';
+import { rejectNestedComparison } from './validateAssertions';
 import { handleWebhook } from './webhook';
 import { handleWordCount } from './wordCount';
 import { handleIsXml } from './xml';
@@ -784,6 +785,9 @@ export async function runAssertions({
   }[] = test.assert
     .map((assertion, i) => {
       if (assertion.type === 'assert-set') {
+        assertion.assert.forEach((subAssert, j) =>
+          rejectNestedComparison(subAssert, `assert[${i}].assert[${j}]`),
+        );
         const subAssertResult = new AssertionsResult({
           threshold: assertion.threshold,
           parentAssertionSet: {
