@@ -63,7 +63,7 @@ Standard ASCII characters are converted to their Morse code equivalents:
 
 - Letters are converted to sequences of dots (.) and dashes (-)
 - Spaces between words are replaced with forward slashes (/)
-- Characters without a Morse code equivalent remain unchanged
+- Characters without a Morse code equivalent remain unchanged, including emoji and other characters outside the Basic Multilingual Plane (for example, "hi 👋" becomes `.... .. / 👋`)
 
 For example, "Hello World" becomes:
 
