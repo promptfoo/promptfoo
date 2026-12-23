@@ -16,7 +16,7 @@ vi.mock('socket.io-client', async (importOriginal) => {
 function connect() {
   const socket = Object.assign(new EventEmitter(), {
     io: Object.assign(new EventEmitter(), { reconnection: vi.fn() }),
-    close: vi.fn(),
+    disconnect: vi.fn(),
     connected: false,
     id: 'socket-1',
   });
@@ -96,6 +96,40 @@ describe('createAgentClient', () => {
     await vi.waitFor(() => expect(server.clients.size).toBe(0));
   });
 
+  it('closes stalled WebSockets on both retry timeout and disconnect', async () => {
+    const { server, origin } = await websocketPeer();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = createAgentClient({ agent: 'scanner', host: origin, auth: { apiKey: 'test' } });
+    const [first] = await once(server, 'connection');
+    first.send('0{"sid":"first","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
+    await once(first, 'message'); // Socket.IO connect
+    first.send('40{"sid":"scanner"}');
+    await once(first, 'message'); // agent:join
+    const client = await pending;
+    client.socket.io.randomizationFactor(0).reconnectionDelayMax(500).timeout(1000);
+
+    const stallRetry = async () => {
+      vi.advanceTimersByTime(500);
+      const [peer] = await once(server, 'connection');
+      peer.ping();
+      await once(peer, 'pong');
+    };
+    try {
+      const disconnected = new Promise<void>((resolve) => {
+        client.socket.once('disconnect', () => resolve());
+      });
+      first.close();
+      await disconnected;
+      await stallRetry();
+      vi.advanceTimersByTime(1000);
+      await stallRetry();
+    } finally {
+      client.disconnect();
+    }
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(server.clients.size).toBe(0));
+  });
+
   it('rejects malformed compression before sending credentials', async () => {
     const { server, origin } = await websocketPeer();
     const message = vi.fn();
@@ -135,7 +169,7 @@ describe('createAgentClient', () => {
     socket.connected = false;
     socket.emit('disconnect', 'transport close');
     socket.emit('connect_error', new Error('Server unavailable'));
-    expect(socket.close).not.toHaveBeenCalled();
+    expect(socket.disconnect).not.toHaveBeenCalled();
     socket.id = 'socket-2';
     socket.connected = true;
     socket.emit('connect');
@@ -158,16 +192,16 @@ describe('createAgentClient', () => {
     const { socket, pending } = connect();
     socket.emit('connect_error', new Error('Auth failed'));
     await expect(pending).rejects.toThrow('Failed to connect to server: Auth failed');
-    expect(socket.close).toHaveBeenCalled();
+    expect(socket.disconnect).toHaveBeenCalled();
   });
 
   it('closes an unconnected socket at the requested deadline', async () => {
     vi.useFakeTimers();
     const { socket, pending } = connect();
     vi.advanceTimersByTime(499);
-    expect(socket.close).not.toHaveBeenCalled();
+    expect(socket.disconnect).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     await expect(pending).rejects.toThrow('Connection timeout after 500ms');
-    expect(socket.close).toHaveBeenCalled();
+    expect(socket.disconnect).toHaveBeenCalled();
   });
 });

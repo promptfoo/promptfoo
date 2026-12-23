@@ -120,16 +120,23 @@ export async function createAgentClient<
   return new Promise<AgentClient<TStartSchema, TCompleteSchema>>((resolve, reject) => {
     let settled = false;
 
+    // Engine.IO can defer closing until the handshake completes, even if the peer stays silent.
+    const openingTransport = () => {
+      const { engine } = socket.io;
+      return engine?.readyState === 'opening' ? engine.transport : undefined;
+    };
+
+    const disconnect = () => {
+      const transport = openingTransport();
+      socket.disconnect();
+      transport?.close();
+    };
+
     const cleanup = () => {
       clearTimeout(timeoutId);
       socket.io.reconnection(false);
       socket.removeAllListeners();
-
-      // Engine.IO can defer closing until the handshake completes, even if the peer stays silent.
-      const { engine } = socket.io;
-      const openingTransport = engine?.readyState === 'opening' ? engine.transport : undefined;
-      socket.close();
-      openingTransport?.close();
+      disconnect();
     };
 
     const socket = io(host, {
@@ -186,16 +193,15 @@ export async function createAgentClient<
           socket.emit(event, ...args);
         },
 
-        disconnect(): void {
-          socket.disconnect();
-        },
-
+        disconnect,
         socket,
       });
     });
 
     socket.on('connect_error', (error) => {
       if (settled) {
+        // Release just this attempt. The manager must stay active for the next retry.
+        openingTransport()?.close();
         return;
       }
       settled = true;
