@@ -649,28 +649,33 @@ function stringifyContentPart(part: unknown): string {
   return JSON.stringify(part) ?? String(part);
 }
 
-function appendMediaToChatPrompt(
-  renderedPrompt: string,
-  mediaParts: MultimodalPromptPart[],
-  format: MultimodalPromptFormat,
-): string {
-  let parsed: ChatMessageLike[] | undefined;
-  const trimmedPrompt = renderedPrompt.trim();
-  if (trimmedPrompt.startsWith('- role:')) {
+function parseStructuredPrompt(renderedPrompt: string): unknown {
+  const trimmed = renderedPrompt.trimStart();
+  if (trimmed.startsWith('- role:')) {
     try {
-      parsed = loadYaml(renderedPrompt) as ChatMessageLike[] | undefined;
+      return loadYaml(renderedPrompt);
     } catch (err) {
       throw new Error(
         `Chat Completion prompt is not a valid YAML string: ${err}\n\n${renderedPrompt}`,
       );
     }
-  } else {
+  }
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
-      parsed = JSON.parse(renderedPrompt);
+      return JSON.parse(renderedPrompt);
     } catch {
-      // Non-JSON prompts are still valid text prompts. Wrap them below.
+      // A text prompt may start with a bracket or brace.
     }
   }
+  return undefined;
+}
+
+function appendMediaToChatPrompt(
+  renderedPrompt: string,
+  mediaParts: MultimodalPromptPart[],
+  format: MultimodalPromptFormat,
+): string {
+  const parsed = parseStructuredPrompt(renderedPrompt);
   if (isChatMessageArray(parsed)) {
     const messages = parsed.map((message) => ({ ...message }));
     const userMessageIndex = messages.map((message) => message.role).lastIndexOf('user');
@@ -889,16 +894,39 @@ function parseBinaryRubricVerdict(output: unknown): { pass: boolean; reason: str
 }
 
 function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): string {
-  const trimmedPrompt = prompt.trimStart();
-  if (trimmedPrompt.startsWith('[') || trimmedPrompt.startsWith('- role:')) {
-    const format = getMultimodalPromptFormat(provider);
-    return appendMediaToChatPrompt(
-      prompt,
-      [buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format)],
-      format,
-    );
+  const append = (text: string) => `${text}\n\n${BINARY_RUBRIC_INSTRUCTIONS}`;
+  const parsed = parseStructuredPrompt(prompt);
+  if (isChatMessageArray(parsed)) {
+    const index = parsed.map((message) => message.role).lastIndexOf('user');
+    if (index < 0) {
+      parsed.push({ role: 'user', content: BINARY_RUBRIC_INSTRUCTIONS });
+    } else {
+      const user = parsed[index];
+      const { content } = user;
+      if (typeof content === 'string') {
+        parsed[index] = { ...user, content: append(content) };
+      } else {
+        const format = getMultimodalPromptFormat(provider);
+        parsed[index] = {
+          ...user,
+          content: appendMediaToContent(
+            content,
+            [buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format)],
+            format,
+          ),
+        };
+      }
+    }
+    return JSON.stringify(parsed);
   }
-  return `${prompt}\n\n${BINARY_RUBRIC_INSTRUCTIONS}`;
+  if (parsed && typeof parsed === 'object') {
+    if ('message' in parsed && typeof parsed.message === 'string') {
+      return JSON.stringify({ ...parsed, message: append(parsed.message) });
+    }
+    // Leave unrecognized provider envelopes intact rather than emitting invalid JSON.
+    return prompt;
+  }
+  return append(prompt);
 }
 
 type RubricVerdict =

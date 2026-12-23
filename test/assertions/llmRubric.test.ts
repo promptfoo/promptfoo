@@ -247,6 +247,41 @@ describe('llm-rubric assertions', () => {
       });
     });
 
+    it.each([
+      JSON.stringify([{ role: 'user', content: 'Check {{output}}' }]),
+      '- role: user\n  content: Check {{output}}',
+    ])('keeps text-only chat content as a string for %s', async (rubricPrompt) => {
+      const provider = createMockProvider({ response: accepted });
+      await grade({ ...direct, rubricPrompt }, provider);
+      const [message] = JSON.parse(provider.callApi.mock.calls[0][0]);
+      expect(message.content).toEqual(expect.stringContaining('Check A robin'));
+      expect(message.content).toContain('Return exactly one JSON object');
+    });
+
+    it('retains the native message envelope and grounding options', async () => {
+      const provider = createMockProvider({ response: accepted });
+      const request = {
+        message: 'Check {{output}}',
+        preamble: 'Evaluate the answer',
+        chat_history: [{ role: 'USER', message: 'Name a bird' }],
+        connectors: [{ id: 'search' }],
+      };
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      const prompt = JSON.parse(provider.callApi.mock.calls[0][0]);
+      expect(prompt).toEqual({ ...request, message: expect.stringContaining('Check A robin') });
+      expect(prompt.message).toContain('Return exactly one JSON object');
+    });
+
+    it('keeps a provider-specific request without a message field valid', async () => {
+      const provider = createMockProvider({ response: accepted });
+      const request = { input: 'Check {{output}}', options: { temperature: 0 } };
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual({
+        ...request,
+        input: 'Check A robin',
+      });
+    });
+
     it('preserves custom text and chat prompt instructions', async () => {
       const provider = createMockProvider({ response: accepted });
       await grade({ ...direct, rubricPrompt: 'Grade {{output}}' }, provider);
