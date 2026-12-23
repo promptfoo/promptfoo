@@ -167,7 +167,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | top_p           | -                     | Controls nucleus sampling. Mutually exclusive with `temperature`.                                                                                                                     |
 | top_k           | -                     | Only sample from the top K options for each subsequent token                                                                                                                          |
 | stop_sequences  | -                     | Array of strings that will stop generation when encountered                                                                                                                           |
-| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333)                                                                                                                                |
+| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333). Set `streamIdleTimeout` to control how long the SDK waits between chunks.                                                     |
 | tools           | -                     | An array of tool or function definitions for the model to call                                                                                                                        |
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
@@ -966,6 +966,8 @@ Sometimes Claude's internal reasoning may be flagged by safety systems. When thi
 Redacted thinking blocks are automatically decrypted when passed back to the API, allowing Claude to maintain context without compromising safety guardrails.
 
 #### Extended Output with Thinking
+
+By default, the Anthropic SDK ends a stream after five minutes without data. Each chunk, including a heartbeat, resets the timer. Set `streamIdleTimeout` in the provider config to a positive integer in milliseconds or `null` to disable the SDK timer. Node's `fetch` and any proxies can still time out independently.
 
 For longer responses, raise `max_tokens` and enable streaming:
 
