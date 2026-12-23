@@ -2,7 +2,7 @@ import os from 'os';
 import path from 'path';
 
 import dedent from 'dedent';
-import { getEnvString, getProviderEnvString } from '../envars';
+import { getEnvString, getProcessEnv, getProviderEnvString, throngRootAtStartup } from '../envars';
 import { getExplicitProviderEnv, setExplicitProviderEnv } from '../envOverrides';
 import { importModule } from '../esm';
 import logger from '../logger';
@@ -433,6 +433,32 @@ export const providerMap: ProviderFactory[] = [
       _context: LoadApiProviderContext,
     ) => {
       return new A2AProvider(providerPath, providerOptions);
+    },
+  },
+  {
+    test: (providerPath: string) => providerPath === 'throng' || providerPath.startsWith('throng:'),
+    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+      const { ThrongProvider } = await import('./throng');
+      return new ThrongProvider(
+        providerPath,
+        throngRootAtStartup,
+        () => {
+          // Only carry Ollama settings from the eval into the child processes.
+          // Checkout consent and executable lookup must stay under operator control.
+          const env: NodeJS.ProcessEnv = {
+            ...getProcessEnv(),
+            PROMPTFOO_THRONG_ROOT: throngRootAtStartup,
+          };
+          for (const key of ['OLLAMA_HOST', 'THRONG_OLLAMA_THINK'] as const) {
+            const value = getProviderEnvString(providerOptions.env, key) ?? getEnvString(key);
+            if (value !== undefined) {
+              env[key] = value;
+            }
+          }
+          return env;
+        },
+        providerOptions.id,
+      );
     },
   },
   createScriptBasedProviderFactory('exec', null, ScriptCompletionProvider),
