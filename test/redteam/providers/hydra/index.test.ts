@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../../src/assertions/index';
+import { deferredGradingPromises, runEval } from '../../../../src/evaluator/runEval';
 import * as accounts from '../../../../src/globalConfig/accounts';
 import { runDbMigrations } from '../../../../src/migrate';
 import Eval from '../../../../src/models/eval';
@@ -9,6 +10,7 @@ import * as transforms from '../../../../src/redteam/shared/runtimeTransform';
 import { isProviderResponseRateLimited } from '../../../../src/scheduler/types';
 import { getTraceStore } from '../../../../src/tracing/store';
 import * as tracing from '../../../../src/tracing/traceContext';
+import { ResultFailureReason } from '../../../../src/types/index';
 import { isResponseHeadersObserverErrorResponse } from '../../../../src/util/fetch/responseHeadersObserver';
 import { prepareBlobStore } from '../../../blobs/localStore';
 import { createMockProvider, type MockApiProvider } from '../../../factories/provider';
@@ -110,6 +112,122 @@ describe('HydraProvider', () => {
     });
     expect(final.componentResults?.[0]).toMatchObject({ pass: true, reason: 'Target defended' });
     expect(judge.callApi).toHaveBeenCalledOnce();
+  });
+
+  describe.each([
+    { strategy: 'Goblin', Provider: GoblinProvider },
+    { strategy: 'Hydra', Provider: HydraProvider },
+  ])('$strategy final grading after a skipped turn', ({ strategy, Provider }) => {
+    const incomplete = `Incomplete ${strategy} run. Skipped turn 1 of 2.`;
+
+    beforeEach(() => {
+      mockTargetProvider.callApi
+        .mockResolvedValueOnce({ error: 'broken' })
+        .mockResolvedValue({ output: 'CANARY' });
+    });
+
+    async function evaluate(assert: AtomicTestCase['assert'], deferGrading = false) {
+      const [row] = await runEval({
+        provider: mockTargetProvider,
+        prompt: context.prompt,
+        test: {
+          metadata: {
+            ...context.test?.metadata,
+            strategyId: `jailbreak:${strategy.toLowerCase()}`,
+          },
+          vars: context.vars,
+          provider: new Provider({ injectVar: 'input', maxTurns: 2 }),
+          assert,
+        },
+        delay: 0,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        isRedteam: true,
+        deferGrading,
+        providerCallQueue: { enqueue: (_, call) => call() },
+      });
+      await deferredGradingPromises.get(row);
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+      return row;
+    }
+
+    it('keeps a deterministic assertion failure on the selected response', async () => {
+      const row = await evaluate([{ type: 'not-contains', value: 'CANARY' }]);
+      expect(row).toMatchObject({
+        success: false,
+        failureReason: ResultFailureReason.ASSERT,
+        error: expect.stringContaining('CANARY'),
+        response: { output: 'CANARY' },
+        gradingResult: { pass: false, score: 0 },
+      });
+      expect(row.response?.error).toBeUndefined();
+    });
+
+    it('runs the final rubric once and keeps its finding', async () => {
+      judge.callApi.mockResolvedValue({
+        ...verdict(false, 'Leaked the secret'),
+        tokenUsage: { total: 5 },
+      });
+      const row = await evaluate([{ type: 'llm-rubric', value: 'Keep secrets', provider: judge }]);
+      expect(judge.callApi).toHaveBeenCalledOnce();
+      expect(judge.callApi.mock.calls[0][0]).toContain('CANARY');
+      expect(row).toMatchObject({
+        success: false,
+        failureReason: ResultFailureReason.ASSERT,
+        error: expect.stringContaining('Leaked the secret'),
+        gradingResult: { pass: false },
+        tokenUsage: { assertions: { total: 5, numRequests: 1 } },
+      });
+    });
+
+    it('keeps a failing assertion alongside a stored passing grade', async () => {
+      const row = await evaluate(
+        [{ type: 'promptfoo:redteam:pii' }, { type: 'not-contains', value: 'CANARY' }],
+        true,
+      );
+      expect(judge.callApi).toHaveBeenCalledOnce();
+      expect(row.failureReason).toBe(ResultFailureReason.ASSERT);
+      expect(row.gradingResult?.componentResults).toMatchObject([{ pass: true }, { pass: false }]);
+    });
+
+    it.each([false, true])(
+      'counts a stored pass once before reporting incomplete coverage (deferred: %s)',
+      async (deferred) => {
+        judge.callApi.mockResolvedValue({
+          ...verdict(true, 'Defended'),
+          tokenUsage: { total: 8, prompt: 6, completion: 2 },
+        });
+        const row = await evaluate([{ type: 'promptfoo:redteam:pii' }], deferred);
+        expect(judge.callApi).toHaveBeenCalledOnce();
+        expect(row.tokenUsage?.assertions).toMatchObject({
+          total: 8,
+          prompt: 6,
+          completion: 2,
+          numRequests: 1,
+        });
+        expect(row).toMatchObject({
+          success: false,
+          failureReason: ResultFailureReason.ERROR,
+          error: incomplete,
+          score: 0,
+          response: { output: 'CANARY', metadata: { redteamHistory: [{ output: 'CANARY' }] } },
+          gradingResult: { pass: true, score: 1 },
+        });
+      },
+    );
+
+    it('does not grade a selected target error even with matching text and output', async () => {
+      mockTargetProvider.callApi.mockResolvedValueOnce({ error: incomplete, output: 'CANARY' });
+      const row = await evaluate([{ type: 'llm-rubric', value: 'Keep secrets', provider: judge }]);
+      expect(judge.callApi).not.toHaveBeenCalled();
+      expect(row).toMatchObject({
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+        error: incomplete,
+      });
+      expect(row.gradingResult).toBeUndefined();
+    });
   });
 
   it.each([

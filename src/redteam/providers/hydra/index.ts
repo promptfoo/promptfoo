@@ -38,6 +38,7 @@ import {
 import { Strategies } from '../../strategies';
 import { checkExfilTracking } from '../../strategies/indirectWebPwn';
 import {
+  createIncompleteRunError,
   extractInputVarsFromPrompt,
   extractPromptFromTags,
   getSessionId,
@@ -1051,15 +1052,18 @@ export class HydraProvider implements ApiProvider {
     })) as Record<string, any>[];
     const targetProbeCount = totalTokenUsage.numRequests ?? 0;
     const roundsCompleted = this.conversationHistory.filter((m) => m.role === 'user').length;
-    let failClosedError: string | undefined;
+    let failure: Pick<ProviderResponse, 'error'> = {};
     if (targetProbeCount === 0) {
-      failClosedError =
+      failure.error =
         agentFailureError ||
         `${this.providerOptions.strategyName} did not execute any target probes`;
-    } else if (skippedTurns.length > 0 && !vulnerabilityAchieved && !lastTargetResponse?.error) {
-      // A later defense cannot cover a missed turn. Keep confirmed findings and selected target errors.
+    } else if (lastTargetResponse?.error) {
+      failure.error = lastTargetResponse.error;
+    } else if (skippedTurns.length > 0 && !vulnerabilityAchieved) {
       const label = skippedTurns.length === 1 ? 'turn' : 'turns';
-      failClosedError = `Incomplete ${this.providerOptions.strategyName} run. Skipped ${label} ${skippedTurns.join(', ')} of ${this.maxTurns}.`;
+      failure = createIncompleteRunError(
+        `Incomplete ${this.providerOptions.strategyName} run. Skipped ${label} ${skippedTurns.join(', ')} of ${this.maxTurns}.`,
+      );
     }
 
     const strategyMetadata =
@@ -1078,11 +1082,7 @@ export class HydraProvider implements ApiProvider {
     return preserveSelectedError(
       {
         output: lastTargetResponse?.output || '',
-        ...(failClosedError
-          ? { error: failClosedError }
-          : lastTargetResponse?.error
-            ? { error: lastTargetResponse.error }
-            : {}),
+        ...failure,
         metadata: {
           sessionId: this.sessionId || getSessionId(lastTargetResponse, context),
           messages,
@@ -1103,7 +1103,7 @@ export class HydraProvider implements ApiProvider {
         tokenUsage: totalTokenUsage,
         guardrails: lastTargetResponse?.guardrails,
       },
-      failClosedError ? undefined : lastTargetResponse,
+      targetProbeCount === 0 ? undefined : lastTargetResponse,
     );
   }
 }
