@@ -1,3 +1,4 @@
+import { SpanStatusCode } from '@opentelemetry/api';
 import {
   COMMAND_ATTRIBUTE_KEYS,
   getFirstStringAttribute,
@@ -62,6 +63,8 @@ interface JudgeTrajectoryStep {
 
 interface OmittedJudgeTrajectorySteps {
   omittedCount: number;
+  omittedErrorCount?: number;
+  firstOmittedErrorIndex?: number;
 }
 
 function normalizeStructuredAttribute(value: unknown): unknown {
@@ -488,11 +491,20 @@ function truncateJudgeTrajectorySteps(
     return steps;
   }
 
-  return [
-    ...steps.slice(0, JUDGE_SUMMARY_HEAD_STEPS),
-    { omittedCount: steps.length - MAX_JUDGE_SUMMARY_STEPS },
-    ...steps.slice(-JUDGE_SUMMARY_TAIL_STEPS),
-  ];
+  const tailStart = steps.length - JUDGE_SUMMARY_TAIL_STEPS;
+  const omitted: OmittedJudgeTrajectorySteps = {
+    omittedCount: tailStart - JUDGE_SUMMARY_HEAD_STEPS,
+  };
+  for (let i = JUDGE_SUMMARY_HEAD_STEPS; i < tailStart; i++) {
+    const step = steps[i];
+    if (step.status?.code === SpanStatusCode.ERROR) {
+      // Count original failures even when consecutive retries collapsed into one step.
+      omitted.omittedErrorCount = (omitted.omittedErrorCount ?? 0) + (step.collapsedCount ?? 1);
+      omitted.firstOmittedErrorIndex ??= step.index;
+    }
+  }
+
+  return [...steps.slice(0, JUDGE_SUMMARY_HEAD_STEPS), omitted, ...steps.slice(tailStart)];
 }
 
 export function summarizeTrajectoryForJudge(trace: TraceData): string {
