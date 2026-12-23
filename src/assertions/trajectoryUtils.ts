@@ -2,6 +2,7 @@ import {
   COMMAND_ATTRIBUTE_KEYS,
   getFirstStringAttribute,
   getToolNameFromAttributes,
+  isLangfuseTool,
   SEARCH_ATTRIBUTE_KEYS,
   TOOL_ARGUMENT_ATTRIBUTE_KEYS,
 } from '../tracing/toolAttributes';
@@ -139,7 +140,7 @@ function isCommandToolName(
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};
 
-  const directMatch = getToolNameFromAttributes(attributes);
+  const directMatch = getToolNameFromAttributes(attributes, span.name);
   if (directMatch) {
     return directMatch;
   }
@@ -192,6 +193,13 @@ function extractToolArgs(span: TraceSpan): unknown {
     const value = normalizeStructuredAttribute(attributes[key]);
     if (value !== undefined) {
       return value;
+    }
+  }
+
+  if (isLangfuseTool(attributes)) {
+    const input = normalizeStructuredAttribute(attributes['langfuse.observation.input']);
+    if (input !== undefined) {
+      return input;
     }
   }
 

@@ -1,0 +1,57 @@
+import { expect, it } from 'vitest';
+import { extractTrajectorySteps } from '../../src/assertions/trajectoryUtils';
+import { isRelevantSpan } from '../../src/tracing/spanFilter';
+
+function observation(type: string, extra: Record<string, unknown> = {}, name = 'read') {
+  return {
+    spanId: 's',
+    startTime: 0,
+    name,
+    attributes: {
+      'langfuse.observation.type': type,
+      'langfuse.observation.input': '{"target":"ci.log"}',
+      ...extra,
+    },
+  };
+}
+
+function step(span: ReturnType<typeof observation>) {
+  return extractTrajectorySteps({
+    traceId: 'trace',
+    evaluationId: 'evaluation',
+    testCaseId: 'case',
+    spans: [span],
+  })[0];
+}
+
+it('recognizes raw Langfuse tool observations without a separate tool name attribute', () => {
+  const span = observation('tool');
+  expect(isRelevantSpan(span)).toBe(true);
+  expect(step(span)).toMatchObject({ type: 'tool', name: 'read', args: { target: 'ci.log' } });
+});
+
+it('preserves explicit tool names and arguments ahead of Langfuse fallbacks', () => {
+  const span = observation('TOOL', { 'gen_ai.tool.name': 'lookup', 'tool.args': '{"id":4}' });
+  expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup', args: { id: 4 } });
+});
+
+it('does not turn non-tool observations or empty names into tool calls', () => {
+  for (const span of [
+    observation('span'),
+    observation('generation'),
+    observation('tool', {}, ' '),
+  ]) {
+    expect(isRelevantSpan(span)).toBe(false);
+    expect(step(span)?.type).not.toBe('tool');
+  }
+});
+
+it('keeps grader tools out of the relevance filter', () => {
+  expect(isRelevantSpan(observation('tool', { 'promptfoo.span.role': 'grader' }))).toBe(false);
+});
+
+it('prefers the actual Langfuse input over earlier input metadata', () => {
+  const span = observation('TOOL');
+  span.attributes = Object.assign({ 'usage.input_tokens': 17 }, span.attributes);
+  expect(step(span)).toMatchObject({ type: 'tool', args: { target: 'ci.log' } });
+});

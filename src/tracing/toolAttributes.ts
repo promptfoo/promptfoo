@@ -101,8 +101,18 @@ export function getFirstStringAttribute(
   return undefined;
 }
 
+export function isLangfuseTool(attributes: Record<string, unknown> | undefined): boolean {
+  const type = attributes?.['langfuse.observation.type'];
+  return typeof type === 'string' && type.toLowerCase() === 'tool';
+}
+
 export function getToolNameFromAttributes(
   attributes: Record<string, unknown> | undefined,
+  spanName?: string,
 ): string | undefined {
-  return getFirstStringAttribute(attributes, TOOL_NAME_ATTRIBUTE_KEYS);
+  // Raw Langfuse SDK spans carry the tool name on the span itself.
+  return (
+    getFirstStringAttribute(attributes, TOOL_NAME_ATTRIBUTE_KEYS) ??
+    (isLangfuseTool(attributes) ? spanName?.trim() || undefined : undefined)
+  );
 }

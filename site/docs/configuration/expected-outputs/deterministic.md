@@ -806,7 +806,7 @@ tests:
 
 ### trajectory:tool-args-match {#trajectorytool-args-match}
 
-The `trajectory:tool-args-match` assertion checks traced tool-call arguments. Use it when the agent must not only invoke the right tool, but also pass the right parameters.
+The `trajectory:tool-args-match` assertion checks traced tool-call arguments, including JSON input on [Langfuse tool observations sent over OTLP](/docs/tracing/). Use it when the agent must not only invoke the right tool, but also pass the right parameters.
 
 Example:
 
