@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "calls": [
+    {
+      "name": "verifyOrder",
+      "args": {
+        "orderId": "{{ 'A' }}"
+      }
+    },
+    {
+      "name": "refund",
+      "args": {
+        "orderId": "A",
+        "cents": 2500
+      }
+    }
+  ]
+}
