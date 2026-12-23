@@ -5,16 +5,18 @@ import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
 import {
   getAssertionsIdentity,
+  getFailedAssertionLabels,
   getPromptIdentity,
   getTargetDefaults,
   getTargetOverrides,
   getTestOptionsIdentity,
+  hashConversationId,
   stableStringify,
 } from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
-import type { EvaluateResult, GradingResult } from '../types';
+import type { EvaluateResult } from '../types';
 
 const MAX_JUNIT_NAME_LENGTH = 512;
 const MAX_JUNIT_DETAIL_LENGTH = 8192;
@@ -75,24 +77,6 @@ function getTestCaseName(result: ProjectedEvalResult): string {
   return description ? `${prefix}: ${description}` : prefix;
 }
 
-function getFailedComponentResults(
-  gradingResult: GradingResult | null | undefined,
-): GradingResult[] {
-  return gradingResult?.componentResults?.filter((component) => !component.pass) ?? [];
-}
-
-function getAssertionLabel(gradingResult: GradingResult): string {
-  return gradingResult.assertion?.type ?? 'assertion';
-}
-
-function getFailedAssertionLabels(gradingResult: GradingResult | null | undefined): string[] {
-  const failedComponents = getFailedComponentResults(gradingResult);
-  if (failedComponents.length > 0) {
-    return failedComponents.map(getAssertionLabel);
-  }
-  return gradingResult ? [getAssertionLabel(gradingResult)] : [];
-}
-
 function getFailureDetails(result: ProjectedEvalResult): string {
   const lines = [`Score: ${result.score}`, `Reason: ${JUNIT_ASSERTION_FAILURE_MESSAGE}`];
   const failedAssertionLabels = getFailedAssertionLabels(result.gradingResult);
@@ -133,6 +117,26 @@ function getProviderConfigHash(result: EvalResult | EvaluateResult) {
     : undefined;
 }
 
+// SARIF classifies findings by these fields, so read them before export strips metadata or grading results.
+// An imported row can come from a stripped export, which keeps a copy of them.
+function getClassification(result: EvalResult | EvaluateResult | undefined) {
+  const metadata = result?.testCase?.metadata;
+  const saved = result?.metadata?.__promptfoo;
+  const savedAssertions: string[] =
+    !result?.gradingResult && Array.isArray(saved?.failedAssertions)
+      ? saved.failedAssertions.filter((label: unknown) => typeof label === 'string')
+      : [];
+  return {
+    failedGrade: result?.gradingResult?.pass === false || savedAssertions.length > 0,
+    failedAssertions: [
+      ...new Set([...getFailedAssertionLabels(result?.gradingResult), ...savedAssertions]),
+    ],
+    pluginId: (metadata?.pluginId ?? saved?.pluginId) as unknown,
+    severity: (metadata?.severity ?? saved?.severity) as unknown,
+    strategyId: (metadata?.strategyId ?? saved?.strategyId) as unknown,
+  };
+}
+
 function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFields: boolean) {
   // SARIF needs the original identity even when export strips variables or metadata.
   const stored = result.metadata?.__promptfoo;
@@ -158,17 +162,9 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
       result.testCase?.providerOutput !== undefined)
       ? getInputHash(stored?.providerOutputHash, result.testCase?.providerOutput)
       : undefined;
-  // SARIF classifies findings by these fields, so read them before export strips metadata or grading results.
   const metadata = needsSarifFields ? result.testCase?.metadata : undefined;
-  const classification = {
-    failedGrade: needsSarifFields && result.gradingResult?.pass === false,
-    failedAssertions: needsSarifFields
-      ? [...new Set(getFailedAssertionLabels(result.gradingResult))]
-      : [],
-    pluginId: metadata?.pluginId as unknown,
-    severity: metadata?.severity as unknown,
-    strategyId: metadata?.strategyId as unknown,
-  };
+  const saved = needsSarifFields ? stored : undefined;
+  const classification = getClassification(needsSarifFields ? result : undefined);
   const providerConfigHash = needsSarifFields ? getProviderConfigHash(result) : undefined;
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
 
@@ -185,7 +181,12 @@ function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFiel
     testAssertionsHash,
     testScorerHash: needsSarifFields ? stored?.testScorerHash : undefined,
     testVarsHash,
-    conversationId: metadata?.conversationId,
+    conversationIdHash: metadata?.conversationId
+      ? hashConversationId(metadata.conversationId)
+      : saved?.conversationIdHash,
+    graderOptionsHash: saved?.graderOptionsHash,
+    redteamGradingHash: saved?.redteamGradingHash,
+    registerInputsHash: saved?.registerInputsHash,
     conversationInputsHash: needsSarifFields ? stored?.conversationInputsHash : undefined,
     testOptionsHash,
     providerOutputHash,

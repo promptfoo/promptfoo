@@ -9,7 +9,14 @@ import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider
 import { mapTestProviderRefs } from './sanitizer';
 import { loadYaml } from './yamlLoad';
 
-import type { EvaluateResult, Prompt, ResultFailureReason } from '../types/index';
+import type {
+  AtomicTestCase,
+  EvaluateResult,
+  GradingResult,
+  Prompt,
+  ResultFailureReason,
+  Vars,
+} from '../types/index';
 
 const ajvInstances = new Map<boolean, Ajv>();
 
@@ -590,6 +597,39 @@ export function stableStringify(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
+// The variables that restoreRuntimeVars() replaced, by name. A variable that the test did
+// not declare is undefined.
+const replacedVars = new WeakMap<Vars, Partial<Vars>>();
+
+/** Add runtime variables from an earlier result, and remember what the test declared. */
+export function restoreRuntimeVars(vars: Vars | undefined, runtimeVars: Vars): Vars {
+  const restored = { ...vars, ...runtimeVars };
+  replacedVars.set(
+    restored,
+    Object.fromEntries(Object.keys(runtimeVars).map((key) => [key, vars?.[key]])),
+  );
+  return restored;
+}
+
+/** Keep the declared variables of `from` when its values are copied to a new object. */
+export function copyRestoredVars(from: Vars | undefined, to: Vars | undefined) {
+  const replaced = from && replacedVars.get(from);
+  if (replaced && to) {
+    replacedVars.set(to, replaced);
+  }
+}
+
+/** The variables without the values that restoreRuntimeVars() added. */
+export function getDeclaredVars<T extends Vars | undefined>(vars: T): T {
+  const replaced = vars && replacedVars.get(vars);
+  if (!replaced) {
+    return vars;
+  }
+  return Object.fromEntries(
+    Object.entries({ ...vars, ...replaced }).filter(([, value]) => value !== undefined),
+  ) as T;
+}
+
 // Only the prompt affixes belong to the prompt identity. Grading options can
 // contain live provider instances and must not enter the fingerprint.
 export function getPromptAffixes(options: { prefix?: string; suffix?: string } | undefined) {
@@ -623,7 +663,7 @@ export function getTargetDefaults(config: unknown) {
   return config;
 }
 
-function removeBasePath(provider: unknown): unknown {
+export function removeBasePath(provider: unknown): unknown {
   if (
     !provider ||
     typeof provider !== 'object' ||
@@ -653,6 +693,83 @@ function removeBasePath(provider: unknown): unknown {
 /** Remove the checkout directory that provider loading adds to each grader config. */
 export function getAssertionsIdentity(assertions: EvaluateResult['testCase']['assert']) {
   return mapTestProviderRefs({ assert: assertions }, removeBasePath).assert;
+}
+
+// Graders that read only `options.provider`, and graders that also read `options.rubricPrompt`.
+const PROVIDER_GRADERS = new Set(['classifier', 'moderation', 'similar']);
+const RUBRIC_GRADERS = new Set([
+  'agent-rubric',
+  'answer-relevance',
+  'context-faithfulness',
+  'context-recall',
+  'context-relevance',
+  'conversation-relevance',
+  'factuality',
+  'g-eval',
+  'llm-rubric',
+  'model-graded-closedqa',
+  'model-graded-factuality',
+  'search-rubric',
+  'select-best',
+  'trajectory:goal-success',
+]);
+
+/** The grading options that at least one assertion of the test uses. */
+export function getGraderOptionsIdentity({
+  assert,
+  options,
+}: Pick<AtomicTestCase, 'assert' | 'options'>) {
+  if (!options) {
+    return undefined;
+  }
+  const used: Partial<NonNullable<AtomicTestCase['options']>> = {};
+  for (const assertion of (assert ?? []).flatMap((item) =>
+    item.type === 'assert-set' ? item.assert : item,
+  )) {
+    const type = assertion.type.replace(/^not-/, '');
+    const isRedteam = type.startsWith('promptfoo:redteam:');
+    const usesRubric = isRedteam || RUBRIC_GRADERS.has(type);
+    // The settings of an assertion replace the settings of its test.
+    if (!assertion.provider && (usesRubric || PROVIDER_GRADERS.has(type))) {
+      used.provider = options.provider;
+    }
+    if (!assertion.rubricPrompt && usesRubric) {
+      used.rubricPrompt = options.rubricPrompt;
+    }
+    if (type === 'factuality' || type === 'model-graded-factuality') {
+      used.factuality = options.factuality;
+    }
+    if (isRedteam) {
+      used.redteamGraderExamples = options.redteamGraderExamples;
+    }
+  }
+  return Object.values(used).some((value) => value !== undefined) ? used : undefined;
+}
+
+export function hashConversationId(id: unknown) {
+  // mergeScenarioTest assigns unnamed scenarios an ID based on their position.
+  return /^__scenario_\d+__$/.test(String(id)) ? undefined : sha256(stableStringify(id));
+}
+
+/** The red team metadata that graders read. It can change a verdict for the same response. */
+export function getRedteamGradingIdentity(metadata: AtomicTestCase['metadata']) {
+  if (!metadata?.pluginId) {
+    return undefined;
+  }
+  const { entities, goal, pluginConfig, policy, purpose, strategyConfig } = metadata;
+  const identity = { entities, goal, pluginConfig, policy, purpose, strategyConfig };
+  return Object.values(identity).some((value) => value !== undefined) ? identity : undefined;
+}
+
+/** Assertion types that failed. They contain no output or grader reason. */
+export function getFailedAssertionLabels(
+  gradingResult: GradingResult | null | undefined,
+): string[] {
+  const failed = gradingResult?.componentResults?.filter((component) => !component.pass) ?? [];
+  if (failed.length === 0 && gradingResult) {
+    failed.push(gradingResult);
+  }
+  return failed.map((result) => result.assertion?.type ?? 'assertion');
 }
 
 export function getTargetOverrides(config: EvaluateResult['prompt']['config']) {

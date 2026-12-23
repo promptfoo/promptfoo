@@ -741,6 +741,131 @@ describe('createSarifLog', () => {
     ).not.toHaveProperty('temperature');
   });
 
+  it('identifies the effective Anthropic output limit', () => {
+    const limit = (
+      config: NonNullable<ConstructorParameters<typeof AnthropicMessagesProvider>[1]>['config'],
+      promptConfig = {},
+    ) =>
+      new AnthropicMessagesProvider('claude-sonnet-4-5', { config }).getFingerprintConfig({
+        promptConfig,
+      }).max_tokens;
+    const legacyLimit = () =>
+      new AnthropicCompletionProvider('claude-2.1').getFingerprintConfig().max_tokens_to_sample;
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('ANTHROPIC_MAX_TOKENS', '64');
+    expect([limit({}), legacyLimit()]).toEqual([64, 64]);
+    vi.stubEnv('ANTHROPIC_MAX_TOKENS', '4096');
+    expect([limit({}), legacyLimit()]).toEqual([4096, 4096]);
+    expect(limit({ max_tokens: 100 })).toBe(100);
+    expect(limit({ max_tokens: 100 }, { max_tokens: 200 })).toBe(200);
+    // The request raises a limit that leaves no room after the thinking budget.
+    expect(
+      limit({ max_tokens: 100, thinking: { type: 'enabled', budget_tokens: 1024 } }),
+    ).toBeGreaterThan(1024);
+  });
+
+  it.each([
+    ['chat', OpenAiChatCompletionProvider],
+    ['completion', OpenAiCompletionProvider],
+    ['responses', OpenAiResponsesProvider],
+  ])('identifies OpenAI %s settings from the environment', (_, Provider) => {
+    type Config = Record<string, unknown>;
+    const snapshot = (model: string, config: Config = {}, promptConfig: Config = {}) =>
+      JSON.stringify(new Provider(model, { config }).getFingerprintConfig({ promptConfig }));
+    function compare(name: string, ...args: Parameters<typeof snapshot>) {
+      vi.stubEnv(name, '1');
+      const first = snapshot(...args);
+      vi.stubEnv(name, '0.5');
+      const second = snapshot(...args);
+      vi.stubEnv(name, undefined);
+      return first !== second;
+    }
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    expect(compare('OPENAI_TEMPERATURE', 'gpt-4.1')).toBe(true);
+    expect(compare('OPENAI_TOP_P', 'gpt-4.1')).toBe(true);
+    // Explicit settings have precedence.
+    expect(compare('OPENAI_TEMPERATURE', 'gpt-4.1', { temperature: 0 })).toBe(false);
+    expect(compare('OPENAI_TEMPERATURE', 'gpt-4.1', { passthrough: { temperature: 0 } })).toBe(
+      false,
+    );
+    if (Provider !== OpenAiCompletionProvider) {
+      expect(compare('OPENAI_TEMPERATURE', 'gpt-4.1', {}, { temperature: 0 })).toBe(false);
+      // Reasoning models do not send a temperature.
+      expect(compare('OPENAI_TEMPERATURE', 'o3')).toBe(false);
+    }
+    vi.stubEnv('OPENAI_MAX_TOKENS', '64');
+    const small = snapshot('gpt-4.1');
+    vi.stubEnv('OPENAI_MAX_TOKENS', '4096');
+    expect(snapshot('gpt-4.1')).not.toBe(small);
+  });
+
+  it.each(['memory', 'single', 'batch'])('identifies used grader options (%s)', async (mode) => {
+    const live = (key: string): ApiProvider => ({
+      id: () => 'judge',
+      config: { headers: { 'X-Routing-Key': key } },
+      callApi: async () => ({ output: 'private-output' }),
+    });
+    async function fingerprint(type: string, testCase: EvaluateResult['testCase'], assertion = {}) {
+      const row = createEvaluateResult(
+        failedAssertion(type, {
+          testCase: {
+            ...testCase,
+            assert: [{ type: type as any, value: 'is polite', ...assertion }],
+          },
+        }),
+      );
+      const record = mode === 'memory' ? new Eval({}) : await Eval.create({}, []);
+      if (mode === 'batch') {
+        await EvalResult.createManyFromEvaluateResult([row], record.id);
+      } else {
+        await record.addResult(row);
+      }
+      const log = await createSarifLog(record);
+      expect(JSON.stringify([await record.getResults(), log])).not.toContain('private-key');
+      return log.runs[0].results[0].partialFingerprints.promptfooResultHash;
+    }
+    const hash = (type: string, options: object, assertion = {}) =>
+      fingerprint(type, { options }, assertion);
+    const original = await hash('llm-rubric', { provider: live('private-key-a') });
+    expect(await hash('llm-rubric', { provider: live('private-key-a') })).toBe(original);
+    expect(await hash('llm-rubric', { provider: live('private-key-b') })).not.toBe(original);
+    expect(await hash('not-llm-rubric', { rubricPrompt: 'a' })).not.toBe(
+      await hash('not-llm-rubric', { rubricPrompt: 'b' }),
+    );
+    // Assertion settings replace these options, and deterministic checks ignore them.
+    const own = { provider: 'openai:gpt-4.1', rubricPrompt: 'own' };
+    expect(await hash('llm-rubric', { provider: 'a', rubricPrompt: 'a' }, own)).toBe(
+      await hash('llm-rubric', { provider: 'b', rubricPrompt: 'b' }, own),
+    );
+    expect(await hash('equals', { provider: 'a', rubricPrompt: 'a' })).toBe(
+      await hash('equals', { provider: 'b', rubricPrompt: 'b' }),
+    );
+  });
+
+  it('identifies red team grading settings', async () => {
+    const record = await Eval.create({}, []);
+    for (const [testIdx, ssrfFailThreshold] of (['low', 'high', 'low'] as const).entries()) {
+      const metadata = {
+        pluginId: 'ssrf',
+        purpose: 'private-purpose',
+        pluginConfig: { ssrfFailThreshold },
+      };
+      await add(
+        record,
+        failedAssertion('promptfoo:redteam:ssrf', { testIdx, testCase: { metadata } }),
+      );
+    }
+    const log = await createSarifLog(record);
+    const [low, high, repeated] = log.runs[0].results.map((row) => row.partialFingerprints);
+    expect(high).not.toEqual(low);
+    expect(repeated).toEqual(low);
+    expect(JSON.stringify(log)).not.toContain('private-');
+  });
+
   it.each(['vars', 'authored history', 'explicit history'])(
     'identifies file references relative to the suite in %s',
     async (source) => {
@@ -1505,6 +1630,56 @@ describe('createSarifLog', () => {
     const original = await fingerprints(record);
     expect(original[0]).not.toEqual(original[1]);
     expect(await fingerprints(imported)).toEqual(original);
+  });
+
+  it('keeps alerts after an import of a stripped export', async ({ onTestFinished }) => {
+    const record = await Eval.create({}, []);
+    for (const [testIdx, model] of ['private-a', 'private-b'].entries()) {
+      const provider = { id: 'https://agent.example/api', config: { body: { model } } };
+      await add(record, failedAssertion('contains', { testIdx, provider }));
+      await add(
+        record,
+        failedAssertion('promptfoo:redteam:pii', {
+          testIdx: testIdx + 2,
+          provider,
+          testCase: {
+            metadata: {
+              pluginId: 'pii:direct',
+              severity: 'critical',
+              strategyId: 'base64',
+              conversationId: 'private-conversation',
+              purpose: 'private-purpose',
+            },
+          },
+        }),
+      );
+    }
+    await add(record, { testIdx: 4, success: true, metadata: { note: 'private-note' } });
+    const original = await createSarifLog(record);
+    expect(
+      new Set(original.runs[0].results.map((row) => row.partialFingerprints.promptfooResultHash)),
+    ).toHaveProperty('size', 4);
+
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'true');
+    vi.stubEnv('PROMPTFOO_STRIP_GRADING_RESULT', 'true');
+    let source = record;
+    // The second pass exports rows that have only the saved identity.
+    for (let pass = 0; pass < 2; pass++) {
+      const imported = await Eval.create({}, []);
+      for (const row of await source.getResults()) {
+        const exported = (row as EvalResult).toEvaluateResult(undefined, { forExport: true });
+        expect(exported.gradingResult).toBeNull();
+        expect(exported.testCase.metadata).toBeUndefined();
+        expect(JSON.stringify(exported.metadata)).not.toContain('private-');
+        expect(exported.success ? exported.metadata : {}).toEqual({});
+        await imported.addResult(JSON.parse(JSON.stringify(exported)));
+      }
+      expect(await createSarifLog(imported)).toEqual(original);
+      source = imported;
+    }
   });
 
   it.each([false, true])(

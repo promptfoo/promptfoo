@@ -639,9 +639,10 @@ it('keeps ordinary and comparison-like target errors when the judge recovers', a
       error: expect.stringContaining(error),
       failureReason: ERROR,
     });
-    // Storage redacts the grader credentials and retains only the assertion digest.
+    // Storage redacts the grader credentials and retains only the grading digests.
     expect(results[i].metadata?.__promptfoo).toEqual({
       retained: true,
+      graderOptionsHash: expect.stringMatching(/^[a-f0-9]{64}$/),
       testAssertionsHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
   }

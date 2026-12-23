@@ -76,7 +76,11 @@ import {
   resolveConfiguredProviderReference,
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
-import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
+import {
+  copyRestoredVars,
+  safeJsonStringify,
+  summarizeEvaluateResultForLogging,
+} from '../util/json';
 import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
@@ -1095,10 +1099,12 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
-    testCase.vars = {
+    const mergedVars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
     };
+    copyRestoredVars(testCase.vars, mergedVars);
+    testCase.vars = mergedVars;
     if (!testCase.vars) {
       continue;
     }
@@ -1928,6 +1934,8 @@ interface EvalProcessingContext {
   derivedMetrics: PreparedDerivedMetrics;
   numComplete: number;
   options: InternalEvaluateOptions;
+  /** Every row of the plan, including the rows that a resume skips. */
+  plannedIndexKeys: string[];
   promptEvalCounts: number[];
   prompts: CompletedPrompt[];
   rowsWithMaxScoreAssertion: Set<number>;
@@ -3082,9 +3090,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   ) {
     this.store.setVars(Array.from(processingContext.vars));
     await this.store.appendPrompts(prompts);
+    // The last planned row can be the one that stops the run. Then only the comparison
+    // assertions, which run after all rows, can still be missing.
+    if (
+      processingContext.rowsWithSelectBestAssertion.size > 0 ||
+      processingContext.rowsWithMaxScoreAssertion.size > 0 ||
+      !(await this.hasAllPlannedRows(processingContext.plannedIndexKeys))
+    ) {
+      this.store.setResultsIncomplete(true);
+    }
     // Early exits skip finalizeEvaluation(). Record that rows are missing, so a
     // reopened evaluation does not look complete.
-    if (this.store.persisted && this.store.resultPersistenceFailed) {
+    if (this.store.persisted && this.store.hasIncompleteResults) {
       await this.store.save();
     }
   }
@@ -3725,6 +3742,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     globalTimeout,
     maxEvalTimeMs,
     options,
+    plannedIndexKeys,
     processedIndices,
     progressBarManager,
     prompts,
@@ -3743,6 +3761,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     globalTimeout?: NodeJS.Timeout;
     maxEvalTimeMs: number;
     options: InternalEvaluateOptions;
+    plannedIndexKeys: string[];
     processedIndices: Set<number>;
     progressBarManager: ProgressBarManager | null;
     prompts: CompletedPrompt[];
@@ -3785,9 +3804,31 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       varNames,
     });
 
+    await this.clearIncompleteAfterRecovery(plannedIndexKeys);
     if (this.store.persisted) {
       await this.store.save();
     }
+  }
+
+  /** A resume can restore the rows that an earlier run lost. Check them against the full plan. */
+  private async clearIncompleteAfterRecovery(plannedIndexKeys: string[]) {
+    if (
+      !cliState.resume ||
+      !this.store.hasIncompleteResults ||
+      this.store.resultPersistenceFailed
+    ) {
+      return;
+    }
+    if (await this.hasAllPlannedRows(plannedIndexKeys)) {
+      this.store.setResultsIncomplete(false);
+    }
+  }
+
+  private async hasAllPlannedRows(plannedIndexKeys: string[]) {
+    const saved = this.store.persisted
+      ? await this.store.readCompletedIndexPairs({ restoreOutcomes: false })
+      : new Set(this.store.results.map(getResultIndexKey));
+    return plannedIndexKeys.every((key) => saved.has(key));
   }
 
   private async addMaxDurationTimeoutResults({
@@ -4043,6 +4084,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
     }
     const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
+    const plannedIndexKeys = runEvalOptions.map(getResultIndexKey);
     runEvalOptions = await filterCompletedResumeSteps(
       runEvalOptions,
       this.store,
@@ -4065,6 +4107,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       derivedMetrics,
       numComplete: 0,
       options,
+      plannedIndexKeys,
       promptEvalCounts: createPromptEvalCounts(prompts),
       prompts,
       rowsWithMaxScoreAssertion,
@@ -4218,6 +4261,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       globalTimeout,
       maxEvalTimeMs,
       options,
+      plannedIndexKeys,
       processedIndices,
       progressBarManager,
       prompts,

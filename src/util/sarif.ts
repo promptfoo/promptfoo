@@ -188,10 +188,8 @@ function getTestIdentity(result: ProjectedEvalResult): string {
     // File readers use these positional labels for otherwise unnamed tests.
     description: /^Row #[1-9]\d*$/.test(description) ? '' : description,
     vars: result.testVarsHash,
-    // mergeScenarioTest assigns unnamed scenarios an ID based on their position.
-    conversationId: /^__scenario_\d+__$/.test(result.conversationId ?? '')
-      ? undefined
-      : result.conversationId,
+    conversationId: result.conversationIdHash,
+    registerInputs: result.registerInputsHash,
     conversationInputs: result.conversationInputsHash,
     options: result.testOptionsHash,
     providerOutput: result.providerOutputHash,
@@ -200,6 +198,8 @@ function getTestIdentity(result: ProjectedEvalResult): string {
     // The test threshold applies to the combined score of the assertions.
     threshold: result.testCase?.threshold,
     scorer: result.testScorerHash,
+    graderOptions: result.graderOptionsHash,
+    redteamGrading: result.redteamGradingHash,
     pluginId: getMetadataString(result, 'pluginId') ?? null,
     strategyId: getMetadataString(result, 'strategyId') ?? null,
   });

@@ -49,10 +49,12 @@ import {
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
 import {
+  hashConsumedRegisters,
   hashConversationTurn,
   hashPrivateProviderConfig,
   hashPromptExport,
   rememberConversationTurn,
+  rememberRegisterInput,
   removeIdentityDigests,
 } from './resultProcessing';
 import type winston from 'winston';
@@ -1479,9 +1481,14 @@ export async function runEvalInternal(
     test,
     vars: state.vars,
   });
+  const registerInputsHash = hashConsumedRegisters(registers, prompt, test, [
+    provider.config,
+    isApiProvider(test.provider) && test.provider.config,
+    state.setup.prompt.config,
+  ]);
   const inputHash =
     conversations && Array.isArray(state.vars._conversation)
-      ? hashConversationTurn(prompt, test)
+      ? hashConversationTurn(prompt, test, registerInputsHash)
       : undefined;
   Object.assign(state.vars, registers);
   Object.assign(
@@ -1497,13 +1504,14 @@ export async function runEvalInternal(
   const promptExportHash = hashPromptExport(prompt);
   let providerConfigHash = hashPrivateProviderConfig(provider, test, state.setup.prompt.config);
   function withRowIdentity(metadata: EvaluateResult['metadata']) {
-    return providerConfigHash || promptExportHash
+    return providerConfigHash || promptExportHash || registerInputsHash
       ? {
           ...metadata,
           __promptfoo: {
             ...metadata?.__promptfoo,
             ...(providerConfigHash && { providerConfigHash }),
             ...(promptExportHash && { promptExportHash }),
+            ...(registerInputsHash && { registerInputsHash }),
           },
         }
       : metadata;
@@ -1690,7 +1698,9 @@ export async function runEvalInternal(
 
           if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
             // Save the output in a register for later use
-            registers[test.options.storeOutputAs] = ret.response.output;
+            const name = test.options.storeOutputAs;
+            registers[name] = ret.response.output;
+            rememberRegisterInput(registers, name, prompt, test, registerInputsHash);
           }
 
           return [ret];

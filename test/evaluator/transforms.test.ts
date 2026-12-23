@@ -11,6 +11,7 @@ import Eval from '../../src/models/eval';
 import { readPrompts } from '../../src/prompts';
 import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
 import * as python from '../../src/python/pythonUtils';
+import { filterTests } from '../../src/util/eval/filterTests';
 import { createSarifLog } from '../../src/util/sarif';
 import { createDeferred } from '../util/utils';
 import { evaluateSuite } from './helpers';
@@ -59,6 +60,100 @@ describe('evaluator transforms', () => {
     expect(changed[0]).not.toBe(original[0]);
     expect(changed[1]).not.toBe(original[1]);
     expect(await fingerprints('first', '({ sessionId: context.uuid })')).not.toEqual(original);
+  });
+
+  it.each([
+    ['a transform', { transformVars: '({ ...vars, sessionId: context.uuid })' }, {}],
+    ['a hook', {}, { sessionId: 'hook-session' }],
+  ])(
+    'keeps the fingerprint when a filtered rerun restores the session of %s',
+    async (_, options, added) => {
+      using _module = vi.spyOn(esm, 'importModule').mockResolvedValue({
+        beforeEach: ({ test }: { test: AtomicTestCase }) => ({
+          test: { ...test, metadata: { ...test.metadata, hooked: true } },
+        }),
+      });
+      const createSuite = (): TestSuite => ({
+        providers: [provider],
+        prompts: [{ raw: '{{question}}', label: 'prompt' }],
+        defaultTest: { options, assert: [{ type: 'equals', value: 'expected' }] },
+        tests: [{ vars: { question: 'first' } }, { vars: { question: 'second' } }],
+        extensions: ['file://extension.js:beforeEach'],
+      });
+      const fingerprints = async (record: Eval) =>
+        (await createSarifLog(record)).runs[0].results.map((row) => row.partialFingerprints);
+      const suite = createSuite();
+      const original = await evaluate(suite, await Eval.create({}, suite.prompts), {
+        maxConcurrency: 1,
+      });
+      // Agentic providers add their session to the stored result after the test ran.
+      const results = (await original.toEvaluateSummary()).results.map((row) => ({
+        ...row,
+        vars: { ...row.vars, ...added },
+      }));
+      const directory = await mkdtemp(path.join(tmpdir(), 'promptfoo-filter-'));
+      const file = path.join(directory, 'results.json');
+      const rerun = createSuite();
+      try {
+        await writeFile(file, JSON.stringify({ results: { results } }));
+        rerun.tests = await filterTests(rerun, { failing: file });
+      } finally {
+        await rm(directory, { recursive: true });
+      }
+      expect(rerun.tests).toMatchObject([
+        { vars: { sessionId: expect.any(String) } },
+        { vars: { sessionId: expect.any(String) } },
+      ]);
+      const expected = await fingerprints(original);
+      expect(expected[0]).not.toEqual(expected[1]);
+      expect(await fingerprints(await evaluateSuite(rerun, { maxConcurrency: 1 }))).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it('identifies the authored inputs behind stored outputs', async () => {
+    let calls = 0;
+    const generator: ApiProvider = {
+      id: () => 'generator',
+      callApi: async () => ({ output: `answer ${calls++}` }),
+    };
+    async function fingerprints(topic: string, transform = 'output') {
+      const record = await evaluateSuite(
+        {
+          providers: [generator],
+          prompts: [{ raw: '{{question}}', label: 'prompt' }],
+          defaultTest: { assert: [{ type: 'equals', value: 'expected' }] },
+          tests: [
+            {
+              vars: { question: `Explain ${topic}` },
+              options: { storeOutputAs: 'first', transform },
+            },
+            {
+              vars: { question: 'Shorten {{first}}' },
+              options: { storeOutputAs: 'second' },
+            },
+            { vars: { question: 'Translate {{second}}' } },
+            { vars: { question: 'Unrelated' } },
+          ],
+        },
+        { maxConcurrency: 1 },
+      );
+      const rows = (await createSarifLog(record)).runs[0].results;
+      expect(rows).toHaveLength(4);
+      return rows.map((row) => row.partialFingerprints.promptfooResultHash);
+    }
+    const original = await fingerprints('apples');
+    // The generated answers differ between these runs.
+    expect(await fingerprints('apples')).toEqual(original);
+    for (const changed of [
+      await fingerprints('pears'),
+      await fingerprints('apples', 'output.toUpperCase()'),
+    ]) {
+      expect(changed[1]).not.toBe(original[1]);
+      expect(changed[2]).not.toBe(original[2]);
+      expect(changed[3]).toBe(original[3]);
+    }
   });
 
   it('keeps authored variables across a serialized beforeEach hook', async () => {

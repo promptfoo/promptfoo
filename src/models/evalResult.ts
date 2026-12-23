@@ -8,6 +8,7 @@ import {
   persistRepeatMetadata,
   persistTraceMetadata,
   projectGradingResult,
+  projectIdentityMetadata,
   projectOutputMetadata,
   projectPrompt,
   projectProviderResponse,
@@ -531,14 +532,16 @@ export default class EvalResult {
       testIdx: this.testIdx,
       tokenUsage,
       vars: shouldStripTestVars ? {} : this.testCase.vars || {},
-      metadata: shouldStripMetadata
-        ? {}
-        : projectOutputMetadata(
-            fields.metadata,
-            shouldStripResponseOutput,
-            fields.response?.metadata,
-            this.testCase.metadata,
-          ),
+      metadata: projectIdentityMetadata(
+        this,
+        projectOutputMetadata(
+          fields.metadata,
+          shouldStripResponseOutput,
+          fields.response?.metadata,
+          this.testCase.metadata,
+        ),
+        { stripMetadata: shouldStripMetadata, stripGradingResult: shouldStripGradingResult },
+      ),
       failureReason: this.failureReason,
     };
   }

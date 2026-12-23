@@ -32,6 +32,7 @@ import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { sha256 } from '../../src/util/createHash';
 import { getStandaloneEvals } from '../../src/util/database';
 import { createOutputData } from '../../src/util/output';
+import { createSarifLog } from '../../src/util/sarif';
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
@@ -155,6 +156,32 @@ it('prioritizes exported metadata and explicit variables and restores runtime me
     ...durations,
   });
 });
+
+it.each(['output', 'results file'])(
+  'restores missing results from an exported %s',
+  async (kind) => {
+    const record = await Eval.create({}, [{ raw: 'prompt', label: 'prompt' }]);
+    record.setResultsIncomplete(true);
+    await record.save();
+    const exported =
+      kind === 'output'
+        ? await createOutputData(record, null)
+        : { ...(await record.toResultsFile()), id: record.id };
+    expect(exported.results).toMatchObject({ version: 3, incomplete: true });
+    await record.delete();
+
+    expect(await importData(exported)).toBe(0);
+    const imported = (await Eval.findById(record.id))!;
+    expect(imported).toBeDefined();
+    await expect(createSarifLog(imported)).rejects.toThrow(/incomplete/i);
+
+    // A second export and an unrelated save keep the marker.
+    imported.setDurationMs(5);
+    await imported.save();
+    const reloaded = (await Eval.findById(record.id))!;
+    expect(await reloaded.toEvaluateSummary()).toMatchObject({ incomplete: true });
+  },
+);
 
 it('falls back to the result timestamp when generating an ID from corrupt metadata', async () => {
   const data = sample();

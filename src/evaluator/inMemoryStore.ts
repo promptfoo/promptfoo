@@ -18,6 +18,7 @@ export interface InMemoryEvaluation {
   results: EvaluateResult[];
   vars: string[];
   resultPersistenceFailed: boolean;
+  resultsIncomplete?: boolean;
   finalResults: EvaluateResult[];
   failedResults: EvaluateResult[];
   durationMs?: number;
@@ -67,6 +68,10 @@ export class InMemoryEvaluationStore
 
   get resultPersistenceFailed(): boolean {
     return this.evaluation.resultPersistenceFailed;
+  }
+
+  get hasIncompleteResults(): boolean {
+    return this.evaluation.resultPersistenceFailed || this.evaluation.resultsIncomplete === true;
   }
 
   async appendResult(result: EvaluateResult): Promise<void> {
@@ -139,6 +144,10 @@ export class InMemoryEvaluationStore
     }
     this.evaluation.evaluationDurationMs = durationMs;
     this.evaluation.durationMs = (this.evaluation.generationDurationMs ?? 0) + durationMs;
+  }
+
+  setResultsIncomplete(incomplete: boolean): void {
+    this.evaluation.resultsIncomplete = incomplete;
   }
 
   setVars(vars: string[]): void {

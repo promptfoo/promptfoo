@@ -288,6 +288,8 @@ How results are mapped:
 - Results that errored instead of failing use the `promptfoo/eval-error` rule, at level `warning`.
 - `partialFingerprints` is stable for the same provider, prompt, and test, so a rerun updates the existing alert instead of opening a new one.
 - When you run `promptfoo eval` or `promptfoo redteam eval`, results point to the config file, relative to the working directory. GitHub code scanning only shows results that have a location, so run the command from the repository root. `promptfoo export eval` does not know the config file, so its results have only a logical location.
+- An incomplete eval does not produce a SARIF file, because the missing results would look like fixed alerts. An eval is incomplete if it stopped early or could not save a result. Run `promptfoo eval --resume <evalId>` to finish it, and then export it again.
+- Exports with `PROMPTFOO_STRIP_METADATA` or `PROMPTFOO_STRIP_GRADING_RESULT` keep hashes and the values that select the rule and level (plugin, strategy, severity, and failed assertion types) for results that did not pass. SARIF from an imported export then matches the same alerts.
 
 Like JUnit XML, SARIF leaves out prompts, variables, raw model outputs, grader reasons, and provider error payloads, because code scanning alerts can be visible to everyone with read access to the repository. Open the eval in the viewer for the details.
 
