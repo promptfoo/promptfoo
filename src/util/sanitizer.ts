@@ -975,31 +975,49 @@ function isRestrictedRestoreKey(key: string): boolean {
   );
 }
 
+function canRestoreParsedJson(parsedSource: unknown, parsedSanitized: unknown): boolean {
+  if (parsedSource === null || parsedSanitized === null) {
+    return false;
+  }
+  return (
+    (typeof parsedSource === 'object' && typeof parsedSanitized === 'object') ||
+    (typeof parsedSource === 'string' && typeof parsedSanitized === 'string')
+  );
+}
+
 function restoreVerifiedEncodedString(
   sanitizedText: string,
   sourceText: string,
   verifiedPayload: string,
+  jsonDepth = 0,
 ): string {
   if (sourceText === verifiedPayload && sanitizedText === REDACTED) {
     return verifiedPayload;
   }
-  if (sourceText === sanitizedText || !sourceText.includes(verifiedPayload)) {
+  if (jsonDepth >= 64 || sourceText === sanitizedText || !sourceText.includes(verifiedPayload)) {
     return sanitizedText;
   }
   const trimmedSource = sourceText.trimStart();
-  if (!trimmedSource.startsWith('{') && !trimmedSource.startsWith('[')) {
+  if (
+    !trimmedSource.startsWith('{') &&
+    !trimmedSource.startsWith('[') &&
+    !trimmedSource.startsWith('"')
+  ) {
     return sanitizedText;
   }
   try {
     const parsedSource = JSON.parse(sourceText);
     const parsedSanitized = JSON.parse(sanitizedText);
-    if (
-      parsedSource !== null &&
-      parsedSanitized !== null &&
-      typeof parsedSource === 'object' &&
-      typeof parsedSanitized === 'object'
-    ) {
-      const restored = restoreVerifiedEncodedNode(parsedSanitized, parsedSource, verifiedPayload);
+    if (canRestoreParsedJson(parsedSource, parsedSanitized)) {
+      const restored =
+        typeof parsedSource === 'string' && typeof parsedSanitized === 'string'
+          ? restoreVerifiedEncodedString(
+              parsedSanitized,
+              parsedSource,
+              verifiedPayload,
+              jsonDepth + 1,
+            )
+          : restoreVerifiedEncodedNode(parsedSanitized, parsedSource, verifiedPayload);
       if (restored !== parsedSanitized) {
         return JSON.stringify(restored);
       }
