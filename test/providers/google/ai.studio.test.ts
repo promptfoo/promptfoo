@@ -994,6 +994,22 @@ describe('AI Studio file inputs', () => {
     }
   });
 
+  it('skips a literal-# executable tools filename resolved from the cliState fallback', async () => {
+    await writeFile(path.join(root, 'tools#1.py'), 'raise Exception("loaded a Python tool")');
+    const previousBasePath = cliState.basePath;
+    cliState.basePath = root;
+    try {
+      const provider = chat({
+        tools: 'file://tools#1.py:get_tools' as unknown as GoogleProviderConfig['tools'],
+        tool_choice: 'none',
+      });
+      expect((await provider.callApi('hi')).output).toBe('answer');
+      expect(await body()).not.toHaveProperty('tools');
+    } finally {
+      cliState.basePath = previousBasePath;
+    }
+  });
+
   it('loads inline, JSON and YAML tools while skipping executable entries in a disabled list', async () => {
     await writeFile(path.join(root, 'tools.json'), JSON.stringify({ googleSearch: {} }));
     await writeFile(path.join(root, 'tools.yaml'), 'codeExecution: {}');

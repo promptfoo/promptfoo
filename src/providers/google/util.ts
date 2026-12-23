@@ -522,12 +522,23 @@ function stripExecutableToolFileReferencesFromValue(tools: unknown, basePath?: s
   return tools;
 }
 
+function resolveGoogleToolsBasePath(basePath?: string): string {
+  return basePath ?? (cliState.basePath || process.cwd());
+}
+
+export function withGoogleToolsBasePath<T>(basePath: string | undefined, fn: () => T): T {
+  return cliState.withBasePath(resolveGoogleToolsBasePath(basePath), fn);
+}
+
 export function stripExecutableToolFileReferences(
   tools: unknown,
   vars?: Record<string, VarValue>,
   basePath?: string,
 ): unknown {
-  return stripExecutableToolFileReferencesFromValue(renderVarsInObject(tools, vars), basePath);
+  return stripExecutableToolFileReferencesFromValue(
+    renderVarsInObject(tools, vars),
+    resolveGoogleToolsBasePath(basePath),
+  );
 }
 
 /** Load and normalize configured tools using the shared file and variable handling. */
@@ -544,19 +555,13 @@ export async function loadGoogleTools(
     ? stripExecutableToolFileReferences(tools, vars, options.basePath)
     : tools;
   const loadedTools = requestTools
-    ? options.basePath === undefined
-      ? await maybeLoadToolsFromExternalFile(
+    ? await withGoogleToolsBasePath(options.basePath, () =>
+        maybeLoadToolsFromExternalFile(
           requestTools,
           options.skipExecutableToolFiles ? undefined : vars,
           options.abortSignal,
-        )
-      : await cliState.withBasePath(options.basePath, () =>
-          maybeLoadToolsFromExternalFile(
-            requestTools,
-            options.skipExecutableToolFiles ? undefined : vars,
-            options.abortSignal,
-          ),
-        )
+        ),
+      )
     : [];
   const transformedTools = Array.isArray(loadedTools)
     ? (transformTools(loadedTools, 'google') as Tool[])

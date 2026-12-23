@@ -2011,6 +2011,48 @@ describe('GoogleLiveProvider', () => {
       expect(mockFetchWithProxy).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ['cliState fallback', false],
+    ['provider basePath mismatch', true],
+  ] as const)(
+    'never executes literal-# Python tools when functions are disabled (%s)',
+    async (_, mismatchedBasePath) => {
+      const cliRoot = createTempDir('pf-live-tools-cli-');
+      const otherRoot = createTempDir('pf-live-tools-other-');
+      const marker = path.join(cliRoot, 'executed.txt');
+      const previousBasePath = cliState.basePath;
+      cliState.basePath = cliRoot;
+      try {
+        fs.writeFileSync(
+          path.join(cliRoot, 'tools#1.py'),
+          'def get_tools():\n' +
+            `    open(${JSON.stringify(marker)}, 'w').write('executed')\n` +
+            '    return [{"googleSearch": {}}]\n',
+        );
+        provider = legacyProvider({
+          ...(mismatchedBasePath ? { basePath: otherRoot } : {}),
+          tool_choice: 'none',
+          tools: 'file://tools#1.py:get_tools',
+        });
+        ws.respond(turnComplete);
+        if (mismatchedBasePath) {
+          await expect(provider.callApi('Do not use functions')).rejects.toThrow(
+            'File does not exist',
+          );
+        } else {
+          await provider.callApi('Do not use functions');
+          expect(ws.sent()[0].setup.tools).toBeUndefined();
+        }
+        expect(fs.existsSync(marker)).toBe(false);
+      } finally {
+        cliState.basePath = previousBasePath;
+        removeTempDir(cliRoot);
+        removeTempDir(otherRoot);
+      }
+    },
+  );
+
   it.each([
     ['gemini-2.0-flash-exp', 'v1alpha'],
     [flashLive, 'v1beta'],
