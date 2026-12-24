@@ -235,6 +235,8 @@ Prompt functions are matched by source text:
 - **`exec:`:** the prompt must point to the script itself, not to an interpreter such as `python3 prompt.py`.
 
 The result of a prompt function that receives `_conversation` is sent as is, because it can contain model output. Template tags are not rendered in the result, or in variables that the function copies into it, such as `Hi {{name}}`.
+
+If the function also returns a `config`, do not copy `_conversation` into it. Some providers render templates in config values such as `tools`.
 :::
 
 ## Separating Chat Conversations
