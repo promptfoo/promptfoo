@@ -8,7 +8,7 @@ import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
-import { isSecretField, looksLikeSecret } from '../util/sanitizer';
+import { isNonCredentialHeader, isSecretField, looksLikeSecret } from '../util/sanitizer';
 import { sanitizeScriptContext } from './scriptContext';
 
 import type {
@@ -61,7 +61,12 @@ function hasSensitiveVar(value: unknown, fieldName?: string): boolean {
     return true;
   }
   if (typeof value === 'object') {
-    return Object.entries(value).some(([key, nestedValue]) => hasSensitiveVar(nestedValue, key));
+    // Custom headers can carry credentials under any name, so only known safe ones are allowed.
+    const isHeaders = fieldName?.toLowerCase() === 'headers';
+    return Object.entries(value).some(
+      ([key, nestedValue]) =>
+        (isHeaders && !isNonCredentialHeader(key)) || hasSensitiveVar(nestedValue, key),
+    );
   }
   return typeof value === 'string' && looksLikeSecret(value);
 }

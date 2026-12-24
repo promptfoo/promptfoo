@@ -117,6 +117,7 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
       prompt: { raw: prompt, label: 'row' },
       vars: {
         role,
+        headers: { Accept: 'text/plain' },
         __evalId: evalId,
         __evalStepId: `test-${step}-prompt-0-repeat-0`,
         __repeatIndex: 0,
@@ -131,7 +132,8 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
 it.each<CallApiContextParams['vars']>([
   { password: 'hunter2' },
   { user: { credentials: { id: 'abc' } } },
-  { headers: ['Bearer abcdefghijklmnopqrstuvwxyz'] },
+  { values: ['Bearer abcdefghijklmnopqrstuvwxyz'] },
+  { headers: { 'X-Company-Auth': 'abc123' } },
 ])('does not cache calls with secret vars: %j', async (vars) => {
   const cache = enableCache();
   write('console.log(Object.keys(JSON.parse(process.argv.at(-1)).vars).join())');
