@@ -911,12 +911,22 @@ function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): str
       parsed.push({ role: 'user', content: BINARY_RUBRIC_INSTRUCTIONS });
     } else if (typeof user.content === 'string') {
       user.content = append(user.content);
+    } else if (format === 'google' && user.content && typeof user.content === 'object') {
+      // Gemini accepts a single native Part as well as an array of parts.
+      const parts = Array.isArray(user.content) ? user.content : [user.content];
+      user.content = [...parts, { text: BINARY_RUBRIC_INSTRUCTIONS }];
+    } else if (Array.isArray(user.content)) {
+      // Nova passes native content blocks through without stripping OpenAI's type field.
+      const instruction = /^bedrock:(?:[^:]+\.)?amazon\.nova-/i.test(provider.id())
+        ? { text: BINARY_RUBRIC_INSTRUCTIONS }
+        : buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format);
+      user.content = [...user.content, instruction];
     } else {
-      // Only the new part needs formatting. Existing parts may be native file references.
-      const instruction = buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format);
-      user.content = Array.isArray(user.content)
-        ? [...user.content, instruction]
-        : appendMediaToContent(user.content, [instruction], format);
+      user.content = appendMediaToContent(
+        user.content,
+        [buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format)],
+        format,
+      );
     }
     return JSON.stringify(parsed);
   }

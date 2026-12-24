@@ -295,6 +295,21 @@ describe('llm-rubric assertions', () => {
       ]);
     });
 
+    it.each([
+      { id: 'vertex:gemini-pro', content: { inlineData: { mimeType: 'image/png', data: 'AQ==' } } },
+      { id: 'bedrock:amazon.nova-pro-v1:0', content: [{ text: 'Check the answer' }] },
+      { id: 'bedrock:us.amazon.nova-2-lite-v1:0', content: [{ text: 'Check the answer' }] },
+    ])('appends a native instruction without rewriting $id content', async ({ id, content }) => {
+      const provider = createMockProvider({ id, response: accepted });
+      const rubricPrompt = JSON.stringify([{ role: 'user', content }]);
+      await grade({ ...direct, rubricPrompt }, provider);
+      const [message] = JSON.parse(provider.callApi.mock.calls[0][0]);
+      expect(message.content).toEqual([
+        ...(Array.isArray(content) ? content : [content]),
+        { text: expect.stringContaining('Return exactly one JSON object') },
+      ]);
+    });
+
     it.each(['user', 'model'])('keeps native Gemini parts with a %s message', async (role) => {
       const provider = createMockProvider({ id: 'vertex:gemini-pro', response: accepted });
       const part = { text: 'Evaluate the answer' };
