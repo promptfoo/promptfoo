@@ -98,12 +98,8 @@ describe('moderation requests and flags', () => {
     ]);
   });
 
-  it.each(
-    [[], [{ flagged: true, categories: { hate: false }, category_scores: { hate: 0.99 } }]].map(
-      (results) => ({ results }),
-    ),
-  )('returns empty flags for %j', async ({ results }) => {
-    reply(...results);
+  it('returns empty flags when a flagged result has no flagged category', async () => {
+    reply({ flagged: true, categories: { hate: false }, category_scores: { hate: 0.99 } });
     expect(await moderate('Answer')).toEqual({ flags: [] });
   });
 
@@ -163,6 +159,25 @@ describe('moderation requests and flags', () => {
     expect((await moderate('Answer')).error).toMatch(/403.*Forbidden/);
     reply(violation);
     expect(await moderate('Answer')).toEqual({ flags });
+  });
+});
+
+describe('moderation responses without results', () => {
+  it.each([
+    ['an error object', { error: { message: 'upstream overloaded' } }],
+    ['an error object alongside results', { error: { message: 'degraded' }, results: [safe] }],
+    ['an empty results list', { id: 'modr-1', model, results: [] }],
+    ['no results field', {}],
+  ])('returns an error for a 2xx body with %s and does not cache it', async (_name, payload) => {
+    http.mockResolvedValueOnce(Response.json(payload));
+    const result = await moderate('Answer');
+    expect(result.error).toContain('Moderation response contained an error or no results');
+    expect(result.flags).toBeUndefined();
+
+    // The failed decision is not replayed: the next call reaches the API again.
+    reply(violation);
+    expect(await moderate('Answer')).toEqual({ flags });
+    expect(http).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -55,6 +55,7 @@ interface OpenAIModerationResponse {
   id: string;
   model: string;
   results: OpenAIModerationResult[];
+  error?: unknown;
 }
 
 export type TextInput = {
@@ -121,10 +122,6 @@ interface OpenAIModerationConfig {
 
 function parseOpenAIModerationResponse(data: OpenAIModerationResponse): ProviderModerationResponse {
   const { results } = data;
-
-  if (!results || results.length === 0) {
-    return { flags: [] };
-  }
 
   // Use a Map to keep track of unique flag codes and their highest confidence score
   const flagMap = new Map<string, number>();
@@ -305,6 +302,14 @@ export class OpenAiModerationProvider
       }
 
       logger.debug(`\tOpenAI moderation API response: ${JSON.stringify(data)}`);
+
+      // A 2xx body with an error or without results is not a clean verdict: nothing was classified.
+      if (data?.error || !Array.isArray(data?.results) || data.results.length === 0) {
+        return handleApiError(
+          'Moderation response contained an error or no results',
+          JSON.stringify(data),
+        );
+      }
 
       const response = parseOpenAIModerationResponse(data);
 
