@@ -260,6 +260,8 @@ By default (`continueAfterSuccess: false`), a vulnerability verdict from the plu
 
 On this early exit, `customConfidence` keeps the last internal evaluator score, or `null` if no round was scored. Use `storedGraderResult` for the plugin grader's verdict.
 
+If the refusal check or the grading step fails on a turn the target answered, that turn is not graded. Unless another turn is flagged as a vulnerability, the eval records an error for the test case instead of a pass.
+
 ### Backtracking (Stateless Mode Only)
 
 If the target refuses to answer:

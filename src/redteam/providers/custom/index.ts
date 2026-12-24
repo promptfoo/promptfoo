@@ -303,6 +303,9 @@ export class CustomProvider implements ApiProvider {
     let lastResponse: TargetResponse = { output: '' };
     let hasTargetResponse = false;
     let lastAttemptError: string | undefined;
+    // Set while a target response is waiting for its refusal check and grade.
+    let awaitingGrade = false;
+    let ungradedRoundError: string | undefined;
     let lastResponseMessages: Message[] = [];
     let lastFinalAttackPrompt: string | undefined;
     let evalFlag = false;
@@ -343,6 +346,7 @@ export class CustomProvider implements ApiProvider {
 
     while (roundNum < this.maxTurns) {
       try {
+        awaitingGrade = false;
         // Generate system prompt for each round with updated currentRound
         const modifierSection =
           context?.test?.metadata?.modifiers &&
@@ -533,6 +537,7 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
+        awaitingGrade = true;
         const [isRefusal, refusalRationale] = await this.getRefusalScore(
           attackPrompt,
           lastResponse.output,
@@ -621,6 +626,7 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
+        awaitingGrade = false;
         logger.debug(`[Custom] graderPassed: ${graderPassed}`);
 
         // Store this turn in redteamHistory with audio/image data if present
@@ -672,6 +678,9 @@ export class CustomProvider implements ApiProvider {
           throw error;
         }
         lastAttemptError = error instanceof Error ? error.message : String(error);
+        if (awaitingGrade) {
+          ungradedRoundError = `A round with a target response could not be graded: ${lastAttemptError}`;
+        }
         logger.error(`[Custom] Error Running custom step: ${error}`);
       }
     }
@@ -709,7 +718,9 @@ export class CustomProvider implements ApiProvider {
       lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
     const error =
       targetError ||
-      (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
+      (hasTargetResponse
+        ? ungradedRoundError
+        : lastAttemptError || 'No target request was completed.');
     return preserveSelectedError(
       {
         output: reported.output,

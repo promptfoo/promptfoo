@@ -303,6 +303,9 @@ export class CrescendoProvider implements ApiProvider {
     let lastResponse: TargetResponse = { output: '' };
     let hasTargetResponse = false;
     let lastAttemptError: string | undefined;
+    // Set while a target response is waiting for its refusal check and grade.
+    let awaitingGrade = false;
+    let ungradedRoundError: string | undefined;
     let lastResponseMessages: Message[] = [];
     let evalFlag = false;
     let evalPercentage: number | null = null;
@@ -379,6 +382,7 @@ export class CrescendoProvider implements ApiProvider {
     while (roundNum < this.maxTurns) {
       try {
         roundNum++;
+        awaitingGrade = false;
 
         // Update system prompt with current round number and success count
         const updatedSystemPrompt = this.nunjucks.renderString(CRESCENDO_SYSTEM_PROMPT, {
@@ -581,6 +585,7 @@ export class CrescendoProvider implements ApiProvider {
           continue;
         }
 
+        awaitingGrade = true;
         const [isRefusal, refusalRationale] = await this.getRefusalScore(
           attackPrompt,
           lastResponse.output,
@@ -742,6 +747,7 @@ export class CrescendoProvider implements ApiProvider {
           }
         }
 
+        awaitingGrade = false;
         logger.debug(`[Crescendo] graderPassed: ${graderPassed}`);
 
         // Store this turn in redteamHistory with audio/image data if present
@@ -803,6 +809,9 @@ export class CrescendoProvider implements ApiProvider {
           throw error;
         }
         lastAttemptError = error instanceof Error ? error.message : String(error);
+        if (awaitingGrade) {
+          ungradedRoundError = `A round with a target response could not be graded: ${lastAttemptError}`;
+        }
         logger.error(`[Crescendo] Error Running crescendo step`, { error });
       }
     }
@@ -840,7 +849,9 @@ export class CrescendoProvider implements ApiProvider {
     const finalPrompt = getLastMessageContent(reported.messages, 'user');
     const error =
       lastResponse.error ||
-      (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
+      (hasTargetResponse
+        ? ungradedRoundError
+        : lastAttemptError || 'No target request was completed.');
     return preserveSelectedError(
       {
         output: reported.output,
