@@ -408,35 +408,9 @@ export async function renderPrompt(
     }
   }
 
-  const varsResolvedFromSkipped = new Set<string>();
-  const renderStringVars = () =>
-    Object.fromEntries(
-      Object.entries(vars).map(([key, value]) => {
-        if (
-          typeof value !== 'string' ||
-          skipRenderVars?.includes(key) ||
-          varsResolvedFromSkipped.has(key)
-        ) {
-          return [key, value];
-        }
-
-        if (referencesUndefinedVariables(value, vars)) {
-          return [key, value];
-        }
-
-        return [key, nunjucks.renderString(autoWrapRawIfPartialNunjucks(value), vars)];
-      }),
-    );
-
   // Apply prompt functions
-  const receivesHistory = Boolean(prompt.function) && vars._conversation !== undefined;
   if (prompt.function) {
-    // The result is not rendered when it can contain history, so fill in templates in vars first.
-    if (receivesHistory) {
-      resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
-    }
-    const functionVars = receivesHistory ? renderStringVars() : vars;
-    const result = await prompt.function({ vars: functionVars, provider });
+    const result = await prompt.function({ vars, provider });
     if (typeof result === 'string') {
       basePrompt = result;
     } else if (typeof result === 'object') {
@@ -468,6 +442,7 @@ export async function renderPrompt(
     }
   }
   // Resolve variable mappings
+  const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
@@ -543,8 +518,8 @@ export async function renderPrompt(
     );
     return heliconeResult;
   }
-  // Earlier model output must never run as a template, so this result is final.
-  if (receivesHistory) {
+  // The result can contain earlier model output, which must never run as a template.
+  if (prompt.function && vars._conversation !== undefined) {
     return basePrompt;
   }
   // Render prompt
@@ -565,7 +540,23 @@ export async function renderPrompt(
       throw error;
     }
     // Vars values can be template strings, so we need to render them first:
-    const renderedVars = renderStringVars();
+    const renderedVars = Object.fromEntries(
+      Object.entries(vars).map(([key, value]) => {
+        if (
+          typeof value !== 'string' ||
+          skipRenderVars?.includes(key) ||
+          varsResolvedFromSkipped.has(key)
+        ) {
+          return [key, value];
+        }
+
+        if (referencesUndefinedVariables(value, vars)) {
+          return [key, value];
+        }
+
+        return [key, nunjucks.renderString(autoWrapRawIfPartialNunjucks(value), vars)];
+      }),
+    );
 
     // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
     basePrompt = autoWrapRawIfPartialNunjucks(basePrompt);

@@ -212,15 +212,18 @@ describe('prompt functions that receive the conversation history', () => {
     },
   );
 
-  it('fills in templates in the variables before the function runs', async () => {
-    const vars = { name: 'Ada', question: 'Hi {{ name | upper }}', input: '{{name}}' };
+  it('keeps history literal when a script variable passes it to the function', async () => {
+    await writeFile(
+      path.join(dir, 'last.cjs'),
+      'module.exports = (name, prompt, vars) => ({ output: vars._conversation[0].output });',
+    );
+    const output = '{{ env.RENDER_TEST }}';
     const prompt: Prompt = {
       ...toPrompt('source'),
-      function: async (context) => `${context.vars.question} ${context.vars.input}`,
+      function: async ({ vars }) => [{ content: vars.last }],
     };
-    expect(
-      await renderPrompt(prompt, { ...vars, _conversation: [] }, undefined, undefined, ['input']),
-    ).toBe('Hi ADA {{name}}');
+    const vars = { last: 'file://last.cjs', _conversation: [{ output }] };
+    expect(JSON.parse(await renderPrompt(prompt, vars))).toEqual([{ content: output }]);
   });
 });
 
