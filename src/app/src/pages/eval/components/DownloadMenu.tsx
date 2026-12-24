@@ -11,6 +11,7 @@ import { CheckCircle, Copy, Download } from 'lucide-react';
 import { DownloadFormat, downloadBlob, useDownloadEval } from '../../../hooks/useDownloadEval';
 import { useToast } from '../../../hooks/useToast';
 import { toPortableConfig } from '../../../utils/portableConfig';
+import { CsvColumnPicker } from './CsvColumnPicker';
 import { useTableStore as useResultsViewStore } from './store';
 import type { EvaluateTableRow, UnifiedConfig } from '@promptfoo/types';
 
@@ -307,7 +308,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
         <DialogHeader>
           <DialogTitle className="text-xl font-semibold">Download Options</DialogTitle>
         </DialogHeader>
-        <div className="space-y-6 py-4">
+        <div className="min-w-0 space-y-6 py-4">
           {/* Configuration Files Section */}
           <Card className="border border-border">
             <CardContent className="p-6">
@@ -387,6 +388,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
                   {isLoadingJson ? 'Downloading...' : 'Download Results JSON'}
                 </Button>
               </div>
+              {evalId && <CsvColumnPicker key={evalId} evalId={evalId} />}
             </CardContent>
           </Card>
 

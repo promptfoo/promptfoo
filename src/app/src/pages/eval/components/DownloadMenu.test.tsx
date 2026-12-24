@@ -141,6 +141,49 @@ it.each([
   expect(button('Download Failed Tests')).toBeDisabled();
 });
 
+it('exports selected CSV columns by position, including repeated headers and quoted fields', async () => {
+  fetchFile.mockResolvedValueOnce(
+    new Response('Status,"prompt, two",Status\nfail,"line one\nline two",pass\npass,"café",fail\n'),
+  );
+  renderDialog();
+  await userEvent.click(button('Choose CSV columns'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Clear all' }));
+  const download = button('Download selected columns');
+  expect(download).toBeDisabled();
+  await userEvent.click(screen.getByRole('checkbox', { name: '3. Status' }));
+  await userEvent.click(screen.getByRole('checkbox', { name: '2. prompt, two' }));
+  await userEvent.click(download);
+
+  expect(await readDownload('eval-17.csv')).toBe(
+    '"prompt, two",Status\n"line one\nline two",pass\ncafé,fail\n',
+  );
+  expect(fetchFile).toHaveBeenCalledTimes(1);
+});
+
+it('keeps empty cells as records when exporting one optional column', async () => {
+  fetchFile.mockResolvedValueOnce(new Response('Status,Comment\npass,\nfail,retry\n'));
+  renderDialog();
+  await userEvent.click(button('Choose CSV columns'));
+  await userEvent.click(await screen.findByRole('checkbox', { name: '1. Status' }));
+  await userEvent.click(button('Download selected columns'));
+  expect(await readDownload('eval-17.csv')).toBe('Comment\n""\nretry\n');
+});
+
+it('allows retry after a failed CSV request and discards the selection on cancel', async () => {
+  fetchFile.mockRejectedValueOnce(new Error('offline'));
+  renderDialog();
+  await userEvent.click(button('Choose CSV columns'));
+  expect(toast).toHaveBeenCalledWith('Failed to load CSV columns: offline', 'error');
+  fetchFile.mockResolvedValueOnce(new Response('query,Status\nfirst,pass\n'));
+  await userEvent.click(button('Choose CSV columns'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Clear all' }));
+  await userEvent.click(button('Select all'));
+  expect(screen.getByRole('checkbox', { name: '1. query' })).toBeChecked();
+  await userEvent.click(button('Cancel'));
+  expect(button('Choose CSV columns')).toBeEnabled();
+  expect(files).toHaveLength(0);
+});
+
 it('saves the retried JSON while the CSV download is pending, then saves the CSV', async () => {
   const { promise, resolve: finishCsv } = deferred<Response>();
   fetchFile
