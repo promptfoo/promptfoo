@@ -251,6 +251,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ['csv-parse', '<7.0.2'], // GHSA-8cw4-87c7-c6xx
   ['dompurify', '<3.5.0'], // GHSA-c6gr-qvv4-5v3f, GHSA-mrv2-3pqr-j5jr, GHSA-cg2g-xh64-v4q7, GHSA-hrxw-jjj6-2g2j
   ['drizzle-orm', '<0.45.2 || >=1.0.0-beta.2 <1.0.0-beta.20'], // GHSA-gpj5-g38j-94v9
+  // GHSA-hmqc-2jxx-4392, GHSA-mc5p-3gj7-h877, GHSA-2h47-xrv3-xpjm.
+  ['es-toolkit', '>=1.19.0 <1.53.1'],
   ['express-rate-limit', '>=8.0.0 <8.0.2 || 8.1.0 || >=8.2.0 <8.2.2'], // GHSA-46wh-pxpv-q5gq
   ['extract-zip', '<=2.0.1'], // GHSA-jmr9-qjv8-65gv, GHSA-7pqw-9j4j-h8q3
   ['fast-uri', '<2.4.8 || >=3.0.0 <3.1.9 || >=4.0.0 <4.2.3'], // GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr, GHSA-xhq7-xmqj-769h, GHSA-333x-w4r6-6crp
@@ -277,7 +279,7 @@ const KNOWN_BAD_RELEASES = new Map([
   ['minimatch', '>=11.0.0 <=11.0.11'],
   ['mongodb', '<7.9.1'], // CVE-2026-129929, CVE-2026-129930; includes GHSA-c5cf-gf4q-92vj.
   ['parse5', '>=8.0.0 <8.1.1'], // Parser and serializer security fixes released in 8.1.1.
-  ['postcss-selector-parser', '<6.1.5 || >=7.0.0 <7.1.6'], // GHSA-rj75-hqrm-r3gf
+  ['postcss-selector-parser', '<6.1.6 || >=7.0.0 <7.1.8'], // GHSA-rj75-hqrm-r3gf, GHSA-67xj-gfww-g738
   ['react-router', '>=7.0.0 <7.18.5 || >=8.0.0 <8.5.1'], // GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj
   ['serialize-javascript', '<7.1.3'], // GHSA-gfhx-hw2g-v5hg, GHSA-m5mm-p8h7-m29v
   ['sharp', '<0.35.5'], // GHSA-wq5f-xc86-pv6w (bundled librsvg)
