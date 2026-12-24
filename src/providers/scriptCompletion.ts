@@ -8,6 +8,7 @@ import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { isSecretField, looksLikeSecret } from '../util/sanitizer';
 import { sanitizeScriptContext } from './scriptContext';
 
 import type {
@@ -51,10 +52,25 @@ export function getFileHashes(scriptParts: string[]): string[] {
   return fileHashes;
 }
 
+/** Secrets must not reach the persistent cache key, not even as a hash. */
+function hasSensitiveVar(value: unknown, fieldName?: string): boolean {
+  if (value === undefined || value === null || value === '') {
+    return false;
+  }
+  if (fieldName && isSecretField(fieldName)) {
+    return true;
+  }
+  if (typeof value === 'object') {
+    return Object.entries(value).some(([key, nestedValue]) => hasSensitiveVar(nestedValue, key));
+  }
+  return typeof value === 'string' && looksLikeSecret(value);
+}
+
 /**
  * Scripts receive vars in their context argument, so vars must be part of the cache key.
  * The evaluator's runtime vars identify the run and the step, not the input. Keeping them
  * would prevent cache reuse between runs. Repeats are already separated by cache namespace.
+ * Key order is preserved because scripts can observe it.
  */
 function hashCacheableVars(vars: unknown): string {
   const {
@@ -90,7 +106,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       '',
     );
     const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization
+      fileHashes.length > 0 && !usesCustomSerialization && !hasSensitiveVar(vars)
         ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}:${hashCacheableVars(vars)}`
         : undefined;
 

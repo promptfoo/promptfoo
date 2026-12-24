@@ -9,6 +9,8 @@ import { loadApiProvider } from '../../src/providers';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
+import type { CallApiContextParams } from '../../src/types/index';
+
 vi.mock('../../src/cache', async (original) => ({
   ...(await original<typeof import('../../src/cache')>()),
   getCache: vi.fn(),
@@ -124,6 +126,21 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
   expect(await run('intern', 'eval-1', 1)).toEqual({ output: 'intern' });
   expect(await run('guest', 'eval-2', 1)).toEqual({ output: 'guest', cached: true });
   expect(await run('intern', 'eval-2', 0)).toEqual({ output: 'intern', cached: true });
+});
+
+it.each<CallApiContextParams['vars']>([
+  { password: 'hunter2' },
+  { user: { credentials: { id: 'abc' } } },
+  { headers: ['Bearer abcdefghijklmnopqrstuvwxyz'] },
+])('does not cache calls with secret vars: %j', async (vars) => {
+  const cache = enableCache();
+  write('console.log(Object.keys(JSON.parse(process.argv.at(-1)).vars).join())');
+  const target = new ScriptCompletionProvider(script);
+  const context = { prompt: { raw: prompt, label: 'row' }, vars };
+  const expected = { output: Object.keys(vars).join() };
+  expect(await target.callApi(prompt, context)).toEqual(expected);
+  expect(await target.callApi(prompt, context)).toEqual(expected);
+  expect(cache.size).toBe(0);
 });
 
 it('skips caching a command with no hashable file', async () => {
