@@ -35,9 +35,13 @@ on:
     # Include stacked PRs so their final images receive the same runtime checks.
     paths: &runtime-paths
       - '.github/workflows/docker.yml'
+      - '.github/assets/promptfooconfig.yaml'
       - 'Dockerfile'
+      - '.dockerignore'
+      - '.nvmrc'
       - 'package.json'
       - 'package-lock.json'
+      - 'vendor/rimraf-compat/**'
       - 'scripts/testDockerImage.js'
       - 'src/envars.ts'
       - 'src/server/routes/version*.ts'
@@ -60,6 +64,8 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   RELEASE_TAG: ${{ inputs.tag_name || github.event.release.tag_name || '' }}
   SOURCE_REF: ${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}
+  BUILD_VERSION: ${{ inputs.tag_name || github.event.release.tag_name || github.ref_name }}
+  BUILD_DATE: ${{ github.event_name == 'pull_request' && github.event.pull_request.updated_at || github.event_name == 'release' && github.event.release.published_at || github.event.head_commit.timestamp || github.event.repository.updated_at }}
   # Fallback release paths build a specific tag outside release-please.yml.
   IS_RELEASE_FALLBACK: ${{ (github.event_name == 'workflow_dispatch' && inputs.tag_name != '') || github.event_name == 'release' }}
 
@@ -71,19 +77,12 @@ jobs:
     # Bot-authored releases are already handled by release-please.yml after npm publish.
     # The release event path is for human-published fallback releases and backfills.
     if: github.event_name != 'release' || github.event.release.author.type != 'Bot'
-    outputs:
-      source_sha: ${{ steps.source.outputs.sha }}
-    name: test (${{ matrix.platforms.platform }})
-    strategy:
-      fail-fast: false
-      # Each image is built and run on a runner of its own architecture.
-      matrix:
-        platforms: &image-platforms
-          - { runner: ubuntu-latest, platform: linux/amd64, digest-suffix: linux-amd64 }
-          - { runner: ubuntu-24.04-arm, platform: linux/arm64, digest-suffix: linux-arm64 }
-    runs-on: ${{ matrix.platforms.runner }}
-    timeout-minutes: 60
+    name: Resolve Docker source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions: *read-only-permissions
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
 
     steps:
       - &validate-release-tag
@@ -101,14 +100,41 @@ jobs:
           ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
 
-      # github.sha is the trigger SHA; SOURCE_REF can point checkout at a different tag.
-      - &resolve-source-commit
-        name: Resolve source commit
+      # Resolve a tag once, before the native jobs can check it out at different commits.
+      - name: Resolve source commit
         id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          sha="$(git rev-parse --verify HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+  test-native:
+    needs: [test]
+    name: test (${{ matrix.platforms.platform }})
+    strategy:
+      fail-fast: false
+      # Each image is built and run on a runner of its own architecture.
+      matrix:
+        platforms: &image-platforms
+          - { runner: ubuntu-latest, platform: linux/amd64, digest-suffix: linux-amd64 }
+          - { runner: ubuntu-24.04-arm, platform: linux/arm64, digest-suffix: linux-arm64 }
+    runs-on: ${{ matrix.platforms.runner }}
+    timeout-minutes: 60
+    permissions: *read-only-permissions
+    steps:
+      - &checkout-source
+        name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.test.outputs.sha }}
+          persist-credentials: false
+
+      - &verify-source
+        name: Verify source commit
+        env:
+          EXPECTED_SHA: ${{ needs.test.outputs.sha }}
+        run: |
+          actual="$(git rev-parse --verify HEAD)"
+          test "$actual" = "$EXPECTED_SHA"
 
       - &set-up-docker-buildx
         name: Set up Docker Buildx
@@ -126,6 +152,9 @@ jobs:
           tags: local-test-image:official
           platforms: ${{ matrix.platforms.platform }}
           build-args: |
+            BUILD_VERSION=${{ env.BUILD_VERSION }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            GIT_SHA=${{ needs.test.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=1
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -139,14 +168,50 @@ jobs:
           tags: local-test-image:custom
           platforms: ${{ matrix.platforms.platform }}
           build-args: |
+            BUILD_VERSION=${{ env.BUILD_VERSION }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            GIT_SHA=${{ needs.test.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=0
+            INCLUDE_NPM=true
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Test final-image runtime dependencies
         run: |
           docker run --rm --network none -i \
+            -e PROMPTFOO_TEST_NODE_VERSION="$(cat .nvmrc)" \
             -e PROMPTFOO_TEST_PRODUCTION_DEPS=1 \
             local-test-image:official node --input-type=module < scripts/testDockerImage.js
+          docker run --rm --network none -i \
+            -e PROMPTFOO_TEST_NODE_VERSION="$(cat .nvmrc)" \
+            -e PROMPTFOO_TEST_PRODUCTION_DEPS=1 \
+            -e PROMPTFOO_TEST_INCLUDE_NPM=1 \
+            local-test-image:custom node --input-type=module < scripts/testDockerImage.js
+
+      # Include OS packages and bundled tools absent from the npm lockfiles.
+      # Give the scanner the saved image only, without access to the Docker socket.
+      - name: Inventory the official runtime image
+        if: matrix.platforms.platform == 'linux/amd64'
+        env:
+          SYFT_IMAGE: ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+        run: |
+          archive="$RUNNER_TEMP/image.tar"
+          trap 'rm -f "$archive"' EXIT
+          docker image save local-test-image:official > "$archive"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 -e HOME=/tmp -e SYFT_CHECK_FOR_APP_UPDATE=false \
+            -v "$archive:/image.tar:ro" "$SYFT_IMAGE" docker-archive:/image.tar -o syft-json \
+            > "$RUNNER_TEMP/runtime-amd64.syft.json"
+          jq -e 'any(.artifacts[]; .type == "apk") and any(.artifacts[]; .type == "npm")' \
+            "$RUNNER_TEMP/runtime-amd64.syft.json"
+
+      - name: Save Docker dependency inventory
+        if: matrix.platforms.platform == 'linux/amd64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-docker
+          path: ${{ runner.temp }}/runtime-amd64.syft.json
+          if-no-files-found: error
+          retention-days: 30
 
       # The registry cache replays the base stage, so only the final-stage upgrade is fresh.
       - name: Verify OS packages are current
@@ -161,8 +226,8 @@ jobs:
 
       - name: Run Docker containers for testing
         run: |
-          docker run -d --name promptfoo-container -p 3000:3000 local-test-image:official
-          docker run -d --name promptfoo-custom-container -p 3001:3000 local-test-image:custom
+          docker run -d --name promptfoo-container -p 127.0.0.1:3000:3000 local-test-image:official
+          docker run -d --name promptfoo-custom-container -p 127.0.0.1:3001:3000 local-test-image:custom
 
       - name: Run health check
         run: |
@@ -223,39 +288,16 @@ jobs:
             .updateCommands.isCustomContainer == true
           '
 
-      - name: Use Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-
-      # Node 24 ships with npm 11.6.2 which has a lockfile compatibility bug (npm/cli#8669)
-      - name: Upgrade npm
-        run: npm install -g npm@11.11.0 --registry=https://registry.npmjs.org/
-
-      - name: run promptfoo eval
-        id: eval
-        env:
-          PROMPTFOO_REMOTE_API_BASE_URL: http://localhost:3000
-          PROMPTFOO_SHARING_APP_BASE_URL: http://localhost:3000
+      # Use a separate container so local eval writes cannot mask a failed upload.
+      - name: Share an eval from the packaged CLI
         run: |
-          npm install --registry=https://registry.npmjs.org/
-          npm run local -- eval -c .github/assets/promptfooconfig.yaml --share
-
-      - name: Test that the eval results are uploaded
-        run: |
-          response=$(curl -s http://localhost:3000/api/results)
-          echo "Response: $response"
-
-          # Use jq to extract the array length
-          count=$(echo "$response" | jq '.data | length')
-          echo "Array Length: $count"
-
-          # Check if the count is exactly 1
-          if [ "$count" -ne 1 ]; then
-            echo "Error: Expected 1 entry, but got $count"
-            exit 1
-          fi
+          docker run --rm -i --network container:promptfoo-container \
+            -e PROMPTFOO_DISABLE_TELEMETRY=1 \
+            -e PROMPTFOO_REMOTE_API_BASE_URL=http://localhost:3000 \
+            -e PROMPTFOO_SHARING_APP_BASE_URL=http://localhost:3000 \
+            local-test-image:official sh -ec 'cat > /tmp/config.yaml; promptfoo eval -c /tmp/config.yaml --no-cache --share' \
+            < .github/assets/promptfooconfig.yaml
+          curl -fsS http://localhost:3000/api/results | jq -e '.data | length == 1'
 
       - name: Show container logs
         if: failure()
@@ -273,23 +315,15 @@ jobs:
         platforms: *image-platforms
     runs-on: ${{ matrix.platforms.runner }}
     timeout-minutes: 60
-    needs: [test]
+    needs: [test, test-native]
     permissions:
       contents: read
       packages: write
     steps:
       - *validate-release-tag
 
-      - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ needs.test.outputs.source_sha }}
-          persist-credentials: false
-
-      - *resolve-source-commit
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+      - *checkout-source
+      - *verify-source
 
       - *set-up-docker-buildx
 
@@ -299,11 +333,11 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           labels: |
-            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
+            org.opencontainers.image.revision=${{ needs.test.outputs.sha }}
 
       - &log-in-to-the-container-registry
         name: Log in to the Container registry
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -320,6 +354,9 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
+            BUILD_VERSION=${{ env.BUILD_VERSION }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+            GIT_SHA=${{ needs.test.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=${{ github.repository == 'promptfoo/promptfoo' && '1' || '0' }}
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
           outputs: |
