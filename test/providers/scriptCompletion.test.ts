@@ -117,6 +117,8 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
       prompt: { raw: prompt, label: 'row' },
       vars: {
         role,
+        author: 'Ada',
+        maxTokens: 5,
         headers: { Accept: 'text/plain' },
         __evalId: evalId,
         __evalStepId: `test-${step}-prompt-0-repeat-0`,
@@ -131,6 +133,8 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
 
 it.each<CallApiContextParams['vars']>([
   { password: 'hunter2' },
+  { apiToken: 'abc123' },
+  { 'x-api-token': 'abc123' },
   { user: { credentials: { id: 'abc' } } },
   { values: ['Bearer abcdefghijklmnopqrstuvwxyz'] },
   { headers: { 'X-Company-Auth': 'abc123' } },

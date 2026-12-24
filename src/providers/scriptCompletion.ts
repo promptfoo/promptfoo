@@ -2,13 +2,11 @@ import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 
-import { getCache, isCacheEnabled } from '../cache';
+import { getCache, hasSensitiveCacheValue, isCacheEnabled } from '../cache';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
-import { sha256 } from '../util/createHash';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
-import { isNonCredentialHeader, isSecretField, looksLikeSecret } from '../util/sanitizer';
 import { sanitizeScriptContext } from './scriptContext';
 
 import type {
@@ -52,25 +50,6 @@ export function getFileHashes(scriptParts: string[]): string[] {
   return fileHashes;
 }
 
-/** Secrets must not reach the persistent cache key, not even as a hash. */
-function hasSensitiveVar(value: unknown, fieldName?: string): boolean {
-  if (value === undefined || value === null || value === '') {
-    return false;
-  }
-  if (fieldName && isSecretField(fieldName)) {
-    return true;
-  }
-  if (typeof value === 'object') {
-    // Custom headers can carry credentials under any name, so only known safe ones are allowed.
-    const isHeaders = fieldName?.toLowerCase() === 'headers';
-    return Object.entries(value).some(
-      ([key, nestedValue]) =>
-        (isHeaders && !isNonCredentialHeader(key)) || hasSensitiveVar(nestedValue, key),
-    );
-  }
-  return typeof value === 'string' && looksLikeSecret(value);
-}
-
 /**
  * Scripts receive vars in their context argument, so vars must be part of the cache key.
  * The evaluator's runtime vars identify the run and the step, not the input. Keeping them
@@ -84,7 +63,10 @@ function hashCacheableVars(vars: unknown): string {
     __repeatIndex: _repeatIndex,
     ...cacheableVars
   } = (vars ?? {}) as Record<string, unknown>;
-  return sha256(safeJsonStringify(cacheableVars) ?? '');
+  return crypto
+    .createHash('sha256')
+    .update(safeJsonStringify(cacheableVars) ?? '')
+    .digest('hex');
 }
 
 export class ScriptCompletionProvider implements ApiProvider {
@@ -111,7 +93,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       '',
     );
     const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization && !hasSensitiveVar(vars)
+      fileHashes.length > 0 && !usesCustomSerialization && !hasSensitiveCacheValue(vars)
         ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}:${hashCacheableVars(vars)}`
         : undefined;
 

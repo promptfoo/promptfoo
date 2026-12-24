@@ -24,7 +24,13 @@ import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
-import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
+import {
+  isNonCredentialHeader,
+  isSecretEnvVarName,
+  isSecretField,
+  looksLikeSecret,
+  sanitizeUrlForLogging,
+} from './util/sanitizer';
 import { sleep } from './util/time';
 import type { Cache } from 'cache-manager';
 
@@ -393,6 +399,29 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
     );
   }
   return false;
+}
+
+/**
+ * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
+ * Expects JSON-like input without circular references.
+ */
+export function hasSensitiveCacheValue(value: unknown, fieldName?: string): boolean {
+  if (value === undefined || value === null || value === '') {
+    return false;
+  }
+  // Unlike isSecretField, this also matches compound names such as apiToken and db_password.
+  if (fieldName && isSecretEnvVarName(fieldName.replaceAll('-', '_'))) {
+    return true;
+  }
+  if (typeof value === 'object') {
+    // Custom headers can carry credentials under any name, so only known safe ones are allowed.
+    const isHeaders = fieldName?.toLowerCase() === 'headers';
+    return Object.entries(value).some(
+      ([key, nestedValue]) =>
+        (isHeaders && !isNonCredentialHeader(key)) || hasSensitiveCacheValue(nestedValue, key),
+    );
+  }
+  return typeof value === 'string' && looksLikeSecret(value);
 }
 
 function getJsonValueForFetchCacheKey(value: unknown, fieldName?: string): unknown {
