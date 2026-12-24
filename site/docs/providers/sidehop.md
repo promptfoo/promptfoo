@@ -51,6 +51,14 @@ redteam:
       apiKeyEnvar: SIDEHOP_API_KEY
 ```
 
+By default, promptfoo generates most attacks with its own remote service and does not call this provider. Turn that off so plugins that support local generation use the Sidehop model:
+
+```bash
+export PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true
+```
+
+Plugins and strategies that [require remote generation](/docs/red-team/configuration/#remote-generation) are not available in this mode.
+
 These models are modified to reduce refusals. Review their output before using it outside a test.
 
 ## Example
