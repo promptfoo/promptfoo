@@ -103,9 +103,9 @@ This can be useful when:
 
 #### Example: Persistent Cross-Session Memory (Claude-Mem)
 
-For persistent cross-session recall using progressive disclosure (`search`, `timeline`, `get_observations`), connect [Claude-Mem](https://github.com/thedotmack/claude-mem) over local stdio. Local SQLite/FTS5 MCP reads require no API key:
+For persistent cross-session recall using progressive disclosure (`search`, `timeline`, `get_observations`), add [Claude-Mem](https://github.com/thedotmack/claude-mem) to a provider's `config.mcp` in your `promptfooconfig.yaml` (local SQLite/FTS5 MCP reads over stdio require no API key):
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: anthropic:claude-sonnet-5
     config:
