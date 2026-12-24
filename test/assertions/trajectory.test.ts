@@ -132,6 +132,28 @@ describe('trajectory:tool-sequence', () => {
     expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
   });
 
+  it('keeps instrumented application methods out of the exact tool sequence', async () => {
+    const calls = createTrace([
+      toolSpan('search_orders'),
+      {
+        name: 'OrderRepository.findById',
+        attributes: { 'code.function.name': 'shop.OrderRepository.findById' },
+      },
+      toolSpan('compose_reply'),
+    ]);
+    const value = { mode: 'exact', steps };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('uses the MCP tool name even when its handler has a code.function.name', async () => {
+    const calls = createTrace([
+      { name: 'mcp shop/search_orders', attributes: { 'code.function.name': 'shop.handle' } },
+      { name: 'reply', attributes: { 'function.name': 'compose_reply' } },
+    ]);
+    const value = { mode: 'exact', steps };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
+  });
+
   it('uses timestamp order and retains input order for tied timestamps (#8140)', async () => {
     const calls = createTrace([
       { ...toolSpan('finalize'), startTime: 20 },
