@@ -187,6 +187,84 @@ describe('rendering', () => {
   });
 });
 
+describe('conversation history in prompt functions', () => {
+  const payloads = [
+    '{{ env.SECRET }} {{name}}',
+    '{% if true %}ran{% endif %}{# gone #}',
+    '{% endraw %}{{name}}{% raw %}',
+    '{{ range.constructor("return 1")() }}',
+    '{{ unclosed',
+    '{"text":"{{name}}"}',
+    '{ env.SECRET }}',
+    '% if true %}ran{% endif %}',
+    'ends with {',
+  ];
+  type Turn = { input: string; output: string };
+  const shapes: Record<string, (turns: Turn[]) => string | object> = {
+    text: (turns) => turns.map((turn) => turn.output).join('') + '|{{name}}',
+    'text in braces': (turns) => turns.map((turn) => `{${turn.output}}`).join('') + '|{{name}}',
+    'raw block': (turns) => `{% raw %}${turns[0].output}{% endraw %}|{{name}}`,
+    messages: (turns) => [
+      ...turns.map((turn) => ({ content: turn.input })),
+      { content: '{{name}}' },
+    ],
+    'JSON in text': (turns) => `${JSON.stringify(turns)}|{{name}}`,
+    'escaped JSON in text': (turns) =>
+      `${JSON.stringify(turns).replace(/\uFDD0/g, '\\ufdd0')}|{{name}}`,
+    'prompt and config': (turns) => ({
+      prompt: turns[0].output + '|{{name}}',
+      config: { stop: [turns[0].output] },
+    }),
+  };
+
+  it.each(Object.keys(shapes).flatMap((shape) => [false, true].map((raw) => ({ shape, raw }))))(
+    'stays literal in $shape when autoescape disabled is $raw',
+    async ({ shape, raw }) => {
+      mockProcessEnv({ SECRET: 'leaked', PROMPTFOO_DISABLE_JSON_AUTOESCAPE: String(raw) });
+      // Marking the first brace of valid JSON would stop functions from parsing it.
+      const inputs =
+        shape === 'text in braces' ? payloads.filter((p) => !p.endsWith('"}')) : payloads;
+      for (const payload of inputs) {
+        const turns = [
+          { input: payload, output: payload },
+          { input: '{ env.SECRET }}', output: '{ env.SECRET }}' },
+        ];
+        const vars = { name: 'Ada', _conversation: turns };
+        const prompt: Prompt = {
+          ...toPrompt('source'),
+          function: async (context) =>
+            shapes[shape](context.vars._conversation as unknown as Turn[]),
+        };
+        // The same function output without any rendering, except for the template it wrote itself.
+        const plain = shapes[shape](turns);
+        const text = typeof plain === 'object' && 'prompt' in plain ? plain.prompt : plain;
+        const expected = (typeof text === 'string' ? text : JSON.stringify(text))
+          .replace(/^{% raw %}(.*){% endraw %}\|/s, '$1|')
+          .replace(/{{name}}(?="}]$|$)/, 'Ada');
+        const rendered = await renderPrompt(prompt, vars);
+        expect(typeof text === 'string' ? rendered : JSON.stringify(JSON.parse(rendered))).toBe(
+          expected,
+        );
+        expect(vars._conversation).toBe(turns);
+        if (shape === 'prompt and config') {
+          expect(prompt.config).toEqual({ stop: [payload] });
+        }
+      }
+    },
+  );
+
+  it('still lets the function parse JSON output', async () => {
+    const output = '{"text":"{{name}}"}';
+    const prompt: Prompt = {
+      ...toPrompt('source'),
+      function: async ({ vars }) =>
+        JSON.parse((vars._conversation as unknown as Turn[])[0].output).text,
+    };
+    const turns = [{ input: '', output }];
+    expect(await renderPrompt(prompt, { name: 'Ada', _conversation: turns })).toBe('{{name}}');
+  });
+});
+
 describe('literal red-team inputs', () => {
   it('keeps injected variables and their aliases literal while other variables render', async () => {
     const input = '{{input}}/{{indirect}}/{{normal}}';
