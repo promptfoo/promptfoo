@@ -68,14 +68,16 @@ export class ScriptCompletionProvider implements ApiProvider {
       logger.warn(`Could not find any valid files in the command: ${this.scriptPath}`);
     }
 
-    const { value, usesCustomSerialization } = sanitizeScriptContext(
+    const { value, vars, usesCustomSerialization } = sanitizeScriptContext(
       'ScriptCompletionProvider',
       context,
       '',
     );
     const cacheKey =
       fileHashes.length > 0 && !usesCustomSerialization
-        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
+        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(
+            this.options,
+          )}:${safeJsonStringify(vars)}`
         : undefined;
 
     let cachedResult;

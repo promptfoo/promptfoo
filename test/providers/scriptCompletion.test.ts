@@ -106,6 +106,24 @@ it('reuses identical calls and invalidates cache after either script or file arg
   expect(await target.callApi(prompt)).toEqual({ output: 'two\nchanged' });
 });
 
+it('separates cache entries by vars', async () => {
+  const cache = enableCache();
+  write('console.log(JSON.parse(process.argv[4]).vars.role)');
+  const target = new ScriptCompletionProvider(script);
+  const promptContext = { raw: 'same prompt', label: 'same' };
+
+  expect(
+    await target.callApi('same prompt', { prompt: promptContext, vars: { role: 'guest' } }),
+  ).toEqual({ output: 'guest' });
+  expect(
+    await target.callApi('same prompt', { prompt: promptContext, vars: { role: 'intern' } }),
+  ).toEqual({ output: 'intern' });
+  expect(
+    await target.callApi('same prompt', { prompt: promptContext, vars: { role: 'guest' } }),
+  ).toEqual({ output: 'guest', cached: true });
+  expect(cache.size).toBe(2);
+});
+
 it('skips caching a command with no hashable file', async () => {
   const cache = enableCache();
   const target = new ScriptCompletionProvider('node -e "console.log(process.pid)"');
