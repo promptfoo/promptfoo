@@ -68,6 +68,18 @@ describe('trajectory:tool-used', () => {
     });
   });
 
+  it('does not satisfy a required tool with a matching code location', async () => {
+    const value = 'shop.find_order';
+    const assertion: Assertion = { type, value };
+    const method = createTrace([{ name: 'lookup', attributes: { 'code.function.name': value } }]);
+    const tool = createTrace([{ name: 'lookup', attributes: { 'function.name': value } }]);
+
+    expect(await runTraceAssertion(assertion, method)).toMatchObject(
+      verdict(false, `Missing required tool(s): ${value}`),
+    );
+    expect(await runTraceAssertion(assertion, tool)).toMatchObject({ pass: true, score: 1 });
+  });
+
   it('counts only matching tool calls and includes both bounds', async () => {
     const pattern = 'search*';
     const result = await runTraceAssertion({ type, value: { pattern, min: 2, max: 2 } }, trace);
