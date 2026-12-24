@@ -599,6 +599,32 @@ describe('analyzeTemplateReference', () => {
     expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
   });
 
+  it('keeps loop-local macro aliases indeterminate across iterations', () => {
+    const value =
+      "{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% for i in [1,2] %}{% if f is defined %}{{f()}}{% endif %}{% set f=h %}{% endfor %}";
+    expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe(
+      'warmuphistory',
+    );
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+    expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
+  });
+
+  it('carries ifAsync conditional bindings into later calls', () => {
+    const value =
+      "{% macro a() %}plain{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set f=a %}{% ifAsync true %}{% set f=h %}{% endif %}{{f()}}";
+    expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe(
+      'warmuphistory',
+    );
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: true,
+    });
+    expect(extractRequiredVariablesFromTemplate(value)).toContain('_conversation');
+  });
+
   it('follows empty switch cases into the body that executes', () => {
     const value =
       "{% macro a() %}plain{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set f=a %}{% switch 1 %}{% case 1 %}{% case 2 %}{% set f=h %}{% endswitch %}{{f()}}";
@@ -771,6 +797,26 @@ describe('analyzeTemplateReference', () => {
       parsed: false,
     });
     expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
+  });
+
+  it('does not certify a negative when groupby invokes a macro iterator', () => {
+    const value =
+      "{% macro h(item,index,x=_conversation) %}{{x}}{% endmacro %}{{h('',0,'warmup')}}{{[1]|groupby(h)|dump}}";
+    expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe(
+      'warmup{"history":[1]}',
+    );
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+    expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
+
+    const literalAttr =
+      "{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{{[{k:1}]|groupby('k')|dump}}";
+    expect(getNunjucksEngine().renderString(literalAttr, { _conversation: 'history' })).toBe(
+      'warmup{"1":[{"k":1}]}',
+    );
+    expect(extractRequiredVariablesFromTemplate(literalAttr)).toEqual([]);
   });
 
   it('keeps literal-target replace analysis deterministic around macro values', () => {

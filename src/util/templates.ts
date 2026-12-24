@@ -644,7 +644,7 @@ function astNodeListReferencesVariable(
         continue;
       }
       const nestedSummary =
-        summary && ['If', 'Switch'].includes(item.typename!)
+        summary && ['If', 'Switch', 'IfAsync'].includes(item.typename!)
           ? createConditionalSummary()
           : undefined;
       if (astReferencesVariable(item, variableName, parent, scope, nestedSummary)) {
@@ -731,6 +731,32 @@ function loopMacroBinding(
   return found ? { candidates, dynamic } : undefined;
 }
 
+function throwOnLoopMacroRebinding(summary: ConditionalSummary, boundSymbols: LinkedScope): void {
+  for (const name of summary.setBindings) {
+    if (
+      boundSymbols.has(name) &&
+      (summary.macroBindings.has(name) || boundSymbols.findMacroBinding(name))
+    ) {
+      // Assigning an existing outer name inside a loop updates that outer
+      // binding at runtime. Do not certify the pre-loop macro as the only one.
+      throw new TemplateAnalysisLimitError('Outer macro rebinding inside a loop');
+    }
+  }
+  for (const name of summary.setBindings) {
+    const binding = summary.macroBindings.get(name);
+    if (
+      !boundSymbols.has(name) &&
+      binding &&
+      (binding.candidates.size > 0 ||
+        (binding.dynamic && boundSymbols.macrosUsedAsValues().size > 0))
+    ) {
+      // Nunjucks reuses the loop frame, so a loop-local alias survives until
+      // the next iteration reassigns it.
+      throw new TemplateAnalysisLimitError('Loop-local macro alias across iterations');
+    }
+  }
+}
+
 function forLikeNodeReferencesVariable(
   node: NunjucksAstNode,
   variableName: ReferenceTarget,
@@ -761,16 +787,7 @@ function forLikeNodeReferencesVariable(
     return true;
   }
   if (boundSymbols instanceof LinkedScope) {
-    for (const name of bodySummary.setBindings) {
-      if (
-        boundSymbols.has(name) &&
-        (bodySummary.macroBindings.has(name) || boundSymbols.findMacroBinding(name))
-      ) {
-        // Assigning an existing outer name inside a loop updates that outer
-        // binding at runtime. Do not certify the pre-loop macro as the only one.
-        throw new TemplateAnalysisLimitError('Outer macro rebinding inside a loop');
-      }
-    }
+    throwOnLoopMacroRebinding(bodySummary, boundSymbols);
   }
   const elseSummary = createConditionalSummary();
   if (astChildReferencesVariable(node, 'else_', variableName, boundSymbols, elseSummary)) {
@@ -2303,7 +2320,7 @@ function isExistenceGuardedConditional(
   variableName: ReferenceTarget,
 ): boolean {
   return (
-    (node.typename === 'If' || node.typename === 'InlineIf') &&
+    (node.typename === 'If' || node.typename === 'InlineIf' || node.typename === 'IfAsync') &&
     typeof variableName === 'object' &&
     'excludeOrOperands' in variableName &&
     isNunjucksAstNode(node.cond) &&
@@ -2413,6 +2430,17 @@ function replaceInvokesMacroReplacement(args: unknown, scope: LinkedScope): bool
   );
 }
 
+function groupbyInvokesMacroIterator(args: unknown, scope: LinkedScope): boolean {
+  if (!isNunjucksAstNode(args) || !Array.isArray(args.children) || args.children.length < 2) {
+    return false;
+  }
+  // A function-valued attribute runs as the grouping iterator with (item, index).
+  return filterArgumentsUseMacros(
+    { typename: 'NodeList', children: [args.children[1]], fields: ['children'] },
+    scope,
+  );
+}
+
 function filterNodeReferencesVariable(
   node: NunjucksAstNode,
   variableName: ReferenceTarget,
@@ -2436,7 +2464,10 @@ function filterNodeReferencesVariable(
       (canInvokeMacros && filterArgumentsUseMacros(node.args, boundSymbols)) ||
       (filterName === 'replace' &&
         !boundSymbols.hasFilterOverride(filterName) &&
-        replaceInvokesMacroReplacement(node.args, boundSymbols))
+        replaceInvokesMacroReplacement(node.args, boundSymbols)) ||
+      (filterName === 'groupby' &&
+        !boundSymbols.hasFilterOverride(filterName) &&
+        groupbyInvokesMacroIterator(node.args, boundSymbols))
     ) {
       throw new TemplateAnalysisLimitError('Custom filters can invoke macro-valued arguments');
     }
@@ -2446,6 +2477,7 @@ function filterNodeReferencesVariable(
 
 const CONDITIONAL_HANDLERS: Readonly<Record<string, typeof ifNodeReferencesVariable>> = {
   If: ifNodeReferencesVariable,
+  IfAsync: ifNodeReferencesVariable,
   Switch: switchNodeReferencesVariable,
 };
 
