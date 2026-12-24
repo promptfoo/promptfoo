@@ -516,7 +516,7 @@ Key points:
 - Extract the W3C trace context from `traceparent`
 - Create child spans for each operation
 - Set appropriate span attributes and status
-- Add tool-oriented attributes like `tool.name` or `function.name` when you want to use trajectory assertions
+- Add `tool.name` or `function.name` to identify a tool call. To check a method recorded in `code.function.name`, use a `trace-span-count` attribute filter.
 - If you use Vercel AI SDK telemetry for tool calls, Promptfoo can normalize `ai.toolCall.name` plus the matching `ai.toolCall.args` / `ai.toolCall.arguments` / `ai.toolCall.input` attributes into trajectory tool steps
 
 ### Python
