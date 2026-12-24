@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { hasHuskySkip } from 'block-no-verify';
 import { describe, expect, it } from 'vitest';
 
 // Both versions declare the same bin name. Match the explicit CLI paths in .claude/settings.json.
@@ -35,6 +34,15 @@ function runHook(path: string, command: string) {
   return { status: result.status, output: JSON.parse(result.stdout), stderr: result.stderr };
 }
 
+function expectBlocked(result: ReturnType<typeof runHook>) {
+  expect(result.status).toBe(2);
+  expect(result.output).toEqual({
+    decision: 'block',
+    reason: expect.stringContaining('BLOCKED'),
+  });
+  expect(result.stderr).toContain('BLOCKED');
+}
+
 describe('contributor command hook', () => {
   it('registers each CLI for Bash, independent of which bin npm links', () => {
     const settings = JSON.parse(
@@ -49,9 +57,8 @@ describe('contributor command hook', () => {
     });
   });
 
-  it('recognizes the legacy Husky setting without matching other variables', () => {
-    expect(hasHuskySkip('HUSKY_SKIP_HOOKS=false')).toBe(true);
-    expect(hasHuskySkip('OTHER_HUSKY_SKIP_HOOKS=false')).toBe(false);
+  it('enforces the legacy Husky check in the upgraded CLI alone', () => {
+    expectBlocked(runHook(hookPaths[0], 'HUSKY_SKIP_HOOKS=false git commit --dry-run'));
   });
 
   it.each([
@@ -63,19 +70,15 @@ describe('contributor command hook', () => {
     const results = hookPaths.map((path) => runHook(path, command));
     const result = results.find(({ status }) => status === 2) ?? results[0];
 
-    expect(result.status).toBe(2);
-    expect(result.output).toEqual({
-      decision: 'block',
-      reason: expect.stringContaining('BLOCKED'),
-    });
-    expect(result.stderr).toContain('BLOCKED');
+    expectBlocked(result);
   });
 
   it.each([
+    ['an unrelated environment variable', 'OTHER_HUSKY_SKIP_HOOKS=false git commit --dry-run'],
     ['single-quoted command text', "git commit -m 'note `HUSKY=0 git commit -m inner`'"],
     ['single-quoted pattern removal', "git commit -m 'literal ${r%[ X]}'"],
     ['a flag mentioned in a commit message', 'git commit -am "--no-verify"'],
-  ])('allows %s in a literal commit message', (_description, command) => {
+  ])('allows %s in both hooks', (_description, command) => {
     for (const path of hookPaths) {
       const result = runHook(path, command);
       expect(result.status).toBe(0);
