@@ -168,7 +168,7 @@
       "ws": "$ws"
     },
     "engine.io-client": {
-      ".": "6.6.8",
+      ".": "6.6.9",
       "ws": "$ws"
     },
     "socket.io-adapter": {
