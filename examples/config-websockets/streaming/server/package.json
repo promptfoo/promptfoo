@@ -14,7 +14,7 @@
     "lint": "echo \"No linter configured\""
   },
   "dependencies": {
-    "openai": "^7.71.0",
+    "openai": "^7.74.0",
     "ws": "^8.23.2"
   }
 }
