@@ -427,6 +427,7 @@ describe('sanitizeObject', () => {
       ['an AWS temporary access key ID', `ASIA${'A'.repeat(16)}`],
       ['a GitHub personal access token', `ghp_${'a1B2'.repeat(9)}`],
       ['a GitHub app installation token', `ghs_${'a1B2'.repeat(9)}`],
+      ['a GitHub fine-grained access token', `github_pat_${'a1B2_c3D4e5'.repeat(7)}${'F6g7H'}`],
       ['a Hugging Face token', `hf_${'a1B2'.repeat(9)}`],
       ['a Groq API key', `gsk_${'a1B2'.repeat(13)}`],
       ['a Replicate API token', `r8_${'a1B2'.repeat(10)}`],
@@ -436,7 +437,7 @@ describe('sanitizeObject', () => {
       expect(JSON.stringify(output)).not.toContain(secret);
     });
 
-    it.each(['ghp_short', 'hf_model-name', 'ASIAN cuisine', 'r8_tag'])(
+    it.each(['ghp_short', 'github_pat_short', 'hf_model-name', 'ASIAN cuisine', 'r8_tag'])(
       'keeps %s, which only shares a prefix',
       (value) => {
         expect(sanitizeObject({ note: value })).toEqual({ note: value });

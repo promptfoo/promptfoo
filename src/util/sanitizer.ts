@@ -405,6 +405,11 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
+  // Fine-grained GitHub personal access tokens (github_pat_...)
+  if (/^github_pat_[A-Za-z0-9_]{82}/.test(value)) {
+    return true;
+  }
+
   // Hugging Face tokens (hf_...) used by the huggingface: provider
   if (/^hf_[A-Za-z0-9]{34,}/.test(value)) {
     return true;
