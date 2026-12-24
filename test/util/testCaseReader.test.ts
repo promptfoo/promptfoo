@@ -212,6 +212,37 @@ describe('local tabular test files', () => {
     ]);
   });
 
+  it('recognizes elapsed-time formats without converting unrelated bracketed formats', async () => {
+    // Both rows store 0.25: elapsed uses [sss] / [ssss].000, expectations use h:mm:ss.
+    // Mixed [hms] and unsupported [d] / [dd] formats must remain numeric.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-elapsed-formats.xlsx'));
+    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.vars).toEqual({
+        elapsed: time,
+        mixed: '0.25',
+        number: '0.25',
+        bracketed_days: '0.25',
+      });
+      expect(row.assert).toEqual([{ type: 'equals', value: time }]);
+    }
+  });
+
+  it('decodes supplementary Unicode entities in Excel variables and expectations', async () => {
+    // The workbook spells the same character as hexadecimal and decimal XML references.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-unicode-entities.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: '🙂' }, assert: [{ type: 'equals', value: '🙂' }] },
+    ]);
+  });
+
+  it('rejects an illegal XML character reference in an Excel cell', async () => {
+    await expect(
+      readTests(path.join(__dirname, '../fixtures/xlsx-invalid-entity.xlsx')),
+    ).rejects.toThrow(/Failed to parse Excel file.*invalid character reference/);
+  });
+
   it('explains how to install the optional workbook reader', async () => {
     vi.doMock('read-excel-file/node', () => {
       throw new Error('unavailable');
