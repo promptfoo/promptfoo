@@ -179,7 +179,7 @@ describe('local tabular test files', () => {
     });
   });
 
-  it('expands workbook globs and decodes escaped dates and XML entities in the resulting rows', async () => {
+  it('expands workbook globs and decodes Excel dates, times and XML entities', async () => {
     const rows = await readTests(
       'file://xlsx-{date-formats,xml-entities}.xlsx',
       path.join(__dirname, '../fixtures'),
@@ -189,11 +189,58 @@ describe('local tabular test files', () => {
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.vars)).toEqual(
       expect.arrayContaining([
-        { escaped_date: date, plain_date: date, number: '45293' },
+        {
+          escaped_date: date,
+          plain_date: date,
+          number: '45293',
+          iso_date: date,
+          // In Excel's 1900 date system, serial 1 is January 1. A time alone is on day zero.
+          time_only: String(new Date(Date.UTC(1899, 11, 31, 6))),
+          first_day: String(new Date(Date.UTC(1900, 0, 1))),
+        },
         // #10249 left entities escaped in both the header and cell values.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
       ]),
     );
+  });
+
+  it('keeps variables and assertions paired when Excel omits row and cell addresses', async () => {
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-implicit-cells.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: 'red' }, assert: [{ type: 'equals', value: 'red' }] },
+      { vars: { word: 'blue' }, assert: [{ type: 'equals', value: 'blue' }] },
+    ]);
+  });
+
+  it('recognizes elapsed-time formats without converting unrelated bracketed formats', async () => {
+    // Both rows store 0.25: elapsed uses [sss] / [ssss].000, expectations use h:mm:ss.
+    // Mixed [hms] and unsupported [d] / [dd] formats must remain numeric.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-elapsed-formats.xlsx'));
+    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.vars).toEqual({
+        elapsed: time,
+        mixed: '0.25',
+        number: '0.25',
+        bracketed_days: '0.25',
+      });
+      expect(row.assert).toEqual([{ type: 'equals', value: time }]);
+    }
+  });
+
+  it('decodes supplementary Unicode entities in Excel variables and expectations', async () => {
+    // The workbook spells the same character as hexadecimal and decimal XML references.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-unicode-entities.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: '🙂' }, assert: [{ type: 'equals', value: '🙂' }] },
+    ]);
+  });
+
+  it('rejects an illegal XML character reference in an Excel cell', async () => {
+    await expect(
+      readTests(path.join(__dirname, '../fixtures/xlsx-invalid-entity.xlsx')),
+    ).rejects.toThrow(/Failed to parse Excel file.*invalid character reference/);
   });
 
   it('explains how to install the optional workbook reader', async () => {
