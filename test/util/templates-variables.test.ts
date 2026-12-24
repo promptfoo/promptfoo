@@ -673,6 +673,24 @@ describe('analyzeTemplateReference', () => {
     ).toContain('user');
   });
 
+  it('treats standalone negated operands as undefined-safe', () => {
+    for (const value of ['{{ not user }}', '{{ not (user) }}', '{{ not user.name }}']) {
+      expect(getNunjucksEngine().renderString(value, {})).toBe('true');
+      expect(extractRequiredVariablesFromTemplate(value)).toEqual([]);
+    }
+    expect(extractRequiredVariablesFromTemplate('{{ not user|trim }}')).toContain('user');
+  });
+
+  it('preserves escaped macro flow when a conditional import replaces an outer alias', () => {
+    const value =
+      "{% macro a() %}plain{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set saved=h %}{{saved('warmup')}}{% set f=a %}{% if true %}{% from 'helper.njk' import run as f with context %}{% endif %}{{f()}}";
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: true,
+    });
+    expect(extractRequiredVariablesFromTemplate(value)).toContain('_conversation');
+  });
+
   it('preserves escaped alternatives across caller argument merges', () => {
     const value =
       "{% macro a() %}plain{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% macro wrap() %}{{caller(a)}}{{caller(h|default)}}{% endmacro %}{% call(g) wrap() %}{{g()}}{% endcall %}";

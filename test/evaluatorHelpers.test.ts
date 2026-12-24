@@ -122,6 +122,11 @@ describe('rendering', () => {
     ).rejects.toThrow(/JSON/);
   });
 
+  it('renders a standalone negation over an undefined variable', async () => {
+    expect(await render('{{value}}', { value: '{{ not user }}' })).toBe('true');
+    expect(await render('{{value}}', { value: '{{ not user|trim }}' })).toBe('{{ not user|trim }}');
+  });
+
   it('renders blocks spanning JSON values via the whole-prompt fallback', async () => {
     const input = '["{% if show %}a", "b{% endif %}"]';
     expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);

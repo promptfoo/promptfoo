@@ -566,6 +566,7 @@ function updateStatementBindings(
     addBindingNamesInPlace(scope, item.target);
     if (summary) {
       for (const name of collectBindingNames(item.target)) {
+        summary.setBindings.add(name);
         summary.callerAliases.delete(name);
       }
     }
@@ -573,6 +574,7 @@ function updateStatementBindings(
     const names = collectFromImportBindingNames(item.names);
     for (const name of names) {
       scope.removeMacro(name);
+      summary?.setBindings.add(name);
       summary?.callerAliases.delete(name);
     }
     addNamesToScopeInPlace(scope, names);
@@ -2466,6 +2468,19 @@ function astReferencesVariable(
       variableName as RequiredReferenceTarget,
       boundSymbols,
     );
+  }
+  if (
+    node.typename === 'Not' &&
+    typeof variableName === 'object' &&
+    'excludeOrOperands' in variableName
+  ) {
+    return isNunjucksAstNode(node.target)
+      ? undefinedSafeOperandReferencesVariable(
+          node.target,
+          variableName as RequiredReferenceTarget,
+          boundSymbols,
+        )
+      : false;
   }
 
   const conditionalHandler = CONDITIONAL_HANDLERS[node.typename!];
