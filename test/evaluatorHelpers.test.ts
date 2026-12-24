@@ -225,6 +225,32 @@ describe('prompt functions that receive the conversation history', () => {
     const vars = { last: 'file://last.cjs', _conversation: [{ output }] };
     expect(JSON.parse(await renderPrompt(prompt, vars))).toEqual([{ content: output }]);
   });
+
+  it('keeps history literal when the function or a script variable removes it', async () => {
+    await writeFile(
+      path.join(dir, 'take.cjs'),
+      `module.exports = (name, prompt, vars) => {
+        const [{ output }] = vars._conversation;
+        delete vars._conversation;
+        return { output };
+      };`,
+    );
+    const output = '{{ env.RENDER_TEST }}';
+    const takeHistory: Prompt['function'] = async ({ vars }) => {
+      const [turn] = vars._conversation as { output: string }[];
+      vars._conversation = undefined as never;
+      return turn.output;
+    };
+    const readVariable: Prompt['function'] = async ({ vars }) => vars.last as string;
+
+    for (const [fn, extra] of [
+      [takeHistory, {}],
+      [readVariable, { last: 'file://take.cjs' }],
+    ] as const) {
+      const vars = { ...extra, _conversation: [{ output }] };
+      expect(await renderPrompt({ ...toPrompt('source'), function: fn }, vars)).toBe(output);
+    }
+  });
 });
 
 describe('literal red-team inputs', () => {

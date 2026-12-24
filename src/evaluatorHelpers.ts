@@ -264,6 +264,8 @@ export async function renderPrompt(
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
 
   let basePrompt = prompt.raw;
+  // Check now, because a script variable or the prompt function can remove it from `vars`.
+  const hasConversation = vars._conversation !== undefined;
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
@@ -519,7 +521,7 @@ export async function renderPrompt(
     return heliconeResult;
   }
   // The result can contain earlier model output, which must never run as a template.
-  if (prompt.function && vars._conversation !== undefined) {
+  if (prompt.function && hasConversation) {
     return basePrompt;
   }
   // Render prompt
