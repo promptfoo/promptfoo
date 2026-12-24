@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -123,19 +123,24 @@ export async function getErrorResultIds(evalId: string): Promise<string[]> {
   return errorResults.map((r) => r.id);
 }
 
-/** Delete prior errors, keeping rows whose replacements failed to persist. */
+/**
+ * Delete prior errors, keeping rows whose replacements failed to persist.
+ * Shared copies of an evaluation keep the same result IDs, so pass the retried evaluation to
+ * leave the other copies alone.
+ */
 export async function deleteErrorResults(resultIds: string[], retried?: Eval): Promise<void> {
   if (resultIds.length === 0) {
     return;
   }
 
   const db = await getDb();
+  const inRetried = retried && eq(evalResultsTable.evalId, retried.id);
   if (retried?.resultPersistenceFailed) {
     const { id, testIdx, promptIdx } = evalResultsTable;
     const previous = await db
       .select({ id, testIdx, promptIdx })
       .from(evalResultsTable)
-      .where(inArray(id, resultIds))
+      .where(and(inRetried, inArray(id, resultIds)))
       .all();
     resultIds = previous
       .filter((row) => !retried.hasResultPersistenceFailure(row))
@@ -147,10 +152,13 @@ export async function deleteErrorResults(resultIds: string[], retried?: Eval): P
   const affectedEvals = await db
     .selectDistinct({ evalId: evalResultsTable.evalId })
     .from(evalResultsTable)
-    .where(inArray(evalResultsTable.id, resultIds))
+    .where(and(inRetried, inArray(evalResultsTable.id, resultIds)))
     .all();
 
-  await db.delete(evalResultsTable).where(inArray(evalResultsTable.id, resultIds)).run();
+  await db
+    .delete(evalResultsTable)
+    .where(and(inRetried, inArray(evalResultsTable.id, resultIds)))
+    .run();
 
   for (const { evalId } of affectedEvals) {
     notifyEvaluationChanged(evalId);
@@ -373,7 +381,7 @@ async function retryWithConfig(
 
     let errorRowsDeleted = false;
     try {
-      await deleteErrorResults(errorResultIds);
+      await deleteErrorResults(errorResultIds, retriedEval);
       errorRowsDeleted = true;
       await recalculatePromptMetrics(retriedEval);
     } catch (cleanupError) {

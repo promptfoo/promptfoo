@@ -471,3 +471,13 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   await deleteErrorResults(ids, record);
   expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
 });
+
+it('keeps the errors of a shared copy that has the same result IDs', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const copy = await create();
+  await copy.setResults(await EvalResult.findManyByEvalId(record.id));
+  await retryCommand(record.id, flags);
+  expect(await getErrorResultIds(record.id)).toEqual([]);
+  expect(await getErrorResultIds(copy.id)).toEqual([id]);
+});
