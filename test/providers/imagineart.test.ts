@@ -150,7 +150,13 @@ it('submits a video job with video-only inputs', async () => {
 
 it('resolves through the registry and rejects unknown model types', async () => {
   const loaded = await loadApiProvider('imagineart:image:imagineart-2.0');
+  expect(loaded).toBeInstanceOf(ImagineArtProvider);
+  expect((loaded as ImagineArtProvider).modelType).toBe('image');
   expect(loaded.id()).toBe('imagineart:image:imagineart-2.0');
+  const loadedVideo = await loadApiProvider('imagineart:video:happy-wan');
+  expect(loadedVideo).toBeInstanceOf(ImagineArtProvider);
+  expect((loadedVideo as ImagineArtProvider).modelType).toBe('video');
+  expect(loadedVideo.id()).toBe('imagineart:video:happy-wan');
   await expect(loadApiProvider('imagineart:chat:imagineart-2.0')).rejects.toThrow(
     'imagineart:image:<model_name>',
   );
@@ -330,6 +336,23 @@ it('surfaces a fatal quota 429 immediately instead of polling until timeout', as
   expect(result.error).toContain('credit_balance_exhausted');
   expect(result.error).not.toContain('timed out');
   // Submit plus the single throttled poll: no retry, no further polling.
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('does not treat a 401 mentioning 429 as poll throttling', async () => {
+  const provider = new ImagineArtProvider('image', 'imagineart-2.0', {
+    config: { pollIntervalMs: 1 },
+  });
+  submitOk();
+  fetch.mockResolvedValueOnce(
+    new Response('<html>unauthorized, request id: 429</html>', {
+      status: 401,
+      headers: { 'content-type': 'text/html' },
+    }),
+  );
+  const result = await provider.callApi('a cat');
+  expect(result.error).toContain('401');
+  expect(result.error).not.toContain('timed out');
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 

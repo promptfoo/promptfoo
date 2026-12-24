@@ -321,9 +321,6 @@ export class ImagineArtProvider implements ApiProvider {
           (err.resetAt === undefined ? undefined : Math.max(0, err.resetAt - Date.now()));
         return { waitMs };
       }
-      if (err instanceof Error && err.name !== 'AbortError' && /\b429\b/.test(err.message)) {
-        return {};
-      }
       throw err;
     }
 
