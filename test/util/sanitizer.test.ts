@@ -421,6 +421,28 @@ describe('sanitizeObject', () => {
       expect(sanitized).toContain('[REDACTED]');
     });
 
+    // These keys are shorter than the 64-character fallback, so only their prefix
+    // marks them as credentials when they sit under a field name that is not secret.
+    it.each([
+      ['an AWS temporary access key ID', `ASIA${'A'.repeat(16)}`],
+      ['a GitHub personal access token', `ghp_${'a1B2'.repeat(9)}`],
+      ['a GitHub app installation token', `ghs_${'a1B2'.repeat(9)}`],
+      ['a Hugging Face token', `hf_${'a1B2'.repeat(9)}`],
+      ['a Groq API key', `gsk_${'a1B2'.repeat(13)}`],
+      ['a Replicate API token', `r8_${'a1B2'.repeat(10)}`],
+    ])('redacts %s under a field name that is not secret', (_name, secret) => {
+      const output = sanitizeObject({ note: secret });
+      expect(output).toEqual({ note: '[REDACTED]' });
+      expect(JSON.stringify(output)).not.toContain(secret);
+    });
+
+    it.each(['ghp_short', 'hf_model-name', 'ASIAN cuisine', 'r8_tag'])(
+      'keeps %s, which only shares a prefix',
+      (value) => {
+        expect(sanitizeObject({ note: value })).toEqual({ note: value });
+      },
+    );
+
     it('should return invalid JSON strings unchanged', () => {
       const invalidJson = '{invalid json}';
       expect(sanitizeObject(invalidJson)).toBe(invalidJson);
