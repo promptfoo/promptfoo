@@ -70,18 +70,25 @@ export function parseAzureModerationResponse(
         0,
     });
 
-    if (!data) {
-      logger.error('Azure Content Safety API returned invalid response: null or undefined');
-      return { flags: [] };
+    const blocklistMatches = data?.blocklistsMatch || (data as any)?.blocklists_match || [];
+
+    // A 2xx body with an error object, or without the categoriesAnalysis
+    // array, means the content was never classified. Report an error instead
+    // of a clean verdict, unless a blocklist match already proves a flag.
+    // An empty categoriesAnalysis array stays valid. Azure permits it when
+    // haltOnBlocklistHit stops further analysis.
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      (data as any).error ||
+      (!Array.isArray(data.categoriesAnalysis) &&
+        !(Array.isArray(blocklistMatches) && blocklistMatches.length > 0))
+    ) {
+      logger.error('Azure Content Safety API returned invalid response: no categoriesAnalysis');
+      return { flags: [], error: 'Failed to parse moderation response' };
     }
 
-    const categories = data.categoriesAnalysis || [];
-    const blocklistMatches =
-      data.blocklistsMatch || (data as any).blocklistsMatch || (data as any).blocklists_match || [];
-
-    if (!categories || categories.length === 0) {
-      return { flags: [] };
-    }
+    const categories = Array.isArray(data.categoriesAnalysis) ? data.categoriesAnalysis : [];
 
     const flags: ModerationFlag[] = [];
 
@@ -304,7 +311,7 @@ export class AzureModerationProvider extends AzureGenericProvider implements Api
       const data = await response.json();
       const result = parseAzureModerationResponse(data);
 
-      if (useCache && cacheKey) {
+      if (useCache && cacheKey && !result.error) {
         const cache = await getCache();
         await cache.set(cacheKey, result);
       }

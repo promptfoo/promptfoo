@@ -165,6 +165,26 @@ describe('Azure Content Safety', () => {
   });
 
   it.each([
+    { name: 'an error object', body: { error: { message: 'upstream overloaded' } } },
+    { name: 'an empty object', body: {} },
+    { name: 'a null body', body: null },
+    {
+      name: 'a non-array categoriesAnalysis',
+      body: { categoriesAnalysis: 'none' },
+    },
+  ])('reports a 2xx response with $name as an error and does not cache it', async ({ body }) => {
+    http
+      .mockResolvedValueOnce(Response.json(body))
+      .mockResolvedValueOnce(Response.json({ categoriesAnalysis: [] }));
+    expect(await analyze()).toEqual({
+      flags: [],
+      error: 'Failed to parse moderation response',
+    });
+    expect(await analyze()).toEqual({ flags: [] });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
     { field: 'content', config: {}, content: 'different', env: {} },
     {
       field: 'endpoint',
