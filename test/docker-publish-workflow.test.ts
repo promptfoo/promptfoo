@@ -15,7 +15,13 @@ const bash =
 const workflow = yaml.load(
   fs.readFileSync(path.join(root, '.github/workflows/docker.yml'), 'utf8'),
 ) as {
-  jobs: Record<string, { steps: Array<{ id?: string; run?: string }> }>;
+  jobs: Record<
+    string,
+    {
+      outputs?: Record<string, string>;
+      steps: Array<{ id?: string; run?: string; env?: Record<string, string> }>;
+    }
+  >;
 };
 const sha = 'abcdef0123456789abcdef0123456789abcdef01';
 const shaTag = 'sha-abcdef0';
@@ -106,6 +112,26 @@ docker() {
 }
 
 describe('Docker manifest publication', () => {
+  it.each([
+    ['amd64', amd64],
+    ['arm64', arm64],
+  ])('passes the %s build digest through its own matrix output', (arch, digest) => {
+    const job = 'build-docker-and-push-digests';
+    const build = workflow.jobs[job];
+    expect(build.steps.find((step) => step.id === 'digest')?.env).toMatchObject({
+      ARCH: '${{ matrix.platforms.arch }}',
+      DIGEST: '${{ steps.build.outputs.digest }}',
+    });
+    const result = runStep(job, 'digest', { ARCH: arch, DIGEST: digest });
+    expect(result.status, result.stderr).toBe(0);
+    expect(fs.readFileSync(`${temp}/output`, 'utf8').trim()).toBe(`${arch}=${digest}`);
+    expect(build.outputs?.[`${arch}_digest`]).toBe(`\${{ steps.digest.outputs.${arch} }}`);
+    const step = workflow.jobs['merge-docker-digests'].steps.find((s) => s.id === 'publish');
+    expect(step?.env?.[`${arch.toUpperCase()}_DIGEST`]).toBe(
+      `\${{ needs.${job}.outputs.${arch}_digest }}`,
+    );
+  });
+
   it('tags both platform digests together and returns the published digest for attestation', () => {
     const result = publish();
     expect(result.status, result.stderr).toBe(0);

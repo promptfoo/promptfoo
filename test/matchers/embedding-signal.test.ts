@@ -1,26 +1,22 @@
+import { getEventListeners } from 'node:events';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
+import { withCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { callEmbeddingProvider } from '../../src/matchers/providers';
 import { matchesAnswerRelevance } from '../../src/matchers/rag';
 import { matchesSimilarity } from '../../src/matchers/similarity';
-import { getDefaultProviders } from '../../src/providers/defaults';
-import { OpenAiEmbeddingProvider } from '../../src/providers/openai/embedding';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { ProviderGroupedCallQueue } from '../../src/scheduler/providerCallQueue';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { clearAgentCache } from '../../src/util/fetch';
+import { createDeferred } from '../util/utils';
 
 import type {
   ApiEmbeddingProvider,
   ApiProvider,
   CancellableEmbeddingProvider,
 } from '../../src/types/providers';
-
-vi.mock('../../src/providers/defaults', () => ({ getDefaultProviders: vi.fn() }));
-vi.mock('../../src/cache', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/cache')>()),
-  fetchWithCache: vi.fn(),
-}));
 
 describe('embedding graders receive evaluation cancellation', () => {
   const priorConfig = cliState.config;
@@ -33,7 +29,7 @@ describe('embedding graders receive evaluation cancellation', () => {
   let text: ApiProvider;
 
   beforeEach(() => {
-    vi.resetAllMocks();
+    embed.mockReset();
     embed.mockResolvedValue(response());
     cliState.config = {};
     provider = {
@@ -49,18 +45,13 @@ describe('embedding graders receive evaluation cancellation', () => {
         tokenUsage: { prompt: 1, completion: 1, total: 2 },
       })),
     };
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      embeddingProvider: provider,
-      gradingProvider: text,
-      gradingJsonProvider: text,
-      moderationProvider: text,
-      suggestionsProvider: text,
-      synthesizeProvider: text,
-    });
   });
 
   afterEach(() => {
     cliState.config = priorConfig;
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    clearAgentCache();
   });
 
   const run = (kind: 'similarity' | 'answer relevance') =>
@@ -77,7 +68,9 @@ describe('embedding graders receive evaluation cancellation', () => {
       const controller = new AbortController();
       const initial = await run(kind);
       expect(initial).toMatchObject({ pass: true, score: 1 });
-      expect(initial.tokensUsed?.prompt).toBeGreaterThan(0);
+      expect(initial.tokensUsed).toMatchObject(
+        kind === 'similarity' ? { total: 2, prompt: 2 } : { total: 10, prompt: 7 },
+      );
 
       await expect(runWithSignal(kind, controller.signal)).resolves.toEqual(initial);
       expect(embed.mock.calls.slice(0, calls)).toEqual(
@@ -188,30 +181,41 @@ describe('embedding graders receive evaluation cancellation', () => {
     }
   });
 
-  it('passes the grading signal to both default OpenAI similarity requests', async () => {
-    vi.mocked(getDefaultProviders).mockResolvedValue({
-      ...(await getDefaultProviders()),
-      embeddingProvider: new OpenAiEmbeddingProvider('text-embedding-3-small', {
-        config: { apiKey: 'test-key' },
-      }),
+  it('aborts both in-flight default OpenAI embeddings with the grading signal', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'fixture-key');
+    const started = createDeferred<void>();
+    const response = createDeferred<Response>();
+    const signals: AbortSignal[] = [];
+    const inputs: string[] = [];
+    vi.stubGlobal('fetch', (_url: string, options: RequestInit) => {
+      inputs.push(JSON.parse(String(options.body)).input);
+      if (options.signal) {
+        const signal = options.signal;
+        signals.push(signal);
+        signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+      }
+      if (inputs.length === 2) {
+        started.resolve();
+      }
+      return response.promise;
     });
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { data: [{ embedding: [1, 0] }], usage: { prompt_tokens: 1, total_tokens: 1 } },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
-    } as never);
     const controller = new AbortController();
-
-    await expect(
+    const reason = new Error('grading cancelled');
+    const grade = withCacheEnabled(false, () =>
       withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
         matchesSimilarity('input', 'output', 0.5),
       ),
-    ).resolves.toMatchObject({ pass: true });
-    expect(vi.mocked(fetchWithCache).mock.calls.map(([, options]) => options?.signal)).toEqual([
-      controller.signal,
-      controller.signal,
-    ]);
+    );
+    try {
+      await Promise.race([started.promise, grade]);
+      expect(inputs.sort()).toEqual(['input', 'output']);
+      controller.abort(reason);
+      expect(signals.map((s) => s.aborted)).toEqual([true, true]);
+      await expect(grade).rejects.toBe(reason);
+    } finally {
+      response.resolve(Response.json({}));
+      await grade.catch(() => {});
+    }
   });
 
   it.each([false, true])(
@@ -221,14 +225,8 @@ describe('embedding graders receive evaluation cancellation', () => {
       const registry = new RateLimitRegistry({ maxConcurrency: 2 });
       const controller = new AbortController();
       const reason = new Error('cancel ungrouped embeddings');
-      let markStarted!: () => void;
-      let release!: () => void;
-      const started = new Promise<void>((resolve) => {
-        markStarted = resolve;
-      });
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { promise: started, resolve: markStarted } = createDeferred<void>();
+      const { promise: held, resolve: release } = createDeferred<void>();
       embed.mockImplementation(async () => {
         if (embed.mock.calls.length === 2) {
           markStarted();
@@ -260,16 +258,12 @@ describe('embedding graders receive evaluation cancellation', () => {
       const registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
       const controller = new AbortController();
       const reason = new Error('caller stopped grading');
-      let markStarted!: () => void;
-      let resolvePhysical!: () => void;
-      let rejectPhysical!: (error: Error) => void;
-      const started = new Promise<void>((resolve) => {
-        markStarted = resolve;
-      });
-      const underlying = new Promise<void>((resolve, reject) => {
-        resolvePhysical = resolve;
-        rejectPhysical = reject;
-      });
+      const { promise: started, resolve: markStarted } = createDeferred<void>();
+      const {
+        promise: underlying,
+        resolve: resolvePhysical,
+        reject: rejectPhysical,
+      } = createDeferred<void>();
       const first = registry.execute(
         provider,
         () => {
@@ -320,26 +314,49 @@ describe('embedding graders receive evaluation cancellation', () => {
     },
   );
 
-  it('removes grouped embedding grading before its provider runs on cancellation', async () => {
-    const queue = new ProviderGroupedCallQueue();
-    const controller = new AbortController();
-    const reason = new Error('cancel grouped grading');
-    const grading = withProviderCallExecutionContext(
-      { abortSignal: controller.signal, providerCallQueue: queue },
-      () => run('similarity'),
-    );
-    void grading.catch(() => {});
-    try {
-      await vi.waitFor(() => expect(queue.hasJobs()).toBe(true));
-      const group = queue.takeNextGroup();
-      controller.abort(reason);
-      await expect(grading).rejects.toBe(reason);
-      await Promise.all(group.map((job) => queue.run(job)));
-      expect(queue.hasJobs()).toBe(false);
-      expect(embed).not.toHaveBeenCalled();
-    } finally {
-      controller.abort(reason);
-      await Promise.allSettled([grading]);
-    }
-  });
+  it.each([false, true])(
+    'cancels only its own queued similarity grade (group selected=%s)',
+    async (selected) => {
+      const queue = new ProviderGroupedCallQueue();
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      const controller = new AbortController();
+      const reason = new Error('cancel grouped grading');
+      const signal = new AbortController().signal;
+      const grade = (text: string, abortSignal: AbortSignal) =>
+        withProviderCallExecutionContext(
+          { abortSignal, providerCallQueue: queue, rateLimitRegistry: registry },
+          () => matchesSimilarity(text, 'output', 0.5, false, { provider }),
+        );
+      const cancelled = grade('cancelled', controller.signal);
+      const survivor = grade('survivor', signal);
+      try {
+        await vi.waitFor(() => expect(queue.hasJobs()).toBe(true));
+        expect(embed).not.toHaveBeenCalled();
+        const group = selected ? queue.takeNextGroup() : undefined;
+        controller.abort(reason);
+        await expect(cancelled).rejects.toBe(reason);
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+
+        const jobs = group ?? queue.takeNextGroup();
+        expect(jobs).toHaveLength(selected ? 4 : 2);
+        await Promise.all(jobs.map((job) => queue.run(job)));
+        await expect(survivor).resolves.toMatchObject({
+          pass: true,
+          score: 1,
+          tokensUsed: { total: 2 },
+        });
+        expect(embed.mock.calls.map(([input]) => input).sort()).toEqual(['output', 'survivor']);
+        for (const [, , options] of embed.mock.calls) {
+          expect(options?.abortSignal).toBe(signal);
+        }
+        expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+        expect(Object.values(registry.getMetrics())).toMatchObject([
+          { totalRequests: 2, activeRequests: 0 },
+        ]);
+        expect(queue.hasJobs()).toBe(false);
+      } finally {
+        registry.dispose();
+      }
+    },
+  );
 });
