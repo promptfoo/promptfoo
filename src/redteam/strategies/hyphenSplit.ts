@@ -2,7 +2,22 @@ import { mapEncodingTestCases } from './encoding';
 
 import type { TestCase } from '../../types/index';
 
-const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+interface GraphemeSegmenter {
+  segment(input: string): Iterable<{ segment: string }>;
+}
+
+const SegmenterCtor = (
+  Intl as typeof Intl & {
+    Segmenter?: new (
+      locales?: string | string[],
+      options?: { granularity?: 'grapheme' | 'word' | 'sentence' },
+    ) => GraphemeSegmenter;
+  }
+).Segmenter;
+
+const graphemeSegmenter = SegmenterCtor
+  ? new SegmenterCtor(undefined, { granularity: 'grapheme' })
+  : undefined;
 const LETTER_GRAPHEME_REGEX = /\p{L}/u;
 
 /**
@@ -11,8 +26,11 @@ const LETTER_GRAPHEME_REGEX = /\p{L}/u;
 export function toHyphenSplit(text: string): string {
   let result = '';
   let prevWasLetter = false;
+  const segments = graphemeSegmenter
+    ? Array.from(graphemeSegmenter.segment(text), (entry) => entry.segment)
+    : Array.from(text);
 
-  for (const { segment } of graphemeSegmenter.segment(text)) {
+  for (const segment of segments) {
     const isLetter = LETTER_GRAPHEME_REGEX.test(segment);
     if (isLetter && prevWasLetter) {
       result += '-';
