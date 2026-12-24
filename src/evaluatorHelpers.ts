@@ -27,7 +27,6 @@ import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
-import { isValidJson } from './util/json';
 import { filterFiniteScores } from './util/numeric';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
 import { transform } from './util/transform';
@@ -106,40 +105,6 @@ function autoWrapRawIfPartialNunjucks(prompt: string): string {
     return `{% raw %}${prompt}{% endraw %}`;
   }
   return prompt;
-}
-
-// A Unicode noncharacter, so it does not occur in real text.
-const LITERAL_MARK = '\uFDD0';
-
-function mapStrings(value: unknown, map: (text: string) => string): unknown {
-  if (typeof value === 'string') {
-    return map(value);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => mapStrings(item, map));
-  }
-  if (value && Object.getPrototypeOf(value) === Object.prototype) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [map(key), mapStrings(item, map)]),
-    );
-  }
-  return value;
-}
-
-/**
- * The result of a prompt function is rendered as a template, and it can contain earlier model
- * output. Break up template tags in that output so they stay literal, and `#}`, which Nunjucks
- * rejects on its own. Either end is also marked if the text around it could complete a tag.
- * Output that is valid JSON must still parse, so its first brace is not marked.
- */
-function markLiteral(text: string): string {
-  const marked = text.replace(/\{(?=[{%#]|$)|#(?=\}|$)/g, `$&${LITERAL_MARK}`);
-  return /^[{%#]/.test(text) && !isValidJson(text) ? LITERAL_MARK + marked : marked;
-}
-
-function unmarkLiteral(text: string): string {
-  // The mark is escaped when a function embeds JSON in text, as Python's `json.dumps` does.
-  return text.replace(/\uFDD0|\\+ufdd0/gi, '');
 }
 
 function referencesUndefinedVariables(template: string, vars: Record<string, VarValue>): boolean {
@@ -443,20 +408,35 @@ export async function renderPrompt(
     }
   }
 
+  const varsResolvedFromSkipped = new Set<string>();
+  const renderStringVars = () =>
+    Object.fromEntries(
+      Object.entries(vars).map(([key, value]) => {
+        if (
+          typeof value !== 'string' ||
+          skipRenderVars?.includes(key) ||
+          varsResolvedFromSkipped.has(key)
+        ) {
+          return [key, value];
+        }
+
+        if (referencesUndefinedVariables(value, vars)) {
+          return [key, value];
+        }
+
+        return [key, nunjucks.renderString(autoWrapRawIfPartialNunjucks(value), vars)];
+      }),
+    );
+
   // Apply prompt functions
+  const receivesHistory = Boolean(prompt.function) && vars._conversation !== undefined;
   if (prompt.function) {
-    const history = vars._conversation;
-    if (history !== undefined) {
-      vars._conversation = mapStrings(history, markLiteral) as VarValue;
+    // The result is not rendered when it can contain history, so fill in templates in vars first.
+    if (receivesHistory) {
+      resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
     }
-    let result: Awaited<ReturnType<typeof prompt.function>>;
-    try {
-      result = await prompt.function({ vars, provider });
-    } finally {
-      if (history !== undefined) {
-        vars._conversation = history;
-      }
-    }
+    const functionVars = receivesHistory ? renderStringVars() : vars;
+    const result = await prompt.function({ vars: functionVars, provider });
     if (typeof result === 'string') {
       basePrompt = result;
     } else if (typeof result === 'object') {
@@ -469,7 +449,7 @@ export async function renderPrompt(
         if (result.config) {
           prompt.config = {
             ...(prompt.config || {}),
-            ...(mapStrings(result.config, unmarkLiteral) as typeof result.config),
+            ...result.config,
           };
         }
       } else {
@@ -488,7 +468,6 @@ export async function renderPrompt(
     }
   }
   // Resolve variable mappings
-  const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
@@ -564,49 +543,36 @@ export async function renderPrompt(
     );
     return heliconeResult;
   }
-  const finish = (text: string) => (prompt.function ? unmarkLiteral(text) : text);
+  // Earlier model output must never run as a template, so this result is final.
+  if (receivesHistory) {
+    return basePrompt;
+  }
   // Render prompt
   try {
     if (getEnvBool('PROMPTFOO_DISABLE_JSON_AUTOESCAPE')) {
       // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
       basePrompt = autoWrapRawIfPartialNunjucks(basePrompt);
-      return finish(nunjucks.renderString(basePrompt, vars));
+      return nunjucks.renderString(basePrompt, vars);
     }
 
     const parsed = JSON.parse(basePrompt);
     // The _raw_ prompt is valid JSON. That means that the user likely wants to substitute vars _within_ the JSON itself.
     // Recursively walk the JSON structure. If we find a string, render it with nunjucks.
-    return finish(JSON.stringify(renderVarsInObject(parsed, vars, nunjucks), null, 2));
+    return JSON.stringify(renderVarsInObject(parsed, vars, nunjucks), null, 2);
   } catch (error) {
     // Retrying with the whole prompt would run the failed custom filter again.
     if (inCustomFilter) {
       throw error;
     }
     // Vars values can be template strings, so we need to render them first:
-    const renderedVars = Object.fromEntries(
-      Object.entries(vars).map(([key, value]) => {
-        if (
-          typeof value !== 'string' ||
-          skipRenderVars?.includes(key) ||
-          varsResolvedFromSkipped.has(key)
-        ) {
-          return [key, value];
-        }
-
-        if (referencesUndefinedVariables(value, vars)) {
-          return [key, value];
-        }
-
-        return [key, nunjucks.renderString(autoWrapRawIfPartialNunjucks(value), vars)];
-      }),
-    );
+    const renderedVars = renderStringVars();
 
     // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
     basePrompt = autoWrapRawIfPartialNunjucks(basePrompt);
     // Note: Explicitly not using `renderVarsInObject` as it will re-call `renderString`; each call will
     // strip Nunjucks Tags, which breaks using raw (https://mozilla.github.io/nunjucks/templating.html#raw) e.g.
     // {% raw %}{{some_string}}{% endraw %} -> {{some_string}} -> ''
-    return finish(nunjucks.renderString(basePrompt, renderedVars));
+    return nunjucks.renderString(basePrompt, renderedVars);
   }
 }
 
