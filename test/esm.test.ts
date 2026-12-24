@@ -93,6 +93,12 @@ it('loads transitive TypeScript imports without deleting unrelated temp files', 
     const load = file => importModule(file, 'run').then(run => run(), err => err.message);
     console.log(JSON.stringify(await Promise.all(process.argv.slice(1).map(load))));
   `;
+  // Keep the caller's heap limit without preloading its TypeScript loaders.
+  const heapLimit = [
+    ...(process.env.NODE_OPTIONS ?? '').matchAll(
+      /(?:^|\s)--max[-_]old[-_]space[-_]size(?:=|\s+)([1-9]\d*)(?=\s|$)/g,
+    ),
+  ].at(-1)?.[1];
   const tempDir = files.directory;
   const unrelatedFile = write('tsx/unrelated.txt', 'keep');
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script, ...entries], {
@@ -101,7 +107,7 @@ it('loads transitive TypeScript imports without deleting unrelated temp files', 
     cwd: path.resolve(__dirname, '..'),
     env: {
       ...process.env,
-      NODE_OPTIONS: '',
+      NODE_OPTIONS: heapLimit ? `--max-old-space-size=${heapLimit}` : '',
       TSX_DISABLE_CACHE: '',
       TMPDIR: tempDir,
       TMP: tempDir,
