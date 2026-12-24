@@ -69,9 +69,13 @@ const promptUsesConversationVariableCache = new LRUCache<string, boolean>({
 const CONVERSATION_IDENTIFIER = /(?<![\w$])_conversation(?![\w$])/;
 
 export function promptUsesConversationVariable(prompt: Pick<Prompt, 'raw' | 'function'>): boolean {
-  // `raw` is source code for a prompt function, so it cannot be parsed as a template.
+  // A prompt function is source code, so it cannot be parsed as a template. Prompts loaded
+  // from files keep the source in `raw`. Inline prompt objects may have it only in `function`.
   if (prompt.function) {
-    return CONVERSATION_IDENTIFIER.test(prompt.raw);
+    return (
+      CONVERSATION_IDENTIFIER.test(prompt.raw) ||
+      CONVERSATION_IDENTIFIER.test(String(prompt.function))
+    );
   }
 
   const cached = promptUsesConversationVariableCache.get(prompt.raw);
