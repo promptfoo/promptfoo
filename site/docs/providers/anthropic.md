@@ -967,7 +967,7 @@ Redacted thinking blocks are automatically decrypted when passed back to the API
 
 #### Extended Output with Thinking
 
-By default, the Anthropic SDK ends a stream after five minutes without data. Each chunk, including a heartbeat, resets the timer. Set `streamIdleTimeout` in the provider config to a positive integer in milliseconds or `null` to disable the SDK timer. Node's `fetch` and any proxies can still time out independently.
+By default, the Anthropic SDK ends a stream after five minutes without data. Each chunk, including a heartbeat, resets the timer. Set `streamIdleTimeout` in the provider config to an integer from 1 to 2,147,483,647 milliseconds, or set it to `null` to disable the SDK timer. Node's `fetch` and any proxies can still time out independently.
 
 For longer responses, raise `max_tokens` and enable streaming:
 

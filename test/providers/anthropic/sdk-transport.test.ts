@@ -476,13 +476,23 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests[0].body).not.toHaveProperty('streamIdleTimeout');
   });
 
-  it('rejects a stream idle timeout that would overflow a Node timer', () => {
-    expect(
-      () =>
-        new AnthropicMessagesProvider('claude-sonnet-4-6', {
-          config: { apiKey: 'local-qa-key', streamIdleTimeout: 2_147_483_648 },
-        }),
-    ).toThrow('streamIdleTimeout');
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'rejects an invalid stream idle timeout (%s) for direct provider callers',
+    (streamIdleTimeout) => {
+      expect(
+        () =>
+          new AnthropicMessagesProvider('claude-sonnet-4-6', {
+            config: { apiKey: 'local-qa-key', streamIdleTimeout },
+          }),
+      ).toThrow('streamIdleTimeout');
+    },
+  );
+
+  it.each([1, 2_147_483_647])('accepts the timer boundary %s ms', (streamIdleTimeout) => {
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key', streamIdleTimeout },
+    });
+    expect(provider.anthropic.streamIdleTimeout).toBe(streamIdleTimeout);
   });
 
   it('sends trace context and records the request ID for streamed responses', async () => {

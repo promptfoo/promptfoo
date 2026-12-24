@@ -3,7 +3,6 @@ import { createHash, randomUUID } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { context as otelContext, type Span } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
-import { AnthropicSharedConfigInputSchema } from '../../contracts/providerConfig/anthropic';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
@@ -27,6 +26,8 @@ import type {
 } from '../../types/index';
 import type { ClaudeCodeOAuthCredential } from './claudeCodeAuth';
 import type { AnthropicBaseOptions } from './types';
+
+const MAX_TIMER_MS = 2_147_483_647;
 
 function getScopedCustomHeaders(env?: EnvOverrides): string | undefined {
   return (
@@ -301,12 +302,17 @@ export class AnthropicGenericProvider implements ApiProvider {
     this.env = env;
     this.modelName = modelName;
     this.config = config || {};
-    const streamIdleTimeout = AnthropicSharedConfigInputSchema.shape.streamIdleTimeout.safeParse(
-      this.config.streamIdleTimeout,
-    );
-    if (!streamIdleTimeout.success) {
+    // Direct callers can bypass config validation. Node clamps overflowing delays to 1 ms.
+    const { streamIdleTimeout } = this.config;
+    if (
+      streamIdleTimeout !== undefined &&
+      streamIdleTimeout !== null &&
+      (!Number.isInteger(streamIdleTimeout) ||
+        streamIdleTimeout < 1 ||
+        streamIdleTimeout > MAX_TIMER_MS)
+    ) {
       throw new Error(
-        'Anthropic streamIdleTimeout must be null or an integer from 1 to 2147483647 ms',
+        `Anthropic streamIdleTimeout must be null or an integer from 1 to ${MAX_TIMER_MS} ms`,
       );
     }
     this.label = label;
@@ -389,7 +395,7 @@ export class AnthropicGenericProvider implements ApiProvider {
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
         baseURL: this.getApiBaseUrl(),
-        streamIdleTimeout: streamIdleTimeout.data,
+        streamIdleTimeout,
         openTelemetry: telemetry.client,
         ...(Object.keys(clientDefaultHeaders).length > 0
           ? { defaultHeaders: clientDefaultHeaders }
