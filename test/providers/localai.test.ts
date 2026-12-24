@@ -48,6 +48,30 @@ describe.each([
       expect(result.error).toContain('Malformed response data');
     },
   );
+
+  it('propagates cancellation to the active request', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    http.mockImplementationOnce(async (req) => {
+      controller.abort(reason);
+      expect(req.signal.aborted).toBe(true);
+      throw reason;
+    });
+    await expect(
+      new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('does not send a request that was already cancelled', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    controller.abort(reason);
+    await expect(
+      new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(http).not.toHaveBeenCalled();
+  });
 });
 
 it.each([
