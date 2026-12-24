@@ -709,7 +709,7 @@ function candidateDependencyFinishOrder(
   return finishOrder;
 }
 
-function cyclicCandidateIndexes(
+function sinkCyclicCandidateIndexes(
   undecided: number[],
   dependencies: Map<number, number[]>,
 ): number[] {
@@ -717,7 +717,7 @@ function cyclicCandidateIndexes(
   const reverse = reverseCandidateDependencies(undecided, undecidedSet, dependencies);
   const finishOrder = candidateDependencyFinishOrder(undecided, undecidedSet, dependencies);
   const assigned = new Set<number>();
-  const cyclic: number[] = [];
+  const components: number[][] = [];
   for (let i = finishOrder.length - 1; i >= 0; i--) {
     const start = finishOrder[i];
     if (assigned.has(start)) {
@@ -736,11 +736,27 @@ function cyclicCandidateIndexes(
         }
       }
     }
-    if (component.length > 1) {
-      cyclic.push(...component);
+    components.push(component);
+  }
+  // Sink components first: a cycle that depends on another undecided
+  // component must not settle genuine before that component does,
+  // since the downstream decision can make it a copy instead.
+  const sink: number[] = [];
+  for (const component of components) {
+    if (component.length <= 1) {
+      continue;
+    }
+    const members = new Set(component);
+    const dependsOutside = component.some((index) =>
+      (dependencies.get(index) ?? []).some(
+        (dependency) => undecidedSet.has(dependency) && !members.has(dependency),
+      ),
+    );
+    if (!dependsOutside) {
+      sink.push(...component);
     }
   }
-  return cyclic;
+  return sink;
 }
 
 function resolveNestedCopyCandidates(
@@ -823,7 +839,7 @@ function resolveNestedCopyCandidates(
       }
       dependencies.set(index, [...dependsOn]);
     }
-    const cyclic = cyclicCandidateIndexes(undecided, dependencies);
+    const cyclic = sinkCyclicCandidateIndexes(undecided, dependencies);
     // An undecided candidate always depends on another undecided
     // candidate, so a cycle exists; settling every undecided
     // candidate as genuine is the terminating fallback regardless.
