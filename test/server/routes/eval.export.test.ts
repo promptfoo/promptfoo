@@ -487,3 +487,50 @@ it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
     expect(rows.map(([value]) => value)).toEqual(['false', 'true', '0', '', '{"count":0}']);
   }
 });
+
+it('shows the error in place of a missing output in downloaded and saved CSV', async () => {
+  const error = 'No output (finish reason: length)';
+  const reason = 'Expected output to contain "yes"';
+  // Evaluated tests normally have an assertion list, even an empty one. Imported rows may not.
+  const failed = { testCase: { assert: [] }, success: false, score: 0 };
+  const errored = { ...failed, error, failureReason: ResultFailureReason.ERROR };
+  const record = await save(
+    [first],
+    [
+      { ...errored, response: { output: null } },
+      { ...errored, testIdx: 1, response: undefined },
+      { ...errored, testIdx: 2, response: { output: 'partial', error } },
+      { ...errored, testIdx: 3, testCase: {}, response: { output: 'partial', error } },
+      {
+        ...failed,
+        testIdx: 4,
+        response: { output: '' },
+        error: reason,
+        failureReason: ResultFailureReason.ASSERT,
+        gradingResult: { pass: false, score: 0, reason },
+      },
+    ],
+  );
+  for (const [, ...rows] of await bothExports(record)) {
+    expect(rows).toEqual([
+      [error, 'ERROR', '0.00', '', '', ''],
+      [error, 'ERROR', '0.00', '', '', ''],
+      ['partial', 'ERROR', '0.00', '', '', ''],
+      [error, 'ERROR', '0.00', '', '', ''],
+      [reason, 'FAIL', '0.00', '', reason, ''],
+    ]);
+  }
+});
+
+it('saves every CSV row when the images of a response are not a list', async () => {
+  // The file has no media, so a malformed value there must not cost any rows.
+  const record = await save(
+    [first],
+    [{}, { images: {} as never }, {}].map((extra, testIdx) => ({
+      testIdx,
+      response: { output: `row ${testIdx}`, ...extra },
+    })),
+  );
+  const [, ...rows] = await file(record);
+  expect(rows.map(([value]) => value)).toEqual(['row 0', 'row 1', 'row 2']);
+});
