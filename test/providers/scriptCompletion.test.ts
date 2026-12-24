@@ -106,6 +106,26 @@ it('reuses identical calls and invalidates cache after either script or file arg
   expect(await target.callApi(prompt)).toEqual({ output: 'two\nchanged' });
 });
 
+it('caches each set of vars separately and reuses entries across eval runs', async () => {
+  enableCache();
+  write('console.log(JSON.parse(process.argv.at(-1)).vars.role)');
+  const target = new ScriptCompletionProvider(script);
+  const run = (role: string, evalId: string, step: number) =>
+    target.callApi(prompt, {
+      prompt: { raw: prompt, label: 'row' },
+      vars: {
+        role,
+        __evalId: evalId,
+        __evalStepId: `test-${step}-prompt-0-repeat-0`,
+        __repeatIndex: 0,
+      },
+    });
+  expect(await run('guest', 'eval-1', 0)).toEqual({ output: 'guest' });
+  expect(await run('intern', 'eval-1', 1)).toEqual({ output: 'intern' });
+  expect(await run('guest', 'eval-2', 1)).toEqual({ output: 'guest', cached: true });
+  expect(await run('intern', 'eval-2', 0)).toEqual({ output: 'intern', cached: true });
+});
+
 it('skips caching a command with no hashable file', async () => {
   const cache = enableCache();
   const target = new ScriptCompletionProvider('node -e "console.log(process.pid)"');

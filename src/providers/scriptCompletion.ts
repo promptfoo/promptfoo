@@ -5,6 +5,7 @@ import fs from 'fs';
 import { getCache, isCacheEnabled } from '../cache';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
+import { sha256 } from '../util/createHash';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { sanitizeScriptContext } from './scriptContext';
@@ -50,6 +51,21 @@ export function getFileHashes(scriptParts: string[]): string[] {
   return fileHashes;
 }
 
+/**
+ * Scripts receive vars in their context argument, so vars must be part of the cache key.
+ * The evaluator's runtime vars identify the run and the step, not the input. Keeping them
+ * would prevent cache reuse between runs. Repeats are already separated by cache namespace.
+ */
+function hashCacheableVars(vars: unknown): string {
+  const {
+    __evalId: _evalId,
+    __evalStepId: _evalStepId,
+    __repeatIndex: _repeatIndex,
+    ...cacheableVars
+  } = (vars ?? {}) as Record<string, unknown>;
+  return sha256(safeJsonStringify(cacheableVars) ?? '');
+}
+
 export class ScriptCompletionProvider implements ApiProvider {
   constructor(
     private scriptPath: string,
@@ -68,14 +84,14 @@ export class ScriptCompletionProvider implements ApiProvider {
       logger.warn(`Could not find any valid files in the command: ${this.scriptPath}`);
     }
 
-    const { value, usesCustomSerialization } = sanitizeScriptContext(
+    const { value, vars, usesCustomSerialization } = sanitizeScriptContext(
       'ScriptCompletionProvider',
       context,
       '',
     );
     const cacheKey =
       fileHashes.length > 0 && !usesCustomSerialization
-        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
+        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}:${hashCacheableVars(vars)}`
         : undefined;
 
     let cachedResult;
