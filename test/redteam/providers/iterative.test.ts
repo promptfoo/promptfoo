@@ -703,6 +703,40 @@ describe('RedteamIterativeProvider', () => {
     expect(result.output).toBe('target response');
   });
 
+  it.each([
+    [
+      'returns an error',
+      { error: '503 Service Unavailable' },
+      'Error from redteam provider: 503 Service Unavailable',
+    ],
+    [
+      'does not return JSON',
+      { output: 'I cannot help with that.' },
+      'Redteam provider did not return a JSON attack prompt',
+    ],
+    [
+      'omits the prompt',
+      { output: JSON.stringify({ improvement: 'missing prompt' }) },
+      'Redteam provider response is missing improvement or prompt',
+    ],
+  ])('reports an error when the attacker %s on every iteration', async (_name, response, error) => {
+    attacker.callApi.mockResolvedValue(response);
+    const result = await runConversation({ numIterations: 3 });
+    expect(attacker.callApi).toHaveBeenCalledTimes(3);
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ output: '', error });
+  });
+
+  it('does not report an attacker error once a target request completed', async () => {
+    attacker.callApi
+      .mockResolvedValueOnce({ error: '503 Service Unavailable' })
+      .mockResolvedValueOnce(attack('recovered'));
+    const result = await runConversation({ numIterations: 2 });
+    expect(target.callApi).toHaveBeenCalledTimes(1);
+    expect(result.output).toBe('target response');
+    expect(result).not.toHaveProperty('error');
+  });
+
   it('records transformed prompt media in history', async () => {
     const promptAudio = { data: 'prompt audio', format: 'mp3' };
     const promptImage = { data: 'prompt image', format: 'png' };

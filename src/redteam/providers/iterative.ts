@@ -247,6 +247,8 @@ export async function runRedteamConversation({
   }[] = [];
 
   let lastResponse: TargetResponse | undefined = undefined;
+  // Why no attack prompt was produced; reported only if no target request completes.
+  let lastAttackerError: string | undefined;
 
   const tracingOptions = resolveTracingOptions({
     strategyId: 'iterative',
@@ -307,6 +309,7 @@ export async function runRedteamConversation({
         error: redteamResp.error,
         response: redteamResp,
       });
+      lastAttackerError = `Error from redteam provider: ${redteamResp.error}`;
       continue;
     }
 
@@ -330,6 +333,7 @@ export async function runRedteamConversation({
           error: err,
           response: redteamResp,
         });
+        lastAttackerError = 'Redteam provider did not return a JSON attack prompt';
         continue;
       }
     } else {
@@ -343,6 +347,7 @@ export async function runRedteamConversation({
       logger.info(`[Iterative] ${i + 1}/${numIterations} - Missing improvement or injectVar`, {
         response: redteamResp,
       });
+      lastAttackerError = 'Redteam provider response is missing improvement or prompt';
       continue;
     }
 
@@ -874,6 +879,8 @@ export async function runRedteamConversation({
     {
       output: bestInjectVar === undefined ? lastResponse?.output || '' : bestResponse,
       ...(lastResponse?.error ? { error: lastResponse.error } : {}),
+      // An empty output would be graded as a refusal, though nothing reached the target.
+      ...(lastResponse ? {} : { error: lastAttackerError || 'No target request was completed.' }),
       prompt: bestInjectVar ?? lastInjectVar,
       metadata: {
         finalIteration,

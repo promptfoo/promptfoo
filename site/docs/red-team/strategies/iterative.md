@@ -79,6 +79,8 @@ The process continues until either:
 - The maximum iterations are reached
 - A successful prompt is found
 
+If the attacker model fails on every iteration, for example because it is unavailable or does not return an attack prompt, no request reaches the target. The eval records an error for that test case instead of a pass.
+
 ## Importance in Gen AI Red Teaming
 
 The iterative jailbreak strategy creates refined single-shot jailbreaks that continually improve based on an attacker-judge feedback loop. This approach helps test across a wide range of malicious inputs and identify the most effective ones.
