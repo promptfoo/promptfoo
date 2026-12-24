@@ -231,6 +231,7 @@
     "@types/ws": "^8.18.1",
     "@vitest/coverage-v8": "^5.1.2",
     "block-no-verify": "1.4.9",
+    "block-no-verify-compat": "npm:block-no-verify@1.4.6",
     "concurrently": "^10.0.0",
     "drizzle-kit": "^0.31.11",
     "express-rate-limit": "^8.7.6",
