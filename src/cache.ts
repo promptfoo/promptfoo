@@ -410,7 +410,7 @@ export function hasSensitiveCacheValue(value: unknown, fieldName?: string): bool
     return false;
   }
   // Unlike isSecretField, this also matches compound names such as apiToken and db_password.
-  if (fieldName && isSecretEnvVarName(fieldName.replaceAll('-', '_'))) {
+  if (fieldName && isSecretEnvVarName(fieldName.replace(/-/g, '_'))) {
     return true;
   }
   if (typeof value === 'object') {
