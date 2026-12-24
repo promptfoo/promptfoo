@@ -19,7 +19,7 @@ import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/def
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { CloudflareGatewayAnthropicProvider } from '../../../src/providers/cloudflare-gateway';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 
 import type { AnthropicMessageOptions } from '../../../src/providers/anthropic/types';
 import type { EnvOverrides } from '../../../src/types/env';
@@ -31,7 +31,6 @@ type ServerOptions = {
   status?: 200 | 400 | 401;
   errorPayload?: unknown;
   failStreamAt?: number;
-  stallStream?: boolean;
   /** One stop reason per response, so a `pause_turn` first response makes the turn resume. */
   stopReasons?: string[];
 };
@@ -78,7 +77,6 @@ async function createMessagesServer({
   status = 200,
   errorPayload,
   failStreamAt,
-  stallStream,
   stopReasons = ['end_turn'],
 }: ServerOptions) {
   const requests: {
@@ -125,13 +123,6 @@ async function createMessagesServer({
     const stopReason = stopReasons[Math.min(requests.length, stopReasons.length) - 1];
     if (body.stream) {
       response.writeHead(200, { 'content-type': 'text/event-stream', 'request-id': requestId });
-      if (stallStream) {
-        response.write('event: ping\ndata: {"type":"ping"}\n\n');
-        // Bound the fixture even if the SDK stops enforcing the timeout.
-        const fallback = setTimeout(() => response.end(streamPayload(stopReason)), 2_000);
-        response.on('close', () => clearTimeout(fallback));
-        return;
-      }
       response.end(
         failStreamAt === requests.length
           ? 'event: ping\ndata: {"type":"ping"}\n\n'
@@ -457,13 +448,52 @@ describe('Anthropic Messages SDK transport', () => {
   });
 
   it('ends a silent stream after the configured idle timeout without retrying', async () => {
-    const { requests, result } = await callProvider(
-      { stream: true, streamIdleTimeout: 100 },
-      { stallStream: true },
+    const waiting = createDeferred<void>();
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: ping\ndata: {"type":"ping"}\n\n'));
+        },
+        pull() {
+          waiting.resolve();
+        },
+      },
+      // Without prefetching, pull signals the SDK's read after consuming the ping.
+      { highWaterMark: 0 },
     );
-    expect(result.error).toContain('streamIdleTimeout');
-    expect(requests).toHaveLength(1);
-    expect(requests[0].body).not.toHaveProperty('streamIdleTimeout');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: {
+        apiKey: 'local-qa-key',
+        apiBaseUrl: 'http://127.0.0.1:12345',
+        stream: true,
+        streamIdleTimeout: 100,
+      },
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = provider.callApi('ping');
+      await vi.advanceTimersByTimeAsync(0);
+      // A completed response here would mean we did not exercise an idle read.
+      await expect(Promise.race([waiting.promise, pending])).resolves.toBeUndefined();
+      const [, options] = fetchSpy.mock.calls[0];
+      await vi.advanceTimersByTimeAsync(99);
+      expect(options?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(options?.signal?.aborted).toBe(true);
+      expect((await pending).error).toContain('streamIdleTimeout');
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(JSON.parse(options?.body as string)).not.toHaveProperty('streamIdleTimeout');
+    } finally {
+      // Drain asynchronous span-export callbacks before restoring the native clock.
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
+    }
   });
 
   it('disables the SDK idle timer when explicitly set to null', async () => {
