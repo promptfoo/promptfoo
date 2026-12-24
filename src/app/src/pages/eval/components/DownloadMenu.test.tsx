@@ -160,6 +160,26 @@ it('exports selected CSV columns by position, including repeated headers and quo
   expect(fetchFile).toHaveBeenCalledTimes(1);
 });
 
+it('discards CSV columns and rows when switching evaluations in the open dialog', async () => {
+  fetchFile
+    .mockResolvedValueOnce(new Response('query,Status\nfirst,pass\n'))
+    .mockResolvedValueOnce(new Response('answer,Score\nsecond,1\n'));
+  renderDialog();
+  await userEvent.click(button('Choose CSV columns'));
+  await userEvent.click(await screen.findByRole('checkbox', { name: '1. query' }));
+
+  act(() => useTableStore.setState({ evalId: 'eval-18' }));
+  expect(
+    screen.queryByRole('button', { name: 'Download selected columns' }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(button('Choose CSV columns'));
+  expect(await screen.findByRole('checkbox', { name: '1. answer' })).toBeChecked();
+  await userEvent.click(button('Download selected columns'));
+
+  expect(fetchFile.mock.calls[1][0]).toBe('/api/eval/eval-18/table?format=csv');
+  expect(await readDownload('eval-18.csv')).toBe('answer,Score\nsecond,1\n');
+});
+
 it('keeps empty cells as records when exporting one optional column', async () => {
   fetchFile.mockResolvedValueOnce(new Response('Status,Comment\npass,\nfail,retry\n'));
   renderDialog();
