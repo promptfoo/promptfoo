@@ -173,16 +173,21 @@ describe('AI Studio chat requests', () => {
     presence_penalty: 1,
   };
   const supported = { maxOutputTokens: 200, thinkingConfig: { thinkingLevel: 'HIGH' } };
-  it.each(
-    [
-      ['gemini-4-carbon', 'gemini-4-neon'],
-      ['gemini-4-carbon-cyber-permissive', 'gemini-4-neon-cyber-permissive'],
-      ['gemini-4-argon', 'gemini-4-argon-cyber-permissive'],
-      ['gemini-4-hydrogen'],
-      ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
-      ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'],
-    ].flat(),
-  )('omits unsupported sampling controls from the final %s request', async (model) => {
+  it.each([
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-4-carbon-cyber-permissive',
+    'gemini-4-neon-cyber-permissive',
+    'gemini-4-argon',
+    'gemini-4-argon-cyber-permissive',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+  ])('omits unsupported sampling controls from the final %s request', async (model) => {
     const generationConfig = { ...sampling, ...supported };
     const passthrough = { generationConfig };
     const provider = chat({ temperature: 0.2, generationConfig: { topK: 20 }, passthrough }, model);

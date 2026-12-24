@@ -124,7 +124,11 @@ it('does not translate a language again after a failed batch falls back to singl
   const result = await translateBatch('test', ['de', 'es', 'fr', 'it'], 2, {
     generationProviderSelection: { provider, source: 'explicit' },
   });
-  const de = 'de translation';
-  expect(result).toEqual({ de, es: 'es translation', fr: 'fr translation', it: 'it translation' });
+  expect(result).toEqual({
+    de: 'de translation',
+    es: 'es translation',
+    fr: 'fr translation',
+    it: 'it translation',
+  });
   expect(batches).toEqual([['de', 'es'], ['de'], ['es'], ['fr'], ['it']]);
 });

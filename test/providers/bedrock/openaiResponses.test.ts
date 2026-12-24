@@ -66,12 +66,16 @@ const mantle = (model: string, config: Record<string, unknown>) =>
   createProvider(model, { config });
 
 describe('Bedrock Responses routing', () => {
-  const unsupported = [
-    ['us.openai.gpt-5.6-sol', 'eu.openai.gpt-5.4', 'global.openai.gpt-5.5'],
-    ['openai.gpt-oss-120b-1:0', 'us.openai.gpt-oss-120b'],
-    ['xai.other-model', 'us.xai.grok-4.6', 'anthropic.claude-opus-4-8'],
-  ].flat();
-  it.each(unsupported)('rejects an unsupported Mantle Responses ID %s', (model) => {
+  it.each([
+    'us.openai.gpt-5.6-sol',
+    'eu.openai.gpt-5.4',
+    'global.openai.gpt-5.5',
+    'openai.gpt-oss-120b-1:0',
+    'us.openai.gpt-oss-120b',
+    'xai.other-model',
+    'us.xai.grok-4.6',
+    'anthropic.claude-opus-4-8',
+  ])('rejects an unsupported Mantle Responses ID %s', (model) => {
     expect(() => createProvider(model)).toThrow(/not a supported Mantle Responses model/);
   });
 
