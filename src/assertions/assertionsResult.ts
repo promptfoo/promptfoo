@@ -181,23 +181,52 @@ function snapshotNestedComponentLists(
   return snapshot;
 }
 
+// Owners whose component list changed while the scorer ran, found by
+// comparing each returned list, resolved to the entries it stands
+// for, against the snapshot. Re-reading only the original entries
+// misses a serialized scorer: it mutates the clones it received and
+// leaves every original list untouched, so an appended classifier
+// beneath a group inside an assert-set went undetected and quota
+// inference discarded an independent identical sibling. An in-process
+// mutation is the same comparison, since the returned entries then
+// resolve to themselves.
 function changedNestedComponentListOwners(
   snapshot: Map<GradingResult, GradingResult[] | undefined>,
+  scoringComponents: GradingResult[],
+  resolveIdentity: ResolveIdentity,
 ): Set<GradingResult> {
   const changed = new Set<GradingResult>();
-  for (const [node, before] of snapshot) {
-    const after = Array.isArray(node.componentResults) ? node.componentResults : undefined;
-    if (!before || !after) {
-      if (before !== after) {
-        changed.add(node);
-      }
+  const visited = new Set<GradingResult>();
+  const stack = [...scoringComponents];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!node || typeof node !== 'object' || visited.has(node)) {
       continue;
     }
-    if (
-      after.length !== before.length ||
-      after.some((component, index) => component !== before[index])
-    ) {
-      changed.add(node);
+    visited.add(node);
+    const resolved = resolveIdentity(node);
+    const after = Array.isArray(node.componentResults) ? node.componentResults : undefined;
+    if (snapshot.has(resolved)) {
+      const before = snapshot.get(resolved);
+      if (!before || !after) {
+        if (before !== after) {
+          changed.add(resolved);
+        }
+      } else if (
+        after.length !== before.length ||
+        after.some((component, index) => {
+          const resolvedComponent =
+            component && typeof component === 'object' ? resolveIdentity(component) : component;
+          return resolvedComponent !== before[index];
+        })
+      ) {
+        changed.add(resolved);
+      }
+    }
+    if (after) {
+      for (const child of after) {
+        stack.push(child);
+      }
     }
   }
   return changed;
@@ -526,50 +555,77 @@ interface NestedCopyCandidate {
   resolved: boolean;
 }
 
-function markCandidatesResolved(
-  byCanonical: Map<GradingResult, NestedCopyCandidate[]>,
-  node: GradingResult,
+// Supporting occurrences of each candidate: for every occurrence of
+// the candidate's evaluation outside the candidate's own subtree,
+// the candidates whose subtrees hold that occurrence. An occurrence
+// counts only where calibration will actually traverse: an entry
+// recorded as a copy in its parent list, at the root or nested under
+// a wrapper a scorer returned, is skipped with its whole subtree, so
+// a classifier surviving only inside such a skipped group copy does
+// not make the copy outside it redundant. A candidate resolved as a
+// copy is likewise skipped, which can withdraw the only occurrence
+// supporting another candidate, so the ancestor candidates are
+// recorded with each occurrence and settled by dependency
+// resolution below rather than by rescanning the tree.
+function recordCandidateOccurrence(
+  group: number[],
+  candidates: NestedCopyCandidate[],
+  occurrences: number[][][],
+  seenOccurrences: Set<string>[],
   path: string,
-  resolveIdentity: ResolveIdentity,
+  ancestors: number[],
 ): void {
-  const group = byCanonical.get(canonicalFlattenedEntry(node, resolveIdentity));
-  if (!group) {
-    return;
-  }
-  for (const candidate of group) {
-    if (
-      !candidate.resolved &&
-      path !== candidate.entryPath &&
-      !path.startsWith(`${candidate.entryPath}.`)
-    ) {
-      candidate.resolved = true;
+  for (const candidateIndex of group) {
+    const candidate = candidates[candidateIndex];
+    if (path === candidate.entryPath || path.startsWith(`${candidate.entryPath}.`)) {
+      continue;
+    }
+    const key = ancestors.join(',');
+    if (!seenOccurrences[candidateIndex].has(key)) {
+      seenOccurrences[candidateIndex].add(key);
+      occurrences[candidateIndex].push(ancestors);
     }
   }
 }
 
-function markCandidatesFromCanonicalTree(
+function candidateOccurrenceAncestors(
   scoringComponents: GradingResult[],
   rootCopies: Set<number> | undefined,
   nestedCopies: Map<string, Set<number>>,
-  resolvedPaths: Set<string>,
-  byCanonical: Map<GradingResult, NestedCopyCandidate[]>,
+  candidates: NestedCopyCandidate[],
   resolveIdentity: ResolveIdentity,
-): void {
+): number[][][] {
+  const byCanonical = new Map<GradingResult, number[]>();
+  const candidateIndexByPath = new Map<string, number>();
+  candidates.forEach((candidate, index) => {
+    let group = byCanonical.get(candidate.canonical);
+    if (!group) {
+      group = [];
+      byCanonical.set(candidate.canonical, group);
+    }
+    group.push(index);
+    candidateIndexByPath.set(candidate.entryPath, index);
+  });
+  const occurrences: number[][][] = candidates.map(() => []);
+  const seenOccurrences: Set<string>[] = candidates.map(() => new Set());
   const expandedUnder = new Map<GradingResult, number>();
-  const stack: { node: GradingResult; path: string }[] = [];
+  const stack: { node: GradingResult; path: string; ancestors: number[] }[] = [];
   for (let index = scoringComponents.length - 1; index >= 0; index--) {
     if (!rootCopies?.has(index)) {
-      stack.push({ node: scoringComponents[index], path: `${index}` });
+      stack.push({ node: scoringComponents[index], path: `${index}`, ancestors: [] });
     }
   }
   while (stack.length > 0) {
-    const { node, path } = stack.pop()!;
-    if (!node || typeof node !== 'object' || resolvedPaths.has(path)) {
+    const { node, path, ancestors } = stack.pop()!;
+    if (!node || typeof node !== 'object') {
       continue;
     }
     const resolvedNode = resolveIdentity(node);
     if (!flattenedCopyOriginals.has(resolvedNode)) {
-      markCandidatesResolved(byCanonical, node, path, resolveIdentity);
+      const group = byCanonical.get(canonicalFlattenedEntry(node, resolveIdentity));
+      if (group) {
+        recordCandidateOccurrence(group, candidates, occurrences, seenOccurrences, path, ancestors);
+      }
     }
     const expansions = expandedUnder.get(resolvedNode) ?? 0;
     if (expansions >= 2) {
@@ -580,11 +636,111 @@ function markCandidatesFromCanonicalTree(
       const skippedIndexes = nestedCopies.get(path);
       for (let index = node.componentResults.length - 1; index >= 0; index--) {
         if (!skippedIndexes?.has(index)) {
-          stack.push({ node: node.componentResults[index], path: `${path}.${index}` });
+          const childPath = `${path}.${index}`;
+          const childCandidate = candidateIndexByPath.get(childPath);
+          stack.push({
+            node: node.componentResults[index],
+            path: childPath,
+            ancestors: childCandidate === undefined ? ancestors : [...ancestors, childCandidate],
+          });
         }
       }
     }
   }
+  return occurrences;
+}
+
+// Candidates caught in a dependency cycle among the undecided: each
+// depends on a candidate holding one of its supporting occurrences,
+// so no member's support settles first. Found as strongly connected
+// components of more than one candidate in that dependency graph.
+function reverseCandidateDependencies(
+  undecided: number[],
+  undecidedSet: Set<number>,
+  dependencies: Map<number, number[]>,
+): Map<number, number[]> {
+  const reverse = new Map<number, number[]>();
+  for (const index of undecided) {
+    for (const dependency of dependencies.get(index) ?? []) {
+      if (!undecidedSet.has(dependency)) {
+        continue;
+      }
+      let list = reverse.get(dependency);
+      if (!list) {
+        list = [];
+        reverse.set(dependency, list);
+      }
+      list.push(index);
+    }
+  }
+  return reverse;
+}
+
+function candidateDependencyFinishOrder(
+  undecided: number[],
+  undecidedSet: Set<number>,
+  dependencies: Map<number, number[]>,
+): number[] {
+  const visited = new Set<number>();
+  const finishOrder: number[] = [];
+  for (const start of undecided) {
+    if (visited.has(start)) {
+      continue;
+    }
+    const stack: { index: number; expanded: boolean }[] = [{ index: start, expanded: false }];
+    while (stack.length > 0) {
+      const { index, expanded } = stack.pop()!;
+      if (expanded) {
+        finishOrder.push(index);
+        continue;
+      }
+      if (visited.has(index)) {
+        continue;
+      }
+      visited.add(index);
+      stack.push({ index, expanded: true });
+      for (const dependency of dependencies.get(index) ?? []) {
+        if (undecidedSet.has(dependency) && !visited.has(dependency)) {
+          stack.push({ index: dependency, expanded: false });
+        }
+      }
+    }
+  }
+  return finishOrder;
+}
+
+function cyclicCandidateIndexes(
+  undecided: number[],
+  dependencies: Map<number, number[]>,
+): number[] {
+  const undecidedSet = new Set(undecided);
+  const reverse = reverseCandidateDependencies(undecided, undecidedSet, dependencies);
+  const finishOrder = candidateDependencyFinishOrder(undecided, undecidedSet, dependencies);
+  const assigned = new Set<number>();
+  const cyclic: number[] = [];
+  for (let i = finishOrder.length - 1; i >= 0; i--) {
+    const start = finishOrder[i];
+    if (assigned.has(start)) {
+      continue;
+    }
+    const component: number[] = [];
+    const stack = [start];
+    assigned.add(start);
+    while (stack.length > 0) {
+      const index = stack.pop()!;
+      component.push(index);
+      for (const dependent of reverse.get(index) ?? []) {
+        if (!assigned.has(dependent)) {
+          assigned.add(dependent);
+          stack.push(dependent);
+        }
+      }
+    }
+    if (component.length > 1) {
+      cyclic.push(...component);
+    }
+  }
+  return cyclic;
 }
 
 function resolveNestedCopyCandidates(
@@ -597,57 +753,88 @@ function resolveNestedCopyCandidates(
   if (candidates.length === 0) {
     return;
   }
-  const byCanonical = new Map<GradingResult, NestedCopyCandidate[]>();
-  for (const candidate of candidates) {
-    let group = byCanonical.get(candidate.canonical);
-    if (!group) {
-      group = [];
-      byCanonical.set(candidate.canonical, group);
-    }
-    group.push(candidate);
-  }
   const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
   const nestedCopies = new Map(
     Object.entries(nestedCopyEntries).map(([path, indexes]) => [path, new Set(indexes)]),
   );
-  // Occurrences count only where calibration will actually traverse:
-  // an entry recorded as a copy in its parent list, at the root or
-  // nested under a wrapper a scorer returned, is skipped with its
-  // whole subtree, so a classifier surviving only inside such a
-  // skipped group copy does not make the copy outside it redundant.
-  // A candidate resolved as a copy is likewise skipped, which can
-  // withdraw the only occurrence supporting another candidate, so
-  // resolution repeats until the resolved set stops shrinking.
-  let resolvedPaths = new Set<string>();
-  for (;;) {
-    for (const candidate of candidates) {
-      candidate.resolved = false;
+  const occurrences = candidateOccurrenceAncestors(
+    scoringComponents,
+    rootCopies,
+    nestedCopies,
+    candidates,
+    resolveIdentity,
+  );
+  // A candidate is skipped as a copy when a supporting occurrence
+  // sits under no skipped candidate, and genuine when every
+  // supporting occurrence sits under a skipped candidate or there is
+  // none. Decisions propagate until they stall. Candidates left
+  // undecided then depend on each other in a cycle: each is
+  // redundant only because of an occurrence beneath another, so
+  // skipping them would lose the evaluations and they all count as
+  // genuine, as in resolveCopyDecisions. Settling the cycle lets
+  // candidates depending on it decide in turn, and every round
+  // settles at least one candidate, so resolution terminates where
+  // rescanning for a stable resolved set oscillated between the
+  // empty set and the mutually dependent pair.
+  const skipped: (boolean | undefined)[] = candidates.map(() => undefined);
+  function propagate(): void {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      candidates.forEach((_candidate, index) => {
+        if (skipped[index] !== undefined) {
+          return;
+        }
+        const supporting = occurrences[index];
+        if (
+          supporting.some((ancestors) => ancestors.every((ancestor) => skipped[ancestor] === false))
+        ) {
+          skipped[index] = true;
+          changed = true;
+        } else if (
+          supporting.every((ancestors) => ancestors.some((ancestor) => skipped[ancestor] === true))
+        ) {
+          skipped[index] = false;
+          changed = true;
+        }
+      });
     }
-    markCandidatesFromCanonicalTree(
-      scoringComponents,
-      rootCopies,
-      nestedCopies,
-      resolvedPaths,
-      byCanonical,
-      resolveIdentity,
+  }
+  propagate();
+  for (;;) {
+    const undecided = candidates.flatMap((_candidate, index) =>
+      skipped[index] === undefined ? [index] : [],
     );
-    const nextResolvedPaths = new Set(
-      candidates.filter((candidate) => candidate.resolved).map((candidate) => candidate.entryPath),
-    );
-    let unchanged = nextResolvedPaths.size === resolvedPaths.size;
-    if (unchanged) {
-      for (const path of nextResolvedPaths) {
-        if (!resolvedPaths.has(path)) {
-          unchanged = false;
-          break;
+    if (undecided.length === 0) {
+      break;
+    }
+    const dependencies = new Map<number, number[]>();
+    for (const index of undecided) {
+      const dependsOn = new Set<number>();
+      for (const ancestors of occurrences[index]) {
+        if (ancestors.some((ancestor) => skipped[ancestor] === true)) {
+          continue;
+        }
+        for (const ancestor of ancestors) {
+          if (skipped[ancestor] === undefined) {
+            dependsOn.add(ancestor);
+          }
         }
       }
+      dependencies.set(index, [...dependsOn]);
     }
-    if (unchanged) {
-      return;
+    const cyclic = cyclicCandidateIndexes(undecided, dependencies);
+    // An undecided candidate always depends on another undecided
+    // candidate, so a cycle exists; settling every undecided
+    // candidate as genuine is the terminating fallback regardless.
+    for (const index of cyclic.length > 0 ? cyclic : undecided) {
+      skipped[index] = false;
     }
-    resolvedPaths = nextResolvedPaths;
+    propagate();
   }
+  candidates.forEach((candidate, index) => {
+    candidate.resolved = skipped[index] === true;
+  });
 }
 
 // Which distinct entries hold a recordable list in their subtree,
@@ -1395,7 +1582,12 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
 // Identity, resolved through the provenance stamps for clones that
 // crossed a serialization boundary, is the provenance signal here: a
 // list of unstamped clones of the flattened entries is the scorer's
-// own and reads as raw.
+// own and reads as raw. An entry the scorer received nested inside
+// another entry is still a received entry, not a scorer addition: a
+// scorer that promotes an embedded aggregate's already flattened
+// list to the root retains its copies, which the copy registry
+// recognizes wherever they now sit, so that list records copy roles
+// instead of reading as raw and scoring each copy again.
 function scoringComponentProvenance(
   scoringResult: GradingResult,
   flattenedComponentResults: GradingResult[],
@@ -1421,24 +1613,26 @@ function scoringComponentProvenance(
       nestedCopyEntries: {},
     };
   }
-  const rawEntryIndexes = scoringComponents.flatMap((component, index) =>
-    component && typeof component === 'object' && flattenedEntries.has(resolveIdentity(component))
-      ? []
-      : [index],
-  );
+  const rawEntryIndexes = scoringComponents.flatMap((component, index) => {
+    if (!component || typeof component !== 'object') {
+      return [index];
+    }
+    const resolved = resolveIdentity(component);
+    return flattenedEntries.has(resolved) || nestedSnapshot.has(resolved) ? [] : [index];
+  });
   const rawComponentList =
     scoringComponents.length > 0 && rawEntryIndexes.length === scoringComponents.length;
   const copyEntryIndexes = rawComponentList
     ? undefined
     : retainedCopyEntryIndexes(
         scoringComponents,
-        (entry) => flattenedCopyOrigins.has(entry),
+        (entry) => flattenedCopyOrigins.has(entry) || flattenedCopyOriginals.has(entry),
         resolveIdentity,
       );
   const nestedCopyEntries = nestedCopyEntryIndexes(
     scoringComponents,
     copyEntryIndexes,
-    changedNestedComponentListOwners(nestedSnapshot),
+    changedNestedComponentListOwners(nestedSnapshot, scoringComponents, resolveIdentity),
     resolveIdentity,
   );
   return { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries };
