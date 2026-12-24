@@ -270,6 +270,8 @@ With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check
 | `dontAsk`           | Deny permissions that aren't pre-approved (no prompts)                |
 | `auto`              | Use a model classifier to approve or deny permission prompts          |
 
+As of SDK 0.3.341, `acceptEdits` no longer approves `mv` automatically. Use the `can_use_tool` callback to review moves that your permission rules leave undecided.
+
 [Claude Code 2.1.278](https://github.com/anthropics/claude-code/releases/tag/v2.1.278), bundled with SDK 0.3.278, makes server-side permission classification the default for `auto` mode for Claude API and Enterprise users, as well as Bedrock, Vertex, Foundry, and gateway users. For Bedrock, Vertex, Foundry, and gateways, set `CLAUDE_CODE_AUTO_MODE_SERVER: '0'` in the provider's `config.env` to opt out and use the client-side classifier.
 
 :::warning
