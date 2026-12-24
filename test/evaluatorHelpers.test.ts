@@ -203,7 +203,7 @@ describe('prompt functions that receive the conversation history', () => {
       for (const output of outputs) {
         const vars = { name: 'Ada', _conversation: [{ output }] };
         const render = (result: Awaited<ReturnType<NonNullable<Prompt['function']>>>) =>
-          renderPrompt({ ...toPrompt('source'), function: async () => result }, vars);
+          renderPrompt({ ...toPrompt('vars._conversation'), function: async () => result }, vars);
         expect(await render(output)).toBe(output);
         expect(await render(`{${output.trim()}`)).toBe(`{${output.trim()}`);
         expect(JSON.parse(await render([{ content: output }]))).toEqual([{ content: output }]);
@@ -219,7 +219,7 @@ describe('prompt functions that receive the conversation history', () => {
     );
     const output = '{{ env.RENDER_TEST }}';
     const prompt: Prompt = {
-      ...toPrompt('source'),
+      ...toPrompt('vars._conversation'),
       function: async ({ vars }) => [{ content: vars.last }],
     };
     const vars = { last: 'file://last.cjs', _conversation: [{ output }] };
@@ -248,8 +248,15 @@ describe('prompt functions that receive the conversation history', () => {
       [readVariable, { last: 'file://take.cjs' }],
     ] as const) {
       const vars = { ...extra, _conversation: [{ output }] };
-      expect(await renderPrompt({ ...toPrompt('source'), function: fn }, vars)).toBe(output);
+      expect(await renderPrompt({ ...toPrompt('vars._conversation'), function: fn }, vars)).toBe(
+        output,
+      );
     }
+  });
+
+  it('still renders the result of a function that does not use the history', async () => {
+    const prompt: Prompt = { ...toPrompt('source'), function: async () => 'Hi {{name}}' };
+    expect(await renderPrompt(prompt, { name: 'Ada', _conversation: 'example' })).toBe('Hi Ada');
   });
 });
 

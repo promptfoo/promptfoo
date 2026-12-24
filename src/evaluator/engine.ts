@@ -4027,7 +4027,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
       // Columns restored from a saved eval have no `function`. The steps do.
-      prompts: runEvalOptions.map((evalOption) => evalOption.prompt),
+      prompts: [...prompts, ...runEvalOptions.map((evalOption) => evalOption.prompt)],
       providers: runEvalOptions.map((evalOption) => evalOption.provider),
       tests,
     });

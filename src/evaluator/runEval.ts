@@ -5,7 +5,11 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
 import { getEnvBool, getEnvInt } from '../envars';
-import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
+import {
+  collectFileMetadata,
+  promptFunctionUsesConversation,
+  renderPrompt,
+} from '../evaluatorHelpers';
 import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
@@ -65,17 +69,9 @@ const promptUsesConversationVariableCache = new LRUCache<string, boolean>({
   max: PROMPT_CONVERSATION_CACHE_MAX,
 });
 
-// Matches the whole name, so `pre_conversation_context` does not count.
-const CONVERSATION_IDENTIFIER = /(?<![\w$])_conversation(?![\w$])/;
-
 export function promptUsesConversationVariable(prompt: Pick<Prompt, 'raw' | 'function'>): boolean {
-  // A prompt function is source code, so it cannot be parsed as a template. Prompts loaded
-  // from files keep the source in `raw`. Inline prompt objects may have it only in `function`.
   if (prompt.function) {
-    return (
-      CONVERSATION_IDENTIFIER.test(prompt.raw) ||
-      CONVERSATION_IDENTIFIER.test(String(prompt.function))
-    );
+    return promptFunctionUsesConversation(prompt);
   }
 
   const cached = promptUsesConversationVariableCache.get(prompt.raw);
