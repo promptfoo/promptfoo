@@ -322,6 +322,31 @@ it('recovers one live callable after a JSON hook and executes it for both provid
   expect(successfulIndices(record)).toEqual([0, 1]);
 });
 
+const history = async ({ vars }: Parameters<NonNullable<Prompt['function']>>[0]) => {
+  const turns = (vars._conversation ?? []) as { output: string }[];
+  return [...turns.map((turn) => turn.output), vars.question].join(' > ');
+};
+it.each([
+  { name: 'JavaScript', raw: String(history), resumed: false },
+  { name: 'Python', raw: 'def build(c):\n  c["vars"].get("_conversation")', resumed: false },
+  { name: 'resumed JavaScript', raw: String(history), resumed: true },
+])('gives $name prompt functions the previous turns', async ({ raw, resumed }) => {
+  const prompt = { raw, label: 'history', function: history };
+  // Saved columns come back from the database without their function.
+  const columns = resumed ? JSON.parse(JSON.stringify([saved(prompt)])) : [];
+  const provider = echo();
+  await resume(
+    columns,
+    {
+      prompts: [prompt],
+      providers: [provider],
+      tests: [{ vars: { question: 'first' } }, { vars: { question: 'second' } }],
+    },
+    { ...restore, maxConcurrency: 2 },
+  );
+  expect(provider.callApi.mock.calls.map(([input]) => input)).toEqual(['first', 'first > second']);
+});
+
 it.each(['echo', 'saved target'])(
   'restores distinct templates when the hook overrides the %s selector',
   async (mapKey) => {

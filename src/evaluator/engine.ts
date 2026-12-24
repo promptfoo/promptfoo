@@ -1864,7 +1864,7 @@ function adjustConcurrencyForSerialFeatures({
   tests,
 }: {
   concurrency: number;
-  prompts: CompletedPrompt[];
+  prompts: Prompt[];
   providers: ApiProvider[];
   tests: AtomicTestCase[];
 }) {
@@ -4026,7 +4026,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
-      prompts,
+      // Columns restored from a saved eval have no `function`. The steps do.
+      prompts: runEvalOptions.map((evalOption) => evalOption.prompt),
       providers: runEvalOptions.map((evalOption) => evalOption.provider),
       tests,
     });

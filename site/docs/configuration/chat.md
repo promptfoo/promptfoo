@@ -226,7 +226,7 @@ The prompt inserts the previous conversation into the test case, creating a full
 Try it yourself by using the [full example config](https://github.com/promptfoo/promptfoo/tree/main/examples/config-multi-turn).
 
 :::info
-When a prompt references `_conversation` as a Nunjucks variable, the eval will run single-threaded (concurrency of 1).
+When a prompt references `_conversation` as a Nunjucks variable, or a [prompt function](/docs/configuration/prompts#dynamic-prompts-functions) names it in its source, the eval will run single-threaded (concurrency of 1). A JavaScript prompt function must name `_conversation` in the exported function itself, not only in a helper that it calls.
 :::
 
 ## Separating Chat Conversations
