@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import nunjucks from 'nunjucks';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -625,6 +627,26 @@ describe('analyzeTemplateReference', () => {
     expect(extractRequiredVariablesFromTemplate(value)).toContain('_conversation');
   });
 
+  it('defers inherited block analysis until child bindings settle', () => {
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(path.resolve('test/fixtures/nunjucks-include'));
+      const value =
+        "{% extends 'base.njk' %}{% macro a() %}ok{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set f=a %}{% block body %}{{f()}}{% endblock %}{% set f=h %}";
+      expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe(
+        'history\n',
+      );
+      expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+        referenced: true,
+        parsed: true,
+      });
+      expect(extractUnboundVariablesFromTemplate(value)).toContain('_conversation');
+      expect(extractRequiredVariablesFromTemplate(value)).toContain('_conversation');
+    } finally {
+      process.chdir(previousCwd);
+    }
+  });
+
   it('follows empty switch cases into the body that executes', () => {
     const value =
       "{% macro a() %}plain{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set f=a %}{% switch 1 %}{% case 1 %}{% case 2 %}{% set f=h %}{% endswitch %}{{f()}}";
@@ -705,6 +727,24 @@ describe('analyzeTemplateReference', () => {
       expect(extractRequiredVariablesFromTemplate(value)).toEqual([]);
     }
     expect(extractRequiredVariablesFromTemplate('{{ not user|trim }}')).toContain('user');
+  });
+
+  it('treats direct equality operands as undefined-safe in required mode', () => {
+    for (const value of [
+      "{{ user == 'admin' }}",
+      "{{ user != 'admin' }}",
+      "{{ (user) == 'admin' }}",
+      "{{ user.name != 'admin' }}",
+    ]) {
+      expect(extractRequiredVariablesFromTemplate(value)).toEqual([]);
+      expect(extractUnboundVariablesFromTemplate(value)).toContain('user');
+    }
+    expect(getNunjucksEngine().renderString("{{ user == 'admin' }}", {})).toBe('false');
+    expect(getNunjucksEngine().renderString("{{ user != 'admin' }}", {})).toBe('true');
+    expect(extractRequiredVariablesFromTemplate("{{ user|trim == 'admin' }}")).toEqual(['user']);
+    expect(extractRequiredVariablesFromTemplate("{{ user == 'admin' or fallback|trim }}")).toEqual([
+      'fallback',
+    ]);
   });
 
   it('preserves escaped macro flow when a conditional import replaces an outer alias', () => {

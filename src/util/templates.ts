@@ -639,8 +639,16 @@ function astNodeListReferencesVariable(
     });
   }
   try {
+    // Nunjucks finishes the child's top-level assignments before a parent
+    // renders an override block, so a block must not observe a binding that a
+    // later statement in the same list replaces.
+    const deferredBlocks: NunjucksAstNode[] = [];
     for (const item of nodes) {
       if (!isNunjucksAstNode(item)) {
+        continue;
+      }
+      if (item.typename === 'Block') {
+        deferredBlocks.push(item);
         continue;
       }
       const nestedSummary =
@@ -653,6 +661,11 @@ function astNodeListReferencesVariable(
       updateStatementBindings(item, scope, summary);
       if (nestedSummary) {
         mergeConditionalBindings(summary, nestedSummary, scope.macroAnalysisMemo());
+      }
+    }
+    for (const block of deferredBlocks) {
+      if (astReferencesVariable(block, variableName, parent, scope)) {
+        return true;
       }
     }
     if (!(typeof variableName === 'object' && 'excludeOrOperands' in variableName)) {
@@ -2358,6 +2371,39 @@ function inlineIfNodeReferencesVariable(
   );
 }
 
+function equalityNodeReferencesVariable(
+  node: NunjucksAstNode,
+  variableName: RequiredReferenceTarget,
+  boundSymbols: ReadonlySet<string>,
+): boolean | undefined {
+  const expr = node.expr;
+  const ops = Array.isArray(node.ops) ? node.ops : [];
+  if (
+    !isNunjucksAstNode(expr) ||
+    ops.length === 0 ||
+    !ops.every(
+      (op) =>
+        isNunjucksAstNode(op) &&
+        (op.type === '==' || op.type === '!=') &&
+        isNunjucksAstNode(op.expr),
+    )
+  ) {
+    return undefined;
+  }
+  // Missing operands compare as undefined instead of throwing; computations
+  // and filters still evaluate eagerly and remain required.
+  return (
+    undefinedSafeOperandReferencesVariable(expr, variableName, boundSymbols) ||
+    ops.some((op) =>
+      undefinedSafeOperandReferencesVariable(
+        (op as NunjucksAstNode).expr as NunjucksAstNode,
+        variableName,
+        boundSymbols,
+      ),
+    )
+  );
+}
+
 function logicalNodeReferencesVariable(
   node: NunjucksAstNode,
   variableName: RequiredReferenceTarget,
@@ -2370,6 +2416,24 @@ function logicalNodeReferencesVariable(
       undefinedSafeOperandReferencesVariable(node.right, variableName, boundSymbols))
   );
 }
+
+type RequiredNodeHandler = (
+  node: NunjucksAstNode,
+  variableName: RequiredReferenceTarget,
+  boundSymbols: ReadonlySet<string>,
+) => boolean;
+
+const REQUIRED_NODE_HANDLERS: Readonly<Record<string, RequiredNodeHandler>> = {
+  And: logicalNodeReferencesVariable,
+  Or: logicalNodeReferencesVariable,
+  Not: (node, variableName, boundSymbols) =>
+    isNunjucksAstNode(node.target)
+      ? undefinedSafeOperandReferencesVariable(node.target, variableName, boundSymbols)
+      : false,
+  Compare: (node, variableName, boundSymbols) =>
+    equalityNodeReferencesVariable(node, variableName, boundSymbols) ??
+    astFieldsReferenceVariable(node, variableName, boundSymbols),
+};
 
 function scopeHasMacroValueForFilter(scope: LinkedScope, name: string): boolean {
   if (scope.findMacros(name)?.size) {
@@ -2490,29 +2554,11 @@ function astReferencesVariable(
 ): boolean {
   const memo = boundSymbols instanceof LinkedScope ? boundSymbols.macroAnalysisMemo() : undefined;
   consumeAnalysisWork(memo);
-  if (
-    (node.typename === 'Or' || node.typename === 'And') &&
-    typeof variableName === 'object' &&
-    'excludeOrOperands' in variableName
-  ) {
-    return logicalNodeReferencesVariable(
-      node,
-      variableName as RequiredReferenceTarget,
-      boundSymbols,
-    );
-  }
-  if (
-    node.typename === 'Not' &&
-    typeof variableName === 'object' &&
-    'excludeOrOperands' in variableName
-  ) {
-    return isNunjucksAstNode(node.target)
-      ? undefinedSafeOperandReferencesVariable(
-          node.target,
-          variableName as RequiredReferenceTarget,
-          boundSymbols,
-        )
-      : false;
+  if (typeof variableName === 'object' && 'excludeOrOperands' in variableName) {
+    const requiredHandler = REQUIRED_NODE_HANDLERS[node.typename!];
+    if (requiredHandler) {
+      return requiredHandler(node, variableName as RequiredReferenceTarget, boundSymbols);
+    }
   }
 
   const conditionalHandler = CONDITIONAL_HANDLERS[node.typename!];
