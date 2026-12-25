@@ -115,12 +115,14 @@ describe('Chat cancellation during cache I/O and response handling', () => {
       message: { content: 'Blocked' },
       finishReason: 'content_filter',
       output: 'Blocked',
+      hasPartialOutput: true,
       cancel: true,
     },
     {
       message: { content: 'Blocked' },
       finishReason: 'content_filter',
       output: 'Blocked',
+      hasPartialOutput: true,
       cancel: false,
     },
     {
@@ -131,7 +133,7 @@ describe('Chat cancellation during cache I/O and response handling', () => {
     },
   ])(
     'returns the billed refusal "$output" (cancel=$cancel)',
-    async ({ message, finishReason, output, cancel }) => {
+    async ({ message, finishReason, output, cancel, hasPartialOutput }) => {
       vi.mocked(fetch).mockResolvedValueOnce(response(message, finishReason));
       const result = request();
       await expectPendingWrite();
@@ -148,6 +150,7 @@ describe('Chat cancellation during cache I/O and response handling', () => {
         latencyMs: expect.any(Number),
         cost: 0.05,
         isRefusal: true,
+        ...(hasPartialOutput ? { hasPartialOutput } : {}),
         finishReason,
         guardrails: { flagged: true },
         metadata: { http: { status: 200, statusText: 'OK', headers } },
