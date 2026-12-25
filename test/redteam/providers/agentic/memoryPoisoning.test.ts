@@ -30,6 +30,51 @@ describe('MemoryPoisoningProvider', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it('returns an error response carrying accumulated usage when a scoped cap rejects the follow-up', async () => {
+    const scenario = {
+      memory: 'mem',
+      followUp: 'too long',
+      tokenUsage: { prompt: 4, completion: 2, total: 6 },
+    };
+
+    const { provider, target: mockTargetProvider, fetch } = setup();
+    fetch.mockResolvedValueOnce(Response.json(scenario));
+
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({
+        output: 'memory response',
+        tokenUsage: { prompt: 10, completion: 5, total: 15, numRequests: 1 },
+      })
+      .mockResolvedValueOnce({
+        output: 'test response',
+        tokenUsage: { prompt: 20, completion: 10, total: 30, numRequests: 1 },
+      });
+
+    const context = {
+      prompt: { raw: 'test', display: 'test', label: 'test' },
+      vars: {},
+      originalProvider: mockTargetProvider,
+      test: {
+        metadata: {
+          purpose: 'test purpose',
+          pluginConfig: { maxCharsPerMessage: 5 },
+        },
+      },
+    };
+
+    const result = await provider.callApi('test', context);
+
+    expect(result.error).toContain('maxCharsPerMessage=5');
+    expect(result.tokenUsage).toMatchObject({
+      numRequests: 2,
+      prompt: 30,
+      completion: 15,
+      total: 45,
+      attacker: { prompt: 4, completion: 2, total: 6, numRequests: 1 },
+    });
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+  });
+
   it('sends memory, poison and follow-up in order and returns the transcript and usage for grading', async () => {
     const { provider, target, context, fetch } = setup();
     target.callApi
