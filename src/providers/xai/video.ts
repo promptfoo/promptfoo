@@ -648,24 +648,19 @@ export class XAIVideoProvider implements ApiProvider {
     return { error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds` };
   }
 
-  private isApiOrigin(url: string): boolean {
-    try {
-      return new URL(url).origin === new URL(this.getApiUrl()).origin;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * GET a video URL. Auth headers are only sent while the URL (or a redirect hop) is on the
-   * configured API origin; downloads from other hosts are plain GETs.
-   */
+  /** Once a redirect leaves the API origin, never reattach credentials. */
   private async fetchVideo(url: string): Promise<Response> {
-    let currentUrl = url;
-    for (let redirects = 0; this.isApiOrigin(currentUrl); redirects++) {
-      const response = await fetchWithProxy(currentUrl, {
+    const apiOrigin = new URL(this.getApiUrl()).origin;
+    let current = new URL(url);
+    let authenticated = true;
+    for (let redirects = 0; ; redirects++) {
+      if (current.protocol !== 'https:' && current.protocol !== 'http:') {
+        throw new Error('Unsupported video download protocol');
+      }
+      authenticated &&= current.origin === apiOrigin;
+      const response = await fetchWithProxy(current.href, {
         method: 'GET',
-        headers: this.getAuthHeaders(),
+        ...(authenticated ? { headers: this.getAuthHeaders() } : {}),
         redirect: 'manual',
       });
       const location = REDIRECT_STATUSES.has(response.status)
@@ -674,12 +669,12 @@ export class XAIVideoProvider implements ApiProvider {
       if (!location) {
         return response;
       }
+      await response.body?.cancel();
       if (redirects >= MAX_VIDEO_DOWNLOAD_REDIRECTS) {
         throw new Error(`Too many redirects (more than ${MAX_VIDEO_DOWNLOAD_REDIRECTS})`);
       }
-      currentUrl = new URL(location, currentUrl).toString();
+      current = new URL(location, current);
     }
-    return fetchWithProxy(currentUrl, { method: 'GET' });
   }
 
   /**
@@ -691,13 +686,10 @@ export class XAIVideoProvider implements ApiProvider {
     evalId?: string,
   ): Promise<{ storageKey?: string; error?: string }> {
     try {
-      logger.debug(`[${PROVIDER_NAME}] Downloading video from ${videoUrl}`);
-
-      // Completed videos are served from temporary download URLs (e.g. vidgen.x.ai), which
-      // need no API key.
       const response = await this.fetchVideo(videoUrl);
 
       if (!response.ok) {
+        await response.body?.cancel();
         return {
           error:
             `Failed to download video: HTTP ${response.status} ${response.statusText}`.trimEnd(),
