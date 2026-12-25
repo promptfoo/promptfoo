@@ -29,8 +29,8 @@ const moderationVerdict = z.object({
     .array(
       z.object({
         flagged: z.boolean(),
-        categories: z.record(z.string().min(1), z.boolean().nullable()),
-        category_scores: z.record(z.string(), z.number().min(0).max(1).nullable()),
+        categories: z.record(z.string().min(1), z.boolean().nullable()).default({}),
+        category_scores: z.record(z.string(), z.number().min(0).max(1).nullable()).default({}),
       }),
     )
     .min(1),

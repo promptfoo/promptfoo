@@ -158,6 +158,11 @@ describe('moderation requests and flags', () => {
 });
 
 describe('invalid moderation responses', () => {
+  it('accepts an explicit clean verdict without category details', async () => {
+    reply({ flagged: false });
+    expect(await moderate('Answer')).toEqual({ flags: [] });
+  });
+
   it.each([
     ['an error object', { error: { message: 'upstream overloaded' } }],
     ['an error object alongside results', { error: { message: 'degraded' }, results: [safe] }],
