@@ -109,6 +109,7 @@ export const ProviderEnvOverridesSchema = z.object({
   N8N_API_KEY: z.string().optional(),
   NSCALE_SERVICE_TOKEN: z.string().optional(),
   NSCALE_API_KEY: z.string().optional(),
+  GENMAGIC_API_KEY: z.string().optional(),
   NOVITA_API_KEY: z.string().optional(),
   NVIDIA_API_BASE_URL: z.string().optional(),
   NVIDIA_API_KEY: z.string().optional(),

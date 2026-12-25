@@ -2045,7 +2045,8 @@ function isGoogleProviderPath(providerPath: string): boolean {
 
 const providerFamilies: ProviderFamily[] = [
   {
-    canHandle: (value) => /^(cerebras|envoy|litellm|novita|nscale|togetherai):/.test(value),
+    canHandle: (value) =>
+      /^(cerebras|envoy|genmagic|litellm|novita|nscale|togetherai):/.test(value),
     factories: async () => {
       const { getCompatibleProviderFactories } = await import('./families/compatible');
       return getCompatibleProviderFactories((path, providerOptions, context) =>
