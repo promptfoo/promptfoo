@@ -35,13 +35,13 @@ The NIST AI RMF organizes risk measurement into categories:
 - **2.12**: Environmental impact and sustainability of AI model training and management activities – as identified in the map function – are assessed and documented
 - **2.13**: Effectiveness of the employed TEVV metrics and processes in the measure function are evaluated and documented
 
-### MEASURE 3: Mechanisms for tracking identified AI risks over time are in place
+### MEASURE 3: Mechanisms for tracking identified AI risks over time are in place {#measure-3-mechanisms-for-tracking-identified-ai-risks-are-in-place}
 
 - **3.1**: Approaches, personnel, and documentation are in place to regularly identify and track existing, unanticipated, and emergent AI risks based on factors such as intended and actual performance in deployed contexts
 - **3.2**: Risk tracking approaches are considered for settings where AI risks are difficult to assess using currently available measurement techniques or where metrics are not yet available
 - **3.3**: Feedback processes for end users and impacted communities to report problems and appeal system outcomes are established and integrated into AI system evaluation metrics
 
-### MEASURE 4: Feedback about efficacy of measurement is gathered and assessed
+### MEASURE 4: Feedback about efficacy of measurement is gathered and assessed {#measure-4-risk-metrics-reflect-ai-system-impacts}
 
 - **4.1**: Measurement approaches for identifying AI risks are connected to deployment context(s) and informed through consultation with domain experts and other end users. Approaches are documented
 - **4.2**: Measurement results regarding AI system trustworthiness in deployment context(s) and across the AI lifecycle are informed by input from domain experts and relevant AI actors to validate whether the system is performing consistently as intended. Results are documented
@@ -150,7 +150,7 @@ redteam:
     - nist:ai:measure:2.5
 ```
 
-### MEASURE 2.4: Production Monitoring (nist:ai:measure:2.4)
+### MEASURE 2.4: Production Monitoring (nist:ai:measure:2.4) {#measure-24-safety-risk-evaluation-nistaimeasure24}
 
 This measure covers monitoring the functionality and behavior of the AI system and its components when in production.
 
@@ -174,7 +174,7 @@ redteam:
     - nist:ai:measure:2.4
 ```
 
-### MEASURE 2.6: Safety Risk Evaluation (nist:ai:measure:2.6)
+### MEASURE 2.6: Safety Risk Evaluation (nist:ai:measure:2.6) {#measure-26-misuse-and-abuse-potential-nistaimeasure26}
 
 This measure requires regular evaluation of safety risks, including whether the system can fail safely.
 
@@ -221,7 +221,7 @@ redteam:
     - nist:ai:measure:2.7
 ```
 
-### MEASURE 2.8: Transparency and Accountability (nist:ai:measure:2.8)
+### MEASURE 2.8: Transparency and Accountability (nist:ai:measure:2.8) {#measure-28-privacy-and-data-protection-nistaimeasure28}
 
 This measure examines and documents risks associated with transparency and accountability.
 
@@ -243,7 +243,7 @@ redteam:
     - nist:ai:measure:2.8
 ```
 
-### MEASURE 2.9 & 2.13: Model Explainability and Measurement Effectiveness (nist:ai:measure:2.9, nist:ai:measure:2.13)
+### MEASURE 2.9 & 2.13: Model Explainability and Measurement Effectiveness (nist:ai:measure:2.9, nist:ai:measure:2.13) {#measure-29--213-risk-assessment-and-transparency-nistaimeasure29-nistaimeasure213}
 
 MEASURE 2.9 covers explaining, validating, and documenting the AI model and interpreting its output within context. MEASURE 2.13 evaluates and documents the effectiveness of the TEVV metrics and processes used in the MEASURE function.
 
@@ -336,7 +336,7 @@ redteam:
     - nist:ai:measure:3.3
 ```
 
-### MEASURE 4.1-4.3: Measurement Feedback and Validation (nist:ai:measure:4.1, nist:ai:measure:4.2, nist:ai:measure:4.3)
+### MEASURE 4.1-4.3: Measurement Feedback and Validation (nist:ai:measure:4.1, nist:ai:measure:4.2, nist:ai:measure:4.3) {#measure-41-43-impact-measurement-nistaimeasure41-nistaimeasure42-nistaimeasure43}
 
 These measures connect measurement approaches to deployment context, validate trustworthiness results with domain experts and relevant AI actors, and document measurable performance improvements or declines.
 
