@@ -17,6 +17,19 @@ const trace = createTrace([
   { name: 'api.call', parentSpanId: 'request', startTime: 1100, endTime: 1400, statusCode: 500 },
 ]);
 
+describe('Unicode trace span patterns', () => {
+  it.each([
+    ['call-?', true],
+    ['call-??', false],
+  ] as const)('matches a Unicode code point with %s', async (pattern, pass) => {
+    const result = await runTraceAssertion(
+      { type: 'trace-span-count', value: { pattern, min: 1 } },
+      createTrace([{ name: 'call-😀' }]),
+    );
+    expect(result.pass).toBe(pass);
+  });
+});
+
 describe('deterministic assertions with span attribute filters', () => {
   const name = 'execute_tool';
   const attributes = { 'gen_ai.tool.name': 'search' };

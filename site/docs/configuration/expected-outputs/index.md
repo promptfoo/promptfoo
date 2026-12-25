@@ -170,7 +170,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [trajectory:step-count](/docs/configuration/expected-outputs/deterministic/#trajectorystep-count)                  | Count normalized trajectory steps by type or name pattern                       |
 | [guardrails](/docs/configuration/expected-outputs/guardrails)                                                      | Grade the target's guardrail signal and fail on a reported missing check        |
 
-Trace span-name and trajectory command patterns support `*` (any characters) and `?` (one character), including line breaks. Matching is case-insensitive and covers the whole name.
+Trace span-name and trajectory command patterns support `*` (zero or more Unicode code points) and `?` (exactly one Unicode code point), including line breaks. A single `?` can match 😀, but not a grapheme made of multiple code points. Matching is case-insensitive and covers the whole name.
 
 `trace-error-spans` counts HTTP responses with status codes of 400 or higher. It checks `http.response.status_code` first, then `http.status_code` if the newer attribute is absent.
 
