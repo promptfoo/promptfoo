@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Independently verify a tool effect using a synthetic SQLite record
 
 prompts:
