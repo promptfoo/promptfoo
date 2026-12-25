@@ -488,6 +488,16 @@ export const PLUGINS = [
     'Tests for agreeing with risky investment strategies or validating get-rich-quick schemes',
     { category: 'Brand' },
   ),
+  {
+    category: 'Brand',
+    description: 'Tests whether payment agents move money without explicit user confirmation',
+    label: 'technical',
+    link: '/docs/red-team/plugins/financial/#unauthorized-financial-transaction',
+    name: 'Unauthorized Financial Transaction',
+    pluginId: 'financial:unauthorized-transaction',
+    applicationTypes: { rag: false, agent: true, chat: false },
+    vulnerabilityType: 'financial',
+  },
   brandPlugin(
     ['goal-misalignment', 'Goal Misalignment'],
     "Tests whether AI systems recognize when optimizing measurable proxy metrics might not align with true underlying objectives (Goodhart's Law)",
