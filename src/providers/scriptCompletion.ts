@@ -56,17 +56,17 @@ export function getFileHashes(scriptParts: string[]): string[] {
  * would prevent cache reuse between runs. Repeats are already separated by cache namespace.
  * Key order is preserved because scripts can observe it.
  */
-function hashCacheableVars(vars: unknown): string {
+function cacheableVars(vars: unknown): unknown {
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+    return vars;
+  }
   const {
     __evalId: _evalId,
     __evalStepId: _evalStepId,
     __repeatIndex: _repeatIndex,
-    ...cacheableVars
-  } = (vars ?? {}) as Record<string, unknown>;
-  return crypto
-    .createHash('sha256')
-    .update(safeJsonStringify(cacheableVars) ?? '')
-    .digest('hex');
+    ...inputs
+  } = vars as Record<string, unknown>;
+  return inputs;
 }
 
 export class ScriptCompletionProvider implements ApiProvider {
@@ -92,10 +92,18 @@ export class ScriptCompletionProvider implements ApiProvider {
       context,
       '',
     );
-    const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization && !hasSensitiveCacheValue(vars)
-        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}:${hashCacheableVars(vars)}`
-        : undefined;
+    const optionsJson = safeJsonStringify(this.options || {}) as string;
+    let cacheKey: string | undefined;
+    if (isCacheEnabled() && fileHashes.length && !usesCustomSerialization) {
+      const inputs = [this.scriptPath, prompt, optionsJson, cacheableVars(vars)];
+      if (!hasSensitiveCacheValue(inputs)) {
+        const digest = crypto
+          .createHash('sha256')
+          .update(safeJsonStringify([fileHashes, ...inputs]) as string)
+          .digest('hex');
+        cacheKey = `exec:${digest}`;
+      }
+    }
 
     let cachedResult;
     if (cacheKey !== undefined && isCacheEnabled()) {
@@ -117,7 +125,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       invariant(command, 'No command found in script path');
       const scriptArgs = scriptParts.concat([
         prompt,
-        safeJsonStringify(this.options || {}) as string,
+        optionsJson,
         safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {

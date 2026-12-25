@@ -405,23 +405,43 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
  * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
  * Expects JSON-like input without circular references.
  */
-export function hasSensitiveCacheValue(value: unknown, fieldName?: string): boolean {
-  if (value === undefined || value === null || value === '') {
+export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0): boolean {
+  if (value == null || value === '') {
     return false;
   }
-  // Unlike isSecretField, this also matches compound names such as apiToken and db_password.
-  if (fieldName && isSecretEnvVarName(fieldName.replace(/-/g, '_'))) {
+  if (depth > 16 || isSecretEnvVarName(fieldName.replace(/-/g, '_'))) {
     return true;
   }
-  if (typeof value === 'object') {
-    // Custom headers can carry credentials under any name, so only known safe ones are allowed.
-    const isHeaders = fieldName?.toLowerCase() === 'headers';
-    return Object.entries(value).some(
-      ([key, nestedValue]) =>
-        (isHeaders && !isNonCredentialHeader(key)) || hasSensitiveCacheValue(nestedValue, key),
-    );
+
+  const headers = fieldName.toLowerCase() === 'headers';
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (text.startsWith('{') || text.startsWith('[')) {
+      try {
+        return hasSensitiveCacheValue(JSON.parse(text), fieldName, depth + 1);
+      } catch {
+        return true;
+      }
+    }
+    return headers || looksLikeSecret(text) || sanitizeUrlForLogging(text) !== text;
   }
-  return typeof value === 'string' && looksLikeSecret(value);
+  if (typeof value !== 'object') {
+    return false;
+  }
+
+  // Headers can be a record or an array of [name, value] pairs.
+  const entries = headers && Array.isArray(value) ? value : Object.entries(value);
+  return entries.some((entry) => {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      return true;
+    }
+    const [key, nested] = entry;
+    return (
+      typeof key !== 'string' ||
+      (headers && !isNonCredentialHeader(key)) ||
+      hasSensitiveCacheValue(nested, key, depth + 1)
+    );
+  });
 }
 
 function getJsonValueForFetchCacheKey(value: unknown, fieldName?: string): unknown {

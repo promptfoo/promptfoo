@@ -133,6 +133,15 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
 
 it.each<CallApiContextParams['vars']>([
   { password: 'hunter2' },
+  { headers: [['Authorization', 'Basic opaque']] },
+  { headers: [['Content-Type', 'text/plain', 'hidden']] },
+  { requestBody: '{"db_password":"opaque"}' },
+  { endpoint: 'https://user:pass@example.test/run' },
+  { endpoint: 'https://example.test/run?api_key=opaque' },
+  { endpoint: 'https://example.test/run#access_token=opaque' },
+  { env: { APP_ENCRYPTIONKEY: 'opaque' } },
+  { env: { GCP_PRIVATEKEY: 'opaque' } },
+  { reference: 'sk-123456789012345678901234567890' },
   { apiToken: 'abc123' },
   { 'x-api-token': 'abc123' },
   { user: { credentials: { id: 'abc' } } },
@@ -147,6 +156,25 @@ it.each<CallApiContextParams['vars']>([
   expect(await target.callApi(prompt, context)).toEqual(expected);
   expect(await target.callApi(prompt, context)).toEqual(expected);
   expect(cache.size).toBe(0);
+});
+
+it('preserves observable key order and keeps inputs out of the cache key', async () => {
+  const cache = enableCache();
+  write('console.log(Object.keys(JSON.parse(process.argv.at(-1)).vars.profile)[0])');
+  const target = new ScriptCompletionProvider(script);
+  const run = (profile: Record<string, number>) =>
+    target.callApi(prompt, {
+      prompt: { raw: prompt, label: 'row' },
+      vars: {
+        profile,
+        headers: [['Content-Type', 'application/json']],
+        endpoint: 'https://example.test/?limit=10',
+      },
+    });
+  expect(await run({ a: 1, b: 2 })).toEqual({ output: 'a' });
+  expect(await run({ b: 2, a: 1 })).toEqual({ output: 'b' });
+  expect(await run({ a: 1, b: 2 })).toEqual({ output: 'a', cached: true });
+  expect([...cache.keys()][0]).toMatch(/^exec:[a-f0-9]{64}$/);
 });
 
 it('skips caching a command with no hashable file', async () => {
