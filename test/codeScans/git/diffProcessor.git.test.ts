@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -124,6 +125,11 @@ describe('processDiff with real git blobs', () => {
       afterSizeBytes: 225_000,
       skipReason: 'patch too large',
     });
+  });
+
+  it('treats an option-shaped base as a revision', async () => {
+    await expect(processDiff(repoPath, '--output=unexpected', 'HEAD')).rejects.toThrow();
+    expect(existsSync(path.join(repoPath, 'unexpected...HEAD'))).toBe(false);
   });
 
   it('reports Git failures for invalid refs', async () => {
