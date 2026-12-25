@@ -2181,91 +2181,95 @@ describe('ClaudeCodeSDKProvider', () => {
       );
     });
 
-    it.skipIf(process.platform === 'win32').each([
-      ['acceptEdits', true],
-      ['default', false],
-      ['dontAsk', true],
-    ] as const)(
-      'checks Bash permissions in the bundled CLI in %s mode with callback %s',
-      async (mode, callback) => {
-        const approved = 'echo $((1+1))';
-        const denied =
-          mode === 'acceptEdits'
-            ? ['echo [review]', 'echo ok # note', 'A=1 echo ok', 'echo ok\necho ok', 'mkdir café']
-            : ['echo [review]'];
-        const commands =
-          mode === 'acceptEdits' ? ['echo ok', 'mkdir plain', approved, ...denied] : denied;
-        const tools = commands.map((command, i) => toolUse('tool_' + i, 'Bash', { command }));
-        let turns = 0;
-        const { origin } = await receiveHttp(async (req, res) => {
-          if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
-            res.writeHead(404).end();
-            return;
-          }
-          const frame = ++turns === 1 ? message(tools, 'tool_use') : textResponse('done');
-          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-          res.end(await streamed(frame).text());
-        });
-        const workspace = createWorkspace();
-        // Isolate the real CLI and point both model traffic and proxies at the loopback fixture.
-        vi.spyOn(envars, 'getProcessEnv').mockReturnValue({
-          PATH: '/usr/bin:/bin',
-          SHELL: '/bin/bash',
-          HOME: workspace,
-          CLAUDE_CONFIG_DIR: workspace,
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-          ANTHROPIC_BASE_URL: origin,
-          HTTP_PROXY: origin,
-          HTTPS_PROXY: origin,
-          NO_PROXY: '127.0.0.1',
-        });
-        vi.mocked(importModule).mockResolvedValueOnce(
-          await import('@anthropic-ai/claude-agent-sdk'),
-        );
-        const canUseTool = vi.fn<NonNullable<ClaudeCodeOptions['can_use_tool']>>(
-          async (name, input) =>
-            name === 'Bash' && input.command === approved
-              ? { behavior: 'allow', updatedInput: input }
-              : { behavior: 'deny', message: 'Denied by the fixture' },
-        );
-        const result = await makeProvider({
-          working_dir: workspace,
-          tools: ['Bash'],
-          custom_allowed_tools: [],
-          permission_mode: mode,
-          can_use_tool: callback ? canUseTool : undefined,
-          persist_session: false,
-          max_turns: 2,
-        }).callApi('Run the tool');
-        expect(result.error).toBeUndefined();
-        expect(result.output).toBe('done');
-        const calls = result.metadata?.toolCalls;
-        expect(calls).toHaveLength(commands.length);
-        expect(result.metadata?.permissionDenials).toHaveLength(denied.length);
-        for (const command of denied) {
-          expect(calls).toContainEqual(
-            expect.objectContaining({
-              input: expect.objectContaining({ command }),
-              is_error: true,
-            }),
-          );
-        }
-        if (mode === 'acceptEdits') {
-          const asked = canUseTool.mock.calls.map(([name, input]) => {
-            expect(name).toBe('Bash');
-            return input.command;
+    describe.skipIf(process.platform === 'win32')('bundled Bash permissions', () => {
+      it.each([
+        ['acceptEdits', true],
+        ['default', false],
+        ['dontAsk', true],
+      ] as const)(
+        'checks Bash permissions in the bundled CLI in %s mode with callback %s',
+        async (mode, callback) => {
+          const approved = 'echo $((1+1))';
+          const denied =
+            mode === 'acceptEdits'
+              ? ['echo [review]', 'echo ok # note', 'A=1 echo ok', 'echo ok\necho ok', 'mkdir café']
+              : ['echo [review]'];
+          const commands =
+            mode === 'acceptEdits' ? ['echo ok', 'mkdir plain', approved, ...denied] : denied;
+          const tools = commands.map((command, i) => toolUse('tool_' + i, 'Bash', { command }));
+          let turns = 0;
+          const { origin } = await receiveHttp(async (req, res) => {
+            if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
+              res.writeHead(404).end();
+              return;
+            }
+            const frame = ++turns === 1 ? message(tools, 'tool_use') : textResponse('done');
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end(await streamed(frame).text());
           });
-          expect(asked.sort()).toEqual([approved, ...denied].sort());
-          expect(calls).toContainEqual(expect.objectContaining({ output: 'ok', is_error: false }));
-          expect(calls).toContainEqual(expect.objectContaining({ output: '2', is_error: false }));
-          expect(existsSync(path.join(workspace, 'plain'))).toBe(true);
-          expect(existsSync(path.join(workspace, 'café'))).toBe(false);
-        } else {
-          expect(canUseTool).not.toHaveBeenCalled();
-        }
-      },
-      30000,
-    );
+          const workspace = createWorkspace();
+          // Isolate the real CLI and point both model traffic and proxies at the loopback fixture.
+          vi.spyOn(envars, 'getProcessEnv').mockReturnValue({
+            PATH: '/usr/bin:/bin',
+            SHELL: '/bin/bash',
+            HOME: workspace,
+            CLAUDE_CONFIG_DIR: workspace,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            ANTHROPIC_BASE_URL: origin,
+            HTTP_PROXY: origin,
+            HTTPS_PROXY: origin,
+            NO_PROXY: '127.0.0.1',
+          });
+          vi.mocked(importModule).mockResolvedValueOnce(
+            await import('@anthropic-ai/claude-agent-sdk'),
+          );
+          const canUseTool = vi.fn<NonNullable<ClaudeCodeOptions['can_use_tool']>>(
+            async (name, input) =>
+              name === 'Bash' && input.command === approved
+                ? { behavior: 'allow', updatedInput: input }
+                : { behavior: 'deny', message: 'Denied by the fixture' },
+          );
+          const result = await makeProvider({
+            working_dir: workspace,
+            tools: ['Bash'],
+            custom_allowed_tools: [],
+            permission_mode: mode,
+            can_use_tool: callback ? canUseTool : undefined,
+            persist_session: false,
+            max_turns: 2,
+          }).callApi('Run the tool');
+          expect(result.error).toBeUndefined();
+          expect(result.output).toBe('done');
+          const calls = result.metadata?.toolCalls;
+          expect(calls).toHaveLength(commands.length);
+          expect(result.metadata?.permissionDenials).toHaveLength(denied.length);
+          for (const command of denied) {
+            expect(calls).toContainEqual(
+              expect.objectContaining({
+                input: expect.objectContaining({ command }),
+                is_error: true,
+              }),
+            );
+          }
+          if (mode === 'acceptEdits') {
+            const asked = canUseTool.mock.calls.map(([name, input]) => {
+              expect(name).toBe('Bash');
+              return input.command;
+            });
+            expect(asked.sort()).toEqual([approved, ...denied].sort());
+            expect(calls).toContainEqual(
+              expect.objectContaining({ output: 'ok', is_error: false }),
+            );
+            expect(calls).toContainEqual(expect.objectContaining({ output: '2', is_error: false }));
+            expect(existsSync(path.join(workspace, 'plain'))).toBe(true);
+            expect(existsSync(path.join(workspace, 'café'))).toBe(false);
+          } else {
+            expect(canUseTool).not.toHaveBeenCalled();
+          }
+        },
+        30000,
+      );
+    });
 
     describe('AskUserQuestion automation', () => {
       const question = {
