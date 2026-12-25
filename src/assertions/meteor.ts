@@ -1,5 +1,5 @@
 import invariant from '../util/invariant';
-import { stripTrailingFullStops } from '../util/text';
+import { stripTrailingFullStops } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 

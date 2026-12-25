@@ -31,3 +31,17 @@ export function countNGrams(ngrams: string[]): Map<string, number> {
   }
   return counts;
 }
+
+const TRAILING_FULL_STOPS = '.。．';
+
+/**
+ * Removes the full stops a sentence can end with, in the ASCII, ideographic and fullwidth
+ * forms, so that a word is matched by the metrics whichever form the text uses.
+ */
+export function stripTrailingFullStops(word: string): string {
+  let end = word.length;
+  while (end > 0 && TRAILING_FULL_STOPS.includes(word[end - 1])) {
+    end--;
+  }
+  return word.slice(0, end);
+}
