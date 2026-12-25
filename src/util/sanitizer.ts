@@ -360,13 +360,27 @@ export function sanitizeRuntimeOptions(
  * Check if a value looks like a secret based on common patterns.
  * Detects API keys, tokens, and other credential patterns.
  */
-export function looksLikeSecret(input: string): boolean {
-  // Copied or file-backed credentials can include surrounding whitespace.
-  const value = typeof input === 'string' ? input.trim() : '';
-  if (!value) {
+export function looksLikeSecret(value: string): boolean {
+  if (typeof value !== 'string') {
     return false;
   }
 
+  // Allow leading whitespace only for recognizable credential formats.
+  if (hasCredentialPrefix(value.trimStart())) {
+    return true;
+  }
+
+  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
+  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
+  // Scan for disallowed characters without growing the regex stack for large values.
+  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasCredentialPrefix(value: string): boolean {
   // OpenAI API keys (sk-...)
   // Also matches sk-proj- and sk-ant- keys.
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
@@ -426,13 +440,6 @@ export function looksLikeSecret(input: string): boolean {
 
   // Google API keys (AIza...)
   if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
     return true;
   }
 
