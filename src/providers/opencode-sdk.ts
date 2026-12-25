@@ -1877,11 +1877,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
       sessionID: sessionId,
       prompt: { text: prompt },
     };
-    // Model, agent and variant are carried by v2 session.create. Only prompt
-    // fields the v2 prompt input cannot express are passed through the client's
+    // Model, agent and variant are carried by v2 session.create for new
+    // sessions, but explicit resumes skip create and still need them. Prompt
+    // fields the v2 input cannot express are passed through the client's
     // $body_ prefix mapping for servers that still honor them.
     const promptBody = this.buildPromptBody(config, prompt);
-    for (const field of ['format', 'tools'] as const) {
+    const forwardedFields = config.session_id
+      ? (['model', 'agent', 'system', 'format', 'variant', 'tools'] as const)
+      : (['system', 'format', 'tools'] as const);
+    for (const field of forwardedFields) {
       if (promptBody[field] !== undefined) {
         parameters[`$body_${field}`] = promptBody[field];
       }
@@ -2186,9 +2190,10 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
     let turn = ordered.slice(startIndex, endIndex);
 
-    // If history was returned newest-first without timestamps, the current
-    // turn's assistant messages precede the admitted user message.
-    if (!turn.some((message) => message.type === 'assistant')) {
+    // If history was returned newest-first without timestamps and the admitted
+    // user message could not be identified, the current turn's assistant
+    // messages may precede the selected user message.
+    if (!anchored && !turn.some((message) => message.type === 'assistant')) {
       const beforeStart = ordered.slice(0, startIndex);
       if (beforeStart.some((message) => message.type === 'assistant')) {
         turn = [...beforeStart.slice().reverse(), ordered[startIndex]];
@@ -2196,7 +2201,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
     }
 
     let assistants = turn.filter((message) => message.type === 'assistant');
-    if (assistants.length === 0) {
+    if (!anchored && assistants.length === 0) {
       const allAssistants = ordered.filter((message) => message.type === 'assistant');
       if (allAssistants.length > 0) {
         assistants = [allAssistants[allAssistants.length - 1]];
@@ -2221,17 +2226,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
       if (captureTools) {
         return { response: { info: {}, parts: [] }, history: [] };
       }
-      throw new Error(
-        'OpenCode SDK v2 session history did not include an assistant response for the admitted prompt',
-      );
-    }
-
-    const userId = typeof admitted.id === 'string' && admitted.id ? admitted.id : 'user';
-    const history: OpenCodeSessionMessage[] = [
-      { info: { id: userId, role: 'user' }, parts: [] },
-    ];
-    for (const assistant of assistants) {
-      const assistantParts = (assistant.content ?? [])
         .map((part) => this.convertV2AssistantPart(part))
         .filter((part): part is OpenCodePromptPart => part !== undefined);
       history.push({
