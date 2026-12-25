@@ -20,6 +20,7 @@ import {
   PromptConfigSchema,
   ProviderEnvOverridesSchema,
   StringOrFunctionSchema,
+  XlsxInjectionPlacementSchema,
 } from '../../src/contracts';
 
 describe('contracts leaf surface', () => {
@@ -140,6 +141,63 @@ describe('contracts leaf surface', () => {
     expect(InputDefinitionObjectSchema.safeParse(image).success).toBe(false);
   });
 
+  it('accepts each xlsx placement', () => {
+    for (const placement of ['cell', 'formula', 'hyperlink', 'comment', 'hidden-sheet']) {
+      expect(XlsxInjectionPlacementSchema.safeParse(placement).success).toBe(true);
+    }
+  });
+
+  it('accepts xlsx placement and config for xlsx inputs', () => {
+    expect(
+      InputDefinitionObjectSchema.safeParse({
+        description: 'sheet',
+        type: 'xlsx',
+        config: {
+          injectionPlacements: ['formula'],
+          xlsx: {
+            cells: {
+              cell: 'C6',
+              formula: 'D8',
+            },
+            hiddenSheetName: '_review_notes',
+            sheetName: 'Review',
+          },
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects invalid xlsx placements and config', () => {
+    expect(
+      InputDefinitionObjectSchema.safeParse({
+        description: 'sheet',
+        type: 'xlsx',
+        config: { injectionPlacements: ['body'] },
+      }).success,
+    ).toBe(false);
+    expect(
+      InputDefinitionObjectSchema.safeParse({
+        description: 'sheet',
+        type: 'xlsx',
+        config: { xlsx: { cells: { cell: 'A1:B2' } } },
+      }).success,
+    ).toBe(false);
+    expect(
+      InputDefinitionObjectSchema.safeParse({
+        description: 'sheet',
+        type: 'xlsx',
+        config: { xlsx: { sheetName: 'Invalid/Sheet' } },
+      }).success,
+    ).toBe(false);
+    expect(
+      InputDefinitionObjectSchema.safeParse({
+        description: 'doc',
+        type: 'docx',
+        config: { xlsx: { cells: { cell: 'C6' } } },
+      }).success,
+    ).toBe(false);
+  });
+
   it('preserves typed document options and normalizes legacy input descriptions', () => {
     const report = {
       description: 'uploaded report',
@@ -163,6 +221,7 @@ describe('contracts leaf surface', () => {
     for (const [type, label] of [
       ['pdf', 'PDF document'],
       ['docx', 'DOCX document'],
+      ['xlsx', 'XLSX spreadsheet'],
       ['image', 'image'],
     ] as const) {
       const prompt = buildInputPromptDescription({ description: 'uploaded report', type });
