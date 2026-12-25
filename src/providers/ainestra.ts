@@ -3,9 +3,56 @@ import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiImageProvider } from './openai/image';
 import { serializeProvider } from './serialization';
 
-import type { ApiProvider, ProviderOptions } from '../types/providers';
-
 export const AINESTRA_DEFAULT_BASE_URL = 'https://api.ainestracloud.com/v1';
+
+const UNSUPPORTED_AINESTRA_SUBTYPES = new Set([
+  'assistant',
+  'assistants',
+  'audio',
+  'batch',
+  'completion',
+  'completions',
+  'embedding',
+  'embeddings',
+  'live',
+  'moderation',
+  'realtime',
+  'responses',
+  'speech',
+  'transcription',
+  'tts',
+  'video',
+]);
+
+type ChatConstructorOptions = NonNullable<
+  ConstructorParameters<typeof OpenAiChatCompletionProvider>[1]
+>;
+type ImageConstructorOptions = NonNullable<ConstructorParameters<typeof OpenAiImageProvider>[1]>;
+
+export function resolveAinestraApiUrl(
+  config: { apiHost?: string; apiBaseUrl?: string } = {},
+): string {
+  if (config.apiHost) {
+    return `https://${config.apiHost}/v1`;
+  }
+  if (config.apiBaseUrl) {
+    return config.apiBaseUrl;
+  }
+  return AINESTRA_DEFAULT_BASE_URL;
+}
+
+function buildDefaultConfig<
+  T extends { apiHost?: string; apiBaseUrl?: string; apiKeyEnvar?: string },
+>(config?: T): T {
+  const next = {
+    ...config,
+    apiKeyEnvar: config?.apiKeyEnvar || 'AINESTRA_API_KEY',
+  } as T;
+  if (!next.apiHost && !next.apiBaseUrl) {
+    next.apiBaseUrl = AINESTRA_DEFAULT_BASE_URL;
+  }
+  return next;
+}
 
 /**
  * Ainestra Cloud chat provider — OpenAI-compatible unified gateway (https://ainestracloud.com).
@@ -15,14 +62,10 @@ export const AINESTRA_DEFAULT_BASE_URL = 'https://api.ainestracloud.com/v1';
  * misroute requests to a separate OpenAI host.
  */
 export class AinestraChatProvider extends OpenAiChatCompletionProvider {
-  constructor(modelName: string, providerOptions: ProviderOptions = {}) {
+  constructor(modelName: string, providerOptions: ChatConstructorOptions = {}) {
     super(modelName, {
       ...providerOptions,
-      config: {
-        ...providerOptions.config,
-        apiBaseUrl: providerOptions.config?.apiBaseUrl || AINESTRA_DEFAULT_BASE_URL,
-        apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'AINESTRA_API_KEY',
-      },
+      config: buildDefaultConfig(providerOptions.config),
     });
   }
 
@@ -52,7 +95,7 @@ export class AinestraChatProvider extends OpenAiChatCompletionProvider {
   }
 
   getApiUrl(): string {
-    return this.config.apiBaseUrl || AINESTRA_DEFAULT_BASE_URL;
+    return resolveAinestraApiUrl(this.config);
   }
 
   getApiUrlDefault(): string {
@@ -68,14 +111,10 @@ export class AinestraChatProvider extends OpenAiChatCompletionProvider {
  * Ainestra Cloud image provider — OpenAI-compatible Images API (`/v1/images/generations`).
  */
 export class AinestraImageProvider extends OpenAiImageProvider {
-  constructor(modelName: string, providerOptions: ProviderOptions = {}) {
+  constructor(modelName: string, providerOptions: ImageConstructorOptions = {}) {
     super(modelName, {
       ...providerOptions,
-      config: {
-        ...providerOptions.config,
-        apiBaseUrl: providerOptions.config?.apiBaseUrl || AINESTRA_DEFAULT_BASE_URL,
-        apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'AINESTRA_API_KEY',
-      },
+      config: buildDefaultConfig(providerOptions.config),
     });
   }
 
@@ -101,7 +140,7 @@ export class AinestraImageProvider extends OpenAiImageProvider {
   }
 
   getApiUrl(): string {
-    return this.config.apiBaseUrl || AINESTRA_DEFAULT_BASE_URL;
+    return resolveAinestraApiUrl(this.config);
   }
 
   getApiUrlDefault(): string {
@@ -118,30 +157,52 @@ export class AinestraImageProvider extends OpenAiImageProvider {
 export function createAinestraProvider(
   providerPath: string,
   options: {
-    config?: ProviderOptions;
+    config?: ChatConstructorOptions;
     id?: string;
     env?: Record<string, string | undefined>;
   } = {},
-): ApiProvider {
+): AinestraChatProvider | AinestraImageProvider {
   const splits = providerPath.split(':');
-  const firstSegment = splits[1];
+  const firstSegment = splits[1] ?? '';
 
-  const providerOptions: ProviderOptions = options.config ? { ...options.config } : {};
+  if (!firstSegment) {
+    throw new Error(
+      `Model name is required for Ainestra Cloud provider "${providerPath}". Use ainestra:<model>, ainestra:chat:<model>, or ainestra:image:<model>.`,
+    );
+  }
+
+  if (UNSUPPORTED_AINESTRA_SUBTYPES.has(firstSegment)) {
+    throw new Error(
+      `Unsupported Ainestra Cloud provider subtype "${firstSegment}" in "${providerPath}". Supported routes are ainestra:<model>, ainestra:chat:<model>, and ainestra:image:<model>.`,
+    );
+  }
+
+  const providerOptions: ChatConstructorOptions = options.config ? { ...options.config } : {};
   if (options.env && !providerOptions.env) {
-    providerOptions.env = options.env as ProviderOptions['env'];
+    providerOptions.env = options.env as ChatConstructorOptions['env'];
   }
   if (options.id && !providerOptions.id) {
     providerOptions.id = options.id;
   }
 
-  if (firstSegment === 'chat' && splits.length >= 3) {
+  if (firstSegment === 'chat') {
     const modelName = splits.slice(2).join(':');
+    if (!modelName) {
+      throw new Error(
+        `Model name is required for Ainestra Cloud chat route "${providerPath}". Use ainestra:chat:<model>.`,
+      );
+    }
     return new AinestraChatProvider(modelName, providerOptions);
   }
 
-  if (firstSegment === 'image' && splits.length >= 3) {
+  if (firstSegment === 'image') {
     const modelName = splits.slice(2).join(':');
-    return new AinestraImageProvider(modelName, providerOptions);
+    if (!modelName) {
+      throw new Error(
+        `Model name is required for Ainestra Cloud image route "${providerPath}". Use ainestra:image:<model>.`,
+      );
+    }
+    return new AinestraImageProvider(modelName, providerOptions as ImageConstructorOptions);
   }
 
   const modelName = splits.slice(1).join(':');
