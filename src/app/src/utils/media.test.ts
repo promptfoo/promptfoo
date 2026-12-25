@@ -207,6 +207,16 @@ describe('resolveVideoSource', () => {
 });
 
 describe('resolveImageSource', () => {
+  it.each([
+    'test-case-description-with-many-words-and-hyphens-long-slug-identifier',
+    'test_case_description_with_many_words_and_underscores_long_slug_identifier',
+    'test-slug_with-both_hyphens-and_underscores_test_case_identifier_123456',
+    'A'.repeat(60) + '=B',
+    'A'.repeat(60) + '===',
+  ])('leaves slugs and invalid base64 padding as text: %s', (value) => {
+    expect(resolveImageSource(value)).toBeUndefined();
+  });
+
   it('resolves both reference schemes and prefers the structured blob over inline bytes', () => {
     expect(resolveImageSource('promptfoo://blob/abc')).toBe('/api/blobs/abc');
     expect(resolveImageSource('storageRef:images/a.png')).toBe('/api/media/images/a.png');
