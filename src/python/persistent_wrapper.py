@@ -44,6 +44,8 @@ import traceback
 
 _tracer = None
 _tracing_enabled = False
+# Match OpenTelemetry Python's limit even when the provider uses an older SDK.
+_MAX_TRACEPARENT_LENGTH = 512
 
 
 def _init_tracing():
@@ -230,7 +232,10 @@ def _traced_call(method_callable, args, function_name):
         from opentelemetry.trace import SpanKind, Status, StatusCode
 
         # Extract parent context from W3C traceparent header
-        parent_ctx = extract({"traceparent": traceparent})
+        carrier = {}
+        if isinstance(traceparent, str) and len(traceparent) <= _MAX_TRACEPARENT_LENGTH:
+            carrier["traceparent"] = traceparent
+        parent_ctx = extract(carrier)
 
         # A custom Python function may orchestrate work without calling a model.
         span_name = f"python {function_name}"
