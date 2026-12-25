@@ -142,7 +142,7 @@ function deriveInsights(traceSpans: TraceSpan[]): string[] {
   });
 
   const toolCalls = traceSpans
-    .map((span) => ({ span, toolName: getToolNameFromAttributes(span.attributes) }))
+    .map((span) => ({ span, toolName: getToolNameFromAttributes(span.attributes, span.name) }))
     .filter((entry) => entry.toolName);
   toolCalls.forEach(({ span, toolName }) => {
     insights.push(`Tool call ${toolName} via "${span.name}" (duration ${span.durationMs ?? 0}ms)`);
