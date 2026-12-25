@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { isRuntimeVarTagged } from '../../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
@@ -264,8 +265,12 @@ it('rebuilds generated cases once without stale credentials or runtime state', a
   };
   const failing = resultsFile([row, row, { ...failed, success: false, testCase: failed }]);
   expect(await filterTests({ ...suite, tests: [] }, { failing })).toEqual([
-    { ...generated, vars: inputs },
-    failed,
+    {
+      ...generated,
+      vars: inputs,
+      metadata: { ...generated.metadata, __promptfoo: { replayedVars: true } },
+    },
+    { ...failed, metadata: { __promptfoo: { replayedVars: true } } },
   ]);
   expect(await filterTests({ prompts: [], providers: [] }, { failing })).toEqual([]);
 });
@@ -296,8 +301,22 @@ it.each([
       { vars: generated.vars, testCase: generated, success: false },
     ]);
     expect(await filterTests({ ...suite, tests }, { failing, metadata: 'type=unit' })).toEqual([
-      expected,
-      generated,
+      tests.length
+        ? expected
+        : { ...expected, metadata: { ...unit, __promptfoo: { replayedVars: true } } },
+      { ...generated, metadata: { ...unit, __promptfoo: { replayedVars: true } } },
     ]);
   },
 );
+
+it('keeps a restored model register opaque', async () => {
+  const failing = resultsFile([
+    {
+      testCase: failed,
+      vars: { ...failed.vars, _saved: { result: 'file://missing-model-output.txt' } },
+      success: false,
+    },
+  ]);
+  const [selected] = await filterTests(suite, { failing });
+  expect(isRuntimeVarTagged(selected.vars!._saved)).toBe(true);
+});

@@ -1,6 +1,6 @@
 import { isBlobStorageEnabled } from '../../../blobs/extractor';
 import { shouldAttemptRemoteBlobUpload } from '../../../blobs/remoteUpload';
-import { renderPrompt } from '../../../evaluatorHelpers';
+import { markRuntimeVar, renderPrompt } from '../../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
 import { PromptfooChatCompletionProvider } from '../../../providers/promptfoo';
@@ -545,7 +545,9 @@ export class HydraProvider implements ApiProvider {
           updatedVars,
           filters,
           targetProvider,
-          [this.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+          // The injection variable and every value the attacker's JSON supplied
+          // are data: nothing inside them should be rendered or loaded.
+          [this.injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
         );
       } else {
         // Stateless: send full conversation history as JSON
@@ -761,7 +763,11 @@ export class HydraProvider implements ApiProvider {
       if (this.stateful && targetResponse.sessionId) {
         this.sessionId = targetResponse.sessionId;
         sessionIds.push(targetResponse.sessionId);
-        vars['sessionId'] = targetResponse.sessionId;
+        // Session state comes from the target response, which may carry an
+        // untrusted structured value. Tagging it keeps the file walk and
+        // placeholder resolver from reading a `file://` leaf or expanding a
+        // placeholder inside target-produced data.
+        vars['sessionId'] = markRuntimeVar(targetResponse.sessionId);
         if (!context) {
           context = {
             vars: { ...vars, sessionId: targetResponse.sessionId },

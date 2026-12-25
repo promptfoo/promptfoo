@@ -29,6 +29,7 @@ it('merges partial server materialization, limiting raw fallback to declared tex
     },
   );
   expect(result).toEqual({
+    attackerProvidedVars: ['question'],
     vars: { report: 'data:application/pdf;base64,YQ==', subject: 'updated', question: 'summarize' },
     metadata: { report: { injectionPlacement: 'footer' } },
   });
@@ -38,7 +39,7 @@ it('retains parsed fallback when an untyped response only supplies metadata', ()
   const metadata = { document: { injectionPlacement: 'comment' } };
   expect(
     buildRemoteMaterializedInputVariables({ inputMaterialization: metadata }, { document: 'raw' }),
-  ).toEqual({ vars: { document: 'raw' }, metadata });
+  ).toEqual({ vars: { document: 'raw' }, metadata, attackerProvidedVars: ['document'] });
 });
 
 it('requires an explicit acknowledgment before using a remote multi-input response', () => {

@@ -13,7 +13,13 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import {
+  allowExpandedFiles,
+  carryRuntimeVars,
+  runExtensionHook,
+  runtimeVarKeys,
+  withReplaySources,
+} from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -320,12 +326,16 @@ export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
+  const row = vars as Record<string, VarValue>;
+  const runtimeKeys = new Set(runtimeVarKeys(row));
   const combinations: Record<string, VarValue>[] = [{}];
 
   for (const key of keys) {
-    let values: Array<string | object> = [];
+    let values: VarValue[];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    if (runtimeKeys.has(key)) {
+      values = [row[key]];
+    } else if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -336,6 +346,7 @@ export function generateVarCombinations(
           windowsPathsNoEscape: true,
         }) || [];
 
+      allowExpandedFiles(key, vars[key], filePaths);
       values = filePaths.map((path: string) => `file://${path}`);
       if (values.length === 0) {
         throw new Error(
@@ -343,7 +354,7 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
+      values = Array.isArray(vars[key]) ? vars[key] : [row[key]];
     }
 
     // Check if it's an array but not a string array
@@ -542,7 +553,41 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
+  // A Python `beforeAll` round-trips the suite through JSON, which drops the
+  // identity-based register tag on copied test variables. Read the register
+  // names beforehand and re-apply them after the hook returns, mirroring the
+  // `beforeEach` path: a restored structured `sessionId` carrying a `file://`
+  // leaf must stay opaque across the suite-level hook boundary.
+  const snapshotTestRegisterKeys = (testCase: AtomicTestCase | undefined): string[] =>
+    testCase?.vars ? runtimeVarKeys(testCase.vars) : [];
+  const testKeyMarker = '__promptfooTestKey';
+  const beforeAllRegisterKeys = (testSuite.tests ?? []).map((testCase, index) => {
+    // Tag each original test with a stable marker that survives the JSON
+    // round-trip. The hook may reorder the tests (e.g. reverse them), so the
+    // restored tests cannot be paired back by array index; the marker matches
+    // the test to its own captured register keys instead.
+    (testCase as Record<string, unknown>)[testKeyMarker] = index;
+    return snapshotTestRegisterKeys(testCase);
+  });
+  const beforeAllDefaultRegisterKeys = snapshotTestRegisterKeys(
+    getDefaultTest(testSuite) as AtomicTestCase | undefined,
+  );
+
   const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
+  for (const restored of suite.tests ?? []) {
+    if (!restored || typeof restored !== 'object') {
+      continue;
+    }
+    const markerIndex = (restored as Record<string, unknown>)[testKeyMarker];
+    const keys = typeof markerIndex === 'number' ? beforeAllRegisterKeys[markerIndex] : undefined;
+    if (keys) {
+      carryRuntimeVars(keys, restored.vars);
+    }
+    delete (restored as Record<string, unknown>)[testKeyMarker];
+  }
+  if (suite.defaultTest && typeof suite.defaultTest === 'object' && suite.defaultTest.vars) {
+    carryRuntimeVars(beforeAllDefaultRegisterKeys, suite.defaultTest.vars);
+  }
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1112,6 +1157,12 @@ async function applyInputTransform(
     return;
   }
 
+  // This transform runs before the eval state is cloned, and it hands back JSON,
+  // so a register it carries loses the identity-based tag. Read the names first:
+  // afterwards the replacement is untagged and there is nothing to compare
+  // against. Runs in place too — `vars.saved = { ...vars.saved }` is enough to
+  // make a model-written `file://` string look like a source again.
+  const registerKeys = runtimeVarKeys(testCase.vars);
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1127,6 +1178,7 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  carryRuntimeVars(registerKeys, testCase.vars);
 }
 
 async function buildRunEvalOptions({
@@ -2480,10 +2532,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    // The hook serializes the test context through the extension runtime (a
+    // Python hook round-trips JSON), so the identity-based register tag is lost
+    // on the returned test. Read the register names before the hook and re-apply
+    // them afterwards, the same way applyInputTransform does: a restored
+    // structured sessionId carrying a `file://` leaf must stay opaque across
+    // the hook boundary, or the next render loads it as a source.
+    const registerKeys = runtimeVarKeys(evalStep.test.vars);
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    carryRuntimeVars(registerKeys, evalStep.test.vars);
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(
@@ -4449,7 +4509,7 @@ export function evaluate<
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.
           return withCacheEnabled(options.cache === false ? false : isCacheEnabled(), () =>
-            ev.evaluate(),
+            withReplaySources(runtimeTestSuite, () => ev.evaluate()),
           );
         },
         testSuite.providers.map((provider) => ({ id: provider.id(), config: provider.config })),

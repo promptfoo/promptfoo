@@ -1,10 +1,17 @@
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
-import { runExtensionHook } from '../../src/evaluatorHelpers';
+import {
+  carryRuntimeVars,
+  isRuntimeVarTagged,
+  markRuntimeVar,
+  renderPrompt,
+  runExtensionHook,
+  runtimeVarKeys,
+} from '../../src/evaluatorHelpers';
 import { createMockProvider } from '../factories/provider';
 
-import type { Assertion, AssertionSet, TestCase } from '../../src/types';
+import type { Assertion, AssertionSet, TestCase, VarValue } from '../../src/types';
 
 const hooks = 'file://' + path.resolve(__dirname, '../fixtures/evaluator-helpers/hooks.py');
 const scorer = () => ({ pass: false, score: 0, reason: 'scorer ran' });
@@ -94,5 +101,36 @@ describe('Python extension hooks', () => {
     expect(suite.defaultTest).toEqual(defaultTest);
     expect(suite.scenarios?.[0].tests[0].provider).toBe(scenarioTarget);
     expect(suite.nunjucksFilters?.shout).toBe(shout);
+  });
+
+  it('keeps a structured sessionId opaque across an identity beforeEach hook', async () => {
+    // A Python beforeEach hook round-trips the test through JSON, which drops the
+    // identity-based register tag. The engine captures the register names
+    // before the hook and re-applies them after; this mirrors that boundary.
+    const sessionId = markRuntimeVar({ token: 'file://data/secret.txt' });
+    const original: TestCase = {
+      provider: createMockProvider({ id: 'target' }),
+      vars: { sessionId },
+    };
+    const registerKeys = runtimeVarKeys(original.vars);
+
+    const { test } = await runExtensionHook([hooks + ':identity_before_each'], 'beforeEach', {
+      test: original,
+    });
+
+    // The JSON round-trip leaves the structured sessionId untagged.
+    expect(isRuntimeVarTagged(test.vars?.sessionId as VarValue)).toBe(false);
+
+    carryRuntimeVars(registerKeys, test.vars);
+    expect(isRuntimeVarTagged(test.vars?.sessionId as VarValue)).toBe(true);
+
+    // With the tag restored, the structured `file://` leaf stays literal instead
+    // of being loaded as a source on the next render.
+    const rendered = await renderPrompt(
+      { raw: '{{ sessionId.token }}', label: 'session' },
+      test.vars ?? {},
+      {},
+    );
+    expect(rendered).toBe('file://data/secret.txt');
   });
 });

@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { getDbIfExists } from '../../database';
+import { markRuntimeVar } from '../../evaluatorHelpers';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
@@ -173,6 +174,13 @@ export async function filterTestsByResults(
       // during re-evaluation, preventing template render errors.
       const runtimeVars = extractRuntimeVars(matchedResult.vars);
       if (runtimeVars) {
+        // These values were written to a result file and read back, so the
+        // identity-based register tag is gone. They are runtime state by name,
+        // and a `file://` string a model wrote into one of them must not be
+        // loaded as a source when the test is re-run.
+        for (const value of Object.values(runtimeVars)) {
+          markRuntimeVar(value);
+        }
         const testWithRuntimeVars: TestCase = {
           ...test,
           vars: {
@@ -244,7 +252,10 @@ export async function filterTestsByResults(
       description: result.testCase.description,
       vars: filterRuntimeVars(result.testCase.vars) || {},
       assert: result.testCase.assert,
-      metadata: result.testCase.metadata,
+      metadata: {
+        ...result.testCase.metadata,
+        __promptfoo: { ...result.testCase.metadata?.__promptfoo, replayedVars: true },
+      },
       options: result.testCase.options,
       // Intentionally omit: provider (security - may contain stale credentials)
     };
