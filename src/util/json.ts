@@ -7,6 +7,8 @@ import { loadYaml } from './yamlLoad';
 
 import type { EvaluateResult, ResultFailureReason } from '../types/index';
 
+export const MAX_JSON_CANDIDATE_LENGTH = 100_000;
+
 const ajvInstances = new Map<boolean, Ajv>();
 
 export function resetAjv(): void {
@@ -322,7 +324,7 @@ export function extractJsonObjects(
   { strict = false }: { strict?: boolean } = {},
 ): object[] {
   const jsonObjects: object[] = [];
-  const maxJsonLength = 100000; // Limit the size of parsed candidates
+  const maxJsonLength = MAX_JSON_CANDIDATE_LENGTH;
 
   if (str.length <= maxJsonLength) {
     try {
