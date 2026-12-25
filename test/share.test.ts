@@ -455,6 +455,25 @@ describe('privacy of the shared snapshot and result rows', () => {
     expect([first, second]).toEqual(before);
   });
 
+  it('keeps prepared historical cases out of the initial share payload', async () => {
+    const plan = {
+      version: 1 as const,
+      cases: [
+        {
+          source: { kind: 'top-level' as const, testIndex: 0 },
+          test: { vars: { x: 'local-only' } },
+        },
+      ],
+    };
+    evaluation.runtimeOptions = { cache: false, exactHistoricalReplay: plan };
+    await share();
+    expect((await body(0)).runtimeOptions).toEqual({
+      cache: false,
+      exactHistoricalReplayRequired: true,
+    });
+    expect(evaluation.runtimeOptions.exactHistoricalReplay).toBe(plan);
+  });
+
   it('omits the duplicate legacy results from the initial share payload', async () => {
     const oldResults = { results: [{ response: { output: 'private-legacy-output' } }] };
     Object.assign(evaluation, { oldResults });

@@ -639,7 +639,7 @@ it('keeps ordinary and comparison-like target errors when the judge recovers', a
       error: expect.stringContaining(error),
       failureReason: ERROR,
     });
-    expect(results[i].metadata?.__promptfoo).toEqual({ retained: true });
+    expect(results[i].metadata?.__promptfoo).toEqual({ retained: true, evalOrigin: 'top-level' });
   }
   expect(results[2]).toMatchObject({ promptIdx: 2, success: true });
   expect(record.getStats()).toMatchObject({ successes: 1, failures: 0, errors: 2 });
