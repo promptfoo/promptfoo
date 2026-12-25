@@ -40,8 +40,15 @@ it('formats an ISO date, Date or timestamp in the local timezone', () => {
   }
 });
 
+it('formats a zero timestamp like the equivalent Date', () => {
+  const epoch = formatDataGridDate(new Date(0));
+  expect(epoch).not.toBe('');
+  expect(formatDataGridDate(0)).toBe(epoch);
+});
+
 it('leaves absent or invalid dates blank', () => {
   expect(formatDataGridDate(null)).toBe('');
   expect(formatDataGridDate(undefined)).toBe('');
+  expect(formatDataGridDate('')).toBe('');
   expect(formatDataGridDate('invalid')).toBe('');
 });

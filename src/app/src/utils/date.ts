@@ -68,7 +68,7 @@ export function formatDuration(ms: number): string | null {
  * @returns Formatted date string with timezone, or empty string if value is invalid
  */
 export function formatDataGridDate(value: string | number | Date | null | undefined): string {
-  if (!value) {
+  if (value == null) {
     return '';
   }
 
