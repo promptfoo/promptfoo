@@ -87,58 +87,65 @@ export function resolveAgenticWorkingDir(
 
 /**
  * Get a fingerprint for a working directory to use as a cache key.
- * Checks directory mtime and descendant file mtimes recursively.
+ * Tracks names, permissions, sizes, and modification/change times recursively.
  *
  * This allows for caching prompts that use the same working directory
  * when the files haven't changed.
  *
  * @param workingDir - Absolute path to the working directory
  * @returns SHA-256 hash fingerprint of the directory state
- * @throws Error if fingerprinting times out or directory is inaccessible
+ * @throws Error if fingerprinting times out, entries are inaccessible, or links/special files exist
  */
 export async function getWorkingDirFingerprint(workingDir: string): Promise<string> {
-  const dirMtime = (await fs.stat(workingDir)).mtimeMs;
-
+  const dirStat = await fs.stat(workingDir);
   const startTime = Date.now();
 
-  // Recursively get all files
-  const getAllFiles = async (dir: string, files: string[] = []): Promise<string[]> => {
+  // Empty directories and metadata changes can affect an agent's tools too.
+  const getAllEntries = async (dir: string, entries: string[] = []): Promise<string[]> => {
     if (Date.now() - startTime > FINGERPRINT_TIMEOUT_MS) {
       throw new Error('Working directory fingerprint timed out');
     }
 
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
       const fullPath = path.join(dir, entry.name);
+      if (!entry.isDirectory() && !entry.isFile()) {
+        // A symlink's target can change outside the workspace; devices and pipes
+        // also have state that cannot be represented by this metadata snapshot.
+        throw new Error('Working directory contains a symbolic link or special file');
+      }
+      entries.push(fullPath);
       if (entry.isDirectory()) {
-        await getAllFiles(fullPath, files);
-      } else if (entry.isFile()) {
-        files.push(fullPath);
+        await getAllEntries(fullPath, entries);
       }
     }
-    return files;
+    return entries;
   };
 
-  const allFiles = await getAllFiles(workingDir);
-
-  // Create fingerprint from directory mtime + all file mtimes
-  const fileMtimes: string[] = [];
-  for (let i = 0; i < allFiles.length; i += STAT_BATCH_SIZE) {
+  const allEntries = await getAllEntries(workingDir);
+  const encodeMetadata = (entry: string, stat: NonNullable<Awaited<ReturnType<typeof fs.stat>>>) =>
+    JSON.stringify([
+      path.relative(workingDir, entry),
+      stat.mode,
+      stat.size,
+      stat.mtimeMs,
+      stat.ctimeMs,
+    ]);
+  const metadata: string[] = [encodeMetadata(workingDir, dirStat)];
+  for (let i = 0; i < allEntries.length; i += STAT_BATCH_SIZE) {
     if (Date.now() - startTime > FINGERPRINT_TIMEOUT_MS) {
       throw new Error('Working directory fingerprint timed out');
     }
 
-    const batchMtimes = await Promise.all(
-      allFiles.slice(i, i + STAT_BATCH_SIZE).map(async (file: string) => {
-        const stat = await fs.stat(file);
-        return `${path.relative(workingDir, file)}:${stat.mtimeMs}`;
-      }),
+    const batchMetadata = await Promise.all(
+      allEntries
+        .slice(i, i + STAT_BATCH_SIZE)
+        .map(async (entry) => encodeMetadata(entry, await fs.stat(entry))),
     );
-    fileMtimes.push(...batchMtimes);
+    metadata.push(...batchMetadata);
   }
-  fileMtimes.sort(); // Sort for consistent ordering
+  metadata.sort();
 
-  const fingerprintData = `dir:${dirMtime};files:${fileMtimes.join(',')}`;
-  return crypto.createHash('sha256').update(fingerprintData).digest('hex');
+  return crypto.createHash('sha256').update(JSON.stringify(metadata)).digest('hex');
 }
 
 /**
