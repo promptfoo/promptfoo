@@ -141,6 +141,7 @@ it.each<CallApiContextParams['vars']>([
   { endpoint: 'https://example.test/run#access_token=opaque' },
   { env: { APP_ENCRYPTIONKEY: 'opaque' } },
   { env: { GCP_PRIVATEKEY: 'opaque' } },
+  { reference: 'eyJabc.def.ghi' },
   { reference: 'sk-123456789012345678901234567890' },
   { apiToken: 'abc123' },
   { 'x-api-token': 'abc123' },
@@ -175,6 +176,18 @@ it('preserves observable key order and keeps inputs out of the cache key', async
   expect(await run({ b: 2, a: 1 })).toEqual({ output: 'b' });
   expect(await run({ a: 1, b: 2 })).toEqual({ output: 'a', cached: true });
   expect([...cache.keys()][0]).toMatch(/^exec:[a-f0-9]{64}$/);
+});
+
+it('bypasses reads and writes when the caller busts the cache', async () => {
+  enableCache();
+  write('console.log(JSON.parse(process.argv.at(-1)).bustCache ? "fresh" : "normal")');
+  const target = new ScriptCompletionProvider(script);
+  const context = { prompt: { raw: prompt, label: 'row' }, vars: {} };
+  expect(await target.callApi(prompt, context)).toEqual({ output: 'normal' });
+  expect(await target.callApi(prompt, { ...context, bustCache: true })).toEqual({
+    output: 'fresh',
+  });
+  expect(await target.callApi(prompt, context)).toEqual({ output: 'normal', cached: true });
 });
 
 it('skips caching a command with no hashable file', async () => {
