@@ -426,6 +426,38 @@ const MAX_SESSIONS = 100;
 /**
  * OpenCode SDK client interface
  */
+interface OpenCodeV2SessionClient {
+  create: (parameters: Record<string, unknown>) => Promise<OpenCodeSdkResult<unknown>>;
+  prompt: (
+    parameters: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ) => Promise<OpenCodeSdkResult<unknown>>;
+  wait: (
+    parameters: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ) => Promise<OpenCodeSdkResult<unknown>>;
+  messages: (
+    parameters: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ) => Promise<OpenCodeSdkResult<unknown>>;
+  interrupt?: (
+    parameters: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ) => Promise<OpenCodeSdkResult<unknown>>;
+  delete?: (parameters: Record<string, unknown>) => Promise<unknown>;
+  /** Underlying generated client, used for endpoints missing from the v2 wrapper. */
+  client?: {
+    delete?: (options: Record<string, unknown>) => Promise<unknown>;
+  };
+}
+
+interface OpenCodeV2ModelClient {
+  list: (
+    parameters?: Record<string, unknown>,
+    options?: Record<string, unknown>,
+  ) => Promise<OpenCodeSdkResult<unknown>>;
+}
+
 interface OpenCodeClient {
   session: {
     create: (
@@ -440,6 +472,10 @@ interface OpenCodeClient {
     ) => Promise<OpenCodeSdkResult<OpenCodeSessionMessage[]>>;
     delete: (parameters: Record<string, unknown>) => Promise<unknown>;
     abort?: (parameters: Record<string, unknown>) => Promise<unknown>;
+  };
+  v2?: {
+    session: OpenCodeV2SessionClient;
+    model?: OpenCodeV2ModelClient;
   };
 }
 
@@ -510,7 +546,53 @@ interface OpenCodePromptPart {
     status?: string;
     input?: Record<string, unknown>;
     metadata?: Record<string, unknown>;
+    structured?: unknown;
   };
+}
+
+interface OpenCodeV2AssistantContent {
+  type?: string;
+  id?: string;
+  text?: string;
+  name?: string;
+  tool?: string;
+  metadata?: Record<string, unknown>;
+  state?: {
+    status?: string;
+    input?: unknown;
+    metadata?: Record<string, unknown>;
+    structured?: unknown;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+interface OpenCodeV2SessionMessage {
+  id?: string;
+  type?: string;
+  text?: string;
+  time?: { created?: number; completed?: number };
+  content?: OpenCodeV2AssistantContent[];
+  tokens?: OpenCodeAssistantMessage['tokens'];
+  cost?: number;
+  structured?: unknown;
+  [key: string]: unknown;
+}
+
+interface OpenCodeV2Model {
+  id?: string;
+  modelID?: string;
+  providerID?: string;
+  [key: string]: unknown;
+}
+
+interface OpenCodeV2SessionInputAdmitted {
+  id?: string;
+  sessionID?: string;
+  admittedSeq?: number;
+  timeCreated?: number;
+  prompt?: { text?: string };
+  [key: string]: unknown;
 }
 
 interface OpenCodePromptResponse {
@@ -595,6 +677,38 @@ function unwrapOpenCodeResult<T>(result: OpenCodeSdkResult<T> | undefined): T | 
     return result.data as T | undefined;
   }
   return result as T;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function throwOpenCodeResultError(result: unknown): void {
+  if (!isRecord(result) || !('error' in result) || result.error === undefined) {
+    return;
+  }
+  const error = result.error;
+  if (error instanceof Error) {
+    throw error;
+  }
+  if (isRecord(error) && typeof error.message === 'string') {
+    throw new Error(error.message);
+  }
+  throw new Error(typeof error === 'string' ? error : JSON.stringify(error));
+}
+
+/**
+ * v2 operations return the generated client result ({ data, response }), while the
+ * OpenCode server wraps most payloads in its own { data } envelope. Unwrap both so
+ * callers get the domain object (SessionV2Info, SessionInputAdmitted, messages, ...).
+ */
+function unwrapOpenCodeV2Result<T>(result: unknown): T | undefined {
+  throwOpenCodeResultError(result);
+  let value = unwrapOpenCodeResult(result as OpenCodeSdkResult<T>);
+  if (isRecord(value) && 'data' in value) {
+    value = value.data as T | undefined;
+  }
+  return value as T | undefined;
 }
 
 function getOpenCodeCacheDetails(cache: OpenCodeTokenCache | undefined): {
@@ -1281,8 +1395,38 @@ export class OpenCodeSDKProvider implements ApiProvider {
       : { path: getV1SessionPath(session), query: session.query };
   }
 
-  private async deleteSession(session: OpenCodeSessionHandle): Promise<void> {
-    await this.client?.session?.delete?.(this.buildDeleteSessionParameters(session));
+  private async deleteSession(session: OpenCodeSessionHandle | undefined): Promise<void> {
+    if (!session || !this.client) {
+      return;
+    }
+
+    if (this.opencodeModule?.apiVersion === 'v2') {
+      const v2Session = this.client.v2?.session;
+      if (!v2Session) {
+        return;
+      }
+      if (v2Session.delete) {
+        await v2Session.delete({ sessionID: session.id });
+        return;
+      }
+      // The v2 generated client omits session.remove even though the server exposes
+      // DELETE /api/session/{id}. Use the underlying request client directly.
+      if (v2Session.client?.delete) {
+        await v2Session.client.delete({
+          url: '/api/session/{sessionID}',
+          path: { sessionID: session.id },
+        });
+      }
+      return;
+    }
+
+    await this.client.session?.delete?.(this.buildDeleteSessionParameters(session));
+  }
+
+  private buildAbortSessionParameters(sessionId: string): Record<string, unknown> {
+    return {
+      sessionID: sessionId,
+    };
   }
 
   /**
@@ -1559,7 +1703,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private async getOrCreateSession(
     config: OpenCodeSDKConfig,
     workingDir: string | undefined,
+    abortSignal?: AbortSignal,
   ): Promise<OpenCodeSessionHandle> {
+
     if (!this.client || !this.opencodeModule) {
       throw new Error('OpenCode SDK client is not initialized');
     }
@@ -1575,10 +1721,25 @@ export class OpenCodeSDKProvider implements ApiProvider {
       return { id: cached.id, query, ephemeral: false };
     }
 
-    const createResult = await this.client.session.create(
-      this.buildCreateSessionParameters(config, query),
-    );
-    const createData = unwrapOpenCodeResult(createResult);
+    let createResult: OpenCodeSdkResult<unknown>;
+    if (this.opencodeModule.apiVersion === 'v2') {
+      await this.waitForV2ModelReady(config, workingDir, abortSignal);
+      const v2Session = this.client.v2?.session;
+      if (!v2Session) {
+        throw new Error('OpenCode SDK v2 session client is not available');
+      }
+      createResult = await v2Session.create(
+        this.buildV2CreateSessionParameters(config, workingDir),
+      );
+    } else {
+      createResult = await this.client.session.create(this.buildCreateSessionParameters(query));
+    }
+
+    const createData =
+      this.opencodeModule.apiVersion === 'v2'
+        ? unwrapOpenCodeV2Result<Record<string, unknown>>(createResult)
+        : unwrapOpenCodeResult(createResult);
+
     const sessionId =
       (createData as { id?: string } | undefined)?.id ??
       (createResult as { id?: string } | undefined)?.id;
@@ -1650,43 +1811,169 @@ export class OpenCodeSDKProvider implements ApiProvider {
   }
 
   private buildCreateSessionParameters(
-    config: OpenCodeSDKConfig,
     sessionQuery: OpenCodeSessionQuery | undefined,
   ): Record<string, unknown> {
     if (!this.opencodeModule) {
       throw new Error('OpenCode SDK module is not loaded');
     }
 
-    const createBody: {
-      title?: string;
-      permission?: OpenCodePermissionRule[];
-      parentID?: string;
-    } = {
-      title: `promptfoo-${Date.now()}`,
+    return {
+      body: { title: `promptfoo-${Date.now()}` },
+      query: sessionQuery,
     };
-    // OpenCode treats legacy `tools` as permission sugar, then merges explicit
-    // permissions over it. Mirror that ordering in the v2 rule-array contract.
-    if (this.opencodeModule.apiVersion === 'v2') {
-      createBody.permission = this.buildEffectivePermissionRules(config);
+  }
+
+  private buildV2CreateSessionParameters(
+    config: OpenCodeSDKConfig,
+    workingDir: string | undefined,
+  ): Record<string, unknown> {
+    const parameters: Record<string, unknown> = {};
+
+    if (config.agent) {
+      parameters.agent = config.agent;
+    } else if (config.custom_agent) {
+      parameters.agent = 'custom';
     }
 
-    // parentID is only honored by the v2 session.create body. v1 has no fork
-    // primitive, so silently dropping it there keeps configs portable.
-    if (config.parent_session_id && this.opencodeModule.apiVersion === 'v2') {
-      createBody.parentID = config.parent_session_id;
-    }
-
-    if (this.opencodeModule.apiVersion === 'v2') {
-      return {
-        ...sessionQuery,
-        ...createBody,
+    if (config.provider_id || config.model) {
+      parameters.model = {
+        providerID: config.provider_id ?? '',
+        id: config.model ?? '',
+        ...(config.variant ? { variant: config.variant } : {}),
       };
     }
 
-    return {
-      body: createBody,
-      query: sessionQuery,
+    const query = this.buildQuery(config, workingDir);
+    if (query) {
+      const location: Record<string, string> = {};
+      if (query.directory) {
+        location.directory = query.directory;
+      }
+      if (query.workspace) {
+        location.workspaceID = query.workspace;
+      }
+      if (Object.keys(location).length > 0) {
+        parameters.location = location;
+      }
+    }
+
+    // The generated SDK predates these v2 create body fields. Pass them through
+    // the client's $body_ prefix mapping so existing tool policies and forks
+    // keep working with servers that still accept them.
+    parameters.$body_permission = this.buildEffectivePermissionRules(config);
+    if (config.parent_session_id) {
+      parameters.$body_parentID = config.parent_session_id;
+    }
+
+    return parameters;
+  }
+
+  private buildV2PromptParameters(
+    config: OpenCodeSDKConfig,
+    sessionId: string,
+    prompt: string,
+  ): Record<string, unknown> {
+    const parameters: Record<string, unknown> = {
+      sessionID: sessionId,
+      prompt: { text: prompt },
     };
+    // Model, agent and variant are carried by v2 session.create. Only prompt
+    // fields the v2 prompt input cannot express are passed through the client's
+    // $body_ prefix mapping for servers that still honor them.
+    const promptBody = this.buildPromptBody(config, prompt);
+    for (const field of ['format', 'tools'] as const) {
+      if (promptBody[field] !== undefined) {
+        parameters[`$body_${field}`] = promptBody[field];
+      }
+    }
+    return parameters;
+  }
+
+  private matchesV2Model(
+    model: OpenCodeV2Model,
+    providerId: string | undefined,
+    modelId: string | undefined,
+  ): boolean {
+    if (providerId && model.providerID !== providerId) {
+      return false;
+    }
+    if (modelId && model.id !== modelId && model.modelID !== modelId) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * A newly started server answers /api/model with an empty or partial catalog
+   * while the Location's plugins settle. Creating a session with a selected
+   * model before it appears can fail with provider.no-route, so wait until the
+   * catalog contains the requested model (bounded by the startup timeout).
+   */
+  private async waitForV2ModelReady(
+    config: OpenCodeSDKConfig,
+    workingDir: string | undefined,
+    abortSignal?: AbortSignal,
+  ): Promise<void> {
+    if (config.baseUrl || (!config.provider_id && !config.model)) {
+      return;
+    }
+    const modelClient = this.client?.v2?.model;
+    if (!modelClient) {
+      return;
+    }
+
+    const location: Record<string, string> = {};
+    if (config.working_dir && workingDir) {
+      location.directory = workingDir;
+    }
+    if (config.workspace) {
+      location.workspace = config.workspace;
+    }
+    const listParameters = Object.keys(location).length > 0 ? { location } : undefined;
+    const timeoutMs = config.timeout ?? 30000;
+    const deadline = Date.now() + timeoutMs;
+    let delayMs = 25;
+
+    while (true) {
+      if (abortSignal?.aborted) {
+        throw Object.assign(new Error('OpenCode SDK call aborted'), { name: 'AbortError' });
+      }
+
+      let models: OpenCodeV2Model[] | undefined;
+      try {
+        const modelResult = await modelClient.list(
+          listParameters,
+          abortSignal ? { signal: abortSignal } : undefined,
+        );
+        models = unwrapOpenCodeV2Result<OpenCodeV2Model[]>(modelResult) ?? [];
+      } catch (error) {
+        if (abortSignal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+          throw Object.assign(new Error('OpenCode SDK call aborted'), { name: 'AbortError' });
+        }
+        logger.debug('[OpenCode SDK] Could not read /api/model while waiting for model readiness', {
+          error,
+        });
+        return;
+      }
+
+      if (
+        Array.isArray(models) &&
+        models.some((model) => this.matchesV2Model(model, config.provider_id, config.model))
+      ) {
+        return;
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        logger.warn(
+          `[OpenCode SDK] Selected model ${[config.provider_id, config.model].filter(Boolean).join('/')} did not appear in /api/model within ${timeoutMs}ms`,
+        );
+        return;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remaining)));
+      delayMs = Math.min(delayMs * 2, 250);
+    }
   }
 
   private buildPromptParameters(
@@ -1698,14 +1985,12 @@ export class OpenCodeSDKProvider implements ApiProvider {
       throw new Error('OpenCode SDK module is not loaded');
     }
 
-    const promptBody = this.buildPromptBody(config, prompt);
     if (this.opencodeModule.apiVersion === 'v2') {
-      return {
-        ...getV2SessionParameters(session),
-        ...promptBody,
-      };
+      return this.buildV2PromptParameters(config, session.id, prompt);
+
     }
 
+    const promptBody = this.buildPromptBody(config, prompt);
     return {
       path: getV1SessionPath(session),
       body: promptBody,
@@ -1761,17 +2046,12 @@ export class OpenCodeSDKProvider implements ApiProvider {
       return [];
     }
     const query = captureTools ? { ...session.query, limit: 100 } : session.query;
-    const messagesResult =
-      this.opencodeModule?.apiVersion === 'v2'
-        ? await client.session.messages(
-            getV2SessionParameters({ ...session, query }),
-            abortSignal ? { signal: abortSignal } : undefined,
-          )
-        : await client.session.messages({
-            path: getV1SessionPath(session),
-            query,
-            ...(abortSignal ? { signal: abortSignal } : {}),
-          });
+    const messagesResult = await client.session.messages({
+      path: getV1SessionPath(session),
+      query,
+      ...(abortSignal ? { signal: abortSignal } : {}),
+    });
+
     const messages = unwrapOpenCodeResult(messagesResult) ?? [];
     // Bound the slice with both a start anchor (parentID → user message that
     // triggered this prompt) and an end anchor (assistantMessage.id → the
@@ -1797,6 +2077,191 @@ export class OpenCodeSDKProvider implements ApiProvider {
       `[OpenCode SDK] Fetched ${messages.length} messages, using ${relevantMessages.length} (start=${startIndex} end=${endIndex}) for current prompt grading`,
     );
     return relevantMessages;
+  }
+
+  private orderV2Messages(messages: OpenCodeV2SessionMessage[]): OpenCodeV2SessionMessage[] {
+    const timestamps = messages.map((message) =>
+      typeof message.time?.created === 'number' ? message.time.created : undefined,
+    );
+    if (timestamps.every((timestamp) => timestamp !== undefined)) {
+      return messages
+        .map((message, index) => ({ message, index, timestamp: timestamps[index]! }))
+        .sort((a, b) => a.timestamp - b.timestamp || a.index - b.index)
+        .map(({ message }) => message);
+    }
+    return messages;
+  }
+
+  private convertV2ToolPart(part: OpenCodeV2AssistantContent): OpenCodePromptPart {
+    const rawState = isRecord(part.state) ? part.state : undefined;
+    const input = rawState && isRecord(rawState.input) ? rawState.input : undefined;
+    const metadata: Record<string, unknown> = {};
+    if (isRecord(part.metadata)) {
+      Object.assign(metadata, part.metadata);
+    }
+    if (rawState && isRecord(rawState.metadata)) {
+      Object.assign(metadata, rawState.metadata);
+    }
+    if (rawState && isRecord(rawState.structured)) {
+      Object.assign(metadata, rawState.structured);
+    }
+    const toolName =
+      typeof part.name === 'string'
+        ? part.name
+        : typeof part.tool === 'string'
+          ? part.tool
+          : undefined;
+    const callID =
+      typeof part.callID === 'string'
+        ? part.callID
+        : typeof part.id === 'string'
+          ? part.id
+          : undefined;
+    const output = typeof rawState?.output === 'string' ? rawState.output : undefined;
+    const rawError = rawState?.error;
+    const error =
+      typeof rawError === 'string'
+        ? rawError
+        : isRecord(rawError) && typeof rawError.message === 'string'
+          ? rawError.message
+          : undefined;
+    return {
+      type: 'tool',
+      ...(callID === undefined ? {} : { callID }),
+      ...(toolName === undefined ? {} : { tool: toolName }),
+      state: {
+        ...(typeof rawState?.status === 'string' ? { status: rawState.status } : {}),
+        ...(input === undefined ? {} : { input }),
+        ...(output === undefined ? {} : { output }),
+        ...(error === undefined ? {} : { error }),
+        ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+        ...(rawState && rawState.structured !== undefined
+          ? { structured: rawState.structured }
+          : {}),
+      },
+    };
+  }
+
+  private convertV2AssistantPart(part: OpenCodeV2AssistantContent): OpenCodePromptPart | undefined {
+    if (!isRecord(part) || typeof part.type !== 'string') {
+      return undefined;
+    }
+    if (part.type === 'tool') {
+      return this.convertV2ToolPart(part);
+    }
+    return {
+      type: part.type,
+      ...(typeof part.text === 'string' ? { text: part.text } : {}),
+    };
+  }
+
+  private selectV2TurnAssistants(
+    messages: OpenCodeV2SessionMessage[],
+    admitted: OpenCodeV2SessionInputAdmitted,
+  ): { assistants: OpenCodeV2SessionMessage[]; turnMessageCount: number } {
+    const ordered = this.orderV2Messages(messages);
+    let startIndex = -1;
+    if (typeof admitted.id === 'string') {
+      startIndex = ordered.findIndex((message) => message.id === admitted.id);
+    }
+    const anchored = startIndex !== -1;
+    if (startIndex === -1) {
+      for (let index = ordered.length - 1; index >= 0; index--) {
+        if (ordered[index].type === 'user') {
+          startIndex = index;
+          break;
+        }
+      }
+    }
+    if (startIndex === -1) {
+      startIndex = 0;
+    }
+
+    let endIndex = ordered.length;
+    for (let index = startIndex + 1; index < ordered.length; index++) {
+      if (ordered[index].type === 'user') {
+        endIndex = index;
+        break;
+      }
+    }
+    let turn = ordered.slice(startIndex, endIndex);
+
+    // If history was returned newest-first without timestamps, the current
+    // turn's assistant messages precede the admitted user message.
+    if (!turn.some((message) => message.type === 'assistant')) {
+      const beforeStart = ordered.slice(0, startIndex);
+      if (beforeStart.some((message) => message.type === 'assistant')) {
+        turn = [...beforeStart.slice().reverse(), ordered[startIndex]];
+      }
+    }
+
+    let assistants = turn.filter((message) => message.type === 'assistant');
+    if (assistants.length === 0) {
+      const allAssistants = ordered.filter((message) => message.type === 'assistant');
+      if (allAssistants.length > 0) {
+        assistants = [allAssistants[allAssistants.length - 1]];
+      }
+    }
+    if (!anchored && assistants.length > 1) {
+      // Without the admitted prompt anchor, attributing older assistant tool
+      // calls would risk crediting another turn's skills.
+      assistants = [assistants[assistants.length - 1]];
+    }
+    return { assistants, turnMessageCount: turn.length };
+  }
+
+  private buildV2PromptResponse(
+    admitted: OpenCodeV2SessionInputAdmitted,
+    messages: OpenCodeV2SessionMessage[],
+    captureTools = false,
+  ): { response: OpenCodePromptResponse; history: OpenCodeSessionMessage[] } {
+    const { assistants, turnMessageCount } = this.selectV2TurnAssistants(messages, admitted);
+    const finalAssistant = assistants[assistants.length - 1];
+    if (!finalAssistant) {
+      if (captureTools) {
+        return { response: { info: {}, parts: [] }, history: [] };
+      }
+      throw new Error(
+        'OpenCode SDK v2 session history did not include an assistant response for the admitted prompt',
+      );
+    }
+
+    const userId = typeof admitted.id === 'string' && admitted.id ? admitted.id : 'user';
+    const history: OpenCodeSessionMessage[] = [
+      { info: { id: userId, role: 'user' }, parts: [] },
+    ];
+    for (const assistant of assistants) {
+      const assistantParts = (assistant.content ?? [])
+        .map((part) => this.convertV2AssistantPart(part))
+        .filter((part): part is OpenCodePromptPart => part !== undefined);
+      history.push({
+        info: {
+          ...(typeof assistant.id === 'string' ? { id: assistant.id } : {}),
+          role: 'assistant',
+          parentID: userId,
+        },
+        parts: assistantParts,
+      });
+    }
+    const finalParts = history[history.length - 1]?.parts ?? [];
+    logger.debug(
+      `[OpenCode SDK] Read ${messages.length} v2 session messages, using ${turnMessageCount} current-turn messages and ${assistants.length} assistant messages`,
+    );
+    return {
+      response: {
+        info: {
+          ...(typeof finalAssistant.id === 'string' ? { id: finalAssistant.id } : {}),
+          parentID: userId,
+          ...(finalAssistant.tokens === undefined ? {} : { tokens: finalAssistant.tokens }),
+          ...(typeof finalAssistant.cost === 'number' ? { cost: finalAssistant.cost } : {}),
+          ...(finalAssistant.structured === undefined
+            ? {}
+            : { structured: finalAssistant.structured }),
+        },
+        parts: finalParts,
+      },
+      history,
+    };
   }
 
   private getSessionQueueKey(
@@ -1897,14 +2362,24 @@ export class OpenCodeSDKProvider implements ApiProvider {
         return [];
       }
 
+      const input = isRecord(part.state?.input) ? part.state.input : undefined;
+      const metadata: Record<string, unknown> = {
+        ...(isRecord(part.state?.metadata) ? part.state.metadata : {}),
+        ...(isRecord(part.state?.structured) ? part.state.structured : {}),
+      };
       const skillName =
-        typeof part.state?.input?.name === 'string' ? part.state.input.name.trim() : '';
+        (typeof input?.name === 'string' && input.name.trim()) ||
+        (typeof metadata.name === 'string' && metadata.name.trim()) ||
+        (typeof input?.id === 'string' && input.id.trim()) ||
+        '';
       if (!skillName) {
         return [];
       }
 
       const skillDir =
-        typeof part.state?.metadata?.dir === 'string' ? part.state.metadata.dir.trim() : '';
+        (typeof metadata.dir === 'string' && metadata.dir.trim()) ||
+        (typeof metadata.directory === 'string' && metadata.directory.trim()) ||
+        '';
 
       return [
         {
@@ -1950,6 +2425,142 @@ export class OpenCodeSDKProvider implements ApiProvider {
     return {
       error: `Error calling OpenCode SDK: ${errorMessage}`,
     };
+  }
+
+  private async executeV2Prompt(
+    client: OpenCodeClient,
+    config: OpenCodeSDKConfig,
+    session: OpenCodeSessionHandle,
+    promptOptions: Record<string, unknown>,
+    abortSignal: AbortSignal | undefined,
+    captureTools: boolean,
+  ): Promise<ProviderResponse> {
+    const v2Session = client.v2?.session;
+    if (!v2Session) {
+      throw new Error('OpenCode SDK v2 session client is not available');
+    }
+    const requestOptions = abortSignal ? { signal: abortSignal } : undefined;
+    let abortListener: (() => void) | undefined;
+    let abortRequest: Promise<unknown> | undefined;
+
+    try {
+      // If the caller aborts while the asynchronous v2 turn is running, ask
+      // the server to interrupt it instead of waiting for it to finish.
+      if (abortSignal && v2Session.interrupt) {
+        const abortParams = this.buildAbortSessionParameters(session.id);
+        abortListener = () => {
+          abortRequest = v2Session.interrupt?.(abortParams).catch((err) => {
+            logger.debug(`[OpenCode SDK] Failed to interrupt session ${session.id}: ${err}`);
+          });
+        };
+        abortSignal.addEventListener('abort', abortListener, { once: true });
+      }
+
+      const promptResult = await v2Session.prompt(promptOptions, requestOptions);
+      const admitted = unwrapOpenCodeV2Result<OpenCodeV2SessionInputAdmitted>(promptResult);
+      if (!admitted) {
+        throw new Error('Failed to get admitted prompt from OpenCode SDK v2 response');
+      }
+      logger.debug('[OpenCode SDK] Prompt admitted', { admitted });
+      if (abortSignal?.aborted) {
+        return { error: 'OpenCode SDK call aborted' };
+      }
+
+      const waitResult = await v2Session.wait({ sessionID: session.id }, requestOptions);
+      throwOpenCodeResultError(waitResult);
+
+      // The turn finished, so an abort from here on must not interrupt it.
+      if (abortListener && abortSignal) {
+        abortSignal.removeEventListener('abort', abortListener);
+        abortListener = undefined;
+      }
+      if (abortSignal?.aborted) {
+        return { error: 'OpenCode SDK call aborted' };
+      }
+
+      let messages: OpenCodeV2SessionMessage[] = [];
+      try {
+        const historyResult = await v2Session.messages(
+          {
+            sessionID: session.id,
+            ...(captureTools ? { limit: 100 } : {}),
+          },
+          requestOptions,
+        );
+        messages = unwrapOpenCodeV2Result<OpenCodeV2SessionMessage[]>(historyResult) ?? [];
+      } catch (error) {
+        if (abortSignal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+          throw error;
+        }
+        if (!captureTools) {
+          throw error;
+        }
+        logger.debug('[OpenCode SDK] Could not fetch v2 session history for coding-agent assertions', {
+          error,
+        });
+        return this.buildProviderResponse(
+          config,
+          { info: {}, parts: [] },
+          session.id,
+          [],
+          captureTools,
+        );
+      }
+      if (abortSignal?.aborted) {
+        return { error: 'OpenCode SDK call aborted' };
+      }
+      const normalized = this.buildV2PromptResponse(admitted, messages, captureTools);
+      return this.buildProviderResponse(
+        config,
+        normalized.response,
+        session.id,
+        normalized.history,
+        captureTools,
+      );
+    } finally {
+      if (abortListener && abortSignal) {
+        abortSignal.removeEventListener('abort', abortListener);
+      }
+      if (abortRequest) {
+        await abortRequest.catch(() => undefined);
+      }
+    }
+  }
+
+  private async executeV1Prompt(
+    client: OpenCodeClient,
+    config: OpenCodeSDKConfig,
+    session: OpenCodeSessionHandle,
+    promptOptions: Record<string, unknown>,
+    abortSignal: AbortSignal | undefined,
+    captureTools: boolean,
+  ): Promise<ProviderResponse> {
+    const response = await client.session.prompt(promptOptions);
+    logger.debug(`OpenCode SDK response received`);
+    if (abortSignal?.aborted) {
+      return { error: 'OpenCode SDK call aborted' };
+    }
+
+    // Intermediate tool results are absent from OpenCode's final prompt response.
+    let history: OpenCodeSessionMessage[] = [];
+    if (captureTools || this.isSkillToolEnabled(config)) {
+      try {
+        history = await this.fetchCurrentPromptMessages(
+          client,
+          session,
+          response,
+          captureTools,
+          abortSignal,
+        );
+      } catch (e) {
+        logger.debug(`[OpenCode SDK] Could not fetch current prompt history: ${e}`);
+      }
+      if (abortSignal?.aborted) {
+        return { error: 'OpenCode SDK call aborted' };
+      }
+    }
+
+    return this.buildProviderResponse(config, response, session.id, history, captureTools);
   }
 
   async callApi(
@@ -2028,16 +2639,19 @@ export class OpenCodeSDKProvider implements ApiProvider {
         : this.getSessionQueueKey(config, workingDir);
       return await this.sessionQueues.run(sessionQueueKey, callOptions?.abortSignal, async () => {
         let session: OpenCodeSessionHandle | undefined;
-        let abortListener: (() => void) | undefined;
         try {
           await this.ensureClient(config, context?.traceparent);
           this.assertServerWorkspace(config, inIsolatedWorkspace);
-          session = await this.getOrCreateSession(config, workingDir);
+          session = await this.getOrCreateSession(
+            config,
+            workingDir,
+            callOptions?.abortSignal,
+          );
+
           if (callOptions?.abortSignal?.aborted) {
             return { error: 'OpenCode SDK call aborted before it started' };
           }
 
-          const sessionId = session.id;
           const promptOptions = this.buildPromptParameters(config, prompt, session);
           logger.debug(`OpenCode SDK prompt options:`, promptOptions);
 
@@ -2046,71 +2660,37 @@ export class OpenCodeSDKProvider implements ApiProvider {
             throw new Error('OpenCode SDK client is not initialized');
           }
 
-          // If the caller's abortSignal fires mid-prompt, ask the server to stop
-          // rather than letting it run to completion while we discard the result.
-          // session.abort is only on v2; v1 has no abort primitive, so we still
-          // honor cancellation locally via the response check below.
-          const abortSignal = callOptions?.abortSignal;
-          if (abortSignal && client.session.abort && this.opencodeModule?.apiVersion === 'v2') {
-            const abortParams = getV2SessionParameters(session);
-            abortListener = () => {
-              client.session.abort?.(abortParams).catch((err) => {
-                logger.debug(`[OpenCode SDK] Failed to abort session ${sessionId}: ${err}`);
-              });
-            };
-            abortSignal.addEventListener('abort', abortListener, { once: true });
+          const providerResponse =
+            this.opencodeModule?.apiVersion === 'v2'
+              ? await this.executeV2Prompt(
+                  client,
+                  config,
+                  session,
+                  promptOptions,
+                  callOptions?.abortSignal,
+                  captureTools,
+                )
+              : await this.executeV1Prompt(
+                  client,
+                  config,
+                  session,
+                  promptOptions,
+                  callOptions?.abortSignal,
+                  captureTools,
+                );
+
+          if (providerResponse.error) {
+            return providerResponse;
           }
-
-          const response = await client.session.prompt(promptOptions);
-          logger.debug(`OpenCode SDK response received`);
-
-          // The prompt has returned, so an abort from here on must not ask the
-          // server to kill the session it already answered.
-          if (abortListener && abortSignal) {
-            abortSignal.removeEventListener('abort', abortListener);
-            abortListener = undefined;
-          }
-
-          if (abortSignal?.aborted) {
-            return { error: 'OpenCode SDK call aborted' };
-          }
-
-          // Intermediate tool results are absent from OpenCode's final prompt response.
-          let history: OpenCodeSessionMessage[] = [];
-          if (captureTools || this.isSkillToolEnabled(config)) {
-            try {
-              history = await this.fetchCurrentPromptMessages(
-                client,
-                session,
-                response,
-                captureTools,
-                abortSignal,
-              );
-            } catch (e) {
-              logger.debug(`[OpenCode SDK] Could not fetch current prompt history: ${e}`);
-            }
-            if (abortSignal?.aborted) {
-              return { error: 'OpenCode SDK call aborted' };
-            }
-          }
-
-          const providerResponse = this.buildProviderResponse(
-            config,
-            response,
-            sessionId,
-            history,
-            captureTools,
-          );
           if (providerResponse.metadata?.codingAgentToolHistory !== 'unavailable') {
             await cacheResponse(cacheResult, providerResponse, 'OpenCode SDK');
           }
+
           logger.debug(`OpenCode SDK response: ${providerResponse.output.slice(0, 100)}...`);
           return providerResponse;
         } finally {
-          if (abortListener && callOptions?.abortSignal) {
-            callOptions.abortSignal.removeEventListener('abort', abortListener);
-          }
           if (session?.ephemeral) {
+
             try {
               await this.deleteSession(session);
             } catch (err) {
