@@ -204,12 +204,38 @@ describe('local tabular test files', () => {
     );
   });
 
+  it('reads ISO and serial times with the 1904 Excel date system', async () => {
+    // The variable is an ISO time-only cell. The expectation is a time-formatted serial 0.25.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-time-1904.xlsx'));
+    const time = String(new Date(Date.UTC(1904, 0, 1, 6)));
+    expect(rows).toMatchObject([
+      { vars: { time_only: time }, assert: [{ type: 'equals', value: time }] },
+    ]);
+  });
+
   it('keeps variables and assertions paired when Excel omits row and cell addresses', async () => {
     const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-implicit-cells.xlsx'));
     expect(rows).toMatchObject([
       { vars: { word: 'red' }, assert: [{ type: 'equals', value: 'red' }] },
       { vars: { word: 'blue' }, assert: [{ type: 'equals', value: 'blue' }] },
     ]);
+  });
+
+  it('recognizes elapsed-time formats without converting unrelated bracketed formats', async () => {
+    // Both rows store 0.25: elapsed uses [sss] / [ssss].000, expectations use h:mm:ss.
+    // Mixed [hms] and unsupported [d] / [dd] formats must remain numeric.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-elapsed-formats.xlsx'));
+    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.vars).toEqual({
+        elapsed: time,
+        mixed: '0.25',
+        number: '0.25',
+        bracketed_days: '0.25',
+      });
+      expect(row.assert).toEqual([{ type: 'equals', value: time }]);
+    }
   });
 
   it('decodes supplementary Unicode entities in Excel variables and expectations', async () => {
