@@ -386,6 +386,7 @@ describe('structured test files', () => {
     write('code.txt', 'en');
     await expect(readTest('rows/case.yaml', base)).resolves.toEqual({
       description: 'merged',
+      metadata: { __promptfoo: { varsFileKeys: ['code'] } },
       vars: { topic: 'café', version: 'new', code: 'en' },
     });
   });
@@ -678,5 +679,34 @@ describe('remote tests', () => {
       'Failed to parse JSONL test file az://account/container/tests.jsonl?<redacted> on line 2:',
     );
     await expect(result).rejects.not.toThrow('SECRETSIG');
+  });
+});
+
+it('loads structured vars relative to their declaring file and retains provenance', async () => {
+  const cases = path.join(base, 'nested-cases');
+  fs.mkdirSync(cases);
+  fs.writeFileSync(path.join(cases, 'vars.yaml'), 'nested: { data: file://payload.json }');
+  const payload = { path: 'file://from-payload.txt' };
+  fs.writeFileSync(path.join(cases, 'payload.json'), JSON.stringify(payload));
+  const result = await readTest({ vars: 'nested-cases/vars.yaml' }, base);
+  expect(result.vars).toEqual({ nested: { data: payload } });
+  expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['nested']);
+});
+
+it('keeps restored session values literal in a vars file', async () => {
+  fs.writeFileSync(path.join(base, 'session-vars.yaml'), 'sessionId: { path: file://sample.png }');
+  const result = await readTest({ vars: 'session-vars.yaml' }, base);
+  expect(result.vars).toEqual({ sessionId: { path: 'file://sample.png' } });
+});
+
+it('resolves scalar alternatives and structured arrays from their respective directories', async () => {
+  write(
+    'rows/cases.yaml',
+    '- vars: { choices: [file://one.txt, file://two.txt], data: [{ note: file://note.txt }] }',
+  );
+  const [saved] = await readTestConfigs('rows/cases.yaml', base);
+  expect(saved.vars).toEqual({
+    choices: ['one.txt', 'two.txt'].map((name) => `file://${path.join(base, name)}`),
+    data: [{ note: `file://${path.join(base, 'rows', 'note.txt')}` }],
   });
 });

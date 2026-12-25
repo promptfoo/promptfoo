@@ -13,7 +13,12 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import {
+  allowExpandedFiles,
+  runExtensionHook,
+  runtimeVarKeys,
+  withReplaySources,
+} from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -318,14 +323,23 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
 
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
+  preloaded: ReadonlySet<string> = new Set(),
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
+  const row = vars as Record<string, VarValue>;
+  const runtimeKeys = new Set(runtimeVarKeys(row));
   const combinations: Record<string, VarValue>[] = [{}];
 
   for (const key of keys) {
-    let values: Array<string | object> = [];
+    let values: VarValue[];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    if (runtimeKeys.has(key)) {
+      values = [row[key]];
+    } else if (
+      !preloaded.has(key) &&
+      typeof vars[key] === 'string' &&
+      vars[key].startsWith('file://')
+    ) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -336,6 +350,7 @@ export function generateVarCombinations(
           windowsPathsNoEscape: true,
         }) || [];
 
+      allowExpandedFiles(key, vars[key], filePaths);
       values = filePaths.map((path: string) => `file://${path}`);
       if (values.length === 0) {
         throw new Error(
@@ -343,7 +358,7 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
+      values = Array.isArray(vars[key]) ? vars[key] : [row[key]];
     }
 
     // Check if it's an array but not a string array
@@ -1045,6 +1060,34 @@ function buildScenarioTests(
   return scenarioTests.map((test) => mergeScenarioTest(testSuite, data, test, scenarioIndex));
 }
 
+function mergeVarsFileProvenance(
+  metadata: AtomicTestCase['metadata'],
+  ...layers: (AtomicTestCase | undefined)[]
+): AtomicTestCase['metadata'] {
+  if (!layers.some((layer) => Array.isArray(layer?.metadata?.__promptfoo?.varsFileKeys))) {
+    return metadata;
+  }
+  const keys = new Set<string>();
+  for (const layer of layers) {
+    const marked = layer?.metadata?.__promptfoo?.varsFileKeys;
+    const loadedKeys = new Set(Array.isArray(marked) ? marked : []);
+    for (const name of Object.keys(layer?.vars ?? {})) {
+      if (loadedKeys.has(name)) {
+        keys.add(name);
+      } else {
+        keys.delete(name);
+      }
+    }
+  }
+  return {
+    ...metadata,
+    __promptfoo: {
+      ...Object.assign({}, ...layers.map((layer) => layer?.metadata?.__promptfoo)),
+      varsFileKeys: [...keys],
+    },
+  };
+}
+
 function mergeScenarioTest(
   testSuite: TestSuite,
   data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
@@ -1074,7 +1117,7 @@ function mergeScenarioTest(
       ...test.options,
     },
     assert: [...(data.assert || []), ...(test.assert || [])],
-    metadata: mergedMetadata,
+    metadata: mergeVarsFileProvenance(mergedMetadata, defaultTest, data, test),
   } as AtomicTestCase;
 }
 
@@ -1086,6 +1129,11 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
+    testCase.metadata = mergeVarsFileProvenance(
+      testCase.metadata,
+      getDefaultTest(testSuite),
+      testCase,
+    );
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
@@ -1285,7 +1333,14 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+      : generateVarCombinations(
+          testCase.vars || {},
+          new Set(
+            Array.isArray(testCase.metadata?.__promptfoo?.varsFileKeys)
+              ? testCase.metadata.__promptfoo.varsFileKeys
+              : [],
+          ),
+        );
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -4449,7 +4504,7 @@ export function evaluate<
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.
           return withCacheEnabled(options.cache === false ? false : isCacheEnabled(), () =>
-            ev.evaluate(),
+            withReplaySources(runtimeTestSuite, () => ev.evaluate()),
           );
         },
         testSuite.providers.map((provider) => ({ id: provider.id(), config: provider.config })),

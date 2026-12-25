@@ -244,7 +244,10 @@ export async function filterTestsByResults(
       description: result.testCase.description,
       vars: filterRuntimeVars(result.testCase.vars) || {},
       assert: result.testCase.assert,
-      metadata: result.testCase.metadata,
+      metadata: {
+        ...result.testCase.metadata,
+        __promptfoo: { ...result.testCase.metadata?.__promptfoo, replayedVars: true },
+      },
       options: result.testCase.options,
       // Intentionally omit: provider (security - may contain stale credentials)
     };
