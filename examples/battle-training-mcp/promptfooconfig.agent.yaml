@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Read-only OpenAI Responses agent evaluation with battle.training MCP
+
+prompts:
+  - 'Use the battle.training MCP tools to summarize the available competition ladders and the required entry point for a {{theater}} controller.'
+
+providers:
+  - id: openai:responses:gpt-5.6-terra
+    config:
+      reasoning:
+        effort: none
+      tools:
+        - type: mcp
+          server_label: battle_training
+          server_url: https://api.battle.training/mcp
+          require_approval: never
+          allowed_tools:
+            - get_started
+            - controller_api
+            - get_starter
+            - get_starter_sub
+            - get_rules
+            - list_ladders
+            - get_ladder
+      max_output_tokens: 1200
+      instructions: 'You are a robotics competition analyst. Use only the read-only battle.training MCP tools to answer accurately.'
+
+tests:
+  - vars:
+      theater: armor
+    assert:
+      - type: is-valid-openai-tools-call
+      - type: contains
+        value: 'tick'
+      - type: not-contains
+        value: 'MCP Tool Error'
+
+  - vars:
+      theater: space
+    assert:
+      - type: is-valid-openai-tools-call
+      - type: contains
+        value: 'tick'
+      - type: not-contains
+        value: 'MCP Tool Error'

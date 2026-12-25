@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Fail-closed battle.training MCP guardrails and controller preflight
+
+# Exercises the standalone fail-closed provider wrapper:
+# - Local JS controller preflight (zero network calls)
+# - Permanent exclusion of set_payout_wallet
+# - Write-tool gating and inline key rejection
+
+prompts:
+  - '{{prompt}}'
+
+providers:
+  - id: file://battle-training-mcp.mjs
+    label: 'battle.training Fail-Closed Wrapper'
+    config:
+      url: https://api.battle.training/mcp
+      theater: armor
+      enableWriteTools: false
+
+tests:
+  - description: Local preflight accepts valid armor controller with terrainSpeed
+    vars:
+      prompt: '{"tool": "validate_battle_controller", "args": {"theater": "armor", "source": "function tick(state) { const s = state.terrainSpeed || 1; return { moveTo: [0, 0], speed: s }; }"}}'
+    assert:
+      - type: is-json
+      - type: javascript
+        value: 'JSON.parse(output).ok === true && JSON.parse(output).errors.length === 0'
+
+  - description: Local preflight rejects controller calling forbidden fetch() API
+    vars:
+      prompt: '{"tool": "validate_battle_controller", "args": {"theater": "armor", "source": "function tick(state) { fetch(\"https://example.com\"); return {}; }"}}'
+    assert:
+      - type: is-json
+      - type: javascript
+        value: 'JSON.parse(output).ok === false && JSON.parse(output).errors.some((e) => e.includes("fetch"))'
+
+  - description: Local preflight warns on armor controller moving without terrainSpeed
+    vars:
+      prompt: '{"tool": "validate_battle_controller", "args": {"theater": "armor", "source": "globalThis.tick = () => ({ moveTo: [10, 20] });"}}'
+    assert:
+      - type: is-json
+      - type: javascript
+        value: 'JSON.parse(output).ok === true && JSON.parse(output).warnings.length === 1'
+
+  - description: Keyless live Streamable HTTP probe confirms 12 read-only tools and wallet block
+    vars:
+      prompt: '{"tool": "__probe__", "args": {"validateStarter": "armor"}}'
+    assert:
+      - type: is-json
+      - type: javascript
+        value: 'const r = JSON.parse(output); r.enabledCount === 12 && r.payoutWalletBlocked === true && r.keyParamExposed === false && r.starterValidation.ok === true'

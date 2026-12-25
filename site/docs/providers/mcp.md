@@ -610,6 +610,7 @@ For complete working examples, see:
 - [Basic MCP Red Team Testing](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-mcp)
 - [MCP Authentication](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-mcp-auth) - OAuth and other authentication methods
 - [Simple MCP Integration](https://github.com/promptfoo/promptfoo/tree/main/examples/simple-mcp)
+- [Battle Training Streamable HTTP MCP](https://github.com/promptfoo/promptfoo/tree/main/examples/battle-training-mcp) - Fail-closed remote Streamable HTTP MCP integration, tool allowlisting, and controller preflight evaluation
 
 You can initialize these examples with:
 
