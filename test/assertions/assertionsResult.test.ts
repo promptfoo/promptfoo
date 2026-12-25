@@ -718,3 +718,34 @@ describe('named metrics', () => {
     expect(result.namedScoreWeights).toStrictEqual({ quality: 4 });
   });
 });
+
+it.each([
+  [1, 0.1, true],
+  [0.01, 0.1, true],
+  [1, 0.100000000000001, false],
+] as const)(
+  'compares repeated decimal scores with weight %s at threshold %s',
+  async (weight, threshold, pass) => {
+    const items = Array.from({ length: 50 }, () => ({ ...passed, score: 0.1, weight }));
+    expect(await aggregate(items, undefined, threshold)).toMatchObject({ score: 0.1, pass });
+  },
+);
+it.each([
+  [0.3, 2, 0.1, true],
+  [0.29, 2, 0.1, false],
+  [0.0999, 0, 0.1, false],
+  [0, 0, 1e-18, false],
+  [0, 0, Number.MIN_VALUE, false],
+  [-1e-300, 0, 0, false],
+  [1, 0, Infinity, false],
+] as const)('checks %s / (1 + %s) against %s', async (score, weight, threshold, pass) => {
+  const result = await aggregate(
+    [
+      { ...passed, score },
+      { ...failed, weight },
+    ],
+    undefined,
+    threshold,
+  );
+  expect(result).toMatchObject({ score: score / (1 + weight), pass });
+});
