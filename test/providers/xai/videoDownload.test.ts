@@ -115,3 +115,37 @@ it('ignores Location on a non-redirect status', async () => {
   expect((await download()).error).toContain('HTTP 304');
   expect(seen).toHaveLength(1);
 });
+
+it.each([302, 403])(
+  'discards a streaming HTTP %i body even if the logger cloned it',
+  async (status) => {
+    const fetch = vi.mocked(transport.fetchWithProxy);
+    const forward = fetch.getMockImplementation()!;
+    let aborted = false;
+    fetch.mockImplementation((url, options) => {
+      if (url !== api + '/0') {
+        return forward(url, options);
+      }
+      const body = new ReadableStream({
+        start(stream) {
+          options?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            stream.close();
+          });
+        },
+      });
+      const response = new Response(body, { status, headers: { location: '/1' } });
+      void response.clone().text();
+      return Promise.resolve(response);
+    });
+    reply(api, 1);
+    const result = await download();
+    expect(aborted).toBe(true);
+    if (status === 302) {
+      expect(result.error).toBeUndefined();
+    } else {
+      expect(result.error).toContain('HTTP 403');
+      expect(seen).toHaveLength(0);
+    }
+  },
+);

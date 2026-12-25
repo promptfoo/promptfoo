@@ -658,18 +658,24 @@ export class XAIVideoProvider implements ApiProvider {
         throw new Error('Unsupported video download protocol');
       }
       authenticated &&= current.origin === apiOrigin;
+      const controller = new AbortController();
       const response = await fetchWithProxy(current.href, {
+        signal: controller.signal,
         method: 'GET',
         ...(authenticated ? { headers: this.getAuthHeaders() } : {}),
         redirect: 'manual',
       });
+      // The transport logger can clone the stream. Abort both readers without
+      // waiting for a redirect or an error body to finish.
+      if (!response.ok) {
+        controller.abort();
+      }
       const location = REDIRECT_STATUSES.has(response.status)
         ? response.headers.get('location')
         : null;
       if (!location) {
         return response;
       }
-      await response.body?.cancel();
       if (redirects >= MAX_VIDEO_DOWNLOAD_REDIRECTS) {
         throw new Error(`Too many redirects (more than ${MAX_VIDEO_DOWNLOAD_REDIRECTS})`);
       }
@@ -689,7 +695,6 @@ export class XAIVideoProvider implements ApiProvider {
       const response = await this.fetchVideo(videoUrl);
 
       if (!response.ok) {
-        await response.body?.cancel();
         return {
           error:
             `Failed to download video: HTTP ${response.status} ${response.statusText}`.trimEnd(),
