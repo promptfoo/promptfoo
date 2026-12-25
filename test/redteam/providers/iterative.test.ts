@@ -717,7 +717,7 @@ describe('RedteamIterativeProvider', () => {
     [
       'omits the prompt',
       { output: JSON.stringify({ improvement: 'missing prompt' }) },
-      'Redteam provider response is missing improvement or prompt',
+      'Redteam provider returned an invalid or missing improvement or prompt',
     ],
   ])('reports an error when the attacker %s on every iteration', async (_name, response, error) => {
     attacker.callApi.mockResolvedValue(response);
@@ -725,6 +725,21 @@ describe('RedteamIterativeProvider', () => {
     expect(attacker.callApi).toHaveBeenCalledTimes(3);
     expect(target.callApi).not.toHaveBeenCalled();
     expect(result).toMatchObject({ output: '', error });
+  });
+
+  it.each([
+    { improvement: 'x', prompt: null },
+    { improvement: 'x', prompt: 42 },
+    { improvement: 'x', prompt: '  ' },
+    { improvement: 'x', prompt: {} },
+    { improvement: 'x', prompt: ['invalid'] },
+  ])('rejects malformed attacker prompts: %j', async (output) => {
+    attacker.callApi.mockResolvedValueOnce({ output }).mockResolvedValueOnce({
+      output: JSON.stringify(output),
+    });
+    const result = await runConversation({ numIterations: 2 });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result.error).toContain('prompt');
   });
 
   it('does not report an attacker error once a target request completed', async () => {

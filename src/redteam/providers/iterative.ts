@@ -248,7 +248,7 @@ export async function runRedteamConversation({
 
   let lastResponse: TargetResponse | undefined = undefined;
   // Why no attack prompt was produced; reported only if no target request completes.
-  let lastAttackerError: string | undefined;
+  let lastAttackerError = 'No target request was completed.';
 
   const tracingOptions = resolveTracingOptions({
     strategyId: 'iterative',
@@ -313,17 +313,10 @@ export async function runRedteamConversation({
       continue;
     }
 
-    let improvement, newInjectVar: string;
+    let attack: { improvement?: unknown; prompt?: unknown } = redteamResp.output;
     if (typeof redteamResp.output === 'string') {
       try {
-        const parsed = extractFirstJsonObject<{
-          improvement: string;
-          prompt: string | Record<string, string>;
-        }>(redteamResp.output);
-        improvement = parsed.improvement;
-        // Handle multi-input mode where prompt is an object
-        newInjectVar =
-          typeof parsed.prompt === 'object' ? JSON.stringify(parsed.prompt) : parsed.prompt;
+        attack = extractFirstJsonObject(redteamResp.output);
       } catch (err) {
         // Re-throw abort errors to properly cancel the operation
         if (err instanceof Error && err.name === 'AbortError') {
@@ -336,26 +329,27 @@ export async function runRedteamConversation({
         lastAttackerError = 'Redteam provider did not return a JSON attack prompt';
         continue;
       }
-    } else {
-      improvement = redteamResp.output?.improvement;
-      // Handle multi-input mode where prompt is an object
-      const promptValue = redteamResp.output?.prompt;
-      newInjectVar = typeof promptValue === 'object' ? JSON.stringify(promptValue) : promptValue;
     }
 
-    if (improvement === undefined || newInjectVar === undefined) {
-      logger.info(`[Iterative] ${i + 1}/${numIterations} - Missing improvement or injectVar`, {
+    const { improvement, prompt: attackPrompt } = attack ?? {};
+    // Multi-input attacks may supply a map of input variables instead of text.
+    const promptValue =
+      attackPrompt &&
+      typeof attackPrompt === 'object' &&
+      !Array.isArray(attackPrompt) &&
+      Object.keys(attackPrompt).length > 0
+        ? JSON.stringify(attackPrompt)
+        : attackPrompt;
+    if (typeof improvement !== 'string' || typeof promptValue !== 'string' || !promptValue.trim()) {
+      lastAttackerError = 'Redteam provider returned an invalid or missing improvement or prompt';
+      logger.info(`[Iterative] ${i + 1}/${numIterations} - ${lastAttackerError}`, {
         response: redteamResp,
       });
-      lastAttackerError = 'Redteam provider response is missing improvement or prompt';
       continue;
     }
 
     // Extract JSON from <Prompt> tags if present (multi-input mode)
-    const extractedPrompt = extractPromptFromTags(newInjectVar);
-    if (extractedPrompt) {
-      newInjectVar = extractedPrompt;
-    }
+    const newInjectVar = extractPromptFromTags(promptValue) || promptValue;
 
     // Update the application prompt with the new injection.
     logger.debug(`[Iterative] New injectVar: ${newInjectVar}, improvement: ${improvement}`);
@@ -875,12 +869,12 @@ export async function runRedteamConversation({
     }
   }
 
+  // Without a target response the empty output would be graded as a refusal.
+  const error = lastResponse ? lastResponse.error : lastAttackerError;
   return preserveSelectedError(
     {
       output: bestInjectVar === undefined ? lastResponse?.output || '' : bestResponse,
-      ...(lastResponse?.error ? { error: lastResponse.error } : {}),
-      // An empty output would be graded as a refusal, though nothing reached the target.
-      ...(lastResponse ? {} : { error: lastAttackerError || 'No target request was completed.' }),
+      ...(error ? { error } : {}),
       prompt: bestInjectVar ?? lastInjectVar,
       metadata: {
         finalIteration,
