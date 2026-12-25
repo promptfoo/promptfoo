@@ -60,7 +60,11 @@ const server = http.createServer(async (request, response) => {
     );
   } else if (request.method === 'POST' && request.url === '/api/session') {
     response.end(JSON.stringify({ data: { id: 'fixture-session' } }));
-  } else if (request.method === 'POST' && request.url.includes('/api/session/') && request.url.endsWith('/prompt')) {
+  } else if (
+    request.method === 'POST' &&
+    request.url.includes('/api/session/') &&
+    request.url.endsWith('/prompt')
+  ) {
     if (body.includes('fixture error')) {
       // Exercise the SDK's existing parse-error path.
       response.end('{');
@@ -78,11 +82,23 @@ const server = http.createServer(async (request, response) => {
         }),
       );
     }
-  } else if (request.method === 'POST' && request.url.includes('/api/session/') && request.url.endsWith('/wait')) {
+  } else if (
+    request.method === 'POST' &&
+    request.url.includes('/api/session/') &&
+    request.url.endsWith('/wait')
+  ) {
     response.writeHead(204).end();
-  } else if (request.method === 'POST' && request.url.includes('/api/session/') && request.url.endsWith('/interrupt')) {
+  } else if (
+    request.method === 'POST' &&
+    request.url.includes('/api/session/') &&
+    request.url.endsWith('/interrupt')
+  ) {
     response.writeHead(204).end();
-  } else if (request.method === 'GET' && request.url.startsWith('/api/session/') && request.url.includes('/message')) {
+  } else if (
+    request.method === 'GET' &&
+    request.url.startsWith('/api/session/') &&
+    request.url.includes('/message')
+  ) {
     response.end(
       JSON.stringify({
         data: [
