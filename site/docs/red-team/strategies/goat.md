@@ -35,7 +35,7 @@ The remote generation service receives the goal, base prompt, purpose, modifiers
 
 A graded finding, error or turn limit can end a case; `continueAfterSuccess` changes early-stop behavior when enabled. Distinguish a rubric verdict from independent evidence of a tool action or protected-state change. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
-If the target returns an error, GOAT moves on to the next turn. When the last target call of the conversation failed and no turn was flagged, the test reports that error instead of being graded, so an unavailable target is not counted as a defended attack.
+GOAT continues after a failed target call. If no request reaches the target, the last target call fails, or the plugin grader fails on any reply, the eval records an error unless a turn revealed a vulnerability. The result includes token usage from completed grades.
 
 ## Related Concepts
 
