@@ -31,8 +31,8 @@ interface BraintrustSpan {
 }
 
 interface BraintrustQueryResponse {
-  rows?: BraintrustSpan[];
-  data?: BraintrustSpan[];
+  rows?: unknown[];
+  data?: unknown[];
 }
 
 const MAX_SPANS = 10_000;
@@ -53,10 +53,22 @@ function timestampMs(value: unknown): number | undefined {
 function transformSpan(row: BraintrustSpan, options?: FetchTraceOptions): SpanData | null {
   const spanId = row.span_id || row.id;
   const startTime = timestampMs(row.metrics?.start) ?? timestampMs(row.created);
-  if (!spanId || startTime === undefined) {
+  if (typeof spanId !== 'string' || !spanId.trim() || startTime === undefined) {
     return null;
   }
   if (options?.earliestStartTime !== undefined && startTime < options.earliestStartTime) {
+    return null;
+  }
+
+  const endTime = timestampMs(row.metrics?.end);
+  if (row.metrics?.end != null && (endTime === undefined || endTime < startTime)) {
+    return null;
+  }
+  if (
+    row.span_parents != null &&
+    (!Array.isArray(row.span_parents) ||
+      row.span_parents.some((parent) => typeof parent !== 'string' || !parent.trim()))
+  ) {
     return null;
   }
 
@@ -84,9 +96,7 @@ function transformSpan(row: BraintrustSpan, options?: FetchTraceOptions): SpanDa
     ...(parentSpanId && { parentSpanId }),
     name,
     startTime,
-    ...(timestampMs(row.metrics?.end) !== undefined && {
-      endTime: timestampMs(row.metrics?.end),
-    }),
+    ...(endTime !== undefined && { endTime }),
     attributes,
     statusCode: row.error ? 2 : 1,
     ...(row.error ? { statusMessage: String(row.error) } : {}),
@@ -199,7 +209,11 @@ export class BraintrustProvider implements TraceProvider {
       if (spans.length >= maxSpans) {
         break;
       }
-      const span = transformSpan(row, options);
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        logger.warn('[BraintrustProvider] Skipping malformed span');
+        continue;
+      }
+      const span = transformSpan(row as BraintrustSpan, options);
       if (!span) {
         logger.warn('[BraintrustProvider] Skipping malformed span');
         continue;
