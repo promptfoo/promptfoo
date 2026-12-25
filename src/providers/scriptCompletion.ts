@@ -2,7 +2,7 @@ import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 
-import { getCache, isCacheEnabled } from '../cache';
+import { getCache, hasSensitiveCacheValue, isCacheEnabled } from '../cache';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import invariant from '../util/invariant';
@@ -17,152 +17,6 @@ import type {
 } from '../types/index';
 
 const ANSI_ESCAPE = /\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
-
-// Local copies of the sanitizer helpers used for cache-key hygiene, kept here
-// so providers does not widen its cross-layer dependency edge to the node layer.
-const SECRET_FIELD_NAMES = new Set([
-  'password',
-  'passwd',
-  'pwd',
-  'secret',
-  'secrets',
-  'secretkey',
-  'credentials',
-  'apikey',
-  'apisecret',
-  'token',
-  'accesstoken',
-  'refreshtoken',
-  'idtoken',
-  'bearertoken',
-  'authtoken',
-  'clientsecret',
-  'webhooksecret',
-  'anthropicapikey',
-  'awsbearertokenbedrock',
-  'azurestorageconnectionstring',
-  'xiapikey',
-  'secretaccesskey',
-  'awssecretaccesskey',
-  'sessiontoken',
-  'awssessiontoken',
-  'accesskeyid',
-  'awsaccesskeyid',
-  'authorization',
-  'auth',
-  'bearer',
-  'apikeyenvar',
-  'xapikey',
-  'xauthtoken',
-  'xaccesstoken',
-  'xauth',
-  'xsecret',
-  'xcsrftoken',
-  'portkeyapikey',
-  'portkeyvirtualkey',
-  'xportkeyapikey',
-  'xportkeyvirtualkey',
-  'xportkeyawsaccesskeyid',
-  'xportkeyawssecretaccesskey',
-  'xportkeyawssessiontoken',
-  'cfaigtoken',
-  'xsessiondata',
-  'csrftoken',
-  'sessionid',
-  'session',
-  'cookie',
-  'setcookie',
-  'certificatepassword',
-  'keystorepassword',
-  'pfxpassword',
-  'privatekey',
-  'certkey',
-  'encryptionkey',
-  'signingkey',
-  'signature',
-  'sig',
-  'passphrase',
-  'certificatecontent',
-  'keystorecontent',
-  'pfx',
-  'pfxcontent',
-  'keycontent',
-  'certcontent',
-]);
-
-function normalizeFieldName(fieldName: string): string {
-  return fieldName.toLowerCase().replace(/[-_\s=]/g, '');
-}
-
-function isSecretField(fieldName: string): boolean {
-  return SECRET_FIELD_NAMES.has(normalizeFieldName(fieldName));
-}
-
-const ENV_SECRET_WHOLE_WORDS = new Set(['KEY']);
-const ENV_SECRET_SUFFIX_WORDS = [
-  'PASSWORD',
-  'PASSWD',
-  'PASSPHRASE',
-  'CREDENTIALS',
-  'CREDENTIAL',
-  'SECRET',
-  'TOKEN',
-  'PWD',
-  'DSN',
-  ...[...SECRET_FIELD_NAMES].filter((name) => name.endsWith('key') && name.length > 3),
-  'ACCESSKEY',
-].map((word) => word.toUpperCase());
-const ENV_SECRET_TERMINAL_WORDS = new Set(['AUTH']);
-const ENV_VAR_NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
-
-function isSecretEnvVarName(name: string): boolean {
-  if (isSecretField(name)) {
-    return true;
-  }
-  const normalized = name.toUpperCase();
-  if (!ENV_VAR_NAME_RE.test(normalized)) {
-    return false;
-  }
-  const words = normalized.split('_');
-  if (ENV_SECRET_TERMINAL_WORDS.has(words[words.length - 1])) {
-    return true;
-  }
-  return words.some(
-    (word) =>
-      ENV_SECRET_WHOLE_WORDS.has(word) ||
-      ENV_SECRET_SUFFIX_WORDS.some((secret) => word.endsWith(secret)),
-  );
-}
-
-function looksLikeSecret(value: string): boolean {
-  if (typeof value !== 'string') {
-    return false;
-  }
-  if (
-    /^sk-(?:proj-|ant-)?[a-zA-Z0-9-_]{20,}/.test(value) ||
-    /^key-[a-zA-Z0-9]{20,}/.test(value) ||
-    /^(?:Bearer|Basic)\s+.{20,}/i.test(value) ||
-    /^AKIA[A-Z0-9]{16}/.test(value) ||
-    /^AIza[a-zA-Z0-9_-]{35}/.test(value)
-  ) {
-    return true;
-  }
-  return value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value);
-}
-
-const NON_CREDENTIAL_HEADERS = new Set([
-  'accept',
-  'content-type',
-  'openai-beta',
-  'openai-organization',
-  'openai-project',
-  'user-agent',
-  'x-openai-originator',
-]);
-
-function isNonCredentialHeader(name: string): boolean {
-  return NON_CREDENTIAL_HEADERS.has(name.toLowerCase());
-}
 
 export function stripText(text: string) {
   return text.replace(ANSI_ESCAPE, '');
@@ -196,169 +50,23 @@ export function getFileHashes(scriptParts: string[]): string[] {
   return fileHashes;
 }
 
-const EVAL_RUNTIME_VAR_KEYS = new Set(['__evalId', '__evalStepId', '__repeatIndex']);
-
-function getCacheableVars(vars: unknown): unknown {
+/**
+ * Scripts receive vars in their context argument, so vars must be part of the cache key.
+ * The evaluator's runtime vars identify the run and the step, not the input. Keeping them
+ * would prevent cache reuse between runs. Repeats are already separated by cache namespace.
+ * Key order is preserved because scripts can observe it.
+ */
+function cacheableVars(vars: unknown): unknown {
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
     return vars;
   }
-  return Object.fromEntries(
-    Object.entries(vars).filter(([key]) => !EVAL_RUNTIME_VAR_KEYS.has(key)),
-  );
-}
-
-function stableJsonStringify(value: unknown): string {
-  const sortKeys = (item: unknown): unknown => {
-    if (Array.isArray(item)) {
-      return item.map(sortKeys);
-    }
-    if (item && typeof item === 'object') {
-      return Object.fromEntries(
-        Object.keys(item)
-          .sort()
-          .map((key) => [key, sortKeys((item as Record<string, unknown>)[key])]),
-      );
-    }
-    return item;
-  };
-  return safeJsonStringify(sortKeys(value)) ?? '';
-}
-
-function decodeUrlPart(value: string): string | undefined {
-  try {
-    return decodeURIComponent(value.replace(/\+/g, ' '));
-  } catch {
-    return undefined;
-  }
-}
-
-function isSecretUrlParamName(name: string): boolean {
-  const compact = name.replace(/[-_\s=]/g, '');
-  if (compact && isSecretEnvVarName(compact)) {
-    return true;
-  }
-  const words = name
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .split(/[-_\s=]+/)
-    .filter((word) => word.length > 0);
-  return words.some((word) => isSecretEnvVarName(word));
-}
-
-/**
- * Whether a string carries URL-embedded or form-encoded credentials that
- * standalone secret patterns miss: URL userinfo and `key=value` segments with
- * a secret-named key or secret-looking value (query, fragment or form body).
- */
-function containsUrlCredentials(value: string, depth = 0): boolean {
-  const schemeIndex = value.indexOf('://');
-  if (schemeIndex >= 0) {
-    const authorityStart = schemeIndex + 3;
-    let authorityEnd = value.length;
-    for (let i = authorityStart; i < value.length; i++) {
-      const char = value[i];
-      if (char === '/' || char === '?' || char === '#') {
-        authorityEnd = i;
-        break;
-      }
-    }
-    if (value.slice(authorityStart, authorityEnd).indexOf('@') > 0) {
-      return true;
-    }
-  }
-  for (const segment of value.split(/[?&;#]/)) {
-    const equalsIndex = segment.indexOf('=');
-    if (equalsIndex <= 0) {
-      continue;
-    }
-    const rawKey = segment.slice(0, equalsIndex);
-    if (/\s/.test(rawKey)) {
-      continue;
-    }
-    const rawValue = segment.slice(equalsIndex + 1);
-    const key = decodeUrlPart(rawKey) ?? rawKey;
-    if (isSecretUrlParamName(key)) {
-      return true;
-    }
-    if (rawValue) {
-      const decodedValue = decodeUrlPart(rawValue);
-      if (
-        looksLikeSecret(rawValue) ||
-        containsJsonSecret(rawValue, depth) ||
-        (decodedValue !== undefined &&
-          (looksLikeSecret(decodedValue) || containsJsonSecret(decodedValue, depth)))
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/** Inspect JSON-encoded objects/arrays in a string for credentials. */
-function containsJsonSecret(value: string, depth = 0): boolean {
-  if (depth > 16) {
-    return true;
-  }
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    return false;
-  }
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (parsed !== null && typeof parsed === 'object') {
-      return containsSecret(parsed, undefined, depth + 1);
-    }
-  } catch {
-    // Not valid JSON; no properties to inspect.
-  }
-  return false;
-}
-
-/**
- * Secrets must never reach a persistent cache key, even hashed. Script vars are
- * arbitrary user data, so skip caching when a field name or value looks like a
- * credential.
- */
-function containsSecret(value: unknown, fieldName?: string, depth = 0): boolean {
-  if (depth > 16) {
-    return true;
-  }
-  if (value === null || value === undefined || value === '') {
-    return false;
-  }
-  if (fieldName && isSecretEnvVarName(fieldName.replace(/-/g, '_'))) {
-    return true;
-  }
-  if (typeof value === 'string') {
-    return (
-      looksLikeSecret(value) ||
-      containsUrlCredentials(value, depth) ||
-      containsJsonSecret(value, depth)
-    );
-  }
-  if (Array.isArray(value)) {
-    if (fieldName?.toLowerCase() === 'headers') {
-      return value.some((entry) => {
-        if (!Array.isArray(entry) || entry.length < 2) {
-          return true;
-        }
-        const [name, headerValue] = entry;
-        if (typeof name !== 'string' || !isNonCredentialHeader(name)) {
-          return true;
-        }
-        return containsSecret(headerValue, name, depth + 1);
-      });
-    }
-    return value.some((item) => containsSecret(item, undefined, depth + 1));
-  }
-  if (typeof value === 'object') {
-    const isHeaders = fieldName?.toLowerCase() === 'headers';
-    return Object.entries(value).some(
-      ([key, nested]) =>
-        (isHeaders && !isNonCredentialHeader(key)) || containsSecret(nested, key, depth + 1),
-    );
-  }
-  return false;
+  const {
+    __evalId: _evalId,
+    __evalStepId: _evalStepId,
+    __repeatIndex: _repeatIndex,
+    ...inputs
+  } = vars as Record<string, unknown>;
+  return inputs;
 }
 
 export class ScriptCompletionProvider implements ApiProvider {
@@ -384,19 +92,17 @@ export class ScriptCompletionProvider implements ApiProvider {
       context,
       '',
     );
-    const cacheableVars = getCacheableVars(vars);
-    const hasSecretVars = containsSecret(cacheableVars);
-    const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization && !hasSecretVars
-        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(
-            this.options,
-          )}:${crypto
-            .createHash('sha256')
-            .update(stableJsonStringify(cacheableVars ?? {}))
-            .digest('hex')}`
-        : undefined;
-    if (cacheKey === undefined && hasSecretVars) {
-      logger.debug(`Skipping cache for script ${this.scriptPath} because vars contain secrets`);
+    const optionsJson = safeJsonStringify(this.options || {}) as string;
+    let cacheKey: string | undefined;
+    if (isCacheEnabled() && fileHashes.length && !usesCustomSerialization) {
+      const inputs = [this.scriptPath, prompt, optionsJson, cacheableVars(vars)];
+      if (!hasSensitiveCacheValue(inputs)) {
+        const digest = crypto
+          .createHash('sha256')
+          .update(safeJsonStringify([fileHashes, ...inputs]) as string)
+          .digest('hex');
+        cacheKey = `exec:${digest}`;
+      }
     }
 
     let cachedResult;
@@ -419,7 +125,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       invariant(command, 'No command found in script path');
       const scriptArgs = scriptParts.concat([
         prompt,
-        safeJsonStringify(this.options || {}) as string,
+        optionsJson,
         safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {

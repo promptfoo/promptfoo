@@ -9,6 +9,8 @@ import { loadApiProvider } from '../../src/providers';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
+import type { CallApiContextParams } from '../../src/types/index';
+
 vi.mock('../../src/cache', async (original) => ({
   ...(await original<typeof import('../../src/cache')>()),
   getCache: vi.fn(),
@@ -106,124 +108,73 @@ it('reuses identical calls and invalidates cache after either script or file arg
   expect(await target.callApi(prompt)).toEqual({ output: 'two\nchanged' });
 });
 
-it('separates cache entries by vars', async () => {
-  const cache = enableCache();
-  write('console.log(JSON.parse(process.argv[4]).vars.role)');
+it('caches each set of vars separately and reuses entries across eval runs', async () => {
+  enableCache();
+  write('console.log(JSON.parse(process.argv.at(-1)).vars.role)');
   const target = new ScriptCompletionProvider(script);
-  const promptContext = { raw: 'same prompt', label: 'same' };
-
-  expect(
-    await target.callApi('same prompt', { prompt: promptContext, vars: { role: 'guest' } }),
-  ).toEqual({ output: 'guest' });
-  expect(
-    await target.callApi('same prompt', { prompt: promptContext, vars: { role: 'intern' } }),
-  ).toEqual({ output: 'intern' });
-  expect(
-    await target.callApi('same prompt', { prompt: promptContext, vars: { role: 'guest' } }),
-  ).toEqual({ output: 'guest', cached: true });
-  expect(cache.size).toBe(2);
-});
-
-it('canonicalizes nested vars before building the cache key', async () => {
-  const cache = enableCache();
-  write(
-    'const { vars } = JSON.parse(process.argv[4]); console.log(`${vars.role}:${vars.profile.region}`)',
-  );
-  const target = new ScriptCompletionProvider(script);
-  const promptContext = { raw: 'same prompt', label: 'same' };
-
-  expect(
-    await target.callApi('same prompt', {
-      prompt: promptContext,
-      vars: { role: 'guest', profile: { region: 'us', tier: 'free' } },
-    }),
-  ).toEqual({ output: 'guest:us' });
-  expect(
-    await target.callApi('same prompt', {
-      prompt: promptContext,
-      vars: { profile: { tier: 'free', region: 'us' }, role: 'guest' },
-    }),
-  ).toEqual({ output: 'guest:us', cached: true });
-  expect(cache.size).toBe(1);
-  expect([...cache.keys()][0]).not.toContain('guest');
-});
-
-it('ignores evaluator runtime vars when building the cache key', async () => {
-  const cache = enableCache();
-  write('console.log(JSON.parse(process.argv[4]).vars.role)');
-  const target = new ScriptCompletionProvider(script);
-  const promptContext = { raw: 'same prompt', label: 'same' };
-
-  expect(
-    await target.callApi('same prompt', {
-      prompt: promptContext,
+  const run = (role: string, evalId: string, step: number) =>
+    target.callApi(prompt, {
+      prompt: { raw: prompt, label: 'row' },
       vars: {
-        role: 'guest',
-        __evalId: 'eval-1',
-        __evalStepId: 'test-0-prompt-0-repeat-0',
+        role,
+        author: 'Ada',
+        maxTokens: 5,
+        headers: { Accept: 'text/plain' },
+        __evalId: evalId,
+        __evalStepId: `test-${step}-prompt-0-repeat-0`,
         __repeatIndex: 0,
       },
-    }),
-  ).toEqual({ output: 'guest' });
-  expect(
-    await target.callApi('same prompt', {
-      prompt: promptContext,
-      vars: {
-        role: 'guest',
-        __evalId: 'eval-2',
-        __evalStepId: 'test-3-prompt-0-repeat-1',
-        __repeatIndex: 1,
-      },
-    }),
-  ).toEqual({ output: 'guest', cached: true });
-  expect(cache.size).toBe(1);
+    });
+  expect(await run('guest', 'eval-1', 0)).toEqual({ output: 'guest' });
+  expect(await run('intern', 'eval-1', 1)).toEqual({ output: 'intern' });
+  expect(await run('guest', 'eval-2', 1)).toEqual({ output: 'guest', cached: true });
+  expect(await run('intern', 'eval-2', 0)).toEqual({ output: 'intern', cached: true });
 });
 
-it.each([
-  ['secret-named field', { apiKey: 'not-a-real-secret' }],
-  ['nested secret-named field', { profile: { password: 'hunter2' } }],
-  ['prefixed credential env name', { env: { APP_ENCRYPTIONKEY: 'opaque' } }],
-  ['prefixed private key env name', { env: { GCP_PRIVATEKEY: 'opaque' } }],
-  ['secret-looking value', { reference: 'sk-123456789012345678901234567890' }],
-  ['credential header', { headers: { Authorization: 'Bearer opaque' } }],
-  ['credential header tuple', { headers: [['Authorization', 'Basic dTpwYXNz']] }],
-  ['JSON-encoded secret field', { requestBody: '{"apiKey":"opaque"}' }],
-  ['URL userinfo', { endpoint: 'https://user:pass@example.test/run' }],
-  ['URL secret query parameter', { endpoint: 'https://api.example.test/run?api_key=opaque' }],
-  ['URL secret fragment', { endpoint: 'https://api.example.test/run#access_token=opaque' }],
-])('skips caching calls with a %s', async (_label, vars) => {
+it.each<CallApiContextParams['vars']>([
+  { password: 'hunter2' },
+  { headers: [['Authorization', 'Basic opaque']] },
+  { headers: [['Content-Type', 'text/plain', 'hidden']] },
+  { requestBody: '{"db_password":"opaque"}' },
+  { endpoint: 'https://user:pass@example.test/run' },
+  { endpoint: 'https://example.test/run?api_key=opaque' },
+  { endpoint: 'https://example.test/run#access_token=opaque' },
+  { env: { APP_ENCRYPTIONKEY: 'opaque' } },
+  { env: { GCP_PRIVATEKEY: 'opaque' } },
+  { reference: 'sk-123456789012345678901234567890' },
+  { apiToken: 'abc123' },
+  { 'x-api-token': 'abc123' },
+  { user: { credentials: { id: 'abc' } } },
+  { values: ['Bearer abcdefghijklmnopqrstuvwxyz'] },
+  { headers: { 'X-Company-Auth': 'abc123' } },
+])('does not cache calls with secret vars: %j', async (vars) => {
   const cache = enableCache();
-  write('console.log("ran")');
+  write('console.log(Object.keys(JSON.parse(process.argv.at(-1)).vars).join())');
   const target = new ScriptCompletionProvider(script);
-  const promptContext = { raw: 'same prompt', label: 'same' };
-
-  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
-    output: 'ran',
-  });
-  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
-    output: 'ran',
-  });
+  const context = { prompt: { raw: prompt, label: 'row' }, vars };
+  const expected = { output: Object.keys(vars).join() };
+  expect(await target.callApi(prompt, context)).toEqual(expected);
+  expect(await target.callApi(prompt, context)).toEqual(expected);
   expect(cache.size).toBe(0);
 });
 
-it('still caches calls with credential-free header tuples and URL vars', async () => {
+it('preserves observable key order and keeps inputs out of the cache key', async () => {
   const cache = enableCache();
-  write('console.log("ran")');
+  write('console.log(Object.keys(JSON.parse(process.argv.at(-1)).vars.profile)[0])');
   const target = new ScriptCompletionProvider(script);
-  const promptContext = { raw: 'same prompt', label: 'same' };
-  const vars = {
-    endpoint: 'https://api.example.test/v1/run?limit=10',
-    headers: [['Content-Type', 'application/json']],
-  };
-
-  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
-    output: 'ran',
-  });
-  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
-    output: 'ran',
-    cached: true,
-  });
-  expect(cache.size).toBe(1);
+  const run = (profile: Record<string, number>) =>
+    target.callApi(prompt, {
+      prompt: { raw: prompt, label: 'row' },
+      vars: {
+        profile,
+        headers: [['Content-Type', 'application/json']],
+        endpoint: 'https://example.test/?limit=10',
+      },
+    });
+  expect(await run({ a: 1, b: 2 })).toEqual({ output: 'a' });
+  expect(await run({ b: 2, a: 1 })).toEqual({ output: 'b' });
+  expect(await run({ a: 1, b: 2 })).toEqual({ output: 'a', cached: true });
+  expect([...cache.keys()][0]).toMatch(/^exec:[a-f0-9]{64}$/);
 });
 
 it('skips caching a command with no hashable file', async () => {
