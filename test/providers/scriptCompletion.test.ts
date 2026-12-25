@@ -184,6 +184,8 @@ it.each([
   ['nested secret-named field', { profile: { password: 'hunter2' } }],
   ['secret-looking value', { reference: 'sk-123456789012345678901234567890' }],
   ['credential header', { headers: { Authorization: 'Bearer opaque' } }],
+  ['credential header tuple', { headers: [['Authorization', 'Basic dTpwYXNz']] }],
+  ['JSON-encoded secret field', { requestBody: '{"apiKey":"opaque"}' }],
   ['URL userinfo', { endpoint: 'https://user:pass@example.test/run' }],
   ['URL secret query parameter', { endpoint: 'https://api.example.test/run?api_key=opaque' }],
   ['URL secret fragment', { endpoint: 'https://api.example.test/run#access_token=opaque' }],
@@ -202,12 +204,15 @@ it.each([
   expect(cache.size).toBe(0);
 });
 
-it('still caches calls with credential-free URL vars', async () => {
+it('still caches calls with credential-free header tuples and URL vars', async () => {
   const cache = enableCache();
   write('console.log("ran")');
   const target = new ScriptCompletionProvider(script);
   const promptContext = { raw: 'same prompt', label: 'same' };
-  const vars = { endpoint: 'https://api.example.test/v1/run?limit=10' };
+  const vars = {
+    endpoint: 'https://api.example.test/v1/run?limit=10',
+    headers: [['Content-Type', 'application/json']],
+  };
 
   expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
     output: 'ran',

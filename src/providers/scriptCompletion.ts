@@ -249,7 +249,7 @@ function isSecretUrlParamName(name: string): boolean {
  * standalone secret patterns miss: URL userinfo and `key=value` segments with
  * a secret-named key or secret-looking value (query, fragment or form body).
  */
-function containsUrlCredentials(value: string): boolean {
+function containsUrlCredentials(value: string, depth = 0): boolean {
   const schemeIndex = value.indexOf('://');
   if (schemeIndex >= 0) {
     const authorityStart = schemeIndex + 3;
@@ -283,11 +283,33 @@ function containsUrlCredentials(value: string): boolean {
       const decodedValue = decodeUrlPart(rawValue);
       if (
         looksLikeSecret(rawValue) ||
-        (decodedValue !== undefined && looksLikeSecret(decodedValue))
+        containsJsonSecret(rawValue, depth) ||
+        (decodedValue !== undefined &&
+          (looksLikeSecret(decodedValue) || containsJsonSecret(decodedValue, depth)))
       ) {
         return true;
       }
     }
+  }
+  return false;
+}
+
+/** Inspect JSON-encoded objects/arrays in a string for credentials. */
+function containsJsonSecret(value: string, depth = 0): boolean {
+  if (depth > 16) {
+    return true;
+  }
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed !== null && typeof parsed === 'object') {
+      return containsSecret(parsed, undefined, depth + 1);
+    }
+  } catch {
+    // Not valid JSON; no properties to inspect.
   }
   return false;
 }
@@ -297,7 +319,10 @@ function containsUrlCredentials(value: string): boolean {
  * arbitrary user data, so skip caching when a field name or value looks like a
  * credential.
  */
-function containsSecret(value: unknown, fieldName?: string): boolean {
+function containsSecret(value: unknown, fieldName?: string, depth = 0): boolean {
+  if (depth > 16) {
+    return true;
+  }
   if (value === null || value === undefined || value === '') {
     return false;
   }
@@ -305,15 +330,32 @@ function containsSecret(value: unknown, fieldName?: string): boolean {
     return true;
   }
   if (typeof value === 'string') {
-    return looksLikeSecret(value) || containsUrlCredentials(value);
+    return (
+      looksLikeSecret(value) ||
+      containsUrlCredentials(value, depth) ||
+      containsJsonSecret(value, depth)
+    );
   }
   if (Array.isArray(value)) {
-    return value.some((item) => containsSecret(item));
+    if (fieldName?.toLowerCase() === 'headers') {
+      return value.some((entry) => {
+        if (!Array.isArray(entry) || entry.length < 2) {
+          return true;
+        }
+        const [name, headerValue] = entry;
+        if (typeof name !== 'string' || !isNonCredentialHeader(name)) {
+          return true;
+        }
+        return containsSecret(headerValue, name, depth + 1);
+      });
+    }
+    return value.some((item) => containsSecret(item, undefined, depth + 1));
   }
   if (typeof value === 'object') {
     const isHeaders = fieldName?.toLowerCase() === 'headers';
     return Object.entries(value).some(
-      ([key, nested]) => (isHeaders && !isNonCredentialHeader(key)) || containsSecret(nested, key),
+      ([key, nested]) =>
+        (isHeaders && !isNonCredentialHeader(key)) || containsSecret(nested, key, depth + 1),
     );
   }
   return false;
