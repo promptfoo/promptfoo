@@ -282,7 +282,9 @@ export async function renderPrompt(
   let basePrompt = prompt.raw;
   // Check now, because a script variable or the prompt function can remove it from `vars`.
   const receivesConversation =
-    vars._conversation !== undefined && promptFunctionUsesConversation(prompt);
+    prompt.function &&
+    (Array.isArray(vars._conversation) ||
+      (vars._conversation !== undefined && promptFunctionUsesConversation(prompt)));
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
@@ -463,6 +465,10 @@ export async function renderPrompt(
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  // The result can contain earlier model output, which must never run as a template.
+  if (receivesConversation) {
+    return basePrompt;
+  }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -536,10 +542,6 @@ export async function renderPrompt(
       minorVersion === undefined ? undefined : Number(minorVersion),
     );
     return heliconeResult;
-  }
-  // The result can contain earlier model output, which must never run as a template.
-  if (receivesConversation) {
-    return basePrompt;
   }
   // Render prompt
   try {

@@ -254,6 +254,14 @@ describe('prompt functions that receive the conversation history', () => {
     }
   });
 
+  it('keeps restored history literal when only a helper references it', async () => {
+    const output = 'Hello {{name}}';
+    const fromHistory: NonNullable<Prompt['function']> = async ({ vars }) =>
+      (vars._conversation as { output: string }[])[0].output;
+    const prompt: Prompt = { ...toPrompt('chat'), function: (ctx) => fromHistory(ctx) };
+    expect(await renderPrompt(prompt, { name: 'Ada', _conversation: [{ output }] })).toBe(output);
+  });
+
   it('still renders the result of a function that does not use the history', async () => {
     const prompt: Prompt = { ...toPrompt('source'), function: async () => 'Hi {{name}}' };
     expect(await renderPrompt(prompt, { name: 'Ada', _conversation: 'example' })).toBe('Hi Ada');

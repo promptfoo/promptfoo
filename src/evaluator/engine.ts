@@ -1860,22 +1860,32 @@ async function filterCompletedResumeSteps(
 function adjustConcurrencyForSerialFeatures({
   concurrency,
   prompts,
-  providers,
+  steps,
   tests,
 }: {
   concurrency: number;
   prompts: Prompt[];
-  providers: ApiProvider[];
+  steps: RunEvalOptions[];
   tests: AtomicTestCase[];
 }) {
-  const usesConversationVar = prompts.some(promptUsesConversationVariable);
+  // Restored columns can lack the live function, and test prefixes/suffixes can add history.
+  const usesConversationVar =
+    prompts.some(promptUsesConversationVariable) ||
+    steps.some(({ prompt, promptIdx }) => {
+      const column = prompts[promptIdx];
+      return (
+        (prompt.raw !== column.raw || prompt.function !== column.function) &&
+        promptUsesConversationVariable(prompt)
+      );
+    });
   if (concurrency <= 1) {
     return { concurrency, usesConversationVar };
   }
 
   const usesStoreOutputAs = tests.some((t) => t.options?.storeOutputAs);
-  const usesPersistentBrowserSession = providers.some(
-    (provider) => provider.id() === 'browser-provider' && provider.config?.persistSession === true,
+  const usesPersistentBrowserSession = steps.some(
+    ({ provider }) =>
+      provider.id() === 'browser-provider' && provider.config?.persistSession === true,
   );
   if (usesConversationVar) {
     logger.info(
@@ -4026,9 +4036,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
-      // Columns restored from a saved eval have no `function`. The steps do.
-      prompts: [...prompts, ...runEvalOptions.map((evalOption) => evalOption.prompt)],
-      providers: runEvalOptions.map((evalOption) => evalOption.provider),
+      prompts,
+      steps: runEvalOptions,
       tests,
     });
     concurrency = concurrencySettings.concurrency;
