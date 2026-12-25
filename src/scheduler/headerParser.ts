@@ -86,8 +86,9 @@ function parseRetryHeaders(
   now = Date.now(),
 ): number | null {
   if (isPresent(headers['retry-after-ms'])) {
-    const ms = Number.parseInt(headers['retry-after-ms'], 10);
-    if (Number.isFinite(ms) && ms >= 0) {
+    // Keep the explicit millisecond unit used by provider metadata.
+    const ms = parseIntegerHeader(headers['retry-after-ms'], /^\d+(?:ms)?$/);
+    if (ms !== undefined) {
       return ms;
     }
   }
@@ -121,12 +122,25 @@ export function parseRetryAfter(value: string, now = Date.now()): number | null 
   return null;
 }
 
+// Require a whole integer so malformed counters cannot hide fallback headers.
+function parseIntegerHeader(value: string | number, pattern = /^\d+$/): number | undefined {
+  const trimmed = String(value).trim();
+  if (!pattern.test(trimmed)) {
+    return undefined;
+  }
+  const num = Number.parseInt(trimmed, 10);
+  return Number.isFinite(num) ? num : undefined;
+}
+
 function parseFirstMatch(headers: Record<string, string>, names: string[]): number | undefined {
   for (const name of names) {
     const value = headers[name];
     if (value !== undefined) {
-      const num = Number.parseInt(value, 10);
-      if (Number.isFinite(num) && num >= 0) {
+      // RateLimit-Limit may list extra quota policies after its effective limit.
+      const counter =
+        name === 'ratelimit-limit' && typeof value === 'string' ? value.split(',', 1)[0] : value;
+      const num = parseIntegerHeader(counter);
+      if (num !== undefined) {
         return num;
       }
     }
