@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { handleTrajectoryStepStatus } from '../../src/assertions/trajectory';
 import { createTrace, runTraceAssertion } from '../factories/trace';
 
-import type { Assertion } from '../../src/types/index';
+import type { Assertion, AssertionParams } from '../../src/types/index';
+import type { TraceData } from '../../src/types/tracing';
 
 function verdict(pass: boolean, reason: string) {
   return { pass, score: pass ? 1 : 0, reason: expect.stringContaining(reason) };
@@ -526,5 +528,309 @@ it('counts multiline commands that match a wildcard', async () => {
   const value = { type: 'command', pattern: 'echo*ls', min: 1 };
   expect(await runTraceAssertion({ type: 'trajectory:step-count', value }, trace)).toMatchObject({
     pass: true,
+  });
+});
+const mockTraceData: TraceData = {
+  traceId: 'test-trace-id',
+  evaluationId: 'test-evaluation-id',
+  testCaseId: 'test-test-case-id',
+  metadata: { test: 'value' },
+  spans: [
+    {
+      spanId: 'span-1',
+      name: 'chat gpt-5',
+      startTime: 1000,
+      endTime: 1800,
+      attributes: {
+        'promptfoo.provider.id': 'openai:gpt-5',
+      },
+    },
+    {
+      spanId: 'span-2',
+      name: 'tool.call',
+      startTime: 1100,
+      endTime: 1200,
+      attributes: {
+        'tool.name': 'search_orders',
+        'tool.arguments': '{"order_id":"123","include_history":false}',
+      },
+    },
+    {
+      spanId: 'span-3',
+      name: 'mcp inventory/search_inventory',
+      startTime: 1250,
+      endTime: 1350,
+      attributes: {
+        'codex.item.type': 'mcp_tool_call',
+        'codex.mcp.server': 'inventory',
+        'codex.mcp.tool': 'search_inventory',
+        'codex.mcp.input': '{"query":"quantum computing","limit":3}',
+      },
+    },
+    {
+      spanId: 'span-4',
+      name: 'tool.call',
+      startTime: 1400,
+      endTime: 1500,
+      attributes: {
+        'tool.name': 'compose_reply',
+        'tool.args': {
+          tone: 'friendly',
+          citations: ['doc_1', 'doc_2'],
+        },
+      },
+    },
+    {
+      spanId: 'span-5',
+      name: 'exec ls',
+      startTime: 1550,
+      endTime: 1600,
+      attributes: {
+        'codex.item.type': 'command_execution',
+        'codex.command': 'ls -la',
+      },
+    },
+    {
+      spanId: 'span-6',
+      name: 'reasoning_plan',
+      startTime: 1650,
+      endTime: 1700,
+      attributes: {
+        'reasoning.step': 'plan',
+      },
+    },
+  ],
+};
+describe('trajectory:step-status', () => {
+  const statusParams = (statusCode?: number, statusMessage?: string, inverse = false) =>
+    ({
+      baseType: 'trajectory:step-status' as const,
+      inverse,
+      assertion: {
+        type: 'trajectory:step-status' as const,
+        value: { name: 'search_orders', status: 'error' as const },
+      },
+      assertionValueContext: {
+        trace: {
+          ...mockTraceData,
+          spans: mockTraceData.spans.map((span) =>
+            span.spanId === 'span-2' ? { ...span, statusCode, statusMessage } : span,
+          ),
+        },
+      },
+    }) as AssertionParams;
+
+  it('matches the execution status of a named trajectory step', () => {
+    expect(handleTrajectoryStepStatus(statusParams(500, 'timeout'))).toMatchObject({
+      pass: true,
+      score: 1,
+    });
+  });
+
+  it.each(['http.response.status_code', 'http.status_code'])(
+    'matches HTTP status from %s when the span status is unset',
+    (key) => {
+      const params = statusParams(0);
+      const span = params.assertionValueContext.trace!.spans[1];
+      span.attributes = { ...span.attributes, [key]: 503 };
+      expect(handleTrajectoryStepStatus(params).pass).toBe(true);
+      params.assertion.value = { name: 'search_orders', status: 503 };
+      expect(handleTrajectoryStepStatus(params).pass).toBe(true);
+    },
+  );
+
+  it('accepts the serialized matcher passed by CSV assertions', () => {
+    const params = statusParams(2);
+    params.assertion.value = '{"name":"search_orders","status":"error"}';
+    expect(handleTrajectoryStepStatus(params).pass).toBe(true);
+  });
+
+  it('does not treat a missing or zero status as success or error', () => {
+    const params = statusParams(undefined);
+    params.assertion.value = { name: 'search_orders', status: 'success' };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false, score: 0 });
+
+    params.assertionValueContext.trace!.spans[1].statusCode = 0;
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false, score: 0 });
+  });
+
+  it('matches an exact numeric code and inverts the result', () => {
+    const params = statusParams(429, 'rate limited');
+    params.assertion.value = { name: 'search_orders', status: 429 };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true, score: 1 });
+
+    params.inverse = true;
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false, score: 0 });
+  });
+
+  it.each([
+    [1, 'success'],
+    [200, 'success'],
+    [399, 'success'],
+    [2, 'error'],
+    [400, 'error'],
+    [599, 'error'],
+  ] as const)('matches status code %s as %s', (code, status) => {
+    const params = statusParams(code);
+    params.assertion.value = { name: 'search_orders', status };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it.each([undefined, 0, 199, 600])('does not infer a semantic status from %s', (code) => {
+    const params = statusParams(code);
+    for (const status of ['success', 'error']) {
+      params.assertion.value = { name: 'search_orders', status };
+      expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false, score: 0 });
+    }
+  });
+
+  it('can explicitly match the numeric unset code', () => {
+    const params = statusParams(0);
+    params.assertion.value = { name: 'search_orders', status: 0 };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it.each([true, false])('describes inverse matches accurately when matched=%s', (matched) => {
+    const params = statusParams(matched ? 2 : 1, undefined, true);
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({
+      pass: !matched,
+      score: matched ? 0 : 1,
+      reason: `${matched ? 'Trajectory step' : 'No trajectory step'} "search_orders" matched forbidden status error`,
+    });
+  });
+
+  it('applies an explicitly empty message pattern', () => {
+    const params = statusParams(2, 'timeout');
+    params.assertion.value = { name: 'search_orders', status: 'error', message: '' };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false, score: 0 });
+
+    params.assertionValueContext.trace!.spans[1].statusMessage = '';
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('matches the name, type, status, and message on the same step', () => {
+    const params = statusParams(2, 'request timeout');
+    params.assertion.value = {
+      pattern: 'search_*',
+      type: 'tool',
+      status: 'error',
+      message: '*timeout',
+    };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true });
+
+    params.assertion.value = { name: 'compose_reply', status: 'error', message: '*timeout' };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false });
+    params.assertion.value = { name: 'search_orders', type: 'command', status: 'error' };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false });
+  });
+
+  it('handles a long non-matching remote status message', () => {
+    const params = statusParams(2, 'error'.repeat(20_000));
+    params.assertion.value = {
+      name: 'search_orders',
+      status: 'error',
+      message: '*error*error*error*error*timeout',
+    };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false, score: 0 });
+    params.inverse = true;
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('matches any qualifying step and uses the rendered value', () => {
+    const params = statusParams(1);
+    params.renderedValue = { name: 'search_orders', status: 'success' };
+    params.assertionValueContext.trace!.spans.push({
+      ...mockTraceData.spans[1],
+      spanId: 'failed-retry',
+      statusCode: 2,
+    });
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true });
+    params.renderedValue = { name: 'search_orders', status: 'error' };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true });
+  });
+
+  it.each(['name', 'pattern', 'message'])('rejects non-string %s fields', (field) => {
+    const params = statusParams(2);
+    params.assertion.value = { name: 'search_orders', status: 'error', [field]: 123 };
+    expect(() => handleTrajectoryStepStatus(params)).toThrow(`${field} must be a string`);
+  });
+
+  it.each(['toool', 123, null, [], ['tool', 123], ['tool', 'toool']].map((type) => ({ type })))(
+    'rejects invalid step type $type before applying negation',
+    ({ type }) => {
+      for (const inverse of [false, true]) {
+        const params = statusParams(2, undefined, inverse);
+        params.assertion.value = { name: 'search_orders', status: 'error', type };
+        expect(() => handleTrajectoryStepStatus(params)).toThrow(/step type/);
+      }
+    },
+  );
+
+  it('accepts a list of supported step types', () => {
+    const params = statusParams(2);
+    params.assertion.value = { name: 'search_orders', status: 'error', type: ['command', 'tool'] };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true });
+  });
+
+  it('includes type and message constraints in non-match reasons', () => {
+    const params = statusParams(2, 'timeout');
+    params.assertion.value = {
+      name: 'search_orders',
+      status: 'error',
+      type: 'tool',
+      message: 'permission denied',
+    };
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({
+      pass: false,
+      reason:
+        'No trajectory step "search_orders" matched status error, type "tool", message "permission denied"',
+    });
+  });
+
+  it.each(['error', 2])('renders nested matcher templates for status %j', (status) => {
+    const params = statusParams(2, 'request timeout');
+    params.assertionValueContext.vars = {
+      expected_tool: 'search_orders',
+      expected_type: 'tool',
+      expected_status: status,
+      expected_message: '*timeout',
+    };
+    const value = {
+      name: '{{ expected_tool }}',
+      type: ['{{ expected_type }}'],
+      status: '{{ expected_status }}',
+      message: '{{ expected_message }}',
+    };
+    params.assertion.value = value;
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: true });
+    params.inverse = true;
+    expect(handleTrajectoryStepStatus(params)).toMatchObject({ pass: false });
+    expect(value).toEqual({
+      name: '{{ expected_tool }}',
+      type: ['{{ expected_type }}'],
+      status: '{{ expected_status }}',
+      message: '{{ expected_message }}',
+    });
+  });
+
+  it.each([NaN, Infinity, -Infinity])('rejects non-finite status %s', (status) => {
+    const params = statusParams(2);
+    params.assertion.value = { name: 'search_orders', status };
+    expect(() => handleTrajectoryStepStatus(params)).toThrow(/finite number/);
+  });
+
+  it.each([undefined, 'error', [], {}, { name: 'search_orders', status: 'failed' }])(
+    'rejects an invalid matcher %j',
+    (value) => {
+      const params = statusParams(2);
+      params.assertion.value = value;
+      expect(() => handleTrajectoryStepStatus(params)).toThrow(/trajectory:step-status assertion/);
+    },
+  );
+
+  it('reports missing trace data', () => {
+    const params = statusParams(2);
+    params.assertionValueContext.trace = undefined;
+    expect(() => handleTrajectoryStepStatus(params)).toThrow(/No trace data available/);
   });
 });
