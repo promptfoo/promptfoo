@@ -111,7 +111,7 @@ const ENV_SECRET_SUFFIX_WORDS = [
   'DSN',
   ...[...SECRET_FIELD_NAMES].filter((name) => name.endsWith('key') && name.length > 3),
   'ACCESSKEY',
-];
+].map((word) => word.toUpperCase());
 const ENV_SECRET_TERMINAL_WORDS = new Set(['AUTH']);
 const ENV_VAR_NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
 

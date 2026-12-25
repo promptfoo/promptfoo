@@ -182,6 +182,8 @@ it('ignores evaluator runtime vars when building the cache key', async () => {
 it.each([
   ['secret-named field', { apiKey: 'not-a-real-secret' }],
   ['nested secret-named field', { profile: { password: 'hunter2' } }],
+  ['prefixed credential env name', { env: { APP_ENCRYPTIONKEY: 'opaque' } }],
+  ['prefixed private key env name', { env: { GCP_PRIVATEKEY: 'opaque' } }],
   ['secret-looking value', { reference: 'sk-123456789012345678901234567890' }],
   ['credential header', { headers: { Authorization: 'Bearer opaque' } }],
   ['credential header tuple', { headers: [['Authorization', 'Basic dTpwYXNz']] }],
