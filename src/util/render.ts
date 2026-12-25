@@ -2,7 +2,7 @@ import { getEnvBool } from '../envars';
 import logger from '../logger';
 import { getNunjucksEngine } from './templates';
 
-import type { VarValue } from '../types';
+import type { NunjucksFilterMap, ProviderOptions, VarValue } from '../types';
 import type { EnvOverrides } from '../types/env';
 
 /**
@@ -177,4 +177,64 @@ export function renderVarsInObject<T>(
     return renderVarsInObject(fn({ vars }) as T);
   }
   return obj;
+}
+
+/** Opening delimiters for Nunjucks output, tag, and comment blocks. */
+const TEMPLATE_SYNTAX_RE = /\{[{%#]/;
+
+/** Raw grader configs must survive provider resolution until per-case vars are available. */
+export function hasProviderConfigTemplates(provider: unknown): provider is ProviderOptions {
+  if (!provider || typeof provider !== 'object') {
+    return false;
+  }
+  const { id, config } = provider as ProviderOptions;
+  if (typeof id !== 'string' || !config) {
+    return false;
+  }
+  // Match the enumerable keys visited by mapObjectValues, including defaults.
+  for (const key in config) {
+    const value = config[key];
+    if (typeof value === 'string' && TEMPLATE_SYNTAX_RE.test(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Render config templates once, before constructing an agent-rubric grader. */
+export function renderGradingProviderConfig(
+  config: ProviderOptions['config'],
+  vars?: Record<string, VarValue>,
+  env?: EnvOverrides,
+  filters?: NunjucksFilterMap,
+): ProviderOptions['config'] {
+  if (!config) {
+    return config;
+  }
+  const engine = getNunjucksEngine(filters, true, true);
+  const context = {
+    ...vars,
+    env: { ...engine.getGlobal('env'), ...env },
+  };
+  return mapObjectValues(config, (key, value) => {
+    if (typeof value === 'string') {
+      let rendered: string;
+      try {
+        rendered = engine.renderString(value, context);
+      } catch {
+        throw new Error(
+          `Invalid agent-rubric provider config template in "${key}": check the syntax and ensure all referenced variables are defined.`,
+        );
+      }
+      // Some agent SDK providers render config again at call time. Reject
+      // residual syntax so case data cannot become a template on that pass.
+      if (TEMPLATE_SYNTAX_RE.test(rendered)) {
+        throw new Error(
+          `Invalid agent-rubric provider config in "${key}": the rendered value contains template syntax that a provider could interpret again.`,
+        );
+      }
+      return rendered;
+    }
+    return renderEnvOnlyInObject(value, env);
+  });
 }
