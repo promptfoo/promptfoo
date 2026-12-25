@@ -221,19 +221,6 @@ export type EvalConversations = Record<
 
 export type EvalRegisters = Record<string, VarValue>;
 
-/**
- * For each register, the outputs of the latest test that stored it, by results column, and those
- * of the test that stored it before, for columns that have yet to run the latest test.
- */
-export type EvalColumnRegisters = Record<
-  string,
-  {
-    testIdx: number;
-    outputs: Record<number, VarValue>;
-    previous: Record<number, VarValue>;
-  }
->;
-
 export interface RunEvalOptions {
   provider: ApiProvider;
   prompt: Prompt;
@@ -252,7 +239,8 @@ export interface RunEvalOptions {
 
   conversations?: EvalConversations;
   registers?: EvalRegisters;
-  columnRegisters?: EvalColumnRegisters;
+  /** @internal Shared registers and columns excluded by this test's routing filters. */
+  registerHandoffs?: EvalRegisters[];
   isRedteam: boolean;
 
   concurrency?: number;

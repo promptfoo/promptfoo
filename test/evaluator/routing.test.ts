@@ -337,6 +337,22 @@ describe('evaluator prompt and provider routing', () => {
     ]);
   });
 
+  it('preserves the first seed and prior output in each column when a later turn fails', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    b.callApi
+      .mockResolvedValueOnce({ output: 'B seed' })
+      .mockResolvedValueOnce({ error: 'offline' });
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('{{answer}}')],
+      defaultTest: { options: { storeOutputAs: 'answer' } },
+      tests: [{ vars: { answer: 'seed' } }, {}, {}],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['seed', 'A seed', 'A A seed']);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['seed', 'B seed', 'B seed']);
+  });
+
   it('reads the prior turn from the same column when every turn stores its output', async () => {
     const a = target('one', 'A');
     const b = target('two', 'B');

@@ -1295,7 +1295,6 @@ export function getTraceLinkage(
  *   promptIdx - The index of the prompt among all prompts (column in the results table).
  *   conversations - Evals can be run serially across multiple turns of a conversation. This gives access to the conversation history.
  *   registers - The registers to use for the test case to store values for later tests.
- *   columnRegisters - The same values by results column, so a column reads its own output over another's.
  *   isRedteam - Whether the test case is a redteam test case.
  * }
  * @returns The result of the test case.
@@ -1324,7 +1323,7 @@ export async function runEvalInternal(
     repeatIndex,
     conversations,
     registers,
-    columnRegisters,
+    registerHandoffs,
     isRedteam,
     abortSignal,
     deferGrading,
@@ -1351,12 +1350,6 @@ export async function runEvalInternal(
     vars: state.vars,
   });
   Object.assign(state.vars, registers);
-  for (const [name, { testIdx, outputs, previous }] of Object.entries(columnRegisters ?? {})) {
-    const stored = testIdx === testIndex ? previous : outputs;
-    if (promptIndex in stored) {
-      state.vars[name] = stored[promptIndex];
-    }
-  }
   Object.assign(
     state.vars,
     getEvalRuntimeVars({
@@ -1539,15 +1532,8 @@ export async function runEvalInternal(
             // Save the output in a register for later use
             const name = test.options.storeOutputAs;
             registers[name] = ret.response.output;
-            if (columnRegisters) {
-              if (columnRegisters[name]?.testIdx !== testIndex) {
-                columnRegisters[name] = {
-                  testIdx: testIndex,
-                  outputs: {},
-                  previous: columnRegisters[name]?.outputs ?? {},
-                };
-              }
-              columnRegisters[name].outputs[promptIndex] = ret.response.output;
+            for (const target of registerHandoffs ?? []) {
+              target[name] = ret.response.output;
             }
           }
 

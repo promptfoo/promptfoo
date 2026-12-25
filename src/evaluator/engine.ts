@@ -125,7 +125,6 @@ import {
 } from './runEval';
 
 import type {
-  EvalColumnRegisters,
   EvalConversations,
   EvalRegisters,
   PromptMetrics,
@@ -1128,6 +1127,31 @@ async function applyInputTransform(
   testCase.vars = { ...testCase.vars, ...transformedVars };
 }
 
+// Columns on the same row must never consume each other's output, even if one fails.
+// Preserve handoffs to columns excluded by that row's provider or prompt filters.
+function assignColumnRegisters(steps: RunEvalOptions[], shared: EvalRegisters) {
+  const columns: EvalRegisters[] = [];
+  const filteredRows = new Map<number, RunEvalOptions[]>();
+  const sharedOnly = [shared];
+  for (const step of steps) {
+    columns[step.promptIdx] ??= { ...shared };
+    step.registers = columns[step.promptIdx];
+    step.registerHandoffs = sharedOnly;
+    if (step.test.options?.storeOutputAs && (step.test.providers || step.test.prompts)) {
+      const row = filteredRows.get(step.testIdx) ?? [];
+      row.push(step);
+      filteredRows.set(step.testIdx, row);
+    }
+  }
+  for (const row of filteredRows.values()) {
+    const active = new Set(row.map((step) => step.promptIdx));
+    const handoffs = [shared, ...columns.filter((_, index) => !active.has(index))];
+    for (const step of row) {
+      step.registerHandoffs = handoffs;
+    }
+  }
+}
+
 async function buildRunEvalOptions({
   isProviderAllowed,
   concurrency,
@@ -1180,9 +1204,8 @@ async function buildRunEvalOptions({
     });
   }
 
-  const columnRegisters: EvalColumnRegisters = {};
-  for (const step of runEvalOptions) {
-    step.columnRegisters = columnRegisters;
+  if (tests.some((test) => test.options?.storeOutputAs)) {
+    assignColumnRegisters(runEvalOptions, registers);
   }
 
   return runEvalOptions;
