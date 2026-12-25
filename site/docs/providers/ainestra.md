@@ -1,7 +1,8 @@
 ---
 title: Ainestra Cloud
 sidebar_label: Ainestra Cloud
-description: 'Evaluate models from Anthropic, OpenAI, DeepSeek, GLM, and Kimi through Ainestra Cloud using promptfoo with OpenAI-compatible or Anthropic-compatible endpoints.'
+sidebar_position: 60
+description: 'Evaluate Claude, GPT, DeepSeek, GLM, and Kimi models through Ainestra Cloud using promptfoo with OpenAI-compatible or Anthropic-compatible endpoints.'
 ---
 
 # Ainestra Cloud
