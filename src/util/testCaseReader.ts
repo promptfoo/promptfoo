@@ -22,7 +22,7 @@ import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
-import { renderEnvOnlyInObject } from './render';
+import { recordedOutputKeys, renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
 import { loadYaml } from './yamlLoad';
 
@@ -477,7 +477,11 @@ export async function readTestConfig(
   );
 }
 
-function resolveVarsFileReferences(value: unknown, basePath: string, literalKey?: string): unknown {
+function resolveVarsFileReferences(
+  value: unknown,
+  basePath: string,
+  literalKeys?: string[],
+): unknown {
   if (typeof value === 'string') {
     if (!value.startsWith('file://')) {
       return value;
@@ -492,7 +496,7 @@ function resolveVarsFileReferences(value: unknown, basePath: string, literalKey?
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        key === literalKey ? item : resolveVarsFileReferences(item, basePath),
+        literalKeys?.includes(key) ? item : resolveVarsFileReferences(item, basePath),
       ]),
     );
   }
@@ -546,10 +550,11 @@ async function readTestWithEnv(
   }
 
   if (!loadProviders) {
-    // A saved model answer can literally begin with file://.
-    const rawKey =
-      testCase.metadata?.__promptfoo?.standaloneModelOutput === true ? 'output' : undefined;
-    testCase.vars = resolveVarsFileReferences(testCase.vars, basePath, rawKey) as TestCase['vars'];
+    testCase.vars = resolveVarsFileReferences(
+      testCase.vars,
+      basePath,
+      recordedOutputKeys(testCase),
+    ) as TestCase['vars'];
     if (typeof testCase.provider === 'string' && testCase.provider.startsWith('file://')) {
       testCase.provider = resolveVarsFileReferences(testCase.provider, effectiveBasePath) as string;
     } else if (

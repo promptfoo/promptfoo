@@ -5,6 +5,13 @@ import { getNunjucksEngine } from './templates';
 import type { TestCase, VarValue } from '../types';
 import type { EnvOverrides } from '../types/env';
 
+/** Values from --model-outputs are literal data, even after a saved config is reloaded. */
+export function recordedOutputKeys(test: Pick<TestCase, 'metadata'>): string[] | undefined {
+  return test.metadata?.__promptfoo?.standaloneModelOutput === true
+    ? ['output', 'tags']
+    : undefined;
+}
+
 /**
  * Replaces every Nunjucks template `{{ ... }}` in `value`. A template runs from `{{` to the
  * next `}}`, so its content may contain `}` but not `}}`. The scan is linear in the length
@@ -118,7 +125,7 @@ export function renderEnvOnlyInObject<T>(
       return match;
     });
 
-  const render = (value: unknown, preserveOutput = false): unknown => {
+  const render = (value: unknown, literalKeys?: string[]): unknown => {
     if (typeof value === 'string') {
       return renderString(value);
     }
@@ -128,13 +135,12 @@ export function renderEnvOnlyInObject<T>(
     }
 
     if (typeof value === 'object' && value !== null) {
-      const standalone = (value as TestCase).metadata?.__promptfoo?.standaloneModelOutput === true;
       return mapObjectValues(value, (key, child) => {
         // Conversation history and recorded answers are data, including during config reload.
-        if (key === '_conversation' || (preserveOutput && key === 'output')) {
+        if (key === '_conversation' || literalKeys?.includes(key)) {
           return child;
         }
-        return render(child, standalone && key === 'vars');
+        return render(child, key === 'vars' ? recordedOutputKeys(value as TestCase) : undefined);
       });
     }
 

@@ -40,6 +40,7 @@ import { isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provider';
+import { recordedOutputKeys } from '../util/render';
 import { analyzeTemplateReference, extractVariablesFromTemplate } from '../util/templates';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import {
@@ -269,7 +270,7 @@ function createRunEvalState({
   promptIndex: number;
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
-  const fileMetadata = collectFileMetadata(vars);
+  const fileMetadata = collectFileMetadata(vars, recordedOutputKeys(test));
   // Provider identifiers and prompt ids can both collide, but every result-table
   // column has a unique index. Encode the components as a tuple because identifiers
   // can contain separators that would make concatenated keys ambiguous.
@@ -407,12 +408,9 @@ async function renderRunEvalPrompt({
   testSuite?: TestSuite;
   vars: Vars;
 }): Promise<RenderedRunEvalPrompt> {
-  const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
-    ? [getRedteamInjectVar(test, promptForRender, testSuite)]
-    : [];
-  if (test.metadata?.__promptfoo?.standaloneModelOutput === true) {
-    // The echo prompt inserts the recorded answer once. Its contents are already model output.
-    skipRenderVars.push('output');
+  const skipRenderVars = recordedOutputKeys(test) ?? [];
+  if (shouldSkipRedteamInjectVar(test, testSuite, isRedteam)) {
+    skipRenderVars.push(getRedteamInjectVar(test, promptForRender, testSuite));
   }
   const renderedPrompt = await renderPrompt(
     promptForRender,

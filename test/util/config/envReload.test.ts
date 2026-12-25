@@ -6,6 +6,7 @@ import nunjucks from 'nunjucks';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssertValidationError } from '../../../src/assertions/validateAssertions';
 import cliState from '../../../src/cliState';
+import { FILE_METADATA_KEY } from '../../../src/constants';
 import { getEnvString, getProcessEnv } from '../../../src/envars';
 import { evaluate as evaluateResolved } from '../../../src/evaluator';
 import logger from '../../../src/logger';
@@ -883,17 +884,18 @@ describe('suite environment loading', () => {
     const modelOutputs = path.join(tempDir, 'outputs.json');
     const recorded = [
       'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n',
-      'file://reports/December.txt',
+      'file://reports/December.png',
       'file://reports/{{ env.REPORT_LABEL }}.txt',
     ];
+    const tags = 'file://{{ env.REPORT_LABEL }}.txt';
     writeFiles({
       'assertions.yaml': dump([
         {
           type: 'javascript',
-          value: 'output === context.vars.output && context.vars.tags === "billing"',
+          value: 'output === context.vars.output',
         },
       ]),
-      'outputs.json': JSON.stringify(recorded.map((output) => ({ output, tags: ['billing'] }))),
+      'outputs.json': JSON.stringify(recorded.map((output) => ({ output, tags: [tags] }))),
     });
 
     const initial = await resolveConfigs({ assertions, modelOutputs }, {});
@@ -905,7 +907,11 @@ describe('suite environment loading', () => {
       const offline = await evaluateResolved(testSuite, new Eval(config), { cache: false });
       const rows = await offline.getResults();
       expect(rows.map((row) => row.response?.output).sort()).toEqual([...recorded].sort());
-      expect(rows.every((row) => row.success)).toBe(true);
+      for (const row of rows) {
+        expect(row.testCase.vars?.tags).toBe(tags);
+        expect(row.metadata?.[FILE_METADATA_KEY]).toEqual({});
+        expect(row.success).toBe(true);
+      }
     }
 
     const live = await evaluate(
