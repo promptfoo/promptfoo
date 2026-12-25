@@ -128,14 +128,14 @@ export async function getErrorResultIds(evalId: string): Promise<string[]> {
  * Shared copies of an evaluation keep the same result IDs, so pass the retried evaluation to
  * leave the other copies alone.
  */
-export async function deleteErrorResults(resultIds: string[], retried?: Eval): Promise<void> {
+export async function deleteErrorResults(resultIds: string[], retried: Eval): Promise<void> {
   if (resultIds.length === 0) {
     return;
   }
 
   const db = await getDb();
-  const inRetried = retried && eq(evalResultsTable.evalId, retried.id);
-  if (retried?.resultPersistenceFailed) {
+  const inRetried = eq(evalResultsTable.evalId, retried.id);
+  if (retried.resultPersistenceFailed) {
     const { id, testIdx, promptIdx } = evalResultsTable;
     const previous = await db
       .select({ id, testIdx, promptIdx })
@@ -149,22 +149,16 @@ export async function deleteErrorResults(resultIds: string[], retried?: Eval): P
       return;
     }
   }
-  const affectedEvals = await db
-    .selectDistinct({ evalId: evalResultsTable.evalId })
-    .from(evalResultsTable)
-    .where(and(inRetried, inArray(evalResultsTable.id, resultIds)))
-    .all();
-
-  await db
+  const { rowsAffected } = await db
     .delete(evalResultsTable)
     .where(and(inRetried, inArray(evalResultsTable.id, resultIds)))
     .run();
 
-  for (const { evalId } of affectedEvals) {
-    notifyEvaluationChanged(evalId);
+  if (rowsAffected > 0) {
+    notifyEvaluationChanged(retried.id);
   }
 
-  logger.debug(`Deleted ${resultIds.length} error results from database`);
+  logger.debug(`Deleted ${rowsAffected} error results from database`);
 }
 
 // Batch size of 1000 balances memory usage vs. database query overhead for large evals (40K+ results)

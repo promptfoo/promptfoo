@@ -189,9 +189,18 @@ export default class EvalResult {
     return returnResults;
   }
 
-  static async findById(id: string) {
+  static async findById(id: string, evalId?: string) {
     const db = await getDb();
-    const result = await db.select().from(evalResultsTable).where(eq(evalResultsTable.id, id));
+    const result = await db
+      .select()
+      .from(evalResultsTable)
+      .where(
+        and(
+          eq(evalResultsTable.id, id),
+          evalId == null ? undefined : eq(evalResultsTable.evalId, evalId),
+        ),
+      )
+      .limit(1);
     return result.length > 0 ? new EvalResult({ ...result[0], persisted: true }) : null;
   }
 

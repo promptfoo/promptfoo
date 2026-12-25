@@ -200,6 +200,24 @@ describe('manual ratings', () => {
   const rating = (record: Eval, row: EvalResult) =>
     endpoint(record) + '/results/' + row.id + '/rating';
 
+  it('rates a shared copy independently when the result ID is reused', async () => {
+    const original = await EvalFactory.create();
+    const [row] = await EvalResult.findManyByEvalId(original.id);
+    const copy = await EvalFactory.createEmpty();
+    await copy.setResults([row]);
+
+    await api.post(rating(copy, row)).send({ pass: false, score: 0 }).expect(200);
+    expect((await Eval.findById(original.id))?.prompts).toEqual(original.prompts);
+    await api.post(rating(original, row)).send({ pass: true, score: 0.75 }).expect(200);
+    expect((await Eval.findById(original.id))?.prompts[0].metrics?.score).toBe(0.75);
+    expect((await Eval.findById(copy.id))?.prompts[0].metrics?.score).toBe(0);
+    expect(await EvalResult.findById(row.id, copy.id)).toMatchObject({ success: false, score: 0 });
+    expect(await EvalResult.findById(row.id, original.id)).toMatchObject({
+      success: true,
+      score: 0.75,
+    });
+  });
+
   it('rejects a rating for a row owned by another eval before updating either record', async () => {
     const first = await EvalFactory.create();
     const second = await EvalFactory.create();

@@ -116,9 +116,11 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
   expect(await getTotalResultRowCount(second.id)).toBe(1);
   setConfigDirectoryPath(directory);
   vi.useFakeTimers({ toFake: ['Date'] });
-  await deleteErrorResults([]);
+  await deleteErrorResults([], first);
   expect(await getTotalResultRowCount(first.id)).toBe(4);
-  await deleteErrorResults([deleted, other]);
+  await deleteErrorResults([deleted, other], first);
+  expect(await getTotalResultRowCount(second.id)).toBe(1);
+  await deleteErrorResults([other], second);
   expect(await getTotalResultRowCount(first.id)).toBe(3);
   expect(await getTotalResultRowCount(second.id)).toBe(0);
   expect(await getErrorResultIds(first.id)).toEqual([kept]);
