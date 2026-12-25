@@ -2,13 +2,20 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { resolveProviderEnv } from './env';
-import { calculateCost, getRequestTimeoutMs, parseChatPrompt } from './shared';
+import {
+  calculateCost,
+  getRequestTimeoutMs,
+  parseChatPrompt,
+  rethrowCallerAbort,
+  throwIfAborted,
+} from './shared';
 
 import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
+  CallApiOptionsParams,
   ProviderResponse,
   TokenUsage,
 } from '../types/index';
@@ -124,7 +131,13 @@ export class AI21ChatCompletionProvider implements ApiProvider {
     );
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     if (!this.getApiKey()) {
       throw new Error(
         'AI21 API key is not set. Set the AI21_API_KEY environment variable or add `apiKey` or `apiKeyEnvar` to the provider config.',
@@ -165,12 +178,14 @@ export class AI21ChatCompletionProvider implements ApiProvider {
             Authorization: `Bearer ${this.getApiKey()}`,
           },
           body: JSON.stringify(body),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
         'json',
         context?.bustCache ?? context?.debug,
       )) as unknown as { data: any; cached: boolean });
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}`,
       };
@@ -181,6 +196,7 @@ export class AI21ChatCompletionProvider implements ApiProvider {
         error: `API call error: ${data.error}`,
       };
     }
+    throwIfAborted(signal);
 
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== 'string') {
