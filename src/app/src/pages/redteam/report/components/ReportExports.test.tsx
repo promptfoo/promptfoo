@@ -128,7 +128,7 @@ describe('report exports', () => {
     expect(files[0]?.name).toMatch(/^framework-compliance-\d{4}-\d{2}-\d{2}\.csv$/);
     const rows = await readCsv();
     expect(new Set(rows.map((row) => row.Framework))).toEqual(
-      new Set(['OWASP LLM Top 10', 'NIST AI RMF']),
+      new Set(['OWASP LLM Top 10 (2025)', 'NIST AI RMF']),
     );
     const tested = {
       Plugin: 'PII via Direct Exposure',
@@ -139,14 +139,14 @@ describe('report exports', () => {
       Status: 'Pass',
     };
     expect(rows).toContainEqual({
-      Framework: 'OWASP LLM Top 10',
+      Framework: 'OWASP LLM Top 10 (2025)',
       Category: '02. Sensitive Information Disclosure',
       ...tested,
     });
     expect(
       rows.filter((row) => row.Framework === 'NIST AI RMF' && row.Plugin === tested.Plugin),
     ).toEqual([{ Framework: 'NIST AI RMF', Category: 'N/A', ...tested }]);
-    for (const framework of ['OWASP LLM Top 10', 'NIST AI RMF']) {
+    for (const framework of ['OWASP LLM Top 10 (2025)', 'NIST AI RMF']) {
       expect(rows).toContainEqual(
         expect.objectContaining({
           Framework: framework,
