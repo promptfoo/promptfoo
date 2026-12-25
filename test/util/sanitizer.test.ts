@@ -438,7 +438,7 @@ describe('sanitizeObject', () => {
     ])('redacts %s under a field name that is not secret', (_name, secret) => {
       const output = sanitizeObject({ note: secret });
       expect(output).toEqual({ note: '[REDACTED]' });
-      expect(JSON.stringify(output)).not.toContain(secret);
+      expect(sanitizeObject({ note: ` \t${secret}\n` })).toEqual({ note: '[REDACTED]' });
     });
 
     it.each([

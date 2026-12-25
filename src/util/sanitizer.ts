@@ -360,23 +360,16 @@ export function sanitizeRuntimeOptions(
  * Check if a value looks like a secret based on common patterns.
  * Detects API keys, tokens, and other credential patterns.
  */
-export function looksLikeSecret(value: string): boolean {
-  if (typeof value !== 'string') {
+export function looksLikeSecret(input: string): boolean {
+  // Copied or file-backed credentials can include surrounding whitespace.
+  const value = typeof input === 'string' ? input.trim() : '';
+  if (!value) {
     return false;
   }
 
   // OpenAI API keys (sk-...)
+  // Also matches sk-proj- and sk-ant- keys.
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // OpenAI project keys (sk-proj-...)
-  if (/^sk-proj-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // Anthropic keys (sk-ant-...)
-  if (/^sk-ant-[a-zA-Z0-9-_]{20,}/.test(value)) {
     return true;
   }
 
