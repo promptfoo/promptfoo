@@ -321,14 +321,21 @@ export function extractJsonObjects(
   str: string,
   { strict = false }: { strict?: boolean } = {},
 ): object[] {
-  const jsonObjects: object[] = [];
+  return extractJsonObjectSpans(str, { strict }).map(({ value }) => value);
+}
+
+type JsonObjectSpan = { value: object; start: number; end: number; incomplete?: boolean };
+
+/** Keep source offsets so graders can distinguish quoted examples from verdicts. */
+export function extractJsonObjectSpans(str: string, { strict = false } = {}): JsonObjectSpan[] {
+  const jsonObjects: JsonObjectSpan[] = [];
   const maxJsonLength = 100000; // Limit the size of parsed candidates
 
   if (str.length <= maxJsonLength) {
     try {
       const parsed = JSON.parse(str);
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return [parsed];
+        return [{ value: parsed, start: 0, end: str.length }];
       }
     } catch {
       // Keep the original input for tolerant extraction below.
@@ -351,7 +358,7 @@ export function extractJsonObjects(
       const end = localEnd === -1 ? -1 : windowStart + localEnd;
       if (end > i && end - i <= maxJsonLength) {
         try {
-          jsonObjects.push(JSON.parse(str.slice(i, end)));
+          jsonObjects.push({ value: JSON.parse(str.slice(i, end)), start: i, end });
           i = end - 1;
           continue;
         } catch {
@@ -389,7 +396,12 @@ export function extractJsonObjects(
             const parsedObj = loadYaml(processedJson, { json: true });
 
             if (typeof parsedObj === 'object' && parsedObj !== null) {
-              jsonObjects.push(parsedObj);
+              jsonObjects.push({
+                value: parsedObj,
+                start: i,
+                end: j,
+                incomplete: openBraces > closeBraces,
+              });
               i = j - 1; // Move i to the end of the valid JSON object
               break;
             }

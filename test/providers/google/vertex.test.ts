@@ -121,6 +121,17 @@ function llamaReply(content: string) {
 }
 
 describe('Vertex response cache', () => {
+  it('keeps Gemini thoughts out of grades even after a normal call', async () => {
+    const provider = new VertexChatProvider('gemini-2.0-flash-001');
+    reply({
+      candidates: [{ content: { parts: [{ thought: true, text: 'Plan' }, { text: 'Answer' }] } }],
+    });
+    const grading = { isGrading: true, prompt: { raw: 'Hi', label: 'grade' }, vars: {} };
+    expect((await provider.callApi('Hi')).output).toBe('PlanAnswer');
+    expect((await provider.callApi('Hi', grading)).output).toBe('Answer');
+    expect(await provider.callApi('Hi', grading)).toMatchObject({ output: 'Answer', cached: true });
+  });
+
   const privateSetting = 'private setting';
   const output = 'private response';
   const replayUsage = {

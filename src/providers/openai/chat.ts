@@ -1234,6 +1234,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // Track content filtering for guardrails
       const contentFiltered = finishReason === FINISH_REASON_MAP.content_filter;
 
+      // A grade must come from the final answer, never the provider's reasoning trace.
+      const showThinking = !context?.isGrading && this.config.showThinking !== false;
       let reasoning = '';
       let output: any = '';
       if (message.reasoning) {
@@ -1267,7 +1269,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         }
       }
       // Handle reasoning as thinking content if present and showThinking is enabled
-      if (reasoning && typeof output === 'string' && (this.config.showThinking ?? true)) {
+      if (reasoning && typeof output === 'string' && showThinking) {
         output = `Thinking: ${reasoning}\n\n${output}`;
       }
 
@@ -1430,7 +1432,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         message.reasoning_content &&
         typeof message.reasoning_content === 'string' &&
         typeof output === 'string' &&
-        (this.config.showThinking ?? true)
+        showThinking
       ) {
         output = `Thinking: ${message.reasoning_content}\n\n${output}`;
       }

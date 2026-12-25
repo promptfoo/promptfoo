@@ -1745,14 +1745,13 @@ ${prompt}
         const choice = responseJson.choices[0];
         if (choice && choice.text) {
           const fullResponse = choice.text;
-          const [thinking, finalResponse] = fullResponse.split('</think>');
-          if (!thinking || !finalResponse) {
-            return fullResponse;
+          // The request already opens <think>. Preserve the entire answer after the first close.
+          const end = fullResponse.indexOf('</think>');
+          if (config.showThinking === false && end >= 0) {
+            const answer = fullResponse.slice(end + '</think>'.length);
+            return answer ? answer.trim() : fullResponse;
           }
-          if (config.showThinking !== false) {
-            return fullResponse;
-          }
-          return finalResponse.trim();
+          return fullResponse;
         }
       }
 
@@ -1997,19 +1996,10 @@ ${prompt}
           return toolCalls;
         }
 
-        if (choice?.message?.content) {
-          const content = choice.message.content;
-
-          // Check if response contains thinking content
-          if (content.includes('<think>') && content.includes('</think>')) {
-            if (config.showThinking === false) {
-              // Extract only the final response after thinking
-              const parts = content.split('</think>');
-              return parts.length > 1 ? parts[1].trim() : content;
-            }
-          }
-
-          return content;
+        const content = choice?.message?.content;
+        if (typeof content === 'string' && config.showThinking === false) {
+          const match = content.match(/^\s*<think>[\s\S]*?<\/think>([\s\S]*)$/);
+          return match ? match[1].trim() : content;
         }
       }
 
@@ -2746,7 +2736,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       }
       return {
         ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-        output: model.output(mergedConfig, output),
+        output: model.output(
+          context?.isGrading ? { ...mergedConfig, showThinking: false } : mergedConfig,
+          output,
+        ),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };

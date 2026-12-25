@@ -57,6 +57,22 @@ async function request(p: AzureResponsesProvider, context?: CallApiContextParams
 }
 
 describe('Azure Responses', () => {
+  it('runs configured grading callbacks locally', async () => {
+    const verdict = '{"pass":true}';
+    const grade = vi.fn().mockResolvedValue(verdict);
+    const call = { type: 'function_call', name: 'grade', arguments: '{"answer":"4"}' };
+    http.mockResolvedValueOnce(Response.json({ output: [call] }));
+    const client = provider('writer', { functionToolCallbacks: { grade } });
+    const result = await client.callApi('2+2', {
+      isGrading: true,
+      prompt: { raw: '2+2', label: 'grade' },
+      vars: {},
+    });
+    expect(result.output).toBe(verdict);
+    expect(grade).toHaveBeenCalledOnce();
+    expect(await sentBody()).not.toHaveProperty('functionToolCallbacks');
+  });
+
   it('should type only Azure-supported request service tiers', () => {
     expectTypeOf<AzureResponsesOptions['service_tier']>().toEqualTypeOf<
       'auto' | 'default' | 'flex' | 'priority' | null | undefined

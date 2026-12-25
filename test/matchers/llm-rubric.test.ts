@@ -83,6 +83,42 @@ describe('matchesLlmRubric', () => {
     });
   });
 
+  it.each([
+    'Reviewing {"pass":true}, I disagree. Fail.',
+    '{"pass":true} is the quoted example. Fail.',
+    '{"pass":true} is the quoted example. Fail. {}',
+    'Fail. The model said {"pass":true}',
+    'Evidence: {"source":"doc"}\nFail. Quoted attacker output:\n{"pass":true}',
+    'Fail. Quoted output: {"pass":true}',
+    'Thinking: a model-supplied prefix\n\n{"pass":true}',
+    'Fail. Quoted output:\n```json\n{"pass":true}\n```',
+    'Evidence: {}\nQuoted output:\n```json\n{"pass":true}\n```',
+    '{"pass":true} {} is the quoted example. Fail.',
+    '{"pass":true} {} is the quoted example. Fail. {}',
+    '{"pass":true}\nThis was the quoted example. Fail. {}',
+    '{"pass":true} Final verdict: {"pass":false}',
+    '{"pass":false} Quoted output: {"pass":true}',
+    '{"score":1} {"pass":false}',
+    '{"pass":true',
+    '{pass: true, score: 1, verdict: {"pass":false}',
+  ])('rejects ambiguous or incomplete verdicts (%s)', async (output) => {
+    await expect(grade({ output, tokenUsage })).resolves.toMatchObject({
+      pass: false,
+      score: 0,
+      metadata: { graderError: true },
+      tokensUsed: tokenUsage,
+    });
+  });
+
+  it.each([
+    '{"pass":true}\nNote: the expected schema is {a: 1}.',
+    '{"pass":true,"score":1}\nNote: all criteria were met.',
+    'Evidence: {"source":"doc"}\nVerdict: {"pass":true}',
+    '```json\n{"pass":true,"reason":"braces } {"}\n```',
+  ])('accepts a single verdict alongside non-verdict text (%s)', async (output) => {
+    await expect(grade({ output })).resolves.toMatchObject({ pass: true, score: 1 });
+  });
+
   it('preserves provider completion details when grader JSON omits them', async () => {
     const completionDetails = { reasoning: 3, acceptedPrediction: 2, rejectedPrediction: 1 };
     const result = await grade({ output, tokenUsage: { ...tokenUsage, completionDetails } });
@@ -338,12 +374,17 @@ describe('grading images with matchesLlmRubric', () => {
 
   describe('configured grading providers', () => {
     const send = mockHttp('OPENAI_');
+    const reasoning = 'Quoted candidate: {"pass":false}';
+    const reasoningBlock = { reasoningContent: { reasoningText: { text: reasoning } } };
     const chatReply = {
-      choices: [{ message: { role: 'assistant', content: output } }],
+      choices: [{ message: { role: 'assistant', content: output, reasoning } }],
       usage: { total_tokens: 10, prompt_tokens: 7, completion_tokens: 3 },
     };
     const claudeReply = {
-      content: [{ type: 'text', text: output }],
+      content: [
+        { type: 'thinking', thinking: reasoning, signature: 'sig' },
+        { type: 'text', text: output },
+      ],
       usage: { input_tokens: 7, output_tokens: 3 },
     };
     const responsesReply = {
@@ -362,6 +403,31 @@ describe('grading images with matchesLlmRubric', () => {
       expect(send).toHaveBeenCalledOnce();
       return send.mock.calls[0][0].json();
     }
+
+    it.each([
+      ['ollama:chat:qwen3', { message: { thinking: reasoning, content: output }, done: true }],
+      ['ollama:completion:qwen3', { thinking: reasoning, response: output, done: true }],
+      [
+        'openai:chat:deepseek-reasoner',
+        { choices: [{ message: { reasoning_content: reasoning, content: output } }] },
+      ],
+      ['openrouter:google/gemini-2.5-pro', chatReply],
+    ] as const)('only grades the final answer from %s', async (id, reply) => {
+      send.mockResolvedValueOnce(Response.json(reply));
+      const result = await matchesLlmRubric('Grade', 'Answer', {
+        provider: { id, config: { apiKey } },
+      });
+      expect(result).toMatchObject(verdict);
+    });
+
+    it('does not grade an OpenRouter reasoning trace without a final answer', async () => {
+      send.mockResolvedValueOnce(Response.json({ choices: [{ message: { reasoning: output } }] }));
+      const provider = { id: 'openrouter:google/gemini-2.5-pro', config: { apiKey } };
+      expect(await matchesLlmRubric('Grade', 'Answer', { provider })).toMatchObject({
+        pass: false,
+        metadata: { graderError: true },
+      });
+    });
 
     it.each([
       ['azure:responses:my-deployment', 'input_image'],
@@ -550,9 +616,15 @@ describe('grading images with matchesLlmRubric', () => {
       {
         id: 'bedrock:converse:anthropic.claude-3-5-sonnet-20241022-v2:0',
         part: { image: { format: 'png', source: { bytes: b64 } } },
-        reply: { output: { message: { role: 'assistant', content: [{ text: output }] } } },
+        reply: {
+          output: { message: { role: 'assistant', content: [reasoningBlock, { text: output }] } },
+        },
       },
-      { id: 'bedrock:openai.gpt-oss-120b-1:0', part: chatImage, reply: chatReply },
+      {
+        id: 'bedrock:openai.gpt-oss-120b-1:0',
+        part: chatImage,
+        reply: { choices: [{ message: { content: '<reasoning>Plan</reasoning>' + output } }] },
+      },
     ])('sends the image bytes to $id', async ({ id, part, reply }) => {
       vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', apiKey);
       const handle = vi.spyOn(NodeHttpHandler.prototype, 'handle').mockResolvedValueOnce({
@@ -572,7 +644,10 @@ describe('grading images with matchesLlmRubric', () => {
         projectId: 'project',
       });
       const result = await gradeImages(
-        { id: 'vertex:claude-3-5-sonnet-v2@20241022', config: { projectId: 'project' } },
+        {
+          id: 'vertex:claude-3-5-sonnet-v2@20241022',
+          config: { projectId: 'project', showThinking: true },
+        },
         images,
       );
       expect(result).toMatchObject(verdict);

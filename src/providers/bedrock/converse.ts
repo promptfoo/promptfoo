@@ -1243,6 +1243,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       converseInput.additionalModelResponseFieldPaths =
         this.config.additionalModelResponseFieldPaths;
     }
+    const showThinking = !context?.isGrading && this.config.showThinking !== false;
     const betweenToolsThinking =
       (converseInput.additionalModelRequestFields as { thinking?: { type?: string } } | undefined)
         ?.thinking?.type === 'between_tools';
@@ -1279,7 +1280,12 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
         if (converseInput.guardrailConfig && !parsed.stopReason) {
           return { ...missingGuardrailResult('stopReason'), cached: true };
         }
-        const result = await this.parseResponse(parsed, toolsDisabled, betweenToolsThinking);
+        const result = await this.parseResponse(
+          parsed,
+          toolsDisabled,
+          betweenToolsThinking,
+          showThinking,
+        );
         return { ...result, cached: true };
       }
     }
@@ -1323,7 +1329,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       hasMetrics: !!response.metrics,
     });
 
-    return await this.parseResponse(response, toolsDisabled, betweenToolsThinking);
+    return await this.parseResponse(response, toolsDisabled, betweenToolsThinking, showThinking);
   }
 
   /**
@@ -1516,6 +1522,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     response: ConverseCommandOutput,
     toolsDisabled = false,
     betweenToolsThinking = false,
+    showThinking = this.config.showThinking !== false,
   ): Promise<ProviderResponse> {
     // Extract output text
     const blocks = response.output?.message?.content || [];
@@ -1529,8 +1536,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
           content.some((block) => block.text?.trim() || block.toolUse),
         )
       : getFinishFields(response.stopReason);
-    const showThinking = this.config.showThinking !== false;
-
     const { tokenUsage, cost } = this.getBilling(
       response.usage,
       response.serviceTier?.type ? { type: response.serviceTier.type } : this.config.serviceTier,
@@ -1770,7 +1775,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       // Track tool use blocks being streamed
       const toolUseBlocks = new Map<number, StreamingToolUseBlock>();
 
-      const showThinking = this.config.showThinking !== false;
+      const showThinking = !context?.isGrading && this.config.showThinking !== false;
 
       // Process the stream
       if (response.stream) {
