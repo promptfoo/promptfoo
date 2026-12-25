@@ -3,7 +3,12 @@ import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, withResponseCacheMetadata } from './shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  throwIfAborted,
+  withResponseCacheMetadata,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -549,7 +554,13 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
     throw new Error('Cannot use a sentence similarity provider for text generation');
   }
 
-  async callSimilarityApi(expected: string, input: string): Promise<ProviderSimilarityResponse> {
+  async callSimilarityApi(
+    expected: string,
+    input: string,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderSimilarityResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
     // https://huggingface.co/docs/api-inference/detailed_parameters#sentence-similarity-task
     const params = {
       inputs: {
@@ -583,6 +594,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -592,6 +604,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(signal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
@@ -603,6 +616,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
         cached: response.cached,
       };
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
