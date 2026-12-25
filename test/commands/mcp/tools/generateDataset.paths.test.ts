@@ -48,9 +48,9 @@ windowsTest('saves a dataset through a Windows short directory name', async () =
   expect(result).toMatchObject({ isError: false });
   const [content] = result.content as { text: string }[];
   expect(JSON.parse(content.text).data.summary.outputPath).toBe(outputPath);
-  expect(yaml.load(fs.readFileSync(path.join(longDir, 'cases.yaml'), 'utf8'))).toEqual({
-    tests: [{ vars: { topic: 'gardening' } }],
-  });
+  expect(yaml.load(fs.readFileSync(path.join(longDir, 'cases.yaml'), 'utf8'))).toEqual([
+    { vars: { topic: 'gardening' } },
+  ]);
 });
 
 windowsTest('checks the base directory against the expanded dataset path', () => {

@@ -83,9 +83,11 @@ it('appends generated assertions to defaultTest with --write', async () => {
   });
 });
 
-it('wraps generated variables as tests in a separate YAML file', async () => {
+it('writes generated tests as a bare list in a separate YAML file', async () => {
   await run('dataset', '-c', configPath, '-o', outputPath);
-  expect(readYaml(outputPath)).toEqual({ tests });
+  // Referenced from a config as `tests: - file://generated.yaml`, the file must
+  // contain the list itself (like CSV), not a `{ tests: [...] }` wrapper.
+  expect(readYaml(outputPath)).toEqual(tests);
   expect(readYaml(configPath)).toEqual(config);
 });
 

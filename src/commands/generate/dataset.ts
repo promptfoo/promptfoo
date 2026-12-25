@@ -73,8 +73,11 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     // Should the output be written as a YAML or CSV?
     if (options.output.endsWith('.csv')) {
       await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
-    } else if (options.output.endsWith('.yaml')) {
-      await fs.writeFile(options.output, yamlString);
+    } else if (options.output.endsWith('.yaml') || options.output.endsWith('.yml')) {
+      // A file referenced from `tests:` (e.g. `- file://tests.yaml`) must contain
+      // the list of test cases itself, like the CSV output. The `{ tests: [...] }`
+      // wrapper is only for copying into a config / `--write`.
+      await fs.writeFile(options.output, yaml.dump(configAddition.tests));
     } else {
       throw new Error(`Unsupported output file type: ${options.output}`);
     }
