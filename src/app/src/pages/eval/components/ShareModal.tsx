@@ -31,7 +31,7 @@ const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
   const [copied, setCopied] = useState(false);
   const [showNeedsSignup, setShowNeedsSignup] = useState(false);
   const [shareUrl, setShareUrl] = useState<string>('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(evalId ? null : 'Missing evaluation ID');
 
   const generateShareUrl = useEffectEvent((id: string) => onShare(id));
 
@@ -43,7 +43,9 @@ const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
     const handleShare = async () => {
       let message = 'Failed to check share domain';
       try {
-        const response = await callApi(`/results/share/check-domain?id=${evalId}`);
+        const response = await callApi(
+          `/results/share/check-domain?id=${encodeURIComponent(evalId)}`,
+        );
         const data = (await response.json()) as {
           domain: string;
           isCloudEnabled: boolean;
@@ -57,7 +59,12 @@ const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
           setError(data.error || message);
           return;
         }
-        if (data.domain.includes('promptfoo.app') && !data.isCloudEnabled) {
+        const base = data.domain.includes('://') ? data.domain : `https://${data.domain}`;
+        const { hostname } = new URL(base);
+        if (
+          !data.isCloudEnabled &&
+          (hostname === 'promptfoo.app' || hostname.endsWith('.promptfoo.app'))
+        ) {
           setShowNeedsSignup(true);
           return;
         }
@@ -65,7 +72,11 @@ const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
         message = 'Failed to generate share URL';
         const url = await generateShareUrl(evalId);
         if (active) {
-          setShareUrl(url);
+          if (typeof url === 'string' && url.trim()) {
+            setShareUrl(url);
+          } else {
+            setError(message);
+          }
         }
       } catch (error) {
         if (active) {
@@ -86,10 +97,6 @@ const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
       inputRef.current.select();
       setCopied(document.execCommand?.('copy') === true);
     }
-  };
-
-  const handleConfirm = async () => {
-    window.open('https://www.promptfoo.app', '_blank');
   };
 
   if (error) {
@@ -136,7 +143,13 @@ const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
               <Button onClick={onClose} variant="outline">
                 Close
               </Button>
-              <Button onClick={handleConfirm}>Take me there</Button>
+              <Button
+                onClick={() =>
+                  window.open('https://www.promptfoo.app', '_blank', 'noopener,noreferrer')
+                }
+              >
+                Take me there
+              </Button>
             </DialogFooter>
           </>
         ) : shareUrl ? (

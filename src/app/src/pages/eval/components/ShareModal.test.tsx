@@ -31,6 +31,23 @@ describe('ShareModal', () => {
     );
   });
 
+  it('checks the exact evaluation ID and allows a custom share host', async () => {
+    const id = 'eval&other#copy';
+    const link = 'https://team.example/promptfoo.app';
+    mockCallApi.mockResolvedValueOnce(Response.json({ domain: link, isCloudEnabled: false }));
+    mockOnShare.mockResolvedValueOnce(link);
+    render(<ShareModal {...defaultProps} evalId={id} />);
+    expect(await screen.findByDisplayValue(link)).toBeInTheDocument();
+    expect(mockCallApi).toHaveBeenCalledWith('/results/share/check-domain?id=eval%26other%23copy');
+    expect(mockOnShare).toHaveBeenCalledWith(id);
+  });
+
+  it('shows an error instead of waiting indefinitely for an empty link', async () => {
+    mockOnShare.mockResolvedValueOnce('');
+    render(<ShareModal {...defaultProps} />);
+    expect(await screen.findByText('Failed to generate share URL')).toBeInTheDocument();
+  });
+
   it.each(['success', 'error'])(
     'keeps the current evaluation link when the previous request finishes with %s',
     async (outcome) => {

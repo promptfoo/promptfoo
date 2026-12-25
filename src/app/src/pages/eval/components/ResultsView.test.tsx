@@ -173,7 +173,7 @@ it('requires login before sharing publicly without a cloud account', async () =>
   expect(await screen.findByText(/logged in to your Promptfoo cloud account/)).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: 'Take me there' }));
   expect(shareRequests()).toEqual([check('current')]);
-  expect(open).toHaveBeenCalledWith('https://www.promptfoo.app', '_blank');
+  expect(open).toHaveBeenCalledWith('https://www.promptfoo.app', '_blank', 'noopener,noreferrer');
 });
 
 it('can reopen Share after closing it before sharing', async () => {
