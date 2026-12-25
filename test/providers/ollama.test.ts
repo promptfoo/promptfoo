@@ -83,6 +83,48 @@ describe.each([
     text: (content: unknown, thinking?: unknown) => ({ message: { content, thinking } }),
   },
 ])('Ollama /api/$endpoint', ({ id, canonical, endpoint, operation, cacheRead, Provider, text }) => {
+  it('overrides generation settings per prompt without changing the endpoint or the next call', async () => {
+    const config = { temperature: 0.8, num_predict: 64, think: true };
+    const env = {
+      OLLAMA_BASE_URL: host,
+      OLLAMA_API_KEY: 'ollama-key',
+      OPENAI_API_KEY: 'other-key',
+    };
+    const provider = new Provider(model, { config, env });
+    stream({ ...text('first'), done: true });
+    const context = {
+      vars: {},
+      prompt: {
+        raw: 'question',
+        label: 'question',
+        config: {
+          num_predict: 3,
+          think: false,
+          format: 'json',
+          suffix: ' trailing text',
+          apiBaseUrl: 'https://ignored.example',
+        },
+      },
+    };
+    await provider.callApi('question', context);
+    expect(request().url).toBe(host + '/api/' + endpoint);
+    expect(request().headers.get('authorization')).toBe('Bearer ollama-key');
+    const body = await request().json();
+    expect(body).toMatchObject({
+      options: { temperature: 0.8, num_predict: 3 },
+      think: false,
+      format: 'json',
+    });
+    expect(body).not.toHaveProperty('suffix');
+    stream({ ...text('second'), done: true });
+    await provider.callApi('question');
+    expect(await request().json()).toMatchObject({
+      options: { temperature: 0.8, num_predict: 64 },
+      think: true,
+    });
+    expect(provider.config).toEqual(config);
+  });
+
   it('uses terminal usage after mixed frames and distinguishes a KV hit from a replay', async () => {
     const provider = await loadApiProvider(id);
     stream(
@@ -580,4 +622,20 @@ describe('Ollama embeddings', () => {
     const result = await new OllamaEmbeddingProvider('all-minilm').callEmbeddingApi('hi');
     expect(result.error).toContain('No embedding found');
   });
+});
+
+it('preserves the provider fill-in-the-middle suffix and sends no ambient OpenAI key on failure', async () => {
+  reply({ error: 'fixture failure' }, { status: 400 });
+  const provider = new OllamaCompletionProvider(model, {
+    config: { suffix: 'end' },
+    env: { OPENAI_API_KEY: 'other-key', OLLAMA_BASE_URL: host },
+  });
+  const result = await provider.callApi('question', {
+    vars: {},
+    prompt: { raw: 'question', label: 'question', config: { suffix: 'ignored' } },
+  });
+  expect(result.error).toBeTruthy();
+  expect(request().url).toBe(host + '/api/generate');
+  expect(request().headers.has('authorization')).toBe(false);
+  expect(await request().json()).toMatchObject({ suffix: 'end' });
 });
