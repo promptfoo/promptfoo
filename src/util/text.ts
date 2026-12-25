@@ -23,3 +23,23 @@ export function ellipsize(str: string, maxLen: number): string {
 export function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/**
+ * Full stop characters stripped from the end of a word before scorers match words:
+ * ASCII, ideographic (CJK) and fullwidth.
+ */
+const TRAILING_FULL_STOPS = '.。．';
+
+/**
+ * Strips trailing full stops from a single word, in every form listed in
+ * {@link TRAILING_FULL_STOPS}, so that scorers which match whole words are not thrown off by the
+ * punctuation that ends a sentence. Returns an empty string for a word that is nothing but full
+ * stops; callers decide whether to keep such a word.
+ */
+export function stripTrailingFullStops(word: string): string {
+  let end = word.length;
+  while (end > 0 && TRAILING_FULL_STOPS.includes(word[end - 1])) {
+    end--;
+  }
+  return word.slice(0, end);
+}

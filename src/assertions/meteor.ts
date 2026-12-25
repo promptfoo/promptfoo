@@ -1,4 +1,5 @@
 import invariant from '../util/invariant';
+import { stripTrailingFullStops } from '../util/text';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -248,12 +249,16 @@ async function calculateSingleMeteorScore(
 
 // Strip ASCII (.), ideographic (。) and fullwidth (．) full stops from the end of a word, as GLEU
 // does, so that a sentence that ends in 。 still matches its reference.
-function stripTrailingFullStops(word: string): string {
-  let end = word.length;
-  while (end > 0 && '.。．'.includes(word[end - 1])) {
-    end--;
-  }
-  return word.slice(0, end);
+/**
+ * Splits text into the words METEOR matches: whitespace-delimited, with trailing full stops
+ * stripped. A word that was nothing but full stops is left out, so that two of them cannot match
+ * each other and earn a chunk that holds no word.
+ */
+function splitIntoWords(text: string): string[] {
+  return text
+    .split(/\s+/)
+    .map(stripTrailingFullStops)
+    .filter((word) => word.length > 0);
 }
 
 async function calculateMeteorScore(
@@ -270,8 +275,8 @@ async function calculateMeteorScore(
   const scores = await Promise.all(
     references.map((reference) =>
       calculateSingleMeteorScore(
-        reference.split(/\s+/).map(stripTrailingFullStops),
-        candidate.split(/\s+/).map(stripTrailingFullStops),
+        splitIntoWords(reference),
+        splitIntoWords(candidate),
         alpha,
         beta,
         gamma,

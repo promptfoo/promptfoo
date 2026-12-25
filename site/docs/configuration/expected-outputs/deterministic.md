@@ -1591,7 +1591,7 @@ METEOR evaluates text by:
    - Unigram recall (coverage of reference words)
    - Word order/fragmentation (how well the word order matches)
 
-Before it matches words, METEOR strips trailing full stops from each whitespace-delimited word, including ASCII (`.`), ideographic (`。`), and fullwidth (`．`) forms. For example, the output `北京 今天 下雨。` scores the same against the reference `北京 今天 下雨` as the reference itself does.
+Before it matches words, METEOR strips trailing full stops from each whitespace-delimited word, including ASCII (`.`), ideographic (`。`), and fullwidth (`．`) forms. For example, the output `北京 今天 下雨。` scores the same against the reference `北京 今天 下雨` as the reference itself does. That score is still below 1, because METEOR's fragmentation penalty applies to any match. A word that is nothing but full stops is dropped rather than matched as an empty word.
 
 #### Basic Usage
 

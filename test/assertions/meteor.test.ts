@@ -127,6 +127,15 @@ describe('METEOR matching', () => {
     expect((await score('北京。今天下雨', '北京今天下雨')).score).toBe(0);
   });
 
+  it('does not match two words that were nothing but full stops', async () => {
+    // Stripping leaves an empty word behind; two of them must not match each other and earn a
+    // chunk, so a lone full stop scores like the word on its own.
+    const oneWord = (await score('北京', '北京')).score;
+
+    expect((await score('北京 。', '北京 ．')).score).toBeCloseTo(oneWord, 12);
+    expect((await score('北京 .', '北京 。')).score).toBeCloseTo(oneWord, 12);
+  });
+
   it('inverts the computed score and threshold result', async () => {
     const result = await score('cat dog', 'cat dog bird', { inverse: true, threshold: 0.7 });
 
