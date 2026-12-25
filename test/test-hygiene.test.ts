@@ -81,6 +81,12 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'E2E coverage requires an API key and optional Codex SDK dependency',
   },
   {
+    file: 'providers/acp.e2e.test.ts',
+    kind: 'skip',
+    linePattern: /hasAgent && hasSdk \? describe : describe\.skip/,
+    reason: 'E2E coverage requires ACP agent binary and optional SDK dependency',
+  },
+  {
     file: 'smoke/regression-0120.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!isGoAvailable\(\)\)\('loads and executes Go provider'/,
