@@ -177,28 +177,35 @@ it('sends a prompt to its new session, accounts for tokens, and deletes the sess
 });
 
 it('polls /api/model until the selected model appears in a cold Location', async () => {
-  const workingDir = tempDirectory();
-  http.modelList
-    .mockReturnValueOnce([])
-    .mockReturnValueOnce([{ id: 'other-model', providerID: 'openai' }])
-    .mockReturnValue([{ id: 'reviewer', providerID: 'openai' }]);
+  vi.useFakeTimers();
+  try {
+    const workingDir = tempDirectory();
+    http.modelList
+      .mockReturnValueOnce([])
+      .mockReturnValueOnce([{ id: 'other-model', providerID: 'openai' }])
+      .mockReturnValue([{ id: 'reviewer', providerID: 'openai' }]);
 
-  const result = await provider({
-    working_dir: workingDir,
-    provider_id: 'openai',
-    model: 'reviewer',
-  }).callApi('hello');
+    const resultPromise = provider({
+      working_dir: workingDir,
+      provider_id: 'openai',
+      model: 'reviewer',
+    }).callApi('hello');
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await resultPromise;
 
-  expect(result).toMatchObject({ output: 'ok', sessionId: 'session-1' });
-  expect(http.modelList.mock.calls.length).toBeGreaterThanOrEqual(3);
-  expect(http.requests[0].url.pathname).toBe('/api/model');
-  expect(http.requests[0].url.searchParams.get('location[directory]')).toBe(workingDir);
-  expect(http.create).toHaveBeenCalledOnce();
-  expect(http.create.mock.calls[0][0].body).toMatchObject({
-    model: { id: 'reviewer', providerID: 'openai' },
-    location: { directory: workingDir },
-  });
-  expect(http.requests.some(({ url }) => !url.pathname.startsWith('/api/'))).toBe(false);
+    expect(result).toMatchObject({ output: 'ok', sessionId: 'session-1' });
+    expect(http.modelList.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(http.requests[0].url.pathname).toBe('/api/model');
+    expect(http.requests[0].url.searchParams.get('location[directory]')).toBe(workingDir);
+    expect(http.create).toHaveBeenCalledOnce();
+    expect(http.create.mock.calls[0][0].body).toMatchObject({
+      model: { id: 'reviewer', providerID: 'openai' },
+      location: { directory: workingDir },
+    });
+    expect(http.requests.some(({ url }) => !url.pathname.startsWith('/api/'))).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('builds output, usage, and cost from v2 projected messages after waiting', async () => {
@@ -366,6 +373,22 @@ it.each([
   },
 );
 
+it('forwards model and agent settings when resuming a v2 session', async () => {
+  const result = await provider({
+    baseUrl,
+    session_id: 'resume',
+    provider_id: 'openai',
+    model: 'reviewer',
+    agent: 'build',
+  }).callApi('hello');
+  expect(result.output).toBe('ok');
+  expect(http.prompt.mock.calls[0][0].body).toMatchObject({
+    prompt: { text: 'hello' },
+    model: { providerID: 'openai', modelID: 'reviewer' },
+    agent: 'build',
+  });
+});
+
 it('does not fall back to a package root when public client exports are missing', async () => {
   unavailable.add(sdkV2);
   unavailable.add(sdkV1);
@@ -399,7 +422,7 @@ it('resumes remotely with deny-by-default tools and keeps local credentials priv
   expect(body.prompt).toEqual({ text: 'hello' });
   expect(body.tools).toEqual({ '*': false });
   for (const { url, headers } of http.requests) {
-    expect(url.href.startsWith(baseUrl)).toBe(true);
+    expect(url.origin).toBe(new URL(baseUrl).origin);
     expect(url.search).toBe('');
     expect(headers.has('authorization')).toBe(false);
   }
@@ -772,6 +795,29 @@ describe('skill attribution', () => {
     expect(result.metadata?.skillCalls).toEqual([
       { name: 'final', input: { id: 'final' }, source: 'tool' },
     ]);
+  });
+
+  it('does not borrow an earlier assistant answer when the admitted turn has none', async () => {
+    http.history.mockReturnValue([
+      { id: 'old-user', type: 'user', text: 'old', time: { created: 1 } },
+      {
+        id: 'old-answer',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [
+          { type: 'text', text: 'old answer' },
+          {
+            type: 'tool',
+            name: 'skill',
+            state: { status: 'completed', input: { id: 'old' }, metadata: { name: 'old' } },
+          },
+        ],
+      },
+      { id: 'user', type: 'user', text: 'hello', time: { created: 3 } },
+    ]);
+    const result = await provider({ tools: { skill: true } }).callApi('hello');
+    expect(result.error).toMatch(/did not include an assistant response/);
+    expect(result.output).toBeUndefined();
   });
 
   it('surfaces history read errors because v2 responses come from message history', async () => {
