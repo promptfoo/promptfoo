@@ -8,6 +8,7 @@ import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { sanitizeScriptContext } from './scriptContext';
+import { shouldBustProviderCache } from './shared';
 
 import type {
   ApiProvider,
@@ -94,7 +95,12 @@ export class ScriptCompletionProvider implements ApiProvider {
     );
     const optionsJson = safeJsonStringify(this.options || {}) as string;
     let cacheKey: string | undefined;
-    if (isCacheEnabled() && fileHashes.length && !usesCustomSerialization) {
+    if (
+      fileHashes.length &&
+      !usesCustomSerialization &&
+      isCacheEnabled() &&
+      !shouldBustProviderCache(context)
+    ) {
       const inputs = [this.scriptPath, prompt, optionsJson, cacheableVars(vars)];
       if (!hasSensitiveCacheValue(inputs)) {
         const digest = crypto
@@ -105,19 +111,14 @@ export class ScriptCompletionProvider implements ApiProvider {
       }
     }
 
-    let cachedResult;
-    if (cacheKey !== undefined && isCacheEnabled()) {
+    if (cacheKey !== undefined) {
       const cache = await getCache();
-      cachedResult = await cache.get(cacheKey);
+      const cachedResult = await cache.get(cacheKey);
 
       if (cachedResult) {
         logger.debug(`Returning cached result for script ${this.scriptPath}: ${cachedResult}`);
         return { ...JSON.parse(cachedResult as string), cached: true };
       }
-    } else if (fileHashes.length === 0 && isCacheEnabled()) {
-      logger.warn(
-        `Could not hash any files for command ${this.scriptPath}, caching will not be used`,
-      );
     }
 
     return new Promise<ProviderResponse>((resolve, reject) => {
