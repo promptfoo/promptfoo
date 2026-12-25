@@ -13,7 +13,6 @@ import {
   maybeLoadToolsFromExternalFile,
   renderVarsInObject,
 } from '../../util/index';
-import invariant from '../../util/invariant';
 import {
   isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
@@ -39,7 +38,7 @@ import {
   transformTools,
 } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
-import { AzureGenericProvider } from './generic';
+import { AzureGenericProvider, assertAzureAuthHeaders } from './generic';
 import { calculateAzureCost, isAzureReasoningModel } from './util';
 
 import type {
@@ -344,7 +343,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     await this.ensureInitialized(callApiOptions?.abortSignal);
-    invariant(this.authHeaders, 'auth headers are not initialized');
+    assertAzureAuthHeaders(this.authHeaders);
 
     if (!this.getApiBaseUrl()) {
       throw new Error('Azure API host must be set.');

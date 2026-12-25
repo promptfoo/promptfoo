@@ -1,8 +1,7 @@
 import { fetchWithCache } from '../../cache';
-import invariant from '../../util/invariant';
 import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
-import { AzureGenericProvider } from './generic';
+import { AzureGenericProvider, assertAzureAuthHeaders } from './generic';
 
 import type {
   CallApiContextParams,
@@ -24,7 +23,7 @@ export class AzureEmbeddingProvider extends AzureGenericProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
     await this.ensureInitialized();
-    invariant(this.authHeaders, 'auth headers are not initialized');
+    assertAzureAuthHeaders(this.authHeaders);
     if (!this.getApiBaseUrl()) {
       throw new Error('Azure API host must be set.');
     }

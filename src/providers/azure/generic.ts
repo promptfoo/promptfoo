@@ -5,14 +5,22 @@ import { resolveProviderEnv } from '../env';
 import { throwConfigurationError } from './util';
 import type { TokenCredential } from '@azure/identity';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  EnvOverrides,
   ProviderResponse,
 } from '../../types/index';
 import type { AzureCompletionOptions, AzureProviderOptions, AzureResponsesOptions } from './types';
+
+export function assertAzureAuthHeaders(
+  headers: Record<string, string> | undefined,
+): asserts headers is Record<string, string> {
+  if (!headers) {
+    throw new Error('Invariant failed: auth headers are not initialized');
+  }
+}
 
 export function resolveAzureEndpoint(env?: EnvOverrides) {
   const endpoint = resolveProviderEnv(env, [
