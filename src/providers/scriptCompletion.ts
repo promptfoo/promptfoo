@@ -7,7 +7,12 @@ import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
-import { isNonCredentialHeader, isSecretEnvVarName, looksLikeSecret } from '../util/sanitizer';
+import {
+  isNonCredentialHeader,
+  isSecretEnvVarName,
+  looksLikeSecret,
+  sanitizeUrl,
+} from '../util/sanitizer';
 import { sanitizeScriptContext } from './scriptContext';
 
 import type {
@@ -92,7 +97,9 @@ function containsSecret(value: unknown, fieldName?: string): boolean {
     return true;
   }
   if (typeof value === 'string') {
-    return looksLikeSecret(value);
+    // Include credentials embedded in URLs (userinfo, secret-named query or
+    // fragment parameters) that standalone secret patterns do not catch.
+    return looksLikeSecret(value) || sanitizeUrl(value) !== value;
   }
   if (Array.isArray(value)) {
     return value.some((item) => containsSecret(item));

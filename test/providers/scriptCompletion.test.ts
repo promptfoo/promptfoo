@@ -184,6 +184,9 @@ it.each([
   ['nested secret-named field', { profile: { password: 'hunter2' } }],
   ['secret-looking value', { reference: 'sk-123456789012345678901234567890' }],
   ['credential header', { headers: { Authorization: 'Bearer opaque' } }],
+  ['URL userinfo', { endpoint: 'https://user:pass@example.test/run' }],
+  ['URL secret query parameter', { endpoint: 'https://api.example.test/run?api_key=opaque' }],
+  ['URL secret fragment', { endpoint: 'https://api.example.test/run#access_token=opaque' }],
 ])('skips caching calls with a %s', async (_label, vars) => {
   const cache = enableCache();
   write('console.log("ran")');
@@ -197,6 +200,23 @@ it.each([
     output: 'ran',
   });
   expect(cache.size).toBe(0);
+});
+
+it('still caches calls with credential-free URL vars', async () => {
+  const cache = enableCache();
+  write('console.log("ran")');
+  const target = new ScriptCompletionProvider(script);
+  const promptContext = { raw: 'same prompt', label: 'same' };
+  const vars = { endpoint: 'https://api.example.test/v1/run?limit=10' };
+
+  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
+    output: 'ran',
+  });
+  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
+    output: 'ran',
+    cached: true,
+  });
+  expect(cache.size).toBe(1);
 });
 
 it('skips caching a command with no hashable file', async () => {
