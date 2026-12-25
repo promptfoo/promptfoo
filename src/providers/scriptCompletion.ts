@@ -7,6 +7,7 @@ import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { isNonCredentialHeader, isSecretEnvVarName, looksLikeSecret } from '../util/sanitizer';
 import { sanitizeScriptContext } from './scriptContext';
 
 import type {
@@ -50,6 +51,61 @@ export function getFileHashes(scriptParts: string[]): string[] {
   return fileHashes;
 }
 
+const EVAL_RUNTIME_VAR_KEYS = new Set(['__evalId', '__evalStepId', '__repeatIndex']);
+
+function getCacheableVars(vars: unknown): unknown {
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+    return vars;
+  }
+  return Object.fromEntries(
+    Object.entries(vars).filter(([key]) => !EVAL_RUNTIME_VAR_KEYS.has(key)),
+  );
+}
+
+function stableJsonStringify(value: unknown): string {
+  const sortKeys = (item: unknown): unknown => {
+    if (Array.isArray(item)) {
+      return item.map(sortKeys);
+    }
+    if (item && typeof item === 'object') {
+      return Object.fromEntries(
+        Object.keys(item)
+          .sort()
+          .map((key) => [key, sortKeys((item as Record<string, unknown>)[key])]),
+      );
+    }
+    return item;
+  };
+  return safeJsonStringify(sortKeys(value)) ?? '';
+}
+
+/**
+ * Secrets must never reach a persistent cache key, even hashed. Script vars are
+ * arbitrary user data, so skip caching when a field name or value looks like a
+ * credential.
+ */
+function containsSecret(value: unknown, fieldName?: string): boolean {
+  if (value === null || value === undefined || value === '') {
+    return false;
+  }
+  if (fieldName && isSecretEnvVarName(fieldName.replace(/-/g, '_'))) {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return looksLikeSecret(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsSecret(item));
+  }
+  if (typeof value === 'object') {
+    const isHeaders = fieldName?.toLowerCase() === 'headers';
+    return Object.entries(value).some(
+      ([key, nested]) => (isHeaders && !isNonCredentialHeader(key)) || containsSecret(nested, key),
+    );
+  }
+  return false;
+}
+
 export class ScriptCompletionProvider implements ApiProvider {
   constructor(
     private scriptPath: string,
@@ -73,12 +129,20 @@ export class ScriptCompletionProvider implements ApiProvider {
       context,
       '',
     );
+    const cacheableVars = getCacheableVars(vars);
+    const hasSecretVars = containsSecret(cacheableVars);
     const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization
+      fileHashes.length > 0 && !usesCustomSerialization && !hasSecretVars
         ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(
             this.options,
-          )}:${safeJsonStringify(vars)}`
+          )}:${crypto
+            .createHash('sha256')
+            .update(stableJsonStringify(cacheableVars ?? {}))
+            .digest('hex')}`
         : undefined;
+    if (cacheKey === undefined && hasSecretVars) {
+      logger.debug(`Skipping cache for script ${this.scriptPath} because vars contain secrets`);
+    }
 
     let cachedResult;
     if (cacheKey !== undefined && isCacheEnabled()) {

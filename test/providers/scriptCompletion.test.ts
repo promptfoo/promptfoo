@@ -124,6 +124,81 @@ it('separates cache entries by vars', async () => {
   expect(cache.size).toBe(2);
 });
 
+it('canonicalizes nested vars before building the cache key', async () => {
+  const cache = enableCache();
+  write(
+    'const { vars } = JSON.parse(process.argv[4]); console.log(`${vars.role}:${vars.profile.region}`)',
+  );
+  const target = new ScriptCompletionProvider(script);
+  const promptContext = { raw: 'same prompt', label: 'same' };
+
+  expect(
+    await target.callApi('same prompt', {
+      prompt: promptContext,
+      vars: { role: 'guest', profile: { region: 'us', tier: 'free' } },
+    }),
+  ).toEqual({ output: 'guest:us' });
+  expect(
+    await target.callApi('same prompt', {
+      prompt: promptContext,
+      vars: { profile: { tier: 'free', region: 'us' }, role: 'guest' },
+    }),
+  ).toEqual({ output: 'guest:us', cached: true });
+  expect(cache.size).toBe(1);
+  expect([...cache.keys()][0]).not.toContain('guest');
+});
+
+it('ignores evaluator runtime vars when building the cache key', async () => {
+  const cache = enableCache();
+  write('console.log(JSON.parse(process.argv[4]).vars.role)');
+  const target = new ScriptCompletionProvider(script);
+  const promptContext = { raw: 'same prompt', label: 'same' };
+
+  expect(
+    await target.callApi('same prompt', {
+      prompt: promptContext,
+      vars: {
+        role: 'guest',
+        __evalId: 'eval-1',
+        __evalStepId: 'test-0-prompt-0-repeat-0',
+        __repeatIndex: 0,
+      },
+    }),
+  ).toEqual({ output: 'guest' });
+  expect(
+    await target.callApi('same prompt', {
+      prompt: promptContext,
+      vars: {
+        role: 'guest',
+        __evalId: 'eval-2',
+        __evalStepId: 'test-3-prompt-0-repeat-1',
+        __repeatIndex: 1,
+      },
+    }),
+  ).toEqual({ output: 'guest', cached: true });
+  expect(cache.size).toBe(1);
+});
+
+it.each([
+  ['secret-named field', { apiKey: 'not-a-real-secret' }],
+  ['nested secret-named field', { profile: { password: 'hunter2' } }],
+  ['secret-looking value', { reference: 'sk-123456789012345678901234567890' }],
+  ['credential header', { headers: { Authorization: 'Bearer opaque' } }],
+])('skips caching calls with a %s', async (_label, vars) => {
+  const cache = enableCache();
+  write('console.log("ran")');
+  const target = new ScriptCompletionProvider(script);
+  const promptContext = { raw: 'same prompt', label: 'same' };
+
+  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
+    output: 'ran',
+  });
+  expect(await target.callApi('same prompt', { prompt: promptContext, vars })).toEqual({
+    output: 'ran',
+  });
+  expect(cache.size).toBe(0);
+});
+
 it('skips caching a command with no hashable file', async () => {
   const cache = enableCache();
   const target = new ScriptCompletionProvider('node -e "console.log(process.pid)"');
