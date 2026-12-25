@@ -449,12 +449,12 @@ export class GoogleAuthManager {
       scopes ?? googleAuthOptions?.scopes ?? 'https://www.googleapis.com/auth/cloud-platform';
 
     // GoogleAuth writes the domain and scopes into the options used to construct clients.
-    const clientOptions = { ...googleAuthOptions?.clientOptions };
-    if (googleAuthOptions?.universeDomain) {
-      // The SDK reads the snake_case alias first. Honor the top-level setting for both spellings.
-      delete clientOptions.universe_domain;
-      clientOptions.universeDomain = googleAuthOptions.universeDomain;
-    }
+    const { universeDomain } = googleAuthOptions ?? {};
+    const clientOptions = {
+      ...googleAuthOptions?.clientOptions,
+      // The SDK reads the snake_case alias first. Set both when the user supplied a domain.
+      ...(universeDomain && { universe_domain: universeDomain, universeDomain }),
+    };
     const authOptions: Partial<GoogleAuthOptions> = {
       ...googleAuthOptions,
       clientOptions,
