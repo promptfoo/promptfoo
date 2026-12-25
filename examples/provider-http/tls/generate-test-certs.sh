@@ -17,8 +17,11 @@ echo -e "${YELLOW}⚠️  WARNING: These certificates are for testing only!${NC}
 # Create certs directory
 mkdir -p certs
 cd certs
-work_dir=$(mktemp -d .certgen.XXXXXXXX)
-trap 'rm -rf -- "$work_dir"' EXIT
+cert_dir=$PWD
+work_dir=$(mktemp -d "$cert_dir/.certgen.XXXXXXXX")
+trap 'cd "$cert_dir" && rm -rf -- "$work_dir"' EXIT
+cd "$work_dir"
+umask 077
 
 # Certificate configuration
 DAYS_VALID=365
@@ -44,7 +47,7 @@ openssl genrsa -out server-key.pem $KEY_SIZE
 
 # Generate server certificate signing request
 echo -e "${GREEN}4. Generating server CSR...${NC}"
-cat >"$work_dir/server.cnf" <<EOF
+cat >server.cnf <<EOF
 [req]
 distinguished_name = req_distinguished_name
 req_extensions = v3_req
@@ -70,13 +73,13 @@ IP.1 = 127.0.0.1
 IP.2 = ::1
 EOF
 
-openssl req -new -key server-key.pem -out "$work_dir/server.csr" -config "$work_dir/server.cnf"
+openssl req -new -key server-key.pem -out server.csr -config server.cnf
 
 # Sign server certificate with CA
 echo -e "${GREEN}5. Signing server certificate with CA...${NC}"
-openssl x509 -req -in "$work_dir/server.csr" -CA ca-cert.pem -CAkey ca-key.pem \
-  -CAserial "$work_dir/ca.srl" -CAcreateserial -out server-cert.pem -days $DAYS_VALID \
-  -extensions v3_req -extfile "$work_dir/server.cnf"
+openssl x509 -req -in server.csr -CA ca-cert.pem -CAkey ca-key.pem \
+  -CAserial ca.srl -CAcreateserial -out server-cert.pem -days $DAYS_VALID \
+  -extensions v3_req -extfile server.cnf
 
 # Generate client private key
 echo -e "${GREEN}6. Generating client private key...${NC}"
@@ -84,13 +87,13 @@ openssl genrsa -out client-key.pem $KEY_SIZE
 
 # Generate client certificate signing request
 echo -e "${GREEN}7. Generating client CSR...${NC}"
-openssl req -new -key client-key.pem -out "$work_dir/client.csr" \
+openssl req -new -key client-key.pem -out client.csr \
   -subj "/C=$COUNTRY/ST=$STATE/L=$LOCALITY/O=$ORG/OU=$OU/CN=Test Client"
 
 # Sign client certificate with CA
 echo -e "${GREEN}8. Signing client certificate with CA...${NC}"
-openssl x509 -req -in "$work_dir/client.csr" -CA ca-cert.pem -CAkey ca-key.pem \
-  -CAserial "$work_dir/ca.srl" -out client-cert.pem -days $DAYS_VALID
+openssl x509 -req -in client.csr -CA ca-cert.pem -CAkey ca-key.pem \
+  -CAserial ca.srl -out client-cert.pem -days $DAYS_VALID
 
 # Generate PFX bundle from client cert and key
 echo -e "${GREEN}9. Creating PFX bundle...${NC}"
@@ -102,6 +105,10 @@ openssl pkcs12 -export -out client.pfx \
 echo -e "${GREEN}10. Creating encrypted client private key...${NC}"
 openssl rsa -aes256 -in client-key.pem -out client-key-encrypted.pem \
   -passout pass:testpassword
+
+# Leave existing fixtures intact if any OpenSSL generation step fails.
+mv {ca,client,server}-{key,cert}.pem client-key-encrypted.pem client.pfx "$cert_dir/"
+cd "$cert_dir"
 
 # Display certificate information
 echo -e "\n${GREEN}✅ Certificates generated successfully!${NC}"
