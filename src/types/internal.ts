@@ -1,5 +1,5 @@
 import type { EventSource } from './eventSource';
-import type { EvaluateOptions } from './index';
+import type { EvaluateOptions, VarValue } from './index';
 import type { TokenUsage } from './shared';
 
 /**
@@ -13,6 +13,11 @@ export type InternalEvaluateOptions = EvaluateOptions & {
   pauseSignal?: AbortSignal;
   /** CLI recovery reuses saved columns; this is neither configurable nor persisted. */
   restorePromptColumns?: boolean;
+  // Null means a replay whose saved evaluation has no matrix fingerprint.
+  expectedMatrixValuesFingerprint?: string | null;
   generationEventId?: string;
   generationTokenUsage?: TokenUsage;
+  matrixValuesFingerprintError?: string;
+  varValuesBasePath?: string;
+  varValuesFileCache?: Map<string, VarValue[]>;
 };

@@ -156,6 +156,18 @@ it('prioritizes exported metadata and explicit variables and restores runtime me
   });
 });
 
+it('discards untrusted matrix paths, filters and fingerprints from imports', async () => {
+  const data = sample();
+  data.runtimeOptions = {
+    cache: false,
+    configBasePath: 'local',
+    matrixValuesFingerprint: 'injected',
+    testFilter: { failing: 'private.json' },
+  };
+  expect(await importData(data)).toBe(0);
+  expect((await Eval.findById(data.evalId))?.runtimeOptions).toEqual({ cache: false });
+});
+
 it('falls back to the result timestamp when generating an ID from corrupt metadata', async () => {
   const data = sample();
   const info = vi.spyOn(logger, 'info');

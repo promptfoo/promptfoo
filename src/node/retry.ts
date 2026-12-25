@@ -15,7 +15,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { restoreTestPattern } from '../util/eval/filterTests';
+import { reapplyTestFilter, restoreTestPattern } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
@@ -71,12 +71,26 @@ async function resolveRetryConfigs(
     );
   }
 
-  const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
-  const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
-  const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
-    : await resolveConfigs(providerFilterOptions, originalEval.config);
-  await restoreTestPattern(configs.testSuite, filterPattern);
+  const { filterFirstN, filterPattern, testFilter, configBasePath } =
+    originalEval.runtimeOptions ?? {};
+  const filters = testFilter
+    ? providerFilterOptions
+    : { ...providerFilterOptions, filterFirstN, filterPattern };
+  const args = cmdObj.config ? { config: [cmdObj.config], ...filters } : providerFilterOptions;
+  const config = cmdObj.config
+    ? {}
+    : configBasePath
+      ? { ...originalEval.config, basePath: configBasePath }
+      : originalEval.config;
+  // Saved scenarios already reflect selection. With -c, reapply the original filter once.
+  const configs = testFilter
+    ? await resolveConfigs(args, config, 'Replay')
+    : await resolveConfigs(args, config);
+  if (testFilter) {
+    await reapplyTestFilter(configs.testSuite, testFilter, Boolean(cmdObj.config));
+  } else {
+    await restoreTestPattern(configs.testSuite, filterPattern);
+  }
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider
@@ -316,7 +330,12 @@ async function retryWithConfig(
   originalEval: Eval,
   errorResultIds: string[],
   cmdObj: RetryCommandOptions,
-  { testSuite, commandLineOptions, config }: Awaited<ReturnType<typeof resolveRetryConfigs>>,
+  {
+    basePath,
+    testSuite,
+    commandLineOptions,
+    config,
+  }: Awaited<ReturnType<typeof resolveRetryConfigs>>,
 ) {
   const evalId = originalEval.id;
 
@@ -354,10 +373,13 @@ async function retryWithConfig(
     delay: effectiveDelay,
     eventSource: 'cli',
     restorePromptColumns: !cmdObj.config,
+    ...getMatrixReplayOptions(originalEval, cmdObj, basePath),
     // Test indices include repetition and the saved range selection.
     repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
-    filterRange:
-      originalEval.runtimeOptions?.filterRange ?? originalEval.config.evaluateOptions?.filterRange,
+    filterRange: originalEval.runtimeOptions?.testFilter?.range
+      ? undefined
+      : (originalEval.runtimeOptions?.filterRange ??
+        originalEval.config.evaluateOptions?.filterRange),
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
   };
 
@@ -435,4 +457,27 @@ async function retryWithConfig(
     delete cliState._retryErrorResultIds;
     cliState.maxConcurrency = undefined;
   }
+}
+
+function getMatrixReplayOptions(
+  originalEval: Eval,
+  cmdObj: RetryCommandOptions,
+  resolvedBasePath: string,
+): Pick<
+  InternalEvaluateOptions,
+  'expectedMatrixValuesFingerprint' | 'matrixValuesFingerprintError' | 'varValuesBasePath'
+> {
+  const expectedFingerprint = originalEval.runtimeOptions?.matrixValuesFingerprint;
+  const varValuesBasePath = cmdObj.config
+    ? resolvedBasePath
+    : originalEval.runtimeOptions?.configBasePath || resolvedBasePath;
+  return {
+    expectedMatrixValuesFingerprint: expectedFingerprint ?? null,
+    ...(expectedFingerprint === undefined
+      ? {}
+      : {
+          matrixValuesFingerprintError: `The $values files used by evaluation ${originalEval.id} have changed. Restore the original files before retrying this evaluation. Existing ERROR results were preserved.`,
+        }),
+    varValuesBasePath: varValuesBasePath || process.cwd(),
+  };
 }

@@ -1,10 +1,14 @@
 import type {
+  AtomicTestCase,
   CompletedPrompt,
   EvalRuntimeOptions,
   EvaluateResult,
   TestSuite,
   UnifiedConfig,
+  VarValue,
 } from '../types/index';
+
+export type VarValuesFileCache = Map<string, VarValue[]>;
 
 export type EvaluationStoreResult = Pick<
   EvaluateResult,
@@ -60,6 +64,7 @@ export interface EvaluationStore<
   recordResultPersistenceFailure(result: EvaluateResult): void;
   save(): Promise<void>;
   saveResult(result: TResult): Promise<void>;
+  setMatrixValuesFingerprint?(fingerprint: string | undefined): void;
   setDurationMs(durationMs: number): void;
   setVars(vars: string[]): void;
   toEvaluateResult(result: TResult | EvaluateResult): EvaluateResult;
@@ -84,4 +89,18 @@ export interface EvaluatorRuntime<
     outputPath: string | string[] | undefined,
     options: EvaluatorResultWriterOptions,
   ): EvaluatorResultWriter[];
+  loadVarValuesFromFile?(
+    value: unknown,
+    name: string,
+    basePath: string,
+    cache: VarValuesFileCache,
+  ): VarValue[];
+  prepareVarValuesSnapshot?(
+    tests: AtomicTestCase[],
+    basePath: string,
+    cache: VarValuesFileCache,
+    defaultDisableVarExpansion: boolean,
+    expectedFingerprint?: string | null,
+    fingerprintError?: string,
+  ): string | undefined;
 }

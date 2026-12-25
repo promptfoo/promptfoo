@@ -302,7 +302,7 @@ export function maybeLoadConfigFromExternalFile(
 
       // Detect vars contexts: if we're processing a 'vars' key, switch to vars context
       // This preserves file:// glob patterns for test case expansion
-      const isVarsField = key === 'vars';
+      const isVarsField = key === 'vars' || key === '$values';
 
       const childContext = isAssertionValue ? 'assertion' : isVarsField ? 'vars' : context;
       const value = maybeLoadConfigFromExternalFile(config[key], childContext);

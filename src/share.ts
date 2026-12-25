@@ -23,7 +23,7 @@ import {
 } from './util/cloud';
 import { fetchWithProxy } from './util/fetch/index';
 import { createBlobInlineCache, inlineBlobRefsForShare } from './util/inlineBlobsForShare';
-import { sanitizeConfigForOutput } from './util/sanitizer';
+import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './util/sanitizer';
 
 import type Eval from './models/eval';
 import type EvalResult from './models/evalResult';
@@ -279,6 +279,7 @@ async function sendEvalRecord(
   const { oldResults: _oldResults, ...evalFields } = evalRecord;
   let evalData: Record<string, unknown> = {
     ...evalFields,
+    runtimeOptions: sanitizeRuntimeOptions(evalRecord.runtimeOptions),
     config: redactedConfig,
     prompts: evalRecord.prompts.map((prompt) =>
       stripPromptPaths(projectPrompt(prompt, stripFlags.shouldStripPromptText)),

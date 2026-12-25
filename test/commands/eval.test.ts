@@ -571,7 +571,11 @@ describe('config sources', () => {
 
 // Await the callback registered by doEval so a change finishes before assertions run.
 function observeWatch() {
-  const watcher = Object.assign(new EventEmitter(), { close: vi.fn(async () => {}) });
+  const watcher = Object.assign(new EventEmitter(), {
+    add: vi.fn(),
+    unwatch: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+  });
   const ready = createDeferred<void>();
   const watch = vi.spyOn(chokidar, 'watch').mockImplementation(() => {
     ready.resolve();
@@ -1677,3 +1681,76 @@ it.each([false, true])(
     }
   },
 );
+
+describe('file-backed matrix values', () => {
+  function matrixConfig(values: string) {
+    return file('matrix.yaml', {
+      ...base,
+      prompts: ['Hello {{name}}'],
+      tests: [{ vars: { name: { $values: 'file://' + values } } }, { vars: { name: 'excluded' } }],
+    });
+  }
+
+  it.each([true, false])(
+    'updates watched files when the new matrix exists (%s)',
+    async (exists) => {
+      const { watcher, paths, change } = observeWatch();
+      const first = file('first.yaml', ['first']);
+      const next = path.join(directory, 'next.yaml');
+      if (exists) {
+        file('next.yaml', ['next']);
+      }
+      const config = matrixConfig('first.yaml');
+      const output = path.join(directory, 'output.json');
+      const evaluate = vi.spyOn(evaluator, 'evaluate');
+      await run({ watch: true, config: [config], output: [output], filterFirstN: 1 });
+      expect(paths()).toContain(first);
+      expect(chokidar.watch).toHaveBeenCalledWith(
+        paths(),
+        expect.objectContaining({ ignoreInitial: true }),
+      );
+      watcher.emit('ready');
+      const error = vi.spyOn(logger, 'error');
+      await change(matrixConfig('next.yaml'));
+      expect(watcher.add).toHaveBeenCalledWith([next]);
+      expect(watcher.unwatch).toHaveBeenCalledWith([first]);
+      expect(evaluate).toHaveBeenCalledTimes(2);
+      if (!exists) {
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('$values'));
+        file('next.yaml', ['next']);
+        for (const listener of watcher.listeners('add')) {
+          await listener(next);
+        }
+        expect(evaluate).toHaveBeenCalledTimes(3);
+      }
+      expect(readJson(output).results.results).toMatchObject([
+        { response: { output: 'Hello next' } },
+      ]);
+    },
+  );
+
+  it('remembers the absolute base, filter and expansion when resuming a relative config', async () => {
+    file('names.yaml', ['Alice', 'Bob']);
+    const config = path.relative(process.cwd(), matrixConfig('names.yaml'));
+    const evaluate = vi.spyOn(evaluator, 'evaluate');
+    const original = await run({ config: [config], write: true, filterFirstN: 1 });
+    expect(evaluate.mock.lastCall?.[2]).toMatchObject({
+      varValuesBasePath: directory,
+      varValuesFileCache: expect.any(Map),
+    });
+    const stored = await Eval.findById(original.id);
+    expect(stored?.runtimeOptions).toMatchObject({
+      configBasePath: directory,
+      testFilter: { firstN: 1 },
+      matrixValuesFingerprint: expect.any(String),
+    });
+    expect(stored?.runtimeOptions).not.toHaveProperty('varValuesFileCache');
+    await run({ resume: original.id, config: [config], write: true });
+    expect(evaluate.mock.lastCall?.[0].tests).toHaveLength(1);
+    expect(evaluate.mock.lastCall?.[2]).toMatchObject({
+      expectedMatrixValuesFingerprint: stored?.runtimeOptions?.matrixValuesFingerprint,
+      matrixValuesFingerprintError: expect.stringContaining('The $values files used by evaluation'),
+      varValuesBasePath: directory,
+    });
+  });
+});

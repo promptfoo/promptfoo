@@ -18,6 +18,7 @@
 import logger from '../../logger';
 import { ResultFailureReason } from '../../types/index';
 import { deduplicateTestCases } from '../../util/comparison';
+import { sha256 } from '../../util/createHash';
 import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
 import { filterTestsByResults } from './filterTestsUtil';
@@ -380,5 +381,66 @@ export async function restoreTestPattern(testSuite: TestSuite, pattern?: string)
   if (!testSuite.tests.length) {
     // An implicit test could otherwise take the place of a missing error row.
     testSuite.scenarios ??= [];
+  }
+}
+
+export function deriveScenarioSampleSeed(seed: number, scenarioIndex: number): number {
+  const tupleSeed = `${seed}:${scenarioIndex}`;
+  let state = 2166136261;
+  for (let i = 0; i < tupleSeed.length; i++) {
+    state = Math.imul(state ^ tupleSeed.charCodeAt(i), 16777619);
+  }
+  return state >>> 0;
+}
+
+// Result filters can refer to mutable exports, including the same file used for output.
+export function historicalSelectionHash(suite: TestSuite): string {
+  const identity = (test: TestCase) => [
+    test.description,
+    test.vars,
+    test.metadata,
+    test.providers,
+    test.prompts,
+  ];
+  return sha256(
+    JSON.stringify([
+      suite.tests?.map(identity) ?? [],
+      suite.scenarios?.map((scenario) => scenario.tests.map(identity)) ?? [],
+    ]),
+  );
+}
+
+export async function reapplyTestFilter(
+  testSuite: TestSuite,
+  options: FilterOptions & { selectionHash?: string },
+  reloadScenarios = false,
+): Promise<void> {
+  testSuite.tests = await filterTests(testSuite, options);
+  if (!testSuite.tests.length) {
+    testSuite.scenarios ??= [];
+  }
+  const scenarios = reloadScenarios ? (testSuite.scenarios ?? []) : [];
+  for (const [scenarioIndex, scenario] of scenarios.entries()) {
+    if (typeof scenario !== 'object' || !Array.isArray(scenario.tests)) {
+      continue;
+    }
+    scenario.tests = await filterTests(
+      { ...scenario, providers: testSuite.providers, prompts: testSuite.prompts },
+      {
+        failing: options.failing,
+        firstN: options.firstN,
+        pattern: options.pattern,
+        sample: options.sample,
+        sampleSeed:
+          options.sampleSeed === undefined
+            ? undefined
+            : deriveScenarioSampleSeed(options.sampleSeed, scenarioIndex),
+      },
+    );
+  }
+  if (options.selectionHash && historicalSelectionHash(testSuite) !== options.selectionHash) {
+    throw new Error(
+      'The historical test selection changed. Restore the original results before replay.',
+    );
   }
 }
