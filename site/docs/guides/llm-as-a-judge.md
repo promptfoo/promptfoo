@@ -789,7 +789,11 @@ jq -r '[.results.results[]
   | [.[0].mode, (map(select(.agree)) | length), length] | @tsv' results.json
 ```
 
-Refine the rubric until agreement is >90% overall and for each failure type with enough examples.
+Refine the rubric until overall agreement is >90%. For each failure type, read the counts and
+agreement together rather than requiring >90% per type: 10 out of 10 still has a 72% Wilson 95% lower
+bound, and about 35 zero-miss examples are needed for that lower bound to exceed 90%. Focus rubric
+changes on failure modes where the judge consistently disagrees, and add examples for types with too
+few to judge.
 
 ### Step 5: Validate on the holdout set
 
