@@ -679,6 +679,29 @@ describe('completed and failed operations', () => {
 
   const uri = 'gs://test-bucket/out/sample%201.mp4';
   it.each([
+    ['base64', vertex, completed],
+    ['Vertex GCS', vertex, { done: true, response: { videos: [{ gcsUri: uri }] } }],
+    ['AI Studio', native, generatedSample(studio + '/files/clip:download?alt=media')],
+  ] as const)('keeps %s video inline for an in-memory eval', async (_, config, operation) => {
+    reply(pending);
+    reply(operation);
+    if (operation !== completed) {
+      http.mockResolvedValueOnce(new Response(bytes));
+    }
+    const result = await new GoogleVideoProvider(model, { config }).callApi('Draw', {
+      ...context(),
+      evaluationId: 'not-in-the-database',
+      evaluationPersisted: false,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('[Video: Draw]');
+    expect(result.video?.url).toBe('data:video/mp4;base64,AP9BgA==');
+    expect(result.video?.blobRef).toBeUndefined();
+    expect(result.metadata?.blobHash).toBeUndefined();
+    await expectNoAssets();
+  });
+
+  it.each([
     [
       'legacy sample',
       generatedSample(uri + '#X-Amz-Signature=abcd1234&view=preview'),
