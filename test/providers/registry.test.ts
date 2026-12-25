@@ -28,6 +28,7 @@ import {
 } from '../../src/providers/openai/routing';
 import { RETIRED_OPENAI_MODEL_IDS } from '../../src/providers/openai/util';
 import { getProviderFactories, mergeProviderEnv } from '../../src/providers/registry';
+import { RequestyProvider } from '../../src/providers/requesty';
 import { XAIResponsesProvider } from '../../src/providers/xai/responses';
 import { XAITextProvider } from '../../src/providers/xai/text';
 import { createResponseMessage } from '../factories/literalFixtures';
@@ -1181,6 +1182,12 @@ describe('Provider Registry', () => {
       ['meta:embedding:foo', 'does not expose'],
     ])('diagnoses invalid route %s', async (path, reason) => {
       await expect(loadApiProvider(path)).rejects.toThrow(reason);
+    });
+
+    it('should handle requesty provider correctly', async () => {
+      const provider = await loadApiProvider('requesty:openai/gpt-4o-mini');
+      expect(provider).toBeInstanceOf(RequestyProvider);
+      expect(provider.id()).toBe('requesty:openai/gpt-4o-mini');
     });
   });
 
