@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { runAssertion } from '../../src/assertions/index';
+import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { AssertionSchema } from '../../src/types/index';
 import { getLoadedFileMimeType, setLoadedFileMimeTypes } from '../../src/util/file';
 import { createMockProvider } from '../factories/provider';
 
@@ -19,6 +20,129 @@ describe('llm-rubric assertions', () => {
       providerResponse,
     });
   }
+
+  describe('binary grading', () => {
+    const invalid: [string, ProviderResponse][] = [
+      ['empty response', { output: '' }],
+      ['missing verdict', { output: { reason: 'unsure' } }],
+      ['positive score only', { output: { score: 0.95, reason: 'partial' } }],
+      ['zero score only', { output: { score: 0, reason: 'incorrect' } }],
+      ['null verdict with score', { output: { pass: null, score: 1, reason: 'null' } }],
+      ['string false', { output: { pass: 'false', reason: 'wrong' } }],
+      ['unrecognized verdict', { output: { pass: 'unexpected', reason: 'unclear' } }],
+      ['string true', { output: { pass: 'true', reason: 'correct' } }],
+      ['numeric verdict', { output: { pass: 0, reason: 'wrong' } }],
+      ['missing reason on failure', { output: { pass: false } }],
+      ['missing reason on success', { output: { pass: true } }],
+      ['empty reason', { output: { pass: false, reason: '' } }],
+      ['blank reason', { output: { pass: true, reason: '  ' } }],
+      ['numeric reason', { output: { pass: true, reason: 42 } }],
+      ['malformed JSON', { output: 'invalid' }],
+      ['trailing text', { output: '{"pass":false,"reason":"no"} end' }],
+      ['two objects', { output: '{"pass":true,"reason":"yes"}\n{"pass":false,"reason":"no"}' }],
+      ['extra field', { output: { pass: false, reason: 'no', field: 0 } }],
+      ['explicit score', { output: { pass: true, reason: 'partial', score: 0.95 } }],
+      ['array', { output: '[{"pass":false,"reason":"no"}]' }],
+      ['provider error', { error: 'grader unavailable' }],
+    ];
+
+    describe.each(['llm-rubric', 'not-llm-rubric'] as const)('%s', (type) => {
+      it.each([true, false])('grades an explicit %s verdict', async (pass) => {
+        const verdict = { pass, reason: 'evidence' };
+        const provider = createMockProvider({
+          response: { output: pass ? JSON.stringify(verdict) : verdict },
+        });
+        const assertion = AssertionSchema.parse({
+          type,
+          gradingMode: 'binary',
+          value: 'Names a bird',
+        });
+        const expected = type === 'llm-rubric' ? pass : !pass;
+        await expect(grade(assertion, provider)).resolves.toMatchObject({
+          pass: expected,
+          score: Number(expected),
+          reason: verdict.reason,
+        });
+        const prompt = provider.callApi.mock.calls[0][0];
+        expect(prompt).toContain('Names a bird');
+        expect(prompt).toContain('A robin');
+        expect(prompt).not.toContain('score');
+      });
+
+      it.each(invalid)('treats %s as a grader error', async (_, response) => {
+        const provider = createMockProvider({
+          response: { ...response, tokenUsage: { total: 14 } },
+        });
+        await expect(
+          grade({ type, gradingMode: 'binary', value: 'Names a bird' }, provider),
+        ).resolves.toMatchObject({
+          pass: false,
+          score: 0,
+          metadata: { graderError: true },
+          tokensUsed: { total: 14 },
+        });
+      });
+    });
+
+    it('does not let a threshold turn an explicit pass into a passing negative control', async () => {
+      const provider = createMockProvider({ response: { output: { pass: true, reason: 'bird' } } });
+      await expect(
+        grade(
+          { type: 'not-llm-rubric', value: 'Names a bird', gradingMode: 'binary', threshold: 2 },
+          provider,
+        ),
+      ).resolves.toMatchObject({ pass: false, score: 0 });
+    });
+
+    it('overrides a Codex score schema only for the binary call', async () => {
+      const provider = createMockProvider({
+        id: 'openai:codex-sdk',
+        config: { output_schema: { required: ['pass', 'score', 'reason'] } },
+        response: accepted,
+      });
+      provider.callApi.mockResolvedValueOnce({ output: { pass: true, reason: 'bird' } });
+      await grade({ type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' }, provider);
+      expect(provider.callApi.mock.calls[0][1]?.prompt?.config?.output_schema).toMatchObject({
+        required: ['pass', 'reason'],
+        additionalProperties: false,
+        properties: { pass: { type: 'boolean' }, reason: { type: 'string' } },
+      });
+      await expect(
+        grade({ type: 'llm-rubric', value: 'Names a bird' }, provider),
+      ).resolves.toMatchObject({ pass: true, score: 0.75 });
+      expect(provider.callApi.mock.calls[1][1]?.prompt?.config).toBeUndefined();
+      expect(provider.config.output_schema.required).toEqual(['pass', 'score', 'reason']);
+    });
+
+    it('validates the verdict even with a custom grading prompt', async () => {
+      const provider = createMockProvider({ response: { output: '{"score":0}' } });
+      const result = await grade(
+        {
+          type: 'not-llm-rubric',
+          gradingMode: 'binary',
+          rubricPrompt: 'Check {{output}}',
+        },
+        provider,
+      );
+      expect(provider.callApi.mock.calls[0][0]).toBe('Check A robin');
+      expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+    });
+
+    it('keeps an independent failure when the binary rubric passes', async () => {
+      const provider = createMockProvider({ response: { output: { pass: true, reason: 'bird' } } });
+      const result = await runAssertions({
+        test: {
+          assert: [
+            { type: 'equals', value: 'A wren' },
+            { type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird', provider },
+          ],
+        },
+        providerResponse: { output: 'A robin' },
+      });
+      expect(result.pass).toBe(false);
+      expect(result.componentResults?.map((check) => check.pass)).toEqual([false, true]);
+    });
+  });
 
   it('sends the rendered rubric and output to the grader and preserves the template for display', async () => {
     const provider = createMockProvider({ response: accepted });
