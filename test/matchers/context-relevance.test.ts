@@ -38,6 +38,27 @@ describe('matchesContextRelevance', () => {
     });
   });
 
+  it('counts each sentence of Chinese and Japanese prose as a context unit', async () => {
+    // Without a space after 。 the whole paragraph used to be one unit, so quoting any
+    // sentence of it scored 1.0.
+    await expect(
+      grade('巴黎是法国的首都。法国在欧洲。比萨饼来自意大利。', '巴黎是法国的首都。'),
+    ).resolves.toMatchObject({
+      score: expect.closeTo(1 / 3, 6),
+      pass: false,
+      metadata: { totalContextUnits: 3, relevantSentenceCount: 1 },
+    });
+    await expect(
+      grade(
+        'パリはフランスの首都です。フランスはヨーロッパにあります。',
+        'パリはフランスの首都です。',
+      ),
+    ).resolves.toMatchObject({
+      score: 0.5,
+      metadata: { totalContextUnits: 2, relevantSentenceCount: 1 },
+    });
+  });
+
   it('ignores stranded inline list markers even when the numbers occur in the context (#9767)', async () => {
     const result = await grade(
       'Opened in 1981. Closed in 1992. Now vacant.',

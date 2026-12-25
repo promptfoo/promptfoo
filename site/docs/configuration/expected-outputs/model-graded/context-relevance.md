@@ -97,7 +97,7 @@ assert:
 ## Limitations
 
 - Only identifies minimum sufficient content
-- A single-paragraph (prose) context string is split into sentences on `.`/`!`/`?` boundaries; a context with two or more non-empty lines, or an array of chunks, is treated as already segmented and split by line/chunk. Sentence splitting is a lightweight heuristic that does not handle every abbreviation or decimal edge case — provide an array of chunks for the most precise denominator.
+- A single-paragraph (prose) context string is split into sentences on `.`/`!`/`?` boundaries (and on the full-width `。`/`！`/`？` that end Chinese and Japanese sentences); a context with two or more non-empty lines, or an array of chunks, is treated as already segmented and split by line/chunk. Sentence splitting is a lightweight heuristic that does not handle every abbreviation or decimal edge case — provide an array of chunks for the most precise denominator.
 - Score interpretation varies by use case
 
 ## Related metrics
