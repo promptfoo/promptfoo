@@ -4,7 +4,7 @@ import { getDefaultWebSearchProvider } from '../providers/defaults';
 import { hasWebSearchCapability } from '../providers/webSearchUtils';
 import { callProviderWithContext, getGradingProvider } from './providers';
 import { loadRubricPrompt, parseJsonGradingResponse, renderLlmRubricPrompt } from './rubric';
-import { graderFail, tryParse } from './shared';
+import { formatSanitizedProviderId, graderFail, tryParse } from './shared';
 
 import type {
   ApiProvider,
@@ -65,7 +65,7 @@ export async function matchesSearchRubric(
     providerCallContext,
   );
 
-  const providerId = searchProvider.id();
+  const providerId = formatSanitizedProviderId(searchProvider);
   const fail = (reason: string) => {
     const failure = graderFail(`Search rubric evaluation failed: ${reason}`, resp.tokenUsage);
     return { ...failure, assertion, metadata: { ...failure.metadata, searchProvider: providerId } };
