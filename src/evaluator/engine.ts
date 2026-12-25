@@ -1137,7 +1137,9 @@ function assignColumnRegisters(steps: RunEvalOptions[], shared: EvalRegisters) {
     columns[step.promptIdx] ??= { ...shared };
     step.registers = columns[step.promptIdx];
     step.registerHandoffs = sharedOnly;
-    if (step.test.options?.storeOutputAs && (step.test.providers || step.test.prompts)) {
+    // beforeEach can add storeOutputAs after routing has already selected the columns.
+    const mayStore = step.test.options?.storeOutputAs || step.testSuite?.extensions?.length;
+    if (mayStore && (step.test.providers || step.test.prompts)) {
       const row = filteredRows.get(step.testIdx) ?? [];
       row.push(step);
       filteredRows.set(step.testIdx, row);

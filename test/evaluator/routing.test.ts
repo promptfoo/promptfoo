@@ -1,14 +1,15 @@
 import { randomUUID } from 'crypto';
 
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { WebSocketProvider } from '../../src/providers/websocket';
-import { type TestSuite } from '../../src/types/index';
+import { type TestCase, type TestSuite } from '../../src/types/index';
 import { validateTestProviderReferences } from '../../src/util/validateTestProviderReferences';
 import { createPromptMetrics } from '../factories/eval';
 import {
@@ -398,6 +399,30 @@ describe('evaluator prompt and provider routing', () => {
       'draft',
       'finish B edit A draft',
     ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['edit A draft']);
+  });
+
+  it('hands off a filtered output when beforeEach enables storage after routing', async () => {
+    const hook = vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeEach: ({ test }: { test: TestCase }) => ({
+        test: { ...test, options: { storeOutputAs: 'text', ...test.options } },
+      }),
+    });
+    onTestFinished(() => hook.mockRestore());
+    const b = target('two', 'B');
+    await evaluateSuite({
+      extensions: ['file://custom.js:beforeEach'],
+      providers: [target('one', 'A'), b],
+      prompts: [toPrompt('{{input}}')],
+      tests: [
+        { providers: ['one'], vars: { input: 'draft' } },
+        {
+          providers: ['two'],
+          vars: { input: 'edit {{text}}' },
+          options: { storeOutputAs: 'edited' },
+        },
+      ],
+    });
     expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['edit A draft']);
   });
 
