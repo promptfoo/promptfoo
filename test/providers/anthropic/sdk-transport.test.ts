@@ -447,6 +447,64 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests[0].traceparent).toBe(traceparentOf(chatSpan!.spanContext()));
   });
 
+  it('reports an invalid API key without exposing any of its value', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected request'));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'private-fragment\nprivate-suffix', apiBaseUrl: 'http://127.0.0.1:12345' },
+    });
+    const { error } = await provider.callApi('ping');
+
+    expect(error).toMatch(/(?:authorization|x-api-key).*line break/i);
+    expect(error).not.toMatch(/private-fragment|private-suffix/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'honors the response retry policy when a non-streaming body times out (retry=%s)',
+    async (retry) => {
+      const reading = createDeferred<void>();
+      const body = new ReadableStream<Uint8Array>(
+        { pull: () => reading.resolve() },
+        { highWaterMark: 0 },
+      );
+      const headers = new Headers({ 'content-type': 'application/json' });
+      if (!retry) {
+        headers.set('x-should-retry', 'false');
+      }
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(body, { headers }))
+        .mockResolvedValue(Response.json(messagePayload('end_turn')));
+      const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'local-qa-key', apiBaseUrl: 'http://127.0.0.1:12345' },
+      });
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const pending = provider.callApi('ping');
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(Promise.race([reading.promise, pending])).resolves.toBeUndefined();
+        const [, options] = fetchSpy.mock.calls[0];
+        // The non-streaming request has a ten-minute deadline, even after HTTP 200.
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(options?.signal?.aborted).toBe(true);
+        await vi.runOnlyPendingTimersAsync();
+        if (retry) {
+          expect((await pending).output).toBe('pong');
+          expect(fetchSpy).toHaveBeenCalledTimes(2);
+        } else {
+          expect((await pending).error).toContain('Timed out reading the response body');
+          expect(fetchSpy).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await vi.runOnlyPendingTimersAsync();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('ends a silent stream after the configured idle timeout without retrying', async () => {
     const waiting = createDeferred<void>();
     const stream = new ReadableStream<Uint8Array>(
