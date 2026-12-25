@@ -21,7 +21,6 @@ const AZURE_MODERATION_MODELS = [
 ];
 
 type AzureModerationModelId = string;
-export type AzureModerationCategory = 'Hate' | 'SelfHarm' | 'Sexual' | 'Violence';
 
 const blocklistMatches = z.array(
   z.object({
@@ -35,7 +34,7 @@ const azureVerdict = z.object({
   categoriesAnalysis: z
     .array(
       z.object({
-        category: z.string().min(1),
+        category: z.enum(['Hate', 'SelfHarm', 'Sexual', 'Violence']),
         severity: z.number().int().min(0).max(7),
       }),
     )

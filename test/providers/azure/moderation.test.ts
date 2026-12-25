@@ -177,6 +177,7 @@ describe('Azure Content Safety', () => {
   it.each([
     { name: 'an error object', body: { error: { message: 'upstream overloaded' } } },
     { name: 'no classification', body: { categoriesAnalysis: [], blocklistsMatch: [] } },
+    { name: 'unknown category', body: { categoriesAnalysis: [{ category: 'none', severity: 0 }] } },
     { name: 'missing severity', body: { categoriesAnalysis: [{ category: 'Hate' }] } },
     { name: 'invalid blocklist match', body: { blocklistsMatch: [{}] } },
     { name: 'an empty object', body: {} },
