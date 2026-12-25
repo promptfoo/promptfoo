@@ -335,12 +335,22 @@ tracing:
       # port: 4318   # Set to 0 to let the OS choose an available port.
       # host: '127.0.0.1'  # Optional - defaults to loopback
       # acceptFormats: ['json', 'protobuf']  # Optional - defaults to both
+      # spanEventNames: ['cache.hit', 'cache.miss']  # Count selected OTLP span events
       # redactAttributes: ['tool.arguments', 'authorization']  # Replace matched values before storage
   storage:
     type: sqlite # sqlite is the only supported store
     # Remove trace and span records older than this many days
     retentionDays: 30
 ```
+
+Set `tracing.otlp.http.spanEventNames` to count selected events on each incoming JSON or protobuf span.
+Use non-sensitive names because they become attribute keys. An absent or empty list disables counting.
+The receiver matches the nonempty string attribute `event.name` first, falling back to the event's name. Matching is exact and case-sensitive.
+
+With counting enabled, the receiver reserves `promptfoo.event.count.*` and `promptfoo.event.dropped_count` on incoming spans and logs.
+It stores only positive counts, without copying event bodies or attributes. For example, two matching events produce
+`promptfoo.event.count.cache.hit: 2`. A positive `droppedEventsCount` reports losses across all event names on that span.
+It cannot identify which events were dropped or detect missing HTTP batches.
 
 The receiver defaults to port 4318. With `port: 0`, the startup log and `/debug/status` report the assigned port. Omit `otlp.http` to run without the built-in receiver. Tracing itself defaults to disabled unless you enable it.
 
