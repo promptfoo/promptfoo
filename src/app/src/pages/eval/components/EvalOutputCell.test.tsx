@@ -574,6 +574,52 @@ const blobUrl = '/api/blobs/' + hash;
 const imageSources = () => screen.getAllByRole('img').map((img) => img.getAttribute('src'));
 
 describe('media', () => {
+  it.each([
+    ['storageRef:/image/123456789abc.png', '\n', '/api/media/image/123456789abc.png'],
+    ['storageRef:/image/my file.png', '\n', '/api/media/image/my file.png'],
+    ['promptfoo://blob/' + 'a'.repeat(64), '\n', '/api/blobs/' + 'a'.repeat(64)],
+    ['promptfoo://blob/' + 'a'.repeat(64), ' ', '/api/blobs/' + 'a'.repeat(64)],
+  ])('keeps the message after media reference %s', (source, separator, expected) => {
+    renderCell({ text: source + separator + 'Assertion details' });
+    expect(imageSources()).toEqual([expected]);
+    expect(screen.getByText('Assertion details')).toBeInTheDocument();
+  });
+
+  it('uses a local data URL after leading whitespace', () => {
+    renderCell({ text: '\u00a0' + png });
+    expect(imageSources()).toEqual([png]);
+  });
+
+  it('deduplicates an embedded image and keeps the text on both sides', () => {
+    renderCell({
+      text: `Generated preview: ${png}\nAssertion details`,
+      images: [
+        { data: png, mimeType: 'image/png' },
+        { data: second, mimeType: 'image/png' },
+      ],
+    });
+    expect(imageSources()).toEqual([png, second]);
+    expect(screen.getByText(/Generated preview:/)).toHaveTextContent('Assertion details');
+  });
+
+  it('opens an embedded image beside the message and failed assertion', async () => {
+    renderCell({
+      text: png + '\n\nAssertion message with details',
+      pass: false,
+      score: 0,
+      failureReason: ResultFailureReason.ASSERT,
+      gradingResult: {
+        ...fail,
+        componentResults: [{ ...fail, assertion: { type: 'contains', value: 'river' } }],
+      },
+    });
+    expect(imageSources()).toEqual([png]);
+    expect(screen.getByText('Assertion message with details')).toBeInTheDocument();
+    expect(screen.getByText(fail.reason)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('img'));
+    expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute('src', png);
+  });
+
   it('keeps a mixed-MIME primary image and all distinct structured images in order during search', async () => {
     useTableStore.setState({ shouldHighlightSearchText: true });
     const text = 'data:application/octet-stream;base64,' + bytes;
