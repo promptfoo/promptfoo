@@ -10,6 +10,7 @@ import { isJavascriptFile } from '../util/fileExtensions';
 import { A2AProvider } from './a2a';
 import { createAbliterationProvider } from './abliteration';
 import { AI21ChatCompletionProvider } from './ai21';
+import { createAinestraProvider } from './ainestra';
 import { AlibabaChatCompletionProvider, AlibabaEmbeddingProvider } from './alibaba';
 import { AnthropicCompletionProvider } from './anthropic/completion';
 import { AnthropicMessagesProvider } from './anthropic/messages';
@@ -1459,6 +1460,7 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('openrouter:', () => createOpenRouterProvider),
   configuredProviderFactory('orcarouter:', () => createOrcaRouterProvider),
+  configuredProviderFactory('ainestra:', () => createAinestraProvider),
   {
     test: (providerPath: string) => providerPath.startsWith('package:'),
     create: async (

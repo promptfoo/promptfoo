@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+
+description: Compare multiple models through Ainestra Cloud with one API key
+
+prompts:
+  - 'In one concise sentence, explain why {{concept}} matters in distributed systems.'
+
+providers:
+  - ainestra:deepseek-v4-pro
+  - ainestra:claude-fable-5
+  - ainestra:gpt-5.6-sol
+
+tests:
+  - vars:
+      concept: idempotency keys
+    assert:
+      - type: icontains
+        value: duplicate
+  - vars:
+      concept: exponential backoff
+    assert:
+      - type: icontains
+        value: retry

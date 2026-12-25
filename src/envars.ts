@@ -259,6 +259,9 @@ type EnvVars = {
 
   AIML_API_KEY?: string;
 
+  // Ainestra Cloud
+  AINESTRA_API_KEY?: string;
+
   NOVITA_API_KEY?: string;
 
   // Anthropic
