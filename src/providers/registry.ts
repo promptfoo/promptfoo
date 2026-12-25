@@ -120,6 +120,7 @@ import { TransformersEmbeddingProvider, TransformersTextGenerationProvider } fro
 import { createTrueFoundryProvider } from './truefoundry';
 import { createVercelProvider } from './vercel';
 import { VoyageEmbeddingProvider } from './voyage';
+import { createVutoProvider } from './vuto';
 import { WatsonXChatProvider, WatsonXProvider } from './watsonx';
 import { WebhookProvider } from './webhook';
 import { WebSocketProvider } from './websocket';
@@ -1459,6 +1460,7 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('openrouter:', () => createOpenRouterProvider),
   configuredProviderFactory('orcarouter:', () => createOrcaRouterProvider),
+  configuredProviderFactory('vuto:', () => createVutoProvider),
   {
     test: (providerPath: string) => providerPath.startsWith('package:'),
     create: async (
