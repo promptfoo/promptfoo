@@ -88,7 +88,12 @@ export type EvalTableOutputPromptLocation = {
 /**
  * Get the status string for an output
  */
-function getOutputStatus(output: EvaluateTableRow['outputs'][0]): 'PASS' | 'FAIL' | 'ERROR' {
+function getOutputStatus(
+  output: EvaluateTableRow['outputs'][0],
+): 'PASS' | 'FAIL' | 'ERROR' | 'SKIPPED' {
+  if (output.failureReason === ResultFailureReason.SKIPPED) {
+    return 'SKIPPED';
+  }
   if (output.pass) {
     return 'PASS';
   }
@@ -389,7 +394,7 @@ export function tableRowToCsvValues(
       }
 
       const status = getOutputStatus(output);
-      const score = output.score?.toFixed(2) ?? '';
+      const score = status === 'SKIPPED' ? '' : (output.score?.toFixed(2) ?? '');
       const namedScores = formatNamedScores(output.namedScores);
       const namedScoreValues = namedScoreNames.map((name) =>
         formatNamedScoreValue(output.namedScores?.[name]),
@@ -501,7 +506,7 @@ export function escapeCsvFormula(value: string): string {
  *
  * Column structure per prompt:
  * - Output: Pure LLM output text (no pass/fail prefix)
- * - Status: PASS | FAIL | ERROR
+ * - Status: PASS | FAIL | ERROR | SKIPPED
  * - Score: Numeric score (e.g., "1.00")
  * - Named Scores: JSON object with per-assertion scores (e.g., {"clarity": 0.90, "accuracy": 0.85})
  * - Metric: <name>: One dedicated column per distinct per-row named score,

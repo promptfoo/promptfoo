@@ -632,6 +632,44 @@ function junit(xml: string) {
   new SaxesParser().write(xml).close();
   return new XMLParser({ ignoreAttributes: false }).parse(xml).testsuites;
 }
+it.each([true, false])(
+  'exports skips without a score or failure (include graded rows: %s)',
+  async (mixed) => {
+    const record = new Eval({});
+    await record.addPrompts([createCompletedPrompt('Prompt')]);
+    await add(record, {
+      success: false,
+      failureReason: ResultFailureReason.SKIPPED,
+      score: 0,
+      gradingResult: { skipped: true, pass: false, score: 0, reason: 'No reference' },
+    });
+    if (mixed) {
+      await add(record, { testIdx: 1 });
+      await add(record, {
+        testIdx: 2,
+        success: false,
+        failureReason: ResultFailureReason.ASSERT,
+        score: 0,
+      });
+    }
+    const suites = junit(await createJunitXml(record));
+    const totals = {
+      '@_tests': mixed ? '3' : '1',
+      '@_skipped': '1',
+      '@_failures': mixed ? '1' : '0',
+      '@_errors': '0',
+    };
+    expect(suites).toMatchObject(totals);
+    expect(suites.testsuite).toMatchObject(totals);
+    expect([suites.testsuite.testcase].flat()[0]).toHaveProperty('skipped');
+    expect(await artifact('csv', record)).toContain(',SKIPPED,,,No reference,');
+    const html = await artifact('html', record);
+    expect(html).toContain('>SKIPPED</span');
+    expect(html).toContain(mixed ? '>50.0%</p>' : '>0.0%</p>');
+    expect(html).not.toContain('SKIPPED 0.00');
+  },
+);
+
 it('writes compact JUnit verdicts, timings and failed assertion types while keeping raw content out of CI', async () => {
   const record = new Eval({ description: 'private-config' });
   const same = {

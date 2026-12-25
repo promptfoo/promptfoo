@@ -837,6 +837,76 @@ describe('evaluator execution control', () => {
     ],
   };
 
+  const mixedMaxScore: TestCase = {
+    vars: { topic: 'partial' },
+    assert: [
+      { type: 'max-score' },
+      {
+        type: 'javascript',
+        value: "output.startsWith('first') ? { skipped: true, reason: 'No reference' } : true",
+      },
+    ],
+  };
+
+  it('leaves completed skips alone when a deadline interrupts pending max-score rows', async () => {
+    const { target } = comparisonProviders();
+    const suite = { providers: [target], prompts, tests: [highest, mixedMaxScore] };
+    const record = await Eval.create({}, prompts);
+    const store = nodeEvaluatorRuntime.createEvaluationStore(record);
+    const save = store.saveResult.bind(store);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(store, 'saveResult').mockImplementationOnce(async (row) => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await save(row);
+    });
+    await evaluate(
+      suite,
+      record,
+      { maxConcurrency: 2, maxEvalTimeMs: 10_000 },
+      {
+        ...nodeEvaluatorRuntime,
+        createEvaluationStore: () => store,
+      },
+    );
+    const summary = await readSummary(record);
+    expect(summary.stats).toMatchObject({ successes: 1, failures: 1, errors: 1, skipped: 1 });
+    expect(summary.results.find((row) => row.testIdx === 1 && row.promptIdx === 0)).toMatchObject({
+      failureReason: ResultFailureReason.SKIPPED,
+      gradingResult: { skipped: true },
+    });
+    expect((await Eval.findById(record.id))?.prompts[0].metrics).toMatchObject({
+      testPassCount: 1,
+      testFailCount: 0,
+      testSkipCount: 1,
+      testErrorCount: 0,
+    });
+    expect((await resume(suite, record)).stats).toMatchObject({
+      successes: 2,
+      failures: 1,
+      errors: 0,
+      skipped: 1,
+    });
+  });
+
+  it('does not replay completed max-score grades when a candidate skipped', async () => {
+    const { target } = comparisonProviders();
+    const suite = { providers: [target], prompts, tests: [mixedMaxScore] };
+    const record = await Eval.create({}, prompts);
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    for (let i = 0; i < 2; i++) {
+      const summary = await resume(suite, record);
+      expect(summary.stats).toMatchObject({ successes: 1, failures: 0, skipped: 1 });
+      const winner = summary.results.find((row) => row.success);
+      expect(
+        winner?.gradingResult?.componentResults?.filter(
+          (item) => item.assertion?.type === 'max-score',
+        ),
+      ).toHaveLength(1);
+      expect((await Eval.findById(record.id))?.prompts[1].metrics?.assertPassCount).toBe(2);
+    }
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+  });
+
   async function vote(input: string) {
     const answers: string[] = JSON.parse(input);
     return { output: String(answers.findIndex((answer) => answer.startsWith('second '))) };

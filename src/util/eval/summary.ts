@@ -31,6 +31,7 @@ export interface EvalSummaryParams {
   tokenUsage: TokenUsage;
   /** Number of successful test cases */
   successes: number;
+  skipped?: number;
   /** Number of failed test cases */
   failures: number;
   /** Number of test cases with errors */
@@ -333,6 +334,7 @@ function formatResultLine(
 
 function getResultsLines({
   successes,
+  skipped,
   failures,
   errors,
   cacheHits,
@@ -340,7 +342,7 @@ function getResultsLines({
   maxConcurrency,
 }: Pick<
   EvalSummaryParams,
-  'successes' | 'failures' | 'errors' | 'cacheHits' | 'duration' | 'maxConcurrency'
+  'successes' | 'skipped' | 'failures' | 'errors' | 'cacheHits' | 'duration' | 'maxConcurrency'
 >) {
   const totalTests = successes + failures + errors;
   const errorLabel = errors === 1 ? 'error' : 'errors';
@@ -351,8 +353,17 @@ function getResultsLines({
     formatResultLine(successes, 'passed', successes > 0 ? '✓' : undefined, chalk.green, totalTests),
     formatResultLine(failures, 'failed', failures > 0 ? '✗' : undefined, chalk.red, totalTests),
     formatResultLine(errors, errorLabel, errors > 0 ? '✗' : undefined, chalk.red, totalTests),
+    ...(skipped ? [chalk.gray(`  ${skipped} skipped`)] : []),
     ...(cacheHits
-      ? [formatResultLine(cacheHits, 'cache hits', undefined, chalk.gray, totalTests)]
+      ? [
+          formatResultLine(
+            cacheHits,
+            'cache hits',
+            undefined,
+            chalk.gray,
+            totalTests + (skipped ?? 0),
+          ),
+        ]
       : []),
     chalk.gray(`Duration: ${formatDuration(duration)} (concurrency: ${maxConcurrency})`),
     '',

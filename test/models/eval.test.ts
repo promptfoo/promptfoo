@@ -267,6 +267,16 @@ describe('evaluator', () => {
       ]);
     });
 
+    it('counts skipped rows as tests without lowering the pass rate', async () => {
+      const evaluation = await Eval.create({}, []);
+      await evaluation.addPrompts([
+        createCompletedPrompt('First', {
+          metrics: createPromptMetrics({ testPassCount: 1, testSkipCount: 1 }),
+        }),
+      ]);
+      expect(await getEvalSummaries()).toMatchObject([{ numTests: 2, passRate: 100 }]);
+    });
+
     it('includes errors in the actual run count for pass rate and attack success rate', async () => {
       const evaluation = await Eval.create({ redteam: {} }, []);
       await evaluation.addPrompts([
