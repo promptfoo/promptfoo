@@ -499,6 +499,10 @@ type EnvVars = {
   // xAI
   XAI_API_KEY?: string;
 
+  // XiuAI
+  XIUAI_API_BASE_URL?: string;
+  XIUAI_API_KEY?: string;
+
   // QuiverAI
   QUIVERAI_API_KEY?: string;
 } & EnvOverrides;

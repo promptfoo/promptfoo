@@ -765,6 +765,14 @@ describe('Provider Registry', () => {
       ],
       ['fal:image:fal-ai/flux:v2', 'FalImageGenerationProvider', 'fal-ai/flux:v2'],
       ['fish-audio:tts:s3-pro', 'FishAudioTtsProvider', 's3-pro'],
+      [
+        'xiuai:deepseek-v4.1-flash-uncensored',
+        'XiuAiChatProvider',
+        'deepseek-v4.1-flash-uncensored',
+      ],
+      ['xiuai:chat:custom:model:v2', 'XiuAiChatProvider', 'custom:model:v2'],
+      ['xiuai:responses:gpt-6-luna', 'XiuAiResponsesProvider', 'gpt-6-luna'],
+      ['xiuai:messages:claude-sonnet-5', 'XiuAiAnthropicMessagesProvider', 'claude-sonnet-5'],
       ['anthropic:claude-2.1:custom', 'AnthropicCompletionProvider', 'claude-2.1:custom'],
     ])('preserves the model suffix and provider type for %s', async (path, type, modelName) => {
       const provider = await loadApiProvider(path, { options: { config: { apiKey: 'test-key' } } });
@@ -779,6 +787,17 @@ describe('Provider Registry', () => {
         await expect(loadApiProvider(path)).rejects.toThrow('Use fish-audio:tts:s3-pro');
       },
     );
+
+    it.each([
+      'xiuai:',
+      'xiuai:chat',
+      'xiuai:responses:',
+      'xiuai:messages:',
+      'xiuai:embedding:text-embedding-3-small',
+      'xiuai:image:flux',
+    ])('rejects malformed or unsupported XiuAI route %s', async (path) => {
+      await expect(loadApiProvider(path)).rejects.toThrow(/xiuai:<model>/);
+    });
 
     it('preserves the full Promptfoo-hosted model ID', async () => {
       const path = 'promptfoo:model:custom:model:v2';
