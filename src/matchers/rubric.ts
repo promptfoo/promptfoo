@@ -5,6 +5,7 @@ import { loadFromJavaScriptFile } from '../assertions/utils';
 import cliState from '../cliState';
 import { getEnvBool, getEnvInt } from '../envars';
 import logger from '../logger';
+import { BINARY_RUBRIC_INSTRUCTIONS } from '../prompts/grading';
 import { getDefaultProviders } from '../providers/defaults';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
@@ -648,28 +649,33 @@ function stringifyContentPart(part: unknown): string {
   return JSON.stringify(part) ?? String(part);
 }
 
-function appendMediaToChatPrompt(
-  renderedPrompt: string,
-  mediaParts: MultimodalPromptPart[],
-  format: MultimodalPromptFormat,
-): string {
-  let parsed: ChatMessageLike[] | undefined;
-  const trimmedPrompt = renderedPrompt.trim();
-  if (trimmedPrompt.startsWith('- role:')) {
+function parseStructuredPrompt(renderedPrompt: string): unknown {
+  const trimmed = renderedPrompt.trimStart();
+  if (trimmed.startsWith('- role:')) {
     try {
-      parsed = loadYaml(renderedPrompt) as ChatMessageLike[] | undefined;
+      return loadYaml(renderedPrompt);
     } catch (err) {
       throw new Error(
         `Chat Completion prompt is not a valid YAML string: ${err}\n\n${renderedPrompt}`,
       );
     }
-  } else {
+  }
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
-      parsed = JSON.parse(renderedPrompt);
+      return JSON.parse(renderedPrompt);
     } catch {
-      // Non-JSON prompts are still valid text prompts. Wrap them below.
+      // A text prompt may start with a bracket or brace.
     }
   }
+  return undefined;
+}
+
+function appendMediaToChatPrompt(
+  renderedPrompt: string,
+  mediaParts: MultimodalPromptPart[],
+  format: MultimodalPromptFormat,
+): string {
+  const parsed = parseStructuredPrompt(renderedPrompt);
   if (isChatMessageArray(parsed)) {
     const messages = parsed.map((message) => ({ ...message }));
     const userMessageIndex = messages.map((message) => message.role).lastIndexOf('user');
@@ -870,8 +876,125 @@ function deriveVerdictFromGrader(
   return { pass, score };
 }
 
+function parseBinaryRubricVerdict(output: unknown): { pass: boolean; reason: string } | undefined {
+  if (typeof output === 'string') {
+    try {
+      output = JSON.parse(output);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!output || typeof output !== 'object' || Array.isArray(output)) {
+    return undefined;
+  }
+  const { pass, reason } = output as Record<string, unknown>;
+  if (typeof pass === 'boolean' && typeof reason === 'string' && reason.trim()) {
+    return { pass, reason };
+  }
+}
+
+function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): string {
+  const append = (text: string) => `${text}\n\n${BINARY_RUBRIC_INSTRUCTIONS}`;
+  const parsed = parseStructuredPrompt(prompt);
+  if (isChatMessageArray(parsed)) {
+    const index = parsed.map((message) => message.role).lastIndexOf('user');
+    const user = parsed[index];
+    const format = getMultimodalPromptFormat(provider);
+    if (format === 'google' && parsed.every((message) => Array.isArray(message.parts))) {
+      const instruction = { text: BINARY_RUBRIC_INSTRUCTIONS };
+      if (user && Array.isArray(user.parts)) {
+        user.parts = [...user.parts, instruction];
+      } else {
+        parsed.push({ role: 'user', parts: [instruction] });
+      }
+    } else if (!user) {
+      parsed.push({ role: 'user', content: BINARY_RUBRIC_INSTRUCTIONS });
+    } else if (typeof user.content === 'string') {
+      user.content = append(user.content);
+    } else if (format === 'google' && user.content && typeof user.content === 'object') {
+      // Gemini accepts a single native Part as well as an array of parts.
+      const parts = Array.isArray(user.content) ? user.content : [user.content];
+      user.content = [...parts, { text: BINARY_RUBRIC_INSTRUCTIONS }];
+    } else if (Array.isArray(user.content)) {
+      // Nova passes native content blocks through without stripping OpenAI's type field.
+      const instruction = /^bedrock:(?:[^:]+\.)?amazon\.nova-/i.test(provider.id())
+        ? { text: BINARY_RUBRIC_INSTRUCTIONS }
+        : buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format);
+      user.content = [...user.content, instruction];
+    } else {
+      user.content = appendMediaToContent(
+        user.content,
+        [buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format)],
+        format,
+      );
+    }
+    return JSON.stringify(parsed);
+  }
+  if (parsed && typeof parsed === 'object') {
+    if ('message' in parsed && typeof parsed.message === 'string') {
+      return JSON.stringify({ ...parsed, message: append(parsed.message) });
+    }
+    // Leave unrecognized provider envelopes intact rather than emitting invalid JSON.
+    return prompt;
+  }
+  return append(prompt);
+}
+
+type RubricVerdict =
+  | { failure: Omit<GradingResult, 'assertion'> }
+  | {
+      verdict: Pick<GradingResult, 'pass' | 'score' | 'reason'>;
+      completionDetails?: ReturnType<typeof normalizeMatcherTokenUsage>['completionDetails'];
+    };
+
+function readRubricVerdict(
+  response: ProviderResponse,
+  label: string,
+  binary: boolean,
+  configuredThreshold?: Assertion['threshold'],
+): RubricVerdict {
+  if (binary) {
+    const parsed = parseBinaryRubricVerdict(response.output);
+    if (!parsed) {
+      return {
+        failure: graderFailureFromResponse(
+          'Binary rubric requires one JSON object with a boolean pass and a nonblank reason',
+          response,
+        ),
+      };
+    }
+    return { verdict: { ...parsed, score: Number(parsed.pass) } };
+  }
+
+  const { parsed, failure } = parseJsonGradingResponse(label, response);
+  if (!parsed) {
+    return { failure: failure as Omit<GradingResult, 'assertion'> };
+  }
+  const threshold =
+    typeof configuredThreshold === 'string' ? Number(configuredThreshold) : configuredThreshold;
+  const verdict = deriveVerdictFromGrader(parsed, threshold);
+  if (!verdict) {
+    return {
+      failure: graderFailureFromResponse(
+        'Grader response contained neither a pass verdict nor a finite numeric score',
+        response,
+      ),
+    };
+  }
+  return {
+    verdict: {
+      ...verdict,
+      reason:
+        parsed.reason ||
+        (verdict.pass ? 'Grading passed' : `Score ${verdict.score} below threshold ${threshold}`),
+    },
+    completionDetails: parsed.tokensUsed?.completionDetails,
+  };
+}
+
 export async function runJsonGradingPrompt({
   assertion,
+  binary = false,
   checkName,
   defaultPrompt,
   grading,
@@ -884,6 +1007,7 @@ export async function runJsonGradingPrompt({
   audio,
 }: {
   assertion?: Assertion;
+  binary?: boolean;
   checkName: string;
   defaultPrompt: string;
   grading: GradingConfig;
@@ -897,7 +1021,7 @@ export async function runJsonGradingPrompt({
   audio?: ProviderResponse['audio'];
 }): Promise<GradingResult> {
   const rubricPrompt = await loadRubricPrompt(grading.rubricPrompt, defaultPrompt);
-  const renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
+  let renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
 
   const defaultProviders = await getDefaultProviders();
   const defaultProvider =
@@ -908,6 +1032,9 @@ export async function runJsonGradingPrompt({
     defaultProvider,
     checkName,
   );
+  if (binary && rubricPrompt !== defaultPrompt) {
+    renderedPrompt = addBinaryRubricInstructions(renderedPrompt, finalProvider);
+  }
   const {
     prompt: providerPrompt,
     imageCount,
@@ -930,25 +1057,10 @@ export async function runJsonGradingPrompt({
     }
     return graderFailureFromResponse(resp.error || 'No output', resp);
   }
-  const { parsed, failure } = parseJsonGradingResponse(label, resp);
-  if (!parsed) {
-    return failure as Omit<GradingResult, 'assertion'>;
+  const graded = readRubricVerdict(resp, label, binary, assertion?.threshold);
+  if ('failure' in graded) {
+    return graded.failure;
   }
-
-  const threshold =
-    typeof assertion?.threshold === 'string' ? Number(assertion.threshold) : assertion?.threshold;
-
-  const verdict = deriveVerdictFromGrader(parsed, threshold);
-  if (!verdict) {
-    return graderFailureFromResponse(
-      'Grader response contained neither a pass verdict nor a finite numeric score',
-      resp,
-    );
-  }
-  const { pass, score } = verdict;
-
-  const reason =
-    parsed.reason || (pass ? 'Grading passed' : `Score ${score} below threshold ${threshold}`);
 
   let responseMetadata: Record<string, unknown> = {};
   if (resp.metadata && typeof resp.metadata === 'object' && !Array.isArray(resp.metadata)) {
@@ -961,12 +1073,10 @@ export async function runJsonGradingPrompt({
 
   return {
     assertion,
-    pass,
-    score,
-    reason,
+    ...graded.verdict,
     tokensUsed: normalizeMatcherTokenUsage({
       ...resp.tokenUsage,
-      completionDetails: resp.tokenUsage?.completionDetails || parsed.tokensUsed?.completionDetails,
+      completionDetails: resp.tokenUsage?.completionDetails || graded.completionDetails,
     }),
     metadata: {
       ...trustedResponseMetadata,

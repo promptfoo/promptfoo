@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
+import { AssertionSchema } from '../../src/types/index';
 import { getLoadedFileMimeType, setLoadedFileMimeTypes } from '../../src/util/file';
 import { createMockProvider } from '../factories/provider';
 
@@ -173,6 +175,190 @@ describe('llm-rubric assertions', () => {
       score: 0,
       reason: 'unavailable',
       metadata: { graderError: true },
+    });
+  });
+
+  describe('binary grading', () => {
+    const direct = AssertionSchema.parse({
+      type: 'llm-rubric',
+      gradingMode: 'binary',
+      value: 'Names a bird',
+    });
+    const inverse: Assertion = { ...direct, type: 'not-llm-rubric' };
+
+    it.each([true, false])('derives the direct and inverse result from %s', async (pass) => {
+      const reason = 'The answer was graded against the rubric';
+      const provider = createMockProvider({
+        response: { output: JSON.stringify({ pass, reason }) },
+      });
+
+      await expect(grade({ ...direct, threshold: 2 }, provider)).resolves.toMatchObject({
+        pass,
+        reason,
+        score: Number(pass),
+      });
+      await expect(grade(inverse, provider)).resolves.toMatchObject({
+        pass: !pass,
+        reason,
+        score: Number(!pass),
+      });
+      const prompt = JSON.parse(provider.callApi.mock.calls[0][0]);
+      expect(prompt[0].content).toContain('a boolean "pass" and a nonblank string "reason"');
+    });
+
+    it.each([
+      { pass: 'unexpected', reason: 'unclear' },
+      { reason: 'no verdict', score: 0 },
+      { pass: false, reason: '  ' },
+      { pass: true, reason: 1 },
+      { pass: 0, reason: 'numeric instead of boolean' },
+      { pass: false },
+      [{ pass: false, reason: 'array' }],
+      '{"pass":false,"reason":"one"} {"pass":true,"reason":"two"}',
+      'Verdict: {"pass":false,"reason":"prefixed"}',
+    ])('fails both directions for invalid output %j', async (output) => {
+      const provider = createMockProvider({ response: { output } });
+      for (const assertion of [direct, inverse]) {
+        await expect(grade(assertion, provider)).resolves.toMatchObject({
+          pass: false,
+          score: 0,
+          metadata: { graderError: true },
+        });
+      }
+    });
+
+    it('preserves provider errors in both directions', async () => {
+      const provider = createMockProvider({ response: { error: 'unavailable' } });
+      for (const assertion of [direct, inverse]) {
+        await expect(grade(assertion, provider)).resolves.toMatchObject({
+          pass: false,
+          reason: 'unavailable',
+          metadata: { graderError: true },
+        });
+      }
+    });
+
+    it.each(['queued', 'running'])('propagates cancellation of a %s grader', async (stage) => {
+      const controller = new AbortController();
+      const reason = new Error('Grading deadline reached');
+      const provider = createMockProvider();
+      if (stage === 'queued') {
+        controller.abort(reason);
+      } else {
+        provider.callApi.mockImplementationOnce(async () => {
+          controller.abort(reason);
+          throw reason;
+        });
+      }
+      await expect(
+        withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
+          grade(direct, provider),
+        ),
+      ).rejects.toBe(reason);
+      expect(provider.callApi).toHaveBeenCalledTimes(stage === 'queued' ? 0 : 1);
+    });
+
+    it('marks a rejected grader call as an error under negation', async () => {
+      const provider = createMockProvider();
+      provider.callApi.mockRejectedValueOnce(new Error('unavailable'));
+      await expect(grade(inverse, provider)).resolves.toMatchObject({
+        pass: false,
+        score: 0,
+        metadata: { graderError: true },
+      });
+    });
+
+    it.each([
+      JSON.stringify([{ role: 'user', content: 'Check {{output}}' }]),
+      '- role: user\n  content: Check {{output}}',
+    ])('keeps text-only chat content as a string for %s', async (rubricPrompt) => {
+      const provider = createMockProvider({ response: accepted });
+      await grade({ ...direct, rubricPrompt }, provider);
+      const [message] = JSON.parse(provider.callApi.mock.calls[0][0]);
+      expect(message.content).toEqual(expect.stringContaining('Check A robin'));
+      expect(message.content).toContain('Return exactly one JSON object');
+    });
+
+    it('preserves Responses attachments when adding instructions', async () => {
+      const provider = createMockProvider({ id: 'openai:responses:gpt-4.1', response: accepted });
+      const file = { type: 'input_file', file_id: 'file-example' };
+      const request = [{ role: 'user', content: [file] }];
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual([
+        {
+          role: 'user',
+          content: [
+            file,
+            { type: 'input_text', text: expect.stringContaining('Return exactly one JSON object') },
+          ],
+        },
+      ]);
+    });
+
+    it.each([
+      { id: 'vertex:gemini-pro', content: { inlineData: { mimeType: 'image/png', data: 'AQ==' } } },
+      { id: 'bedrock:amazon.nova-pro-v1:0', content: [{ text: 'Check the answer' }] },
+      { id: 'bedrock:us.amazon.nova-2-lite-v1:0', content: [{ text: 'Check the answer' }] },
+    ])('appends a native instruction without rewriting $id content', async ({ id, content }) => {
+      const provider = createMockProvider({ id, response: accepted });
+      const rubricPrompt = JSON.stringify([{ role: 'user', content }]);
+      await grade({ ...direct, rubricPrompt }, provider);
+      const [message] = JSON.parse(provider.callApi.mock.calls[0][0]);
+      expect(message.content).toEqual([
+        ...(Array.isArray(content) ? content : [content]),
+        { text: expect.stringContaining('Return exactly one JSON object') },
+      ]);
+    });
+
+    it.each(['user', 'model'])('keeps native Gemini parts with a %s message', async (role) => {
+      const provider = createMockProvider({ id: 'vertex:gemini-pro', response: accepted });
+      const part = { text: 'Evaluate the answer' };
+      const request = [{ role, parts: [part] }];
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      const instructions = { text: expect.stringContaining('Return exactly one JSON object') };
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual(
+        role === 'user'
+          ? [{ role, parts: [part, instructions] }]
+          : [...request, { role: 'user', parts: [instructions] }],
+      );
+    });
+
+    it('retains the native message envelope and grounding options', async () => {
+      const provider = createMockProvider({ response: accepted });
+      const request = {
+        message: 'Check {{output}}',
+        preamble: 'Evaluate the answer',
+        chat_history: [{ role: 'USER', message: 'Name a bird' }],
+        connectors: [{ id: 'search' }],
+      };
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      const prompt = JSON.parse(provider.callApi.mock.calls[0][0]);
+      expect(prompt).toEqual({ ...request, message: expect.stringContaining('Check A robin') });
+      expect(prompt.message).toContain('Return exactly one JSON object');
+    });
+
+    it('keeps a provider-specific request without a message field valid', async () => {
+      const provider = createMockProvider({ response: accepted });
+      const request = { input: 'Check {{output}}', options: { temperature: 0 } };
+      await grade({ ...direct, rubricPrompt: JSON.stringify(request) }, provider);
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual({
+        ...request,
+        input: 'Check A robin',
+      });
+    });
+
+    it('preserves custom text and chat prompt instructions', async () => {
+      const provider = createMockProvider({ response: accepted });
+      await grade({ ...direct, rubricPrompt: 'Grade {{output}}' }, provider);
+      await grade(
+        { ...direct, rubricPrompt: [{ role: 'user', content: 'Check {{output}}' }] },
+        provider,
+      );
+      const [textPrompt, chatPrompt] = provider.callApi.mock.calls.map(([prompt]) => prompt);
+      expect(textPrompt).toContain('Grade A robin');
+      expect(textPrompt).toContain('Return exactly one JSON object');
+      expect(JSON.stringify(JSON.parse(chatPrompt))).toContain('Check A robin');
+      expect(JSON.stringify(JSON.parse(chatPrompt))).toContain('Return exactly one JSON object');
     });
   });
 });

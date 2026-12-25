@@ -338,6 +338,19 @@ assert:
 
 The threshold is applied to the score returned by the LLM (which ranges from 0.0 to 1.0). If the LLM returns an explicit pass/fail status, the threshold will still be enforced - both conditions must be met for the assertion to pass.
 
+### Strict binary grading
+
+Set `gradingMode: binary` on an `llm-rubric` or `not-llm-rubric` assertion when only a boolean verdict should count.
+
+```yaml
+assert:
+  - type: not-llm-rubric
+    gradingMode: binary
+    value: The answer addresses the original request.
+```
+
+The grader must return one JSON object with a boolean `pass` and a nonblank string `reason`. A literal `true` passes the direct assertion, and a literal `false` passes the negated assertion. Invalid verdicts and provider errors fail both with `metadata.graderError`. This mode uses the configured or default grading provider and derives a score of 0 or 1 from the verdict. Numeric scores and thresholds do not affect it.
+
 ## Pass vs. Score Semantics
 
 - PASS is determined by the LLM's boolean `pass` field unless you set a `threshold`.
