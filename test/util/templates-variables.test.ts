@@ -633,9 +633,11 @@ describe('analyzeTemplateReference', () => {
       process.chdir(path.resolve('test/fixtures/nunjucks-include'));
       const value =
         "{% extends 'base.njk' %}{% macro a() %}ok{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set f=a %}{% block body %}{{f()}}{% endblock %}{% set f=h %}";
-      expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe(
-        'history\n',
-      );
+      expect(
+        getNunjucksEngine()
+          .renderString(value, { _conversation: 'history' })
+          .replace(/\r\n/g, '\n'),
+      ).toBe('history\n');
       expect(analyzeTemplateReference(value, '_conversation')).toEqual({
         referenced: true,
         parsed: true,
@@ -645,6 +647,16 @@ describe('analyzeTemplateReference', () => {
     } finally {
       process.chdir(previousCwd);
     }
+  });
+
+  it('preserves execution order for blocks without inheritance', () => {
+    const value = "{% block body %}{{_conversation}}{% endblock %}{% set _conversation='late' %}";
+    expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe('history');
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: true,
+    });
+    expect(extractUnboundVariablesFromTemplate(value)).toContain('_conversation');
   });
 
   it('follows empty switch cases into the body that executes', () => {

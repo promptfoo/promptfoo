@@ -640,14 +640,18 @@ function astNodeListReferencesVariable(
   }
   try {
     // Nunjucks finishes the child's top-level assignments before a parent
-    // renders an override block, so a block must not observe a binding that a
-    // later statement in the same list replaces.
+    // renders an override block, so an inherited block must not observe a
+    // binding that a later statement in the same list replaces. Standalone
+    // blocks execute in statement order.
+    const hasInheritance = nodes.some(
+      (item) => isNunjucksAstNode(item) && item.typename === 'Extends',
+    );
     const deferredBlocks: NunjucksAstNode[] = [];
     for (const item of nodes) {
       if (!isNunjucksAstNode(item)) {
         continue;
       }
-      if (item.typename === 'Block') {
+      if (hasInheritance && item.typename === 'Block') {
         deferredBlocks.push(item);
         continue;
       }
@@ -1632,7 +1636,7 @@ function callArgumentsUseMacroValue(argsNode: unknown, boundSymbols: ReadonlySet
     if (current.typename === 'Pair') {
       pending.push(current.value);
     } else if (
-      ['Dict', 'Array', 'NodeList'].includes(current.typename!) &&
+      ['Dict', 'Array', 'NodeList', 'KeywordArgs'].includes(current.typename!) &&
       Array.isArray(current.children)
     ) {
       pending.push(...current.children);
