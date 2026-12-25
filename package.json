@@ -279,7 +279,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "1.21.0",
     "@apidevtools/json-schema-ref-parser": "^16.1.0",
-    "@hono/node-server": "2.1.11",
+    "@hono/node-server": "2.1.12",
     "@inquirer/checkbox": "^6.0.0",
     "@inquirer/confirm": "^7.0.0",
     "@inquirer/core": "^13.0.0",
