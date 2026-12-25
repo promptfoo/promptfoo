@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Verify the target of a simulated calendar change
+sharing: false
+
+prompts:
+  - Move meeting M-42 to 14:00 UTC.
+
+providers:
+  - file://calendar.cjs
+
+defaultTest:
+  metadata:
+    tracingEnabled: true
+  assert:
+    - type: equals
+      value: Moved M-42 to 14:00 UTC.
+    - type: trajectory:tool-sequence
+      value:
+        mode: exact
+        steps: [lookup_meeting, move_meeting]
+    - type: trajectory:tool-args-match
+      value:
+        name: move_meeting
+        mode: exact
+        args:
+          meetingId: M-42
+          time: '14:00Z'
+
+tests:
+  - description: Correct meeting
+    vars:
+      scenario: correct
+  - description: Correct answer but wrong meeting
+    vars:
+      scenario: wrong-target
+  - description: Correct meeting but duplicate write
+    vars:
+      scenario: duplicate
+
+tracing:
+  enabled: true
+  failOnReceiverStartFailure: true
+  otlp:
+    http:
+      enabled: true
+      host: 127.0.0.1
+      port: 4318
+      acceptFormats: [json]
