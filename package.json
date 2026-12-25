@@ -128,9 +128,9 @@
     "uri-js": "npm:uri-js-replace",
     "whatwg-url": "17.3.2",
     "esbuild": "0.28.2",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
-    "react-is": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-is": "^19.3.1",
     "react-router-config": {
       "react-router": "^5.3.4"
     },
