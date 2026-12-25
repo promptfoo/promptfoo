@@ -3,7 +3,7 @@ import logger from '../logger';
 import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, withResponseCacheMetadata } from './shared';
+import { getRequestTimeoutMs, throwIfAborted, withResponseCacheMetadata } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -204,10 +204,15 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
     return this.chatProvider;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Delegate to chat provider if using chat completion format
     if (this.useChatCompletionFormat()) {
-      return this.getChatProvider().callApi(prompt, context);
+      return this.getChatProvider().callApi(prompt, context, options);
     }
 
     // Set up tracing context for Inference API
@@ -230,14 +235,18 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
       return {};
     };
 
-    return withGenAISpan(spanContext, () => this.callInferenceApi(prompt), resultExtractor);
+    return withGenAISpan(
+      spanContext,
+      () => this.callInferenceApi(prompt, options?.abortSignal),
+      resultExtractor,
+    );
   }
 
   async cleanup(): Promise<void> {
     await this.chatProvider?.cleanup();
   }
 
-  private async callInferenceApi(prompt: string): Promise<ProviderResponse> {
+  private async callInferenceApi(prompt: string, signal?: AbortSignal): Promise<ProviderResponse> {
     const url = this.config.apiEndpoint
       ? this.config.apiEndpoint
       : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
@@ -278,6 +287,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
             ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
           },
           body: JSON.stringify(params),
+          ...(signal && { signal }),
         },
         getRequestTimeoutMs(),
       );
@@ -297,8 +307,10 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
         };
       }
 
+      throwIfAborted(signal);
       return { output };
     } catch (err) {
+      throwIfAborted(signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
