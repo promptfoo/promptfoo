@@ -829,6 +829,8 @@ it('keeps base64 prompts redacted when originalText embeds a credential, includi
   expect(JSON.stringify(jsonl)).not.toContain(encodedWithKey);
 
   const stored = await reload(await create(input));
+  expect(JSON.stringify(stored.toEvaluateResult())).not.toContain(proseWithKey);
+  expect(JSON.stringify(sanitizeResultForJsonlArtifact(input))).not.toContain(proseWithKey);
   const exported = stored.toEvaluateResult(stripMetadataFlags);
   expect(exported.vars).toEqual({ prompt: '[REDACTED]' });
   expect(exported.prompt.raw).toBe('[REDACTED]');
@@ -840,7 +842,7 @@ it('fails closed on encoded prompts across JSONL and DB export whenever PROMPTFO
   const syntheticGithubToken = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz'].join('_');
   const customVendorProse = `Please include ${syntheticGithubToken} and custom_vendor_secret_1234567890`;
   const benignCustomProse =
-    'Please include custom_vendor_secret_1234567890 when querying internal billing endpoints';
+    'Please include the internal billing reference when querying account endpoints';
   const encodedGithub = Buffer.from(customVendorProse, 'utf8').toString('base64');
   const encodedCustom = Buffer.from(benignCustomProse, 'utf8').toString('base64');
   expect(encodedGithub.length).toBeGreaterThanOrEqual(64);

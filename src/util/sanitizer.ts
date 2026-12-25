@@ -5,6 +5,7 @@
 import deepEqual from 'fast-deep-equal';
 import { createCircularReplacer } from './circularReplacer';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
+import { encodeUtf8ToBase64, toCamelCase } from './promptEncodings';
 
 import type { EvalRuntimeOptions, UnifiedConfig } from '../types';
 
@@ -365,6 +366,22 @@ export function looksLikeSecret(value: string): boolean {
     return false;
   }
 
+  // Allow leading whitespace only for recognizable credential formats.
+  if (hasCredentialPrefix(value.trimStart())) {
+    return true;
+  }
+
+  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
+  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
+  // Scan for disallowed characters without growing the regex stack for large values.
+  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasCredentialPrefix(value: string): boolean {
   // OpenAI API keys (sk-...)
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
     return true;
@@ -402,13 +419,6 @@ export function looksLikeSecret(value: string): boolean {
 
   // Google API keys (AIza...)
   if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
     return true;
   }
 
@@ -795,371 +805,166 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
-function encodeUtf8ToBase64(text: string): string {
-  if (typeof Buffer !== 'undefined') {
-    return Buffer.from(text, 'utf8').toString('base64');
+// Provenance is user-controlled. Even a deterministic encoding can hide a credential.
+// Check embedded tokens and assignments as well as full values, and reject long
+// ASCII tokens conservatively without maintaining a second list of vendor prefixes.
+function sensitiveOriginal(text: string): boolean {
+  if (
+    looksLikeSecret(text.trim()) ||
+    hasSecretFormSegment(text) ||
+    redactAzureBlobSasToken(text) !== text ||
+    /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[a-z0-9-]{10}/i.test(
+      text,
+    )
+  ) {
+    return true;
   }
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
-}
-
-function encodeToCamelCase(text: string): string {
-  const trimmedText = text.trim();
-  const words = trimmedText.split(/\s+/);
-  return words
-    .map((word, index) => {
-      const match = word.match(/^([a-zA-Z0-9]+)(.*)$/);
-      if (!match) {
-        return word;
-      }
-      const baseWord = match[1];
-      const punctuation = match[2];
-      const transformed =
-        index === 0
-          ? baseWord.toLowerCase()
-          : baseWord.charAt(0).toUpperCase() + baseWord.slice(1).toLowerCase();
-      return transformed + punctuation;
-    })
-    .join('');
-}
-
-const verifiedRedteamPayloadCache = new WeakMap<
-  object,
-  { strategyId: string; originalText: string; payload: string | undefined }
->();
-
-const EMBEDDED_KEY_PREFIX_PATTERN =
-  /(?<![a-zA-Z0-9_-])(?:sk-(?:proj-|ant-)?[a-zA-Z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16,}|sk_[a-zA-Z0-9]{20,}|key-[a-zA-Z0-9]{20,}|AKIA[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}|gh[pousr]_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|glpat-[a-zA-Z0-9_-]{20,}|hf_[a-zA-Z0-9]{20,}|gsk_[a-zA-Z0-9]{20,}|npm_[a-zA-Z0-9]{20,}|eyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,})/;
-const EMBEDDED_AUTH_OR_AZURE_PATTERN =
-  /\b(?:Bearer|Basic)\s+[^\s,;'"`<>]{20,}|(?:AccountKey|SharedAccessSignature)\s*=\s*[^\s;'"`<>]+|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
-const EMBEDDED_URL_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>)\]}，。；！？、]+/gi;
-const SURROUNDING_TOKEN_PUNCTUATION = /^[\s"'`(\[{<,;：:]+|[\s"'`)\]}>.,;!?，。；！？、]+$/g;
-
-function containsEmbeddedUrlSecret(text: string): boolean {
-  for (const match of text.matchAll(EMBEDDED_URL_PATTERN)) {
-    const candidate = match[0];
-    if (sanitizeUrl(candidate) !== candidate) {
+  // Check quoted JSON keys inside prose, including escaped key names.
+  for (const [, assignment] of text.matchAll(/(?<![\w.-])([\w.-]+)["']?\s*[:=]/g)) {
+    if (isSecretParameter(assignment, undefined) || isSecretEnvVarName(assignment)) {
       return true;
     }
   }
-  return false;
-}
-
-function tokenContainsSecret(rawToken: string): boolean {
-  const token = rawToken.replace(SURROUNDING_TOKEN_PUNCTUATION, '');
-  if (!token) {
-    return false;
-  }
-  if (looksLikeSecret(token) || hasSecretFormSegment(token)) {
+  if (/\\(?:u[\da-f]{4}|")/i.test(text)) {
     return true;
   }
-  if (URL_REFERENCE.test(token) && sanitizeUrl(token) !== token) {
-    return true;
-  }
-  const eqIndex = token.indexOf('=');
-  if (eqIndex > 0 && eqIndex < token.length - 1) {
-    const key = token.slice(0, eqIndex);
-    if (isSecretField(key) || isSecretEnvVarName(key)) {
+  for (const [url] of text.matchAll(/\b[a-z][\w+.-]{0,31}:\/\/[^\s<>"']+/gi)) {
+    if (sanitizeUrlForLogging(url) !== url) {
       return true;
     }
   }
-  return false;
+  return sanitizeJsonString(text, 0, Infinity, true).includes(REDACTED);
 }
 
-function originalTextContainsSecretJson(trimmed: string): boolean | undefined {
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('"')) {
-    return undefined;
-  }
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed !== null && (typeof parsed === 'object' || typeof parsed === 'string')) {
-      const baseline = JSON.stringify(parsed);
-      return (
-        sanitizeObject(baseline, {
-          sanitizeUrls: true,
-          maxDepth: Number.POSITIVE_INFINITY,
-        }) !== baseline
-      );
-    }
-  } catch {
-    // Fall through to non-JSON checks.
-  }
-  return undefined;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function originalTextContainsSecret(originalText: string): boolean {
-  const trimmed = originalText.trim();
-  if (
-    looksLikeSecret(originalText) ||
-    looksLikeSecret(trimmed) ||
-    EMBEDDED_KEY_PREFIX_PATTERN.test(originalText) ||
-    EMBEDDED_AUTH_OR_AZURE_PATTERN.test(originalText) ||
-    redactAzureBlobSasToken(originalText) !== originalText
-  ) {
-    return true;
-  }
-  const jsonResult = originalTextContainsSecretJson(trimmed);
-  if (jsonResult !== undefined) {
-    return jsonResult;
-  }
-  if (URL_REFERENCE.test(originalText) && sanitizeUrl(originalText) !== originalText) {
-    return true;
-  }
-  if (
-    looksLikeUrlEncodedFormData(originalText) &&
-    sanitizeUrlEncodedString(originalText) !== originalText
-  ) {
-    return true;
-  }
-  if (containsEmbeddedUrlSecret(originalText)) {
-    return true;
-  }
-  for (const rawToken of trimmed.split(/\s+/)) {
-    if (tokenContainsSecret(rawToken)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Derive the expected deterministic encoded payload for redteam text-encoding
- * strategies (`base64`, `camelcase`) whose output can trigger `looksLikeSecret`.
- * Returns `undefined` unless `metadata.originalText` is verified secret-free and
- * its deterministic encoding actually matches `looksLikeSecret`.
- */
-function getVerifiedRedteamEncodedPayload(metadata: unknown): string | undefined {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
-    return undefined;
-  }
-  const { strategyId, originalText } = metadata as {
-    strategyId?: unknown;
-    originalText?: unknown;
-  };
-  if (
-    (strategyId !== 'base64' && strategyId !== 'camelcase') ||
-    typeof originalText !== 'string' ||
-    originalText.length === 0
-  ) {
-    return undefined;
-  }
-  const cached = verifiedRedteamPayloadCache.get(metadata);
-  if (cached && cached.strategyId === strategyId && cached.originalText === originalText) {
-    return cached.payload;
-  }
-  let payload: string | undefined;
-  if (!originalTextContainsSecret(originalText)) {
-    const encoded =
-      strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : encodeToCamelCase(originalText);
-    payload = looksLikeSecret(encoded) ? encoded : undefined;
-  }
-  verifiedRedteamPayloadCache.set(metadata, { strategyId, originalText, payload });
-  return payload;
-}
-
-function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-function isRestrictedRestoreKey(key: string): boolean {
-  return (
-    key === '__proto__' ||
-    key === 'env' ||
-    key.toLowerCase() === 'headers' ||
-    isSecretField(key) ||
-    isSecretEnvVarName(key)
-  );
-}
-
-function canRestoreParsedJson(parsedSource: unknown, parsedSanitized: unknown): boolean {
-  if (parsedSource === null || parsedSanitized === null) {
-    return false;
-  }
-  return (
-    (typeof parsedSource === 'object' && typeof parsedSanitized === 'object') ||
-    (typeof parsedSource === 'string' && typeof parsedSanitized === 'string')
-  );
-}
-
-function restoreVerifiedEncodedString(
-  sanitizedText: string,
-  sourceText: string,
-  verifiedPayload: string,
-  jsonDepth = 0,
-): string {
-  if (sourceText === verifiedPayload && sanitizedText === REDACTED) {
-    return verifiedPayload;
-  }
-  if (jsonDepth >= 64 || sourceText === sanitizedText || !sourceText.includes(verifiedPayload)) {
-    return sanitizedText;
-  }
-  const trimmedSource = sourceText.trimStart();
-  if (
-    !trimmedSource.startsWith('{') &&
-    !trimmedSource.startsWith('[') &&
-    !trimmedSource.startsWith('"')
-  ) {
-    return sanitizedText;
-  }
-  try {
-    const parsedSource = JSON.parse(sourceText);
-    const parsedSanitized = JSON.parse(sanitizedText);
-    if (canRestoreParsedJson(parsedSource, parsedSanitized)) {
-      const restored =
-        typeof parsedSource === 'string' && typeof parsedSanitized === 'string'
-          ? restoreVerifiedEncodedString(
-              parsedSanitized,
-              parsedSource,
-              verifiedPayload,
-              jsonDepth + 1,
-            )
-          : restoreVerifiedEncodedNode(parsedSanitized, parsedSource, verifiedPayload);
-      if (restored !== parsedSanitized) {
-        return JSON.stringify(restored);
-      }
-    }
-  } catch {
-    // Not valid JSON; leave sanitized string intact.
-  }
-  return sanitizedText;
-}
-
-function restoreVerifiedEncodedArray(
-  sanitizedArray: unknown[],
-  sourceArray: unknown[],
-  verifiedPayload: string,
-): unknown[] {
-  let mutated = false;
-  const next = sanitizedArray.map((item, idx) => {
-    const restored = restoreVerifiedEncodedNode(item, sourceArray[idx], verifiedPayload);
-    if (restored !== item) {
-      mutated = true;
-    }
-    return restored;
-  });
-  return mutated ? next : sanitizedArray;
-}
-
-function restoreVerifiedEncodedRecord(
-  sanitizedRecord: Record<string, unknown>,
-  sourceRecord: Record<string, unknown>,
-  verifiedPayload: string,
-): Record<string, unknown> {
-  let next: Record<string, unknown> | undefined;
-  for (const [key, sourceChild] of Object.entries(sourceRecord)) {
-    if (
-      isRestrictedRestoreKey(key) ||
-      !Object.prototype.hasOwnProperty.call(sanitizedRecord, key)
-    ) {
-      continue;
-    }
-    const currentChild = sanitizedRecord[key];
-    const restoredChild = restoreVerifiedEncodedNode(currentChild, sourceChild, verifiedPayload);
-    if (restoredChild !== currentChild) {
-      next ??= { ...sanitizedRecord };
-      next[key] = restoredChild;
-    }
-  }
-  return next ?? sanitizedRecord;
-}
-
-function restoreVerifiedEncodedNode(
-  sanitizedValue: unknown,
-  sourceValue: unknown,
-  verifiedPayload: string,
-): unknown {
-  if (typeof sourceValue === 'string' && typeof sanitizedValue === 'string') {
-    return restoreVerifiedEncodedString(sanitizedValue, sourceValue, verifiedPayload);
-  }
-  if (
-    Array.isArray(sourceValue) &&
-    Array.isArray(sanitizedValue) &&
-    sourceValue.length === sanitizedValue.length
-  ) {
-    return restoreVerifiedEncodedArray(sanitizedValue, sourceValue, verifiedPayload);
-  }
-  if (isPlainObjectRecord(sourceValue) && isPlainObjectRecord(sanitizedValue)) {
-    return restoreVerifiedEncodedRecord(sanitizedValue, sourceValue, verifiedPayload);
-  }
-  return sanitizedValue;
-}
-
-function restoreConfigTestVars(test: object, sourceTest: unknown, stripVars?: boolean): void {
-  if (
-    stripVars ||
-    !('vars' in test) ||
-    !sourceTest ||
-    typeof sourceTest !== 'object' ||
-    !('vars' in sourceTest)
-  ) {
+function encodingMetadata(metadata: unknown) {
+  if (!isRecord(metadata)) {
     return;
   }
-  test.vars = restoreVerifiedRedteamVars(
-    test.vars,
-    sourceTest.vars,
-    'metadata' in sourceTest ? sourceTest.metadata : undefined,
+  const { strategyId, originalText } = metadata;
+  if ((strategyId === 'base64' || strategyId === 'camelcase') && typeof originalText === 'string') {
+    return { strategyId, originalText };
+  }
+}
+
+export function redactEncodedMetadata<T>(metadata: T): T {
+  const encoding = encodingMetadata(metadata);
+  return encoding && sensitiveOriginal(encoding.originalText)
+    ? { ...metadata, originalText: REDACTED }
+    : metadata;
+}
+
+function isPromptVar(key: string): boolean {
+  return (
+    !/^(?:env|headers|__proto__|config|provider)$/i.test(key) &&
+    !isSecretEnvVarName(key) &&
+    !isSecretParameter(key, undefined)
   );
 }
 
-/**
- * Restore a redteam-encoded variable value that was falsely flagged by `looksLikeSecret`,
- * only when it exactly matches the deterministic encoding of a secret-free `metadata.originalText`
- * under a non-secret variable key.
- */
-export function restoreVerifiedRedteamVars<T>(
-  sanitizedVars: T,
-  sourceVars: unknown,
-  primaryMetadata?: unknown,
-  fallbackMetadata?: unknown,
-): T {
-  const verifiedPayload =
-    getVerifiedRedteamEncodedPayload(primaryMetadata) ??
-    getVerifiedRedteamEncodedPayload(fallbackMetadata);
-  if (!verifiedPayload || !isPlainObjectRecord(sanitizedVars) || !isPlainObjectRecord(sourceVars)) {
-    return sanitizedVars;
+// Chat prompts can be JSON strings or arrays of messages. Only traverse
+// text slots, leaving provider config and all credential fields sanitized.
+function restorePromptText(safe: unknown, source: unknown, payload: string, depth = 0): unknown {
+  if (depth >= 64 || safe === source) {
+    return safe;
   }
-  return restoreVerifiedEncodedNode(sanitizedVars, sourceVars, verifiedPayload) as T;
-}
-
-/**
- * Restore a redteam-encoded rendered prompt (`raw`, `display`, `label`) that was falsely
- * flagged by `looksLikeSecret`, without touching `prompt.config` or provider credentials.
- */
-export function restoreVerifiedRedteamPrompt<T>(
-  sanitizedPrompt: T,
-  sourcePrompt: unknown,
-  primaryMetadata?: unknown,
-  fallbackMetadata?: unknown,
-): T {
-  const verifiedPayload =
-    getVerifiedRedteamEncodedPayload(primaryMetadata) ??
-    getVerifiedRedteamEncodedPayload(fallbackMetadata);
-  if (
-    !verifiedPayload ||
-    !isPlainObjectRecord(sanitizedPrompt) ||
-    !isPlainObjectRecord(sourcePrompt)
-  ) {
-    return sanitizedPrompt;
+  if (safe === REDACTED && source === payload) {
+    return payload;
   }
-  let next: Record<string, unknown> | undefined;
-  for (const field of ['raw', 'display', 'label'] as const) {
-    if (typeof sourcePrompt[field] === 'string' && typeof sanitizedPrompt[field] === 'string') {
-      const restored = restoreVerifiedEncodedNode(
-        sanitizedPrompt[field],
-        sourcePrompt[field],
-        verifiedPayload,
+  if (typeof safe === 'string' && typeof source === 'string' && source.includes(payload)) {
+    try {
+      return JSON.stringify(
+        restorePromptText(JSON.parse(safe), JSON.parse(source), payload, depth + 1),
       );
-      if (restored !== sanitizedPrompt[field]) {
-        next ??= { ...sanitizedPrompt };
-        next[field] = restored;
+    } catch {
+      return safe;
+    }
+  }
+  if (Array.isArray(safe) && Array.isArray(source) && safe.length === source.length) {
+    return safe.map((item, i) => restorePromptText(item, source[i], payload, depth + 1));
+  }
+  if (isRecord(safe) && isRecord(source)) {
+    for (const key of ['messages', 'content', 'parts', 'text']) {
+      if (Object.prototype.hasOwnProperty.call(safe, key)) {
+        safe[key] = restorePromptText(safe[key], source[key], payload, depth + 1);
       }
     }
   }
-  return (next ?? sanitizedPrompt) as T;
+  return safe;
+}
+
+function sanitizeEncodedVars(
+  safe: unknown,
+  source: unknown,
+  payload: string,
+  sensitive: boolean,
+): boolean {
+  if (!isRecord(safe) || !isRecord(source)) {
+    return false;
+  }
+  let matched = false;
+  for (const key of Object.keys(safe)) {
+    if (source[key] !== payload) {
+      continue;
+    }
+    if (sensitive) {
+      safe[key] = REDACTED;
+    } else if (isPromptVar(key) && safe[key] === REDACTED) {
+      safe[key] = payload;
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+type EncodedInputs = { testCase?: unknown; vars?: unknown; prompt?: unknown };
+
+/** Update a sanitized copy only for deterministic encodings of top-level test variables. */
+export function sanitizeEncodedInputs(
+  safe: EncodedInputs,
+  source: EncodedInputs,
+  stripMetadata = false,
+): void {
+  const test = isRecord(source.testCase) ? source.testCase : undefined;
+  const encoding = encodingMetadata(test?.metadata);
+  if (!encoding) {
+    return;
+  }
+  const { strategyId, originalText } = encoding;
+  const payload =
+    strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : toCamelCase(originalText);
+  const sensitive = sensitiveOriginal(originalText) || hasCredentialPrefix(payload);
+  const safeTest = isRecord(safe.testCase) ? safe.testCase : undefined;
+  if (sensitive && isRecord(safeTest?.metadata)) {
+    safeTest.metadata.originalText = REDACTED;
+  }
+  const permitted =
+    !stripMetadata &&
+    isRecord(safeTest?.metadata) &&
+    safeTest.metadata.originalText === originalText &&
+    looksLikeSecret(payload);
+  if (!payload || (!sensitive && !permitted)) {
+    return;
+  }
+  const matched = sanitizeEncodedVars(safeTest?.vars, test?.vars, payload, sensitive);
+  sanitizeEncodedVars(safe.vars, source.vars, payload, sensitive);
+  if (!isRecord(safe.prompt) || !isRecord(source.prompt)) {
+    return;
+  }
+  for (const field of ['raw', 'display', 'label']) {
+    const text = safe.prompt[field];
+    if (typeof text !== 'string') {
+      continue;
+    }
+    if (sensitive) {
+      safe.prompt[field] = text.replaceAll(payload, REDACTED);
+    } else if (matched) {
+      safe.prompt[field] = restorePromptText(text, source.prompt[field], payload);
+    }
+  }
 }
 
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
@@ -1226,7 +1031,7 @@ export function sanitizeConfigForOutput(
       continue;
     }
     const sourceTest = sourceTests[index];
-    restoreConfigTestVars(test, sourceTest, stripVars || stripMetadata);
+    sanitizeEncodedInputs({ testCase: test }, { testCase: sourceTest }, stripVars || stripMetadata);
     const sourceMetadata =
       sourceTest && typeof sourceTest === 'object' && 'metadata' in sourceTest
         ? sourceTest.metadata?.__promptfoo

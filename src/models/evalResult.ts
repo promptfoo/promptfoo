@@ -15,9 +15,8 @@ import {
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
   sanitizeGradingResultForDb,
-  sanitizePromptForDb,
   sanitizeProvider,
-  sanitizeTestCaseForDb,
+  sanitizeResultInputs,
   serializeResultProviderRefs,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
@@ -88,16 +87,15 @@ export default class EvalResult {
     // `testCase` and `prompt` can contain a resolved runtime provider under
     // `options.provider` or `config.provider` (used for llm-rubric judging); that
     // provider may hold a live SDK client with credentials (Anthropic apiKey, etc.)
-    // and circular references — see `sanitizeTestCaseForDb` / `sanitizePromptForDb`. Other fields go
+    // and circular references — see `sanitizeResultInputs`. Other fields go
     // through the lighter `sanitizeForDb` which only strips circular refs /
     // non-serializable values.
     const args = {
       id: crypto.randomUUID(),
       evalId,
-      testCase: sanitizeTestCaseForDb(testCase, metadata),
+      ...sanitizeResultInputs({ testCase, prompt }),
       promptIdx: result.promptIdx,
       testIdx: result.testIdx,
-      prompt: sanitizePromptForDb(prompt, testCase?.metadata, metadata),
       promptId: hashPrompt(prompt),
       error: error?.toString(),
       success,
@@ -162,8 +160,7 @@ export default class EvalResult {
         } = result;
         const sanitizedResult = {
           ...rest,
-          testCase: sanitizeTestCaseForDb(result.testCase, result.metadata),
-          prompt: sanitizePromptForDb(result.prompt, result.testCase?.metadata, result.metadata),
+          ...sanitizeResultInputs({ testCase: result.testCase, prompt: result.prompt }),
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),
@@ -481,15 +478,11 @@ export default class EvalResult {
       stripOutput: shouldStripResponseOutput,
     });
 
-    const basePrompt = shouldStripMetadata
-      ? sanitizePromptForDb(this.prompt, undefined, undefined, { skipRedteamRestore: true })
-      : this.prompt;
-    const prompt = projectPrompt(basePrompt, shouldStripPromptText);
-
-    const baseTestCase = shouldStripMetadata
-      ? sanitizeTestCaseForDb(this.testCase, undefined, { skipRedteamRestore: true })
-      : this.testCase;
-    const testCase = projectTestCase(baseTestCase, {
+    const inputs = shouldStripMetadata
+      ? sanitizeResultInputs({ prompt: this.prompt, testCase: this.testCase }, true)
+      : this;
+    const prompt = projectPrompt(inputs.prompt, shouldStripPromptText);
+    const testCase = projectTestCase(inputs.testCase, {
       stripMetadata: shouldStripMetadata,
       stripVars: shouldStripTestVars,
       stripOutput: shouldStripResponseOutput,
@@ -537,7 +530,7 @@ export default class EvalResult {
       testCase,
       testIdx: this.testIdx,
       tokenUsage,
-      vars: shouldStripTestVars ? {} : baseTestCase.vars || {},
+      vars: shouldStripTestVars ? {} : inputs.testCase.vars || {},
       metadata: shouldStripMetadata
         ? {}
         : projectOutputMetadata(

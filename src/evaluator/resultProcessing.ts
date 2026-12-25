@@ -15,8 +15,8 @@ import {
   isSecretField,
   mapTestProviderRefs,
   REDACTED,
-  restoreVerifiedRedteamPrompt,
-  restoreVerifiedRedteamVars,
+  redactEncodedMetadata,
+  sanitizeEncodedInputs,
   sanitizeObject,
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
@@ -481,49 +481,17 @@ function sanitizeForDbWithSecrets<T>(obj: T): T {
   }) as T;
 }
 
-export function sanitizeTestCaseForDb<T extends AtomicTestCase | undefined>(
-  testCase: T,
-  fallbackMetadata?: unknown,
-  options?: { skipRedteamRestore?: boolean },
-): T {
-  if (!testCase) {
-    return testCase;
-  }
-  const sanitized = sanitizeForDbWithSecrets(testCase);
-  if (
-    !options?.skipRedteamRestore &&
-    sanitized &&
-    typeof sanitized === 'object' &&
-    'vars' in sanitized &&
-    sanitized.vars
-  ) {
-    const restoredVars = restoreVerifiedRedteamVars(
-      sanitized.vars,
-      testCase.vars,
-      testCase.metadata,
-      fallbackMetadata,
-    );
-    if (restoredVars !== sanitized.vars) {
-      return { ...sanitized, vars: restoredVars };
-    }
-  }
+export function sanitizeResultInputs<
+  T extends { testCase?: unknown; prompt?: unknown; vars?: unknown },
+>(inputs: T, stripMetadata = false): T {
+  const sanitized = {
+    ...inputs,
+    testCase: sanitizeForDbWithSecrets(inputs.testCase),
+    prompt: sanitizeForDbWithSecrets(inputs.prompt),
+    vars: sanitizeForDbWithSecrets(inputs.vars),
+  };
+  sanitizeEncodedInputs(sanitized, inputs, stripMetadata);
   return sanitized;
-}
-
-export function sanitizePromptForDb<T extends Prompt | undefined>(
-  prompt: T,
-  primaryMetadata?: unknown,
-  fallbackMetadata?: unknown,
-  options?: { skipRedteamRestore?: boolean },
-): T {
-  if (!prompt) {
-    return prompt;
-  }
-  const sanitized = sanitizeForDbWithSecrets(prompt);
-  if (options?.skipRedteamRestore) {
-    return sanitized;
-  }
-  return restoreVerifiedRedteamPrompt(sanitized, prompt, primaryMetadata, fallbackMetadata);
 }
 
 // Headers that may carry credentials, session state, or PII / org-level identifiers
@@ -736,7 +704,7 @@ function sanitizeResponseForDb<T extends ProviderResponse | null | undefined>(re
 // source so a legacy top-level `metadata.headers` is redacted only where it echoes the
 // transport — leaving user-authored test metadata headers intact.
 function sanitizeMetadataForDb<T>(metadata: T, responseMetadata?: unknown): T {
-  return redactHttpHeadersOnMetadata(metadata, {
+  return redactHttpHeadersOnMetadata(redactEncodedMetadata(metadata), {
     legacyHeadersSource: sanitizeForDb(responseMetadata),
   });
 }
@@ -1023,52 +991,29 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
     stripOutput: shouldStripResponseOutput,
   });
 
-  const sourceTestCase = artifactResult.testCase as AtomicTestCase | undefined;
+  const inputs = sanitizeResultInputs(
+    {
+      testCase: artifactResult.testCase as AtomicTestCase | undefined,
+      prompt: artifactResult.prompt as Prompt | undefined,
+      vars: artifactResult.vars,
+    },
+    shouldStripMetadata,
+  );
 
   return {
     ...result,
-    ...(sourceTestCase
+    ...(inputs.testCase
       ? {
-          testCase: projectTestCase(
-            sanitizeTestCaseForDb(sourceTestCase, artifactResult.metadata, {
-              skipRedteamRestore: shouldStripMetadata,
-            }),
-            {
-              stripMetadata: shouldStripMetadata,
-              stripVars: shouldStripTestVars,
-              stripOutput: shouldStripResponseOutput,
-              stripPromptText: shouldStripPromptText,
-            },
-          ),
+          testCase: projectTestCase(inputs.testCase, {
+            stripMetadata: shouldStripMetadata,
+            stripVars: shouldStripTestVars,
+            stripOutput: shouldStripResponseOutput,
+            stripPromptText: shouldStripPromptText,
+          }),
         }
       : {}),
-    ...(artifactResult.vars === undefined
-      ? {}
-      : {
-          vars: shouldStripTestVars
-            ? {}
-            : shouldStripMetadata
-              ? sanitizeForDbWithSecrets(artifactResult.vars)
-              : restoreVerifiedRedteamVars(
-                  sanitizeForDbWithSecrets(artifactResult.vars),
-                  artifactResult.vars,
-                  sourceTestCase?.metadata,
-                  artifactResult.metadata,
-                ),
-        }),
-    ...(artifactResult.prompt
-      ? {
-          prompt: projectPrompt(
-            sanitizePromptForDb(
-              artifactResult.prompt as Prompt,
-              sourceTestCase?.metadata,
-              artifactResult.metadata,
-              { skipRedteamRestore: shouldStripMetadata },
-            ),
-            shouldStripPromptText,
-          ),
-        }
-      : {}),
+    ...(inputs.vars === undefined ? {} : { vars: shouldStripTestVars ? {} : inputs.vars }),
+    ...(inputs.prompt ? { prompt: projectPrompt(inputs.prompt, shouldStripPromptText) } : {}),
     ...(artifactResult.provider
       ? {
           provider: sanitizeProvider(

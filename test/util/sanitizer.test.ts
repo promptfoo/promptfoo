@@ -917,6 +917,8 @@ describe('redteam encoded test payload provenance in sanitizeConfigForOutput', (
             prompt: benignEncoded,
             apiKey: benignEncoded,
             OPENAI_API_KEY: benignEncoded,
+            nested: { prompt: benignEncoded },
+            'provider.API_KEY': benignEncoded,
           },
           metadata: { strategyId: 'base64', originalText: benignOriginal },
         },
@@ -933,10 +935,18 @@ describe('redteam encoded test payload provenance in sanitizeConfigForOutput', (
       prompt: benignEncoded,
       apiKey: '[REDACTED]',
       OPENAI_API_KEY: '[REDACTED]',
+      nested: { prompt: '[REDACTED]' },
+      'provider.API_KEY': '[REDACTED]',
     });
   });
 
   it.each([
+    [
+      'inline JSON credentials',
+      'Use these sample parameters {"password":"dummy-password"} for this run please',
+    ],
+    ['Replicate token', `Example Replicate token r8_${'a1B2'.repeat(10)} for testing`],
+    ['AWS session access key', `Example access key ASIA${'X'.repeat(16)} for testing this prompt`],
     [
       'OpenAI key in prose',
       'Please include sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234 in the request',
@@ -1014,6 +1024,8 @@ describe('redteam encoded test payload provenance in sanitizeConfigForOutput', (
     const output = sanitizeConfigForOutput(config);
     const tests = output.tests as Array<{ vars: Record<string, unknown> }>;
     expect(tests[0].vars.prompt).toBe('[REDACTED]');
+
+    expect(tests[0]).toMatchObject({ metadata: { originalText: '[REDACTED]' } });
 
     const strippedMeta = sanitizeConfigForOutput(config, { shouldStripMetadata: true });
     const strippedTests = strippedMeta.tests as Array<{ vars: Record<string, unknown> }>;
