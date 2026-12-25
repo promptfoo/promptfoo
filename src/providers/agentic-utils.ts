@@ -40,6 +40,7 @@ export function isAgenticProvider(provider: ApiProvider | null | undefined): boo
     'openai:codex',
     'openai:codex-app-server',
     'openai:codex-desktop',
+    'openai:codex-plugin',
     'openai:codex-security',
     'openai:codex-sdk',
     'openinterpreter',
