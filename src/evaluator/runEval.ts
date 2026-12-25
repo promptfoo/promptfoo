@@ -1,11 +1,12 @@
 import { LRUCache } from 'lru-cache';
+import Clone from 'rfdc';
 import { hasTraceAwareAssertions, runAssertions } from '../assertions/index';
 import { extractAndStoreBinaryData } from '../blobs/extractor';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
 import { getEnvBool, getEnvInt } from '../envars';
-import { collectFileMetadata, renderPrompt } from '../evaluatorHelpers';
+import { collectFileMetadata, normalizePromptVariables, renderPrompt } from '../evaluatorHelpers';
 import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
@@ -255,6 +256,61 @@ interface ProviderCallResult {
   latencyMs: number;
   response: ProviderResponse;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
+}
+
+const cloneProviderContextValue = Clone({ circles: true });
+
+function assertLockRuntimeIntegrity(lockIntegrity: RunEvalOptions['lockIntegrity']): void {
+  if (!lockIntegrity) {
+    return;
+  }
+  const settings = [
+    ['PROMPTFOO_DISABLE_TEMPLATING', lockIntegrity.disableTemplating],
+    ['PROMPTFOO_DISABLE_VAR_EXPANSION', lockIntegrity.disableVarExpansion],
+    ['PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES', lockIntegrity.shortCircuitTestFailures],
+  ] as const;
+  for (const [name, lockedValue] of settings) {
+    if (getEnvBool(name, false) !== lockedValue) {
+      throw new Error(
+        `Evaluation lock runtime integrity check failed: ${name} changed after verification`,
+      );
+    }
+  }
+}
+
+function isolateLockedProviderContext(
+  test: AtomicTestCase,
+  prompt: Prompt,
+  vars: Vars,
+): { test: AtomicTestCase; prompt: Prompt; vars: Vars } {
+  const isolatedVars = cloneProviderContextValue(vars);
+  const isolatedTest = cloneProviderContextValue(test);
+  isolatedTest.vars = isolatedVars;
+
+  return {
+    test: isolatedTest,
+    prompt: cloneProviderContextValue(prompt),
+    vars: isolatedVars,
+  };
+}
+
+function isolateCallApiContext(
+  context: CallApiContextParams,
+  test: AtomicTestCase,
+  prompt: Prompt,
+  vars: Vars,
+  isolateProviderContext: boolean | undefined,
+  lockIntegrity: RunEvalOptions['lockIntegrity'],
+): void {
+  if (!isolateProviderContext && !lockIntegrity) {
+    return;
+  }
+  // Provider instances inside the context become data-only copies so their
+  // mutable config cannot reach the authoritative grading state either.
+  const isolated = isolateLockedProviderContext(test, prompt, vars);
+  context.test = isolated.test;
+  context.vars = isolated.vars;
+  context.prompt = isolated.prompt;
 }
 
 function mergeProviderPromptConfig(
@@ -556,6 +612,7 @@ export function retainTimedOutWork(
 async function callProviderForRunEval({
   abortSignal,
   pauseSignal,
+  isolateProviderContext,
   completedWork,
   evalId,
   evaluationPersisted,
@@ -570,6 +627,7 @@ async function callProviderForRunEval({
   testSuite,
   traceContext,
   vars,
+  lockIntegrity,
 }: Pick<
   RunEvalOptions,
   | 'abortSignal'
@@ -580,9 +638,11 @@ async function callProviderForRunEval({
   | 'repeatIndex'
   | 'test'
   | 'testSuite'
+  | 'lockIntegrity'
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  isolateProviderContext?: boolean;
   evaluationPersisted?: boolean;
   completedWork?: CompletedRunWork;
   promptForRender: Prompt;
@@ -608,6 +668,7 @@ async function callProviderForRunEval({
       response = await callActiveProvider({
         abortSignal,
         pauseSignal,
+        isolateProviderContext,
         completedWork,
         evalId,
         evaluationPersisted,
@@ -625,9 +686,11 @@ async function callProviderForRunEval({
         testSuite,
         traceContext,
         vars,
+        lockIntegrity,
       });
     }
 
+    assertLockRuntimeIntegrity(lockIntegrity);
     sanitizeResponseMetadata(response);
 
     return {
@@ -737,6 +800,7 @@ async function collectExternalTraceAfterProviderCall({
 async function callActiveProvider({
   abortSignal,
   pauseSignal,
+  isolateProviderContext,
   completedWork,
   evalId,
   evaluationPersisted,
@@ -752,12 +816,21 @@ async function callActiveProvider({
   testSuite,
   traceContext,
   vars,
+  lockIntegrity,
 }: Pick<
   RunEvalOptions,
-  'abortSignal' | 'evalId' | 'provider' | 'rateLimitRegistry' | 'repeatIndex' | 'test' | 'testSuite'
+  | 'abortSignal'
+  | 'evalId'
+  | 'provider'
+  | 'rateLimitRegistry'
+  | 'repeatIndex'
+  | 'test'
+  | 'testSuite'
+  | 'lockIntegrity'
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  isolateProviderContext?: boolean;
   evaluationPersisted?: boolean;
   completedWork?: CompletedRunWork;
   onProviderInvoked: () => void;
@@ -786,6 +859,14 @@ async function callActiveProvider({
     traceContext,
     vars,
   });
+  isolateCallApiContext(
+    callApiContext,
+    test,
+    promptForRender,
+    vars,
+    isolateProviderContext,
+    lockIntegrity,
+  );
   if (evaluationPersisted !== undefined) {
     callApiContext.evaluationPersisted = evaluationPersisted;
   }
@@ -1117,6 +1198,8 @@ async function applyRunEvalResponseOutcome({
   testSuite,
   traceContext,
   vars,
+  lockIntegrity,
+  lockedGradingVars,
 }: {
   abortSignal?: AbortSignal;
   deferGrading?: boolean;
@@ -1136,6 +1219,8 @@ async function applyRunEvalResponseOutcome({
   testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
+  lockIntegrity?: RunEvalOptions['lockIntegrity'];
+  lockedGradingVars?: Vars;
 }) {
   if (response.error) {
     ret.error = response.error;
@@ -1178,6 +1263,8 @@ async function applyRunEvalResponseOutcome({
     testSuite,
     traceContext,
     vars,
+    lockIntegrity,
+    lockedGradingVars,
   });
 }
 
@@ -1200,6 +1287,8 @@ async function gradeRunEvalResponse({
   testSuite,
   traceContext,
   vars,
+  lockIntegrity,
+  lockedGradingVars,
 }: {
   abortSignal?: AbortSignal;
   deferGrading?: boolean;
@@ -1219,6 +1308,8 @@ async function gradeRunEvalResponse({
   testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
+  lockIntegrity?: RunEvalOptions['lockIntegrity'];
+  lockedGradingVars?: Vars;
 }) {
   const { processedResponse, providerTransformedOutput } = await transformRunEvalResponse({
     evalId,
@@ -1247,6 +1338,8 @@ async function gradeRunEvalResponse({
     providerTransformedOutput,
   };
 
+  // The locked snapshot was normalized before any runtime callback could mutate vars.
+  const gradingVars = lockedGradingVars ?? vars;
   if (deferGrading) {
     invariant(providerCallQueue, 'providerCallQueue is required when deferGrading is enabled');
     ret.response = processedResponse;
@@ -1258,10 +1351,13 @@ async function gradeRunEvalResponse({
           provider,
           providerResponse: assertionProviderResponse,
           test,
-          vars,
+          vars: gradingVars,
           latencyMs: response.latencyMs ?? latencyMs,
           assertScoringFunction: test.assertScoringFunction as ScoringFunction,
           traceId,
+          disableTemplating: lockIntegrity?.disableTemplating,
+          strictJsonSchema: lockIntegrity ? true : undefined,
+          shortCircuitTestFailures: lockIntegrity?.shortCircuitTestFailures,
         }).then((checkResult) => applyGradingResult(ret, checkResult)),
     ).catch((error) => {
       applyGradingError(ret, error, deferredGradingAbortSignal);
@@ -1279,10 +1375,13 @@ async function gradeRunEvalResponse({
           provider,
           providerResponse: assertionProviderResponse,
           test,
-          vars,
+          vars: gradingVars,
           latencyMs: response.latencyMs ?? latencyMs,
           assertScoringFunction: test.assertScoringFunction as ScoringFunction,
           traceId,
+          disableTemplating: lockIntegrity?.disableTemplating,
+          strictJsonSchema: lockIntegrity ? true : undefined,
+          shortCircuitTestFailures: lockIntegrity?.shortCircuitTestFailures,
         }),
     );
     applyGradingResult(ret, checkResult);
@@ -1438,8 +1537,12 @@ export async function runEvalInternal(
     evalId,
     providerCallQueue,
     rateLimitRegistry,
+    lockIntegrity,
   }: RunEvalOptions,
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+  orchestrationOptions: Pick<
+    InternalEvaluateOptions,
+    'abortSignal' | 'pauseSignal' | 'isolateProviderContext'
+  > & {
     evaluationPersisted?: boolean;
     completedWork?: CompletedRunWork;
   } = {
@@ -1451,7 +1554,12 @@ export async function runEvalInternal(
     typeof provider.delay === 'number',
     `Provider delay should be set for ${provider.label}`,
   );
+  assertLockRuntimeIntegrity(lockIntegrity);
 
+  const lockedGradingVars = lockIntegrity ? structuredClone(test.vars ?? {}) : undefined;
+  if (lockedGradingVars) {
+    normalizePromptVariables(lockedGradingVars);
+  }
   const state = createRunEvalState({ provider, prompt, promptIndex, test });
   attachConversationVar({
     conversations,
@@ -1524,6 +1632,7 @@ export async function runEvalInternal(
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
+            isolateProviderContext: orchestrationOptions.isolateProviderContext,
             evaluationPersisted: orchestrationOptions.evaluationPersisted,
             completedWork: orchestrationOptions.completedWork,
             evalId,
@@ -1543,6 +1652,7 @@ export async function runEvalInternal(
             testSuite,
             traceContext: executionTraceContext,
             vars: state.vars,
+            lockIntegrity,
           });
           providerCallCompleted = true;
           const response = normalizeCachedTargetResponse(providerCall.response);
@@ -1639,6 +1749,8 @@ export async function runEvalInternal(
             testSuite,
             traceContext: executionTraceContext,
             vars: persistedVars,
+            lockIntegrity,
+            lockedGradingVars,
           });
 
           if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
