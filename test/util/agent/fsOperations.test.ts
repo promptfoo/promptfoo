@@ -85,6 +85,15 @@ describe('agent fsOperations', () => {
     }
   });
 
+  it('checks the target extension before overwriting an in-root symlink', async () => {
+    const target = path.join(rootDir, 'config.json');
+    await fs.writeFile(target, '{}');
+    await fs.symlink(target, path.join(rootDir, 'script.js'), 'file');
+
+    await expect(writeFile('script.js', 'replacement', rootDir)).rejects.toThrow('Write rejected');
+    expect(await fs.readFile(target, 'utf8')).toBe('{}');
+  });
+
   it('writes new files inside the root', async () => {
     const resolved = await writeFile('nested/new.js', 'export default 1;', rootDir);
 
