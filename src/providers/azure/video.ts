@@ -202,11 +202,12 @@ export class AzureVideoProvider extends AzureGenericProvider {
    */
   private async pollVideoStatus(
     jobId: string,
-    pollIntervalMs: number,
-    maxPollTimeMs: number,
+    config: AzureVideoOptions,
   ): Promise<{ job: AzureVideoJob; error?: string }> {
     const startTime = Date.now();
-    const apiVersion = this.config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
+    const pollIntervalMs = config.poll_interval_ms || DEFAULT_POLL_INTERVAL_MS;
+    const maxPollTimeMs = config.max_poll_time_ms || DEFAULT_MAX_POLL_TIME_MS;
+    const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
     const baseUrl = this.getApiBaseUrl();
     const url = `${baseUrl}/openai/v1/video/generations/jobs/${jobId}?api-version=${apiVersion}`;
 
@@ -214,7 +215,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
       try {
         const response = await fetchWithProxy(url, {
           method: 'GET',
-          headers: this.authHeaders!,
+          headers: { ...this.authHeaders, ...config.headers },
         });
 
         if (!response.ok) {
@@ -264,16 +265,17 @@ export class AzureVideoProvider extends AzureGenericProvider {
   private async downloadVideoContent(
     generationId: string,
     cacheKey: string,
+    config: AzureVideoOptions,
     evalId?: string,
   ): Promise<{ storageRef?: MediaStorageRef; error?: string }> {
-    const apiVersion = this.config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
+    const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
     const baseUrl = this.getApiBaseUrl();
     const url = `${baseUrl}/openai/v1/video/generations/${generationId}/content/video?api-version=${apiVersion}`;
 
     try {
       const response = await fetchWithProxy(url, {
         method: 'GET',
-        headers: this.authHeaders!,
+        headers: { ...this.authHeaders, ...config.headers },
       });
 
       if (!response.ok) {
@@ -399,14 +401,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
     logger.info(`[${PROVIDER_NAME}] Video job created: ${jobId}`);
 
     // Step 2: Poll for completion
-    const pollIntervalMs = config.poll_interval_ms || DEFAULT_POLL_INTERVAL_MS;
-    const maxPollTimeMs = config.max_poll_time_ms || DEFAULT_MAX_POLL_TIME_MS;
-
-    const { job: completedJob, error: pollError } = await this.pollVideoStatus(
-      jobId,
-      pollIntervalMs,
-      maxPollTimeMs,
-    );
+    const { job: completedJob, error: pollError } = await this.pollVideoStatus(jobId, config);
 
     if (pollError) {
       return { error: pollError };
@@ -423,6 +418,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
     const { storageRef, error: downloadError } = await this.downloadVideoContent(
       generation.id,
       cacheKey,
+      config,
       evalId,
     );
 
