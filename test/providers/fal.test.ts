@@ -239,3 +239,21 @@ it('keeps interleaved jobs and cache hits isolated from each other and an extern
     expect(url).toBe('https://' + account + '.test');
   }
 });
+
+it.each([{ shared: { strength: 0.5 } }, { shared: [0.5] }])(
+  'caches aliased input and an equivalent copy together ($shared)',
+  async ({ shared }) => {
+    const submit = (second: unknown) =>
+      withCacheEnabled(true, () =>
+        provider.callApi('paint', {
+          vars: {},
+          prompt: { label: 'paint', raw: 'paint', config: { controls: [shared, second] } },
+        }),
+      );
+    job();
+    expect((await submit(shared)).cached).toBe(false);
+    expect((await submit(structuredClone(shared))).cached).toBe(true);
+    job();
+    expect((await submit('[Circular]')).cached).toBe(false);
+  },
+);
