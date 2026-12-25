@@ -10,6 +10,17 @@ import type { Command } from 'commander';
 // A generated eval ID takes 31 characters plus one space of padding on each side.
 const EVAL_ID_COLUMN_WIDTH = 33;
 
+/**
+ * Returns the `limit` most recently used prompts or datasets. The loaders limit how many evals
+ * they read, not how many records they return, so read every eval before applying the limit.
+ */
+async function getRecentRecords<T>(
+  load: (evalLimit?: number) => Promise<T[]>,
+  limit: number,
+): Promise<T[]> {
+  return limit > 0 ? (await load(Number.MAX_SAFE_INTEGER)).slice(0, limit) : load();
+}
+
 export function listCommand(program: Command) {
   const listCommand = program.command('list').description('List various resources');
 
@@ -68,7 +79,7 @@ export function listCommand(program: Command) {
     .action(async (cmdObj: { envPath?: string; n?: string; idsOnly?: boolean }) => {
       setupEnv(cmdObj.envPath);
 
-      const prompts = (await getPrompts(Number(cmdObj.n) || undefined)).sort((a, b) =>
+      const prompts = (await getRecentRecords(getPrompts, Number(cmdObj.n))).sort((a, b) =>
         a.recentEvalId.localeCompare(b.recentEvalId),
       );
 
@@ -106,7 +117,7 @@ export function listCommand(program: Command) {
     .action(async (cmdObj: { envPath?: string; n?: string; idsOnly?: boolean }) => {
       setupEnv(cmdObj.envPath);
 
-      const datasets = (await getTestCases(Number(cmdObj.n) || undefined)).sort((a, b) =>
+      const datasets = (await getRecentRecords(getTestCases, Number(cmdObj.n))).sort((a, b) =>
         b.recentEvalId.localeCompare(a.recentEvalId),
       );
 
