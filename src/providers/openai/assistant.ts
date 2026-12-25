@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import logger from '../../logger';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { sleep } from '../../util/time';
+import { guardedSdkFetch } from '../fetch';
 import { loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { getRequestTimeoutMs, parseChatPrompt, toTitleCase } from '../shared';
 import {
@@ -238,6 +239,7 @@ export class OpenAiAssistantProvider extends OpenAiGenericProvider {
       apiKey: this.getApiKey(),
       organization: orgHeaderOverridden ? undefined : this.getOrganization(),
       baseURL: apiUrl.toString(),
+      fetch: guardedSdkFetch,
       defaultQuery,
       maxRetries: 3,
       timeout: getRequestTimeoutMs(),

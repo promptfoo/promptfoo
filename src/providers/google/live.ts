@@ -3,9 +3,10 @@ import { type ChildProcess, spawn } from 'child_process';
 import { getEnvString, getProcessEnv } from '../../envars';
 import logger from '../../logger';
 import { validatePythonPath } from '../../python/pythonUtils';
-import { fetchWithProxy } from '../../util/fetch/index';
-import { maybeLoadToolsFromExternalFile } from '../../util/index';
+import { maybeLoadToolsFromExternalFile } from '../../util/file';
+import { validateGuardedLiveTools } from '../../util/privateNetwork';
 import { resolveProviderApiKey } from '../credentials';
+import { fetchWithProviderProxy } from '../fetch';
 import { loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { encodePcmToWav } from '../pcm';
 import { withGenAIToolSpan } from '../tracing';
@@ -457,7 +458,7 @@ function getLiveDialogueConfigError(
  * Helper function to fetch JSON with error handling
  */
 export const fetchJson = async <T = unknown>(url: string, options?: RequestInit): Promise<T> => {
-  const response = await fetchWithProxy(url, options);
+  const response = await fetchWithProviderProxy(url, options);
   if (!response.ok) {
     throw new Error(`HTTP error - status: ${response.status}`);
   }
@@ -576,6 +577,9 @@ export class GoogleLiveProvider implements ApiProvider {
     const level = config.generationConfig?.thinkingConfig?.thinkingLevel;
     const usesInteractionStatus =
       isExtendedThinking || (isUnifiedLive && level !== undefined && level !== 'MINIMAL');
+    if (config.functionToolStatefulApi || config.functionToolCallbacks) {
+      await validateGuardedLiveTools(config);
+    }
     const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
     const isLiveTranscribe = GEMINI_LIVE_TRANSCRIPTION_MODELS.has(this.modelName);
     const isSmartTranscription =

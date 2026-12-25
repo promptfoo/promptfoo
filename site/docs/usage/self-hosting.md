@@ -381,6 +381,18 @@ For direct chunked uploads, send the v4 payload to `POST /api/eval` with `config
 
 ## Advanced Configuration
 
+### Restrict provider setup requests
+
+Restrict access to the server to trusted users. Set `PROMPTFOO_BLOCK_PRIVATE_RANGES=true` to add destination checks to the provider connectivity, discovery, and session test routes. The server rejects known targets that resolve to private, loopback, or link-local addresses and hosts that cannot be resolved. Normal evaluation traffic can still reach local model servers.
+
+The guarded HTTP transport checks the initial URL and each redirect before sending a request. It accepts only HTTP and HTTPS. Provider setup has additional restrictions when the checks are enabled.
+
+- For HTTP session selectors, use dotted property names such as `data.body.sessionId`. Request bodies and HTTP configuration fields may interpolate named scalar values such as `{{ prompt }}`. Raw request lines, headers, and `file://` references must be literal. Template expressions, executable session selectors, and file-backed authentication are refused.
+- WebSocket diagnostics support public WebSocket endpoints with the built-in response handler. Custom `streamResponse` callbacks are refused.
+- Google and Vertex Live diagnostics accept public stateful tool API URLs. Guarded diagnostics refuse local tool processes and executable tool definition files.
+
+A DNS answer can change between validation and connection. Providers that open their own connections can also use destinations beyond the scope of these checks. Enforce outbound access restrictions at the egress proxy or network boundary.
+
 ### Eval Storage Path
 
 By default, promptfoo stores its SQLite database (`promptfoo.db`) in `/home/promptfoo/.promptfoo` _inside the container_. Ensure this directory is mapped to persistent storage using volumes (as shown in the Docker and Docker Compose examples) to save your evals across container restarts.

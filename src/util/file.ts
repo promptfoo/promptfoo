@@ -15,8 +15,10 @@ import {
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
+import { isPrivateRangeGuardContextActive, PrivateRangeBlockedError } from './fetch/guardContext';
 import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
+import { assertLiteralGuardedFilePath } from './guardedTemplate';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
@@ -187,8 +189,12 @@ export function maybeLoadFromExternalFile(
   }
 
   // Render the file path using Nunjucks
+  const guarded = isPrivateRangeGuardContextActive();
+  if (guarded) {
+    assertLiteralGuardedFilePath(filePath);
+  }
   const renderedFilePath =
-    options?.skipPathRendering || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')
+    guarded || options?.skipPathRendering || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')
       ? filePath
       : getNunjucksEngineForFilePath().renderString(filePath, {});
 
@@ -505,6 +511,11 @@ export async function maybeLoadToolsFromExternalFile(
     const { filePath, functionName } = parseFileUrl(rendered);
 
     if (functionName && (filePath.endsWith('.py') || isJavascriptFile(filePath))) {
+      if (isPrivateRangeGuardContextActive()) {
+        throw new PrivateRangeBlockedError(
+          'PROMPTFOO_BLOCK_PRIVATE_RANGES is set: refusing executable tool definitions',
+        );
+      }
       // Execute the function to get tool definitions
       const fileType = filePath.endsWith('.py') ? 'Python' : 'JavaScript';
       logger.debug(
