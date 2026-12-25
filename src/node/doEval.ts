@@ -896,7 +896,9 @@ async function doEvalWithEnv(
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       filterFirstN,
-      filterMetadata: canReplayMetadata ? filterMetadata : undefined,
+      ...(filterMetadata && !canReplayMetadata
+        ? { unreplayableTestSelection: true }
+        : { filterMetadata }),
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',

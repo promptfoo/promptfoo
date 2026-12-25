@@ -232,6 +232,7 @@ it.each([
   [{ filterPattern: '[' }, /Invalid regex/],
   [{ filterPattern: '' }, /Invalid stored/],
   [{ filterMetadata: '[REDACTED]' }, /PROMPTFOO_STRIP_METADATA removed/],
+  [{ unreplayableTestSelection: true }, /Start a new evaluation/],
 ])(
   'preserves errors if the saved test filters cannot be replayed (%j)',
   async (runtimeOptions, error) => {

@@ -372,8 +372,17 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 // Restore plain test selection before the evaluator assigns indices to both groups.
 export async function restoreTestFilters(
   testSuite: TestSuite,
-  { filterPattern: pattern, filterMetadata: metadata }: EvalRuntimeOptions = {},
+  {
+    filterPattern: pattern,
+    filterMetadata: metadata,
+    unreplayableTestSelection,
+  }: EvalRuntimeOptions = {},
 ) {
+  if (unreplayableTestSelection) {
+    throw new Error(
+      'Cannot retry or resume an evaluation that combined metadata filtering with sampling or result filters. Start a new evaluation to avoid running different tests.',
+    );
+  }
   if (pattern === undefined && metadata === undefined) {
     return;
   }

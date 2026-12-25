@@ -600,44 +600,35 @@ it('retries the selected test at its original index after metadata filtering', a
   expect(await outputs(replay)).toEqual(['Hello Bob']);
 });
 
-it('retries the failing test when a metadata filter was combined with --filter-failing', async () => {
-  const report = path.join(dir, 'report.json');
-  const config = {
-    defaultTest: { metadata: { category: 'keep' } },
-    tests: [
-      { ...tests[0], assert: [{ type: 'not-contains', value: 'Alice' }] },
-      { ...tests[1], metadata: { category: 'keep' } },
-    ],
-  };
-  await run(config, { output: [report] });
-  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
-  const result = await run(config, {
-    filterFailing: report,
-    filterMetadata: 'category=keep',
-    write: true,
-  });
-  const replay = await doEval({ retryErrors: true }, {}, undefined, {});
-  expect(replay.id).toBe(result.id);
-  expect((await replay.getResults()).map((r) => [r.testIdx, r.response?.output])).toEqual([
-    [0, 'Hello Alice'],
-  ]);
-});
-
-it('saves a metadata filter only when retry can replay the whole selection', async () => {
-  const report = file('report.json', JSON.stringify({ results: { results: [] } }));
-  const owned = tests.map((test) => ({ ...test, metadata: { owner: test.vars.name } }));
-  const savedFilter = async (flags: Flags, sample = {}) => {
-    const commandLineOptions = { filterMetadata: 'owner=Bob', ...sample };
-    const result = await run({ tests: owned, commandLineOptions }, flags);
-    return result.runtimeOptions?.filterMetadata;
-  };
-  expect(await savedFilter({})).toBe('owner=Bob');
-  expect(await savedFilter({ filterFailing: report })).toBeUndefined();
-  expect(await savedFilter({ filterFailingOnly: report })).toBeUndefined();
-  expect(await savedFilter({ filterErrorsOnly: report })).toBeUndefined();
-  expect(await savedFilter({ filterSample: 1 })).toBeUndefined();
-  expect(await savedFilter({}, { filterSample: 1 })).toBeUndefined();
-});
+it.each(['sampling', 'result filtering'])(
+  'preserves errors when metadata and %s cannot be replayed together',
+  async (mode) => {
+    const owned = tests.map((test) => ({
+      ...test,
+      metadata: { owner: test.vars.name },
+      assert: [{ type: 'not-contains', value: 'Bob' }],
+    }));
+    const report = path.join(dir, 'report.json');
+    if (mode === 'result filtering') {
+      await run({ tests: owned }, { output: [report] });
+    }
+    const calls = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ error: 'offline' });
+    const result = await run(
+      { tests: owned, commandLineOptions: { filterMetadata: 'owner=Bob' } },
+      { write: true, ...(mode === 'sampling' ? { filterSample: 1 } : { filterFailing: report }) },
+    );
+    expect(calls.mock.calls[0][0]).toBe('Hello Bob');
+    await expect(doEval({ retryErrors: true }, {}, undefined, {})).rejects.toThrow(
+      /Start a new evaluation/,
+    );
+    await expect(resume(result.id)).rejects.toThrow(/Start a new evaluation/);
+    expect(calls).toHaveBeenCalledTimes(1);
+    const savedResult = await Eval.findById(result.id);
+    expect(await savedResult?.getResults()).toMatchObject([{ error: 'offline' }]);
+  },
+);
 
 it('uses the configured sample seed to select two known inputs', async () => {
   const config = { tests, commandLineOptions: { filterSample: 2, filterSampleSeed: '42' } };
