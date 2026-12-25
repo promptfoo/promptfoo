@@ -135,56 +135,97 @@ describe('installed migration diagnostics', () => {
     }
   });
 
-  it('bounds the direct Windows query and sends request data separately from its fixed command', () => {
-    const execute = vi.fn(() => JSON.stringify({ status: 'queried', events: [event] }));
-    const result = diagnostics.collectCrashEvents(request, {
-      platform: 'win32',
-      systemRoot: 'C:\\Windows',
-      execute,
-    });
+  const nativeXml = (text: string) => Buffer.from(text, 'utf16le');
+  const applicationError = `<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+    <System>
+      <Provider Name="Application Error" />
+      <EventID Qualifiers="0">1000</EventID>
+      <TimeCreated SystemTime="2026-12-04T15:52:38.0000000Z" />
+    </System>
+    <EventData>
+      <Data Name="ProcessId">0x2a</Data>
+      <Data Name="AppPath">C:\\Node\\node.exe</Data>
+      <Data Name="ModuleName">native.node</Data>
+      <Data Name="ExceptionCode">c0000005</Data>
+      <Data Name="Message">secret-canary</Data>
+      <Data Name="__proto__">secret-canary</Data>
+    </EventData>
+  </Event>`;
+
+  it('bounds the native query and keeps paths, credentials and event text out of diagnostics', () => {
+    const xml = applicationError.replace('Node', 'Æ&amp;B');
+    const local = { ...request, executable: 'C:\\Æ&B\\node.exe', consumerRoot: 'C:\\private' };
+    const execute = vi.fn(() => nativeXml('\uFEFF<Events>' + applicationError + xml + '</Events>'));
+    const options = { platform: 'win32', systemRoot: 'C:\\Windows', execute };
+    const result = diagnostics.collectCrashEvents(local, options);
     expect(result.status).toBe('matched');
-    const [executable, args, options] = execute.mock.calls[0] as unknown as [
-      string,
-      string[],
-      { input: string; timeout: number; maxBuffer: number },
-    ];
-    expect(executable).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
-    expect(args.slice(0, 4)).toEqual([
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-EncodedCommand',
-    ]);
-    const command = Buffer.from(args[4], 'base64').toString('utf16le');
-    expect(command).toContain(
-      'Get-WinEvent -LogName Application -FilterXPath $filter -MaxEvents 20',
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]).toMatchObject({
+      time: event.time,
+      processId: 42,
+      module: 'native.node',
+      exceptionCode: 'c0000005',
+    });
+    expect(JSON.stringify(result)).not.toMatch(/secret-canary|Æ&B|private/);
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      'C:\\Windows\\System32\\wevtutil.exe',
+      [
+        'qe',
+        'Application',
+        "/q:*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '2026-12-04T15:52:36.000Z' and @SystemTime <= '2026-12-04T15:52:40.000Z']]]",
+        '/rd:true',
+        '/c:20',
+        '/f:xml',
+        '/e:Events',
+        '/uni:true',
+      ],
+      {
+        cwd: 'C:\\Windows\\System32',
+        env: { SystemRoot: 'C:\\Windows', WINDIR: 'C:\\Windows', PATH: 'C:\\Windows\\System32' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10_000,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+      },
     );
-    expect(command).toContain("Provider[@Name='Application Error'] and EventID=1000");
-    expect(command).toContain("TimeCreated[@SystemTime >= '$start' and @SystemTime <= '$finish']");
-    expect(command).not.toContain(request.executable);
-    expect(JSON.parse(options.input)).toEqual(request);
-    expect(options.timeout).toBe(10_000);
-    expect(options.maxBuffer).toBe(64 * 1024);
-    expect(options).toHaveProperty('stdio', ['pipe', 'pipe', 'pipe']);
-    expect(options).not.toHaveProperty('shell');
+    expect(diagnostics.collectCrashEvents({ ...request, pid: -1 }, options)).toEqual({
+      status: 'unavailable',
+      reason: 'CHILD_IDENTITY',
+    });
     expect(
-      diagnostics.collectCrashEvents(
-        { ...request, pid: -1 },
-        { platform: 'win32', systemRoot: 'C:\\Windows', execute },
-      ),
-    ).toEqual({ status: 'unavailable', reason: 'CHILD_IDENTITY' });
+      diagnostics.collectCrashEvents(request, { ...options, systemRoot: '\\\\remote\\share' }),
+    ).toEqual({
+      status: 'unavailable',
+      reason: 'SYSTEM_ROOT',
+    });
     expect(execute).toHaveBeenCalledOnce();
   });
 
   it.each([
-    ['no-event', { status: 'queried', events: [] }, 'no-match'],
-    ['unrelated', { status: 'queried', events: [{ ...event, ProcessId: '99' }] }, 'no-match'],
-    ['query-denied', { status: 'unavailable', reason: 'secret-canary' }, 'unavailable'],
+    ['no event', '<Events/>', 'no-match'],
+    [
+      'another process',
+      '<Events>' + applicationError.replace('0x2a', '99') + '</Events>',
+      'no-match',
+    ],
+    [
+      'another source',
+      '<Events>' + applicationError.replace('Application Error', 'Other') + '</Events>',
+      'no-match',
+    ],
+    [
+      'another event',
+      '<Events>' + applicationError.replace('1000</EventID>', '1001</EventID>') + '</Events>',
+      'no-match',
+    ],
+    ['query error', '<Error>secret-canary</Error>', 'unavailable'],
+    ['malformed XML', '<Events><Event></Events>', 'unavailable'],
+    ['doctype', '<!DOCTYPE Events><Events/>', 'unavailable'],
   ])('keeps %s distinct from a matched native crash', (_name, response, expected) => {
     const result = diagnostics.collectCrashEvents(request, {
       platform: 'win32',
       systemRoot: 'C:\\Windows',
-      execute: () => JSON.stringify(response),
+      execute: () => nativeXml(response),
     });
     expect(result.status).toBe(expected);
     expect(JSON.stringify(result)).not.toContain('secret-canary');
@@ -205,7 +246,7 @@ describe('installed migration diagnostics', () => {
   });
 
   it('uses only the remaining fixture budget and refuses an exhausted or unbounded query', () => {
-    const execute = vi.fn(() => JSON.stringify({ status: 'queried', events: [] }));
+    const execute = vi.fn(() => nativeXml('<Events/>'));
     const options = { platform: 'win32', systemRoot: 'C:\\Windows', execute };
     expect(diagnostics.collectCrashEvents(request, { ...options, timeoutMs: 1234 })).toEqual({
       status: 'no-match',
@@ -226,16 +267,8 @@ describe('installed migration diagnostics', () => {
   });
 
   it('does not forward a real failed reader stderr outside the allowlisted result', () => {
-    // Drain the supplied request before exiting so a broken stdin pipe cannot
-    // replace the intentional exit status on platforms with different pipe timing.
-    const failedReader = `
-process.stdin.resume();
-process.stdin.on('end', () => {
-  process.stderr.write('reader-secret-canary', () => {
-    process.exitCode = 1;
-  });
-});
-`;
+    const failedReader =
+      "process.stderr.write('reader-secret-canary', () => { process.exitCode = 1; });";
     const run = (omitExplicitPipes: boolean) =>
       spawnSync(
         process.execPath,
@@ -249,7 +282,7 @@ const result = collectCrashEvents(${JSON.stringify(request)}, {
   platform: 'win32', systemRoot: 'C:\\\\Windows',
   execute: (_file, _args, options) => execFileSync(process.execPath,
     ['-e', ${JSON.stringify(failedReader)}],
-    ${omitExplicitPipes ? '{ ...options, stdio: undefined }' : 'options'}),
+    {...options, cwd: process.cwd(), stdio: ${omitExplicitPipes ? 'undefined' : 'options.stdio'}}),
 });
 console.log(JSON.stringify(result));
 `,

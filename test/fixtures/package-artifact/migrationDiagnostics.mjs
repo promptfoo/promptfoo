@@ -348,32 +348,82 @@ export function selectCrashEvents(
   });
 }
 
-const eventQuery = `
-$ErrorActionPreference = 'Stop'
-$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
-try {
-  $start = [DateTimeOffset]::Parse($request.startedAt).UtcDateTime.ToString('o')
-  $finish = [DateTimeOffset]::Parse($request.finishedAt).UtcDateTime.AddSeconds(1).ToString('o')
-  $filter = "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '$start' and @SystemTime <= '$finish']]]"
-  $events = Get-WinEvent -LogName Application -FilterXPath $filter -MaxEvents 20
-  $rows = @()
-  foreach ($event in $events) {
-    $data = @{}
-    foreach ($field in ([xml]$event.ToXml()).Event.EventData.Data) {
-      if ($field.Name -in @('ProcessId','AppPath','AppName','AppVersion','ModuleName','ModuleVersion','ModulePath','ExceptionCode','FaultingOffset')) { $data[$field.Name] = [string]$field.'#text' }
+// Load the existing XML dependency only during failure replay, from the installed package.
+function parseWindowsEvents(xml) {
+  const { SaxesParser } = createRequire(import.meta.resolve('promptfoo'))('saxes');
+  const parser = new SaxesParser();
+  const fields = new Set([
+    'ProcessId',
+    'AppPath',
+    'AppName',
+    'AppVersion',
+    'ModuleName',
+    'ModuleVersion',
+    'ModulePath',
+    'ExceptionCode',
+    'FaultingOffset',
+  ]);
+  const events = [];
+  const stack = [];
+  let event;
+  let field;
+  const invalid = () => {
+    throw new Error('Unexpected Windows event XML');
+  };
+  parser.on('doctype', invalid);
+  parser.on('opentag', ({ name, attributes }) => {
+    if (
+      field ||
+      stack.length >= 16 ||
+      (stack.length === 0 && name !== 'Events') ||
+      (stack.length === 1 && name !== 'Event')
+    ) {
+      invalid();
     }
-    $eventPid = if ($data.ProcessId -match '^0x') { [Convert]::ToInt64($data.ProcessId.Substring(2),16) } else { [long]$data.ProcessId }
-    if ($eventPid -eq $request.pid -and [string]::Equals($data.AppPath,$request.executable,[StringComparison]::OrdinalIgnoreCase)) {
-      $data.time = $event.TimeCreated.ToUniversalTime().ToString('o')
-      $rows += $data
+    stack.push(name);
+    switch (stack.join('/')) {
+      case 'Events/Event':
+        event = {};
+        break;
+      case 'Events/Event/System/Provider':
+        event.provider = attributes.Name;
+        break;
+      case 'Events/Event/System/TimeCreated':
+        event.time = attributes.SystemTime;
+        break;
+      case 'Events/Event/System/EventID':
+        field = 'id';
+        break;
+      case 'Events/Event/EventData/Data':
+        if (fields.has(attributes.Name)) {
+          field = attributes.Name;
+        }
+        break;
     }
-  }
-  @{status='queried';events=$rows} | ConvertTo-Json -Compress -Depth 4
-} catch {
-  if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { @{status='queried';events=@()} | ConvertTo-Json -Compress }
-  else { @{status='unavailable';reason='EVENT_QUERY_FAILED'} | ConvertTo-Json -Compress }
+    if (field) {
+      if (Object.hasOwn(event, field)) {
+        invalid();
+      }
+      event[field] = '';
+    }
+  });
+  const collectText = (text) => {
+    if (field) {
+      event[field] += text;
+    }
+  };
+  parser.on('text', collectText);
+  parser.on('cdata', collectText);
+  parser.on('closetag', () => {
+    field = undefined;
+    if (stack.length === 2 && event.provider === 'Application Error' && event.id === '1000') {
+      events.push(event);
+    }
+    stack.pop();
+  });
+  parser.write(xml).close();
+  return events;
 }
-`;
 
 export function collectCrashEvents(
   request,
@@ -401,38 +451,42 @@ export function collectCrashEvents(
   ) {
     return { status: 'unavailable', reason: 'CHILD_IDENTITY' };
   }
-  if (!systemRoot || !path.win32.isAbsolute(systemRoot)) {
+  if (!systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) {
     return { status: 'unavailable', reason: 'SYSTEM_ROOT' };
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_QUERY_MS) {
     return { status: 'unavailable', reason: 'BUDGET_EXHAUSTED' };
   }
   try {
+    // Query the local log directly to keep PowerShell startup out of the replay budget.
+    // Only normalized timestamps enter XPath. Match the PID and executable in this process.
+    const from = new Date(start).toISOString();
+    const until = new Date(finish + 1000).toISOString();
+    const filter = `*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '${from}' and @SystemTime <= '${until}']]]`;
+    const systemDir = path.win32.join(systemRoot, 'System32');
     const output = execute(
-      path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      path.win32.join(systemDir, 'wevtutil.exe'),
       [
-        '-NoLogo',
-        '-NoProfile',
-        '-NonInteractive',
-        '-EncodedCommand',
-        Buffer.from(eventQuery, 'utf16le').toString('base64'),
+        'qe',
+        'Application',
+        `/q:${filter}`,
+        '/rd:true',
+        '/c:20',
+        '/f:xml',
+        '/e:Events',
+        '/uni:true',
       ],
       {
-        input: JSON.stringify(request),
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-        // Include cold Windows PowerShell startup in this optional lookup budget.
-        // Replay runs after supervised migration cleanup, outside its 45s deadline.
+        cwd: systemDir,
+        env: { SystemRoot: systemRoot, WINDIR: systemRoot, PATH: systemDir },
+        stdio: ['ignore', 'pipe', 'pipe'],
         timeout: timeoutMs,
         maxBuffer: 64 * 1024,
         windowsHide: true,
       },
     );
-    const result = JSON.parse(output);
-    if (result.status !== 'queried') {
-      return { status: 'unavailable', reason: 'EVENT_QUERY_FAILED' };
-    }
-    const events = selectCrashEvents(result.events, request);
+    const xml = new TextDecoder('utf-16le', { fatal: true }).decode(output);
+    const events = selectCrashEvents(parseWindowsEvents(xml), request);
     return { status: events.length ? 'matched' : 'no-match', events };
   } catch (error) {
     return { status: 'unavailable', reason: errorCode(error) };
