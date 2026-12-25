@@ -405,6 +405,12 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
+  // Stateless GitHub app installation tokens (ghs_<app id>_<JWT>). The JWT holds dots,
+  // so neither the pattern above nor the length fallback matches it.
+  if (/^ghs_\d+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(value)) {
+    return true;
+  }
+
   // Fine-grained GitHub personal access tokens (github_pat_...)
   if (/^github_pat_[A-Za-z0-9_]{82}/.test(value)) {
     return true;
