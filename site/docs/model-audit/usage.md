@@ -53,6 +53,8 @@ export HF_TOKEN
 promptfoo scan-model hf://your-org/private-model
 ```
 
+With a ModelAudit version that supports revision selectors, use `"hf://your-org/model?revision=v1"` to scan a specific revision. Promptfoo uses the selected revision for metadata lookups, including Hugging Face `/resolve/<revision>/<file>` URLs.
+
 #### JFrog Artifactory
 
 Set `JFROG_API_TOKEN` or `JFROG_ACCESS_TOKEN` and pass the full HTTPS URL. ModelAudit 0.3.0 only sends credentials to hosts listed in `MODELAUDIT_JFROG_ALLOWED_HOSTS`. Include your hostname even if it ends in `.jfrog.io`.
