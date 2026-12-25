@@ -1,6 +1,6 @@
-# provider-ainestra (Ainestra Cloud Provider)
+# provider-ainestra (Ainestra Cloud)
 
-This example compares multiple models from different vendors side-by-side through [Ainestra Cloud](https://ainestracloud.com/?utm_source=promptfoo&utm_medium=integration&utm_campaign=provider-example) using a single `AINESTRA_API_KEY`.
+This example compares multiple models from different vendors side-by-side through [Ainestra Cloud](https://ainestracloud.com/?utm_source=promptfoo&utm_medium=integration&utm_campaign=provider-example) using promptfoo's generic OpenAI-compatible provider (`openai:chat:<model>` + `apiBaseUrl`) and a single `AINESTRA_API_KEY`.
 
 Run this example with:
 
@@ -24,4 +24,4 @@ cd provider-ainestra
    npx promptfoo@latest eval
    ```
 
-For more options, see the [Ainestra Cloud provider docs](https://www.promptfoo.dev/docs/providers/ainestra) and [Ainestra Cloud API docs](https://docs.ainestracloud.com/?utm_source=promptfoo&utm_medium=integration&utm_campaign=provider-example).
+For more options (including OpenAI image generation and Anthropic Messages routing), see the [Ainestra Cloud provider guide](https://www.promptfoo.dev/docs/providers/ainestra) and [Ainestra Cloud API docs](https://docs.ainestracloud.com/?utm_source=promptfoo&utm_medium=integration&utm_campaign=provider-example).

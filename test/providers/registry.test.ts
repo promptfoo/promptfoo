@@ -1875,35 +1875,3 @@ describe('OpenAI text API routing', () => {
     },
   );
 });
-
-describe('Ainestra Cloud routing', () => {
-  it.each([
-    ['ainestra:deepseek-v4-pro', 'AinestraChatProvider', 'deepseek-v4-pro'],
-    ['ainestra:chat:claude-fable-5', 'AinestraChatProvider', 'claude-fable-5'],
-    ['ainestra:image:gpt-image-2.6', 'AinestraImageProvider', 'gpt-image-2.6'],
-    ['ainestra:deepseek-v4-pro:beta', 'AinestraChatProvider', 'deepseek-v4-pro:beta'],
-  ] as const)('routes %s to %s', async (id, className, modelName) => {
-    const provider = await loadApiProvider(id);
-    expect(provider.constructor.name).toBe(className);
-    expect(provider).toHaveProperty('modelName', modelName);
-  });
-
-  it.each([
-    'ainestra:embedding:text-embedding-3-small',
-    'ainestra:embeddings:text-embedding-3-small',
-    'ainestra:completion:deepseek-v4-pro',
-    'ainestra:responses:gpt-5.6-sol',
-    'ainestra:moderation:omni-moderation',
-  ])('rejects unsupported subtype %s instead of falling back to chat', async (id) => {
-    await expect(loadApiProvider(id)).rejects.toThrow(
-      'Unsupported Ainestra Cloud provider subtype',
-    );
-  });
-
-  it.each(['ainestra:', 'ainestra:chat', 'ainestra:chat:', 'ainestra:image', 'ainestra:image:'])(
-    'requires a model name for %s',
-    async (id) => {
-      await expect(loadApiProvider(id)).rejects.toThrow('Model name is required');
-    },
-  );
-});

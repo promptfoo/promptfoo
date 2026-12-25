@@ -6,9 +6,21 @@ prompts:
   - 'In one concise sentence, explain why {{concept}} matters in distributed systems.'
 
 providers:
-  - ainestra:deepseek-v4-pro
-  - ainestra:claude-fable-5
-  - ainestra:gpt-5.6-sol
+  - id: openai:chat:deepseek-v4-pro
+    label: ainestra-deepseek-v4-pro
+    config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
+  - id: openai:chat:claude-fable-5
+    label: ainestra-claude-fable-5
+    config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
+  - id: openai:chat:gpt-5.6-sol
+    label: ainestra-gpt-5.6-sol
+    config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
 
 tests:
   - vars:

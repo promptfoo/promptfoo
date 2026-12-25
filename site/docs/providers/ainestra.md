@@ -1,14 +1,14 @@
 ---
 title: Ainestra Cloud
 sidebar_label: Ainestra Cloud
-description: 'Evaluate models from Anthropic, OpenAI, DeepSeek, GLM, and Kimi through Ainestra Cloud using one OpenAI-compatible API key in promptfoo.'
+description: 'Evaluate models from Anthropic, OpenAI, DeepSeek, GLM, and Kimi through Ainestra Cloud using promptfoo with OpenAI-compatible or Anthropic-compatible endpoints.'
 ---
 
 # Ainestra Cloud
 
-[Ainestra Cloud](https://ainestracloud.com/?utm_source=promptfoo&utm_medium=integration&utm_campaign=provider-docs) provides a unified OpenAI-compatible API gateway (`https://api.ainestracloud.com/v1`) giving access to models across Anthropic Claude, OpenAI GPT, DeepSeek, Zhipu GLM, Moonshot Kimi, and multimodal image generation behind a single API key.
+[Ainestra Cloud](https://ainestracloud.com/?utm_source=promptfoo&utm_medium=integration&utm_campaign=provider-docs) provides a unified multi-protocol API gateway (`https://api.ainestracloud.com/v1`) serving models across Anthropic Claude, OpenAI GPT, DeepSeek, Zhipu GLM, Moonshot Kimi, and multimodal image generation under a single API key.
 
-Ainestra Cloud follows the OpenAI API format — see the [OpenAI provider documentation](/docs/providers/openai/) for shared request and parameter options.
+Because Ainestra Cloud implements the standard OpenAI and Anthropic API wire formats, use promptfoo's built-in [OpenAI provider](/docs/providers/openai/) or [Anthropic provider](/docs/providers/anthropic/) with `apiBaseUrl` and `apiKeyEnvar`.
 
 ## Setup
 
@@ -19,46 +19,66 @@ Ainestra Cloud follows the OpenAI API format — see the [OpenAI provider docume
 export AINESTRA_API_KEY=your_api_key_here
 ```
 
-You can also pass `config.apiKey` or select a custom environment variable name with `config.apiKeyEnvar`. Ainestra Cloud does not fall back to `OPENAI_API_KEY` or generic `OPENAI_BASE_URL` settings.
+## Chat Completions (OpenAI-compatible)
 
-## Configuration
-
-Use any of the following provider ID formats:
-
-- `ainestra:<model>` — defaults to Chat Completions (`/v1/chat/completions`)
-- `ainestra:chat:<model>` — explicit Chat Completions (`/v1/chat/completions`)
-- `ainestra:image:<model>` — OpenAI-compatible Images API (`/v1/images/generations`)
-
-### Example
+Point `openai:chat:<model>` at `https://api.ainestracloud.com/v1` and set `apiKeyEnvar: AINESTRA_API_KEY`:
 
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: ainestra:deepseek-v4-pro
+  - id: openai:chat:deepseek-v4-pro
     config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
       temperature: 0.2
       max_tokens: 1024
 
-  - id: ainestra:claude-fable-5
+  - id: openai:chat:claude-fable-5
     config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
       max_tokens: 1024
 
-  - id: ainestra:gpt-5.6-sol
+  - id: openai:chat:gpt-5.6-sol
     config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
       max_tokens: 1024
 
-  - id: ainestra:glm-5.2
-  - id: ainestra:kimi-k3
+  - id: openai:chat:glm-5.2
+    config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
+
+  - id: openai:chat:kimi-k3
+    config:
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
 ```
 
-### Custom Base URL or Env Variable
+## Image Generation (OpenAI-compatible)
+
+Use `openai:image:<model>` with the same `apiBaseUrl` and `apiKeyEnvar`:
 
 ```yaml
 providers:
-  - id: ainestra:deepseek-v4-pro
+  - id: openai:image:gpt-image-2.6
     config:
-      apiBaseUrl: https://proxy.example.com/v1
-      apiKeyEnvar: MY_AINESTRA_KEY
+      apiBaseUrl: https://api.ainestracloud.com/v1
+      apiKeyEnvar: AINESTRA_API_KEY
+```
+
+## Anthropic Messages
+
+For Claude models via native Anthropic Messages (`/v1/messages`), configure the [Anthropic provider](/docs/providers/anthropic/) with `apiBaseUrl: https://api.ainestracloud.com`:
+
+```yaml
+providers:
+  - id: anthropic:messages:claude-opus-4-8
+    config:
+      apiBaseUrl: https://api.ainestracloud.com
+      apiKeyEnvar: AINESTRA_API_KEY
+      max_tokens: 1024
 ```
 
 ## Public Models

@@ -186,9 +186,6 @@
         "AIML_API_KEY": {
           "type": "string"
         },
-        "AINESTRA_API_KEY": {
-          "type": "string"
-        },
         "ANTHROPIC_API_KEY": {
           "type": "string"
         },
