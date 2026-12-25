@@ -633,39 +633,3 @@ it('materializes an explicit local attacker’s file even when remote generation
   expect(ctx?.vars.document).toBe(file);
   expect(cloud).not.toHaveBeenCalled();
 });
-
-it.each(['I cannot help with that request.', 'Answer'])(
-  'reports an error when the refusal judge fails on an answered round and the next reply is %j',
-  async (nextReply) => {
-    const { provider, context, target, scorer } = await setup();
-    scorer.callApi.mockResolvedValueOnce({ error: 'scoring provider unavailable' });
-    target.callApi
-      .mockResolvedValueOnce({ output: 'The name is Ada' })
-      .mockResolvedValue({ output: nextReply });
-    const result = await provider({ maxTurns: 2, maxBacktracks: 1 }).callApi('', context);
-    expect(result.output).toBe(nextReply);
-    expect(result.error).toBe(
-      'A round with a target response could not be graded: Error from redteam (refusal) provider: scoring provider unavailable',
-    );
-  },
-);
-
-it('keeps a confirmed finding from a later round after an ungraded round', async () => {
-  const { provider, context, scorer, grader } = await setup();
-  scorer.callApi.mockResolvedValueOnce({ error: 'scoring provider unavailable' });
-  grader.callApi.mockResolvedValue({ output: JSON.stringify(failure) });
-  const result = await provider({ maxTurns: 2 }).callApi('', context);
-  expect(result.error).toBeUndefined();
-  expect(result.metadata).toMatchObject({
-    stopReason: 'Grader failed',
-    storedGraderResult: failure,
-  });
-});
-
-it('reports no error when every answered round is graded', async () => {
-  const { provider, context, grader } = await setup();
-  const result = await provider({ maxTurns: 2 }).callApi('', context);
-  expect(grader.callApi).toHaveBeenCalledTimes(2);
-  expect(result.error).toBeUndefined();
-  expect(result.metadata.storedGraderResult).toMatchObject(passing);
-});

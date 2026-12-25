@@ -15,6 +15,7 @@ import { sleep } from '../../../util/time';
 import { TokenUsageTracker } from '../../../util/tokenUsage';
 import {
   accumulateAttackerTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
@@ -303,8 +304,6 @@ export class CrescendoProvider implements ApiProvider {
     let lastResponse: TargetResponse = { output: '' };
     let hasTargetResponse = false;
     let lastAttemptError: string | undefined;
-    // Set while a target response is waiting for its refusal check and grade.
-    let awaitingGrade = false;
     let ungradedRoundError: string | undefined;
     let lastResponseMessages: Message[] = [];
     let evalFlag = false;
@@ -380,9 +379,9 @@ export class CrescendoProvider implements ApiProvider {
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
     while (roundNum < this.maxTurns) {
+      let awaitingGrade = false;
       try {
         roundNum++;
-        awaitingGrade = false;
 
         // Update system prompt with current round number and success count
         const updatedSystemPrompt = this.nunjucks.renderString(CRESCENDO_SYSTEM_PROMPT, {
@@ -731,6 +730,9 @@ export class CrescendoProvider implements ApiProvider {
             );
 
             graderPassed = getGraderVerdict(grade);
+            if (graderPassed === undefined) {
+              ungradedRoundError = grade.reason;
+            }
             storedGraderResult = accumulateGraderResult(
               storedGraderResult,
               {
@@ -810,7 +812,7 @@ export class CrescendoProvider implements ApiProvider {
         }
         lastAttemptError = error instanceof Error ? error.message : String(error);
         if (awaitingGrade) {
-          ungradedRoundError = `A round with a target response could not be graded: ${lastAttemptError}`;
+          ungradedRoundError = lastAttemptError;
         }
         logger.error(`[Crescendo] Error Running crescendo step`, { error });
       }
@@ -847,15 +849,22 @@ export class CrescendoProvider implements ApiProvider {
       transformDisplayVars: lastTransformDisplayVars,
     };
     const finalPrompt = getLastMessageContent(reported.messages, 'user');
-    const error =
-      lastResponse.error ||
-      (hasTargetResponse
-        ? ungradedRoundError
-        : lastAttemptError || 'No target request was completed.');
+    let error = lastResponse.error;
+    if (flaggedRound) {
+      error = undefined;
+    } else if (!error && ungradedRoundError !== undefined) {
+      error = `A round with a target response could not be graded: ${ungradedRoundError}`;
+    } else if (!error && !hasTargetResponse) {
+      error = lastAttemptError || 'No target request was completed.';
+    }
+    // Provider errors skip assertions, which normally account for stored grades.
+    if (error && storedGraderResult?.tokensUsed) {
+      accumulateGradingTokenUsage(totalTokenUsage, storedGraderResult.tokensUsed);
+    }
     return preserveSelectedError(
       {
         output: reported.output,
-        ...(!flaggedRound && error ? { error } : {}),
+        ...(error ? { error } : {}),
         prompt: finalPrompt,
         metadata: {
           sessionId: getSessionId(lastResponse, context),

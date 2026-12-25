@@ -10,6 +10,7 @@ import { sleep } from '../../../util/time';
 import { TokenUsageTracker } from '../../../util/tokenUsage';
 import {
   accumulateAttackerTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
@@ -303,8 +304,6 @@ export class CustomProvider implements ApiProvider {
     let lastResponse: TargetResponse = { output: '' };
     let hasTargetResponse = false;
     let lastAttemptError: string | undefined;
-    // Set while a target response is waiting for its refusal check and grade.
-    let awaitingGrade = false;
     let ungradedRoundError: string | undefined;
     let lastResponseMessages: Message[] = [];
     let lastFinalAttackPrompt: string | undefined;
@@ -345,8 +344,8 @@ export class CustomProvider implements ApiProvider {
     const additionalRubric = getGoalRubric(this.userGoal);
 
     while (roundNum < this.maxTurns) {
+      let awaitingGrade = false;
       try {
-        awaitingGrade = false;
         // Generate system prompt for each round with updated currentRound
         const modifierSection =
           context?.test?.metadata?.modifiers &&
@@ -610,6 +609,9 @@ export class CustomProvider implements ApiProvider {
               gradingContext,
             );
             graderPassed = getGraderVerdict(grade);
+            if (graderPassed === undefined) {
+              ungradedRoundError = grade.reason;
+            }
             storedGraderResult = accumulateGraderResult(
               storedGraderResult,
               {
@@ -679,7 +681,7 @@ export class CustomProvider implements ApiProvider {
         }
         lastAttemptError = error instanceof Error ? error.message : String(error);
         if (awaitingGrade) {
-          ungradedRoundError = `A round with a target response could not be graded: ${lastAttemptError}`;
+          ungradedRoundError = lastAttemptError;
         }
         logger.error(`[Custom] Error Running custom step: ${error}`);
       }
@@ -716,11 +718,18 @@ export class CustomProvider implements ApiProvider {
     };
     const targetError =
       lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
-    const error =
-      targetError ||
-      (hasTargetResponse
-        ? ungradedRoundError
-        : lastAttemptError || 'No target request was completed.');
+    let error = targetError;
+    if (flaggedRound) {
+      error = undefined;
+    } else if (!error && ungradedRoundError !== undefined) {
+      error = `A round with a target response could not be graded: ${ungradedRoundError}`;
+    } else if (!error && !hasTargetResponse) {
+      error = lastAttemptError || 'No target request was completed.';
+    }
+    // Provider errors skip assertions, which normally account for stored grades.
+    if (error && storedGraderResult?.tokensUsed) {
+      accumulateGradingTokenUsage(totalTokenUsage, storedGraderResult.tokensUsed);
+    }
     return preserveSelectedError(
       {
         output: reported.output,
@@ -744,7 +753,7 @@ export class CustomProvider implements ApiProvider {
         },
         tokenUsage: totalTokenUsage,
         guardrails: reported.guardrails,
-        ...(!flaggedRound && error ? { error } : {}),
+        ...(error ? { error } : {}),
       },
       lastResponse,
     );
