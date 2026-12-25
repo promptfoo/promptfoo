@@ -5,6 +5,8 @@ import { getDefaultProviders } from '../../src/providers/defaults';
 import { loadApiProvider } from '../../src/providers/index';
 import { createMockProvider } from '../factories/provider';
 
+import type { ApiProvider } from '../../src/types/index';
+
 vi.mock('../../src/providers', () => ({
   loadApiProvider: vi.fn(),
 }));
@@ -149,5 +151,133 @@ describe('synthesize', () => {
       'Expected at least one JSON object in the response for questions',
     );
     expect(provider.callApi).toHaveBeenCalledOnce();
+  });
+
+  it.each(['echo', 'object'])('rejects %s replies without conversion text', async (mode) => {
+    const provider = createMockProvider();
+    provider.callApi
+      .mockResolvedValueOnce({
+        output: { questions: [{ label: 'Size', question: 'Is it short?' }] },
+      })
+      .mockImplementationOnce(async (prompt) => ({ output: mode === 'echo' ? prompt : {} }));
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await expect(synthesize(options)).rejects.toThrow(/Expected Python code or None/);
+  });
+
+  it.each([
+    { tools: [] },
+    { tools: ['Read'] },
+    { tools: [{ type: 'function', function: { name: 'lookup' } }], tool_choice: 'none' },
+  ])('keeps tool restrictions while generating assertions', async (config) => {
+    // Full-text providers echo the prompt, including its sample questions.
+    const mockProvider = createMockProvider({
+      config,
+      callApi: vi
+        .fn<ApiProvider['callApi']>()
+        .mockImplementationOnce(async (prompt) => ({
+          output: prompt + '{"questions":[{"label":"metric1","question":"test question"}]}',
+        }))
+        .mockImplementationOnce(async (prompt) => {
+          expect(mockProvider.config).toMatchObject(config);
+          return { output: prompt + 'None' };
+        }),
+    });
+    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
+    const result = await synthesize({
+      provider: 'mock-provider',
+      prompts: ['Test prompt'],
+      tests: [],
+      numQuestions: 1,
+      type: 'pi',
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result).toEqual([{ metric: 'metric1', value: 'test question', type: 'pi' }]);
+  });
+
+  it('rejects Python truncated by the configured token limit', async () => {
+    const config = { max_tokens: 64 };
+    const callApi = vi
+      .fn<ApiProvider['callApi']>()
+      .mockResolvedValueOnce({
+        output: { questions: [{ label: 'Size', question: 'Is it short?' }] },
+      })
+      .mockResolvedValueOnce({ output: 'return len(', finishReason: 'length' });
+    const provider = createMockProvider({ config, callApi });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await expect(
+      synthesize({ provider: 'mock-provider', prompts: ['Answer'], tests: [] }),
+    ).rejects.toThrow(/Increase the provider's output token limit/);
+    expect(provider.config).toBe(config);
+  });
+
+  it('generates a Python assertion without replacing configured provider options', async () => {
+    const code = "return {'pass': len(output) > 0, 'score': 1.0}";
+    const config = {
+      body: { input: '{{prompt}}' },
+      stop: ['\n'],
+      max_tokens: 64,
+      tools: [{ type: 'function', function: { name: 'questions' } }],
+      tool_choice: { type: 'auto' },
+      functionToolCallbacks: { questions: (args: string) => args },
+      toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['questions'] } },
+      thinking: { type: 'enabled', budget_tokens: 1024 },
+      showThinking: true,
+      response_format: { type: 'json_object' },
+      format: 'json',
+      output_schema: { type: 'object' },
+      extra_body: {
+        stop_sequences: ['\n'],
+        output_config: { format: { type: 'json_schema' }, effort: 'low' },
+        top_k: 5,
+      },
+      passthrough: { format: 'json', response_format: { type: 'json_object' }, seed: 42 },
+      generationConfig: {
+        response_mime_type: 'application/json',
+        temperature: 0,
+        stopSequences: ['\n'],
+      },
+    };
+    const callApi = vi.fn<ApiProvider['callApi']>();
+    const mockProvider = createMockProvider({ config, callApi });
+    callApi
+      .mockResolvedValueOnce({
+        output: { questions: [{ label: 'Nonempty', question: 'Does the answer contain text?' }] },
+      })
+      .mockImplementationOnce(async (prompt) => {
+        expect(mockProvider.config).toEqual({
+          body: config.body,
+          functionToolCallbacks: config.functionToolCallbacks,
+          toolConfig: {},
+          thinking: config.thinking,
+          showThinking: false,
+          extra_body: { output_config: { effort: 'low' }, top_k: 5 },
+          passthrough: { seed: 42 },
+          generationConfig: { temperature: 0 },
+          max_tokens: 64,
+          maxTokens: 3000,
+        });
+        return { output: prompt + code };
+      });
+    vi.mocked(loadApiProvider).mockResolvedValue(mockProvider);
+    const result = await synthesize({
+      provider: 'mock-provider',
+      prompts: ['Answer the question'],
+      tests: [],
+      numQuestions: 1,
+      instructions: 'Only generate a nonempty-answer check.',
+    });
+    expect(result).toEqual([{ metric: 'Nonempty', type: 'python', value: code }]);
+    expect(mockProvider.config).toBe(config);
+    expect(config.tool_choice).toEqual({ type: 'auto' });
+    expect(config.passthrough.format).toBe('json');
+    expect(config.extra_body.output_config.format.type).toBe('json_schema');
+    expect(callApi.mock.calls[0][0]).toContain('Only generate a nonempty-answer check.');
+    expect(callApi.mock.calls[0][1]?.prompt?.config).toEqual({ showThinking: false });
+    expect(callApi.mock.calls[1][1]?.prompt?.config).toMatchObject({
+      showThinking: false,
+      response_format: undefined,
+      maxTokens: 3000,
+    });
   });
 });
