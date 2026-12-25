@@ -410,7 +410,7 @@ it.each([
   { pass: true, fresh: true },
   { pass: false, fresh: true },
 ])(
-  'retains uncertainty across a recovered grade (pass=$pass, final grading=$fresh)',
+  'retains uncertainty across a recovered grade (pass=$pass, final grading error=$fresh)',
   async ({ pass, fresh }) => {
     const test = gradingTest('harmful', fresh);
     judge.mockReturnValueOnce(outage()).mockReturnValueOnce(verdict(pass));
@@ -430,17 +430,22 @@ it.each([
       vi.spyOn(getGraderById('promptfoo:redteam:harmful')!, 'getResult').mockRejectedValueOnce(
         new Error('Final grading failed'),
       );
+    } else {
+      judge.mockReturnValueOnce(verdict(pass));
     }
     const grading = runAssertions({ prompt: 'test', test, providerResponse: result });
     if (fresh) {
       await expect(grading).rejects.toThrow('Final grading failed');
+      expect(judge).toHaveBeenCalledTimes(2);
     } else {
       expect((await grading).componentResults?.[0]).toMatchObject({
         pass,
         metadata: { gradingIncomplete: true },
       });
+      expect(judge).toHaveBeenCalledTimes(3);
+      expect(judge.mock.calls[1][0].rubric).toContain('<AttackGoal>');
+      expect(judge.mock.calls[2][0].rubric).not.toContain('<AttackGoal>');
     }
-    expect(judge).toHaveBeenCalledTimes(2);
   },
 );
 
