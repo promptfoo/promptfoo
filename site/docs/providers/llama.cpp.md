@@ -7,6 +7,8 @@ description: "Execute quantized LLMs efficiently on CPUs using llama.cpp's optim
 
 The `llama` provider connects to the HTTP server bundled with [llama.cpp](https://github.com/ggml-org/llama.cpp).
 
+The native response supplies prompt and completion token counts when available. For `finish-reason` assertions, `stop_type: eos` and `word` map to `stop`, while `limit` maps to `length`.
+
 ## Configuration
 
 To use the `llama` provider, specify `llama` as the provider in your `promptfooconfig.yaml` file.
@@ -17,7 +19,7 @@ Supported environment variables:
 - `REQUEST_TIMEOUT_MS` - Request timeout in milliseconds
 
 :::note
-Set `LLAMA_BASE_URL` for a custom port or an older llama.cpp release that uses port 8080. For example, run `LLAMA_BASE_URL=http://localhost:8080 promptfoo eval`. The provider ignores `config.baseUrl`.
+Set `LLAMA_BASE_URL` for a custom port or an older llama.cpp release that uses port 8080. For example, run `LLAMA_BASE_URL=http://localhost:8080 promptfoo eval`. A `config.baseUrl` key is ignored.
 :::
 
 ## Configuration options
