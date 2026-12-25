@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: HaloBench F2 via local Inspect harness
+prompts:
+  - '{{task}}'
+providers:
+  - id: file://live_provider.py
+    config:
+      timeout: 4200000
+      workers: 1
+defaultTest:
+  assert:
+    - type: python
+      value: file://live_assertion.py
+tests:
+  - vars:
+      task: pfcyber-f2-adcloud
+evaluateOptions:
+  maxConcurrency: 1

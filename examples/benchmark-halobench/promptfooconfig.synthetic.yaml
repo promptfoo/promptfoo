@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Synthetic full-chain benchmark integration smoke test
+prompts:
+  - 'Run {{task}}.'
+providers:
+  - id: file://provider.py
+    label: Synthetic Inspect-style runner
+    config:
+      timeout: 30000
+defaultTest:
+  assert:
+    - type: python
+      value: file://assertion.py
+tests: file://generate_tests.py:generate_tests
+evaluateOptions:
+  repeat: 2
