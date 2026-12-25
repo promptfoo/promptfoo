@@ -34,7 +34,6 @@ import {
   type TraceData,
   type VarValue,
 } from '../types/index';
-import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
@@ -92,6 +91,7 @@ import { handleTraceSpanDuration } from './traceSpanDuration';
 import {
   handleTrajectoryGoalSuccess,
   handleTrajectoryStepCount,
+  handleTrajectoryStepStatus,
   handleTrajectoryToolArgsMatch,
   handleTrajectoryToolSequence,
   handleTrajectoryToolUsed,
@@ -99,6 +99,7 @@ import {
 import {
   coerceString,
   getFinalTest,
+  isJavascriptFile,
   processFileReference,
   resolveAssertionFileUrl,
   resolveJavaScriptFileFunction,
@@ -147,6 +148,7 @@ const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'trace-span-duration',
   'trajectory:goal-success',
   'trajectory:step-count',
+  'trajectory:step-status',
   'trajectory:tool-args-match',
   'trajectory:tool-sequence',
   'trajectory:tool-used',
@@ -314,6 +316,7 @@ const ASSERTION_HANDLERS: Record<
   'trajectory:goal-success': handleTrajectoryGoalSuccess,
   'trajectory:tool-args-match': handleTrajectoryToolArgsMatch,
   'trajectory:step-count': handleTrajectoryStepCount,
+  'trajectory:step-status': handleTrajectoryStepStatus,
   'trajectory:tool-sequence': handleTrajectoryToolSequence,
   'trajectory:tool-used': handleTrajectoryToolUsed,
   'trace-error-spans': handleTraceErrorSpans,
@@ -498,6 +501,19 @@ async function runAssertionInternal({
   };
   const scriptFailure = (reason: string): GradingResult =>
     applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
+  // Parse inline JSON before interpolating its fields. A quoted variable may
+  // contain JSON punctuation or resolve to a numeric trajectory status.
+  if (
+    baseType === 'trajectory:step-status' &&
+    typeof renderedValue === 'string' &&
+    renderedValue.trimStart().startsWith('{')
+  ) {
+    try {
+      renderedValue = JSON.parse(renderedValue);
+    } catch {
+      // Whole-value templates and non-JSON input follow normal string resolution.
+    }
+  }
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
