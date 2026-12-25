@@ -13,7 +13,13 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import {
+  allowExpandedFiles,
+  carryRuntimeVars,
+  runExtensionHook,
+  runtimeVarKeys,
+  withReplaySources,
+} from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -320,12 +326,16 @@ export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
+  const row = vars as Record<string, VarValue>;
+  const runtimeKeys = new Set(runtimeVarKeys(row));
   const combinations: Record<string, VarValue>[] = [{}];
 
   for (const key of keys) {
-    let values: Array<string | object> = [];
+    let values: VarValue[];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    if (runtimeKeys.has(key)) {
+      values = [row[key]];
+    } else if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -336,6 +346,7 @@ export function generateVarCombinations(
           windowsPathsNoEscape: true,
         }) || [];
 
+      allowExpandedFiles(key, vars[key], filePaths);
       values = filePaths.map((path: string) => `file://${path}`);
       if (values.length === 0) {
         throw new Error(
@@ -343,7 +354,7 @@ export function generateVarCombinations(
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
+      values = Array.isArray(vars[key]) ? vars[key] : [row[key]];
     }
 
     // Check if it's an array but not a string array
@@ -1112,6 +1123,12 @@ async function applyInputTransform(
     return;
   }
 
+  // This transform runs before the eval state is cloned, and it hands back JSON,
+  // so a register it carries loses the identity-based tag. Read the names first:
+  // afterwards the replacement is untagged and there is nothing to compare
+  // against. Runs in place too — `vars.saved = { ...vars.saved }` is enough to
+  // make a model-written `file://` string look like a source again.
+  const registerKeys = runtimeVarKeys(testCase.vars);
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
@@ -1127,6 +1144,7 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  carryRuntimeVars(registerKeys, testCase.vars);
 }
 
 async function buildRunEvalOptions({
@@ -4449,7 +4467,7 @@ export function evaluate<
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.
           return withCacheEnabled(options.cache === false ? false : isCacheEnabled(), () =>
-            ev.evaluate(),
+            withReplaySources(runtimeTestSuite, () => ev.evaluate()),
           );
         },
         testSuite.providers.map((provider) => ({ id: provider.id(), config: provider.config })),

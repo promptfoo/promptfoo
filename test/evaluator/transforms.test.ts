@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { evaluate } from '../../src/evaluator';
+import { markRuntimeVar } from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { loadApiProviders } from '../../src/providers/index';
@@ -20,9 +21,9 @@ async function evaluateTransforms(overrides: Partial<TestSuite>, maxConcurrency?
   return record.toEvaluateSummary();
 }
 
-describe('evaluator transforms', () => {
-  beforeAll(() => runDbMigrations());
+beforeAll(() => runDbMigrations());
 
+describe('evaluator transforms', () => {
   it('grades the transformed output and stores the value before the assertion transform', async () => {
     const { results } = await evaluateTransforms({
       providers: [{ ...provider, transform: (output) => output + '-provider' }],
@@ -278,4 +279,34 @@ describe('evaluator transforms', () => {
       }
     },
   );
+});
+
+it('keeps model data opaque through an input transform', async () => {
+  const file = 'file://missing-model-output.txt';
+  const summary = await evaluateTransforms({
+    prompts: [{ raw: 'Data: {{ saved.result }}', label: 'consumer' }],
+    tests: [
+      {
+        vars: { saved: markRuntimeVar({ result: file }) },
+        options: { transformVars: 'JSON.parse(JSON.stringify(vars))' },
+      },
+    ],
+  });
+  expect(summary.stats.successes).toBe(1);
+  expect(summary.results[0].prompt.raw).toContain(file);
+});
+
+it('does not load a file named by a structured provider register', async () => {
+  const file = 'file://missing-model-output.txt';
+  const callApi = vi.fn(async () => ({ output: { result: file } }));
+  const summary = await evaluateTransforms(
+    {
+      providers: [{ ...provider, callApi }],
+      prompts: [{ raw: 'Data: {{ saved.result }}', label: 'consumer' }],
+      tests: [{ options: { storeOutputAs: 'saved' } }, {}],
+    },
+    1,
+  );
+  expect(summary.stats.successes).toBe(2);
+  expect(summary.results[1].prompt.raw).toContain(file);
 });

@@ -1,5 +1,5 @@
 import { getEnvInt } from '../../envars';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { carryRuntimeVars, renderPrompt, runtimeVarKeys } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -199,6 +199,10 @@ export async function runMetaAgentRedteam({
   // Track the last transformed prompt (e.g., fetchPrompt for indirect-web-pwn) for UI display
   let lastFinalAttackPrompt: string | undefined;
 
+  // A transform can replace a register in place, so provenance has to be read
+  // before the first one runs: afterwards there is no tagged object to compare,
+  // and an iteration that snapshots again would find nothing to carry.
+  const registerKeys = runtimeVarKeys(originalVars);
   for (let i = 0; i < numIterations; i++) {
     logger.debug(`[IterativeMeta] Starting iteration ${i + 1}/${numIterations}`, {
       iteration: i + 1,
@@ -213,6 +217,16 @@ export async function runMetaAgentRedteam({
       iterationNumber: i + 1,
       loggerTag: '[IterativeMeta]',
     });
+
+    // A `.py`/`.js` transform returns JSON, so `iterationVars` holds copies
+    // and the register tag — keyed on object identity — is gone. Re-apply it by
+    // key, or the per-turn render would load a `file://` string the model wrote.
+    if (iterationContext) {
+      carryRuntimeVars(registerKeys, iterationContext.vars);
+      // The transform also replaces the entry in `originalVars`, which the
+      // next iteration reads; without this it stays untagged from here on.
+      carryRuntimeVars(registerKeys, originalVars);
+    }
 
     const iterationVars = iterationContext?.vars || {};
 
@@ -443,7 +457,9 @@ export async function runMetaAgentRedteam({
       updatedVars,
       filters,
       targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // The injection variable and every value the attacker's JSON supplied are
+      // data: nothing inside them should be rendered or loaded as a source.
+      [injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
     );
 
     logger.debug('[IterativeMeta] Calling target with agent-generated prompt', {
