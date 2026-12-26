@@ -7,6 +7,7 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { HttpRateLimitError } from '../util/fetch/errors';
 import { resolveProviderApiKey } from './credentials';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
@@ -371,6 +372,24 @@ function getV2TextContent(data: any): string | undefined {
     .join('');
 }
 
+function getV2FinishReason(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const reason = raw.trim().toLowerCase();
+  switch (reason) {
+    case 'complete':
+    case 'stop_sequence':
+      return 'stop';
+    case 'max_tokens':
+      return 'length';
+    case 'tool_call':
+      return 'tool_calls';
+    default:
+      return reason || undefined;
+  }
+}
+
 function getV2Output(data: any): unknown | undefined {
   const message = data?.message;
   const content = getV2TextContent(data);
@@ -635,7 +654,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
     return withGenAISpan(
       spanContext,
       () => this.callApiInternal(prompt, config, options?.abortSignal),
-      extractGenAIResponse,
+      (response) => extractGenAIResponse(response, true),
     );
   }
 
@@ -883,12 +902,6 @@ export class CohereChatCompletionProvider implements ApiProvider {
       }
       throwIfAborted(signal);
 
-      let output = getV2Output(data);
-      if (output === undefined) {
-        return { error: 'Cohere v2 Chat API response did not contain text content.' };
-      }
-      output = appendV2Documents(output, data, Boolean(params.showDocuments));
-
       const usage = data?.usage?.tokens ?? data?.usage?.billed_units ?? {};
       const promptTokens = usage.input_tokens || 0;
       const completionTokens = usage.output_tokens || 0;
@@ -902,12 +915,27 @@ export class CohereChatCompletionProvider implements ApiProvider {
         completion: completionTokens,
         numRequests: 1,
       };
+      const finishReason = getV2FinishReason(data?.finish_reason);
+      const output = getV2Output(data);
+      if (finishReason === 'error' || finishReason === 'timeout') {
+        // A 200 response can contain a failed generation. Partial text is diagnostic only.
+        return {
+          error: `Cohere v2 Chat API generation failed with finish_reason ${finishReason.toUpperCase()}.`,
+          cached,
+          tokenUsage,
+          finishReason,
+          raw: output,
+        };
+      }
+      if (output === undefined) {
+        return { error: 'Cohere v2 Chat API response did not contain text content.' };
+      }
       const metadata = getV2ResponseMetadata(data);
-
       return {
         cached,
-        output,
+        output: appendV2Documents(output, data, Boolean(params.showDocuments)),
         tokenUsage,
+        ...(finishReason ? { finishReason } : {}),
         ...(metadata ? { metadata } : {}),
       };
     } catch (error) {
@@ -1063,6 +1091,30 @@ const audioTypes: Record<string, string> = {
   '.ogg': 'audio/ogg',
 };
 
+function transcriptionError(error: unknown): ProviderResponse {
+  if (error instanceof HttpRateLimitError) {
+    const retryAfterMs =
+      error.retryAfterMs ??
+      (error.resetAt === undefined ? undefined : Math.max(0, error.resetAt - Date.now()));
+    // Preserve scheduler recovery without exposing response bodies or arbitrary headers.
+    return {
+      error: `Cohere transcription failed (HTTP ${error.status}).`,
+      metadata: {
+        rateLimitKind: error.kind,
+        http: {
+          status: error.status,
+          statusText: 'Too Many Requests',
+          headers: retryAfterMs === undefined ? {} : { 'retry-after-ms': String(retryAfterMs) },
+        },
+      },
+    };
+  }
+  if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
+    return { error: 'Cohere transcription timed out.' };
+  }
+  return { error: 'Cohere transcription request failed.' };
+}
+
 export class CohereTranscriptionProvider implements ApiProvider {
   readonly config: CohereTranscriptionOptions;
   private readonly env?: EnvOverrides;
@@ -1195,10 +1247,7 @@ export class CohereTranscriptionProvider implements ApiProvider {
       return { output: text, metadata: { duration, language, words } };
     } catch (error) {
       throwIfAborted(signal);
-      if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
-        return { error: 'Cohere transcription timed out.' };
-      }
-      return { error: 'Cohere transcription request failed.' };
+      return transcriptionError(error);
     }
   }
 }
