@@ -131,13 +131,16 @@ function parseExternalFileContents(contents: string, filePath: string) {
   return contents;
 }
 
-function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
+function matchExternalGlob(basePath: string, resolvedPath: string): string[] {
   // Only the reference is a pattern. Even brace sets in the base directory are literal.
   const pattern = path.resolve(
     escapeGlob(basePath, { windowsPathsNoEscape: true, magicalBraces: true }),
     relativeFilePath(basePath, resolvedPath),
   );
-  const matches = globSync(pattern, { windowsPathsNoEscape: true });
+  return globSync(pattern, { windowsPathsNoEscape: true });
+}
+
+function readExternalGlob(resolvedPath: string, matches: string[]): unknown[] {
   if (matches.length === 0) {
     throw new Error(`No files found matching pattern: ${resolvedPath}`);
   }
@@ -157,6 +160,66 @@ function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
     // Empty YAML contributes no rows. JSON null is a value.
     return (file.endsWith('.yaml') || file.endsWith('.yml')) && parsed == null ? [] : parsed;
   });
+}
+
+/**
+ * Named scripts stay as references unless the full path denotes a data glob.
+ * Return the matches with the path so the reader uses the same expansion.
+ */
+function resolveExternalDataPath(
+  fileUrl: string,
+  basePath: string,
+  context?: FileLoadContext,
+): { filePath: string; matches?: string[] } | undefined {
+  const isRubyReference = fileUrl.includes('.rb:');
+  const { filePath, functionName } =
+    context === 'assertion' || isRubyReference
+      ? parseFileUrlFromBase(fileUrl, basePath, { allowRubySelector: true })
+      : parseFileUrl(fileUrl);
+  if (!functionName) {
+    return { filePath };
+  }
+
+  // A Ruby operator like Summary.* can also be a data glob. For JS exports
+  // like checks.mjs:valid?, a script before the last colon wins.
+  const rawPath = fileUrl.slice('file://'.length);
+  const lastColon = rawPath.lastIndexOf(':');
+  const pathHasMagic = hasMagic(filePath, { windowsPathsNoEscape: true });
+  const nameHasMagic = hasMagic(functionName, { windowsPathsNoEscape: true });
+  if (isRubyReference) {
+    if (!pathHasMagic && !nameHasMagic) {
+      return undefined;
+    }
+  } else if (!nameHasMagic || isScriptFilePath(rawPath.slice(0, lastColon))) {
+    return undefined;
+  }
+
+  const resolvedPath = path.resolve(basePath, rawPath);
+  if (fs.existsSync(resolvedPath)) {
+    return undefined;
+  }
+  if (pathHasMagic) {
+    // An existing script such as [expected].js has a literal name.
+    return fs.existsSync(path.resolve(basePath, filePath)) ? undefined : { filePath: rawPath };
+  }
+
+  const matches = matchExternalGlob(basePath, resolvedPath);
+  if (matches.length > 0) {
+    return { filePath: rawPath, matches };
+  }
+  // Unmatched explicit data globs like expected.mjs:results:*.json still
+  // reach the normal missing-pattern error. Preserve unmatched Ruby methods.
+  const suffix = rawPath.slice(lastColon + 1);
+  const dot = suffix.lastIndexOf('.');
+  if (
+    !isRubyReference &&
+    dot > 0 &&
+    dot < suffix.length - 1 &&
+    hasMagic(suffix.slice(0, dot), { windowsPathsNoEscape: true })
+  ) {
+    return { filePath: rawPath, matches };
+  }
+  return undefined;
 }
 
 interface ExternalFileLoadOptions {
@@ -217,53 +280,6 @@ export function maybeLoadFromExternalFile(
       ? filePath
       : getNunjucksEngineForFilePath().renderString(filePath, {});
 
-  const basePathAbs = path.resolve(cliState.basePath || '');
-  const allowRubySelector = context === 'assertion' || renderedFilePath.includes('.rb:');
-  let parsed = allowRubySelector
-    ? parseFileUrlFromBase(renderedFilePath, basePathAbs, { allowRubySelector: true })
-    : parseFileUrl(renderedFilePath);
-  // A `.rb:` selector like report.rb:Summary.* can look like a data glob, and
-  // a suffix like expected.mjs:results:*.json can contain glob magic. Treat
-  // those as globs, but keep named exports whose final-colon candidate is a
-  // script or whose glob-like suffix is not a data pattern (e.g.
-  // checks.mjs:grade:valid?).
-  const rawPath = renderedFilePath.slice('file://'.length);
-  const isRubyReference = renderedFilePath.includes('.rb:');
-  const parsedPathHasMagic = hasMagic(parsed.filePath, { windowsPathsNoEscape: true });
-  const parsedFunctionHasMagic =
-    parsed.functionName !== undefined &&
-    hasMagic(parsed.functionName, { windowsPathsNoEscape: true });
-  const rawLastColon = rawPath.lastIndexOf(':');
-  const rawLastCandidateIsScript =
-    rawLastColon > 1 && isScriptFilePath(rawPath.slice(0, rawLastColon));
-  const rawSuffix = rawLastColon > 1 ? rawPath.slice(rawLastColon + 1) : rawPath;
-  const rawSuffixDot = rawSuffix.lastIndexOf('.');
-  const rawSuffixLooksLikeDataGlob =
-    rawSuffixDot > 0 &&
-    rawSuffixDot < rawSuffix.length - 1 &&
-    hasMagic(rawSuffix.slice(0, rawSuffixDot), { windowsPathsNoEscape: true });
-  if (
-    parsed.functionName &&
-    ((isRubyReference && (parsedPathHasMagic || parsedFunctionHasMagic)) ||
-      (!isRubyReference && parsedFunctionHasMagic && !rawLastCandidateIsScript))
-  ) {
-    const rawResolved = path.resolve(basePathAbs, rawPath);
-    const rawPattern = path.resolve(
-      escapeGlob(basePathAbs, { windowsPathsNoEscape: true }),
-      path.relative(basePathAbs, rawResolved),
-    );
-    if (
-      !fs.existsSync(rawResolved) &&
-      (parsedPathHasMagic
-        ? !fs.existsSync(path.resolve(basePathAbs, parsed.filePath))
-        : globSync(rawPattern, { windowsPathsNoEscape: true }).length > 0 ||
-          (!isRubyReference && rawSuffixLooksLikeDataGlob))
-    ) {
-      parsed = { filePath: rawPath };
-    }
-  }
-  const { filePath: cleanPath, functionName } = parsed;
-
   // In vars contexts, preserve all file:// references for test case expansion
   // This prevents premature file loading - JS/Python files should be executed at runtime
   // by renderPrompt in evaluatorHelpers.ts, and glob patterns should be expanded by
@@ -273,16 +289,16 @@ export function maybeLoadFromExternalFile(
     return renderedFilePath;
   }
 
-  if (functionName && isScriptFilePath(cleanPath)) {
+  const basePath = path.resolve(cliState.basePath || '');
+  const data = resolveExternalDataPath(renderedFilePath, basePath, context);
+  if (!data) {
     return renderedFilePath;
   }
 
-  // Named scripts returned above. For other files a colon belongs to the path.
-  const pathToUse = functionName ? renderedFilePath.slice('file://'.length) : cleanPath;
-  const basePath = path.resolve(cliState.basePath || '');
-  const resolvedPath = resolveExistingModulePath(path.resolve(basePath, pathToUse));
-  if (!fs.existsSync(resolvedPath) && hasMagic(pathToUse, { windowsPathsNoEscape: true })) {
-    return readExternalGlob(basePath, resolvedPath);
+  const { filePath: cleanPath, matches } = data;
+  const resolvedPath = resolveExistingModulePath(path.resolve(basePath, cleanPath));
+  if (!fs.existsSync(resolvedPath) && hasMagic(cleanPath, { windowsPathsNoEscape: true })) {
+    return readExternalGlob(resolvedPath, matches ?? matchExternalGlob(basePath, resolvedPath));
   }
 
   // A literal script name can contain glob characters, for example "[expected].js".

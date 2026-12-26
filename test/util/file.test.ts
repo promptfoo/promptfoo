@@ -199,6 +199,16 @@ describe('maybeLoadFromExternalFile', () => {
     );
   });
 
+  posixIt('looks for Ruby-like data globs only in the literal base directory', () => {
+    write('suite{a,b}/report.rb:Summary.json', '"local"');
+    write('suitea/other.rb:Summary.json', '"sibling"');
+    cliState.basePath = path.join(base, 'suite{a,b}');
+    expect(maybeLoadFromExternalFile('file://report.rb:Summary.*')).toEqual(['local']);
+    expect(maybeLoadFromExternalFile('file://other.rb:Summary.*')).toBe(
+      'file://other.rb:Summary.*',
+    );
+  });
+
   posixIt('expands .rb: globs whose suffix looks like a Ruby operator selector', () => {
     write('report.rb:Summary.one.json', '{"id":1}');
     write('report.rb:Summary.two.json', '{"id":2}');
