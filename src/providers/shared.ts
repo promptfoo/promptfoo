@@ -13,6 +13,8 @@ import type {
   ProviderResponse,
 } from '../types/index';
 
+export { isSafeCost, isSafeTokenCount } from '../util/numeric';
+
 export { getCallerAbortError };
 
 /** An explicit bustCache setting takes precedence over the legacy debug fallback. */
