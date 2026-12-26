@@ -765,6 +765,16 @@ describe('Provider Registry', () => {
       ],
       ['fal:image:fal-ai/flux:v2', 'FalImageGenerationProvider', 'fal-ai/flux:v2'],
       ['fish-audio:tts:s3-pro', 'FishAudioTtsProvider', 's3-pro'],
+      [
+        'sparkray:alibaba/z-image-turbo/text-to-image',
+        'SparkRayTaskProvider',
+        'alibaba/z-image-turbo/text-to-image',
+      ],
+      [
+        'sparkray:alibaba/wan-3.0/image-to-video',
+        'SparkRayTaskProvider',
+        'alibaba/wan-3.0/image-to-video',
+      ],
       ['anthropic:claude-2.1:custom', 'AnthropicCompletionProvider', 'claude-2.1:custom'],
     ])('preserves the model suffix and provider type for %s', async (path, type, modelName) => {
       const provider = await loadApiProvider(path, { options: { config: { apiKey: 'test-key' } } });
@@ -777,6 +787,13 @@ describe('Provider Registry', () => {
       'rejects unsupported Fish Audio routes instead of falling back to paid speech for %s',
       async (path) => {
         await expect(loadApiProvider(path)).rejects.toThrow('Use fish-audio:tts:s3-pro');
+      },
+    );
+
+    it.each(['sparkray:', 'sparkray:   '])(
+      'rejects empty SparkRay model paths for %s',
+      async (path) => {
+        await expect(loadApiProvider(path)).rejects.toThrow('Invalid SparkRay provider path');
       },
     );
 

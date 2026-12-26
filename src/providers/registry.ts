@@ -2019,6 +2019,19 @@ export const providerMap: ProviderFactory[] = [
       return createSnowflakeProvider(providerPath, providerOptions);
     },
   },
+  {
+    test: (providerPath: string) => providerPath.startsWith('sparkray:'),
+    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+      const { SparkRayTaskProvider } = await import('./sparkray');
+      const modelName = modelNameFromProviderPath(providerPath, 1).trim();
+      if (!modelName) {
+        throw new Error(
+          `Invalid SparkRay provider path: ${providerPath}. Use sparkray:<model>, for example sparkray:alibaba/z-image-turbo/text-to-image.`,
+        );
+      }
+      return new SparkRayTaskProvider(modelName, providerOptions);
+    },
+  },
 ];
 
 function isRedteamProviderPath(providerPath: string): boolean {

@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Evaluate SparkRay multimodal task output with a pre-flight USD spend guard
+
+prompts:
+  - '{{scene}}'
+providers:
+  - id: sparkray:alibaba/z-image-turbo/text-to-image
+    config:
+      maxCostUsd: 0.05
+      input:
+        aspect_ratio: '16:9'
+tests:
+  - vars:
+      scene: A sunlit architectural studio with warm timber beams and matte concrete walls
+    assert:
+      - type: javascript
+        value: typeof output === 'string' && output.startsWith('https://') && typeof context.providerResponse.metadata?.taskId === 'string'

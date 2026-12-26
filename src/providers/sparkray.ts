@@ -1,0 +1,1030 @@
+import { randomUUID } from 'node:crypto';
+
+import { getCache, isCacheEnabled } from '../cache';
+import logger from '../logger';
+import { sha256 } from '../util/createHash';
+import { formatRateLimitErrorMessage, HttpRateLimitError } from '../util/fetch/errors';
+import { fetchWithRetries, sleepWithAbort } from '../util/fetch/index';
+import { readWithResponseDeadline } from '../util/fetch/responseDeadline';
+import { resolveProviderApiKey } from './credentials';
+import { resolveProviderEnv } from './env';
+import {
+  getRequestTimeoutMs,
+  shouldBustProviderCache,
+  throwIfAborted,
+  withResponseCacheMetadata,
+} from './shared';
+
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderOptions,
+  ProviderResponse,
+} from '../types/providers';
+
+const DEFAULT_API_BASE_URL = 'https://api.sparkray.ai';
+const DEFAULT_POLL_INTERVAL_MS = 2_000;
+const MIN_POLL_INTERVAL_MS = 1;
+const MAX_POLL_INTERVAL_MS = 60_000;
+const MIN_TIMEOUT_MS = 1;
+const MAX_TIMEOUT_MS = 24 * 60 * 60_000;
+const NANOS_PER_USD = 1_000_000_000n;
+const WIRE_DECIMAL = /^\d+(?:\.\d{1,9})?$/;
+
+const TERMINAL_STATES = new Set(['succeeded', 'failed', 'expired', 'canceled']);
+const KNOWN_STATES = new Set(['queued', 'running', ...TERMINAL_STATES]);
+
+const OUTPUT_LIST_KEYS = [
+  'assets',
+  'images',
+  'videos',
+  'audios',
+  'outputs',
+  'files',
+  'resultUrls',
+  'urls',
+  'data',
+] as const;
+
+const TEXT_OUTPUT_KEYS = ['text', 'content', 'transcript', 'output', 'result'] as const;
+
+const SENSITIVE_INPUT_KEY_PATTERN =
+  /(?:^|_|-)(?:token|secret|password|authorization|auth|api[_-]?key|signature|sig|credential)(?:$|_|-)/i;
+
+const SAFE_ERROR_CODE_PATTERN = /^[a-z0-9_.-]{1,64}$/i;
+
+export interface SparkRayConfig {
+  apiKey?: string;
+  apiKeyEnvar?: string;
+  apiBaseUrl?: string;
+  model?: string;
+  input?: Record<string, unknown>;
+  promptField?: string;
+  quoteFirst?: boolean;
+  maxCostUsd?: string | number;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+  webhookUrl?: string;
+}
+
+interface SparkRayOutputFile {
+  key?: string;
+  url?: string;
+  expiresAt?: string;
+  mime?: string;
+  role?: string;
+  width?: number;
+  height?: number;
+}
+
+interface ParsedUsd {
+  text: string;
+  nanos: bigint;
+}
+
+interface QuoteCheck {
+  amountUsd: string;
+  worstCaseUsd: string;
+  worstCaseNanos: bigint;
+}
+
+interface NormalizedTaskRecord {
+  taskId: string;
+  model: string;
+  state: string;
+  cost?: string;
+  settled?: boolean;
+  errorCode?: string;
+  output?: unknown;
+}
+
+interface CachedTaskResult {
+  output: string;
+  cost?: number;
+  metadata: Record<string, unknown>;
+  expiresAtMs?: number;
+}
+
+interface ResolvedRequest {
+  origin: string;
+  input: Record<string, unknown>;
+  quoteFirst: boolean;
+  maxCostLimit?: ParsedUsd;
+  pollIntervalMs: number;
+  timeoutMs: number;
+  webhookUrl?: string;
+}
+
+type ErrorResponse = ProviderResponse & { error: string };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function isLoopbackOrInternal(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized.startsWith('127.') ||
+    normalized.endsWith('.internal')
+  );
+}
+
+function normalizeOrigin(value: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (
+    url.protocol !== 'https:' &&
+    !(url.protocol === 'http:' && isLoopbackOrInternal(url.hostname))
+  ) {
+    return undefined;
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    return undefined;
+  }
+  return url
+    .toString()
+    .replace(/\/+$/, '')
+    .replace(/\/(?:api\/)?v1$/, '');
+}
+
+function isValidWebhookUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === 'https:' &&
+    !url.username &&
+    !url.password &&
+    !isLoopbackOrInternal(url.hostname)
+  );
+}
+
+function parseWireDecimalNanos(value: string): bigint | undefined {
+  if (!WIRE_DECIMAL.test(value)) {
+    return undefined;
+  }
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole) * NANOS_PER_USD + BigInt(fraction.padEnd(9, '0'));
+}
+
+function parsePositiveUsd(value: unknown): ParsedUsd | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const nanos = parseWireDecimalNanos(trimmed);
+    return nanos !== undefined && nanos > 0n ? { text: trimmed, nanos } : undefined;
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const direct = String(value);
+    const text = WIRE_DECIMAL.test(direct) ? direct : value.toFixed(9).replace(/\.?0+$/, '');
+    const nanos = parseWireDecimalNanos(text);
+    return nanos !== undefined && nanos > 0n ? { text, nanos } : undefined;
+  }
+  return undefined;
+}
+
+function parseNonNegativeCostNumber(value: unknown): number | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!WIRE_DECIMAL.test(trimmed)) {
+      return undefined;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  return undefined;
+}
+
+function evaluateQuotePayload(raw: unknown): QuoteCheck | { error: string } {
+  if (!isPlainObject(raw)) {
+    return { error: 'SparkRay returned a malformed quote response.' };
+  }
+  if (raw.code !== 200 || !isPlainObject(raw.data)) {
+    return { error: 'SparkRay quote did not return a usable estimate.' };
+  }
+  const data = raw.data;
+  if (data.currency !== undefined && data.currency !== 'USD') {
+    return { error: 'SparkRay quote returned an unsupported currency.' };
+  }
+  const rawAmount = optionalString(data.amountUsd) ?? optionalString(data.amount);
+  if (!rawAmount) {
+    return { error: 'SparkRay quote did not return a usable USD amount.' };
+  }
+  const amountNanos = parseWireDecimalNanos(rawAmount);
+  if (amountNanos === undefined || amountNanos <= 0n) {
+    return { error: 'SparkRay quote returned an invalid USD amount.' };
+  }
+
+  let worstCaseNanos = amountNanos;
+  let worstCaseUsd = rawAmount;
+  if (data.maxAmountUsd !== undefined && data.maxAmountUsd !== null && data.maxAmountUsd !== '') {
+    if (typeof data.maxAmountUsd !== 'string') {
+      return { error: 'SparkRay quote returned an invalid maximum USD amount.' };
+    }
+    const maxNanos = parseWireDecimalNanos(data.maxAmountUsd);
+    if (maxNanos === undefined || maxNanos <= 0n) {
+      return { error: 'SparkRay quote returned an invalid maximum USD amount.' };
+    }
+    if (maxNanos > worstCaseNanos) {
+      worstCaseNanos = maxNanos;
+      worstCaseUsd = data.maxAmountUsd;
+    }
+  }
+
+  return { amountUsd: rawAmount, worstCaseUsd, worstCaseNanos };
+}
+
+function normalizeTaskRecord(raw: unknown): NormalizedTaskRecord | undefined {
+  if (!isPlainObject(raw)) {
+    return undefined;
+  }
+  const taskId = optionalString(raw.taskId) ?? optionalString(raw.id);
+  const state = optionalString(raw.state);
+  if (!taskId || !state || !KNOWN_STATES.has(state)) {
+    return undefined;
+  }
+  const cost = optionalString(raw.cost);
+  const errorCode = optionalString(raw.errorCode);
+  return {
+    taskId,
+    model: optionalString(raw.model) ?? '',
+    state,
+    ...(cost === undefined ? {} : { cost }),
+    ...(typeof raw.settled === 'boolean' ? { settled: raw.settled } : {}),
+    ...(errorCode === undefined ? {} : { errorCode }),
+    ...(raw.output === undefined || raw.output === null ? {} : { output: raw.output }),
+  };
+}
+
+function parseOutputFile(entry: unknown): SparkRayOutputFile | undefined {
+  if (typeof entry === 'string') {
+    return entry.length > 0 ? { url: entry } : undefined;
+  }
+  if (!isPlainObject(entry)) {
+    return undefined;
+  }
+  const file: SparkRayOutputFile = {};
+  const key = optionalString(entry.key);
+  const url = optionalString(entry.url) ?? optionalString(entry.uri) ?? optionalString(entry.href);
+  const expiresAt = optionalString(entry.expiresAt);
+  const mime = optionalString(entry.mime);
+  const role = optionalString(entry.role);
+  if (key) {
+    file.key = key;
+  }
+  if (url) {
+    file.url = url;
+  }
+  if (expiresAt) {
+    file.expiresAt = expiresAt;
+  }
+  if (mime) {
+    file.mime = mime;
+  }
+  if (role) {
+    file.role = role;
+  }
+  if (typeof entry.width === 'number' && Number.isFinite(entry.width)) {
+    file.width = entry.width;
+  }
+  if (typeof entry.height === 'number' && Number.isFinite(entry.height)) {
+    file.height = entry.height;
+  }
+  return file.url || file.key ? file : undefined;
+}
+
+function collectOutputFiles(rawOutput: unknown): SparkRayOutputFile[] {
+  if (Array.isArray(rawOutput)) {
+    return rawOutput
+      .map(parseOutputFile)
+      .filter((file): file is SparkRayOutputFile => file !== undefined);
+  }
+  if (!isPlainObject(rawOutput)) {
+    return [];
+  }
+  for (const listKey of OUTPUT_LIST_KEYS) {
+    const list = rawOutput[listKey];
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    const files = list
+      .map(parseOutputFile)
+      .filter((file): file is SparkRayOutputFile => file !== undefined);
+    if (files.length > 0) {
+      return files;
+    }
+  }
+  const single = parseOutputFile(rawOutput);
+  return single ? [single] : [];
+}
+
+function extractTaskOutput(
+  rawOutput: unknown,
+): { text: string; files: SparkRayOutputFile[] } | undefined {
+  if (typeof rawOutput === 'string') {
+    return rawOutput.length > 0 ? { text: rawOutput, files: [] } : undefined;
+  }
+  const files = collectOutputFiles(rawOutput);
+  if (files.length > 0) {
+    const refs = files
+      .map((file) => file.url ?? file.key)
+      .filter((ref): ref is string => Boolean(ref));
+    if (refs.length > 0) {
+      return { text: refs.join('\n'), files };
+    }
+  }
+  if (isPlainObject(rawOutput)) {
+    for (const key of TEXT_OUTPUT_KEYS) {
+      const value = rawOutput[key];
+      if (typeof value === 'string' && value.length > 0) {
+        return { text: value, files: [] };
+      }
+    }
+    if (Object.keys(rawOutput).length > 0) {
+      return { text: JSON.stringify(rawOutput), files: [] };
+    }
+  }
+  return undefined;
+}
+
+function earliestOutputExpiryMs(files: readonly SparkRayOutputFile[]): number | undefined {
+  let earliest: number | undefined;
+  for (const file of files) {
+    if (!file.expiresAt) {
+      continue;
+    }
+    const parsed = Date.parse(file.expiresAt);
+    if (!Number.isNaN(parsed) && (earliest === undefined || parsed < earliest)) {
+      earliest = parsed;
+    }
+  }
+  return earliest;
+}
+
+function canonicalize(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalize(item, seen));
+  }
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    result[key] = canonicalize((value as Record<string, unknown>)[key], seen);
+  }
+  return result;
+}
+
+function hasPrivateOrSignedString(value: string): boolean {
+  const trimmed = value.trim();
+  if (/^(?:sparkray|data):/i.test(trimmed)) {
+    return true;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    const url = new URL(trimmed);
+    return (
+      url.protocol !== 'https:' ||
+      Boolean(url.username || url.password || url.search || url.hash) ||
+      isLoopbackOrInternal(url.hostname)
+    );
+  } catch {
+    return true;
+  }
+}
+
+// Account-scoped SparkRay URIs, inline data URIs, signed URLs, or credential fields may refer to
+// private resources. Bypass shared response caching whenever any input field carries one.
+function containsPrivateInputReference(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof value === 'string') {
+    return hasPrivateOrSignedString(value);
+  }
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (seen.has(value)) {
+    return true;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => containsPrivateInputReference(item, seen));
+  }
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      SENSITIVE_INPUT_KEY_PATTERN.test(key) &&
+      entry !== undefined &&
+      entry !== null &&
+      entry !== ''
+    ) {
+      return true;
+    }
+    if (containsPrivateInputReference(entry, seen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeErrorCode(code: string | undefined): string | undefined {
+  return code && SAFE_ERROR_CODE_PATTERN.test(code) ? code : undefined;
+}
+
+async function readJsonPayload(
+  response: Response,
+  signal: AbortSignal | undefined,
+  malformedError: string,
+): Promise<{ data: unknown } | { error: string }> {
+  try {
+    const data = await readWithResponseDeadline(response, () => response.json());
+    throwIfAborted(signal);
+    return { data };
+  } catch (error) {
+    throwIfAborted(signal);
+    if (error instanceof SyntaxError) {
+      return { error: malformedError };
+    }
+    throw error;
+  }
+}
+
+// Raw transport errors may include authorization headers or submitted prompt text.
+function taskError(error: unknown, metadata?: Record<string, unknown>): ProviderResponse {
+  if (error instanceof HttpRateLimitError) {
+    const { kind, status, statusText, headers = {} } = error;
+    return {
+      error: formatRateLimitErrorMessage(error),
+      metadata: { ...metadata, rateLimitKind: kind, http: { status, statusText, headers } },
+    };
+  }
+  if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
+    return {
+      error: 'SparkRay task request timed out.',
+      ...(metadata ? { metadata } : {}),
+    };
+  }
+  return {
+    error: 'SparkRay task request failed.',
+    ...(metadata ? { metadata } : {}),
+  };
+}
+
+function validateSpendOptions(
+  config: SparkRayConfig,
+): { maxCostLimit?: ParsedUsd; quoteFirst: boolean } | { error: string } {
+  let maxCostLimit: ParsedUsd | undefined;
+  if (config.maxCostUsd !== undefined) {
+    maxCostLimit = parsePositiveUsd(config.maxCostUsd);
+    if (!maxCostLimit) {
+      return {
+        error:
+          'SparkRay maxCostUsd must be a positive USD decimal amount with at most 9 fractional digits.',
+      };
+    }
+    if (config.quoteFirst === false) {
+      return { error: 'SparkRay maxCostUsd requires quoteFirst to be enabled.' };
+    }
+  }
+  return { maxCostLimit, quoteFirst: config.quoteFirst ?? true };
+}
+
+function validateTimingOptions(
+  config: SparkRayConfig,
+): { pollIntervalMs: number; timeoutMs: number } | { error: string } {
+  const pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  if (
+    !Number.isInteger(pollIntervalMs) ||
+    pollIntervalMs < MIN_POLL_INTERVAL_MS ||
+    pollIntervalMs > MAX_POLL_INTERVAL_MS
+  ) {
+    return {
+      error: `SparkRay pollIntervalMs must be an integer between ${MIN_POLL_INTERVAL_MS} and ${MAX_POLL_INTERVAL_MS}.`,
+    };
+  }
+
+  const timeoutMs = config.timeoutMs ?? getRequestTimeoutMs();
+  if (!Number.isInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS) {
+    return {
+      error: `SparkRay timeoutMs must be an integer between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS}.`,
+    };
+  }
+  return { pollIntervalMs, timeoutMs };
+}
+
+export class SparkRayTaskProvider implements ApiProvider {
+  readonly modelName: string;
+  readonly config: SparkRayConfig;
+  private readonly providerId?: string;
+  private readonly env: ProviderOptions['env'];
+
+  constructor(modelName: string, options: ProviderOptions<SparkRayConfig> = {}) {
+    const trimmedModel = modelName.trim();
+    if (!trimmedModel) {
+      throw new Error(
+        'SparkRay model name is required. Use sparkray:<model>, for example sparkray:alibaba/z-image-turbo/text-to-image.',
+      );
+    }
+    this.modelName = trimmedModel;
+    this.providerId = options.id;
+    this.config = { apiKeyEnvar: 'SPARKRAY_API_KEY', ...options.config };
+    this.env = options.env;
+  }
+
+  id(): string {
+    return this.providerId ?? `sparkray:${this.modelName}`;
+  }
+
+  toString(): string {
+    return `[SparkRay Task Provider ${this.modelName}]`;
+  }
+
+  getApiKey(): string | undefined {
+    return resolveProviderApiKey(this.config, this.env, ['SPARKRAY_API_KEY']);
+  }
+
+  private resolveOrigin(apiBaseUrlOverride?: string): string | undefined {
+    const raw =
+      apiBaseUrlOverride ??
+      this.config.apiBaseUrl ??
+      resolveProviderEnv(this.env, ['SPARKRAY_API_BASE_URL'])?.value ??
+      DEFAULT_API_BASE_URL;
+    return normalizeOrigin(raw);
+  }
+
+  private resolveRequest(
+    prompt: string,
+    context?: CallApiContextParams,
+  ): ResolvedRequest | { error: string } {
+    const promptConfig = context?.prompt?.config as SparkRayConfig | undefined;
+    const mergedConfig: SparkRayConfig = { ...this.config, ...promptConfig };
+
+    if (mergedConfig.model !== undefined && mergedConfig.model !== this.modelName) {
+      return { error: `SparkRay model mismatch. Use ${this.id()} and omit config.model.` };
+    }
+    if (!prompt.trim()) {
+      return { error: 'SparkRay requires a non-empty prompt.' };
+    }
+    if (
+      mergedConfig.promptField !== undefined &&
+      (typeof mergedConfig.promptField !== 'string' || !mergedConfig.promptField.trim())
+    ) {
+      return { error: 'SparkRay promptField must be a non-empty string.' };
+    }
+    if (
+      (this.config.input !== undefined && !isPlainObject(this.config.input)) ||
+      (promptConfig?.input !== undefined && !isPlainObject(promptConfig.input))
+    ) {
+      return { error: 'SparkRay input must be a JSON object.' };
+    }
+
+    const origin = this.resolveOrigin(promptConfig?.apiBaseUrl);
+    if (!origin) {
+      return {
+        error:
+          'SparkRay apiBaseUrl must be an HTTPS URL (or loopback/internal HTTP) without credentials, query, or fragment.',
+      };
+    }
+
+    if (
+      mergedConfig.webhookUrl !== undefined &&
+      (typeof mergedConfig.webhookUrl !== 'string' || !isValidWebhookUrl(mergedConfig.webhookUrl))
+    ) {
+      return { error: 'SparkRay webhookUrl must be a public HTTPS URL without credentials.' };
+    }
+
+    const spend = validateSpendOptions(mergedConfig);
+    if ('error' in spend) {
+      return spend;
+    }
+    const timing = validateTimingOptions(mergedConfig);
+    if ('error' in timing) {
+      return timing;
+    }
+
+    const promptField = mergedConfig.promptField?.trim() ?? 'prompt';
+    const input: Record<string, unknown> = {
+      ...(this.config.input ?? {}),
+      ...(promptConfig?.input ?? {}),
+      [promptField]: prompt,
+    };
+
+    return {
+      origin,
+      input,
+      quoteFirst: spend.quoteFirst,
+      maxCostLimit: spend.maxCostLimit,
+      pollIntervalMs: timing.pollIntervalMs,
+      timeoutMs: timing.timeoutMs,
+      webhookUrl: mergedConfig.webhookUrl,
+    };
+  }
+
+  private async quoteTask(
+    origin: string,
+    apiKey: string,
+    input: Record<string, unknown>,
+    maxCostLimit: ParsedUsd | undefined,
+    requestTimeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<QuoteCheck | ErrorResponse> {
+    const response = await fetchWithRetries(
+      `${origin}/api/v1/jobs/quote`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ model: this.modelName, input }),
+        signal,
+        redirect: 'error',
+      },
+      requestTimeoutMs,
+    );
+    throwIfAborted(signal);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throwIfAborted(signal);
+      return { error: `SparkRay quote request failed (HTTP ${response.status}).` };
+    }
+
+    const parsed = await readJsonPayload(
+      response,
+      signal,
+      'SparkRay returned a malformed quote response.',
+    );
+    if ('error' in parsed) {
+      return { error: parsed.error };
+    }
+
+    const quoteCheck = evaluateQuotePayload(parsed.data);
+    if ('error' in quoteCheck) {
+      return { error: quoteCheck.error };
+    }
+    if (maxCostLimit && quoteCheck.worstCaseNanos > maxCostLimit.nanos) {
+      return {
+        error: `SparkRay quoted worst-case cost ($${quoteCheck.worstCaseUsd}) exceeds maxCostUsd ($${maxCostLimit.text}).`,
+        metadata: {
+          model: this.modelName,
+          quotedCostUsd: quoteCheck.amountUsd,
+          worstCaseCostUsd: quoteCheck.worstCaseUsd,
+          maxCostUsd: maxCostLimit.text,
+        },
+      };
+    }
+    return quoteCheck;
+  }
+
+  private async createTask(
+    request: ResolvedRequest,
+    apiKey: string,
+    expectedCost: string | undefined,
+    requestTimeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<NormalizedTaskRecord | ErrorResponse> {
+    const createBody: Record<string, unknown> = {
+      model: this.modelName,
+      input: request.input,
+      ...(expectedCost === undefined ? {} : { expectedCost }),
+      ...(request.webhookUrl === undefined ? {} : { webhookUrl: request.webhookUrl }),
+    };
+    const response = await fetchWithRetries(
+      `${request.origin}/v1/tasks`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': randomUUID(),
+        },
+        body: JSON.stringify(createBody),
+        signal,
+        redirect: 'error',
+      },
+      requestTimeoutMs,
+    );
+    throwIfAborted(signal);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throwIfAborted(signal);
+      if (response.status === 409 && expectedCost !== undefined) {
+        return {
+          error: 'SparkRay task creation failed (HTTP 409): quoted price may have changed.',
+        };
+      }
+      return { error: `SparkRay task creation failed (HTTP ${response.status}).` };
+    }
+
+    const parsed = await readJsonPayload(
+      response,
+      signal,
+      'SparkRay returned a malformed task acceptance response.',
+    );
+    if ('error' in parsed) {
+      return { error: parsed.error };
+    }
+    const created = normalizeTaskRecord(parsed.data);
+    return created ?? { error: 'SparkRay returned a malformed task acceptance response.' };
+  }
+
+  private async pollUntilTerminal(
+    request: ResolvedRequest,
+    apiKey: string,
+    created: NormalizedTaskRecord,
+    deadline: number,
+    signal?: AbortSignal,
+  ): Promise<NormalizedTaskRecord | ErrorResponse> {
+    let lastState = created.state;
+
+    for (;;) {
+      throwIfAborted(signal);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        return {
+          error: `SparkRay task ${created.taskId} timed out after ${request.timeoutMs}ms.`,
+          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+        };
+      }
+
+      const response = await fetchWithRetries(
+        `${request.origin}/v1/tasks/${encodeURIComponent(created.taskId)}`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          signal,
+          redirect: 'error',
+        },
+        Math.min(getRequestTimeoutMs(), remainingMs),
+      );
+      throwIfAborted(signal);
+      if (!response.ok) {
+        await response.body?.cancel();
+        throwIfAborted(signal);
+        return {
+          error: `SparkRay task poll failed (HTTP ${response.status}).`,
+          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+        };
+      }
+
+      const parsed = await readJsonPayload(
+        response,
+        signal,
+        'SparkRay returned a malformed task status response.',
+      );
+      if ('error' in parsed) {
+        return {
+          error: parsed.error,
+          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+        };
+      }
+
+      const task = normalizeTaskRecord(parsed.data);
+      if (!task) {
+        return {
+          error: 'SparkRay returned a malformed task status response.',
+          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+        };
+      }
+
+      lastState = task.state;
+      if (TERMINAL_STATES.has(task.state)) {
+        return task;
+      }
+
+      const waitRemaining = deadline - Date.now();
+      if (waitRemaining <= 0) {
+        return {
+          error: `SparkRay task ${created.taskId} timed out after ${request.timeoutMs}ms.`,
+          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+        };
+      }
+      await sleepWithAbort(Math.min(request.pollIntervalMs, waitRemaining), signal);
+    }
+  }
+
+  private buildTerminalResponse(
+    terminalTask: NormalizedTaskRecord,
+    started: number,
+    quoteCheck?: QuoteCheck,
+  ): { response: ProviderResponse; cacheEntry?: CachedTaskResult } {
+    const settledCost = parseNonNegativeCostNumber(terminalTask.cost);
+    const taskModel = terminalTask.model || this.modelName;
+    const costField = settledCost === undefined ? {} : { cost: settledCost };
+    const settledField =
+      terminalTask.settled === undefined ? {} : { settled: terminalTask.settled };
+
+    if (terminalTask.state !== 'succeeded') {
+      const code = safeErrorCode(terminalTask.errorCode);
+      return {
+        response: {
+          error: `SparkRay task ${terminalTask.taskId} ${terminalTask.state}${code ? ` (${code})` : ''}.`,
+          ...costField,
+          latencyMs: Date.now() - started,
+          metadata: {
+            taskId: terminalTask.taskId,
+            model: taskModel,
+            state: terminalTask.state,
+            ...settledField,
+            ...(code ? { errorCode: code } : {}),
+          },
+        },
+      };
+    }
+
+    const extracted = extractTaskOutput(terminalTask.output);
+    if (!extracted) {
+      return {
+        response: {
+          error: 'SparkRay task completed without output.',
+          ...costField,
+          latencyMs: Date.now() - started,
+          metadata: {
+            taskId: terminalTask.taskId,
+            model: taskModel,
+            state: terminalTask.state,
+            ...settledField,
+          },
+        },
+      };
+    }
+
+    const metadata: Record<string, unknown> = {
+      taskId: terminalTask.taskId,
+      model: taskModel,
+      state: terminalTask.state,
+      ...settledField,
+      ...(quoteCheck
+        ? { quotedCostUsd: quoteCheck.amountUsd, worstCaseCostUsd: quoteCheck.worstCaseUsd }
+        : {}),
+      ...(extracted.files.length > 0 ? { files: extracted.files } : {}),
+      output: terminalTask.output,
+    };
+
+    const expiresAtMs = earliestOutputExpiryMs(extracted.files);
+    const cacheEntry: CachedTaskResult = {
+      output: extracted.text,
+      ...costField,
+      metadata,
+      ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    };
+
+    return {
+      cacheEntry,
+      response: withResponseCacheMetadata(
+        {
+          output: extracted.text,
+          ...costField,
+          latencyMs: Date.now() - started,
+          metadata,
+        },
+        false,
+      ),
+    };
+  }
+
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    throwIfAborted(signal);
+
+    const apiKey = this.getApiKey();
+    if (!apiKey) {
+      throw new Error(`Missing SparkRay API key. Set ${this.config.apiKeyEnvar}.`);
+    }
+
+    const request = this.resolveRequest(prompt, context);
+    if ('error' in request) {
+      return { error: request.error };
+    }
+
+    const started = Date.now();
+    const canCache =
+      isCacheEnabled() &&
+      !shouldBustProviderCache(context) &&
+      request.webhookUrl === undefined &&
+      !containsPrivateInputReference(request.input);
+    const cache = canCache ? getCache() : undefined;
+    const cacheKey = canCache
+      ? `${this.id()}:${context?.repeatIndex ?? 0}:${sha256(
+          JSON.stringify(
+            canonicalize({ origin: request.origin, model: this.modelName, input: request.input }),
+          ),
+        )}`
+      : undefined;
+
+    if (cache && cacheKey) {
+      const hit = await cache
+        .get<CachedTaskResult>(cacheKey)
+        .catch(() => logger.debug('SparkRay cache read failed'));
+      throwIfAborted(signal);
+      if (
+        hit &&
+        typeof hit === 'object' &&
+        typeof hit.output === 'string' &&
+        (hit.expiresAtMs === undefined || Date.now() < hit.expiresAtMs)
+      ) {
+        return withResponseCacheMetadata(
+          {
+            output: hit.output,
+            ...(hit.cost === undefined ? {} : { cost: hit.cost }),
+            latencyMs: Date.now() - started,
+            metadata: hit.metadata,
+          },
+          true,
+        );
+      }
+    }
+
+    let activeTaskId: string | undefined;
+    try {
+      const requestTimeoutMs = Math.min(getRequestTimeoutMs(), request.timeoutMs);
+      let quoteCheck: QuoteCheck | undefined;
+
+      if (request.quoteFirst) {
+        const quoted = await this.quoteTask(
+          request.origin,
+          apiKey,
+          request.input,
+          request.maxCostLimit,
+          requestTimeoutMs,
+          signal,
+        );
+        if ('error' in quoted) {
+          return quoted;
+        }
+        quoteCheck = quoted;
+      }
+
+      const created = await this.createTask(
+        request,
+        apiKey,
+        quoteCheck?.amountUsd,
+        requestTimeoutMs,
+        signal,
+      );
+      if ('error' in created) {
+        return created;
+      }
+      activeTaskId = created.taskId;
+
+      const terminal = await this.pollUntilTerminal(
+        request,
+        apiKey,
+        created,
+        started + request.timeoutMs,
+        signal,
+      );
+      if ('error' in terminal) {
+        return terminal;
+      }
+
+      const { response, cacheEntry } = this.buildTerminalResponse(terminal, started, quoteCheck);
+      if (cache && cacheKey && cacheEntry) {
+        await cache
+          .set(cacheKey, cacheEntry)
+          .catch(() => logger.debug('SparkRay cache write failed'));
+        throwIfAborted(signal);
+      }
+      return response;
+    } catch (error) {
+      throwIfAborted(signal);
+      return taskError(
+        error,
+        activeTaskId ? { taskId: activeTaskId, model: this.modelName } : undefined,
+      );
+    }
+  }
+}

@@ -471,6 +471,10 @@ type EnvVars = {
   SNOWFLAKE_ACCOUNT_IDENTIFIER?: string;
   SNOWFLAKE_API_KEY?: string;
 
+  // SparkRay
+  SPARKRAY_API_BASE_URL?: string;
+  SPARKRAY_API_KEY?: string;
+
   // Together AI
   TOGETHER_API_KEY?: string;
 
