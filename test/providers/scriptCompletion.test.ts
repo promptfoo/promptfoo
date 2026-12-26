@@ -216,6 +216,18 @@ it.each([
   expect(await target.callApi(instruction)).toEqual({ output: 'ran', cached: true });
 });
 
+it.each(['{"temperature":1.0}', '{"name":"\\u0041lice"}'])(
+  'caches non-secret JSON var spelling %s',
+  async (requestBody) => {
+    enableCache();
+    write('console.log("ran")');
+    const target = new ScriptCompletionProvider(script);
+    const context = { prompt: { raw: prompt, label: 'row' }, vars: { requestBody } };
+    expect(await target.callApi(prompt, context)).toEqual({ output: 'ran' });
+    expect(await target.callApi(prompt, context)).toEqual({ output: 'ran', cached: true });
+  },
+);
+
 it('bypasses reads and writes when the caller busts the cache', async () => {
   enableCache();
   write('console.log(JSON.parse(process.argv.at(-1)).bustCache ? "fresh" : "normal")');

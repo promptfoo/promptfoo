@@ -50,6 +50,17 @@ it('bypasses oversized form candidates without blocking long plain text', () => 
   expect(hasSensitiveCacheValue(`${prefix}sub scription key=x`)).toBe(true);
 });
 
+it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', () => {
+  expect(hasSensitiveCacheValue('{"temperature":1.0}')).toBe(false);
+  expect(hasSensitiveCacheValue('  { "name": "\\u0041lice" }  ')).toBe(false);
+  expect(hasSensitiveCacheValue('[1.0, 2e3, {"enabled": true}]')).toBe(false);
+  expect(hasSensitiveCacheValue('{"apiKey":"opaque","apiKey":""}')).toBe(true);
+  expect(hasSensitiveCacheValue('{"apiKey":"ok","\\u0061piKey":"opaque"}')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('[{"reference":"ghp_' + 'a'.repeat(36) + '","reference":"ok"}]'),
+  ).toBe(true);
+});
+
 describe('request identity and replay', () => {
   const call = (options?: FetchOptions, input: RequestInfo = url, cache?: CacheOptions | boolean) =>
     fetchWithCache(input, options, 1000, 'json', cache);

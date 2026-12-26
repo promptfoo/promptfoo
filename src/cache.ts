@@ -443,6 +443,44 @@ function hasSensitiveCacheText(text: string, fieldName: string): boolean {
   return !(/id$/i.test(fieldName) && isUuid(text)) && sanitizeUrlForLogging(text) !== text;
 }
 
+const JSON_TOKEN_RE =
+  /"(?:\\.|[^"\\])*"|[{}\[\]:,]|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+/**
+ * JSON.parse keeps only the last duplicate property, dropping earlier values before
+ * callers can inspect them. Walk the already-valid JSON once to catch duplicate keys.
+ */
+function hasDuplicateJsonKeys(text: string): boolean {
+  type Frame = { type: 'object'; keys: Set<string>; expectKey: boolean } | { type: 'array' };
+  const stack: Frame[] = [];
+  for (const [token] of text.matchAll(JSON_TOKEN_RE)) {
+    const top = stack[stack.length - 1];
+    if (token === '{') {
+      stack.push({ type: 'object', keys: new Set(), expectKey: true });
+    } else if (token === '[') {
+      stack.push({ type: 'array' });
+    } else if (token === '}' || token === ']') {
+      stack.pop();
+    } else if (token === ',') {
+      if (top?.type === 'object') {
+        top.expectKey = true;
+      }
+    } else if (token === ':') {
+      if (top?.type === 'object') {
+        top.expectKey = false;
+      }
+    } else if (token.startsWith('"') && top?.type === 'object' && top.expectKey) {
+      const key = JSON.parse(token) as string;
+      if (top.keys.has(key)) {
+        return true;
+      }
+      top.keys.add(key);
+      top.expectKey = false;
+    }
+  }
+  return false;
+}
+
 /**
  * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
  * Expects JSON-like input without circular references.
@@ -466,10 +504,9 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
     if (text.startsWith('{') || text.startsWith('[')) {
       try {
         const parsed = JSON.parse(text);
-        // Cache identity uses the original bytes. A lossy parse (e.g. duplicate
-        // keys) can discard credentials. Allow whitespace from pretty-printing.
-        const compact = JSON.stringify(parsed);
-        if (compact !== text && compact.replace(/\s/g, '') !== text.replace(/\s/g, '')) {
+        // Duplicate properties can hide credentials from the recursive check.
+        // Non-secret JSON keeps caching regardless of its original spelling.
+        if (hasDuplicateJsonKeys(text)) {
           return true;
         }
         return hasSensitiveCacheValue(parsed, fieldName, depth + 1);
