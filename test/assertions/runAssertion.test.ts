@@ -203,7 +203,7 @@ describe('runAssertion', () => {
   });
 
   describe('similarity scoring', () => {
-    it('reports the raw ROUGE-N comparison alongside the inverted score', async () => {
+    it('reports the raw ROUGE-N comparison only when the inverted check fails', async () => {
       const assertion = { type: 'not-rouge-n', value: 'red blue', threshold: 0.6 } as const;
       // One matching token out of two in the reference and six in the output.
       await expect(grade(assertion, 'red green orange pink black white')).resolves.toMatchObject({
