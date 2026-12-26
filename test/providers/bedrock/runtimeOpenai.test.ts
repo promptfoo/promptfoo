@@ -99,6 +99,84 @@ describe.each([
   ['chat', BedrockRuntimeChatProvider, chatReply, 'chat/completions'],
   ['responses', BedrockRuntimeResponsesProvider, responsesReply, 'responses'],
 ] as const)('Bedrock Runtime %s', (mode, Provider, reply, path) => {
+  it.each(['', 'Partial'])(
+    'handles token-limited output %j for an Ergo profile override',
+    async (text) => {
+      const data =
+        mode === 'chat'
+          ? {
+              ...reply,
+              choices: [
+                {
+                  finish_reason: 'length',
+                  message: { role: 'assistant', reasoning: 'Thinking', content: text },
+                },
+              ],
+            }
+          : {
+              ...reply,
+              status: 'incomplete',
+              incomplete_details: { reason: 'max_output_tokens' },
+              output: [
+                { type: 'reasoning', summary: [{ text: 'Thinking' }] },
+                { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+              ],
+            };
+      serve(data);
+      const result = await new Provider('example.model', {
+        config: { apiKey: 'fixture', passthrough: { model: 'global.amazon.ergo-1.0' } },
+      }).callApi('hello');
+      expect(result.finishReason).toBe('length');
+      expect(result.tokenUsage?.completion).toBe(20);
+      expect(result.cost).toBeGreaterThan(0);
+      if (text) {
+        expect(result.error).toBeUndefined();
+        expect(result.output).toContain(text);
+      } else {
+        expect(result.error).toContain('token limit');
+      }
+    },
+  );
+
+  it.each([
+    'us.amazon.ergo-1.0',
+    'global.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.amazon.ergo-1.0',
+  ])('sends supported reasoning settings when the prompt selects %s', async (model) => {
+    const provider = new Provider('global.zai.glm-5.3', {
+      config: {
+        reasoning_effort: 'xhigh',
+        temperature: 0,
+        top_p: 0.9,
+        ...(mode === 'chat' ? { max_tokens: 8192 } : { max_output_tokens: 8192 }),
+      },
+    });
+    const { body } = await provider.getOpenAiBody('hello', {
+      prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model, stop: ['END'] } } },
+      vars: {},
+    });
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat'
+        ? { reasoning_effort: 'xhigh', max_completion_tokens: 8192 }
+        : { reasoning: { effort: 'xhigh' }, max_output_tokens: 8192 }),
+    });
+    for (const key of ['max_tokens', 'temperature', 'top_p', 'stop']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
+  it.each([
+    'amazon.ergo-1.0',
+    'eu.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0',
+  ])('rejects invalid Ergo model override %s', async (model) => {
+    const provider = new Provider('global.amazon.ergo-1.0', {
+      config: { passthrough: { model } },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow('cross-region inference profile');
+  });
+
   async function call(model: string, config: Record<string, unknown> = {}) {
     const result = await new Provider(model, { config: { apiKey: 'fixture', ...config } }).callApi(
       'hello',
@@ -129,6 +207,21 @@ describe.each([
         : { input_tokens: input, output_tokens: output, input_tokens_details: details };
     serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
   }
+
+  it.each(['global.openai.gpt-6.3-astra', 'us.openai.gpt-6.3-astra'])(
+    'preserves %s without applying OpenAI prices',
+    async (model) => {
+      serveUsage();
+      const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
+      const body = await lastRequest().json();
+      expect(body).toMatchObject({
+        model,
+        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+      });
+      expect(body).not.toHaveProperty('temperature');
+      expect(result.cost).toBeUndefined();
+    },
+  );
 
   it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],

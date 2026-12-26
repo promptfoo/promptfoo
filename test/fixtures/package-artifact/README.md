@@ -132,8 +132,13 @@ Add `--browser` to the default profile to install compatible browser SDKs and te
 npm run test:package-artifact -- --browser
 ```
 
+The harness runs the shipped dependency-free setup command before installing browser
+peers, copies the compatibility package into the consumer project, and configures the
+scoped npm override with `install-links=true`. The fixture verifies the actual
+stealth → user-preferences → user-data-dir importer uses those shipped bytes.
 The installed Playwright CLI downloads matching Chromium into a temporary directory.
 The fixture checks Unicode input, clicks, extraction, stealth, a missing-selector
-error, and recovery on local HTML. Expected scores are 1/0/1. This runs on Linux
+error, and recovery on local HTML. It also checks concurrent cleanup, cleanup after
+a failed launch, and borrowed browser preservation. Expected scores are 1/0/1. This runs on Linux
 Node 24 in CI; other jobs require `--browser`. Missing-SDK checks run in both profiles
 without this flag.

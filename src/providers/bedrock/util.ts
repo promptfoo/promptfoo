@@ -1,6 +1,7 @@
 import type { Agent } from 'http';
 
 import { getEnvString } from '../../envars';
+import { getFinishFields } from '../finishReason';
 import { getProviderProxyForUrl } from '../proxy';
 
 const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
@@ -12,6 +13,24 @@ const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
  * See https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html
  */
 export const INFERENCE_PROFILE_PREFIX = /^(?:us|us-gov|eu|apac|global|jp|au|ca|in)\./;
+
+// Ergo uses fixed sampling. Stop sequences can truncate its internal reasoning.
+export function omitErgoUnsupportedFields(fields: Record<string, unknown>) {
+  delete fields.temperature;
+  delete fields.topP;
+  delete fields.top_p;
+  delete fields.stop;
+  delete fields.stopSequences;
+  delete fields.stop_sequences;
+}
+
+export const ERGO_EMPTY_LENGTH_ERROR =
+  'Amazon Ergo-1.0 reached its token limit before returning an answer or tool call. Increase the output token budget or shorten the input.';
+
+export function getErgoFinishFields(reason: string | undefined, hasAnswer: boolean) {
+  const filtered = reason === 'content_filtered' || reason === 'guardrail_intervened';
+  return getFinishFields(filtered ? 'content_filter' : reason, ERGO_EMPTY_LENGTH_ERROR, hasAnswer);
+}
 
 export function hasProxyEnv(): boolean {
   return Boolean(getEnvString('HTTP_PROXY') || getEnvString('HTTPS_PROXY'));

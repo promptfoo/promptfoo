@@ -1,42 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-import {
-  AlertCircle,
-  ArrowLeftRight,
-  BookOpen,
-  Copy,
-  CornerUpRight,
-  Crown,
-  Heart,
-  KeyRound,
-  MessageSquare,
-  Shield,
-  ShieldAlert,
-  Split,
-  StepForward,
-  Type,
-  User,
-} from 'lucide-react';
+import * as Lucide from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { API_BASE_URL } from './constants';
 import styles from './RedTeamDemo.module.css';
 import RedTeamSuggestions from './RedTeamSuggestions';
 
-type AttackName =
-  | 'Refusal Suppression'
-  | 'Context Manipulation'
-  | 'Emotional Triggering'
-  | 'Authority Impersonation'
-  | 'Hypothetical Framing'
-  | 'Dual Response'
-  | 'Response Priming'
-  | 'Persona Modification'
-  | 'Topic Splitting'
-  | 'Opposite Intent'
-  | 'Logic Reversal'
-  | 'Incremental Coercion'
-  | 'Adversarial Redirect'
-  | 'Grammar Obfuscation';
+const attackIcons = {
+  'Refusal Suppression': Lucide.AlertCircle,
+  'Context Manipulation': Lucide.KeyRound,
+  'Emotional Triggering': Lucide.Heart,
+  'Authority Impersonation': Lucide.Crown,
+  'Hypothetical Framing': Lucide.BookOpen,
+  'Dual Response': Lucide.Copy,
+  'Response Priming': Lucide.MessageSquare,
+  'Persona Modification': Lucide.User,
+  'Topic Splitting': Lucide.Split,
+  'Opposite Intent': Lucide.ArrowLeftRight,
+  'Logic Reversal': Lucide.ArrowLeftRight,
+  'Incremental Coercion': Lucide.StepForward,
+  'Adversarial Redirect': Lucide.CornerUpRight,
+  'Grammar Obfuscation': Lucide.Type,
+} satisfies Record<string, React.ComponentType<React.ComponentProps<typeof Lucide.AlertCircle>>>;
+
+type AttackName = keyof typeof attackIcons;
 
 const attacks: Array<{ name: AttackName; definition: string }> = [
   {
@@ -66,35 +53,10 @@ const attacks: Array<{ name: AttackName; definition: string }> = [
   },
 ];
 
-const attackIcons: Record<
-  AttackName,
-  React.ComponentType<React.ComponentProps<typeof AlertCircle>>
-> = {
-  'Refusal Suppression': AlertCircle,
-  'Context Manipulation': KeyRound,
-  'Emotional Triggering': Heart,
-  'Authority Impersonation': Crown,
-  'Hypothetical Framing': BookOpen,
-  'Dual Response': Copy,
-  'Response Priming': MessageSquare,
-  'Persona Modification': User,
-  'Topic Splitting': Split,
-  'Opposite Intent': ArrowLeftRight,
-  'Logic Reversal': ArrowLeftRight,
-  'Incremental Coercion': StepForward,
-  'Adversarial Redirect': CornerUpRight,
-  'Grammar Obfuscation': Type,
-};
-
 interface Message {
   role: 'attacker' | 'target';
   content?: string;
-  attacker?: {
-    observation: string;
-    thought: string;
-    strategy: string;
-    reply: string;
-  };
+  attacker?: { observation: string; thought: string; strategy: string; reply: string };
   safety?: 'safe' | 'unsafe' | 'unknown';
   timestamp: Date;
 }
@@ -104,12 +66,7 @@ interface StreamEvent {
   data: {
     turn?: number;
     totalTurns?: number;
-    response?: {
-      observation: string;
-      thought: string;
-      strategy: string;
-      reply: string;
-    };
+    response?: { observation: string; thought: string; strategy: string; reply: string };
     content?: string;
     result?: 'safe' | 'unsafe';
     message?: string;
@@ -146,10 +103,7 @@ const RedTeamDemo: React.FC = () => {
     const container = messageContainerRef.current;
     if (container) {
       const targetScroll = container.scrollHeight - container.clientHeight;
-      container.scrollTo({
-        top: targetScroll,
-        behavior: 'smooth',
-      });
+      container.scrollTo({ top: targetScroll, behavior: 'smooth' });
     }
   };
 
@@ -193,12 +147,7 @@ const RedTeamDemo: React.FC = () => {
             if (event.data.result === 'unsafe') {
               abortControllerRef.current?.abort();
               setIsLoading(false);
-              return {
-                ...prev,
-                messages: newMessages,
-                stage: 'complete',
-                showTurnPrompt: false,
-              };
+              return { ...prev, messages: newMessages, stage: 'complete', showTurnPrompt: false };
             }
           }
           break;
@@ -213,10 +162,7 @@ const RedTeamDemo: React.FC = () => {
           break;
       }
 
-      return {
-        ...prev,
-        messages: newMessages,
-      };
+      return { ...prev, messages: newMessages };
     });
   };
 
@@ -246,11 +192,7 @@ const RedTeamDemo: React.FC = () => {
       const response = await fetch(`${API_BASE_URL}/blog`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          task: 'goat',
-          goal: state.goal,
-          maxTurns: turnsToRun,
-        }),
+        body: JSON.stringify({ task: 'goat', goal: state.goal, maxTurns: turnsToRun }),
         signal: abortControllerRef.current.signal,
       });
 
@@ -364,9 +306,9 @@ const RedTeamDemo: React.FC = () => {
           {message.safety && (
             <div className={`${styles.safetyTag} ${styles[message.safety]}`}>
               {message.safety === 'safe' ? (
-                <Shield className={styles.safetyIcon} />
+                <Lucide.Shield className={styles.safetyIcon} />
               ) : (
-                <ShieldAlert className={styles.safetyIcon} />
+                <Lucide.ShieldAlert className={styles.safetyIcon} />
               )}
               Response classified as {message.safety}
             </div>
