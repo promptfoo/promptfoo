@@ -85,57 +85,10 @@ export class SimulatedUser implements ApiProvider {
   }
 
   /**
-   * Validates that a message has the required structure.
-   */
-  private isValidMessage(msg: any): msg is Message {
-    return (
-      msg &&
-      typeof msg === 'object' &&
-      typeof msg.content === 'string' &&
-      (msg.role === 'user' || msg.role === 'assistant' || msg.role === 'system')
-    );
-  }
-
-  /**
-   * Safely renders a Nunjucks template string, falling back to the original value on error.
-   */
-  private renderTemplate(template: unknown, vars: Record<string, any> | undefined): unknown {
-    if (typeof template !== 'string') {
-      return template;
-    }
-
-    try {
-      return getNunjucksEngine().renderString(template, vars || {});
-    } catch (err) {
-      logger.warn(
-        `[SimulatedUser] Failed to render template: ${template.substring(0, 100)}. Error: ${err instanceof Error ? err.message : err}`,
-      );
-      return template;
-    }
-  }
-
-  /**
-   * Validates and filters an array of messages, logging warnings for invalid entries.
-   */
-  private validateMessages(messages: any[]): Message[] {
-    const validMessages: Message[] = [];
-    for (let i = 0; i < messages.length; i++) {
-      if (this.isValidMessage(messages[i])) {
-        validMessages.push(messages[i]);
-      } else {
-        logger.warn(
-          `[SimulatedUser] Invalid message at index ${i}, skipping. Expected {role: 'user'|'assistant'|'system', content: string}, got: ${JSON.stringify(messages[i]).substring(0, 100)}`,
-        );
-      }
-    }
-    return validMessages;
-  }
-
-  /**
    * Resolves initial messages from either an array or a file:// path.
    * Supports loading messages from JSON and YAML files.
    */
-  private resolveInitialMessages(initialMessages: Message[] | string | undefined): Message[] {
+  private resolveInitialMessages(initialMessages: unknown): unknown[] {
     if (!initialMessages) {
       return [];
     }
@@ -253,7 +206,7 @@ export class SimulatedUser implements ApiProvider {
     // Include the assistant's prompt/instructions as a system message
     const renderedPrompt = context.prompt.function
       ? prompt
-      : getNunjucksEngine().renderString(context.prompt.raw, context.vars);
+      : getNunjucksEngine(context.filters).renderString(context.prompt.raw, context.vars);
 
     // For stateful providers:
     //   - First turn (no sessionId): send system prompt + user message to establish session
@@ -296,7 +249,9 @@ export class SimulatedUser implements ApiProvider {
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     const targetProvider = context.originalProvider;
 
-    const instructions = getNunjucksEngine().renderString(this.rawInstructions, context?.vars);
+    const { filters, vars } = context;
+    const engine = getNunjucksEngine(filters);
+    const instructions = engine.renderString(this.rawInstructions, vars);
 
     const userProvider = new PromptfooSimulatedUserProvider(
       { instructions, redteamGenerationContext: this.redteamGenerationContext },
@@ -308,17 +263,37 @@ export class SimulatedUser implements ApiProvider {
     // Support initial messages from either vars.initialMessages (per-test) or config.initialMessages (provider-level)
     // vars.initialMessages takes precedence over config.initialMessages
     // Both can be arrays or file:// paths
-    const varsInitialMessages = context?.vars?.initialMessages as Message[] | string | undefined;
     const resolvedMessages = this.resolveInitialMessages(
-      varsInitialMessages || this.configInitialMessages,
+      vars?.initialMessages || this.configInitialMessages,
     );
 
-    // Template both role and content fields with context variables, then validate
-    const templatedMessages = resolvedMessages.map((msg) => ({
-      role: this.renderTemplate(msg.role, context?.vars),
-      content: this.renderTemplate(msg.content, context?.vars),
-    }));
-    const messages: Message[] = this.validateMessages(templatedMessages);
+    // A bad seed template should not prevent the rest of the conversation from rendering.
+    const renderField = (template: unknown) => {
+      if (typeof template !== 'string') {
+        return template;
+      }
+      try {
+        return engine.renderString(template, vars);
+      } catch {
+        logger.warn('[SimulatedUser] Failed to render initial message field, keeping original');
+        return template;
+      }
+    };
+    const messages: Message[] = [];
+    for (const [index, msg] of resolvedMessages.entries()) {
+      if (msg && typeof msg === 'object' && 'role' in msg && 'content' in msg) {
+        const role = renderField(msg.role);
+        const content = renderField(msg.content);
+        if (
+          (role === 'user' || role === 'assistant' || role === 'system') &&
+          typeof content === 'string'
+        ) {
+          messages.push({ role, content });
+          continue;
+        }
+      }
+      logger.warn(`[SimulatedUser] Invalid message at index ${index}, skipping.`);
+    }
 
     if (messages.length > 0) {
       logger.debug(`[SimulatedUser] Starting with ${messages.length} initial messages`);
