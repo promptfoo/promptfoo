@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions';
+import { handleContainsAny } from '../../src/assertions/contains';
 
 import type { Assertion } from '../../src/types';
 
@@ -77,6 +78,31 @@ describe('contains lists supplied as text', () => {
   ])('rejects malformed list %j', async (value, error) => {
     await expect(grade('contains-any', value, 'hello world')).rejects.toThrow(error);
   });
+});
+
+it('validates the script result even when the rendered list is valid', () => {
+  const providerResponse = { output: 'refund' };
+  expect(() =>
+    handleContainsAny({
+      assertion: { type: 'contains-any', value: ['refund'] },
+      baseType: 'contains-any',
+      assertionValueContext: {
+        prompt: '',
+        vars: {},
+        test: {},
+        logProbs: undefined,
+        provider: undefined,
+        providerResponse,
+      },
+      inverse: false,
+      output: providerResponse.output,
+      outputString: providerResponse.output,
+      providerResponse,
+      renderedValue: ['refund'],
+      valueFromScript: ['refund', ''],
+      test: {},
+    }),
+  ).toThrow('empty value');
 });
 
 it('stops after the first matching item in contains-any', async () => {

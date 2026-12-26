@@ -159,7 +159,11 @@ assert:
 
 This checks for the two values `1,000` and `in stock`.
 
+For `contains-any`, `contains-all` and their case-insensitive and negated forms, an empty string in the list is a configuration error. For example, `['refund', '']` is invalid even if the output contains `refund`. Check that each template variable supplies a nonempty value.
+
 Compact assertion strings in CSV, XLSX, and Google Sheets `__expected` columns use comma-separated values. Quote values containing commas; see [CSV test cases](/docs/configuration/test-cases#csv-with-assertions) for escaping details.
+
+In a comma-separated list, `refund,""` contains an explicit empty string. Repeated unquoted commas are still ignored.
 
 ### Regex
 
