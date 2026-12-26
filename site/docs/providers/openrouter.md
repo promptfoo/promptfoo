@@ -152,3 +152,54 @@ Thinking: <reasoning process>
 
 <actual response>
 ```
+
+## Decisions
+
+Choose a [Decisions model](https://openrouter.ai/api/v1/models?output_modalities=decisions) and use `openrouter:decisions:<model>` with `OPENROUTER_API_KEY`. Promptfoo sends the prompt as `state` and returns answers keyed by question ID.
+
+```yaml title="promptfooconfig.yaml"
+providers:
+  - id: openrouter:decisions:typesafe/jev-1.16
+    config:
+      questions:
+        queue:
+          type: choice
+          instructions: Which team should handle this ticket?
+          criteria:
+            billing: Charges and refunds
+            support: Technical issues
+prompts: [I was charged twice for the same order.]
+tests:
+  - assert:
+      - type: javascript
+        value: output.queue.type === 'choice' && output.queue.choice === 'billing'
+```
+
+Supported [question types](https://openrouter.ai/docs/guides/features/decisions) vary by model. Check each answer's `type` for `refusal`. Missing, mismatched or truncated answers produce an error.
+
+For structured input, set `config.state` to an object or array such as `{ ticket: '{{prompt}}', product: '{{product}}' }`. Other provider options include `assets`, `reference_date`, `provider`, `session_id`, `trace` and `user`. Decisions skips the response cache and uses chat's [cost reporting](#cost-reporting).
+
+### Grade text with Decisions
+
+Assertions build their own questions about the output under test, ignoring `config.state`, `config.assets` and `config.questions`. Refusals produce grading errors.
+
+```yaml title="promptfooconfig.yaml"
+providers: [echo]
+prompts: [We will refund the duplicate charge.]
+tests:
+  - assert:
+      - type: llm-rubric
+        value: The reply offers a refund.
+        provider: openrouter:decisions:typesafe/jev-1.16
+      - type: classifier
+        value: refund
+        threshold: 0.8
+        provider:
+          id: openrouter:decisions:typesafe/jev-1.16
+          config:
+            instructions: What remedy does the reply offer?
+            labels: [refund, replacement, other]
+```
+
+- `llm-rubric` uses the criterion in `value` and ignores `rubricPrompt`. The score is the probability of yes (`noul`). For an ordered scale, supply at least two descriptions in `config.levels`, lowest first. Promptfoo divides the score by the highest level index. `config.threshold` defaults to `0.5`.
+- `classifier` accepts a label list or a map of labels to descriptions. The model must return probabilities. The assertion's `threshold` applies to the label in `value`.
