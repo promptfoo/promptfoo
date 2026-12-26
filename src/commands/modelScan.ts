@@ -16,11 +16,7 @@ import logger from '../logger';
 import ModelAudit from '../models/modelAudit';
 import { createShareableModelAuditUrl, isModelAuditSharingEnabled } from '../share';
 import { checkModelAuditUpdates } from '../updates';
-import {
-  getHuggingFaceMetadata,
-  isHuggingFaceModel,
-  parseHuggingFaceModel,
-} from '../util/huggingfaceMetadata';
+import { getHuggingFaceMetadata, isHuggingFaceModel } from '../util/huggingfaceMetadata';
 import { getModelAuditDelegationEnv, parseModelAuditArgs } from '../util/modelAuditCliParser';
 import { checkModelAuditInstalled } from '../util/modelAuditInstall';
 import { getModelAuditVerdict, parseCompleteModelAuditResults } from '../util/modelAuditResults';
@@ -44,7 +40,7 @@ interface SpawnResult {
 
 interface RevisionInfo {
   modelId?: string;
-  revisionSha?: string;
+  revisionSha?: string | null;
   contentHash?: string;
   modelSource?: string;
   sourceLastModified?: number;
@@ -62,6 +58,7 @@ interface ScanOptions {
   maxSize?: string;
   verbose?: boolean;
   sbom?: string;
+  sarifBaseline?: string;
   strict?: boolean;
   dryRun?: boolean;
   cache?: boolean;
@@ -328,20 +325,16 @@ async function checkExistingScan(
     return { existingAudit: null };
   }
 
+  let huggingFaceRevision: HuggingFaceRevisionSnapshot | undefined;
   try {
     const metadata = await getHuggingFaceMetadata(paths[0]);
     if (!metadata) {
       return { existingAudit: null };
     }
 
-    const parsed = parseHuggingFaceModel(paths[0]);
-    const modelId = parsed ? `${parsed.owner}/${parsed.repo}` : paths[0];
-    const existing = await ModelAudit.findByRevision(modelId, metadata.sha);
-    const huggingFaceRevision = {
-      modelId: metadata.modelId,
-      sha: metadata.sha,
-      lastModified: metadata.lastModified,
-    };
+    const { modelId, sha, lastModified } = metadata;
+    huggingFaceRevision = { modelId, sha, lastModified };
+    const existing = await ModelAudit.findByRevision(modelId, sha);
 
     if (!existing) {
       return { existingAudit: null, huggingFaceRevision };
@@ -368,7 +361,7 @@ async function checkExistingScan(
     return { existingAudit: existing, huggingFaceRevision };
   } catch (error) {
     logger.debug(`Failed to check for existing scan: ${error}`);
-    return { existingAudit: null };
+    return { existingAudit: null, huggingFaceRevision };
   }
 }
 
@@ -388,23 +381,25 @@ async function fetchRevisionInfo(
 
   const modelPath = paths[0];
   if (isHuggingFaceModel(modelPath)) {
+    let postScanMetadata: Awaited<ReturnType<typeof getHuggingFaceMetadata>> = null;
     try {
-      const postScanMetadata = await getHuggingFaceMetadata(modelPath);
-      const metadata = preScanRevision ?? postScanMetadata;
-      if (metadata) {
-        revisionInfo.modelId = metadata.modelId;
-        revisionInfo.modelSource = 'huggingface';
-        revisionInfo.sourceLastModified = new Date(metadata.lastModified).getTime();
-        if (preScanRevision && postScanMetadata && preScanRevision.sha !== postScanMetadata.sha) {
-          logger.warn(
-            `HuggingFace revision changed during scan for ${metadata.modelId}; omitting cached revision SHA`,
-          );
-        } else {
-          revisionInfo.revisionSha = metadata.sha;
-        }
-      }
+      postScanMetadata = await getHuggingFaceMetadata(modelPath);
     } catch (error) {
       logger.debug(`Failed to fetch revision info: ${error}`);
+    }
+    const metadata = preScanRevision ?? postScanMetadata;
+    if (metadata) {
+      revisionInfo.modelId = metadata.modelId;
+      revisionInfo.modelSource = 'huggingface';
+      if (preScanRevision && postScanMetadata && preScanRevision.sha !== postScanMetadata.sha) {
+        logger.warn(
+          `HuggingFace revision changed during scan for ${metadata.modelId}; omitting cached revision SHA`,
+        );
+        revisionInfo.revisionSha = null;
+      } else {
+        revisionInfo.revisionSha = metadata.sha;
+        revisionInfo.sourceLastModified = new Date(metadata.lastModified).getTime();
+      }
     }
   }
 
@@ -533,22 +528,27 @@ async function saveAuditRecord(
     },
   };
 
-  const matchedAudit =
-    existingAudit ??
-    (revisionInfo.modelId
-      ? await ModelAudit.findByRevision(
-          revisionInfo.modelId,
-          revisionInfo.revisionSha,
-          revisionInfo.contentHash,
-        )
-      : null);
+  const { modelId, contentHash } = revisionInfo;
+  let { revisionSha } = revisionInfo;
+  let matchedAudit = revisionSha === null ? null : existingAudit;
+  if (modelId && !matchedAudit && revisionSha !== null && (revisionSha || contentHash)) {
+    matchedAudit = await ModelAudit.findByRevision(modelId, revisionSha, contentHash);
+  }
 
-  const shouldCreateNewAudit =
+  // Conflicting hashes cannot both own a revision. Keep the previous result and
+  // save this scan using the content identity that the scanner actually observed.
+  if (
+    modelId &&
     matchedAudit?.contentHash &&
-    revisionInfo.contentHash &&
-    matchedAudit.contentHash !== revisionInfo.contentHash;
+    contentHash &&
+    matchedAudit.contentHash !== contentHash
+  ) {
+    logger.debug('Model content changed since the previous scan');
+    revisionSha = null;
+    matchedAudit = null;
+  }
 
-  if (matchedAudit && !shouldCreateNewAudit) {
+  if (matchedAudit) {
     // Update existing record with new scan results
     matchedAudit.results = results;
     matchedAudit.checks = results.checks ?? null;
@@ -560,27 +560,17 @@ async function saveAuditRecord(
     matchedAudit.scannerVersion = currentScannerVersion ?? null;
     matchedAudit.metadata = auditMetadata;
     matchedAudit.updatedAt = Date.now();
-    if (revisionInfo.modelId) {
-      matchedAudit.modelId = revisionInfo.modelId;
-    }
-    if (revisionInfo.revisionSha) {
-      matchedAudit.revisionSha = revisionInfo.revisionSha;
-    }
     if (revisionInfo.contentHash) {
       matchedAudit.contentHash = revisionInfo.contentHash;
     }
     if (revisionInfo.modelSource) {
       matchedAudit.modelSource = revisionInfo.modelSource;
     }
-    if (revisionInfo.sourceLastModified) {
+    if (matchedAudit.revisionSha === revisionSha && revisionInfo.sourceLastModified) {
       matchedAudit.sourceLastModified = revisionInfo.sourceLastModified;
     }
     await matchedAudit.save();
     return matchedAudit;
-  }
-
-  if (shouldCreateNewAudit) {
-    logger.debug('Creating new audit because model content changed since the previous scan');
   }
 
   return ModelAudit.create({
@@ -591,6 +581,9 @@ async function saveAuditRecord(
     metadata: auditMetadata,
     scannerVersion: currentScannerVersion || undefined,
     ...revisionInfo,
+    revisionSha,
+    sourceLastModified: revisionSha ? revisionInfo.sourceLastModified : undefined,
+    reuseUnversionedContent: revisionSha === null,
   });
 }
 
@@ -661,7 +654,7 @@ async function processJsonResults(
 
   // Display summary immediately (don't wait for upload)
   if (options.format !== 'json') {
-    displayScanSummary(results, audit.id, currentScannerVersion, existingAudit !== null);
+    displayScanSummary(results, audit.id, currentScannerVersion, audit.id === existingAudit?.id);
   }
 
   // Save to user-specified output file if requested. Persisted scans always emit
@@ -823,6 +816,10 @@ export function modelScanCommand(program: Command): void {
     // Output configuration
     .option('-o, --output <path>', 'Output file path (prints to stdout if not specified)')
     .option('-f, --format <format>', 'Output format (text, json, sarif)', 'text')
+    .option(
+      '--sarif-baseline <path>',
+      'Compare with a previous ModelAudit SARIF report (requires --no-write --format sarif)',
+    )
     .option('--sbom <path>', 'Write CycloneDX SBOM to the specified file')
     .option('--no-write', 'Do not write results to database')
     .option('--name <name>', 'Name for the audit (when saving to database)')
@@ -869,6 +866,19 @@ export function modelScanCommand(program: Command): void {
         return;
       }
 
+      // Persisted scans always request JSON, even when the user selects SARIF.
+      const saveToDatabase = options.write !== false;
+      if (
+        options.sarifBaseline !== undefined &&
+        (saveToDatabase || options.format !== 'sarif' || options.dryRun || options.listScanners)
+      ) {
+        logger.error(
+          '--sarif-baseline requires --no-write --format sarif and cannot be used with --dry-run or --list-scanners.',
+        );
+        process.exitCode = 2;
+        return;
+      }
+
       // Check modelaudit installation
       const { installed, version: currentScannerVersion } = await checkModelAuditInstalled();
       if (!installed) {
@@ -900,9 +910,6 @@ export function modelScanCommand(program: Command): void {
         await runPassthroughModelAudit(args, delegationEnv);
         return;
       }
-
-      // Determine if we should save to database
-      const saveToDatabase = options.write === undefined || options.write === true;
 
       // Look up the audit to update and its pre-scan revision.
       const { existingAudit: existingAuditToUpdate, huggingFaceRevision } = saveToDatabase
