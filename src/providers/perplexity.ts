@@ -130,6 +130,10 @@ function withPerplexityIntegrationHeader(headers?: Record<string, string>): Reco
  * and adds custom cost calculation.
  */
 export class PerplexityProvider extends OpenAiChatCompletionProvider {
+  hasWebSearchCapability(): boolean {
+    return true;
+  }
+
   public modelName: string;
   public config: any;
 

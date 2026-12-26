@@ -89,6 +89,25 @@ describe('cache configuration and persistence', () => {
     expect(transport).toHaveBeenCalledOnce();
   });
 
+  it.each(['false', 'true'])(
+    'clears persisted responses with caching enabled=%s',
+    async (enabled) => {
+      const seed = await store();
+      await seed.set('stale', 'stale response');
+      expect(fs.existsSync(filename)).toBe(true);
+      await seed.disconnect();
+
+      vi.stubEnv('PROMPTFOO_CACHE_ENABLED', enabled);
+      const active = await open();
+      expect(active.isCacheEnabled()).toBe(enabled === 'true');
+      await active.clearCache();
+
+      vi.stubEnv('PROMPTFOO_CACHE_ENABLED', 'true');
+      const later = await store();
+      expect(await later.get('stale')).toBeUndefined();
+    },
+  );
+
   it('claims billing once across module copies until the cache is cleared', async () => {
     const key = 'billing';
     const first = await open();

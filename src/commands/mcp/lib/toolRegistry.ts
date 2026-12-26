@@ -108,7 +108,7 @@ export const TOOL_DEFINITIONS: ToolMetadata[] = [
     name: 'run_assertion',
     description: 'Run an assertion against LLM output to test grading logic',
     parameters:
-      'output: string (required), assertion: {type, value?, threshold?, ...} (required), prompt?: string, vars?: object, latencyMs?: number',
+      'output: string (required), assertion: {type, value?, threshold?, ...} (required), prompt?: string, vars?: object, latencyMs?: number, cost?: number (USD)',
     annotations: { readOnlyHint: true, idempotentHint: true },
     category: 'configuration',
   },

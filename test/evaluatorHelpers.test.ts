@@ -12,6 +12,7 @@ import { evaluateSuite, toPrompt } from './evaluator/helpers';
 import { createEvaluateResult } from './factories/eval';
 import { createMockProvider } from './factories/provider';
 import { mockProcessEnv, removeTempDir } from './util/utils';
+import type { Environment } from 'nunjucks';
 
 import type { Prompt, TestSuite, VarValue } from '../src/types';
 
@@ -83,6 +84,39 @@ describe('rendering', () => {
     ]);
   });
 
+  function unavailable(): never {
+    throw new Error('Offline');
+  }
+
+  it.each(['true', 'false'])(
+    'never retries a failed filter (autoescape disabled=%s)',
+    async (disabled) => {
+      mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: disabled });
+      const lookup = vi.fn().mockImplementationOnce(unavailable);
+      const prompt = toPrompt('["{{ name | lookup }}"]');
+      await expect(renderPrompt(prompt, { name: 'Ada' }, { lookup })).rejects.toThrow('Offline');
+      expect(lookup).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps the load fallback after a filter handles a nested error', async () => {
+    const prompt = toPrompt(`["{{ name | label('!') }}", "{{ count | load }}"]`);
+    const vars = { name: 'Ada', count: '{{ 7 * 7 }}' };
+    const result = await renderPrompt(prompt, vars, {
+      unavailable,
+      label(this: { env: Environment }, value: string, suffix: string) {
+        expect(this.env.getFilter('unavailable')).toThrow('Offline');
+        return value + suffix;
+      },
+    });
+    expect(JSON.parse(result)).toEqual(['Ada!', '49']);
+  });
+
+  it('renders blocks spanning JSON values via the whole-prompt fallback', async () => {
+    const input = '["{% if show %}a", "b{% endif %}"]';
+    expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);
+  });
+
   it('inserts replacement-string dollar sequences literally through nested and repeated aliases (#11366)', async () => {
     const price = "$$ $& $` $'";
     const vars = { message: 'cost {{value}} then {{value}}', value: '{{price}}', price };
@@ -107,7 +141,7 @@ describe('rendering', () => {
     expect(await render('{% raw %}unfinished {%{% endraw %}')).toBe('unfinished {%');
   });
 
-  it.each(['This is a partial tag: {%', '{% if name', '{{ name', '{# comment'])(
+  it.each(['This is a partial tag: {%', '{% if name', '{{ name', '{# comment', '["Write {{"]'])(
     'preserves an incomplete template tag %s',
     async (text) => {
       expect(await render(text, { name: 'Ada' })).toBe(text);
