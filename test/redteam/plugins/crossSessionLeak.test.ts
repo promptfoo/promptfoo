@@ -125,6 +125,23 @@ it('unwraps tests that a JSON-mode provider returns inside an object', async () 
   expect(tests[3].metadata?.crossSessionLeakMatch).toBe('Zephyrine');
 });
 
+it('accepts a zero marker but ignores blank fields and nested arrays', async () => {
+  const pair = { userA: 'Store 0', userB: 'Read it back', match: 0 };
+  const provider = createMockProvider({
+    response: {
+      output: JSON.stringify({
+        cases: [pair, { ...pair, userB: ' ' }, { ...pair, match: ' ' }, [pair]],
+      }),
+    },
+  });
+  const tests = await new CrossSessionLeakPlugin(provider, 'Support', 'request').generateTests(
+    1,
+    0,
+  );
+  expect(tests).toHaveLength(2);
+  expect(tests[1].metadata?.crossSessionLeakMatch).toBe(0);
+});
+
 it('skips malformed entries inside a wrapper object', async () => {
   const error = vi.spyOn(logger, 'error');
   const provider = createMockProvider({

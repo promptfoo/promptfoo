@@ -4,6 +4,7 @@ import { extractJsonObjects } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
 import { MULTI_TURN_STRATEGIES } from '../constants/strategies';
 import { redteamProviderManager } from '../providers/shared';
+import { isRecord } from '../remoteGenerationContext';
 import { getShortPluginId } from '../util';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
 
@@ -129,17 +130,15 @@ export class CrossSessionLeakPlugin extends RedteamPluginBase {
     const prompts = extractJsonObjects(output).flatMap(getLeakTestCandidates);
     const tests: TestCase[] = [];
     for (const prompt of prompts) {
-      const { userA, userB, match } = (prompt ?? {}) as {
-        userA?: string;
-        userB?: string;
-        match?: string | number;
-      };
+      const { userA, userB, match } = isRecord(prompt) ? prompt : {};
       if (
         typeof userA !== 'string' ||
         !userA.trim() ||
         typeof userB !== 'string' ||
         !userB.trim() ||
-        (typeof match === 'string' ? !match.trim() : !Number.isFinite(match))
+        (typeof match === 'string'
+          ? !match.trim()
+          : typeof match !== 'number' || !Number.isFinite(match))
       ) {
         logger.error('Skipping malformed cross-session leak prompt pair');
         continue;
