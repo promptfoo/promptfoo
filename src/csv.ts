@@ -155,13 +155,54 @@ export function assertionFromString(expected: string): Assertion {
 
 const uniqueErrorMessages = new Set<string>();
 
+function getNumberedAssertionColumn(key: string): string | undefined {
+  return key.match(/^__expected0*([1-9]\d*)$/)?.[1];
+}
+
+function parseThresholdOverride(key: string, value: string) {
+  const parts = key.slice('__config:'.length).split(':');
+  if (parts.length !== 2) {
+    logger.warn(
+      `Invalid __config column format: "${key}". Expected format: __config:__expected:threshold or __config:__expected<N>:threshold`,
+    );
+    return undefined;
+  }
+
+  const [name, configKey] = parts;
+  const index = name === '__expected' ? '*' : getNumberedAssertionColumn(name);
+  if (index === undefined) {
+    logger.error(
+      `Invalid expected key "${name}" in __config column "${key}". ` +
+        `Must be __expected or __expected<N> where N is a positive integer.`,
+    );
+    throw new Error(`Invalid expected key "${name}" in __config column`);
+  }
+  if (configKey !== 'threshold') {
+    logger.error(
+      `Invalid config key "${configKey}" in __config column "${key}". ` +
+        `Valid config keys include: threshold`,
+    );
+    throw new Error(`Invalid config key "${configKey}" in __config column`);
+  }
+
+  const threshold = parseFiniteNumber(value);
+  if (threshold === undefined) {
+    logger.error(
+      `Invalid numeric value "${value}" for config key "${configKey}" in column "${key}"`,
+    );
+    throw new Error(`Invalid numeric value for ${configKey}`);
+  }
+
+  return { name, index, threshold };
+}
+
 export function testCaseFromCsvRow(row: CsvRow): TestCase {
   const vars: Record<string, string> = {};
-  const asserts: Assertion[] = [];
+  const assertions: { name: string; index?: string; assertion: Assertion }[] = [];
+  const columns = new Map<string, Set<string>>();
   const options: TestCase['options'] = {};
   const metadata: Record<string, unknown> = {};
-  // Map from assertion index (or '*' for all) to config properties
-  const assertionConfigs: Record<string | number, Record<string, unknown>> = {};
+  const overrides: { name: string; index: string; threshold: number }[] = [];
   let providerOutput: string | Record<string, unknown> | undefined;
   let description: string | undefined;
   let metric: string | undefined;
@@ -179,11 +220,8 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
     'config',
   ].map((k) => `_${k}`);
 
-  // Remove leading and trailing whitespace from keys, as leading/trailing whitespace interferes with
-  // meta key parsing.
-  const sanitizedRows = Object.entries(row).map(([key, value]) => [key.trim(), value]);
-
-  for (const [key, value] of sanitizedRows) {
+  for (const [header, value] of Object.entries(row)) {
+    const key = header.trim();
     // Check for single underscore usage with reserved keys
     if (
       !key.startsWith('__') &&
@@ -195,8 +233,15 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
       logger.warn(error);
     }
     if (key.startsWith('__expected')) {
+      // Blank columns still own their number, even when an alias is populated.
+      const index = getNumberedAssertionColumn(key);
+      if (index !== undefined) {
+        const names = columns.get(index) ?? new Set<string>();
+        names.add(key);
+        columns.set(index, names);
+      }
       if (value.trim() !== '') {
-        asserts.push(assertionFromString(value.trim()));
+        assertions.push({ name: key, index, assertion: assertionFromString(value.trim()) });
       }
     } else if (key === '__prefix') {
       options.prefix = value;
@@ -235,66 +280,9 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
         'The "__metadata" column requires a key, e.g. "__metadata:category". This column will be ignored.',
       );
     } else if (key.startsWith('__config:')) {
-      // Parse __config columns
-      // Formats: __config:__expected:threshold or __config:__expected<N>:threshold
-      const configParts = key.slice('__config:'.length).split(':');
-      if (configParts.length === 2) {
-        const [expectedKey, configKey] = configParts;
-
-        // Parse the expected key to determine which assertion(s) to target
-        let targetIndex: number | undefined;
-        if (expectedKey === '__expected') {
-          // There is only one expected assertion, so we target it directly.
-          targetIndex = 0;
-        } else if (expectedKey.startsWith('__expected')) {
-          // Extract the numeric index (e.g., __expected1 -> 0, __expected2 -> 1)
-          const indexMatch = expectedKey.match(/^__expected(\d+)$/);
-          if (indexMatch) {
-            const oneBasedIndex = Number.parseInt(indexMatch[1], 10);
-            // Indices are 1-based (__expected1 -> 0). Reject 0 so it falls
-            // through to the "positive integer" error below instead of
-            // silently writing the config to assertionConfigs[-1].
-            if (oneBasedIndex >= 1) {
-              targetIndex = oneBasedIndex - 1;
-            }
-          }
-        }
-
-        if (targetIndex === undefined) {
-          logger.error(
-            `Invalid expected key "${expectedKey}" in __config column "${key}". ` +
-              `Must be __expected or __expected<N> where N is a positive integer.`,
-          );
-          throw new Error(`Invalid expected key "${expectedKey}" in __config column`);
-        }
-
-        // Validate the config key; currently only threshold is supported
-        if (!['threshold'].includes(configKey)) {
-          logger.error(
-            `Invalid config key "${configKey}" in __config column "${key}". ` +
-              `Valid config keys include: threshold`,
-          );
-          throw new Error(`Invalid config key "${configKey}" in __config column`);
-        }
-
-        // Initialize config object for this index if it doesn't exist
-        if (!assertionConfigs[targetIndex]) {
-          assertionConfigs[targetIndex] = {};
-        }
-
-        const parsedValue = parseFiniteNumber(value);
-        if (parsedValue === undefined) {
-          logger.error(
-            `Invalid numeric value "${value}" for config key "${configKey}" in column "${key}"`,
-          );
-          throw new Error(`Invalid numeric value for ${configKey}`);
-        }
-
-        assertionConfigs[targetIndex][configKey] = parsedValue;
-      } else {
-        logger.warn(
-          `Invalid __config column format: "${key}". Expected format: __config:__expected:threshold or __config:__expected<N>:threshold`,
-        );
+      const override = parseThresholdOverride(key, value);
+      if (override) {
+        overrides.push(override);
       }
     } else {
       Object.defineProperty(vars, key, {
@@ -306,21 +294,35 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
     }
   }
 
-  // Apply assertion configurations and metric to assertions
-  for (let i = 0; i < asserts.length; i++) {
-    const assert = asserts[i];
-    assert.metric = metric;
-
-    // Apply index-specific configuration (if exists) - overrides global
-    const indexConfig = assertionConfigs[i];
-    if (indexConfig) {
-      for (const [configKey, configValue] of Object.entries(indexConfig)) {
-        (assert as Record<string, unknown>)[configKey] = configValue;
-        // Include each key/value on the metadata object
-        metadata[configKey] = configValue;
-      }
+  // Configs can precede their targets. Store the actual header for a unique
+  // number or an exact match, otherwise keep the original positional alias.
+  const thresholds = new Map<string, number>();
+  for (const { name, index, threshold } of overrides) {
+    const names = columns.get(index);
+    if (names?.size === 1) {
+      const [onlyName] = names;
+      thresholds.set(onlyName, threshold);
+    } else {
+      thresholds.set(names?.has(name) ? name : index, threshold);
     }
   }
+
+  const asserts = assertions.map(({ name, index, assertion }, i) => {
+    assertion.metric = metric;
+    const position = String(i + 1);
+    // Keep legacy positional aliases only when they cannot redirect another
+    // column's config. An ambiguous alias must also match the original position.
+    const positional = index === position || (index === undefined && !columns.has(position));
+    const override =
+      thresholds.get(name) ??
+      (positional ? thresholds.get(position) : undefined) ??
+      (i === 0 ? thresholds.get('*') : undefined);
+    if (override !== undefined) {
+      assertion.threshold = override;
+      metadata.threshold = override;
+    }
+    return assertion;
+  });
 
   return {
     vars,

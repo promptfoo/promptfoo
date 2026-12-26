@@ -213,3 +213,182 @@ it('round-trips generated variables containing commas, quotes, newlines and form
   expect(csv.endsWith('\n')).toBe(true);
   expect(() => serializeObjectArrayAsCSV([])).toThrow('No variables to serialize');
 });
+
+it('keeps adjacent numbered columns distinct beyond the safe integer range', () => {
+  const result = testCaseFromCsvRow({
+    __expected9007199254740992: 'levenshtein:one',
+    __expected9007199254740993: 'levenshtein:two',
+    '__config:__expected9007199254740992:threshold': '1',
+    '__config:__expected9007199254740993:threshold': '2',
+  });
+
+  expect(result.assert?.map(({ threshold }) => threshold)).toEqual([1, 2]);
+});
+
+it('keeps configuration attached to its numbered column when earlier cells are blank', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: ' ',
+    __expected2: 'levenshtein(0):cats',
+    '__config:__expected1:threshold': '99',
+    '__config:__expected2:threshold': '2',
+  });
+
+  expect(result.assert).toEqual([{ type: 'levenshtein', value: 'cats', threshold: 2 }]);
+  expect(result.metadata).toEqual({ threshold: 2 });
+});
+
+it('does not apply configuration for a blank cell to a later assertion', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: '',
+    __expected2: 'levenshtein(0):cats',
+    '__config:__expected1:threshold': '99',
+  });
+
+  expect(result.assert).toEqual([{ type: 'levenshtein', value: 'cats', threshold: 0 }]);
+  expect(result.metadata).toBeUndefined();
+});
+
+it('uses numbered column names rather than CSV column order for configuration', () => {
+  const result = testCaseFromCsvRow({
+    '__config:__expected1:threshold': '0',
+    '__config:__expected2:threshold': '2',
+    __expected2: 'levenshtein:cats',
+    __expected1: 'levenshtein:cat',
+  });
+
+  expect(result.assert).toEqual([
+    { type: 'levenshtein', value: 'cats', threshold: 2 },
+    { type: 'levenshtein', value: 'cat', threshold: 0 },
+  ]);
+});
+
+it('applies configuration to non-contiguous numbered assertion columns', () => {
+  const result = testCaseFromCsvRow({
+    __expected3: 'levenshtein:cats',
+    '__config:__expected3:threshold': '2',
+  });
+
+  expect(result.assert).toEqual([{ type: 'levenshtein', value: 'cats', threshold: 2 }]);
+});
+
+it('preserves unnumbered configuration for the first surviving assertion', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: '',
+    __expected2: 'levenshtein(0):cats',
+    __expected3: 'levenshtein(0):cat',
+    '__config:__expected:threshold': '2',
+  });
+
+  expect(result.assert).toEqual([
+    { type: 'levenshtein', value: 'cats', threshold: 2 },
+    { type: 'levenshtein', value: 'cat', threshold: 0 },
+  ]);
+});
+
+it('lets numbered configuration override the unnumbered configuration', () => {
+  const result = testCaseFromCsvRow({
+    __expected2: 'levenshtein(0):cats',
+    '__config:__expected2:threshold': '2',
+    '__config:__expected:threshold': '99',
+  });
+
+  expect(result.assert).toEqual([{ type: 'levenshtein', value: 'cats', threshold: 2 }]);
+});
+
+it('keeps unnumbered assertion columns and leading-zero indices compatible', () => {
+  const result = testCaseFromCsvRow({
+    __expected: 'levenshtein:cat',
+    __expected02: 'levenshtein:cats',
+    '__config:__expected1:threshold': '0',
+    '__config:__expected02:threshold': '2',
+  });
+
+  expect(result.assert).toEqual([
+    { type: 'levenshtein', value: 'cat', threshold: 0 },
+    { type: 'levenshtein', value: 'cats', threshold: 2 },
+  ]);
+});
+
+it('keeps numbered configuration on its named column when mixed with __expected', () => {
+  const result = testCaseFromCsvRow({
+    __expected: 'levenshtein(0):cat',
+    __expected1: 'levenshtein(0):cats',
+    '__config:__expected1:threshold': '2',
+  });
+
+  expect(result.assert).toEqual([
+    { type: 'levenshtein', value: 'cat', threshold: 0 },
+    { type: 'levenshtein', value: 'cats', threshold: 2 },
+  ]);
+});
+
+it('preserves positional configuration for __expected when its numbered alias is absent', () => {
+  const result = testCaseFromCsvRow({
+    __expected: 'levenshtein(0):cat',
+    __expected2: 'levenshtein(0):cats',
+    '__config:__expected1:threshold': '1',
+    '__config:__expected2:threshold': '2',
+  });
+
+  expect(result.assert).toEqual([
+    { type: 'levenshtein', value: 'cat', threshold: 1 },
+    { type: 'levenshtein', value: 'cats', threshold: 2 },
+  ]);
+});
+
+it('does not redirect configuration from a blank numbered column to __expected', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: '',
+    __expected: 'levenshtein(0):cats',
+    '__config:__expected1:threshold': '99',
+  });
+
+  expect(result.assert).toEqual([{ type: 'levenshtein', value: 'cats', threshold: 0 }]);
+  expect(result.metadata).toBeUndefined();
+});
+
+it.each([
+  ['levenshtein(3):cats', '', [0]],
+  ['', 'levenshtein(3):cats', [1]],
+  ['levenshtein(3):cats', 'levenshtein(3):cats', [0, 1]],
+] as const)('keeps distinct numbered columns %s and %s separate', (first, second, thresholds) => {
+  const result = testCaseFromCsvRow({
+    '__config:__expected02:threshold': '1',
+    __expected2: first,
+    __expected02: second,
+    '__config:__expected2:threshold': '0',
+  });
+
+  expect(result.assert?.map(({ threshold }) => threshold)).toEqual(thresholds);
+  expect(result.metadata).toEqual({ threshold: thresholds.at(-1) });
+});
+
+it('resolves leading-zero aliases when only one column owns the number', () => {
+  const result = testCaseFromCsvRow({
+    '__config:__expected02:threshold': '1',
+    __expected002: 'levenshtein:cats',
+  });
+
+  expect(result.assert).toMatchObject([{ threshold: 1 }]);
+});
+
+it('keeps an unmatched numeric alias as a fallback without overwriting a named column', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: 'levenshtein(1):cats',
+    __expected01: 'levenshtein(2):cats',
+    '__config:__expected01:threshold': '1',
+    '__config:__expected001:threshold': '0',
+  });
+
+  expect(result.assert?.map(({ threshold }) => threshold)).toEqual([0, 1]);
+});
+
+it('does not copy one legacy positional alias to two different columns', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: 'levenshtein(0):cat',
+    __expected01: 'levenshtein(0):cats',
+    '__config:__expected001:threshold': '99',
+  });
+
+  expect(result.assert?.map(({ threshold }) => threshold)).toEqual([99, 0]);
+});
