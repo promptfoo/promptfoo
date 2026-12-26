@@ -13,6 +13,7 @@ Semicolons within a generated `Prompt:` payload are preserved, including before
 newlines. On the same line, a semicolon followed by a new `Prompt:` marker separates
 test cases, including numbered or bold markers such as `**2. Prompt:**`.
 Leading numeric terms such as `2FA` and `2024` are preserved.
+A list label before the marker is removed, including when the prompt starts on the next line.
 
 Use custom policies for requirements such as:
 
