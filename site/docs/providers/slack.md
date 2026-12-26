@@ -247,6 +247,10 @@ All response strategies collect replies newer than the posted prompt, excluding 
 parent and older replies. Without `threadTs`, response collection reads channel history.
 When `includeThread` is enabled, metadata contains the configured thread timestamp.
 
+The collection window starts when Slack confirms the post. Thread polling counts
+only replies with text from pages received before the timeout. A request or an
+SDK retry in progress can still delay the result.
+
 Thread polling uses Slack's [`conversations.replies`](https://docs.slack.dev/reference/methods/conversations.replies/) method.
 Use a token with access to the conversation and the matching history scope. Check Slack's token restrictions for this method before polling a channel. A bot that can post in a channel may lack permission to read its thread replies.
 
