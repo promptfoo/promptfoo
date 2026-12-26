@@ -24,10 +24,11 @@ import {
 } from './decisionSchema';
 import { getVertexApiHostForRegion } from './shared';
 import {
-  calculateGoogleCost,
+  calculateGoogleCostFromUsage,
   getGoogleApiBaseUrl,
   getNativeGeminiApiKey,
   getVertexServiceTierHeaders,
+  normalizeGoogleServiceTier,
 } from './util';
 
 import type {
@@ -236,8 +237,11 @@ export class GoogleDecisionsProvider implements ApiProvider {
       throw new Error('Vertex Decisions only supports Google-managed endpoints.');
     }
     const headers = new Headers(getVertexServiceTierHeaders(config.service_tier, config.headers));
-    const tier = headers.get('x-vertex-ai-llm-shared-request-type')?.toLowerCase();
-    if (tier && tier !== 'priority' && tier !== 'standard') {
+    const tier =
+      headers.get('x-vertex-ai-llm-shared-request-type')?.toLowerCase() ??
+      normalizeGoogleServiceTier(config.service_tier) ??
+      'standard';
+    if (tier !== 'priority' && tier !== 'standard') {
       throw new Error('Vertex Decisions supports standard and priority service tiers.');
     }
     if (config.apiKey || config.googleAuthOptions?.apiKey || headers.has('x-goog-api-key')) {
@@ -267,7 +271,9 @@ export class GoogleDecisionsProvider implements ApiProvider {
     signal?.throwIfAborted();
     const authHeaders = new Headers(
       await waitForPromiseWithAbort<HeadersInit>(
-        Promise.resolve(client.getRequestHeaders(url)).catch(authFailure),
+        Promise.resolve()
+          .then(() => client.getRequestHeaders(url))
+          .catch(authFailure),
         signal,
       ),
     );
@@ -279,10 +285,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
     if (!headers.has('x-goog-user-project')) {
       headers.set('x-goog-user-project', project);
     }
-    // https://cloud.google.com/model-garden/pricing — input only, including all questions.
-    const rate = (region === 'global' ? 0.1 : 0.11) * (tier === 'priority' ? 1.8 : 1);
-    const inputCost = config.inputCost ?? config.cost ?? rate / 1e6;
-    return { url, headers, secret: token, inputCost };
+    return { url, headers, secret: token, region, tier };
   }
 
   private async ask(
@@ -315,7 +318,13 @@ export class GoogleDecisionsProvider implements ApiProvider {
       const { headers } = endpoint;
       headers.set('Content-Type', 'application/json');
       headers.set('x-promptfoo-silent', 'true');
-      const { data, status, statusText, latencyMs } = await fetchWithCache<{
+      const {
+        data,
+        status,
+        statusText,
+        latencyMs,
+        headers: responseHeaders,
+      } = await fetchWithCache<{
         prompt_feedback?: { block_reason?: string };
         error?: { message?: unknown };
       } | null>(
@@ -358,17 +367,17 @@ export class GoogleDecisionsProvider implements ApiProvider {
           total: usage?.total_tokens,
           numRequests: 1,
         },
-        cost:
-          endpoint.inputCost === undefined
-            ? calculateGoogleCost(
-                this.modelName,
-                this.config,
-                usage?.total_input_tokens,
-                usage?.total_output_tokens,
-              )
-            : usage?.total_input_tokens === undefined
-              ? undefined
-              : endpoint.inputCost * usage.total_input_tokens,
+        cost: calculateGoogleCostFromUsage(
+          this.modelName,
+          this.config,
+          usage?.total_input_tokens,
+          usage?.total_output_tokens ?? 0,
+          !!this.config.vertexai,
+          usage,
+          responseHeaders?.['x-gemini-service-tier'],
+          endpoint.region,
+          endpoint.tier,
+        ),
         latencyMs,
         raw: response,
       };

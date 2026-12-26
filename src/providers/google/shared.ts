@@ -249,6 +249,11 @@ export const GOOGLE_MODELS: GoogleModel[] = [
   },
   // Gemini Decisions bills only input tokens, including the questions.
   ...modelsWithCost(['gemini-decision-1'], { input: 0.1 / 1e6, output: 0 }),
+  {
+    id: 'gemini-decision-2',
+    vertexCost: { input: 0.1 / 1e6, output: 0, priorityMultiplier: 1.8 },
+    vertexRegionalPremium: 1.1,
+  },
 
   // Fairwind allowlisted Vertex model; the Flash introductory discount does not apply.
   {

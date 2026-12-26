@@ -77,18 +77,21 @@ describe('Vertex Decisions', () => {
     expect(bypassCache).toBe(true);
   });
 
-  it.each(['vertex:gemini-decision-2', 'vertex:decisions', 'vertex:decisions:unknown'])(
-    'explains the supported route for %s',
-    async (path) => {
-      await expect(loadApiProvider(path)).rejects.toThrow(id);
-    },
-  );
+  it.each([
+    'vertex:gemini-decision-2',
+    'vertex:decisions',
+    'vertex:decisions:unknown',
+    'vertex:chat:gemini-decision-2',
+  ])('explains the supported route for %s', async (path) => {
+    await expect(loadApiProvider(path)).rejects.toThrow(id);
+  });
 
   it.each([
     { region: 'us-central1' },
     { apiBaseUrl: 'https://example.com' },
     { apiKey: 'wrong' },
     { service_tier: 'flex' },
+    { service_tier: 'unsupported' },
     { apiVersion: 'v1beta' },
   ])('rejects unsupported configuration before OAuth: %j', async (config) => {
     expect((await (await load(config)).callApi('sample')).error).toMatch(/Vertex Decisions/);
@@ -125,6 +128,16 @@ describe('Vertex Decisions', () => {
     controller.abort();
     await expect(result).rejects.toThrow();
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('uses the processed tier when a priority request runs at the standard rate', async () => {
+    const provider = await load({ service_tier: 'priority' });
+    mockFetch.mockResolvedValueOnce({
+      ...ok,
+      headers: { 'x-gemini-service-tier': 'standard' },
+      data: { answers: { relevant: answer }, usage },
+    });
+    expect((await provider.callApi('sample')).cost).toBeCloseTo(0.00001, 12);
   });
 
   it('supports an explicit project and cost with the stable API and zero probabilities', async () => {
