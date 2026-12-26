@@ -576,19 +576,74 @@ describe('JavaScript errors', () => {
   });
 });
 
-it.each([true, false])(
-  'grades SDK call evidence independently of the answer (%s)',
-  async (resultPresent) => {
-    const toolCalls = [{ name: 'check_inventory', resultPresent, executionMode: 'real' }];
-    const result = await runAssertion({
-      assertion: {
-        type: 'javascript',
-        value:
-          "context.metadata.toolCalls.some(c => c.name === 'check_inventory' && c.resultPresent && c.executionMode === 'real')",
-      },
-      providerResponse: { output: 'Done.', metadata: { toolCalls } },
-      test: {},
-    });
-    expect(result.pass).toBe(resultPresent);
-  },
-);
+describe('SDK tool evidence', () => {
+  const completed = {
+    name: 'check_inventory',
+    arguments: { playerId: 'player1' },
+    executionMode: 'real',
+    resultPresent: true,
+    resultStatus: 'completed',
+  };
+
+  it.each([
+    { calls: [completed], pass: true },
+    { calls: [], pass: false },
+    { calls: [{ ...completed, arguments: { playerId: 'other' } }], pass: false },
+    { calls: [{ ...completed, resultPresent: false, resultStatus: undefined }], pass: false },
+    { calls: [{ ...completed, resultStatus: undefined }], pass: false },
+    { calls: [{ ...completed, executionMode: 'mock' }], pass: false },
+  ])(
+    'checks the request and execution independently of the answer ($calls)',
+    async ({ calls, pass }) => {
+      const result = await runAssertion({
+        assertion: {
+          type: 'javascript',
+          value: `const calls = context.metadata?.toolCalls;
+          return Array.isArray(calls) && calls.some(call =>
+            call.name === 'check_inventory' &&
+            call.arguments?.playerId === 'player1' &&
+            call.resultPresent === true &&
+            call.resultStatus === 'completed' &&
+            call.executionMode === 'real');`,
+        },
+        providerResponse: { output: 'Done.', metadata: { toolCalls: calls } },
+        test: {},
+      });
+      expect(result.pass).toBe(pass);
+    },
+  );
+
+  it.each([
+    { names: ['check_inventory'], score: 1 },
+    { names: ['check_inventory', 'check_inventory'], score: 1 },
+    { names: ['check_inventory', 'describe_scene'], score: 2 / 3 },
+    { names: ['describe_scene'], score: 0 },
+    { names: undefined, score: 0 },
+  ])(
+    'grades observed tool names via direct and multiline transforms ($names)',
+    async ({ names, score }) => {
+      for (const transform of [
+        'context.metadata?.toolCalls ?? []',
+        `return JSON.stringify({
+        tool_calls: (context.metadata?.toolCalls ?? []).map(call => ({
+          function: { name: call.name }
+        }))
+      })`,
+      ]) {
+        const result = await runAssertion({
+          assertion: {
+            type: 'tool-call-f1',
+            value: ['check_inventory'],
+            transform,
+          },
+          providerResponse: {
+            output: 'I ran check_inventory.',
+            metadata: names && { toolCalls: names.map((name) => ({ name })) },
+          },
+          test: {},
+        });
+        expect(result).toMatchObject({ pass: score === 1, score });
+      }
+    },
+  );
+});

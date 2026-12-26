@@ -143,17 +143,18 @@ export interface OpenAiAgentsOptions extends OpenAiSharedOptions {
 }
 
 /** A function-call request observed in the Agents SDK run; not proof of business success. */
-export interface OpenAiAgentToolCallRecord {
+export type OpenAiAgentToolCallRecord = {
   callId: string;
   name: string;
-  rawArguments?: string;
-  arguments?: unknown;
-  argumentParseStatus: 'parsed' | 'invalid' | 'missing';
   callStatus?: string;
   resultPresent: boolean;
   resultStatus?: string;
   executionMode: 'real' | 'mock' | 'disabled';
-}
+} & (
+  | { argumentParseStatus: 'parsed'; rawArguments: string; arguments: unknown }
+  | { argumentParseStatus: 'invalid'; rawArguments: string; arguments?: never }
+  | { argumentParseStatus: 'missing'; rawArguments?: never; arguments?: never }
+);
 
 export type OpenAiAgentsRetryPolicyPreset =
   | 'never'

@@ -8,6 +8,9 @@ import {
   MemorySession,
   OpenAIConversationsSession,
   OpenAIResponsesCompactionSession,
+  RunResult,
+  RunToolCallItem,
+  RunToolCallOutputItem,
   tool,
   webSearchTool,
 } from '@openai/agents';
@@ -517,6 +520,30 @@ describe('session history', () => {
     expect(JSON.stringify(requests[2].input)).not.toMatch(/first|second/);
   });
 
+  it('uses the mode in effect when a waiting session starts its tool run', async () => {
+    const execute = vi.fn(() => 'live');
+    const config: OpenAiAgentsOptions = {
+      agent,
+      session: { type: 'memory' },
+      includeToolCalls: true,
+      tools: [localTool('lookup', execute)],
+    };
+    const instance = new OpenAiAgentsProvider('support', { config });
+    const { entered, release } = holdFirstReply();
+    replies.push(() => functionOutput('lookup'));
+    const first = instance.callApi('First');
+    await entered.promise;
+    const second = instance.callApi('Second');
+    await nextTurn();
+    config.executeTools = false;
+    release.resolve();
+    const [, response] = await Promise.all([first, second]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(response.metadata?.toolCalls).toMatchObject([
+      { name: 'lookup', executionMode: 'disabled' },
+    ]);
+  });
+
   it('loads a file callback that filters the combined session input', async () => {
     const instance = provider({
       session: { type: 'memory' },
@@ -685,4 +712,208 @@ it.each([true, false, undefined])(
 it('distinguishes an empty SDK call list from disabled evidence collection', async () => {
   const response = await provider({ includeToolCalls: true }).callApi('Check');
   expect(response.metadata?.toolCalls).toEqual([]);
+});
+
+describe('Agents SDK function-call evidence', () => {
+  const owner = new Agent({ name: 'Inventory' });
+
+  function request(callId: string, args = '{}') {
+    return new RunToolCallItem(
+      { type: 'function_call', callId, name: 'inventory', arguments: args, status: 'completed' },
+      owner,
+    );
+  }
+
+  function result(callId: string, status: 'completed' | 'incomplete' = 'completed') {
+    return new RunToolCallOutputItem(
+      { type: 'function_call_result', name: 'inventory', callId, status, output: 'private result' },
+      owner,
+      { private: 2n },
+    );
+  }
+
+  it('preserves repeated requests and unresolved calls, matching results by ID in either order', async () => {
+    vi.spyOn(RunResult.prototype, 'newItems', 'get').mockReturnValue([
+      result('second', 'incomplete'),
+      request('first', '{"playerId":"player1"}'),
+      request('second', '[1,2]'),
+      result('first'),
+      request('pending', 'not JSON'),
+      result('unmatched'),
+    ]);
+    const response = await provider({ includeToolCalls: true }).callApi('Check');
+    expect(response.output).toBe('Done.');
+    const common = { name: 'inventory', callStatus: 'completed', executionMode: 'real' };
+    expect(response.metadata?.toolCalls).toStrictEqual([
+      {
+        ...common,
+        callId: 'first',
+        rawArguments: '{"playerId":"player1"}',
+        arguments: { playerId: 'player1' },
+        argumentParseStatus: 'parsed',
+        resultPresent: true,
+        resultStatus: 'completed',
+      },
+      {
+        ...common,
+        callId: 'second',
+        rawArguments: '[1,2]',
+        arguments: [1, 2],
+        argumentParseStatus: 'parsed',
+        resultPresent: true,
+        resultStatus: 'incomplete',
+      },
+      {
+        ...common,
+        callId: 'pending',
+        rawArguments: 'not JSON',
+        argumentParseStatus: 'invalid',
+        resultPresent: false,
+      },
+    ]);
+  });
+
+  it('keeps overflowing arguments distinct from explicit null in saved tool evidence', async () => {
+    const rawArguments = '{"amounts":[1e400,-1e400]}';
+    vi.spyOn(RunResult.prototype, 'newItems', 'get').mockReturnValue([
+      request('overflow', rawArguments),
+      result('overflow'),
+      request('valid', '{"amounts":[null,"1e400",1e-30]}'),
+    ]);
+    const response = await provider({ includeToolCalls: true }).callApi('Check');
+    expect(response.metadata?.toolCalls).toMatchObject([
+      { rawArguments, argumentParseStatus: 'invalid', resultPresent: true },
+      { arguments: { amounts: [null, '1e400', 1e-30] }, argumentParseStatus: 'parsed' },
+    ]);
+    expect(JSON.parse(JSON.stringify(response.metadata))).toStrictEqual(response.metadata);
+  });
+
+  it('does not assign one completion to two requests or choose between duplicate outputs', async () => {
+    vi.spyOn(RunResult.prototype, 'newItems', 'get').mockReturnValue([
+      request('repeated', 'null'),
+      request('repeated', '1'),
+      result('repeated'),
+      request('two-results'),
+      result('two-results'),
+      result('two-results', 'incomplete'),
+    ]);
+    const response = await provider({ includeToolCalls: true }).callApi('Check');
+    const calls = response.metadata?.toolCalls;
+    expect(calls).toMatchObject([
+      { callId: 'repeated', arguments: null, resultPresent: false },
+      { callId: 'repeated', arguments: 1, resultPresent: false },
+      { callId: 'two-results', resultPresent: true },
+    ]);
+    expect(calls).not.toContainEqual(expect.objectContaining({ resultStatus: expect.anything() }));
+  });
+
+  it('withholds completion when another request has a missing name and the same ID', async () => {
+    const unnamed = request('shared');
+    Reflect.deleteProperty(unnamed.rawItem, 'name');
+    vi.spyOn(RunResult.prototype, 'newItems', 'get').mockReturnValue([
+      unnamed,
+      result('shared'),
+      request('shared'),
+    ]);
+    const response = await provider({ includeToolCalls: true }).callApi('Check');
+    expect(response.metadata?.toolCalls).toMatchObject([
+      { callId: 'shared', name: 'inventory', resultPresent: false },
+    ]);
+  });
+
+  it('keeps missing arguments distinct from invalid JSON and ignores unrelated item IDs', async () => {
+    const missing = request('pending');
+    Reflect.deleteProperty(missing.rawItem, 'arguments');
+    const unrelated = result('unmatched');
+    unrelated.rawItem.id = 'pending';
+    Reflect.deleteProperty(unrelated.rawItem, 'callId');
+    vi.spyOn(RunResult.prototype, 'newItems', 'get').mockReturnValue([missing, unrelated]);
+    const response = await provider({ includeToolCalls: true }).callApi('Check');
+    expect(response.metadata?.toolCalls).toStrictEqual([
+      {
+        name: 'inventory',
+        callId: 'pending',
+        callStatus: 'completed',
+        argumentParseStatus: 'missing',
+        resultPresent: false,
+        executionMode: 'real',
+      },
+    ]);
+  });
+
+  it.each([
+    ['mock', 'mock'],
+    [false, 'disabled'],
+  ] as const)('identifies synthetic results with executeTools=%s', async (executeTools, mode) => {
+    const execute = vi.fn(() => 'private result');
+    replies.push(() => functionOutput('inventory'));
+    const response = await provider({
+      includeToolCalls: true,
+      executeTools,
+      tools: [localTool('inventory', execute)],
+    }).callApi('Check');
+    expect(execute).not.toHaveBeenCalled();
+    expect(response.metadata?.toolCalls).toMatchObject([
+      { executionMode: mode, resultPresent: true, resultStatus: 'completed' },
+    ]);
+  });
+
+  it.each(['true', 'false'])('does not collect arguments for the string %s', async (flag) => {
+    const config: OpenAiAgentsOptions = { tools: [localTool('inventory', () => 'done')] };
+    Object.assign(config, { includeToolCalls: flag });
+    replies.push(() => functionOutput('inventory'));
+    const response = await provider(config).callApi('Check');
+    expect(response.output).toBe('Done.');
+    expect(response.metadata).toBeUndefined();
+  });
+
+  it('reports the mode used by the runner when settings change during the call', async () => {
+    const execute = vi.fn(() => 'live');
+    const config: OpenAiAgentsOptions = {
+      agent,
+      includeToolCalls: true,
+      tools: [localTool('lookup', execute)],
+    };
+    replies.push(() => {
+      config.executeTools = false;
+      return functionOutput('lookup');
+    });
+    const response = await new OpenAiAgentsProvider('support', { config }).callApi('Check');
+    expect(execute).toHaveBeenCalledOnce();
+    expect(response.metadata?.toolCalls).toMatchObject([{ name: 'lookup', executionMode: 'real' }]);
+  });
+
+  it('retains an approval-pending request without claiming it ran', async () => {
+    const execute = vi.fn(() => 'unavailable');
+    const inventory = tool({ ...localTool('inventory', execute), needsApproval: true });
+    replies.push(() => functionOutput('inventory'));
+    const response = await provider({ includeToolCalls: true, tools: [inventory] }).callApi(
+      'Check',
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(response.metadata?.toolCalls).toMatchObject([
+      { name: 'inventory', resultPresent: false },
+    ]);
+  });
+
+  it('reports only requests from this run, including a handoff target’s function', async () => {
+    const target = new Agent({
+      name: 'Billing',
+      tools: [tool(localTool('lookup', () => 'private result'))],
+    });
+    const instance = provider({
+      agent: new Agent({ name: 'Support', handoffs: [target] }),
+      session: { type: 'memory', sessionId: 'support-session' },
+      includeToolCalls: true,
+    });
+    replies.push(
+      () => functionOutput('transfer_to_Billing'),
+      () => functionOutput('lookup'),
+    );
+    const first = await instance.callApi('Check');
+    expect(first.metadata?.toolCalls).toMatchObject([{ name: 'lookup', resultPresent: true }]);
+    const next = await instance.callApi('Thanks');
+    expect(next.metadata?.toolCalls).toEqual([]);
+    expect(first.metadata?.toolCalls).toHaveLength(1);
+  });
 });

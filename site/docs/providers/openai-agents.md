@@ -106,10 +106,9 @@ model and settings. Configure those agents directly when comparing models across
 
 ## Assert on observed function calls
 
-Set `includeToolCalls: true` to collect function-call requests from the Agents SDK's
-`newItems` stream in `providerResponse.metadata.toolCalls`. Unlike reading a final
-answer for tool names, this lets assertions distinguish two identical answers with
-different tool behavior. This is opt-in: the default provider response is unchanged.
+Set `includeToolCalls: true` to check which functions the agent requested, even
+when two runs produce identical answers. Only the boolean `true` enables collection.
+The final answer remains available for other assertions.
 
 ```yaml
 providers:
@@ -129,38 +128,38 @@ tests:
             call.name === 'check_inventory' &&
             call.arguments?.playerId === 'player1' &&
             call.resultPresent === true &&
+            call.resultStatus === 'completed' &&
             call.executionMode === 'real');
       - type: contains
         value: Potion
 ```
 
-Each function-call record has `callId`, `name`, `rawArguments`,
-`argumentParseStatus` (`parsed`, `invalid`, or `missing`), `resultPresent`, and
-`executionMode` (`real`, `mock`, or `disabled`). When JSON parsing succeeds,
-`arguments` contains the parsed value (which need not be an object). Available SDK
-`callStatus` and `resultStatus` are also retained. Calls retain request order;
-outputs are correlated by call ID, not by tool name or list order. An unanswered
-call is still included with `resultPresent: false`. Hosted, computer and shell
-tool types are not represented as function calls.
+The provider reads the current run's SDK `newItems` in request order. With collection
+enabled, `metadata.toolCalls` is empty if the run has no supported function calls.
+It excludes hosted, computer and shell tools. A failed run that throws returns no
+partial metadata.
 
-**Result presence is evidence of an SDK result item, not proof that application
-logic succeeded.** Mocked results remain labeled `mock`. Arguments may include
-sensitive data; enable collection only when appropriate for evaluation storage.
-Tool-result bodies, SDK clients, sessions and agent objects are never copied into
-this metadata. The `tool-call-f1` assertion reads final output by default, not
-this metadata. To compare observed tool names instead, project them with an
-assertion transform (the names-only comparison intentionally ignores repeated calls):
+- Each request has a `callId`, `name`, optional `callStatus` and `argumentParseStatus`.
+  A string supplies `rawArguments`. Valid JSON also supplies `arguments`, including
+  arrays, primitives or null. The parse status is `parsed`, `invalid` or `missing`.
+- The provider matches results by SDK `callId`. An unanswered request or a repeated
+  request ID leaves `resultPresent` false. Multiple results for one unique request
+  set `resultPresent` true but omit `resultStatus`.
+- `executionMode` reports `real` by default, `mock` for `executeTools: mock` and
+  `disabled` for `executeTools: false`. Both mock settings replace the real function.
+  A completed SDK result can still contain an application error.
+
+**Saved and exported evals can contain sensitive arguments.** Review them before
+sharing. This metadata excludes tool result bodies and SDK objects.
+
+To compare the set of requested names, pass the records to `tool-call-f1`.
+The assertion ignores repeat calls and otherwise reads the final answer.
 
 ```yaml
 assert:
   - type: tool-call-f1
     value: ['check_inventory']
-    transform: |
-      return JSON.stringify({
-        tool_calls: context.metadata.toolCalls.map(call => ({
-          function: { name: call.name }
-        }))
-      })
+    transform: context.metadata?.toolCalls ?? []
 ```
 
 ## File-Based Configuration

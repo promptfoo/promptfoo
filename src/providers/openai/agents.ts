@@ -25,7 +25,7 @@ import {
 import { resolveModelSettings } from './agents-model-settings';
 import { OTLPTracingExporter } from './agents-tracing';
 import { OpenAiGenericProvider } from './index';
-import type { AgentInputItem, Handoff, ModelSettings, Session } from '@openai/agents';
+import type { AgentInputItem, Handoff, ModelSettings, RunItem, Session } from '@openai/agents';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -41,93 +41,79 @@ import type {
 
 type AgentExecutionOverrides = { model?: string; modelSettings?: ModelSettings };
 
-type AgentExecutionMode = OpenAiAgentToolCallRecord['executionMode'];
-
-function readSdkRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function readSdkCallId(raw: Record<string, unknown>): string | undefined {
-  for (const field of ['callId', 'call_id', 'id']) {
-    if (typeof raw[field] === 'string') {
-      return raw[field];
-    }
-  }
-  return undefined;
-}
-
-function readSdkFunctionItem(
-  item: unknown,
-  kind: 'tool_call_item' | 'tool_call_output_item',
-  rawKind: 'function_call' | 'function_call_result',
-): Record<string, unknown> | undefined {
-  const entry = readSdkRecord(item);
-  const raw = readSdkRecord(entry?.rawItem);
-  return entry?.type === kind && raw?.type === rawKind ? raw : undefined;
-}
-
-function parseFunctionArguments(
-  rawArguments: string | undefined,
-): Pick<OpenAiAgentToolCallRecord, 'argumentParseStatus' | 'arguments'> {
-  if (rawArguments === undefined) {
-    return { argumentParseStatus: 'missing' };
+function parseFunctionArguments(rawArguments: unknown) {
+  if (typeof rawArguments !== 'string') {
+    return { argumentParseStatus: 'missing' } as const;
   }
   try {
-    return { argumentParseStatus: 'parsed', arguments: JSON.parse(rawArguments) };
+    const parsed: unknown = JSON.parse(rawArguments, (_key, value: unknown) => {
+      // JSON.stringify would turn a number such as 1e400 into a misleading null.
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new RangeError('Tool argument exceeds the finite number range');
+      }
+      return value;
+    });
+    return { argumentParseStatus: 'parsed', rawArguments, arguments: parsed } as const;
   } catch {
-    return { argumentParseStatus: 'invalid' };
+    return { argumentParseStatus: 'invalid', rawArguments } as const;
   }
 }
 
-/** Project only function-tool evidence, never SDK objects or output bodies. */
-function collectAgentFunctionToolCalls(
-  items: readonly unknown[] | undefined,
-  executionMode: AgentExecutionMode,
-): OpenAiAgentToolCallRecord[] {
-  const results = new Map<string, Array<Record<string, unknown>>>();
-  for (const item of items ?? []) {
-    const raw = readSdkFunctionItem(item, 'tool_call_output_item', 'function_call_result');
-    if (!raw) {
-      continue;
-    }
-    const callId = readSdkCallId(raw);
-    if (callId === undefined) {
-      continue;
-    }
-    const matches = results.get(callId) ?? [];
-    matches.push(raw);
-    results.set(callId, matches);
-  }
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
 
+/** Join SDK requests and results by callId. The optional item id identifies a different object. */
+function collectAgentFunctionToolCalls(
+  items: readonly RunItem[],
+  executionMode: OpenAiAgentToolCallRecord['executionMode'],
+): OpenAiAgentToolCallRecord[] {
   const calls: OpenAiAgentToolCallRecord[] = [];
-  for (const item of items ?? []) {
-    const raw = readSdkFunctionItem(item, 'tool_call_item', 'function_call');
-    if (!raw) {
-      continue;
+  const requests = new Map<string, OpenAiAgentToolCallRecord | null>();
+  const results = new Map<string, string | undefined>();
+  for (const item of items) {
+    if (item?.type === 'tool_call_item' && item.rawItem?.type === 'function_call') {
+      const { callId, name, status } = item.rawItem;
+      if (!isNonBlankString(callId)) {
+        continue;
+      }
+      if (!isNonBlankString(name)) {
+        // An unnamed request still makes a matching ID ambiguous.
+        requests.set(callId, null);
+        continue;
+      }
+      const call: OpenAiAgentToolCallRecord = {
+        callId,
+        name,
+        ...parseFunctionArguments(item.rawItem.arguments),
+        ...(typeof status === 'string' ? { callStatus: status } : {}),
+        resultPresent: false,
+        executionMode,
+      };
+      calls.push(call);
+      // Retain repeated requests in order, but never credit a result to an ambiguous ID.
+      requests.set(callId, requests.has(callId) ? null : call);
+    } else if (
+      item?.type === 'tool_call_output_item' &&
+      item.rawItem?.type === 'function_call_result'
+    ) {
+      const { callId, status } = item.rawItem;
+      // Multiple output items establish presence only. Never retain output bodies.
+      results.set(callId, !results.has(callId) && typeof status === 'string' ? status : undefined);
     }
-    const callId = readSdkCallId(raw);
-    if (callId === undefined || typeof raw.name !== 'string') {
-      continue;
+  }
+  for (const [callId, status] of results) {
+    const request = requests.get(callId);
+    if (request) {
+      request.resultPresent = true;
+      if (status !== undefined) {
+        request.resultStatus = status;
+      }
     }
-    const rawArguments = typeof raw.arguments === 'string' ? raw.arguments : undefined;
-    const matchedResults = results.get(callId) ?? [];
-    const resultStatus = matchedResults.length === 1 ? matchedResults[0].status : undefined;
-    const call: OpenAiAgentToolCallRecord = {
-      callId,
-      name: raw.name,
-      ...(rawArguments === undefined ? {} : { rawArguments }),
-      ...parseFunctionArguments(rawArguments),
-      ...(typeof raw.status === 'string' ? { callStatus: raw.status } : {}),
-      resultPresent: matchedResults.length > 0,
-      ...(typeof resultStatus === 'string' ? { resultStatus } : {}),
-      executionMode,
-    };
-    calls.push(call);
   }
   return calls;
 }
+
 /**
  * OpenAI Agents Provider
  *
@@ -176,7 +162,8 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     });
 
     try {
-      validateExecuteTools(this.agentConfig.executeTools);
+      // Reject invalid settings before importing any user files.
+      resolveExecutionMode(this.agentConfig.executeTools);
 
       // Initialize agent if not already initialized
       if (!this.agent) {
@@ -299,15 +286,9 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
         signal: callApiOptions?.abortSignal,
       };
 
-      const mockTools =
-        this.agentConfig.executeTools === false || this.agentConfig.executeTools === 'mock';
       // Runner defaults propagate into independent Agent.asTool() runs. Apply execution
       // overrides only to the initial and handoff agents in the per-run graph below.
       const runner = new Runner({});
-
-      if (mockTools) {
-        assertNoMockToolOverrides(runOptions.modelSettings, 'run options');
-      }
 
       const traceContext = parseTraceparent(context?.traceparent);
       const configuredExport = getConfiguredTracingExport();
@@ -326,23 +307,36 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
       const executeRun = () =>
         getOrCreateTrace(
           async () => {
+            // A session may wait on another run. Report the mode used at dispatch.
+            const executionMode = resolveExecutionMode(this.agentConfig.executeTools);
+            const mockTools = executionMode !== 'real';
+            if (mockTools) {
+              assertNoMockToolOverrides(runOptions.modelSettings, 'run options');
+            }
             const overriddenAgent = applyExecutionOverrides(
               this.agent!,
               {
                 model: this.agentConfig.model || undefined,
                 modelSettings: this.executionModelSettings,
               },
-              this.agentConfig.executeTools !== false && this.agentConfig.executeTools !== 'mock',
+              !mockTools,
             );
-            const runtimeAgent = this.wrapToolsIfNeeded(overriddenAgent);
-            return await runner.run(runtimeAgent, this.parsePromptInput(prompt), runOptions);
+            const runtimeAgent = mockTools
+              ? this.wrapAgentForMockMode(overriddenAgent, new WeakMap())
+              : overriddenAgent;
+            const result = await runner.run(
+              runtimeAgent,
+              this.parsePromptInput(prompt),
+              runOptions,
+            );
+            return { result, executionMode };
           },
           {
             ...(traceContext ? { traceId: `trace_${traceContext.traceId}` } : {}),
             ...(Object.keys(traceMetadata).length ? { metadata: traceMetadata } : {}),
           },
         );
-      const result = runOptions.session
+      const { result, executionMode } = runOptions.session
         ? await this.withSessionLock(runOptions.session, executeRun)
         : await executeRun();
 
@@ -359,21 +353,13 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
         // The Agents SDK exposes aggregate usage, but a run can include handoffs to
         // agents with different models. Without per-model usage, no exact total is available.
         cost: undefined,
-        ...(this.agentConfig.includeToolCalls === true
-          ? {
-              metadata: {
-                toolCalls: collectAgentFunctionToolCalls(
-                  result.newItems,
-                  this.agentConfig.executeTools === false
-                    ? 'disabled'
-                    : this.agentConfig.executeTools === 'mock'
-                      ? 'mock'
-                      : 'real',
-                ),
-              },
-            }
-          : {}),
       };
+
+      if (this.agentConfig.includeToolCalls === true) {
+        response.metadata = {
+          toolCalls: collectAgentFunctionToolCalls(result.newItems ?? [], executionMode),
+        };
+      }
 
       return response;
     } catch (error) {
@@ -418,14 +404,6 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
       ...(usage.requests === undefined ? {} : { numRequests: usage.requests }),
       ...(Object.keys(completionDetails).length ? { completionDetails } : {}),
     };
-  }
-
-  private wrapToolsIfNeeded(agent: Agent<any, any>): Agent<any, any> {
-    if (this.agentConfig.executeTools !== false && this.agentConfig.executeTools !== 'mock') {
-      return agent;
-    }
-
-    return this.wrapAgentForMockMode(agent, new WeakMap<object, Agent<any, any>>());
   }
 
   private wrapAgentForMockMode(
@@ -867,16 +845,14 @@ function shareAgentEventEmitter(source: Agent<any, any>, target: Agent<any, any>
   }
 }
 
-function validateExecuteTools(value: unknown): void {
-  if (
-    value !== undefined &&
-    value !== true &&
-    value !== false &&
-    value !== 'real' &&
-    value !== 'mock'
-  ) {
-    throw new Error("executeTools must be true, false, 'real', or 'mock'");
+function resolveExecutionMode(value: unknown): OpenAiAgentToolCallRecord['executionMode'] {
+  if (value === undefined || value === true || value === 'real') {
+    return 'real';
   }
+  if (value === false || value === 'mock') {
+    return value === false ? 'disabled' : 'mock';
+  }
+  throw new Error("executeTools must be true, false, 'real', or 'mock'");
 }
 
 function snapshotMockModelSettings(modelSettings: ModelSettings): ModelSettings {
