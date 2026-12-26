@@ -140,6 +140,8 @@ it.each<CallApiContextParams['vars']>([
   { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque' },
   { request: 'X-Honeycomb-Team: opaque' },
   { request: 'X-Custom-Auth: opaque' },
+  { 'X-Honeycomb-Team': 'opaque' },
+  { 'x-session-id': 'opaque' },
   { message: 'See https://example.test/docs and https://user:pass@example.test/docs' },
   { request: 'Use bAsIc dTpw, please.' },
   { request: 'Use Bearer short' },

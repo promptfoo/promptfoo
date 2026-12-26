@@ -48,6 +48,7 @@ it('bypasses oversized form candidates without blocking long plain text', () => 
   expect(hasSensitiveCacheValue(prefix)).toBe(false);
   expect(hasSensitiveCacheValue(`${prefix}=x`)).toBe(true);
   expect(hasSensitiveCacheValue(`${prefix}sub scription key=x`)).toBe(true);
+  expect(hasSensitiveCacheValue(`Hello${' '.repeat(64_000)}world`)).toBe(false);
 });
 
 it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', () => {
@@ -74,6 +75,14 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
     hasSensitiveCacheValue('GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque'),
   ).toBe(true);
   expect(hasSensitiveCacheValue('X-Custom-Auth: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('curl -H "X-Honeycomb-Team: opaque" https://example.test')).toBe(
+    true,
+  );
+  expect(hasSensitiveCacheValue({ 'X-Honeycomb-Team': 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ 'x-session-id': 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ author: 'Ada', maxTokens: 5 })).toBe(false);
+  expect(hasSensitiveCacheValue({ 'content-type': 'application/json' })).toBe(false);
+  expect(hasSensitiveCacheValue({ 'user-id': '42' })).toBe(false);
   expect(
     hasSensitiveCacheValue('See https://example.test/docs and https://user:pass@example.test/docs'),
   ).toBe(true);

@@ -483,8 +483,11 @@ function hasSensitiveCacheText(
   // Raw HTTP text can carry credentials in headers whose names are not
   // secret-named env vars (for example X-Honeycomb-Team or a custom auth
   // header). Apply the credential-header checks used for header records.
+  // The pattern starts at the header name (with a lookbehind for the separator)
+  // instead of consuming leading whitespace first, so whitespace-heavy text
+  // cannot trigger quadratic retries.
   for (const [, name, value] of text.matchAll(
-    /(?:^|[\s"'([{,;])[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*([^\r\n]*)/g,
+    /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*([^\r\n]*)/g,
   )) {
     if (isCredentialHeader(name, value) || (name.includes('-') && !isNonCredentialHeader(name))) {
       return true;
@@ -556,6 +559,19 @@ export function hasSensitiveCacheValue(
   const fields = fieldName.replace(/-/g, '_').split(/[.\[\]"'\s]+/);
   if (depth > 16 || fields.some(isSecretEnvVarName)) {
     return true;
+  }
+  // Header-shaped record keys (for example `X-Honeycomb-Team`) can carry
+  // credentials without being secret-named env vars or appearing as raw
+  // `Name: value` text. Only apply the header heuristic to hyphenated HTTP
+  // token names so generic camelCase/snake_case fields such as `author` or
+  // `maxTokens` stay cacheable.
+  for (const field of fieldName.split(/[.\[\]"'\s]+/)) {
+    if (
+      /^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9-]*$/.test(field) &&
+      isCredentialHeader(field, typeof value === 'string' ? value : '')
+    ) {
+      return true;
+    }
   }
 
   const headers = fields.some((field) => field.toLowerCase() === 'headers');
