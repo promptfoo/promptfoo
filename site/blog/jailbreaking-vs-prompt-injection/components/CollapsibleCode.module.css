@@ -73,17 +73,22 @@
   overflow: hidden;
 }
 
-.preview pre {
+.preview pre,
+.fullCode pre {
   margin: 0;
   background: #f8fafc;
-  padding: 1rem 1.5rem;
   border: none;
   border-radius: 0;
   font-size: 0.875rem;
+}
+
+.preview pre {
+  padding: 1rem 1.5rem;
   line-height: 1.5;
 }
 
-.preview code {
+.preview code,
+.fullCode code {
   background: transparent;
   padding: 0;
   border-radius: 0;
@@ -161,20 +166,12 @@
 }
 
 .fullCode pre {
-  margin: 0;
-  background: #f8fafc;
   padding: 1.5rem;
-  border: none;
-  border-radius: 0;
-  font-size: 0.875rem;
   line-height: 1.6;
   overflow-x: auto;
 }
 
 .fullCode code {
-  background: transparent;
-  padding: 0;
-  border-radius: 0;
   white-space: pre-wrap;
   word-break: break-word;
 }
