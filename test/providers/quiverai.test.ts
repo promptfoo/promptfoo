@@ -41,11 +41,13 @@ function request(expectedUrl: string, key = 'token') {
 }
 
 it.each([
-  ['quiverai:', 'arrow-1.1', 'generations'],
+  ['quiverai:', 'arrow-2.5', 'generations'],
   ['quiverai:org:custom', 'org:custom', 'generations'],
   ['quiverai:chat:legacy', 'legacy', 'generations'],
   ['quiverai:generate:org:explicit', 'org:explicit', 'generations'],
-  ['quiverai:vectorize', 'arrow-1.1', 'vectorizations'],
+  ['quiverai:vectorize', 'arrow-2.5', 'vectorizations'],
+  ['quiverai:vectorize:arrow-2.5-telos', 'arrow-2.5-telos', 'vectorizations'],
+  ['quiverai:arrow-1.1', 'arrow-1.1', 'generations'],
   ['quiverai:vectorize:org:custom', 'org:custom', 'vectorizations'],
 ])('routes %s to its SVG endpoint with scoped credentials', async (id, model, path) => {
   const provider = await loadApiProvider(id, {
@@ -361,4 +363,25 @@ it('rejects a cancellation that arrives while reading a streaming error body', a
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   controller.abort(reason);
   await rejected;
+});
+
+it('loads the raster pipeline with current models and checks for retired IDs before spending', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'test');
+  const path = 'file://examples/provider-quiverai/pipeline-provider.cjs';
+  const retired = await loadApiProvider(path, {
+    options: { config: { vectorizeModel: 'arrow-1.1' } },
+  });
+  expect((await retired.callApi('icon')).error).toContain('retired');
+  expect(fetch).not.toHaveBeenCalled();
+
+  const pipeline = await loadApiProvider(path);
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ b64_json: 'aGk=' }] }));
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ svg: '<svg/>' }], usage }));
+  expect(await pipeline.callApi('icon')).toMatchObject({
+    output: '<svg/>',
+    metadata: { vectorizeUsage: usage },
+  });
+  const [raster, vector] = fetch.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)));
+  expect(raster).toMatchObject({ model: 'gpt-image-2.6-flare', size: '1024x1024', n: 1 });
+  expect(vector).toMatchObject({ model: 'arrow-2.5', image: { base64: 'aGk=' } });
 });

@@ -1,6 +1,6 @@
 # provider-quiverai (QuiverAI SVG Generation, Vectorization & Pipelines)
 
-Compare QuiverAI's Arrow models — including [Arrow 1.1](https://docs.quiver.ai) and Arrow 1.1 Max — across three workflows: text-to-SVG generation, image-to-SVG vectorization, and a chained `GPT Image-2 → QuiverAI vectorize` pipeline. Every workflow is scored with an LLM-as-judge rubric so you can compare quality side-by-side.
+Compare QuiverAI models on text prompts or shared reference images. A separate example generates a raster with GPT Image and vectorizes it with QuiverAI. All three use an LLM rubric to score the SVGs.
 
 ## Setup
 
@@ -16,7 +16,7 @@ npx promptfoo@latest init --example provider-quiverai
 npx promptfoo@latest eval
 ```
 
-This compares Arrow 1.1, Arrow 1.1 Max, and an Arrow 1.1 variant with `instructions` style guidance side-by-side.
+This compares Arrow 2.5, Arrow 2.5 Telos, and an Arrow 2.5 variant with `instructions` style guidance side-by-side.
 
 ## Run the vectorize suite
 
@@ -24,35 +24,27 @@ This compares Arrow 1.1, Arrow 1.1 Max, and an Arrow 1.1 variant with `instructi
 npx promptfoo@latest eval -c promptfooconfig.vectorize.yaml
 ```
 
-Converts raster reference images into SVGs with both Arrow 1.1 and Arrow 1.1 Max so you can compare fidelity.
+Converts raster reference images into SVGs with both Arrow 2.5 and Arrow 2.5 Telos so you can compare fidelity.
 The sample inputs are repo-hosted fixtures, which keeps the walkthrough stable
 when third-party image hosts change behavior.
 
-## Run the GPT Image-2 → QuiverAI pipeline
+## Run the GPT Image 2.6 Flare → QuiverAI pipeline
 
 ```bash
 npx promptfoo@latest eval -c promptfooconfig.pipeline.yaml
 ```
 
-Chains OpenAI `gpt-image-2` (high-quality raster) with the QuiverAI vectorize endpoint to produce a coherent red-panda icon set. The pipeline is a custom JS provider in [`pipeline-provider.js`](pipeline-provider.js); each call hits both APIs serially, so expect longer wall-clock times than a single-provider eval.
+Chains OpenAI `gpt-image-2.6-flare` (high-quality raster) with the QuiverAI vectorize endpoint to produce a coherent red-panda icon set. The pipeline is a custom JS provider in [`pipeline-provider.cjs`](pipeline-provider.cjs); each call hits both APIs serially, so expect longer wall-clock times than a single-provider eval.
 
-Example live cost reference from the May 2026 verification run:
+Each pipeline call generates and pays for a new raster. Override `imageModel` and `vectorizeModel` in the provider config to change models. To compare vectorizers on the same input, use the vectorize suite. Before starting, confirm that your QuiverAI project key allows the selected models using `GET /v1/models`. See [QuiverAI pricing](https://docs.quiver.ai/developers/pricing) for token rates. The pipeline reports usage for the SVG step in `metadata.vectorizeUsage`.
 
-| Step           | Model           | Credits / cost       |
-| -------------- | --------------- | -------------------- |
-| Raster step    | `gpt-image-2`   | OpenAI image pricing |
-| Vectorize step | `arrow-1.1`     | 15 credits           |
-| Vectorize step | `arrow-1.1-max` | 20 credits           |
-
-Credits flow through to `result.metadata.credits` so you can budget evals. Check
-`GET /v1/models` for the current `pricing_credits`; QuiverAI prices are
-model- and operation-specific.
+Omit `temperature`, `top_p` and `presence_penalty` for Telos.
 
 ## What This Example Shows
 
 - **Generation**: text → SVG with three side-by-side providers
 - **Vectorization**: image → SVG with the `quiverai:vectorize:<model>` route
-- **Pipeline**: a custom JS provider that chains GPT Image-2 + QuiverAI vectorize
+- **Pipeline**: a custom JS provider that chains GPT Image 2.6 Flare + QuiverAI vectorize
 - `is-xml` to validate SVG structure
 - `llm-rubric` with a custom `rubricPrompt` for SVG-specific evaluation
 - Streaming on by default for faster generation
@@ -68,7 +60,7 @@ model- and operation-specific.
 | `auto_crop`         | vectorize | Crop to the dominant subject before vectorization            |
 | `target_size`       | vectorize | Square resize target in pixels (128–4096)                    |
 | `temperature`       | both      | Randomness (0–2, default 1)                                  |
-| `max_output_tokens` | both      | Output token cap (1–131,072)                                 |
+| `max_output_tokens` | both      | Output token cap (1–65,536)                                  |
 | `stream`            | both      | Set `false` to enable response caching                       |
 
 ## Learn More

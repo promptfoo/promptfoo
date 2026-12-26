@@ -55,6 +55,19 @@ export type DatabricksMosaicAiProviderOptions = ProviderOptions & {
 export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompletionProvider {
   config: DatabricksMosaicAiCompletionOptions;
 
+  // Unity Gateway spells GPT versions with hyphens. Normalize for request rules
+  // only, preserving the service name on the wire and for billing.
+  protected override normalizeCapabilityModelName(modelName: string): string {
+    if (!modelName.startsWith('system.ai.gpt-')) {
+      return modelName;
+    }
+    return modelName.slice('system.ai.'.length).replace(/^(gpt-\d+)-(\d{1,2})(?=-|$)/, '$1.$2');
+  }
+
+  protected override isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
+    return super.isReasoningModel(this.normalizeCapabilityModelName(modelName));
+  }
+
   constructor(modelName: string, providerOptions: DatabricksMosaicAiProviderOptions) {
     const workspaceUrl =
       providerOptions.config?.workspaceUrl ||
@@ -69,11 +82,12 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
     // Ensure workspace URL doesn't have trailing slash
     const cleanWorkspaceUrl = workspaceUrl.replace(/\/$/, '');
 
-    // Databricks accepts both foundation and custom endpoint names in the model field.
-    // The inherited chat transport appends /chat/completions to this base URL.
-    const apiBaseUrl = `${cleanWorkspaceUrl}/serving-endpoints`;
+    // Unity Gateway model services and workspace serving endpoints use different URLs.
+    const unity = modelName.startsWith('system.ai.');
+    const apiBaseUrl = `${cleanWorkspaceUrl}/${unity ? 'ai-gateway/mlflow/v1' : 'serving-endpoints'}`;
 
     const mergedConfig: DatabricksMosaicAiCompletionOptions = {
+      ...(unity && { omitDefaults: true }),
       ...providerOptions.config,
       apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'DATABRICKS_TOKEN',
       apiBaseUrl,
@@ -91,7 +105,6 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
       config: mergedConfig,
     });
 
-    // Set the config property with the full Databricks-specific configuration
     this.config = mergedConfig;
   }
 }

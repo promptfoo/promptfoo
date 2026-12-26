@@ -1,33 +1,15 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: GPT Image-2 → QuiverAI vectorize pipeline (red panda icon set)
+description: GPT Image → QuiverAI vectorize pipeline (red panda icons)
 
 # The prompt describes the icon. The custom JS provider chains:
-#   1. OpenAI gpt-image-2 → high-quality raster (auto background; gpt-image-2
-#      does not accept transparent — use gpt-image-1 if you need it)
+#   1. OpenAI GPT Image → high-quality raster with an auto background
 #   2. QuiverAI Arrow vectorize → clean editable SVG
 prompts:
   - 'Centered icon of {{subject}}, flat vector illustration on a clean white background, bold shapes, minimal palette, centered composition with clear silhouette, no shadows.'
 
 providers:
-  - id: file://pipeline-provider.js
-    label: GPT Image-2 → Arrow 1.1
+  - id: file://pipeline-provider.cjs
     config:
-      imageModel: gpt-image-2
-      imageSize: 1024x1024
-      imageQuality: high
-      imageBackground: auto
-      vectorizeModel: arrow-1.1
-      autoCrop: true
-      targetSize: 1024
-
-  - id: file://pipeline-provider.js
-    label: GPT Image-2 → Arrow 1.1 Max
-    config:
-      imageModel: gpt-image-2
-      imageSize: 1024x1024
-      imageQuality: high
-      imageBackground: auto
-      vectorizeModel: arrow-1.1-max
       autoCrop: true
       targetSize: 1024
 

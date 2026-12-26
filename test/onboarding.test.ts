@@ -318,6 +318,14 @@ describe('project onboarding', () => {
     },
   );
 
+  it('offers watsonx chat models for the comparison', async () => {
+    await choose('compare', '[WatsonX]');
+    expect(suite().providers).toEqual([
+      'watsonx:chat:meta-llama/llama-3-3-70b-instruct',
+      'watsonx:chat:ibm/granite-4-h-small',
+    ]);
+  });
+
   it('includes current directly hosted Cohere models', async () => {
     await choose('compare', '[Cohere]');
     expect(suite().providers).toEqual([

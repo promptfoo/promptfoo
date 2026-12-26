@@ -37,6 +37,82 @@ function expectEndpoint(workspace: string, key: string) {
 }
 
 describe('Databricks chat endpoints', () => {
+  it.each(['system.ai.gpt-6-3-astra', 'system.ai.amazon-ergo-1-0'])(
+    'routes %s through Unity Gateway with model defaults',
+    async (model) => {
+      const provider = await loadApiProvider('databricks:' + model, {
+        options: { env: providerEnv },
+      });
+      expect((await provider.callApi('hello')).output).toBe('answer');
+      const [sent] = request.mock.calls[0];
+      expect(sent.url).toBe('https://provider.test/ai-gateway/mlflow/v1/chat/completions');
+      expect(sent.headers.get('authorization')).toBe('Bearer provider-token');
+      const body = await sent.json();
+      expect(body.model).toBe(model);
+      expect(body).not.toHaveProperty('temperature');
+      expect(body).not.toHaveProperty('max_tokens');
+    },
+  );
+
+  it('applies GPT request rules without changing the service name', async () => {
+    const model = 'system.ai.gpt-6-3-astra';
+    const provider = await loadApiProvider('databricks:' + model, {
+      options: {
+        env: providerEnv,
+        config: { temperature: 0.5, max_tokens: 1024, reasoning_effort: 'low' },
+      },
+    });
+    expect((await provider.callApi('hello')).output).toBe('answer');
+    const body = await request.mock.calls[0][0].json();
+    expect(body).toMatchObject({ model, max_completion_tokens: 1024, reasoning_effort: 'low' });
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it.each(['system.ai.gpt-5-4-mini', 'system.ai.gpt-6-3-astra'])(
+    'uses the effective Unity service %s for GPT reasoning',
+    async (model) => {
+      const provider = await loadApiProvider('databricks:system.ai.gemini-3-1-pro', {
+        options: {
+          config: {
+            passthrough: { model },
+            temperature: 0.5,
+            max_completion_tokens: 512,
+            reasoning_effort: 'low',
+          },
+        },
+      });
+      await provider.callApi('hello');
+      expect(await request.mock.calls[0][0].json()).toEqual({
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+        max_completion_tokens: 512,
+        reasoning_effort: 'low',
+      });
+    },
+  );
+
+  it.each(['system.ai.claude-opus-5-5', 'system.ai.claude-fable-5-2-pre-efs-zdr'])(
+    'removes unsupported sampling after a Unity service override to %s',
+    async (model) => {
+      const provider = await loadApiProvider('databricks:system.ai.gpt-6-3-astra', {
+        options: {
+          config: {
+            passthrough: { model, top_p: 0.8, top_k: 10 },
+            temperature: 0.2,
+            max_tokens: 512,
+          },
+        },
+      });
+      await provider.callApi('hello');
+      expect(await request.mock.calls[0][0].json()).toEqual({
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+        max_tokens: 512,
+      });
+    },
+  );
+
   it.each([
     ['databricks-meta-llama-3-3-70b-instruct', true],
     ['customer-endpoint', false],

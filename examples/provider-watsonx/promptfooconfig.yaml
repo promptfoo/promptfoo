@@ -5,12 +5,12 @@ prompts:
   - 'Answer the following question in 1-2 sentences: {{question}}'
 
 providers:
-  - id: watsonx:ibm/granite-3-3-8b-instruct
-    label: 'Granite 3.3 8B'
-  - id: watsonx:meta-llama/llama-3-3-70b-instruct
+  - id: watsonx:chat:ibm/granite-4-h-small
+    label: 'Granite 4 H Small'
+  - id: watsonx:chat:meta-llama/llama-3-3-70b-instruct
     label: 'Llama 3.3 70B'
-  - id: watsonx:mistralai/mistral-large
-    label: 'Mistral Large'
+  - id: watsonx:chat:mistralai/mistral-small-3-1-24b-instruct-2503
+    label: 'Mistral Small 3.1'
 
 tests:
   - vars:
