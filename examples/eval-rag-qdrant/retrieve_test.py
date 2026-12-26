@@ -7,6 +7,14 @@ import numpy as np
 import retrieve
 
 
+def setUpModule():
+    # Keep retrieval tests in memory even after following the server instructions.
+    # RemoteSetupTest sets its own URL and patches the client before each call.
+    local = mock.patch.dict(os.environ, {"QDRANT_URL": ""})
+    local.start()
+    unittest.addModuleCleanup(local.stop)
+
+
 class LoadSectionsTest(unittest.TestCase):
     def test_every_section_becomes_one_record(self):
         sections = retrieve.load_sections()
