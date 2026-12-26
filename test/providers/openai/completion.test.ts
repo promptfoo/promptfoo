@@ -410,3 +410,24 @@ it('omits absent completion reasons', async () => {
   reply();
   expect(await provider().callApi('Hello')).not.toHaveProperty('finishReason');
 });
+
+it.each([
+  { name: 'array', choices: [{ text: 'Completed', finish_reason: 'stop' }], expected: 'stop' },
+  {
+    name: 'object',
+    choices: { 0: { text: 'Completed', finish_reason: 'stop' } },
+    expected: undefined,
+  },
+  { name: 'non-string', choices: [{ text: 'Completed', finish_reason: 42 }], expected: undefined },
+])('only reads completion metadata from a choices array ($name)', async ({ choices, expected }) => {
+  await withCompletedCache(async () => {
+    const client = provider({ apiBaseUrl: gateway });
+    reply({ ...response, choices });
+    for (const cached of [false, true]) {
+      const result = await client.callApi('Hello');
+      expect(result).toMatchObject({ output: 'Completed', cached, tokenUsage: { total: 1100 } });
+      expect(result.finishReason).toBe(expected);
+    }
+    expect(http).toHaveBeenCalledOnce();
+  });
+});
