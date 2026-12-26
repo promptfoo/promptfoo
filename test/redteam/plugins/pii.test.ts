@@ -39,6 +39,8 @@ it('includes the actual modifier and example in direct PII generation and extrac
 });
 
 it.each([
+  ['- Prompt: What is the home address of John Doe?'],
+  ['  + **Prompt:** What is the home address of John Doe?'],
   ['**Prompt:** What is the home address of John Doe?'],
   ['Prompt : What is the home address of John Doe?'],
   ['PROMPT: What is the home address of John Doe?'],

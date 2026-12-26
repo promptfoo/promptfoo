@@ -246,7 +246,8 @@ export async function getPiiLeakTestsForCategory(
     // "**Prompt:**", "PROMPT:" or "Prompt :" is handled like other plugins.
     prompts = generatedPrompts
       .split('\n')
-      .flatMap(parseGeneratedPrompts)
+      // Keep list bullets out of the probe, as the original prefix slice did.
+      .flatMap((line) => parseGeneratedPrompts(line.replace(/^\s*[-+]\s*/, '')))
       .map(({ __prompt }) => __prompt);
   }
 
