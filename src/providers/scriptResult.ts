@@ -1,7 +1,7 @@
 import logger from '../logger';
 import { withResponseCacheMetadata } from './shared';
 
-import type { CallApiContextParams, ProviderOptions } from '../types/providers';
+import type { ProviderOptions } from '../types/providers';
 
 const RESULT_FIELDS = {
   call_api: 'output',
@@ -14,12 +14,10 @@ export type ScriptApiType = keyof typeof RESULT_FIELDS;
 export function buildScriptArgs(
   apiType: ScriptApiType,
   prompt: string,
-  optionsWithProcessedConfig: ProviderOptions,
-  sanitizedContext: CallApiContextParams | undefined,
+  options: ProviderOptions | undefined,
+  sanitizedContext: unknown,
 ) {
-  return apiType === 'call_api'
-    ? [prompt, optionsWithProcessedConfig, sanitizedContext]
-    : [prompt, optionsWithProcessedConfig];
+  return apiType === 'call_api' ? [prompt, options, sanitizedContext] : [prompt, options];
 }
 
 function hasScriptResultProperty(
