@@ -39,6 +39,34 @@ it('combines and exports tables with missing scores, non-numeric metrics and abs
   expect(row).toEqual(['no grade', 'PASS', '', '', '', '']);
 });
 
+it('keeps comparison outputs in their columns when a comparison eval is missing a row', () => {
+  const table = (name: string, testIndices: number[]) => ({
+    head: { prompts: [first], vars: [] },
+    body: testIndices.map((testIdx) =>
+      createEvaluateTableRow({
+        testIdx,
+        outputs: [createEvaluateTableOutput({ text: `${name}${testIdx}` })],
+      }),
+    ),
+  });
+  const main = table('main', [0, 1, 2]);
+  main.body[2].outputs = [];
+  const [header, missing, complete, partial] = parse(
+    evalTableToCsv(
+      mergeComparisonTables('main', main, [
+        { evalId: 'a', table: table('a', [1]) },
+        { evalId: 'b', table: table('b', [0, 1, 2]) },
+      ]),
+    ),
+  );
+  const outputColumns = ['[echo] [main] first', '[echo] [a] first', '[echo] [b] first'].map(
+    (label) => header.indexOf(label),
+  );
+  expect(outputColumns.map((column) => missing[column])).toEqual(['main0', '', 'b0']);
+  expect(outputColumns.map((column) => partial[column])).toEqual(['', '', 'b2']);
+  expect(outputColumns.map((column) => complete[column])).toEqual(['main1', 'a1', 'b1']);
+});
+
 it('exports formula-like variables as literal text while preserving signed numbers and ordinary text', () => {
   const formulas = [
     "=cmd|'/c calc'!A1",
