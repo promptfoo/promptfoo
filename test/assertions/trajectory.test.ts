@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
 import { createTrace, runTraceAssertion } from '../factories/trace';
 
 import type { Assertion } from '../../src/types/index';
@@ -527,4 +528,35 @@ it('counts multiline commands that match a wildcard', async () => {
   expect(await runTraceAssertion({ type: 'trajectory:step-count', value }, trace)).toMatchObject({
     pass: true,
   });
+});
+
+it('renders template variables inside object-valued trajectory assertions', async () => {
+  const trace = createTrace([toolSpan('search_orders', JSON.stringify({ orderId: 'ORD-42' }))]);
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-args-match',
+      value: {
+        name: '{{ expectedTool }}',
+        args: { orderId: '{{ expectedOrderId }}' },
+      },
+    },
+    test: { vars: { expectedTool: 'search_orders', expectedOrderId: 'ORD-42' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(true);
+});
+
+it('renders sequence matchers without changing the shared assertion', async () => {
+  const value = [{ name: '{{ expectedTool }}' }, 'compose_reply'];
+  const result = await runAssertion({
+    assertion: { type: 'trajectory:tool-sequence', value },
+    test: { vars: { expectedTool: 'search_orders' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(true);
+  expect(value[0]).toEqual({ name: '{{ expectedTool }}' });
 });

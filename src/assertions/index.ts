@@ -36,7 +36,7 @@ import {
 } from '../types/index';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
-import { getNunjucksEngine } from '../util/templates';
+import { getNunjucksEngine, renderVarsInObject } from '../util/render';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
 import { handleAgentRubric } from './agentRubric';
@@ -550,17 +550,18 @@ async function runAssertionInternal({
       // It's a normal string value
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
     }
-  } else if (renderedValue && Array.isArray(renderedValue)) {
-    // Process each element in the array
-    renderedValue = renderedValue.map((v) => {
-      if (typeof v === 'string') {
-        if (v.startsWith('file://')) {
-          return loadValue(v);
+  } else if (renderedValue && typeof renderedValue === 'object') {
+    const trajectory = baseType.startsWith('trajectory:');
+    if (Array.isArray(renderedValue)) {
+      renderedValue = renderedValue.map((v) => {
+        if (typeof v === 'string') {
+          return v.startsWith('file://') ? loadValue(v) : nunjucks.renderString(v, resolvedVars);
         }
-        return nunjucks.renderString(v, resolvedVars);
-      }
-      return v;
-    });
+        return trajectory ? renderVarsInObject(v, resolvedVars, nunjucks) : v;
+      });
+    } else if (trajectory) {
+      renderedValue = renderVarsInObject(renderedValue, resolvedVars, nunjucks);
+    }
   }
 
   // Centralized script output resolution

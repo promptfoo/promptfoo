@@ -779,6 +779,8 @@ The `trajectory:tool-used` assertion checks traced tool steps rather than the mo
 
 :::note
 Trajectory assertions require trace data. Enable tracing for the eval and use a provider that emits tool-oriented spans or attributes.
+
+Use test variables in string values inside trajectory objects and arrays, including tool names, argument values and sequence matchers. For example, `name: '{{ expectedTool }}'` matches the tool specified by the test. To match literal braces, use `'{% raw %}{{ expectedTool }}{% endraw %}'`. Keep numeric bounds such as `min` and `max` as numbers.
 :::
 
 Promptfoo identifies tool names from attributes such as `tool.name`, `function.name`, and Vercel AI SDK telemetry's `ai.toolCall.name`.
