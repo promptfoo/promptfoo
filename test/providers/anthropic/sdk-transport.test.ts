@@ -13,6 +13,7 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
+import { Agent } from 'undici';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../../src/cache';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
@@ -758,6 +759,20 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
+  it('keeps the SDK dispatcher when enforcing the redirect policy', async ({ onTestFinished }) => {
+    const { baseUrl } = await createMessagesServer({});
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-key', apiBaseUrl: baseUrl },
+    });
+    const dispatcher = new Agent();
+    onTestFinished(() => dispatcher.close());
+    const dispatch = vi.spyOn(dispatcher, 'dispatch');
+    provider.anthropic.fetchOptions = { dispatcher };
+
+    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it('preserves application baggage for MCP callbacks between SDK requests', async () => {
     const { baseUrl, requests } = await createMessagesServer({
       stopReasons: ['tool_use', 'end_turn'],
@@ -810,7 +825,9 @@ describe('Anthropic Messages SDK transport', () => {
     const gatewayUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       gatewayUrls.push(String(input));
-      return loopbackFetch(`${baseUrl}/v1/messages`, init);
+      // Forward only the wire request. The SDK dispatcher is bound to the real gateway.
+      const { method, headers, body, signal } = init ?? {};
+      return loopbackFetch(`${baseUrl}/v1/messages`, { method, headers, body, signal });
     });
     // Anthropic-scoped custom headers never reach a third-party host.
     const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {

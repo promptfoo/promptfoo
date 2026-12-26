@@ -1,4 +1,3 @@
-import { fetchWithCache } from '../../cache';
 import { getEnvFloat, getEnvInt } from '../../envars';
 import logger from '../../logger';
 import {
@@ -18,6 +17,7 @@ import {
   isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
 } from '../anthropic/util';
+import { fetchProviderApi } from '../fetch';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
@@ -433,7 +433,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         cached: isCached,
         status,
         latencyMs: fetchLatencyMs,
-      } = await fetchWithCache(
+      } = await fetchProviderApi(
         url,
         {
           method: 'POST',

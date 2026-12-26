@@ -1,4 +1,3 @@
-import { fetchWithCache } from '../cache';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
@@ -7,6 +6,7 @@ import {
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
+import { fetchProviderApi } from './fetch';
 import {
   getOpenAiGatewayRateLimitKind,
   getOpenAiRateLimitResponse,
@@ -251,7 +251,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         statusText,
         deleteFromCache,
         headers: responseHeaders,
-      } = await fetchWithCache<OpenRouterChatCompletionResponse>(
+      } = await fetchProviderApi<OpenRouterChatCompletionResponse>(
         appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
         {
           method: 'POST',
