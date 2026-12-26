@@ -7,8 +7,7 @@ import {
 } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
-import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
+import { AnthropicGenericProvider, hashAnthropicCacheValue, legacyTextResponse } from './generic';
 import { formatLegacyCompletionPrompt } from './util';
 
 import type { ProviderResponse } from '../../types/index';
@@ -125,11 +124,7 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
       );
       if (cachedResponse) {
         logger.debug('Returning cached Anthropic completion response', { model: this.modelName });
-        return {
-          output: JSON.parse(cachedResponse as string),
-          tokenUsage: createEmptyTokenUsage(),
-          cached: true,
-        };
+        return legacyTextResponse(JSON.parse(cachedResponse as string), true);
       }
     }
 
@@ -159,12 +154,6 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
         logger.error(`Failed to cache response: ${String(err)}`);
       }
     }
-    // No try/catch here: `response.completion` was already dereferenced above by
-    // getCompletionResponseMetadata (outside any try), so a malformed response has
-    // already thrown by this point, and createEmptyTokenUsage cannot throw.
-    return {
-      output: response.completion,
-      tokenUsage: { ...createEmptyTokenUsage(), numRequests: 1 }, // Legacy Completion API doesn't expose token usage in its response type
-    };
+    return legacyTextResponse(response.completion, false);
   }
 }

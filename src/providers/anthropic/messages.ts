@@ -24,7 +24,6 @@ import {
   maybeLoadToolsFromExternalFile,
 } from '../../util/file';
 import { normalizeFinishReason } from '../../util/finishReason';
-import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToAnthropic } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
@@ -37,7 +36,7 @@ import {
   CLAUDE_CODE_X_APP,
   isCredentialExpired,
 } from './claudeCodeAuth';
-import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
+import { AnthropicGenericProvider, hashAnthropicCacheValue, legacyTextResponse } from './generic';
 import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
@@ -1230,11 +1229,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           }
         } catch {
           // Could be an old cache item, which was just the text content from TextBlock.
-          return {
-            output: cachedResponse,
-            cached: true,
-            tokenUsage: createEmptyTokenUsage(),
-          };
+          return legacyTextResponse(cachedResponse, true);
         }
       }
     }
@@ -1353,7 +1348,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const message = err instanceof Error ? err.message : String(err);
       logger.error(`Anthropic Messages API call error: ${message}`);
       let error = `API call error: ${message}`;
-      const lastResponse = responses.at(-1);
+      const lastResponse = responses[responses.length - 1];
       const api = err instanceof APIError ? err : undefined;
       const veto = api?.headers?.get('x-should-retry') === 'false';
       if (api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim()) {
