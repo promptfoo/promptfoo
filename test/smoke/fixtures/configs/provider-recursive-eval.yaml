@@ -1,0 +1,6 @@
+providers:
+  - file://../providers/recursive-eval.mjs
+prompts:
+  - 'Outer evaluation'
+tests:
+  - vars: {}
