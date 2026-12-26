@@ -137,19 +137,21 @@ const RUNTIME_MESSAGES_PROFILES = new Map<string, readonly string[]>([
   ['anthropic.claude-fable-5-2', ['us', 'global']],
   ['anthropic.claude-mythos-5-2', ['us', 'global']],
   ['anthropic.claude-haiku-4-5-20251001-v1:0', ['us', 'eu', 'au', 'jp', 'in', 'global']],
-  ['anthropic.claude-haiku-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'us-gov', 'global']],
+  ['anthropic.claude-haiku-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'in', 'us-gov', 'global']],
   ['anthropic.claude-opus-4-7', ['us', 'eu', 'jp', 'au', 'global']],
   ['anthropic.claude-opus-4-8', ['us', 'eu', 'jp', 'au', 'us-gov', 'global']],
   ['anthropic.claude-opus-5', ['us', 'eu', 'au', 'in', 'global']],
   ['anthropic.claude-opus-5-5', ['us', 'eu', 'au', 'jp', 'us-gov', 'global']],
   ['anthropic.claude-sonnet-5', ['us', 'eu', 'au', 'in', 'global']],
-  ['anthropic.claude-sonnet-5-5', ['us', 'eu', 'au', 'us-gov', 'global']],
+  ['anthropic.claude-sonnet-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'us-gov', 'global']],
 ]);
 
 const IN_REGION_RUNTIME_MESSAGES_MODELS = new Map<string, readonly string[]>([
+  ['anthropic.claude-haiku-5-5', ['eu-west-2']],
   ['anthropic.claude-opus-5', ['ap-northeast-2']],
-  ['anthropic.claude-opus-5-5', ['eu-west-2']],
+  ['anthropic.claude-opus-5-5', ['eu-west-2', 'ap-northeast-2']],
   ['anthropic.claude-sonnet-5', ['eu-west-2', 'ap-northeast-2', 'ap-southeast-1']],
+  ['anthropic.claude-sonnet-5-5', ['eu-west-2']],
 ]);
 
 export function isBedrockRuntimeMessagesModel(modelName: string, region?: string): boolean {

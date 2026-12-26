@@ -162,6 +162,23 @@ it.each([
   expect(calculateBedrockInvokeModelCost(model, 1000, 500, 200, 100)).toBeCloseTo(expected, 8);
 });
 
+it.each([
+  ['anthropic.claude-fable-5-1', 12, 60, 0.3, 15, 24],
+  ['anthropic.claude-fable-5-2', 9.6, 48, 0.24, 12, 19.2],
+  ['anthropic.claude-mythos-5-2', 9.6, 48, 0.24, 12, 19.2],
+] as const)(
+  'bills %s at GovCloud rates including both cache write durations',
+  (model, input, output, read, write5m, write1h) => {
+    const expected = (100 * input + 10 * output + 20 * read + 30 * write5m + 40 * write1h) / 1e6;
+    expect(
+      calculateBedrockCost(model, 100, 10, 20, 70, 'us-gov-east-1', undefined, 40),
+    ).toBeCloseTo(expected, 12);
+    expect(
+      calculateBedrockInvokeModelCost(model, 100, 10, 20, 70, 'us-gov-west-1', 40),
+    ).toBeCloseTo(expected, 12);
+  },
+);
+
 it('bills one-hour Claude cache writes at 2x the input rate', () => {
   const expectedCost =
     (100 / 1e6) * 2 + (500 / 1e6) * 0.2 + (60 / 1e6) * 2.5 + (40 / 1e6) * 4 + (50 / 1e6) * 10;
