@@ -247,3 +247,122 @@ it.each(['user', 'timeout'] as const)(
     });
   },
 );
+
+describe('Slack thread and history boundaries', () => {
+  const threadTs = '99.001';
+
+  it.each(['first', 'user'] as const)(
+    'waits for text on the earliest matching %s channel message',
+    async (responseStrategy) => {
+      reply(posted, { messages: [second, { ...first, text: '' }] }, { messages: [second, first] });
+      const result = await ask({ responseStrategy, waitForUser: target });
+      expect(result.output).toBe(first.text);
+      await expectHistory(conversation);
+    },
+  );
+
+  it('does not collect an edit to an empty channel message as a new response', async () => {
+    reply(posted, { messages: [{ ...first, text: '' }] }, { messages: [second, first] });
+    expect((await ask({ responseStrategy: 'timeout' })).output).toBe(second.text);
+  });
+
+  it('polls the same thread and user that the caller selected when posting', async () => {
+    const config = {
+      channel: target,
+      threadTs,
+      includeThread: true,
+      responseStrategy: 'user' as const,
+      waitForUser: target,
+    };
+    reply(posted, { messages: [other, first] });
+    const pending = new SlackProvider({ config }).callApi('prompt');
+    config.threadTs = '88.001';
+    config.waitForUser = other.user;
+
+    await expect(pending).resolves.toMatchObject({
+      output: first.text,
+      metadata: { threadTs, waitForUser: target },
+    });
+    expect((await request(0)).body.thread_ts).toBe(threadTs);
+    expect((await request(1)).body.ts).toBe(threadTs);
+  });
+
+  it.each(['first', 'user'] as const)(
+    'returns the first usable %s thread reply without requesting another page',
+    async (responseStrategy) => {
+      reply(posted, {
+        messages: [{ ...first, text: '' }, second],
+        response_metadata: { next_cursor: 'unused' },
+      });
+      const result = await ask({ responseStrategy, threadTs, waitForUser: target });
+      expect(result.output).toBe(second.text);
+      expect(transport).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('accepts an opaque cursor and treats null as the last page', async () => {
+    const cursor = 'opaque a+/=:';
+    reply(
+      posted,
+      { messages: [first], response_metadata: { next_cursor: cursor } },
+      { messages: [second], response_metadata: { next_cursor: null } },
+    );
+    const result = await ask({ threadTs, responseStrategy: 'timeout', timeout: 1000 });
+    expect(result.output).toBe('first reply\n\nsecond reply');
+    expect((await request(2)).body.cursor).toBe(cursor);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('collects unique replies across overlapping pages and stops at a repeated cursor', async () => {
+    const response_metadata = { next_cursor: 'again' };
+    reply(
+      posted,
+      { messages: [first, first], response_metadata },
+      { messages: [first, second], response_metadata },
+    );
+    const result = await ask({ threadTs, responseStrategy: 'timeout', timeout: 1000 });
+    expect(result.output).toBe('first reply\n\nsecond reply');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps timely replies and stops pagination when the next page arrives at the deadline', async () => {
+    reply(posted, { messages: [first], response_metadata: { next_cursor: 'next' } });
+    transport.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      return Response.json({
+        ok: true,
+        messages: [second],
+        response_metadata: { next_cursor: 'late' },
+      });
+    });
+    const result = await ask({ threadTs, responseStrategy: 'timeout' });
+    expect(result.output).toBe(first.text);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not return a thread answer received after the deadline', async () => {
+    reply(posted);
+    transport.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2001));
+      return Response.json({ ok: true, messages: [first] });
+    });
+    expect(await ask({ threadTs })).toEqual({
+      error: 'Timeout waiting for Slack response after 2000ms',
+      metadata: { rateLimitRetryable: false },
+    });
+  });
+
+  it.each([
+    { messages: { text: 'bad' } },
+    { messages: [{ ...first, ts: 'Infinity' }] },
+    { messages: [{ ...first, text: ['bad'] }] },
+    { messages: [], response_metadata: { next_cursor: { value: 'bad' } } },
+  ])('does not grade a malformed thread page or retry the post, %j', async (page) => {
+    reply(posted, page);
+    expect(await ask({ threadTs })).toEqual({
+      error: 'Invalid Slack thread reply page',
+      metadata: { rateLimitRetryable: false },
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+});
