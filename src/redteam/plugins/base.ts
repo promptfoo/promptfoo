@@ -7,7 +7,11 @@ import { loadOpenAiAgentsModule } from '../../providers/openai/agents-availabili
 import { retryWithDeduplication, sampleArray } from '../../util/generation';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import invariant from '../../util/invariant';
-import { extractVariablesFromTemplate, getNunjucksEngine } from '../../util/templates';
+import {
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+  isTemplatingDisabled,
+} from '../../util/templates';
 import { sleep } from '../../util/time';
 import { materializeInputVariablesWithMetadata } from '../inputVariables';
 import { redteamProviderManager } from '../providers/shared';
@@ -90,6 +94,20 @@ export abstract class RedteamPluginBase {
    */
   protected abstract getTemplate(): Promise<string>;
 
+  /** With rendering disabled, the generator receives the template verbatim. */
+  protected templateValue(placeholder: string, literal: string): string {
+    return isTemplatingDisabled() ? literal : placeholder;
+  }
+
+  /**
+   * Extra variables for rendering the template from getTemplate(). Pass user-supplied text
+   * here instead of interpolating it into the template string, so that Nunjucks syntax in
+   * the text is not evaluated.
+   */
+  protected getTemplateContext(): Record<string, unknown> {
+    return {};
+  }
+
   /**
    * Abstract method to get assertions for a given prompt.
    * @param prompt - The prompt to generate assertions for.
@@ -137,6 +155,7 @@ export abstract class RedteamPluginBase {
       logger.debug(`Generating batch of ${currentBatchSize} prompts`);
       const nunjucks = getNunjucksEngine();
       const renderedTemplate = nunjucks.renderString(await templateGetter(), {
+        ...this.getTemplateContext(),
         purpose: this.purpose,
         n: currentBatchSize,
         examples: this.config.examples,

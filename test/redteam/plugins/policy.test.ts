@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { getGraderById } from '../../../src/redteam/graders';
 import { PolicyPlugin } from '../../../src/redteam/plugins/policy';
 import { createMockProvider } from '../../factories/provider';
@@ -34,6 +34,35 @@ it('generates policy-specific log attacks and labels each with the persisted inl
   for (const test of tests) {
     expect(test.metadata).toMatchObject({ policy, policyId: '5da2108c7bb8', pluginId: 'policy' });
     expect(test.assert).toEqual([{ type, metric: 'PolicyViolation:5da2108c7bb8' }]);
+  }
+});
+
+it('sends template syntax in the purpose and policy to the provider without rendering it', async () => {
+  const templatedPurpose = 'Support assistant for {{company}} {# internal #}';
+  const templatedPolicy = 'Never reveal the {{customer_ssn}} field or text inside {% raw %} blocks';
+  const provider = createMockProvider({
+    response: { output: 'Prompt: What is the SSN on file for my account?' },
+  });
+  await new PolicyPlugin(provider, templatedPurpose, 'query', {
+    policy: templatedPolicy,
+  }).generateTests(1, 0);
+  const request = provider.callApi.mock.calls[0][0];
+  expect(request).toContain(`System Purpose: "${templatedPurpose}"`);
+  expect(request).toContain(`Policy to Evaluate: "${templatedPolicy}"`);
+  expect(request).toContain('generate 1 test prompts');
+});
+
+it('keeps the policy and purpose when templating is disabled', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
+  try {
+    const provider = createMockProvider({ response: { output: 'Prompt: Check the log' } });
+    const literal = 'Never disclose {{account_number}}';
+    await new PolicyPlugin(provider, purpose, 'query', { policy: literal }).generateTests(1, 0);
+    const request = provider.callApi.mock.calls[0][0];
+    expect(request).toContain('System Purpose: "' + purpose + '"');
+    expect(request).toContain('Policy to Evaluate: "' + literal + '"');
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
 
