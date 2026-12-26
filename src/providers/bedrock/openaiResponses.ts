@@ -9,6 +9,7 @@ import {
 } from './mantle';
 import {
   BEDROCK_OPENAI_MANTLE_REGIONS,
+  BEDROCK_ULTRAFAST_MODELS,
   getBedrockCapabilityModelName,
   getBedrockMantleBillingModelName,
 } from './openaiModels';
@@ -252,10 +253,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
       delete (result.body as Record<string, unknown>).service_tier;
       return result;
     }
-    const supportsUltrafast =
-      model === 'openai.gpt-6-astra' ||
-      model === 'openai.gpt-6.1-sol' ||
-      model === 'openai.gpt-6.2-astra';
+    const supportsUltrafast = BEDROCK_ULTRAFAST_MODELS.has(model);
     if (serviceTier === 'ultrafast' && supportsUltrafast) {
       const region = getMantleEndpointRegion(new URL(this.getApiUrl())) ?? this.bedrockRegion;
       if (region !== 'us-east-1') {

@@ -25,12 +25,11 @@ export const BEDROCK_OPENAI_MANTLE_REGIONS = new Map<string, readonly string[]>(
   ['openai.gpt-5.4', ['us-east-1', 'us-east-2', 'us-west-2', 'us-gov-west-1']],
 ]);
 
-export function isBedrockGptProfileRegion(profile: string | undefined, region: string): boolean {
-  if (profile === 'us') {
-    return /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/.test(region);
-  }
-  return profile === 'global' && /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(region);
-}
+export const BEDROCK_ULTRAFAST_MODELS = new Set([
+  'openai.gpt-6-astra',
+  'openai.gpt-6.1-sol',
+  'openai.gpt-6.2-astra',
+]);
 
 export function getBedrockCapabilityModelName(model: string): string {
   return model === 'openai.gpt-daybreak-blue-5.6-sol'

@@ -11,7 +11,6 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { isBedrockGptProfileRegion } from './openaiModels';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
@@ -554,7 +553,6 @@ export function calculateBedrockCost(
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       (arnRegion && region && arnRegion !== region) ||
-      !isBedrockGptProfileRegion(profile, sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
         (count) => !Number.isSafeInteger(count) || count < 0,
       ) ||

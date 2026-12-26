@@ -1,5 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
-import { isBedrockGptProfileRegion } from '../bedrock/openaiModels';
+import { BEDROCK_OPENAI_MANTLE_REGIONS, BEDROCK_ULTRAFAST_MODELS } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -884,6 +884,13 @@ function getBedrockGeoRates(
   return undefined;
 }
 
+function isBedrockGptProfileRegion(profile: string | undefined, region: string): boolean {
+  if (profile === 'us') {
+    return /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/.test(region);
+  }
+  return profile === 'global' && /^(?:af|ap|ca|eu|il|mx|sa|us)-[a-z]+-\d+$/.test(region);
+}
+
 function getBedrockGptRates(
   model: string,
   inputTokens: number,
@@ -891,8 +898,8 @@ function getBedrockGptRates(
   route: BedrockPriceRoute,
   createdAt: number | undefined,
 ): OpenAITextRates | null {
-  const ultrafast =
-    tier === 'ultrafast' && ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'].includes(model);
+  const modelId = `openai.${model}`;
+  const ultrafast = tier === 'ultrafast' && BEDROCK_ULTRAFAST_MODELS.has(modelId);
   if (
     (!route.standardTier && !ultrafast) ||
     route.unpricedCacheWrite ||
@@ -904,8 +911,8 @@ function getBedrockGptRates(
   if (
     route.runtime
       ? !isBedrockGptProfileRegion(route.profile, route.region)
-      : route.region !== 'us-east-1' &&
-        !(model === 'gpt-6-astra' && route.standardTier && route.region === 'us-west-2')
+      : !BEDROCK_OPENAI_MANTLE_REGIONS.get(modelId)?.includes(route.region) ||
+        (ultrafast && route.region !== 'us-east-1')
   ) {
     return null;
   }
