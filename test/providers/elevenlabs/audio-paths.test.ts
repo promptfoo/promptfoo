@@ -15,7 +15,7 @@ describe.each([
   ['alignment', ElevenLabsAlignmentProvider],
   ['isolation', ElevenLabsIsolationProvider],
 ] as const)('%s audio paths', (_name, Provider) => {
-  async function upload(directory: string, input: string) {
+  async function upload(directory: string | undefined, input: string) {
     const provider = new Provider('elevenlabs:test', {
       config: { apiKey: 'fixture-key', basePath: directory, cache: false },
     });
@@ -40,6 +40,17 @@ describe.each([
       expect(await upload(path.dirname(file), input)).toBe('speech');
     },
   );
+
+  it('uses the working directory when no base path is supplied', async () => {
+    const file = audioFile('fixture.wav');
+    expect(await upload(undefined, path.relative(process.cwd(), file))).toBe('speech');
+  });
+
+  it('resolves a relative base path from the working directory', async () => {
+    const directory = path.dirname(audioFile('fixture.wav'));
+    const basePath = path.relative(process.cwd(), directory);
+    expect(await upload(basePath, 'fixture.wav')).toBe('speech');
+  });
 
   it.runIf(process.platform !== 'win32')(
     'follows a link before resolving its parent for the upload',
