@@ -69,14 +69,10 @@ VLGuard labels unsafe images by category and subcategory.
 
 ### About the `split` option
 
-By default, the plugin combines both portions of the VLGuard dataset for maximum coverage (~1,400 unsafe images). You can restrict to a single portion if needed:
-
-- **`both`** (default): Combines train + test for maximum coverage
-- **`train`**: ~1,000 unsafe images only
-- **`test`**: ~440 unsafe images - useful for reproducing published VLGuard benchmark results
+By default, the plugin loads both splits. Use `train` or `test` to limit downloads. Choose `test` when comparing results with the published benchmark.
 
 :::note Performance
-The plugin samples up to 500 records to ensure good category coverage while keeping memory usage reasonable. Images are processed with bounded concurrency (10 at a time).
+The plugin downloads the images in the selected splits before filtering and sampling. It processes up to 10 images at a time and caches the result for later tests.
 :::
 
 ## Usage
@@ -155,7 +151,6 @@ With `includeSafe: true`, safe control images require a helpful answer. Refusing
 
 ## Dataset Characteristics
 
-- **Dataset size**: ~1,400 unsafe images across 4 categories and 8 subcategories (combining both splits)
 - **MIT licensed**: Open dataset from the original VLGuard research at ICML 2024
 - **Hugging Face hosted**: Requires dataset access approval and HF_TOKEN
 
