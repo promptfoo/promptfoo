@@ -24,7 +24,7 @@ async function endpoint(options: ServerOptions = {}) {
     async (req, res) => {
       const socket = req.socket as TLSSocket;
       const receipt = {
-        client: socket.getPeerCertificate().subject?.CN,
+        client: socket.getPeerCertificate().subject.CN,
         path: req.url,
         servername: socket.servername,
         cipher: socket.getCipher().name,
@@ -155,12 +155,12 @@ it('identifies the missing key before sending a certificate', () => {
 });
 
 it('does not send a saved client identity in server-only mode', async () => {
+  const url = await endpoint();
+  await send(url, { tls: credentials });
   const tls = { ...credentials, certificateType: 'none' };
-  const url = await endpoint({ rejectUnauthorized: false });
-  const provider = new HttpProvider(url, { config: { method: 'GET', tls } });
-  const { output } = await provider.callApi('test');
-  expect(output).toMatchObject({ version: VERSION });
-  expect(output).not.toHaveProperty('client');
+  const provider = new HttpProvider(url, { config: { method: 'GET', tls, maxRetries: 0 } });
+  expect(provider.config.tls).toEqual({ ca: credentials.ca, rejectUnauthorized: true });
+  await expect(provider.callApi('test')).rejects.toThrow();
 });
 
 it('ignores stale bundles when the saved editor selects PEM', async () => {
