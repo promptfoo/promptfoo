@@ -151,7 +151,9 @@ it.each<CallApiContextParams['vars']>([
   { requestBody: '{"db_password":"opaque"}' },
   { requestBody: '{"apiKey":"opaque","apiKey":""}' },
   { body: 'data=%7B%22apiKey%22%3A%22opaque%22%7D' },
+  { body: 'data=%7B%22apiKey%22%3A%22opaque%ZZ%22%7D' },
   { body: 'data=%7B%22nested%22%3A%7B%22password%22%3A%22opaque%22%7D%7D' },
+  { body: 'headers%5BX-Honeycomb-Team%5D=opaque' },
   { requestBody: `[{"reference":"ghp_${'a'.repeat(36)}", "reference":"ok"}]` },
   { requestBody: '[{"api_key":"opaque"}' },
   { endpoint: 'https://user:pass@example.test/run' },
@@ -218,11 +220,12 @@ it.each([
   expect(await target.callApi(instruction)).toEqual({ output: 'ran', cached: true });
 });
 
-it.each([
+it.each<CallApiContextParams['vars']>([
   { requestBody: '{"temperature":1.0}' },
   { requestBody: '{"name":"\\u0041lice"}' },
   { body: 'data=%7B%22temperature%22%3A1.0%7D' },
   { body: 'prompt=hello&count=2' },
+  { body: 'note=50%25+off' },
 ])('caches non-secret var spelling %j', async (vars) => {
   enableCache();
   write('console.log("ran")');

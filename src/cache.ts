@@ -402,11 +402,12 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
   return false;
 }
 
-function decodeFormComponent(component: string): string | undefined {
+function decodeFormComponent(component: string): string {
   try {
     return decodeURIComponent(component.replace(/\+/g, ' '));
   } catch {
-    return undefined;
+    // Match URLSearchParams: decode valid escapes and keep malformed ones literal.
+    return new URLSearchParams(`value=${component}`).get('value') ?? component;
   }
 }
 
@@ -428,23 +429,24 @@ function hasSensitiveFormValue(text: string, fieldName: string, depth: number): 
     }
     const key = decodeFormComponent(rawKey);
     const value = decodeFormComponent(rawValue);
-    if (key !== undefined && hasSensitiveCacheValue(key, '', depth + 1)) {
+    if (hasSensitiveCacheValue(key, '', depth + 1)) {
       return true;
     }
-    // Avoid re-parsing unchanged plain text as nested form pairs. Decoded values
-    // and structured payloads still need recursive inspection for hidden fields.
-    if (
-      value !== undefined &&
-      (value !== rawValue || /^[{["]/.test(value.trim())) &&
-      hasSensitiveCacheValue(value, key ?? fieldName, depth + 1)
-    ) {
+    // Apply decoded field-name context even when the value spelling is unchanged,
+    // but do not re-parse unchanged plain text as another form body.
+    if (hasSensitiveCacheValue(value, key || fieldName, depth + 1, value === rawValue)) {
       return true;
     }
   }
   return false;
 }
 
-function hasSensitiveCacheText(text: string, fieldName: string, depth: number): boolean {
+function hasSensitiveCacheText(
+  text: string,
+  fieldName: string,
+  depth: number,
+  skipForm: boolean,
+): boolean {
   // Form and query keys in arbitrary text can make URL sanitization costly.
   // Skip the cache instead of partially scanning an oversized candidate.
   if (
@@ -453,7 +455,7 @@ function hasSensitiveCacheText(text: string, fieldName: string, depth: number): 
   ) {
     return true;
   }
-  if (hasSensitiveFormValue(text, fieldName, depth)) {
+  if (!skipForm && hasSensitiveFormValue(text, fieldName, depth)) {
     return true;
   }
   if (
@@ -530,7 +532,12 @@ function hasDuplicateJsonKeys(text: string): boolean {
  * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
  * Expects JSON-like input without circular references.
  */
-export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0): boolean {
+export function hasSensitiveCacheValue(
+  value: unknown,
+  fieldName = '',
+  depth = 0,
+  skipForm = false,
+): boolean {
   if (value == null || value === '') {
     return false;
   }
@@ -564,7 +571,7 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
         }
       }
     }
-    return headers || hasSensitiveCacheText(text, fieldName, depth);
+    return headers || hasSensitiveCacheText(text, fieldName, depth, skipForm);
   }
   if (typeof value !== 'object') {
     return false;

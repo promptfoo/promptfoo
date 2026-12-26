@@ -66,6 +66,9 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
     hasSensitiveCacheValue('data=%7B%22nested%22%3A%7B%22password%22%3A%22opaque%22%7D%7D'),
   ).toBe(true);
   expect(hasSensitiveCacheValue('data=%7B%22temperature%22%3A1.0%7D')).toBe(false);
+  expect(hasSensitiveCacheValue('data=%7B%22apiKey%22%3A%22opaque%ZZ%22%7D')).toBe(true);
+  expect(hasSensitiveCacheValue('headers%5BX-Honeycomb-Team%5D=opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('note=50%25+off')).toBe(false);
 });
 
 describe('request identity and replay', () => {
