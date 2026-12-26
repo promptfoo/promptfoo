@@ -246,10 +246,16 @@ function isExportObject(value: unknown): value is Record<string, unknown> {
 function selectGrader(namespace: Record<string, unknown>, name?: string) {
   const owner = namespace.default;
   if (!isExportObject(owner)) {
-    return name ? namespace[name] : owner;
+    // A CommonJS thenable may already have resolved to the grader during import.
+    return name ? namespace[name] : (owner ?? namespace);
   }
 
   const nested = owner.default;
+  // An unnamed grader can be initialized asynchronously. Let importModule
+  // adopt the promise, including its rejection, without reading then twice.
+  if (!name && !nested && 'then' in owner) {
+    return owner;
+  }
   if (name && nested && nested !== owner) {
     // Unwrapping a default may hide a sibling method or a named ESM export.
     if (isExportObject(nested)) {

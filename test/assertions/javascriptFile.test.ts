@@ -22,6 +22,41 @@ describe('JavaScript file graders with the real module loader', () => {
   });
 
   it.each([
+    {
+      file: 'promised.mjs',
+      source: "export default Promise.resolve(output => output === 'hello');",
+    },
+    {
+      file: 'thenable.cjs',
+      source: "module.exports = { then(resolve) { resolve(output => output === 'hello'); } };",
+    },
+    {
+      file: 'promised.cjs',
+      source: `module.exports = Promise.resolve({
+        expected: 'hello',
+        default(output) { return output === this.expected; },
+      });`,
+    },
+  ])('waits for an unnamed grader exported from $file', async ({ file, source }) => {
+    const filePath = path.join(directory, file);
+    fs.writeFileSync(filePath, source);
+
+    const grade = await resolveJavaScriptFileFunction(filePath, undefined);
+
+    expect(grade('hello')).toBe(true);
+    expect(grade('other')).toBe(false);
+  });
+
+  it('propagates a grader initialization error', async () => {
+    const filePath = path.join(directory, 'failed.mjs');
+    fs.writeFileSync(filePath, "export default Promise.reject(new Error('grader init failed'));");
+
+    await expect(resolveJavaScriptFileFunction(filePath, undefined)).rejects.toThrow(
+      'grader init failed',
+    );
+  });
+
+  it.each([
     { file: 'grader.cjs', name: 'default' },
     { file: 'grader.cjs', name: undefined },
     { file: 'grader.js', name: undefined },
