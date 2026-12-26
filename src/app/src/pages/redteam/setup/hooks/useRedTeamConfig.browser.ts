@@ -122,59 +122,64 @@ async function receiveCorrection(tab: Tab, delivery: Delivery, update: () => str
   }
 }
 
-it('requires re-entry after reloading gateway credentials supplied through provider env', async () => {
+it('requires each missing override even when the provider also has its own key or template', async () => {
   const tab = await openTab();
-  const id = 'openai:chat:gateway';
-  const apiBaseUrl = 'https://gateway.example.test/v1';
-  const target = { id, config: { apiBaseUrl }, env: { OPENAI_API_KEY: 'target-secret' } };
-  const provider = {
-    id,
-    config: { apiKeyEnvar: 'GATEWAY_AUTH_VALUE' },
-    env: { OPENAI_BASE_URL: apiBaseUrl, GATEWAY_AUTH_VALUE: 'generator-secret' },
-  };
-  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
-  expect(tab.config().config).toMatchObject({ target, provider });
-  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
-
-  await reload(tab);
-  const config = { apiKey: '[Re-enter API key]' };
-  expect(tab.config().config).toMatchObject({ target: { config }, provider: { config } });
-});
-
-it('requires the fallback key even when a template or a second header refers to a key', async () => {
-  const tab = await openTab();
-  const id = 'openai:chat:gateway';
-  const config = {
-    apiBaseUrl: 'https://gateway.example.test/v1',
-    apiKey: '{{ env.OPTIONAL_OVERRIDE }}',
-  };
   const target = {
-    id,
-    config: { ...config, headers: { 'X-Api-Key': '{{ env.OPENAI_API_KEY }}' } },
+    id: 'openai:chat:gateway',
+    config: { apiBaseUrl: 'https://gateway.example.test/v1', apiKey: '{{ env.OPTIONAL }}' },
     env: { OPENAI_API_KEY: 'target-secret' },
   };
-  const provider = { id, config, env: { OPENAI_API_KEY: 'generator-secret' } };
+  const provider = {
+    id: 'portkey:example',
+    config: {
+      apiKey: '{{ env.UPSTREAM }}',
+      headers: { 'X-Api-Key': 'Bearer {{ env["CUSTOM"] | trim }}' },
+      apiKeyEnvar: 'OVERRIDE',
+    },
+    env: {
+      PORTKEY_API_KEY: 'gateway-secret',
+      OVERRIDE: 'provider-secret',
+      CUSTOM: 'header-secret',
+    },
+  };
   tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
   expect(tab.config().config).toMatchObject({ target, provider });
-  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('-secret');
 
   await reload(tab);
-  const marker = '[Re-enter API key]';
-  const restored = tab.config().config;
-  expect(restored).toMatchObject({
-    target: { config: { apiKey: marker, headers: { 'X-Api-Key': marker } } },
-    provider: { config: { apiKey: marker } },
+  const marker = '[Re-enter credential]';
+  const saved = structuredClone(tab.config().config);
+  expect(saved).toMatchObject({
+    target: { ...target, env: { OPENAI_API_KEY: marker } },
+    provider: { ...provider, env: { PORTKEY_API_KEY: marker, OVERRIDE: marker, CUSTOM: marker } },
   });
-  const fixedHeader = { 'X-Api-Key': '{{ env.HEADER }}' };
-  tab.config().updateConfig(
-    'target',
-    tab.structuredClone({
-      ...restored.target,
-      config: { ...restored.target.config, headers: fixedHeader },
-    }),
-  );
+  expect(getDraftCredentialError({ ...saved, provider })).toMatch(/Load Config/);
+  expect(getDraftCredentialError({ ...saved, target })).toMatch(/Load Config/);
+  expect(getDraftCredentialError({ ...saved, target, provider })).toBeNull();
+});
+
+it('migrates HTTP bodies and prompt overrides without losing the credential requirement', async () => {
+  const tab = await openTab();
+  const config = {
+    ...tab.config().config,
+    target: { id: 'http', config: { body: { tools: [{ apiKey: 'body-secret' }] } } },
+    prompts: [
+      { raw: '{{prompt}}', label: 'Chat', config: { headers: { Authorization: 'prompt-secret' } } },
+    ],
+  };
+  localStorage.setItem('redTeamConfig', JSON.stringify({ state: { config }, version: 1 }));
   await reload(tab);
-  expect(getDraftCredentialError(tab.config().config)).toMatch(/target API key/);
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('-secret');
+  const saved = tab.config().config;
+  expect(getDraftCredentialError(saved)).toMatch(/target credential/);
+  expect(getDraftCredentialError({ prompts: saved.prompts })).toMatch(/Load Config/);
+  expect(saved.prompts).toEqual([
+    {
+      raw: '{{prompt}}',
+      label: 'Chat',
+      config: { headers: { Authorization: '[Re-enter credential]' } },
+    },
+  ]);
 });
 
 it('blocks a restored grading provider until a fresh configuration is loaded', async () => {
@@ -195,7 +200,9 @@ it('blocks a restored grading provider until a fresh configuration is loaded', a
   expect(localStorage.getItem('redTeamConfig')).not.toContain('grading-secret');
   await reload(tab);
   expect(getDraftCredentialError(tab.config().config)).toMatch(/Load Config/);
-  expect(tab.config().config.defaultTest?.options?.provider).toEqual(grader('[Re-enter API key]'));
+  expect(tab.config().config.defaultTest?.options?.provider).toEqual(
+    grader('[Re-enter credential]'),
+  );
 
   loadGrader('{{ env.GRADING_KEY }}');
   await reload(tab);
@@ -203,55 +210,6 @@ it('blocks a restored grading provider until a fresh configuration is loaded', a
     grader('{{ env.GRADING_KEY }}'),
   );
   expect(getDraftCredentialError(tab.config().config)).toBeNull();
-});
-
-it('protects Cloudera credentials for both domain selectors on reload', async () => {
-  const tab = await openTab();
-  const id = 'cloudera:gateway';
-  const domain = 'gateway.example.test';
-  const target = { id, config: { domain, apiKey: 'target-secret' } };
-  const provider = { id, env: { CDP_DOMAIN: domain, CDP_TOKEN: 'generator-secret' } };
-  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
-  expect(tab.config().config).toMatchObject({ target, provider });
-  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
-  await reload(tab);
-  const apiKey = '[Re-enter API key]';
-  expect(tab.config().config).toMatchObject({
-    target: { config: { domain, apiKey } },
-    provider: { env: { CDP_DOMAIN: domain }, config: { apiKey } },
-  });
-});
-
-it('does not redirect references to server credentials when a local override was removed', async () => {
-  const tab = await openTab();
-  const apiBaseUrl = 'https://gateway.example.test/v1';
-  const apiKey = '{{ env.SAFE_REF }}';
-  const target = {
-    id: 'openai:chat:gateway',
-    config: { apiBaseUrl, apiKey: '{{ env.OPENAI_API_KEY }}' },
-    env: { OPENAI_API_KEY: 'target-secret' },
-  };
-  const provider = {
-    id: 'portkey:example',
-    config: {
-      apiKey,
-      portkeyApiBaseUrl: apiBaseUrl,
-      portkeyApiKey: '{{ env.PORTKEY_API_KEY }}',
-      headers: { 'X-Api-Key': 'Bearer {{ env["GATEWAY_PASS"] | trim }}' },
-    },
-    env: { PORTKEY_API_KEY: 'generator-secret', GATEWAY_PASS: 'header-secret' },
-  };
-  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
-  expect(tab.config().config).toMatchObject({ target, provider });
-  expect(localStorage.getItem('redTeamConfig')).not.toMatch(
-    /target-secret|generator-secret|header-secret/,
-  );
-  await reload(tab);
-  const marker = '[Re-enter API key]';
-  expect(tab.config().config).toMatchObject({
-    target: { config: { apiKey: marker } },
-    provider: { config: { apiKey, portkeyApiKey: marker, headers: { 'X-Api-Key': marker } } },
-  });
 });
 
 it('protects credentials for nested Codex endpoints on reload', async () => {
@@ -266,13 +224,13 @@ it('protects credentials for nested Codex endpoints on reload', async () => {
   tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
   expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
   await reload(tab);
-  const marker = '[Re-enter API key]';
+  const marker = '[Re-enter credential]';
   const restored = structuredClone(tab.config().config);
   expect(restored).toMatchObject({
     target: { config: { cli_config, apiKey: marker } },
     provider: { config: { cli_config, cli_env: { OPENAI_API_KEY: marker } } },
   });
-  expect(getDraftCredentialError({ ...restored, target })).toMatch(/test generation API key/);
+  expect(getDraftCredentialError({ ...restored, target })).toMatch(/test generation credential/);
 });
 
 it('requires a Portkey gateway key after reload even with an upstream key', async () => {
@@ -293,17 +251,17 @@ it('requires a Portkey gateway key after reload even with an upstream key', asyn
   await reload(tab);
   const restored = structuredClone(tab.config().config);
   expect(restored).toMatchObject({
-    target: { config: { apiKey, portkeyApiKey: '[Re-enter API key]' } },
-    provider: { config: { apiKey, headers: { 'x-portkey-api-key': '[Re-enter API key]' } } },
+    target: { config: { apiKey, portkeyApiKey: '[Re-enter credential]' } },
+    provider: { config: { apiKey, headers: { 'x-portkey-api-key': '[Re-enter credential]' } } },
   });
-  expect(getDraftCredentialError(restored)).toMatch(/target API key/);
+  expect(getDraftCredentialError(restored)).toMatch(/target credential/);
   const reference = {
     id,
     config: { portkeyApiBaseUrl, apiKey, portkeyApiKey: '{{ env.GATEWAY_KEY }}' },
   };
   tab.config().updateConfig('target', tab.structuredClone(reference));
   expect(getDraftCredentialError(structuredClone(tab.config().config))).toMatch(
-    /test generation API key/,
+    /test generation credential/,
   );
   tab.config().updateConfig('provider', tab.structuredClone(reference));
   await reload(tab);
@@ -333,7 +291,7 @@ it('reconciles a corrected target by broadcast under storage pressure without sh
     description: 'read-only target',
     target: { config: { sandbox_mode: 'read-only' } },
   });
-  expect(first.config().config.target.config.apiKey).toBe('[Re-enter API key]');
+  expect(first.config().config.target.config.apiKey).toBe('[Re-enter credential]');
   expect(localStorage.getItem('redTeamConfig')).not.toContain('read-only-secret');
 });
 

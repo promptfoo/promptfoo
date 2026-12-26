@@ -77,7 +77,7 @@ const NON_SECRET_CREDENTIAL_NAME_PATTERNS = [
   /(?:^|_)api_key_envar$/,
   /(?:^|_)api_key_required$/,
   /(?:^|_)azure_token_scope$/,
-  /(?:^|_)budget_tokens$/,
+  /^(?:budget|min_new|truncate_input)_tokens$/,
   /(?:^|_)langfuse_public_key$/,
   /(?:^|_)key_alias$/,
   /(?:^|_)key_filename$/,
@@ -117,7 +117,7 @@ const normalizeCredentialName = (name: string): string =>
     .replace(/-/g, '_')
     .toLowerCase();
 
-export const looksLikeCredential = (name: string): boolean => {
+const looksLikeCredential = (name: string): boolean => {
   const normalized = normalizeCredentialName(name);
   if (NON_SECRET_CREDENTIAL_NAME_PATTERNS.some((pattern) => pattern.test(normalized))) {
     return false;
@@ -208,21 +208,13 @@ const stripSafeNunjucksReferences = (value: string): string =>
     getSafeNunjucksPath(reference) === undefined ? reference : '',
   );
 
-export function* credentialTemplatePaths(value: unknown) {
-  if (typeof value !== 'string') {
+const recordCredentialTemplatePaths = (value: string, paths?: Set<string>): void => {
+  if (!paths) {
     return;
   }
   for (const match of value.matchAll(NUNJUCKS_REFERENCE)) {
     const path = getNunjucksReferencePath(match[0]);
     if (path) {
-      yield path;
-    }
-  }
-}
-
-const recordCredentialTemplatePaths = (value: string, paths?: Set<string>): void => {
-  if (paths) {
-    for (const path of credentialTemplatePaths(value)) {
       paths.add(serializeCredentialTemplatePath(path));
     }
   }
@@ -559,7 +551,11 @@ const walkValue = (
       parentKey === undefined ? undefined : normalizeCredentialName(parentKey);
     const isHttpBody = inHttpBody || normalizedParent === 'body';
 
-    if (normalizedParent !== undefined && OPAQUE_PROVIDER_CONFIG_KEYS.has(normalizedParent)) {
+    if (
+      !isHttpBody &&
+      normalizedParent !== undefined &&
+      OPAQUE_PROVIDER_CONFIG_KEYS.has(normalizedParent)
+    ) {
       if (normalizedParent === 'tools') {
         return Array.isArray(value)
           ? value.map((tool) => omitOpaqueToolCredentials(tool, templatePaths))

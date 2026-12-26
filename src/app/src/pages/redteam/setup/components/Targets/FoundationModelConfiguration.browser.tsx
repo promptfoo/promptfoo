@@ -143,7 +143,7 @@ it('replaces old credentials on method changes and retains the selected keys on 
   }
   await expect.element(page.getByText(/Enter both an AWS access key/)).not.toBeInTheDocument();
   const keys = { ...settings, accessKeyId, secretAccessKey, sessionToken };
-  const marker = '[Re-enter API key]';
+  const marker = '[Re-enter credential]';
   const draft = { ...settings, accessKeyId: marker, secretAccessKey: marker, sessionToken: marker };
   expect(liveTargetConfig()).toEqual(keys);
   saved(responses, draft);

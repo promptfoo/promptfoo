@@ -98,7 +98,7 @@ it('isolates bearer, basic and API key credentials as the authentication type ch
   const password = field(/^Password/);
   await replace(password, 'basic-secret');
   expect(auth()).toEqual({ type: 'basic', username: 'agent-user', password: 'basic-secret' });
-  expect(saved().auth).not.toHaveProperty('password');
+  expect(saved().auth.password).toBe('[Re-enter credential]');
   expect(password).toHaveAttribute('type', 'password');
   await user.click(screen.getByRole('button', { name: /Show password/ }));
   expect(password).toHaveAttribute('type', 'text');

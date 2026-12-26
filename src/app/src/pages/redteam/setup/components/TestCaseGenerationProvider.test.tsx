@@ -138,9 +138,9 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
   it.each(['target', 'provider'])(
     'blocks a preview with a redacted %s credential',
     async (field) => {
-      const restored = { id: 'cloudera:example', config: { apiKey: '[Re-enter API key]' } };
+      const restored = { id: 'cloudera:example', config: { apiKey: '[Re-enter credential]' } };
       await preview({ target, [field]: restored }, { strategy });
-      expect(screen.getByText(/Re-enter the .* API key/)).toBeVisible();
+      expect(screen.getByText(/Re-enter .* credential/)).toBeVisible();
       expect(getCallApiMock()).not.toHaveBeenCalled();
     },
   );

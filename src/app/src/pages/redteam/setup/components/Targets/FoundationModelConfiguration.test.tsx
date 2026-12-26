@@ -56,7 +56,7 @@ it('stores advanced model edits, preserving zero sampling values and removing cl
     temperature: 0,
     top_p: 0,
     max_tokens: 2048,
-    apiKey: '[Re-enter API key]',
+    apiKey: '[Re-enter credential]',
   });
 });
 

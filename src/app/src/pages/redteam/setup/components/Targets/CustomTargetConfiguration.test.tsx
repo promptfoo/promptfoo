@@ -47,7 +47,7 @@ it.each([
   expect(savedConfig().target).toEqual({
     label: 'Target',
     id: original.id,
-    config: { apiKey: '[Re-enter API key]' },
+    config: { apiKey: '[Re-enter credential]' },
   });
   if (type === 'llama.cpp') {
     expect(screen.getByText(/Set LLAMA_BASE_URL/)).toBeVisible();

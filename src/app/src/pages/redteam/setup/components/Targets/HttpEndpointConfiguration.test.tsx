@@ -1,6 +1,7 @@
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
 import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 import { importTarget, resetWizard, wizard } from './wizardTestutils';
 import type { UserEvent } from '@testing-library/user-event';
@@ -90,8 +91,25 @@ it('keeps the newly imported token when changing other headers and testing the t
   await replace(screen.getAllByPlaceholderText('Value')[2], '{{request_id}}');
   await user.click(screen.getByRole('button', { name: 'Remove header 2' }));
   const headers = { Authorization: token, 'X-Trace': '{{request_id}}' };
-  expect(saved().headers).toEqual({ 'X-Trace': '{{request_id}}' });
+  expect(saved().headers).toEqual({
+    Authorization: '[Re-enter credential]',
+    'X-Trace': '{{request_id}}',
+  });
   expect(await testTarget(user)).toEqual({ url, headers });
+});
+
+it('blocks restored HTTP tests until the missing Authorization header is replaced or removed', async () => {
+  resetWizard();
+  importTarget({
+    id: 'http',
+    label: 'Target',
+    config: { url, headers: { Authorization: 'Bearer private' } },
+  });
+  await useRedTeamConfig.persist.rehydrate();
+  const { user } = wizard('config');
+  expect(screen.getByRole('button', { name: 'Test Target' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: 'Remove header 1' }));
+  expect((await testTarget(user)).headers).not.toHaveProperty('Authorization');
 });
 
 it('uses the configured token multiplier when enabling estimation, and its default after a reset', async () => {
@@ -132,7 +150,7 @@ it('replaces signature credentials as the key format and auth type change', asyn
   await replace(screen.getByLabelText('Keystore Path'), './keys.jks');
   await replace(screen.getByLabelText('Keystore Password'), password);
   await replace(screen.getByLabelText('Key Alias'), 'signer');
-  expect(saved().signatureAuth).not.toHaveProperty('keystorePassword');
+  expect(saved().signatureAuth.keystorePassword).toBe('[Re-enter credential]');
   expect(liveTargetConfig().signatureAuth).toEqual({
     ...jks,
     keystorePath: './keys.jks',
@@ -144,7 +162,7 @@ it('replaces signature credentials as the key format and auth type change', asyn
   expect(saved().signatureAuth).toEqual(pfx);
   await replace(screen.getByLabelText('PFX File Path'), './next.pfx');
   await replace(screen.getByLabelText('PFX Password'), 'next-password');
-  expect(saved().signatureAuth).not.toHaveProperty('pfxPassword');
+  expect(saved().signatureAuth.pfxPassword).toBe('[Re-enter credential]');
   expect(liveTargetConfig().signatureAuth).toEqual({
     ...pfx,
     pfxPath: './next.pfx',
@@ -193,7 +211,9 @@ it.each([
     const { selectType } = await openEditor({ id: 'http', config: { signatureAuth } });
     await selectType(select);
     expect(liveTargetConfig().signatureAuth.certificatePassword).toBe(expected);
-    expect(saved().signatureAuth).not.toHaveProperty('certificatePassword');
+    expect(saved().signatureAuth.certificatePassword).toBe(
+      expected ? '[Re-enter credential]' : undefined,
+    );
   },
 );
 
@@ -320,7 +340,7 @@ it('saves PEM paths, a PFX bundle and a JKS alias in their respective TLS fields
   await user.click(screen.getByRole('button', { name: 'Base64' }));
   await replace(screen.getByPlaceholderText('Base64-encoded PFX content'), 'cGZ4');
   expect(liveTargetConfig().tls).toMatchObject({ certificateType: 'pfx', pfx: 'cGZ4' });
-  expect(saved().tls).not.toHaveProperty('pfx');
+  expect(saved().tls.pfx).toBe('[Re-enter credential]');
   expect(saved().tls.certPath).toBeUndefined();
   expect(saved().tls.keyPath).toBeUndefined();
 

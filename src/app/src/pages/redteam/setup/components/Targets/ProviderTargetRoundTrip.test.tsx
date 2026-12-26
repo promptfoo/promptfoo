@@ -125,7 +125,7 @@ it('lets a restored gateway key be replaced in the provider editor', async () =>
   importTarget({ id: 'portkey:example', label: 'Gateway', config });
   await useRedTeamConfig.persist.rehydrate();
   const { replace, user } = wizard('config');
-  expect(JSON.parse(editor().value).portkeyApiKey).toBe('[Re-enter API key]');
+  expect(JSON.parse(editor().value).portkeyApiKey).toBe('[Re-enter credential]');
   const corrected = { ...config, portkeyApiKey: '{{ env.GATEWAY_KEY }}' };
   await replace(editor(), JSON.stringify(corrected));
   await user.click(next());
@@ -199,11 +199,14 @@ it('keeps a key selector editable and exports a boolean credential policy', asyn
   await replace(editor(), JSON.stringify(config));
   const live = { id: 'openai:chat', label: 'Deployment', config };
   expect(settings().config).toMatchObject({ target: live, env });
-  const saved = { ...live, config: { ...config, apiKey: '[Re-enter API key]' } };
   const stored = localStorage.getItem('redTeamConfig')!;
   expect(JSON.parse(stored).state.config).toMatchObject({
-    target: saved,
-    env: { VISIBLE: 'ordinary' },
+    target: live,
+    env: {
+      LOCAL_SOURCE: '[Re-enter credential]',
+      KEY_SOURCE: '[Re-enter credential]',
+      VISIBLE: 'ordinary',
+    },
   });
   expect(stored).not.toMatch(/SHORT|OTHER/);
   await act(async () => {
@@ -211,8 +214,8 @@ it('keeps a key selector editable and exports a boolean credential policy', asyn
     localStorage.setItem('redTeamConfig', stored);
     await useRedTeamConfig.persist.rehydrate();
   });
-  expect(settings().config).toMatchObject({ target: saved, env: { VISIBLE: 'ordinary' } });
-  expect(exported()).toEqual({ ...saved, config: { ...saved.config, useDefaultApiKey: false } });
+  expect(settings().config).toMatchObject({ target: live, env: { VISIBLE: 'ordinary' } });
+  expect(exported()).toEqual({ ...live, config: { ...live.config, useDefaultApiKey: false } });
 });
 
 it('keeps native settings literal when switching the ID and config from vLLM to Ollama', async () => {

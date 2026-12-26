@@ -1,4 +1,3 @@
-import { omitProviderCredentials } from '@app/stores/evalConfig';
 import { mockLocalStorageQuotaExceeded } from '@app/tests/browserMocks';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -99,7 +98,7 @@ it.each([
     const blocked = await reload();
     expect(blocked.settings().config.target).toEqual({
       ...renamed,
-      config: { ...renamed.config, headers: {} },
+      config: { ...renamed.config, headers: { Authorization: '[Re-enter credential]' } },
     });
     expect(blocked.validation().targetConfigError).toBe(error);
 
@@ -126,14 +125,16 @@ it('keeps a malformed editor draft blocked on a safe settings change after reloa
 async function editRestoredTarget(
   target: ProviderOptions,
   marker = 'invalid-import-json:import-token',
-  expected = omitProviderCredentials(target),
+  expected?: unknown,
 ) {
   const { settings, validation, rehydrate } = await loadStores();
   validation().clearTargetConfigValidation();
   storeTarget(target, marker);
   window.dispatchEvent(new StorageEvent('storage', { key: markerKey, newValue: marker }));
   await rehydrate();
-  expect(settings().config.target).toEqual(expected);
+  expect(settings().config.target).toEqual(
+    expected ?? JSON.parse(localStorage.getItem(storageKey)!).state.config.target,
+  );
   expect(validation().targetConfigError).not.toBeNull();
   expect(validation().targetConfigDraft).toBeNull();
   const edited = { ...target, config: { ...target.config, timeoutMs: 45000 } };
@@ -309,7 +310,7 @@ const mcp = {
   require_approval: 'never',
 };
 
-const reenter = '[Re-enter API key]';
+const reenter = '[Re-enter credential]';
 it.each([
   [openai, { apiKey: 'value' }, { apiKey: reenter }],
   [bedrock, { accessKeyId: 'value' }, { accessKeyId: reenter }],
