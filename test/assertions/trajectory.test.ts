@@ -542,3 +542,11 @@ it.each([
   const result = await runTraceAssertion({ type, value: { pattern: 'missing', max: 0 } }, trace);
   expect(result.pass).toBe(!type.startsWith('not-'));
 });
+
+it('counts multiline commands that match a wildcard', async () => {
+  const trace = createTrace([toolSpan('exec_command', JSON.stringify({ cmd: 'echo before\nls' }))]);
+  const value = { type: 'command', pattern: 'echo*ls', min: 1 };
+  expect(await runTraceAssertion({ type: 'trajectory:step-count', value }, trace)).toMatchObject({
+    pass: true,
+  });
+});
