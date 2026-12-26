@@ -175,6 +175,18 @@ describe('SlotQueue', () => {
       },
     );
 
+    it('retires a superseded generic reset before a later headerless 429', () => {
+      const now = Date.now();
+      queue.updateRateLimitState({ remainingRequests: 100, resetAt: now + 600000 });
+      queue.updateRateLimitState({ remainingRequests: 80, resetAtRequests: now + 1000 });
+      vi.advanceTimersByTime(2000);
+      queue.markRateLimited();
+      void queue.acquire('headerless');
+      expect(queue.getResetAt()).toBe(now + 62000);
+      vi.advanceTimersByTime(60000);
+      expect(queue.getActiveCount()).toBe(1);
+    });
+
     it('uses a fresh generic request reset instead of its old specific reset', () => {
       const now = Date.now();
       queue.updateRateLimitState({ remainingRequests: 20, resetAtRequests: now + 60000 });

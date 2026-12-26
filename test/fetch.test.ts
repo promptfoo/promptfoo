@@ -841,6 +841,53 @@ describe('rate-limit backoff observations', () => {
 
   const stopped = new DOMException('caller stopped', 'AbortError');
 
+  it.each([false, true])(
+    'honors a long token reset across timer windows (abort: %s)',
+    async (abort) => {
+      const observe = vi.fn();
+      const owner = new AbortController();
+      const delay = 2_592_000_000;
+      transport.mockResolvedValueOnce(
+        rateLimit(429, {
+          'x-ratelimit-remaining-requests': '50',
+          'x-ratelimit-reset-requests': '60s',
+          'x-ratelimit-remaining-tokens': '0',
+          'x-ratelimit-reset-tokens': '2592000',
+          'retry-after-ms': '5',
+        }),
+      );
+      const pending = fetchWithRetries(
+        endpoint,
+        { method: 'POST', signal: abort ? owner.signal : undefined },
+        10_000,
+        1,
+        observe,
+      ).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(delay + 499);
+      expect(transport).toHaveBeenCalledOnce();
+      expect(observe).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ resetAt: start + delay }),
+      );
+      if (abort) {
+        owner.abort(stopped);
+        expect(await pending).toBe(stopped);
+      } else {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await pending).toMatchObject({ status: 200 });
+        expect(dispatchTimes).toEqual([0, delay + 500]);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('keeps the added jitter when it crosses the maximum timer delay', async () => {
+    transport.mockResolvedValueOnce(rateLimit(429, { 'retry-after-ms': '2147483647' }));
+    const pending = fetchWithRetries(endpoint, {}, 10_000, 1);
+    await vi.advanceTimersByTimeAsync(2_147_483_647 + 500);
+    expect(await pending).toMatchObject({ status: 200 });
+    expect(dispatchTimes).toEqual([0, 2_147_483_647 + 500]);
+  });
+
   it.each<{ status: number; headers: Record<string, string> }>([
     { status: 429, headers: { 'retry-after': '5' } },
     {

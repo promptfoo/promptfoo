@@ -26,6 +26,7 @@ import {
 import { monkeyPatchFetch, preserveCloudAuthRedirects } from './monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './requestSignal';
 import { readWithResponseDeadline, trackResponseDeadline } from './responseDeadline';
+import { recordHeaderReceipt } from './responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './retryContext';
 
 import type { FetchOptions } from './types';
@@ -461,6 +462,7 @@ export function computeRateLimitWaitMs(response: Response): number {
  * waiters so they don't all retry in the same instant after Retry-After.
  */
 const RATE_LIMIT_JITTER_MS = 1000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
   if (!signal) {
@@ -495,12 +497,15 @@ export async function handleRateLimit(
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
   const waitTime = computeRateLimitWaitMs(response);
-  if (!signal?.aborted) {
-    onRateLimitBackoff?.(
+  if (onRateLimitBackoff && !signal?.aborted) {
+    const receivedAt = Date.now();
+    const headers = Object.freeze(Object.fromEntries(response.headers.entries()));
+    recordHeaderReceipt(headers, receivedAt);
+    onRateLimitBackoff(
       Object.freeze({
-        headers: Object.freeze(Object.fromEntries(response.headers.entries())),
+        headers,
         status: response.status,
-        resetAt: Date.now() + waitTime,
+        resetAt: receivedAt + waitTime,
       }),
     );
   }
@@ -509,7 +514,14 @@ export async function handleRateLimit(
   logger.debug(
     `Rate limited, waiting ${totalWait}ms (base ${waitTime}ms + ${jitter}ms jitter) before retry`,
   );
-  await sleepWithAbort(totalWait, signal);
+  // Node schedules overflowing timers after 1 ms. Include jitter in the
+  // chunking and keep each wait cancellable without selecting a new retry.
+  let remaining = totalWait;
+  while (remaining > MAX_TIMER_DELAY_MS) {
+    await sleepWithAbort(MAX_TIMER_DELAY_MS, signal);
+    remaining -= MAX_TIMER_DELAY_MS;
+  }
+  await sleepWithAbort(remaining, signal);
 }
 
 /**

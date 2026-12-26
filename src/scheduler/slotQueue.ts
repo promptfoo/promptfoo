@@ -18,6 +18,48 @@ export interface SlotQueueOptions {
 const DEFAULT_QUEUE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+interface Quota {
+  remaining: number | null;
+  limit: number | null;
+  resetAt: number | null;
+}
+
+function updateQuota(
+  quota: Quota,
+  remaining: number | undefined,
+  limit: number | undefined,
+  resetAt: number | undefined,
+  genericReset: number | undefined,
+  isRateLimited: boolean,
+) {
+  // A generic clock attached to a balance belongs to that budget.
+  const deadline = resetAt ?? (remaining === undefined ? undefined : genericReset);
+  if (deadline !== undefined) {
+    // A 429 cannot shorten an existing exhaustion without evidence of a refill.
+    quota.resetAt =
+      isRateLimited && quota.remaining === 0 && !remaining
+        ? Math.max(quota.resetAt ?? 0, deadline)
+        : deadline;
+  }
+  if (remaining !== undefined) {
+    quota.remaining = remaining;
+  } else if (isRateLimited && resetAt !== undefined) {
+    // A reset-only 429 invalidates a previously positive balance.
+    quota.remaining = null;
+  }
+  quota.limit = limit ?? quota.limit;
+}
+
+function remainingRatio(quota: Quota, blocked: boolean): number | null {
+  if (!quota.limit) {
+    return null;
+  }
+  if (quota.remaining === null) {
+    return blocked ? 0 : null;
+  }
+  return quota.remaining / quota.limit;
+}
+
 /**
  * Manages concurrency slots with FIFO queue for waiting requests.
  *
@@ -36,13 +78,9 @@ export class SlotQueue {
 
   // Rate limit state
   private resetAt: number | null = null;
-  private resetAtRequests: number | null = null;
-  private resetAtTokens: number | null = null;
   private rateLimitedUntil: number | null = null;
-  private remainingRequests: number | null = null;
-  private remainingTokens: number | null = null;
-  private requestLimit: number | null = null;
-  private tokenLimit: number | null = null;
+  private readonly requests: Quota = { remaining: null, limit: null, resetAt: null };
+  private readonly tokens: Quota = { remaining: null, limit: null, resetAt: null };
 
   private onSlotAcquired?: (queueDepth: number) => void;
   private readonly onQuotaUpdated?: () => void;
@@ -134,41 +172,33 @@ export class SlotQueue {
    * Update rate limit state from parsed headers.
    */
   updateRateLimitState(parsed: ParsedRateLimitHeaders, isRateLimited = false): void {
-    if (parsed.remainingRequests !== undefined) {
-      this.remainingRequests = parsed.remainingRequests;
-    } else if (isRateLimited && parsed.resetAtRequests !== undefined) {
-      // A reset-only 429 describes unknown current quota, not the earlier positive count.
-      this.remainingRequests = null;
-    }
-    if (parsed.limitRequests !== undefined) {
-      this.requestLimit = parsed.limitRequests;
-    }
-    if (parsed.remainingTokens !== undefined) {
-      this.remainingTokens = parsed.remainingTokens;
-    } else if (isRateLimited && parsed.resetAtTokens !== undefined) {
-      this.remainingTokens = null;
-    }
-    if (parsed.limitTokens !== undefined) {
-      this.tokenLimit = parsed.limitTokens;
-    }
-    // A generic clock attached to a balance belongs to that budget. Keep the
-    // other budget's deadline when responses arrive in a different order.
     const genericReset =
       parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined
         ? parsed.resetAt
         : undefined;
-    if (parsed.resetAtRequests !== undefined) {
-      this.resetAtRequests = parsed.resetAtRequests;
-    } else if (parsed.remainingRequests !== undefined && genericReset !== undefined) {
-      this.resetAtRequests = genericReset;
-    }
-    if (parsed.resetAtTokens !== undefined) {
-      this.resetAtTokens = parsed.resetAtTokens;
-    } else if (parsed.remainingTokens !== undefined && genericReset !== undefined) {
-      this.resetAtTokens = genericReset;
-    }
-    if (genericReset !== undefined) {
-      this.resetAt = genericReset;
+    updateQuota(
+      this.requests,
+      parsed.remainingRequests,
+      parsed.limitRequests,
+      parsed.resetAtRequests,
+      genericReset,
+      isRateLimited,
+    );
+    updateQuota(
+      this.tokens,
+      parsed.remainingTokens,
+      parsed.limitTokens,
+      parsed.resetAtTokens,
+      genericReset,
+      isRateLimited,
+    );
+    // A reset already assigned to a balance must expire with that budget.
+    // Only a standalone reset can back a later, otherwise unqualified 429.
+    if (parsed.resetAt !== undefined) {
+      this.resetAt =
+        parsed.remainingRequests === undefined && parsed.remainingTokens === undefined
+          ? (genericReset ?? null)
+          : null;
     }
     this.onQuotaUpdated?.();
     if (isRateLimited) {
@@ -187,11 +217,11 @@ export class SlotQueue {
     // A reset-only 429 leaves exhaustion unknown, so preserve that explicit
     // deadline without treating a known-positive quota as exhausted.
     const unknownQuotaResets = [
-      this.remainingRequests === null ? this.resetAtRequests : null,
-      this.remainingTokens === null ? this.resetAtTokens : null,
+      this.requests.remaining === null ? this.requests.resetAt : null,
+      this.tokens.remaining === null ? this.tokens.resetAt : null,
     ].filter((resetAt): resetAt is number => resetAt !== null);
     const genericReset =
-      this.resetAtRequests === null && this.resetAtTokens === null ? this.resetAt : null;
+      this.requests.resetAt === null && this.tokens.resetAt === null ? this.resetAt : null;
     const selectedDeadline =
       selectedResetAt !== undefined && Number.isFinite(selectedResetAt)
         ? selectedResetAt
@@ -261,15 +291,12 @@ export class SlotQueue {
   }
 
   private clearExpiredQuotaState(now: number): void {
-    const requestResetAt = this.resetAtRequests ?? this.resetAt;
-    if (requestResetAt !== null && now >= requestResetAt) {
-      this.remainingRequests = null;
-      this.resetAtRequests = null;
-    }
-    const tokenResetAt = this.resetAtTokens ?? this.resetAt;
-    if (tokenResetAt !== null && now >= tokenResetAt) {
-      this.remainingTokens = null;
-      this.resetAtTokens = null;
+    for (const quota of [this.requests, this.tokens]) {
+      const resetAt = quota.resetAt ?? this.resetAt;
+      if (resetAt !== null && now >= resetAt) {
+        quota.remaining = null;
+        quota.resetAt = null;
+      }
     }
     if (this.resetAt !== null && now >= this.resetAt) {
       this.resetAt = null;
@@ -300,15 +327,9 @@ export class SlotQueue {
 
   private getQuotaResetTimes(): number[] {
     const resetTimes: number[] = [];
-    if (this.remainingRequests !== null && this.remainingRequests <= 0) {
-      const resetAt = this.resetAtRequests ?? this.resetAt;
-      if (resetAt) {
-        resetTimes.push(resetAt);
-      }
-    }
-    if (this.remainingTokens !== null && this.remainingTokens <= 0) {
-      const resetAt = this.resetAtTokens ?? this.resetAt;
-      if (resetAt) {
+    for (const quota of [this.requests, this.tokens]) {
+      const resetAt = quota.resetAt ?? this.resetAt;
+      if (quota.remaining !== null && quota.remaining <= 0 && resetAt !== null) {
         resetTimes.push(resetAt);
       }
     }
@@ -353,18 +374,10 @@ export class SlotQueue {
   getRemainingRatio(): { requests: number | null; tokens: number | null } {
     // A request-wide throttle blocks unknown budgets without erasing known quotas.
     const blocked = this.rateLimitedUntil !== null && this.rateLimitedUntil > Date.now();
-    let requestRatio: number | null = blocked && this.requestLimit ? 0 : null;
-    let tokenRatio: number | null = blocked && this.tokenLimit ? 0 : null;
-
-    if (this.remainingRequests !== null && this.requestLimit !== null && this.requestLimit > 0) {
-      requestRatio = this.remainingRequests / this.requestLimit;
-    }
-
-    if (this.remainingTokens !== null && this.tokenLimit !== null && this.tokenLimit > 0) {
-      tokenRatio = this.remainingTokens / this.tokenLimit;
-    }
-
-    return { requests: requestRatio, tokens: tokenRatio };
+    return {
+      requests: remainingRatio(this.requests, blocked),
+      tokens: remainingRatio(this.tokens, blocked),
+    };
   }
 
   /**

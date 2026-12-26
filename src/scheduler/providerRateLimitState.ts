@@ -13,10 +13,24 @@ import {
   WARNING_THRESHOLD,
 } from './adaptiveConcurrency';
 import { sleepWithAbort, throwIfAborted } from './cancellation';
-import { getQuotaResetAt, parseRateLimitHeaders } from './headerParser';
+import {
+  getQuotaResetAt,
+  type ParsedRateLimitHeaders,
+  parseRateLimitHeaders,
+} from './headerParser';
 import { DEFAULT_RETRY_POLICY, getRetryDelay, type RetryPolicy, shouldRetry } from './retryPolicy';
 import { SlotQueue } from './slotQueue';
 import { isRateLimitError, type RateLimitExecuteOptions } from './types';
+
+// A generic reset is an explicit backoff. A future per-budget reset stays
+// replaceable by fresh quota. Preserve elapsed deadlines to avoid a fallback.
+function getResponseBackoff(parsed: ParsedRateLimitHeaders, now: number): number | undefined {
+  if (parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined) {
+    return parsed.resetAt;
+  }
+  const resetAt = getQuotaResetAt(parsed);
+  return resetAt !== undefined && resetAt <= now ? resetAt : undefined;
+}
 
 export class RateLimitExhaustedError extends Error {
   constructor(
@@ -360,42 +374,37 @@ export class ProviderRateLimitState extends EventEmitter {
     isRateLimited: boolean,
     selectedResetAt?: number,
   ): number | undefined {
-    const parsed = parseRateLimitHeaders(headers, headerReceiptTimes.get(headers));
-    if (
-      !isRateLimited &&
-      selectedResetAt === undefined &&
-      parsed.resetAt !== undefined &&
-      Math.max(parsed.resetAt, parsed.resetAtRequests ?? 0, parsed.resetAtTokens ?? 0) <= Date.now()
-    ) {
-      // A slow body or coalesced subscriber can outlive the quota window.
-      return undefined;
-    }
-    // Preserve this response's explicit clock before queue processing can expire it.
-    // Old cached deadlines still use the conservative fallback when no new clock arrives.
-    const dimensionReset = getQuotaResetAt(parsed);
-    // A response-wide clock is an explicit backoff even if older quota clocks
-    // are cached. Future dimension clocks remain replaceable by fresh quota.
-    const observedResetAt =
-      parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined
-        ? parsed.resetAt
-        : dimensionReset !== undefined && dimensionReset <= Date.now()
-          ? dimensionReset
-          : undefined;
-    if (selectedResetAt !== undefined) {
-      const existingResetAt = this.slotQueue.getResetAt();
-      // A selected backoff must not shorten quota learned by a concurrent call.
-      // Fresh successful responses still replace quota through the normal path.
-      parsed.resetAt =
-        existingResetAt !== null && existingResetAt > Date.now()
-          ? Math.max(existingResetAt, selectedResetAt)
-          : selectedResetAt;
-      // Relative dimension clocks belong to the original wire response too. Replaying
-      // them after the transport already waited must not start a second reset window.
-      if (parsed.resetAtRequests !== undefined) {
-        parsed.resetAtRequests = parsed.resetAt;
+    const receivedAt = headerReceiptTimes.get(headers);
+    const parsed = parseRateLimitHeaders(headers, receivedAt);
+    const now = Date.now();
+    if (!isRateLimited && selectedResetAt === undefined && parsed.resetAt !== undefined) {
+      // A slow response can span one budget's reset but not the other's.
+      // Do not replace fresher balances with an expired observation.
+      if (Math.max(parsed.resetAt, parsed.resetAtRequests ?? 0, parsed.resetAtTokens ?? 0) <= now) {
+        return undefined;
       }
-      if (parsed.resetAtTokens !== undefined) {
-        parsed.resetAtTokens = parsed.resetAt;
+      if (parsed.resetAtRequests !== undefined && parsed.resetAtRequests <= now) {
+        delete parsed.remainingRequests;
+        delete parsed.limitRequests;
+        delete parsed.resetAtRequests;
+      }
+      if (parsed.resetAtTokens !== undefined && parsed.resetAtTokens <= now) {
+        delete parsed.remainingTokens;
+        delete parsed.limitTokens;
+        delete parsed.resetAtTokens;
+      }
+    }
+    // The selected wait applies to the whole response. The queue enforces it
+    // separately from each budget's own receipt-anchored clock.
+    if (selectedResetAt !== undefined && Number.isFinite(selectedResetAt)) {
+      parsed.resetAt = selectedResetAt;
+      // Without the original receipt time, a late observer may have reparsed
+      // a relative delay. It cannot extend the transport's absolute deadline.
+      if (receivedAt === undefined && parsed.resetAtRequests !== undefined) {
+        parsed.resetAtRequests = Math.min(parsed.resetAtRequests, selectedResetAt);
+      }
+      if (receivedAt === undefined && parsed.resetAtTokens !== undefined) {
+        parsed.resetAtTokens = Math.min(parsed.resetAtTokens, selectedResetAt);
       }
     }
 
@@ -422,7 +431,7 @@ export class ProviderRateLimitState extends EventEmitter {
       this.slotQueue.markRateLimited(parsed.retryAfterMs);
     }
 
-    return isRateLimited ? observedResetAt : undefined;
+    return isRateLimited ? getResponseBackoff(parsed, now) : undefined;
   }
 
   private applyProactiveThrottling(): void {
