@@ -105,7 +105,6 @@ interface CrescendoMetadata extends BaseRedteamMetadata {
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
   traceSnapshots?: Record<string, unknown>[];
-  transformDisplayVars?: Record<string, string>;
 }
 
 /**
