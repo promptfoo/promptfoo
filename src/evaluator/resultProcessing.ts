@@ -9,6 +9,7 @@ import {
   GRADING_PROVIDER_TYPE_KEYS,
   isProviderTypeMap,
   providerDeclarations,
+  publicCatalogReferences,
 } from '../util/gradingProvider';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -275,6 +276,10 @@ export function sanitizeProvider(
 ): ProviderOptions {
   try {
     if (isApiProvider(provider)) {
+      const publicReference = publicCatalogReferences.get(provider);
+      if (publicReference) {
+        return publicReference();
+      }
       return {
         id: provider.id(),
         label: provider.label,
@@ -361,6 +366,10 @@ function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, rol
 /** Snapshot live provider references without retaining runtime client state. */
 export function toSerializableProviderRef(provider: unknown, replayRole?: ReplayRole): unknown {
   if (isApiProvider(provider)) {
+    const publicReference = publicCatalogReferences.get(provider);
+    if (publicReference) {
+      return publicReference();
+    }
     const saved = {
       ...sanitizeProvider(provider),
       ...sanitizeObject(

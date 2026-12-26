@@ -10,7 +10,7 @@ import {
   isCloudProvider,
   validateLinkedTargetId,
 } from '../util/cloud';
-import { providerDeclarations } from '../util/gradingProvider';
+import { providerDeclarations, publicCatalogReferences } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -18,6 +18,7 @@ import {
   loadProviderConfigsFromFile,
   normalizeProviderRef,
   readProviderConfigFile,
+  UI_CATALOG_PROVIDER_PREFIX,
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
 import {
@@ -29,14 +30,19 @@ import {
 } from '../util/sanitizer';
 import { getProviderEnvLayers, resolveProviderEnv } from './env';
 import { getProviderFactories, mergeProviderEnv } from './registry';
+import { shouldBustProviderCache } from './shared';
+import { hasWebSearchCapability } from './webSearchUtils';
 
 import type { EnvOverrides } from '../types/env';
 import type { LoadApiProviderContext, TestSuiteConfig } from '../types/index';
 import type {
+  ApiModerationProvider,
   ApiProvider,
+  ApiSimilarityProvider,
   ProviderConfig,
   ProviderFunction,
   ProviderOptions,
+  ProviderResponse,
   ProvidersConfig,
 } from '../types/providers';
 
@@ -191,12 +197,165 @@ function resolveReplayCredentials(
   return overrides === options.env ? options : { ...options, env: overrides };
 }
 
+async function createUiCatalogProvider(
+  reference: string,
+  promptSelectors?: string[],
+): Promise<ApiProvider> {
+  const { getUiCatalogProvider, redactCatalogError } = await import('../util/config/uiProviders');
+  const selected = getUiCatalogProvider(reference);
+  if (!selected?.id) {
+    throw new Error('Unknown configured provider. Select it again from the provider catalog.');
+  }
+  // The selected configuration, including its environment and endpoint, belongs to the server.
+  const providerId = selected.id;
+  const basePath = process.cwd();
+  const inCatalogScope = <T>(invoke: () => T): T =>
+    cliState.withEnvFileOverrides(undefined, () =>
+      cliState.withBasePath(basePath, () => cliState.withEnv(selected.env ?? {}, invoke)),
+    );
+  const provider = await inCatalogScope(() =>
+    loadApiProvider(providerId, { options: selected, basePath, env: {} }),
+  ).catch(() => {
+    throw new Error('Could not initialize the selected provider catalog entry.');
+  });
+  async function callWithCatalogEnv<T extends ProviderResponse>(
+    invoke: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T | ProviderResponse> {
+    try {
+      const result = await inCatalogScope(invoke);
+      if (result.error) {
+        return redactCatalogError(result);
+      }
+      // A server-side response transform may intentionally omit fields from the raw envelope.
+      if ('raw' in result) {
+        const publicResult = { ...result };
+        delete publicResult.raw;
+        return publicResult;
+      }
+      return result;
+    } catch (error) {
+      signal?.throwIfAborted();
+      return redactCatalogError({}, error instanceof Error ? error : undefined);
+    }
+  }
+
+  const embed = provider.callEmbeddingApi?.bind(provider);
+  const classify = provider.callClassificationApi?.bind(provider);
+  const similarity = (provider as Partial<ApiSimilarityProvider>).callSimilarityApi?.bind(provider);
+  const moderate = (provider as Partial<ApiModerationProvider>).callModerationApi?.bind(provider);
+  const rawRetries: unknown = provider.config?.maxRetries;
+  const maxRetries =
+    typeof rawRetries === 'string' && /^\d+$/.test(rawRetries.trim())
+      ? Number(rawRetries)
+      : rawRetries;
+  const publicReference = (): ProviderOptions => ({
+    id: reference,
+    label: selected.label,
+    ...(promptSelectors && { prompts: [...promptSelectors] }),
+  });
+  const wrapper: ApiProvider = {
+    id: () => reference,
+    toJSON: publicReference,
+    ...(typeof maxRetries === 'number' &&
+      Number.isSafeInteger(maxRetries) &&
+      maxRetries >= 0 && {
+        config: { maxRetries },
+      }),
+    label: selected.label,
+    prompts: promptSelectors ?? provider.prompts,
+    transform: provider.transform,
+    delay: provider.delay,
+    handlesOwnDelay: provider.handlesOwnDelay,
+    handlesOwnRetries: provider.handlesOwnRetries,
+    requiresSerialExecution:
+      provider.id() === 'browser-provider' && provider.config?.persistSession === true,
+    supportsEmbeddingCancellation: provider.supportsEmbeddingCancellation,
+    ...(embed && {
+      callEmbeddingApi: (...args: Parameters<typeof embed>) =>
+        callWithCatalogEnv(() => embed(...args)),
+    }),
+    ...(classify && {
+      callClassificationApi: (...args: Parameters<typeof classify>) =>
+        callWithCatalogEnv(() => classify(...args), args[1]?.abortSignal),
+    }),
+    ...(similarity && {
+      callSimilarityApi: (...args: Parameters<typeof similarity>) =>
+        callWithCatalogEnv(() => similarity(...args)),
+    }),
+    ...(moderate && {
+      callModerationApi: (...args: Parameters<typeof moderate>) =>
+        callWithCatalogEnv(() => moderate(...args), args[3]?.abortSignal),
+    }),
+    inputs: provider.inputs,
+    getSessionId: provider.getSessionId?.bind(provider),
+    getAudioInputFormat: provider.getAudioInputFormat?.bind(provider),
+    getImageInputFormat: provider.getImageInputFormat?.bind(provider),
+    hasWebSearchCapability: () => hasWebSearchCapability(provider),
+    cleanup: provider.cleanup?.bind(provider),
+    cleanupAfterEvaluation: provider.cleanupAfterEvaluation?.bind(provider),
+    callApi(prompt, ctx, options) {
+      const callContext = ctx && {
+        ...ctx,
+        bustCache: shouldBustProviderCache(ctx),
+        debug: false,
+        prompt: { ...ctx.prompt, config: undefined },
+      };
+      return callWithCatalogEnv(async () => {
+        const protectedOptions = { ...options, protectCatalogCredentials: true };
+        if (!provider.config?.copy_working_dir) {
+          return provider.callApi(prompt, callContext, protectedOptions);
+        }
+        // Create the copy privately. Neither the source directory nor its selection
+        // may come from the browser's row overrides or template variables.
+        const { createAgentWorkspaceForConfig } = await import('./agentWorkspace');
+        const { copy_working_dir, working_dir } = provider.config;
+        if (typeof working_dir !== 'string' || /\{[{%]/.test(working_dir)) {
+          throw new Error('Catalog workspaces require a fixed directory.');
+        }
+        const workspace = await createAgentWorkspaceForConfig(
+          { copy_working_dir, working_dir },
+          {},
+          options?.abortSignal,
+        );
+        if (!workspace) {
+          throw new Error('Catalog workspace unavailable.');
+        }
+        try {
+          return await provider.callApi(
+            prompt,
+            {
+              vars: {},
+              ...callContext,
+              prompt: {
+                raw: prompt,
+                label: prompt,
+                ...callContext?.prompt,
+                config: { working_dir: workspace.dir },
+              },
+            },
+            protectedOptions,
+          );
+        } finally {
+          await workspace.remove();
+        }
+      }, options?.abortSignal);
+    },
+  };
+  publicCatalogReferences.set(wrapper, publicReference);
+  return wrapper;
+}
+
 async function createApiProvider(
   providerPath: string,
   context: LoadApiProviderContext,
   completeTemplateEnv?: EnvOverrides,
   callerEnv?: EnvOverrides,
 ): Promise<ApiProvider> {
+  if (providerPath.startsWith(UI_CATALOG_PROVIDER_PREFIX)) {
+    return createUiCatalogProvider(providerPath, context.options?.prompts);
+  }
+
   const { basePath, env } = context;
   const options = resolveReplayCredentials(context.options, env);
 

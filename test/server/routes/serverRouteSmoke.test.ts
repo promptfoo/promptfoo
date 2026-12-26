@@ -114,6 +114,7 @@ const smokeCases: SmokeCase[] = [
   ['get', '/api/model-audit/scans/latest', 404],
   ['get', '/api/model-audit/scans/{id}', 404, { path: '/api/model-audit/scans/scan-1' }],
   ['delete', '/api/model-audit/scans/{id}', 404, { path: '/api/model-audit/scans/scan-1' }],
+  ['get', '/api/providers', 200],
   ['get', '/api/providers/config-status', 200],
   ['post', '/api/providers/test', 400, { body: {} }],
   ['post', '/api/providers/discover', 400, { body: {} }],

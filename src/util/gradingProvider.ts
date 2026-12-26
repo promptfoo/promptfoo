@@ -1,4 +1,9 @@
-import { type ApiProvider, isApiProvider, type ProviderTypeMap } from '../types/providers';
+import {
+  type ApiProvider,
+  isApiProvider,
+  type ProviderOptions,
+  type ProviderTypeMap,
+} from '../types/providers';
 
 // The adapter path comes first, followed by the other names declared for this instance.
 export const providerDeclarations = new WeakMap<
@@ -10,6 +15,9 @@ export const providerDeclarations = new WeakMap<
     scopedApiKey?: string;
   }
 >();
+
+// Only registered catalog wrappers may substitute a public reference for their runtime settings.
+export const publicCatalogReferences = new WeakMap<ApiProvider, () => ProviderOptions>();
 
 type ProviderTypeValue = NonNullable<ProviderTypeMap[keyof ProviderTypeMap]>;
 

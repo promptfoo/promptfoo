@@ -15,6 +15,28 @@ import type {
 
 export { getCallerAbortError };
 
+export function checkCatalogOrigin(
+  configuredUrl: string,
+  renderedUrl: string,
+  protect?: boolean,
+  headers?: Record<string, string>,
+): void {
+  if (!protect) {
+    return;
+  }
+  const configured = URL.parse(configuredUrl);
+  if (
+    !configured ||
+    !['http:', 'https:', 'ws:', 'wss:'].includes(configured.protocol) ||
+    configured.origin !== URL.parse(renderedUrl)?.origin ||
+    Object.entries(headers ?? {}).some(
+      ([name, value]) => name.toLowerCase() === 'host' && value.toLowerCase() !== configured.host,
+    )
+  ) {
+    throw new Error('Catalog requests require a fixed origin and matching Host header.');
+  }
+}
+
 /** An explicit bustCache setting takes precedence over the legacy debug fallback. */
 export function shouldBustProviderCache(
   context?: Pick<CallApiContextParams, 'bustCache' | 'debug'>,
