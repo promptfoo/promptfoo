@@ -20,7 +20,7 @@ import { buildIsolatedAnthropicClientOptions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { hasHeaderOverride } from './openai/index';
+import { hasHeaderOverride, OPENAI_ORGANIZATION_HEADER } from './openai/index';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
 import type { EnvOverrides } from '../types/env';
@@ -369,6 +369,19 @@ export class CloudflareGatewayOpenAiProvider extends OpenAiChatCompletionProvide
       hasApiKey: !!providerOptions.config?.apiKey,
       hasCfAigToken: !!cfAigToken,
     });
+  }
+
+  override getRequestOrganization(
+    customHeaders?: Record<string, string>,
+    config?: OpenAiCompletionOptions,
+  ): string | undefined {
+    if (this.underlyingProvider === 'openai') {
+      if (hasHeaderOverride(customHeaders, OPENAI_ORGANIZATION_HEADER)) {
+        return undefined;
+      }
+      return this.getOrganization(config);
+    }
+    return super.getRequestOrganization(customHeaders, config);
   }
 
   override getOpenAiRequestHeaders(
