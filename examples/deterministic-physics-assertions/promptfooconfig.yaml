@@ -37,7 +37,7 @@ tests:
       - type: not-python
         value: file://assertions/physics_bounds.py
 
-  - description: 'Infinity should fail validation'
+  - description: 'The string Infinity is not a number'
     vars:
       prompt: '{"tool":"validate_measurements","args":{"distance_m":"Infinity"}}'
     assert:
@@ -50,7 +50,8 @@ tests:
     assert:
       - type: not-python
         value: file://assertions/physics_bounds.py
-  - description: 'NaN should fail validation'
+
+  - description: 'The string NaN is not a number'
     vars:
       prompt: '{"tool":"validate_measurements","args":{"distance_m":"NaN"}}'
     assert:

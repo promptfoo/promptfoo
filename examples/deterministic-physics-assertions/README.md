@@ -44,9 +44,14 @@ npx promptfoo@latest init --example deterministic-physics-assertions
 Navigate into the generated directory and run:
 
 ```bash
+cd deterministic-physics-assertions
 npm install
 npx promptfoo@latest eval
 ```
+
+JSON cannot represent non-finite numbers. The MCP cases use the strings
+`"NaN"` and `"Infinity"` to check type validation. Run
+`python -m unittest discover -s assertions` to test non-finite floats directly.
 
 ## Ruleset versioning
 
