@@ -59,12 +59,14 @@ and near-miss routing prompts, following `site/docs/guides/test-agent-skills.md`
 ## Live skill routing and eval setup
 
 Start with five eval setup and routing cases. From the repo root, use an
-approved `OPENAI_API_KEY` or `CODEX_API_KEY` with access to the configured
-model. This eval sends synthetic project and skill content to the model. Codex
-runs read-only in a temporary project with a fresh home. Copy only the
-project and current skills. Keep grading criteria and exports outside it.
+approved `OPENAI_API_KEY` or `CODEX_API_KEY`. Set `SKILL_EVAL_MODEL` to a
+Codex model your key can access and keep it fixed across comparisons. This
+eval sends synthetic project and skill content to the model. Codex runs
+read-only in a temporary project with a fresh home. Copy only the project
+and current skills. Keep grading criteria and exports outside it.
 
 ```bash
+export SKILL_EVAL_MODEL="${SKILL_EVAL_MODEL:?Choose a Codex model for all suites}"
 export SKILL_EVAL_DIR="$(mktemp -d)"
 fixtures=test/fixtures/agent-skills
 cp -R "$fixtures/enterprise-targets-discovery/project" "$SKILL_EVAL_DIR/project"

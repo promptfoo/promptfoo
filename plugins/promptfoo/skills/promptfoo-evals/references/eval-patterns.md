@@ -184,12 +184,12 @@ npx promptfoo eval -c promptfooconfig.yaml -o "$result_dir/results.json" --no-ca
 node -e '
   const { stats, results } = require(process.argv[1]).results
   const n = Number(process.argv[2])
+  const valid = grade => grade?.pass === true && !grade.metadata?.gradingIncomplete &&
+    !grade.metadata?.graderError && grade.metadata?.assertionSet?.weight !== 0
   const passed = row => {
     const checks = row.gradingResult?.componentResults
-    return row.success === true && row.gradingResult?.pass === true &&
-      checks?.some(c => c.assertion?.type && c.assertion.weight !== 0) &&
-      checks.every(c => c.pass === true && !c.metadata?.gradingIncomplete &&
-        !c.metadata?.graderError && c.metadata?.assertionSet?.weight !== 0)
+    return row.success === true && valid(row.gradingResult) && checks?.every(valid) &&
+      checks.some(c => c.assertion?.type && c.assertion.weight !== 0)
   }
   if (!(n > 0) || results.length !== n || stats.successes !== n ||
       stats.failures !== 0 || stats.errors !== 0 || !results.every(passed))

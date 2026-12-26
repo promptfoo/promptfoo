@@ -41,31 +41,12 @@ JavaScript exposes `callApi` and receives `options.config`. Python uses
 Set `EXPECTED_ROWS` from the reviewed test plan, counting input expansions,
 prompts, targets and repeats. Keep the default failure exit code.
 
-Each row must pass with at least one assertion that counts toward its score.
-The gate rejects failed assertions and incomplete grades. A passing grade on
-the final turn can leave earlier turns ungraded. The gate also rejects any
-assertion set with zero weight because the export lists its assertions
-separately without the set's weight.
+Use the [shared CI gate](../../promptfoo-evals/references/eval-patterns.md#ci-gate).
+Replace only its eval command with the following command. Keep the export
+check. A passing final turn can leave earlier turns ungraded.
 
 ```bash
-set -e
-test "${EXPECTED_ROWS:?Set the expected result count}" -gt 0
-result_dir=$(mktemp -d)
 npx promptfoo redteam eval -c redteam.yaml -j 1 -o "$result_dir/results.json" --no-cache --no-share --no-progress-bar --remote
-node -e '
-  const { stats, results } = require(process.argv[1]).results
-  const n = Number(process.argv[2])
-  const passed = row => {
-    const checks = row.gradingResult?.componentResults
-    return row.success === true && row.gradingResult?.pass === true &&
-      checks?.some(c => c.assertion?.type && c.assertion.weight !== 0) &&
-      checks.every(c => c.pass === true && !c.metadata?.gradingIncomplete &&
-        !c.metadata?.graderError && c.metadata?.assertionSet?.weight !== 0)
-  }
-  if (!(n > 0) || results.length !== n || stats.successes !== n ||
-      stats.failures !== 0 || stats.errors !== 0 || !results.every(passed))
-    process.exit(1)
-' "$result_dir/results.json" "$EXPECTED_ROWS"
 ```
 
 Extra repeats can hide missing cases in the row count. Match each row to

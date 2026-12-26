@@ -81,9 +81,7 @@ codex mcp login promptfoo-enterprise --scopes openid,offline_access
 ```
 
 Use only the client ID and scopes supplied by the deployment. Promptfoo CLI
-login and browser cookies do not authenticate this MCP connection. Current
-deployments reuse the Promptfoo FusionAuth application and registration.
-Users need no additional account or custom OAuth scope.
+login and browser cookies do not authenticate this MCP connection.
 
 ## Troubleshooting
 

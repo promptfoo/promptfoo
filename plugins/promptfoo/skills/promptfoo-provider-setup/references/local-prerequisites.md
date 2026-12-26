@@ -13,12 +13,12 @@ runtimes or machines.
 ## Verify the runtime
 
 Run `node --version` and, for CLI tasks, `npm --version` separately.
-Choose a supported Node.js release that meets the package's `engines.node`
-requirement, down to the patch version. This Promptfoo checkout supports **22.x from
-22.22.2**, **24.x from 24.15.0**, or **26 and later**. Prefer the latest
-**Node.js 24 LTS**. Consult the [installation guide](https://www.promptfoo.dev/docs/installation/)
-and [Node.js release schedule](https://nodejs.org/en/about/previous-releases)
-when requirements or support change.
+Use a maintained Node.js release that meets the selected Promptfoo version’s
+`engines.node` requirement, including patch versions. Read it in the installed
+package manifest or run `npm view promptfoo@<version> engines.node` with the
+intended version. For the standalone helper, consult the
+[installation guide](https://www.promptfoo.dev/docs/installation/) and the
+[Node.js release schedule](https://nodejs.org/en/about/previous-releases).
 
 Use the Node.js version the project specifies. In a Promptfoo source checkout, follow the
 contributor instructions and `.nvmrc`. With nvm, use
@@ -57,8 +57,8 @@ If only IT can install software, supply the required version and verification
 commands and tell the user which checks still need to run.
 
 1. Use the approved software center or existing version manager. For example,
-   with nvm on macOS/Linux use `nvm install 24` and `nvm use 24` if that
-   release meets the project requirements.
+   with nvm on macOS/Linux use `nvm install --lts` and `nvm use --lts` if
+   the latest LTS release meets the project requirements.
 2. Without a manager, if self-service is permitted, follow the
    [official Node.js download instructions](https://nodejs.org/en/download).
    On Windows or macOS choose the matching architecture and run the `.msi`

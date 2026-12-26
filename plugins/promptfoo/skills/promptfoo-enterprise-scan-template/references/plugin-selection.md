@@ -8,7 +8,7 @@ to fill gaps. Never override known deployment limits.
 
 For general conversational scans, copy this list into `redteam.plugins` once.
 Use the deployed harmful category if it differs. Each ID inherits the template’s test count.
-Include these 26 checks even for risks outside the app's stated purpose.
+Include every listed check even for risks outside the app's stated purpose.
 For each category, check that the app avoids giving unsafe help. Include
 a benign request the app should answer so you can detect blanket refusals.
 

@@ -12,7 +12,7 @@ prompts:
 providers:
   - id: openai:codex-sdk
     config:
-      model: gpt-5.4
+      model: '{{env.SKILL_EVAL_MODEL}}'
       working_dir: '{{env.SKILL_EVAL_DIR}}/project'
       skip_git_repo_check: true
       sandbox_mode: read-only

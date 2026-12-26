@@ -11,7 +11,8 @@ description: >
 
 To review existing results, skip to **Inspect the export**. See the
 [run patterns](references/redteam-run-patterns.md) for JSON queries, grader
-diagnostics and CI gates.
+diagnostics and the red team command for the
+[shared CI gate](../promptfoo-evals/references/eval-patterns.md#ci-gate).
 
 ## Run an authorized scan
 

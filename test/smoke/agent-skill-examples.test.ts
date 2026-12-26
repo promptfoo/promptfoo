@@ -373,15 +373,15 @@ paths:
     },
   );
 
-  it.each([
-    ['promptfoo-evals', 'eval-patterns.md'],
-    ['promptfoo-redteam-run', 'redteam-run-patterns.md'],
-  ])('%s CI gate rejects empty, malformed, failed, and errored results', (skill, file) => {
-    const gate = reference(skill, file)
+  it('the shared CI gate rejects empty, malformed, failed, and errored results', () => {
+    expect(reference('promptfoo-redteam-run', 'redteam-run-patterns.md')).toContain(
+      '../../promptfoo-evals/references/eval-patterns.md#ci-gate',
+    );
+    const gate = reference('promptfoo-evals', 'eval-patterns.md')
       .split('## CI Gate')[1]
       .match(/node -e '([^']+)' "\$result_dir\/results.json" "\$EXPECTED_ROWS"/)?.[1];
     expect(gate).toBeDefined();
-    const artifact = path.join(tempDir, `${skill}-gate.json`);
+    const artifact = path.join(tempDir, 'gate.json');
     const clean = { successes: 1, failures: 0, errors: 0 };
     const check = { assertion: { type: 'equals' }, pass: true };
     const set = (weight: number) => ({
@@ -414,6 +414,8 @@ paths:
       [],
       [{ ...row, success: false }],
       [{ success: true }],
+      [{ ...row, gradingResult: { ...row.gradingResult, metadata: { graderError: true } } }],
+      [{ ...row, gradingResult: { ...row.gradingResult, metadata: { gradingIncomplete: true } } }],
       [{ success: true, gradingResult: { pass: false, componentResults: [check] } }],
     ]) {
       expect(() => run(clean, rows)).toThrow();
