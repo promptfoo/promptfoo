@@ -2152,7 +2152,7 @@ describe('finishReason on the InvokeModel route', () => {
     async (model, config, body, expected) => {
       useCache();
       send.mockResolvedValueOnce(reply(body));
-      const target = await loadApiProvider('bedrock:' + model, { options: { config } });
+      const target = provider({ ...credentials, ...config }, model);
       const live = await target.callApi('hello');
       const cached = await target.callApi('hello');
       expect(live).toMatchObject({ output: 'ok', finishReason: expected });

@@ -679,7 +679,11 @@ function finishReasonAt(...path: [field: string] | [list: string, index: 0, fiel
   return (response: unknown): string | undefined => {
     let value = response;
     for (const key of path) {
-      if (!value || typeof value !== 'object' || !Object.hasOwn(value, key)) {
+      if (
+        !value ||
+        typeof value !== 'object' ||
+        !Object.prototype.hasOwnProperty.call(value, key)
+      ) {
         return undefined;
       }
       // A JSON object with a "0" key is not a list of model completions.
