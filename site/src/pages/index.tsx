@@ -358,7 +358,7 @@ function InvoiceExample() {
             <ol>
               <li>
                 Download{' '}
-                <a href={`/examples/${INVOICE_EVAL}`} download={INVOICE_EVAL}>
+                <a href="/examples/invoice-access.yaml" download={INVOICE_EVAL}>
                   {INVOICE_EVAL}
                 </a>
                 .
