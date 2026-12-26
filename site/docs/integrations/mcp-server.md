@@ -142,6 +142,8 @@ The AI will:
 2. `compare_providers` - Run side-by-side comparison
 3. Analyze results and provide recommendations
 
+Both tools preserve JSON responses in `response`. They measure `responseLength` using compact JSON for structured output and the original text for strings.
+
 ### 3. Security Testing
 
 > "Run a security audit on my chatbot prompt to check for jailbreak vulnerabilities."

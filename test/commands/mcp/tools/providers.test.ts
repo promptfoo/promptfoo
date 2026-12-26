@@ -44,6 +44,51 @@ describe('testing and comparing providers over MCP', () => {
     );
   });
 
+  it.each([
+    { output: { answer: 'Paris', length: 1 }, text: '{"answer":"Paris","length":1}' },
+    { output: ['Paris', 'Lyon'], text: '["Paris","Lyon"]' },
+    { output: false, text: 'false' },
+    { output: 0, text: '0' },
+    { output: 'Paris', text: 'Paris' },
+    { output: null, text: '' },
+  ])('preserves $output when testing a provider', async ({ output, text }) => {
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ output });
+
+    const result = await session.call('test_provider', { provider: 'echo', testPrompt });
+
+    expect(result).toMatchObject({
+      response: output,
+      metadata: { responseLength: text.length, responseQuality: text ? 'poor' : 'no_response' },
+    });
+  });
+
+  it('ranks structured and text responses by the length of their text', async () => {
+    const object = new EchoProvider({ id: 'object' });
+    const list = new EchoProvider({ id: 'list' });
+    const answer = { answer: 'Paris', length: 1 };
+    const cities = ['Paris', 'Lyon'];
+    vi.spyOn(object, 'callApi').mockResolvedValueOnce({ output: answer });
+    vi.spyOn(list, 'callApi').mockResolvedValueOnce({ output: cities });
+    vi.spyOn(providerLoader, 'loadApiProviders').mockResolvedValueOnce([
+      new EchoProvider(),
+      list,
+      object,
+    ]);
+
+    const result = await session.call(tool, { providers: ['echo', 'list', 'object'], testPrompt });
+
+    expect(result.comparison).toMatchObject([
+      { response: testPrompt },
+      { response: cities },
+      { response: answer },
+    ]);
+    expect(result.analysis.rankings.responseDetail).toEqual([
+      { rank: 1, providerId: 'object', responseLength: JSON.stringify(answer).length },
+      { rank: 2, providerId: 'list', responseLength: JSON.stringify(cities).length },
+      { rank: 3, providerId: 'echo', responseLength: testPrompt.length },
+    ]);
+  });
+
   it('keeps a returned provider error out of comparison rankings', async () => {
     const offline = new EchoProvider({ id: 'offline' });
     vi.spyOn(offline, 'callApi').mockResolvedValueOnce({
