@@ -1,6 +1,7 @@
 import base64
 import importlib.machinery
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ WRAPPER_DIR = Path(__file__).resolve().parent
 
 
 class TestModuleLoading(unittest.TestCase):
-    def run_script(self, script, mode):
+    def run_script(self, script, mode, env=None):
         request = Path(script.parent, "request.json")
         if mode == "one-shot":
             output = Path(script.parent, "output.json")
@@ -26,6 +27,7 @@ class TestModuleLoading(unittest.TestCase):
                     str(output),
                 ],
                 check=True,
+                env=env,
                 capture_output=True,
                 timeout=15,
             )
@@ -47,6 +49,7 @@ class TestModuleLoading(unittest.TestCase):
                 input=f"CALL_FILE|{file_id}\nSHUTDOWN\n",
                 text=True,
                 check=True,
+                env=env,
                 capture_output=True,
                 timeout=15,
             )
@@ -140,6 +143,83 @@ import provider
 
 def call_api(prompt):
     return {"output": prompt, "same_module": provider.call_api is call_api}
+""",
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    self.run_script(script, mode)["data"],
+                    {"output": "hello", "same_module": True},
+                )
+
+    def test_meta_path_package_takes_precedence(self):
+        for mode in ("one-shot", "persistent"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory)
+                package = directory / "redirected"
+                package.mkdir()
+                (package / "__init__.py").write_text("", encoding="utf-8")
+                (package / "client.py").write_text(
+                    'def respond(prompt):\n    return "redirected: " + prompt\n',
+                    encoding="utf-8",
+                )
+                (directory / "sitecustomize.py").write_text(
+                    """
+import importlib.util
+import sys
+from pathlib import Path
+
+class RedirectFinder:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "provider":
+            return importlib.util.spec_from_file_location(
+                fullname, Path(__file__).parent / "redirected" / "__init__.py"
+            )
+        return None
+
+sys.meta_path.insert(0, RedirectFinder())
+""",
+                    encoding="utf-8",
+                )
+                script = directory / "provider.py"
+                script.write_text(
+                    """
+import importlib
+from provider.client import respond
+
+def call_api(prompt):
+    return {
+        "output": respond(prompt),
+        "same_module": importlib.import_module(__name__).call_api is call_api,
+    }
+""",
+                    encoding="utf-8",
+                )
+                env = dict(os.environ, PYTHONPATH=str(directory))
+                self.assertEqual(
+                    self.run_script(script, mode, env)["data"],
+                    {"output": "redirected: hello", "same_module": True},
+                )
+
+    def test_dotted_filename_does_not_import_parent_package(self):
+        for mode in ("one-shot", "persistent"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                directory = Path(directory)
+                package = directory / "example"
+                package.mkdir()
+                (package / "__init__.py").write_text(
+                    'raise RuntimeError("parent must not be imported")\n',
+                    encoding="utf-8",
+                )
+                script = directory / "example.provider.py"
+                script.write_text(
+                    """
+import importlib
+
+def call_api(prompt):
+    return {
+        "output": prompt,
+        "same_module": importlib.import_module(__name__).call_api is call_api,
+    }
 """,
                     encoding="utf-8",
                 )
