@@ -6,6 +6,7 @@ import { isResponseHeadersObserverErrorResponse } from '../util/fetch/responseHe
 import {
   hasHttp429Status,
   isHttpRateLimitError,
+  isPaymentRequiredError,
   isPaymentRequiredErrorMessage,
 } from '../util/fetch/errors';
 
@@ -34,29 +35,15 @@ export interface RateLimitExecuteOptions<T> {
   canRetry?: () => boolean;
 }
 
-function hasHttp402ErrorStatus(error: Error | undefined): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  return (
-    ('status' in error && error.status === 402) ||
-    ('statusCode' in error && error.statusCode === 402)
-  );
-}
-
-function isRateLimitMessage(message = ''): boolean {
-  const lower = message.toLowerCase();
+function isRateLimitMessage(message: string | undefined): boolean {
+  const lower = message?.toLowerCase() ?? '';
   return (
     hasHttp429Status(lower) || lower.includes('rate limit') || lower.includes('too many requests')
   );
 }
 
 export function isRateLimitError(error: Error | undefined): boolean {
-  return (
-    !hasHttp402ErrorStatus(error) &&
-    !isPaymentRequiredErrorMessage(error?.message) &&
-    isRateLimitMessage(error?.message)
-  );
+  return !isPaymentRequiredError(error) && isRateLimitMessage(error?.message);
 }
 
 /**
@@ -84,7 +71,7 @@ export function isProviderResponseRateLimited(
     result?.metadata?.rateLimitRetryable === false ||
     result?.metadata?.rateLimitKind === 'quota' ||
     result?.metadata?.http?.status === 402 ||
-    hasHttp402ErrorStatus(error)
+    isPaymentRequiredError(error)
   ) {
     return false;
   }
@@ -105,10 +92,7 @@ export function isProviderResponseRateLimited(
   if (responseError?.includes('Quota exceeded:') || isPaymentRequiredErrorMessage(responseError)) {
     return false;
   }
-  if (
-    error?.message?.includes('Quota exceeded:') ||
-    isPaymentRequiredErrorMessage(error?.message)
-  ) {
+  if (error?.message?.includes('Quota exceeded:')) {
     return false;
   }
 

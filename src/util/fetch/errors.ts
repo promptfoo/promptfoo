@@ -255,6 +255,17 @@ export function isPaymentRequiredErrorMessage(message = ''): boolean {
   );
 }
 
+export function isPaymentRequiredError(error: Error | undefined): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  return (
+    ('status' in error && error.status === 402) ||
+    ('statusCode' in error && error.statusCode === 402) ||
+    isPaymentRequiredErrorMessage(error.message)
+  );
+}
+
 export function isRateLimitOrQuotaMessage(errorMessage: string): boolean {
   const lower = errorMessage.toLowerCase();
   return (

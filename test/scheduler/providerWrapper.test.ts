@@ -130,6 +130,20 @@ async function expectAttempts(failure: Error | ProviderResponse, attempts = 1) {
   expect(request).toHaveBeenCalledTimes(attempts);
 }
 
+it('skips transient retries when billing errors mention network rate limits', async () => {
+  vi.useFakeTimers();
+  await expectAttempts(
+    Object.assign(new Error('Upgrade for higher network rate limits.'), { status: 402 }),
+  );
+  await expectAttempts(new Error('HTTP 402 Payment Required: higher network rate limits.'));
+  expect(Object.values(registry.getMetrics())).toMatchObject([{ rateLimitHits: 0 }]);
+});
+
+it('preserves a provider failure with a null diagnostic', async () => {
+  vi.useFakeTimers();
+  await expectAttempts(Object.assign(new Error('missing diagnostic'), { message: null }));
+});
+
 it('preserves unrelated failures without throttling the provider', async () => {
   vi.useFakeTimers();
   await expectAttempts(Object.assign(new Error('missing diagnostic'), { message: undefined }));
