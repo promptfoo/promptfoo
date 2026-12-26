@@ -24,9 +24,9 @@ import { displayNameOverrides } from '@promptfoo/redteam/constants/metadata';
 import { formatPolicyIdentifierAsMetric } from '@promptfoo/redteam/plugins/policy/utils';
 import invariant from '@promptfoo/util/invariant';
 import { BarChart, Copy, Edit, Eye, Play, Settings, Share, Trash2, X } from 'lucide-react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { useDebouncedCallback } from 'use-debounce';
-import { ColumnSelector } from './ColumnSelector';
+import { type ColumnData, ColumnSelector } from './ColumnSelector';
 import CompareEvalMenuItem from './CompareEvalMenuItem';
 import ConfigModal from './ConfigModal';
 import { ConfirmEvalNameDialog } from './ConfirmEvalNameDialog';
@@ -37,14 +37,14 @@ import { FilterChips } from './FilterChips';
 import { useFilterMode } from './FilterModeProvider';
 import { FilterModeSelector } from './FilterModeSelector';
 import { HiddenColumnChips } from './HiddenColumnChips';
-import ResultsCharts from './ResultsCharts';
+import ResultsCharts, { getChartData } from './ResultsCharts';
 import FiltersForm from './ResultsFilters/FiltersForm';
 import ResultsTable from './ResultsTable';
 import ShareModal from './ShareModal';
-import { useResultsViewSettingsStore, useTableStore } from './store';
+import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
 import SettingsModal from './TableSettings/TableSettingsModal';
-import { buildEvalUrlWithSearchParams, hashVarSchema, setEvalDetailsHash } from './utils';
-import type { EvalResultsFilterMode, ResultLightweightWithLabel } from '@promptfoo/types';
+import { hashVarSchema, useReplaceEvalParam } from './utils';
+import type { ResultLightweightWithLabel } from '@promptfoo/types';
 import type { CopyEvalResponse } from '@promptfoo/types/api/eval';
 import type { VisibilityState } from '@tanstack/react-table';
 
@@ -67,9 +67,8 @@ interface ResultsViewProps {
 }
 
 interface ResultsChartsSectionProps {
-  canRenderResultsCharts: boolean;
   isRedteamEval: boolean;
-  resultsChartsScores: number[];
+  chartData: ReturnType<typeof getChartData>;
   resultsChartsUnavailableReasons: string[];
   showCharts: boolean | null;
   toggleShowCharts: (defaultShowCharts: boolean) => void;
@@ -87,23 +86,17 @@ function getAppliedFilterLabel(
   filter: ResultsFilter,
   policyIdToNameMap?: Record<string, string | undefined>,
 ): string | null {
-  if (filter.type === 'metadata' && filter.operator === 'exists') {
-    return filter.field ? `Metadata: ${filter.field}` : null;
-  }
-
-  if (filter.type === 'metric' && filter.operator === 'is_defined') {
-    return filter.field ? `Metric: ${filter.field}` : null;
-  }
-
-  if (filter.type === 'metadata' || filter.type === 'metric') {
-    if (!filter.value || !filter.field) {
-      return null;
-    }
-  } else if (!filter.value) {
+  if (!isFilterApplied(filter)) {
     return null;
   }
+  if (filter.type === 'metadata' && filter.operator === 'exists') {
+    return `Metadata: ${filter.field}`;
+  }
+  if (filter.type === 'metric' && filter.operator === 'is_defined') {
+    return `Metric: ${filter.field}`;
+  }
 
-  const filterValue = filter.value ?? '';
+  const filterValue = filter.value;
   const truncatedValue =
     filterValue.length > MAX_FILTER_VALUE_LENGTH
       ? `${filterValue.slice(0, MAX_FILTER_VALUE_LENGTH)}...`
@@ -111,7 +104,6 @@ function getAppliedFilterLabel(
 
   if (filter.type === 'metric') {
     const operatorSymbols: Record<string, string> = {
-      is_defined: 'is defined',
       eq: '==',
       neq: '!=',
       gt: '>',
@@ -178,9 +170,8 @@ function AppliedFilterBadges({
 }
 
 export function ResultsChartsSection({
-  canRenderResultsCharts,
   isRedteamEval,
-  resultsChartsScores,
+  chartData,
   resultsChartsUnavailableReasons,
   showCharts,
   toggleShowCharts,
@@ -190,6 +181,7 @@ export function ResultsChartsSection({
     return <>{children(null)}</>;
   }
 
+  const canRenderResultsCharts = resultsChartsUnavailableReasons.length === 0;
   const shouldShowCharts =
     showCharts ??
     (canRenderResultsCharts &&
@@ -218,7 +210,7 @@ export function ResultsChartsSection({
       >
         {shouldShowCharts &&
           (canRenderResultsCharts ? (
-            <ResultsCharts scores={resultsChartsScores} />
+            <ResultsCharts {...chartData} />
           ) : (
             <Alert variant="info" className="mt-4 items-start">
               <BarChart className="size-4 mt-0.5" />
@@ -249,7 +241,7 @@ export default function ResultsView({
   defaultEvalId,
 }: ResultsViewProps) {
   const navigate = useNavigate();
-  const location = useLocation();
+  const replaceEvalParam = useReplaceEvalParam();
   const [searchParams] = useSearchParams();
 
   const {
@@ -289,90 +281,28 @@ export default function ResultsView({
   const [searchInputValue, setSearchInputValue] = React.useState(initialSearchText); // local, for responsive input
   const [debouncedSearchText, setDebouncedSearchText] = React.useState(initialSearchText); // debounced, for table/URL/pill
 
-  // Debounced update for URL, table, and pill. Search changes can change the
-  // visible result set, so drop any existing details deep-link while replacing the URL.
-  const debouncedUpdate = useDebouncedCallback((text: string) => {
+  const updateSearch = (text: string) => {
     setDebouncedSearchText(text);
-    setEvalDetailsHash('');
-    navigate(
-      buildEvalUrlWithSearchParams(
-        { pathname: location.pathname, search: location.search, hash: '' },
-        (params) => {
-          params.delete('rowId');
-          if (text) {
-            params.set('search', text);
-          } else {
-            params.delete('search');
-          }
-        },
-      ),
-      { replace: true },
-    );
-  }, 300);
+    replaceEvalParam('search', text || null);
+  };
+  const debouncedUpdate = useDebouncedCallback(updateSearch, 300);
 
   const handleClearSearch = () => {
     setSearchInputValue('');
     debouncedUpdate.cancel();
-    setDebouncedSearchText('');
-    setEvalDetailsHash('');
-    navigate(
-      buildEvalUrlWithSearchParams(
-        { pathname: location.pathname, search: location.search, hash: '' },
-        (params) => {
-          params.delete('rowId');
-          params.delete('search');
-        },
-      ),
-      { replace: true },
-    );
+    updateSearch('');
   };
-
-  const [failureFilter, setFailureFilter] = React.useState<{ [key: string]: boolean }>({});
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  const handleFailureFilterToggle = React.useCallback(
-    (columnId: string, checked: boolean) => {
-      setFailureFilter((prevFailureFilter) => ({ ...prevFailureFilter, [columnId]: checked }));
-    },
-    [setFailureFilter],
-  );
 
   const viewParam = searchParams.get('view');
   const activeView: ActiveView = viewParam === 'report' ? 'report' : 'results';
   const setActiveView = React.useCallback(
-    (view: ActiveView) => {
-      setEvalDetailsHash('');
-      navigate(
-        buildEvalUrlWithSearchParams(
-          { pathname: location.pathname, search: location.search, hash: '' },
-          (params) => {
-            params.delete('rowId');
-            if (view === 'results') {
-              params.delete('view');
-            } else {
-              params.set('view', view);
-            }
-          },
-        ),
-        { replace: true },
-      );
-    },
-    [location.pathname, location.search, navigate],
+    (view: ActiveView) => replaceEvalParam('view', view === 'results' ? null : view),
+    [replaceEvalParam],
   );
   const [reportActions, setReportActions] = React.useState<React.ReactNode>(null);
 
   invariant(table, 'Table data must be loaded before rendering ResultsView');
   const { head } = table;
-
-  const handleFilterModeChange = (mode: EvalResultsFilterMode) => {
-    setFilterMode(mode);
-
-    const newFailureFilter: { [key: string]: boolean } = {};
-    head.prompts.forEach((_, idx) => {
-      const columnId = `Prompt ${idx + 1}`;
-      newFailureFilter[columnId] = mode === 'failures';
-    });
-    setFailureFilter(newFailureFilter);
-  };
 
   const [shareModalOpen, setShareModalOpen] = React.useState(false);
   const [shareLoading, setShareLoading] = React.useState(false);
@@ -443,37 +373,36 @@ export default function ResultsView({
     [table.body],
   );
 
-  const promptOptions = head.prompts.map((prompt, idx) => {
-    const label = prompt.label || prompt.display || prompt.raw;
-    const provider = prompt.provider || 'unknown';
-    const truncatedLabel =
-      label &&
-      `"${label.slice(0, MAX_PROMPT_LABEL_LENGTH)}${
-        label.length > MAX_PROMPT_LABEL_LENGTH ? '...' : ''
-      }"`;
-    const displayLabel = [truncatedLabel, provider && `[${provider}]`].filter(Boolean).join(' ');
+  const columnData = React.useMemo<ColumnData[]>(() => {
+    const promptOptions = head.prompts.map((prompt, idx) => {
+      const label = prompt.label || prompt.display || prompt.raw;
+      const provider = prompt.provider || 'unknown';
+      const truncatedLabel =
+        label &&
+        `"${label.slice(0, MAX_PROMPT_LABEL_LENGTH)}${
+          label.length > MAX_PROMPT_LABEL_LENGTH ? '...' : ''
+        }"`;
+      const displayLabel = [truncatedLabel, provider && `[${provider}]`].filter(Boolean).join(' ');
 
-    return {
-      value: `Prompt ${idx + 1}`,
-      label: displayLabel,
-      description: label,
-      group: 'Outputs',
-    };
-  });
+      return {
+        value: `Prompt ${idx + 1}`,
+        label: displayLabel,
+        description: label,
+        group: 'Outputs',
+      };
+    });
 
-  const columnData = React.useMemo(() => {
     return [
       ...(hasAnyDescriptions ? [{ value: 'description', label: 'Description' }] : []),
-      ...head.vars.map((_, idx) => ({
+      ...head.vars.map((varName, idx) => ({
+        varName,
         value: `Variable ${idx + 1}`,
-        label: `Var ${idx + 1}: ${
-          head.vars[idx].length > 100 ? head.vars[idx].slice(0, 97) + '...' : head.vars[idx]
-        }`,
+        label: `Var ${idx + 1}: ${varName.length > 100 ? varName.slice(0, 97) + '...' : varName}`,
         group: 'Variables',
       })),
       ...promptOptions,
     ];
-  }, [head.vars, promptOptions, hasAnyDescriptions]);
+  }, [head.vars, head.prompts, hasAnyDescriptions]);
 
   const [configModalOpen, setConfigModalOpen] = React.useState(false);
   const [viewSettingsModalOpen, setViewSettingsModalOpen] = React.useState(false);
@@ -482,59 +411,24 @@ export default function ResultsView({
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
 
-  const allColumns = React.useMemo(
-    () => [
-      ...(hasAnyDescriptions ? ['description'] : []),
-      ...head.vars.map((_, idx) => `Variable ${idx + 1}`),
-      ...head.prompts.map((_, idx) => `Prompt ${idx + 1}`),
-    ],
-    [hasAnyDescriptions, head.vars, head.prompts],
-  );
-
-  const getVarNameFromColumnId = React.useCallback(
-    (columnId: string): string | null => {
-      const match = columnId.match(/^Variable (\d+)$/);
-      if (match) {
-        const varIndex = parseInt(match[1], 10) - 1;
-        return head.vars[varIndex] ?? null;
-      }
-      return null;
-    },
-    [head.vars],
-  );
-
   const schemaHash = React.useMemo(() => hashVarSchema(head.vars), [head.vars]);
 
-  const hiddenVarNames = React.useMemo(
-    () => hiddenVarNamesBySchema[schemaHash] ?? [],
-    [hiddenVarNamesBySchema, schemaHash],
-  );
-
   const currentColumnState = React.useMemo(() => {
-    const savedState = columnStates[currentEvalId];
+    const saved = columnStates[currentEvalId];
+    const hiddenVars = new Set(hiddenVarNamesBySchema[schemaHash]);
     const columnVisibility: VisibilityState = {};
     const selectedColumns: string[] = [];
-
-    allColumns.forEach((col) => {
-      const varName = getVarNameFromColumnId(col);
-      if (varName === null) {
-        // Non-variable columns (description, prompts): use per-eval state, default to visible
-        const isVisible = savedState?.columnVisibility[col] ?? true;
-        columnVisibility[col] = isVisible;
-        if (isVisible) {
-          selectedColumns.push(col);
-        }
-      } else {
-        const isHidden = hiddenVarNames.includes(varName);
-        columnVisibility[col] = !isHidden;
-        if (!isHidden) {
-          selectedColumns.push(col);
-        }
+    // Variable preferences follow their names across evaluations with the same schema.
+    for (const { value, varName } of columnData) {
+      const visible =
+        varName === undefined ? (saved?.columnVisibility[value] ?? true) : !hiddenVars.has(varName);
+      columnVisibility[value] = visible;
+      if (visible) {
+        selectedColumns.push(value);
       }
-    });
-
+    }
     return { selectedColumns, columnVisibility };
-  }, [allColumns, getVarNameFromColumnId, hiddenVarNames, columnStates, currentEvalId]);
+  }, [columnData, hiddenVarNamesBySchema, schemaHash, columnStates, currentEvalId]);
 
   const visiblePromptCount = React.useMemo(
     () =>
@@ -545,45 +439,20 @@ export default function ResultsView({
   );
 
   const updateColumnVisibility = React.useCallback(
-    (columns: string[]) => {
-      const newHiddenVarNames: string[] = [];
-
-      allColumns.forEach((col) => {
-        const varName = getVarNameFromColumnId(col);
-        if (varName !== null) {
-          const isVisible = columns.includes(col);
-          if (!isVisible) {
-            newHiddenVarNames.push(varName);
-          }
+    (selectedColumns: string[]) => {
+      const selected = new Set(selectedColumns);
+      const hiddenVars: string[] = [];
+      const columnVisibility: VisibilityState = {};
+      for (const { value, varName } of columnData) {
+        columnVisibility[value] = selected.has(value);
+        if (varName !== undefined && !columnVisibility[value]) {
+          hiddenVars.push(varName);
         }
-      });
-
-      setHiddenVarNamesForSchema(schemaHash, newHiddenVarNames);
-
-      const newColumnVisibility: VisibilityState = {};
-      allColumns.forEach((col) => {
-        newColumnVisibility[col] = columns.includes(col);
-      });
-      setColumnState(currentEvalId, {
-        selectedColumns: columns,
-        columnVisibility: newColumnVisibility,
-      });
+      }
+      setHiddenVarNamesForSchema(schemaHash, hiddenVars);
+      setColumnState(currentEvalId, { selectedColumns, columnVisibility });
     },
-    [
-      allColumns,
-      getVarNameFromColumnId,
-      schemaHash,
-      setHiddenVarNamesForSchema,
-      setColumnState,
-      currentEvalId,
-    ],
-  );
-
-  const handleChange = React.useCallback(
-    (newSelectedColumns: string[]) => {
-      updateColumnVisibility(newSelectedColumns);
-    },
-    [updateColumnVisibility],
+    [columnData, schemaHash, setHiddenVarNamesForSchema, setColumnState, currentEvalId],
   );
 
   const handleSaveEvalName = React.useCallback(
@@ -729,24 +598,7 @@ export default function ResultsView({
     }
   };
 
-  // Render the charts if a) they can be rendered, and b) the viewport, at mount-time, is tall enough.
-  const resultsChartsScores = React.useMemo(() => {
-    if (!table?.body) {
-      return [];
-    }
-    return table.body
-      .flatMap((row) => row.outputs.map((output) => output?.score))
-      .filter((score) => typeof score === 'number' && !Number.isNaN(score));
-  }, [table]);
-
-  // Determine if charts should be rendered based on score variance
-  const uniqueScores = React.useMemo(() => new Set(resultsChartsScores), [resultsChartsScores]);
-  const hasVariedScores = uniqueScores.size > 1;
-  // When all scores are identical, still show charts if the uniform score
-  // is not a binary edge value (0 or 1). Graded assertions (like llm-rubric)
-  // can produce meaningful uniform scores (e.g., 0.85) that users want to visualize.
-  const hasMeaningfulUniformScore =
-    uniqueScores.size === 1 && ![0, 1].includes([...uniqueScores][0]);
+  const chartData = React.useMemo(() => getChartData(table), [table]);
   const isRedteamEval = config?.redteam !== undefined;
 
   const resultsChartsUnavailableReasons = React.useMemo(() => {
@@ -760,19 +612,16 @@ export default function ResultsView({
       reasons.push('Charts require at least two prompts to compare side by side.');
     }
 
-    if (resultsChartsScores.length === 0) {
+    if (chartData.distinctScores === 0) {
       reasons.push('Charts require at least one valid numeric score.');
-    } else if (!hasVariedScores && !hasMeaningfulUniformScore) {
+    } else if (chartData.distinctScores === 1 && [0, 1].includes(chartData.minScore)) {
       reasons.push(
         'All scores are the same binary edge value (0 or 1), so there is no meaningful distribution to visualize.',
       );
     }
 
     return reasons;
-  }, [config, hasMeaningfulUniformScore, hasVariedScores, resultsChartsScores.length, table]);
-
-  const canRenderResultsCharts = resultsChartsUnavailableReasons.length === 0;
-  const appliedFilters = React.useMemo(() => Object.values(filters.values), [filters.values]);
+  }, [config, chartData, table]);
 
   const [resultsTableZoom, setResultsTableZoom] = React.useState(1);
 
@@ -838,10 +687,9 @@ export default function ResultsView({
         >
           {activeView === 'results' && (
             <ResultsChartsSection
-              key={`${currentEvalId}:${isRedteamEval ? 'redteam' : canRenderResultsCharts ? 'eligible' : 'ineligible'}`}
-              canRenderResultsCharts={canRenderResultsCharts}
+              key={`${currentEvalId}:${isRedteamEval ? 'redteam' : resultsChartsUnavailableReasons.length ? 'ineligible' : 'eligible'}`}
               isRedteamEval={isRedteamEval}
-              resultsChartsScores={resultsChartsScores}
+              chartData={chartData}
               resultsChartsUnavailableReasons={resultsChartsUnavailableReasons}
               showCharts={showCharts}
               toggleShowCharts={toggleShowCharts}
@@ -864,7 +712,7 @@ export default function ResultsView({
                     <ColumnSelector
                       columnData={columnData}
                       selectedColumns={currentColumnState.selectedColumns}
-                      onChange={handleChange}
+                      onChange={updateColumnVisibility}
                     />
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -885,7 +733,7 @@ export default function ResultsView({
                     <span className="sr-only">Display:</span>
                     <FilterModeSelector
                       filterMode={filterMode}
-                      onChange={handleFilterModeChange}
+                      onChange={setFilterMode}
                       showDifferentOption={visiblePromptCount > 1}
                     />
                     {config?.redteam !== undefined && (
@@ -923,7 +771,7 @@ export default function ResultsView({
                     )}
                     {filters.appliedCount > 0 && (
                       <AppliedFilterBadges
-                        filters={appliedFilters}
+                        filters={filters.values}
                         isRedteamEval={isRedteamEval}
                         onRemoveFilter={removeFilter}
                         policyIdToNameMap={filters.policyIdToNameMap}
@@ -960,7 +808,7 @@ export default function ResultsView({
               <HiddenColumnChips
                 columnData={columnData}
                 selectedColumns={currentColumnState.selectedColumns}
-                onChange={handleChange}
+                onChange={updateColumnVisibility}
               />
             </div>
           )}
@@ -974,9 +822,7 @@ export default function ResultsView({
               wordBreak={wordBreak}
               showStats={showInferenceDetails}
               filterMode={filterMode}
-              failureFilter={failureFilter}
               debouncedSearchText={debouncedSearchText}
-              onFailureFilterToggle={handleFailureFilterToggle}
               zoom={resultsTableZoom}
             />
           </div>

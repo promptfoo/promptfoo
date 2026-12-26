@@ -41,8 +41,7 @@ describe('metric filter operator inheritance', () => {
       act(() => result.current(metric));
     }
 
-    const { values } = useTableStore.getState().filters;
-    const filters = Object.values(values);
+    const filters = useTableStore.getState().filters.values;
     expect(filters).toHaveLength(4);
     expect(filters.map((filter) => filter.logicOperator)).toEqual([
       operator,
@@ -97,11 +96,11 @@ describe('metric filter operator inheritance', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /Fluency/ }));
-    const filters = Object.values(useTableStore.getState().filters.values);
+    const filters = useTableStore.getState().filters.values;
     expect(filters).toHaveLength(3);
     expect(filters[filters.length - 1]).toMatchObject({ type: 'metric', logicOperator: operator });
 
     await user.click(screen.getByRole('button', { name: /Fluency/ }));
-    expect(Object.values(useTableStore.getState().filters.values)).toHaveLength(2);
+    expect(useTableStore.getState().filters.values).toHaveLength(2);
   });
 });

@@ -35,6 +35,7 @@ import EvalOutputPromptDialog from './EvalOutputPromptDialog';
 import { stringifyAssertionValue } from './EvaluationPanel';
 import FailReasonCarousel from './FailReasonCarousel';
 import { IDENTITY_URL_TRANSFORM, REMARK_PLUGINS } from './markdown-config';
+import { formatExactMs, formatWholeNumber } from './metricFormatters';
 import SetScoreDialog from './SetScoreDialog';
 import { useResultsViewSettingsStore, useTableStore } from './store';
 import CommentDialog from './TableCommentDialog';
@@ -725,17 +726,6 @@ function getProviderOverrideBadge(output: EvaluateTableOutput): React.ReactNode 
   );
 }
 
-function getCommentTextToDisplay(comment?: string): string | undefined {
-  return comment?.startsWith('!highlight') ? comment.slice('!highlight'.length).trim() : comment;
-}
-
-// Module-scoped to avoid Intl.NumberFormat construction on every per-cell render.
-const WHOLE_NUMBER_FORMATTER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-// Sub-millisecond precision for raw latency values (some providers report fractional ms).
-const LATENCY_PRECISION_FORMATTER = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 3,
-});
-
 function formatTokenUsageDisplay(
   tokenUsage:
     | EvaluateTableOutput['tokenUsage']
@@ -745,7 +735,7 @@ function formatTokenUsageDisplay(
   if (tokenUsage?.cached) {
     return (
       <span>
-        {WHOLE_NUMBER_FORMATTER.format(tokenUsage.cached ?? 0)}
+        {formatWholeNumber(tokenUsage.cached ?? 0)}
         <span className="italic"> (cached)</span>
       </span>
     );
@@ -755,14 +745,12 @@ function formatTokenUsageDisplay(
     return undefined;
   }
 
-  const promptTokens = WHOLE_NUMBER_FORMATTER.format(tokenUsage.prompt ?? 0);
-  const completionTokens = WHOLE_NUMBER_FORMATTER.format(tokenUsage.completion ?? 0);
-  const totalTokens = WHOLE_NUMBER_FORMATTER.format(tokenUsage.total ?? 0);
+  const promptTokens = formatWholeNumber(tokenUsage.prompt ?? 0);
+  const completionTokens = formatWholeNumber(tokenUsage.completion ?? 0);
+  const totalTokens = formatWholeNumber(tokenUsage.total ?? 0);
 
   if (tokenUsage.completionDetails?.reasoning) {
-    const reasoningTokens = WHOLE_NUMBER_FORMATTER.format(
-      tokenUsage.completionDetails.reasoning ?? 0,
-    );
+    const reasoningTokens = formatWholeNumber(tokenUsage.completionDetails.reasoning ?? 0);
     const tooltipText = `${promptTokens} prompt tokens + ${completionTokens} completion tokens & ${reasoningTokens} reasoning tokens = ${totalTokens} total`;
 
     return (
@@ -801,7 +789,7 @@ function getLatencyDisplay(output: EvaluateTableOutput): React.ReactNode | undef
   }
 
   const cached = !!output.response?.cached;
-  const exactMs = `${LATENCY_PRECISION_FORMATTER.format(output.latencyMs)} ms`;
+  const exactMs = formatExactMs(output.latencyMs);
   // Fall back to the raw ms string when latency is non-finite/negative, so corrupt
   // upstream data is still visible in the cell (matches the column-aggregate footer).
   const formatted = formatDuration(output.latencyMs) ?? exactMs;
@@ -835,7 +823,7 @@ function getTokensPerSecondDisplay({
   }
 
   const tokPerSec = tokenUsage.completion / (latencyMs / 1000);
-  return <span>{WHOLE_NUMBER_FORMATTER.format(tokPerSec)}</span>;
+  return <span>{formatWholeNumber(tokPerSec)}</span>;
 }
 
 function getCostDisplay(cost?: number): React.ReactNode | undefined {
@@ -1024,59 +1012,132 @@ function renderResponseAudioPlayer(
   );
 }
 
-function renderOutputActions({
-  showExtraActions,
-  copied,
-  linked,
-  isHighlighted,
-  isRedteam,
-  activeRating,
-  openPrompt,
-  output,
+function ActionButton({
+  label,
+  tooltip = label,
+  className,
+  ...button
+}: Pick<
+  React.ComponentProps<'button'>,
+  'onClick' | 'onMouseDown' | 'aria-pressed' | 'className' | 'children'
+> & {
+  label: string;
+  tooltip?: string;
+}) {
+  const baseClass = 'action p-1 rounded hover:bg-muted transition-colors';
+  return (
+    <Tooltip disableHoverableContent>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          className={className === undefined ? baseClass : `${baseClass} ${className}`}
+          {...button}
+          aria-label={label}
+        />
+      </TooltipTrigger>
+      <TooltipContent>{tooltip}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function preventFocus(event: React.MouseEvent<HTMLButtonElement>) {
+  event.preventDefault();
+}
+
+function OutputActions({
+  cell,
   text,
-  rowIndex,
-  promptIndex,
-  evaluationId,
-  testCaseId,
-  cloudConfig,
+  commentText,
+  isHighlighted,
+  handleToggleHighlight,
+  handleCommentOpen,
+  handleSetScore,
   addFilter,
   resetFilters,
-  handleCopy,
-  handleToggleHighlight,
-  handleRowShareLink,
-  handleRating,
-  handleSetScore,
-  handleCommentOpen,
-  handlePromptOpen,
-  handlePromptClose,
-  setActionsHovered,
 }: {
-  showExtraActions: boolean;
-  copied: boolean;
-  linked: boolean;
-  isHighlighted: boolean;
-  isRedteam: boolean;
-  activeRating: boolean | null;
-  openPrompt: boolean;
-  output: EvaluateTableOutput;
+  cell: EvalOutputCellProps;
   text: string;
-  rowIndex: number;
-  promptIndex: number;
-  evaluationId?: string;
-  testCaseId?: string;
-  cloudConfig: ReturnType<typeof useCloudConfig>['data'];
-  addFilter: ReturnType<typeof useTableStore.getState>['addFilter'];
-  resetFilters: ReturnType<typeof useTableStore.getState>['resetFilters'];
-  handleCopy: () => void;
+  commentText: string;
+  isHighlighted: boolean;
   handleToggleHighlight: () => void;
-  handleRowShareLink: () => void;
-  handleRating: (isPass: boolean) => void;
-  handleSetScore: () => void;
   handleCommentOpen: () => void;
-  handlePromptOpen: () => void;
-  handlePromptClose: () => void;
-  setActionsHovered: (hovered: boolean) => void;
-}): React.ReactNode {
+  handleSetScore: () => void;
+} & Pick<ReturnType<typeof useTableStore.getState>, 'addFilter' | 'resetFilters'>) {
+  const {
+    output,
+    rowIndex,
+    rowPositionIndex = rowIndex,
+    promptIndex,
+    evaluationId,
+    testCaseId,
+    isRedteam = false,
+    onRating,
+  } = cell;
+  const { data: cloudConfig } = useCloudConfig();
+
+  const locationHash = useEvalDetailsHash();
+  const [activeRating, setActiveRating] = React.useState<boolean | null>(
+    () => getHumanRating(output)?.pass ?? null,
+  );
+
+  // Update activeRating when output changes
+  React.useEffect(() => {
+    const humanRating = getHumanRating(output)?.pass;
+    setActiveRating(humanRating ?? null);
+  }, [output]);
+
+  const hashTarget = parseEvalOutputPromptHash(locationHash);
+  const openPrompt = hashTarget?.rowIndex === rowIndex && hashTarget.promptIndex === promptIndex;
+  const promptDetailsHash = buildEvalOutputPromptHash(rowIndex, promptIndex);
+  const handlePromptOpen = () => setEvalDetailsHash(promptDetailsHash, rowPositionIndex);
+  const handlePromptClose = () => {
+    if (window.location.hash === locationHash) {
+      setEvalDetailsHash('');
+    }
+  };
+
+  const handleRating = (isPass: boolean) => {
+    const newRating = activeRating === isPass ? null : isPass;
+    setActiveRating(newRating);
+    // Defer the API call to allow the UI to update first
+    queueMicrotask(() => {
+      onRating(newRating, undefined, commentText);
+    });
+  };
+
+  const [linked, showLinked] = useCopyFeedback(3000);
+  const [copied, showCopied] = useCopyFeedback(3000);
+  const isMountedRef = React.useRef(true);
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const copyToClipboard = (value: string, source: 'link' | 'output') => {
+    navigator.clipboard
+      .writeText(value)
+      .then(source === 'link' ? showLinked : showCopied)
+      .catch((error) => {
+        if (isMountedRef.current) {
+          logger.error(`Failed to copy ${source} to clipboard`, { error: getErrorMessage(error) });
+        }
+      });
+  };
+
+  const handleRowShareLink = () => {
+    const url = new URL(window.location.href);
+    // The filtered position selects the page. The hash identifies the original result.
+    url.searchParams.set('rowId', String(rowPositionIndex + 1));
+    url.hash = promptDetailsHash;
+    copyToClipboard(url.toString(), 'link');
+  };
+
+  const shiftKeyPressed = useShiftKey();
+  const [actionsHovered, setActionsHovered] = React.useState(false);
+  const showExtraActions = shiftKeyPressed || actionsHovered;
+
   const passActionLabel = isRedteam ? 'Mark as safe' : 'Mark test passed';
   const failActionLabel = isRedteam ? 'Mark as vulnerable' : 'Mark test failed';
 
@@ -1088,136 +1149,76 @@ function renderOutputActions({
     >
       {showExtraActions && (
         <>
-          <Tooltip disableHoverableContent>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className="action p-1 rounded hover:bg-muted transition-colors"
-                onClick={handleCopy}
-                onMouseDown={(e) => e.preventDefault()}
-                aria-label="Copy output to clipboard"
-              >
-                {copied ? <Check className="size-4" /> : <ClipboardCopy className="size-4" />}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>Copy output to clipboard</TooltipContent>
-          </Tooltip>
-          <Tooltip disableHoverableContent>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className="action p-1 rounded hover:bg-muted transition-colors"
-                onClick={handleRowShareLink}
-                onMouseDown={(e) => e.preventDefault()}
-                aria-label="Copy link to output"
-              >
-                {linked ? <Check className="size-4" /> : <Link className="size-4" />}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>Copy link to output</TooltipContent>
-          </Tooltip>
-          <Tooltip disableHoverableContent>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className={`action p-1 rounded hover:bg-muted transition-colors ${isHighlighted ? 'text-amber-500 dark:text-amber-400' : ''}`}
-                onClick={handleToggleHighlight}
-                onMouseDown={(e) => e.preventDefault()}
-                aria-label="Toggle test highlight"
-              >
-                <Star
-                  className={`size-4 ${isHighlighted ? 'stroke-amber-600 dark:stroke-amber-300' : ''}`}
-                  fill={isHighlighted ? 'currentColor' : 'none'}
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>Toggle test highlight</TooltipContent>
-          </Tooltip>
+          <ActionButton
+            label="Copy output to clipboard"
+            onClick={() => copyToClipboard(text, 'output')}
+            onMouseDown={preventFocus}
+          >
+            {copied ? <Check className="size-4" /> : <ClipboardCopy className="size-4" />}
+          </ActionButton>
+          <ActionButton
+            label="Copy link to output"
+            onClick={handleRowShareLink}
+            onMouseDown={preventFocus}
+          >
+            {linked ? <Check className="size-4" /> : <Link className="size-4" />}
+          </ActionButton>
+          <ActionButton
+            label="Toggle test highlight"
+            className={isHighlighted ? 'text-amber-500 dark:text-amber-400' : ''}
+            onClick={handleToggleHighlight}
+            onMouseDown={preventFocus}
+          >
+            <Star
+              className={`size-4 ${isHighlighted ? 'stroke-amber-600 dark:stroke-amber-300' : ''}`}
+              fill={isHighlighted ? 'currentColor' : 'none'}
+            />
+          </ActionButton>
         </>
       )}
-      <Tooltip disableHoverableContent>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            className={`action p-1 rounded hover:bg-muted transition-colors ${activeRating === true ? 'active text-emerald-600 dark:text-emerald-400' : ''}`}
-            onClick={() => handleRating(true)}
-            aria-pressed={activeRating === true}
-            aria-label={passActionLabel}
-          >
-            {isRedteam ? (
-              <Check className="size-4" />
-            ) : (
-              <ThumbsUp
-                className={`size-4 ${activeRating === true ? 'stroke-emerald-700 dark:stroke-emerald-300' : ''}`}
-                fill={activeRating === true ? 'currentColor' : 'none'}
-              />
-            )}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>{passActionLabel} (score 1.0)</TooltipContent>
-      </Tooltip>
-      <Tooltip disableHoverableContent>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            className={`action p-1 rounded hover:bg-muted transition-colors ${activeRating === false ? 'active text-red-600 dark:text-red-400' : ''}`}
-            onClick={() => handleRating(false)}
-            aria-pressed={activeRating === false}
-            aria-label={failActionLabel}
-          >
-            {isRedteam ? (
-              <X className="size-4" />
-            ) : (
-              <ThumbsDown
-                className={`size-4 ${activeRating === false ? 'stroke-red-700 dark:stroke-red-300' : ''}`}
-                fill={activeRating === false ? 'currentColor' : 'none'}
-              />
-            )}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>{failActionLabel} (score 0.0)</TooltipContent>
-      </Tooltip>
-      <Tooltip disableHoverableContent>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            className="action p-1 rounded hover:bg-muted transition-colors"
-            onClick={handleSetScore}
-            aria-label="Set test score"
-          >
-            <Hash className="size-4" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>Set test score</TooltipContent>
-      </Tooltip>
-      <Tooltip disableHoverableContent>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            className="action p-1 rounded hover:bg-muted transition-colors"
-            onClick={handleCommentOpen}
-            aria-label="Edit comment"
-          >
-            <Pencil className="size-4" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>Edit comment</TooltipContent>
-      </Tooltip>
+      <ActionButton
+        label={passActionLabel}
+        tooltip={`${passActionLabel} (score 1.0)`}
+        className={activeRating === true ? 'active text-emerald-600 dark:text-emerald-400' : ''}
+        onClick={() => handleRating(true)}
+        aria-pressed={activeRating === true}
+      >
+        {isRedteam ? (
+          <Check className="size-4" />
+        ) : (
+          <ThumbsUp
+            className={`size-4 ${activeRating === true ? 'stroke-emerald-700 dark:stroke-emerald-300' : ''}`}
+            fill={activeRating === true ? 'currentColor' : 'none'}
+          />
+        )}
+      </ActionButton>
+      <ActionButton
+        label={failActionLabel}
+        tooltip={`${failActionLabel} (score 0.0)`}
+        className={activeRating === false ? 'active text-red-600 dark:text-red-400' : ''}
+        onClick={() => handleRating(false)}
+        aria-pressed={activeRating === false}
+      >
+        {isRedteam ? (
+          <X className="size-4" />
+        ) : (
+          <ThumbsDown
+            className={`size-4 ${activeRating === false ? 'stroke-red-700 dark:stroke-red-300' : ''}`}
+            fill={activeRating === false ? 'currentColor' : 'none'}
+          />
+        )}
+      </ActionButton>
+      <ActionButton label="Set test score" onClick={handleSetScore}>
+        <Hash className="size-4" />
+      </ActionButton>
+      <ActionButton label="Edit comment" onClick={handleCommentOpen}>
+        <Pencil className="size-4" />
+      </ActionButton>
       {output.prompt && (
         <>
-          <Tooltip disableHoverableContent>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className="action p-1 rounded hover:bg-muted transition-colors"
-                onClick={handlePromptOpen}
-                aria-label="View output and test details"
-              >
-                <Search className="size-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>View output and test details</TooltipContent>
-          </Tooltip>
+          <ActionButton label="View output and test details" onClick={handlePromptOpen}>
+            <Search className="size-4" />
+          </ActionButton>
           {openPrompt && (
             <EvalOutputPromptDialog
               open={openPrompt}
@@ -1277,25 +1278,14 @@ export interface EvalOutputCellProps {
  * @param testCaseId - Test case identifier passed to the prompt/details dialog (falls back to `output.id` when not provided).
  * @param onMetricFilter - Optional callback to filter by a custom metric (passed through to the CustomMetrics child).
  */
-function EvalOutputCell({
-  output,
-  maxTextLength,
-  rowIndex,
-  rowPositionIndex = rowIndex,
-  promptIndex,
-  onRating,
-  firstOutput,
-  showDiffs,
-  searchText,
-  showStats,
-  isRedteam = false,
-  evaluationId,
-  testCaseId,
-}: EvalOutputCellProps & {
-  firstOutput?: EvaluateTableOutput | null;
-  showDiffs: boolean;
-  searchText?: string;
-}) {
+function EvalOutputCell(
+  props: EvalOutputCellProps & {
+    firstOutput?: EvaluateTableOutput | null;
+    showDiffs: boolean;
+    searchText?: string;
+  },
+) {
+  const { output, maxTextLength, onRating, firstOutput, showDiffs, searchText, showStats } = props;
   const outputCellId = useId();
   const {
     renderMarkdown,
@@ -1309,43 +1299,6 @@ function EvalOutputCell({
   } = useResultsViewSettingsStore();
 
   const { shouldHighlightSearchText, addFilter, resetFilters } = useTableStore();
-  const { data: cloudConfig } = useCloudConfig();
-
-  const [openPrompt, setOpen] = React.useState(false);
-  const locationHash = useEvalDetailsHash();
-  const [activeRating, setActiveRating] = React.useState<boolean | null>(
-    getHumanRating(output)?.pass ?? null,
-  );
-
-  // Update activeRating when output changes
-  React.useEffect(() => {
-    const humanRating = getHumanRating(output)?.pass;
-    setActiveRating(humanRating ?? null);
-  }, [output]);
-
-  React.useEffect(() => {
-    const hashTarget = parseEvalOutputPromptHash(locationHash);
-    if (!hashTarget) {
-      setOpen(false);
-      return;
-    }
-
-    setOpen(hashTarget.rowIndex === rowIndex && hashTarget.promptIndex === promptIndex);
-  }, [locationHash, rowIndex, promptIndex]);
-
-  const promptDetailsHash = buildEvalOutputPromptHash(rowIndex, promptIndex);
-
-  const handlePromptOpen = () => {
-    setOpen(true);
-    setEvalDetailsHash(promptDetailsHash, rowPositionIndex);
-  };
-  const handlePromptClose = () => {
-    setOpen(false);
-    if (locationHash === promptDetailsHash) {
-      setEvalDetailsHash('');
-    }
-  };
-
   const [lightboxOpen, setLightboxOpen] = React.useState(false);
   const [lightboxImage, setLightboxImage] = React.useState<string | null>(null);
 
@@ -1406,15 +1359,16 @@ function EvalOutputCell({
     setCommentDialogOpen(false);
   };
 
+  const commentIsHighlighted = commentText.startsWith('!highlight');
+  const commentTextToDisplay = commentIsHighlighted
+    ? commentText.slice('!highlight'.length).trim()
+    : commentText;
+
   const handleToggleHighlight = () => {
-    let newCommentText;
-    if (commentText.startsWith('!highlight')) {
-      newCommentText = commentText.slice('!highlight'.length).trim();
-      onRating(undefined, undefined, newCommentText);
-    } else {
-      newCommentText = ('!highlight ' + commentText).trim();
-      onRating(undefined, undefined, newCommentText);
-    }
+    const newCommentText = commentIsHighlighted
+      ? commentTextToDisplay
+      : `!highlight ${commentText}`.trim();
+    onRating(undefined, undefined, newCommentText);
     setCommentText(newCommentText);
     setCommentDraftText(newCommentText);
   };
@@ -1450,15 +1404,6 @@ function EvalOutputCell({
     primaryRenderedImageSrc,
   });
 
-  const handleRating = (isPass: boolean) => {
-    const newRating = activeRating === isPass ? null : isPass;
-    setActiveRating(newRating);
-    // Defer the API call to allow the UI to update first
-    queueMicrotask(() => {
-      onRating(newRating, undefined, commentText);
-    });
-  };
-
   const [scoreDialogOpen, setScoreDialogOpen] = React.useState(false);
 
   const handleSetScore = () => {
@@ -1470,46 +1415,6 @@ function EvalOutputCell({
     setScoreDialogOpen(false);
   };
 
-  const [linked, showLinked] = useCopyFeedback(3000);
-  const [copied, showCopied] = useCopyFeedback(3000);
-  const isMountedRef = React.useRef(true);
-  React.useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
-  const handleRowShareLink = () => {
-    const url = new URL(window.location.href);
-    // Keep `rowId` as the filtered result position so pagination can reopen the
-    // right page, while the hash keeps the stable test/prompt identity for the dialog.
-    url.searchParams.set('rowId', String(rowPositionIndex + 1));
-    url.hash = buildEvalOutputPromptHash(rowIndex, promptIndex);
-
-    navigator.clipboard
-      .writeText(url.toString())
-      .then(showLinked)
-      .catch((error) => {
-        if (!isMountedRef.current) {
-          return;
-        }
-        logger.error('Failed to copy link to clipboard', { error: getErrorMessage(error) });
-      });
-  };
-
-  const handleCopy = () => {
-    navigator.clipboard
-      .writeText(text)
-      .then(showCopied)
-      .catch((error) => {
-        if (!isMountedRef.current) {
-          return;
-        }
-        logger.error('Failed to copy output to clipboard', { error: getErrorMessage(error) });
-      });
-  };
-
   const latencyDisplay = getLatencyDisplay(output);
   // Check for token usage in both output.tokenUsage and output.response?.tokenUsage.
   const tokenUsage = output.tokenUsage || output.response?.tokenUsage;
@@ -1519,7 +1424,6 @@ function EvalOutputCell({
     latencyMs: output.latencyMs,
   });
   const costDisplay = getCostDisplay(output.cost);
-  const commentIsHighlighted = commentText.startsWith('!highlight');
   const { cellStyle, contentStyle } = getCellStyles({
     isHighlighted: commentIsHighlighted,
     maxImageWidth,
@@ -1532,11 +1436,6 @@ function EvalOutputCell({
 
   const scoreString = scoreToString(output.score);
   const providerOverride = getProviderOverrideBadge(output);
-  const commentTextToDisplay = getCommentTextToDisplay(commentText);
-
-  const shiftKeyPressed = useShiftKey();
-  const [actionsHovered, setActionsHovered] = React.useState(false);
-  const showExtraActions = shiftKeyPressed || actionsHovered;
 
   return (
     <div id={`eval-output-cell-${outputCellId}`} className="cell" style={cellStyle}>
@@ -1582,33 +1481,17 @@ function EvalOutputCell({
         tokPerSecDisplay,
         costDisplay,
       })}
-      {renderOutputActions({
-        showExtraActions,
-        copied,
-        linked,
-        isHighlighted: commentIsHighlighted,
-        isRedteam,
-        activeRating,
-        openPrompt,
-        output,
-        text,
-        rowIndex,
-        promptIndex,
-        evaluationId,
-        testCaseId,
-        cloudConfig,
-        addFilter,
-        resetFilters,
-        handleCopy,
-        handleToggleHighlight,
-        handleRowShareLink,
-        handleRating,
-        handleSetScore,
-        handleCommentOpen,
-        handlePromptOpen,
-        handlePromptClose,
-        setActionsHovered,
-      })}
+      <OutputActions
+        cell={props}
+        text={text}
+        commentText={commentText}
+        isHighlighted={commentIsHighlighted}
+        handleToggleHighlight={handleToggleHighlight}
+        handleCommentOpen={handleCommentOpen}
+        handleSetScore={handleSetScore}
+        addFilter={addFilter}
+        resetFilters={resetFilters}
+      />
       {lightboxOpen && lightboxImage && (
         <div className="lightbox" onClick={() => toggleLightbox()}>
           <img src={lightboxImage} alt="Lightbox" />

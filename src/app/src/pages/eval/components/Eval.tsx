@@ -13,17 +13,18 @@ import { useLocation, useNavigate } from 'react-router';
 import { io as SocketIOClient } from 'socket.io-client';
 import EmptyState from './EmptyState';
 import ResultsView from './ResultsView';
-import { ResultsFilter, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  ResultsFilter,
+  serializeAppliedFilters,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import './Eval.css';
 
 import { useToast } from '@app/hooks/useToast';
 import logger from '../../../../../logger';
 import { useFilterMode } from './FilterModeProvider';
-import {
-  buildEvalUrlWithSearchParams,
-  parseEvalOutputPromptHash,
-  setEvalDetailsHash,
-} from './utils';
+import { buildEvalResultsLocation, parseEvalOutputPromptHash, useReplaceEvalParam } from './utils';
 
 interface EvalOptions {
   /**
@@ -60,7 +61,8 @@ function displayedEvalWasDeleted(
 
 export default function Eval({ fetchId }: EvalOptions) {
   const navigate = useNavigate();
-  const location = useLocation();
+  const { search } = useLocation();
+  const replaceEvalParam = useReplaceEvalParam();
   const { apiBaseUrl } = useApiConfig();
   const { showToast } = useToast();
 
@@ -132,7 +134,7 @@ export default function Eval({ fetchId }: EvalOptions) {
             ? activeEvalQuery.options
             : {
                 filterMode,
-                filters: Object.values(filters.values).filter((filter) =>
+                filters: filters.values.filter((filter) =>
                   filter.type === 'metadata'
                     ? Boolean(filter.value && filter.field)
                     : Boolean(filter.value),
@@ -141,7 +143,6 @@ export default function Eval({ fetchId }: EvalOptions) {
 
         const data = await fetchEvalData(id, {
           ...queryOptions,
-          skipSettingEvalId: true,
           skipLoadingState: isBackgroundUpdate,
         });
 
@@ -269,42 +270,12 @@ export default function Eval({ fetchId }: EvalOptions) {
   const handleResultsFileRef = useRef(handleResultsFile);
   handleResultsFileRef.current = handleResultsFile;
 
-  /**
-   * Updates the URL with the selected eval id, triggering a re-render of the Eval component.
-   */
+  // Push a new entry so Back restores the previous evaluation's row and dialog.
   const handleRecentEvalSelection = useCallback(
     (id: string) => {
-      // A selected eval has a different result set, so row-scoped deep links from the
-      // previous eval must not carry into the destination URL.
-      navigate(
-        buildEvalUrlWithSearchParams(
-          { pathname: EVAL_ROUTES.DETAIL(id), search: location.search, hash: '' },
-          (params) => {
-            params.delete('rowId');
-          },
-        ),
-      );
+      navigate(buildEvalResultsLocation(EVAL_ROUTES.DETAIL(id), search));
     },
-    [location.search, navigate],
-  );
-
-  const replaceSearchParams = useCallback(
-    (mutateSearchParams: (params: URLSearchParams) => void) => {
-      // Filter changes can change the visible result set, so any existing details
-      // deep-link is stale and should not be carried into the replacement URL.
-      setEvalDetailsHash('');
-      navigate(
-        buildEvalUrlWithSearchParams(
-          { pathname: location.pathname, search: location.search, hash: '' },
-          (params) => {
-            mutateSearchParams(params);
-            params.delete('rowId');
-          },
-        ),
-        { replace: true },
-      );
-    },
-    [location.pathname, location.search, navigate],
+    [navigate, search],
   );
 
   // ================================
@@ -316,45 +287,29 @@ export default function Eval({ fetchId }: EvalOptions) {
    */
   useEffect(() => {
     const unsubscribe = useTableStore.subscribe(
-      (state) => state.filters,
-      (_filters, previousFilters) => {
+      (state) => state.filters.values,
+      (filters, previousFilters) => {
         if (isHydratingFiltersRef.current) {
           return;
         }
-
-        // Read the search params from the URL. Does not use the hook to avoid re-running when the search params change.
-        const _searchParams = new URLSearchParams(window.location.search);
-
-        // Do search params need to be removed?
-        if (_filters.appliedCount === 0) {
-          const didClearAppliedFilters = previousFilters.appliedCount > 0;
-          // `replaceSearchParams` also drops `rowId` and the details hash, so it must
-          // still run when those are present after a filter clear even if there is no
-          // `filter` param.
-          if (
-            didClearAppliedFilters &&
-            (_searchParams.has('filter') ||
-              _searchParams.has('rowId') ||
-              parseEvalOutputPromptHash(window.location.hash) !== null)
-          ) {
-            replaceSearchParams((params) => {
-              params.delete('filter');
-            });
-          }
-        } else if (_filters.appliedCount > 0) {
-          // Serialize the filters to a JSON string
-          const serializedFilters = JSON.stringify(Object.values(_filters.values));
-          // Check whether the serialized filters are already in the search params
-          if (_searchParams.get('filter') !== serializedFilters) {
-            replaceSearchParams((params) => {
-              params.set('filter', serializedFilters);
-            });
-          }
+        // Draft rows and UI identities do not change the result set.
+        const serialized = serializeAppliedFilters(filters);
+        if (serialized === serializeAppliedFilters(previousFilters)) {
+          return;
+        }
+        const params = new URLSearchParams(window.location.search);
+        if (
+          serialized ||
+          params.has('filter') ||
+          params.has('rowId') ||
+          parseEvalOutputPromptHash(window.location.hash)
+        ) {
+          replaceEvalParam('filter', serialized);
         }
       },
     );
     return () => unsubscribe();
-  }, [replaceSearchParams]);
+  }, [replaceEvalParam]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   useEffect(() => {

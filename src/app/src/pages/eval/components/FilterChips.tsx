@@ -71,19 +71,6 @@ export function FilterChips() {
     return metric;
   };
 
-  // Check if a metric filter is active and get its ID
-  const getActiveFilterId = useMemo(() => {
-    return (metric: string): string | null => {
-      if (!filters?.values) {
-        return null;
-      }
-      const entry = Object.entries(filters.values).find(
-        ([, f]) => f.type === 'metric' && f.field === metric,
-      );
-      return entry ? entry[0] : null;
-    };
-  }, [filters?.values]);
-
   const getChipStyles = (isActive: boolean): string => {
     if (isActive) {
       return 'bg-blue-50 border-blue-300 text-blue-700 dark:bg-blue-950/40 dark:border-blue-700 dark:text-blue-300';
@@ -113,8 +100,7 @@ export function FilterChips() {
     : metricsWithCounts.slice(0, DEFAULT_VISIBLE_COUNT);
   const hiddenCount = metricsWithCounts.length - DEFAULT_VISIBLE_COUNT;
 
-  const handleClick = (metric: string) => {
-    const activeFilterId = getActiveFilterId(metric);
+  const handleClick = (metric: string, activeFilterId?: string) => {
     if (activeFilterId) {
       removeFilter(activeFilterId);
     } else {
@@ -123,7 +109,7 @@ export function FilterChips() {
         operator: 'is_defined',
         value: '',
         field: metric,
-        logicOperator: Object.keys(filters?.values ?? {}).length === 0 ? 'or' : undefined,
+        logicOperator: filters.values.length === 0 ? 'or' : undefined,
       });
     }
   };
@@ -132,14 +118,15 @@ export function FilterChips() {
     <div className="flex flex-wrap items-center gap-1.5">
       <span className="text-xs font-medium text-muted-foreground">Filter by metric:</span>
       {visibleMetrics.map(({ metric, passCount, testCount }) => {
-        const isActive = getActiveFilterId(metric) !== null;
+        const activeFilter = filters.values.find((f) => f.type === 'metric' && f.field === metric);
+        const isActive = Boolean(activeFilter);
         const passRate = testCount > 0 ? Math.round((passCount / testCount) * 100) : 0;
         return (
           <Tooltip key={`metric-${metric}`}>
             <TooltipTrigger asChild>
               <button
                 type="button"
-                onClick={() => handleClick(metric)}
+                onClick={() => handleClick(metric, activeFilter?.id)}
                 className={cn(
                   'inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-border transition-colors cursor-pointer',
                   getChipStyles(isActive),

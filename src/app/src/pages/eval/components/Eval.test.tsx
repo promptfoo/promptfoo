@@ -1,5 +1,6 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -47,12 +48,8 @@ function result(description: string) {
 }
 
 function deferTable() {
-  let finish!: (response: Response) => void;
-  table.mockReturnValueOnce(
-    new Promise<Response>((resolve) => {
-      finish = resolve;
-    }),
-  );
+  const { promise, resolve: finish } = deferred<Response>();
+  table.mockReturnValueOnce(promise);
   return (description: string) => finish(result(description));
 }
 
@@ -352,9 +349,30 @@ it('hydrates filters without rewriting the details link during the initial reque
   expect(sent).toMatchObject(filter);
   expect(url()).toBe(source);
   await act(async () => finish('Filtered'));
+  act(() => state().addFilter({ ...filter, value: '' }));
+  expect(url()).toBe(source);
   await go('/eval/next');
   expect(state().filters.appliedCount).toBe(0);
   expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
+});
+
+it('preserves legacy filter key order and drafts in the URL while sending the initial query', async () => {
+  const legacy = { value: 'speed', sortIndex: 9, type: 'metric', operator: 'equals', id: 'old' };
+  const exists = {
+    type: 'metadata',
+    field: 'team',
+    operator: 'exists',
+    value: '',
+    logicOperator: 'or',
+  };
+  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([legacy, exists])));
+  const [metric] = state().filters.values;
+  expect(metric.id).not.toBe(legacy.id);
+  expect(state().filters.appliedCount).toBe(1);
+  expect(table.mock.calls[0][1].searchParams.getAll('filter')).toEqual([
+    JSON.stringify({ logicOperator: 'and', type: 'metric', operator: 'equals', value: 'speed' }),
+  ]);
+  expect(new URLSearchParams(location.search).get('filter')).toBe(JSON.stringify([legacy, exists]));
 });
 
 it('keeps the initial details link for unapplied filters and drops its hints once a filter is applied', async () => {
@@ -362,10 +380,10 @@ it('keeps the initial details link for unapplied filters and drops its hints onc
   await visit(source);
   act(() => state().addFilter({ ...filter, value: '' }));
   expect(url()).toBe(source);
-  const [draft] = Object.values(state().filters.values);
+  const [draft] = state().filters.values;
   act(() => state().updateFilter({ ...draft, value: 'weather' }));
   const params = new URLSearchParams(location.search);
-  expect(JSON.parse(params.get('filter')!)).toEqual([expect.objectContaining(filter)]);
+  expect(JSON.parse(params.get('filter')!)).toEqual([{ ...filter, logicOperator: 'and' }]);
   expect(params.has('rowId')).toBe(false);
   expect(location.hash).toBe('');
   expect(router.state.historyAction).toBe('REPLACE');
