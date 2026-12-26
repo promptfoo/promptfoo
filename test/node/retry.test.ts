@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
@@ -19,6 +19,7 @@ import Eval from '../../src/models/eval';
 import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
+import { loadApiProvider } from '../../src/providers';
 import { EchoProvider } from '../../src/providers/echo';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
@@ -27,7 +28,7 @@ import { createEvaluateResult } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-import type { Prompt, UnifiedConfig } from '../../src/types/index';
+import type { AtomicTestCase, Prompt, UnifiedConfig } from '../../src/types/index';
 
 vi.mock('../../src/telemetry');
 
@@ -44,6 +45,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   process.exitCode = originalExitCode;
   vi.useRealTimers();
   setConfigDirectoryPath(undefined);
@@ -82,13 +84,25 @@ async function create(
   return (await Eval.findById(record.id))!;
 }
 
-async function seed(record: Eval, reason: ResultFailureReason = ERROR, testIdx = 0, promptIdx = 0) {
+async function seed(
+  record: Eval,
+  reason: ResultFailureReason = ERROR,
+  testIdx = 0,
+  promptIdx = 0,
+  input: AtomicTestCase = testCase,
+) {
   const row = await EvalResult.createFromEvaluateResult(
     record.id,
     createEvaluateResult({
       provider: { id: 'echo' },
       prompt: record.prompts[promptIdx] ?? prompt,
-      testCase,
+      testCase: {
+        options:
+          typeof record.config.defaultTest === 'object'
+            ? record.config.defaultTest.options
+            : undefined,
+        ...input,
+      },
       testIdx,
       promptIdx,
       success: reason === NONE,
@@ -133,18 +147,14 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
 it('rebuilds weighted totals and rendered assertion counts from a legacy row and a retried row', async () => {
   const first = { type: 'equals', value: 'Hello World', metric: 'accuracy' } as const;
   const legacy = { vars: { label: 'accuracy', name: 'Ada' } };
-  const record = await create({
-    tests: [
-      legacy,
-      {
-        ...testCase,
-        assert: [
-          { ...first, weight: 3 },
-          { ...first, value: 'different' },
-        ],
-      },
+  const failed = {
+    ...testCase,
+    assert: [
+      { ...first, weight: 3 },
+      { ...first, value: 'different' },
     ],
-  });
+  };
+  const record = await create({ tests: [legacy, failed] });
   const pass = { pass: true, score: 1, reason: 'passed', assertion: first };
   const kept = await EvalResult.createFromEvaluateResult(
     record.id,
@@ -164,7 +174,7 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
       },
     }),
   );
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, failed);
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect((await saved.fetchResultsByTestIdx(0))[0].id).toBe(kept.id);
@@ -176,6 +186,359 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
     assertFailCount: 2,
   });
 });
+
+it.each([false, true])(
+  'preserves a legacy filtered error when the same index selects another test (override: %s)',
+  async (useConfig) => {
+    const tests = [{ vars: { name: 'unrelated' } }, testCase];
+    const record = await create({ tests });
+    // Older runs persisted both tests even though only the second ran at index 0.
+    const id = await seed(record);
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    const config = useConfig ? override({ providers: ['echo'], tests }) : undefined;
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+      /planned test differs/,
+    );
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
+it('does not collapse an expanded test into a single replacement', async () => {
+  const record = await create({ tests: [{ vars: { name: ['World', 'Venus'] } }] });
+  const id = await seed(record);
+  await seed(record, NONE, 1, 0, { vars: { name: 'Venus' } });
+  const config = override({ providers: ['echo'], tests: [{ vars: { name: 'Venus' } }] });
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+    /planned test differs/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('allows an explicit edit of one test across multiple prompt columns', async () => {
+  const prompts = [prompt, { raw: 'Bye {{name}}', label: 'Farewell' }];
+  const record = await create({}, undefined, prompts);
+  await seed(record);
+  await seed(record, ERROR, 0, 1);
+  const config = override({ providers: ['echo'], prompts, tests: [{ vars: { name: 'Ada' } }] });
+  await retryCommand(record.id, { ...flags, config });
+  const rows = await record.getResults();
+  expect(rows.map((row) => row.response?.output).sort()).toEqual(['Bye Ada', 'Hello Ada']);
+});
+
+it.each([
+  { options: { prefix: 'second' } },
+  { provider: 'echo' },
+  { threshold: 0.1 },
+  { options: { rubricPrompt: 'different' } },
+  { providerOutput: 'second' },
+  { assert: [{ type: 'equals', value: 'second' }] },
+] satisfies Partial<AtomicTestCase>[])(
+  'distinguishes equal vars with different %o',
+  async (extra) => {
+    const tests = [testCase, { ...testCase, ...extra }];
+    const record = await create({ tests });
+    const id = await seed(record, ERROR, 0, 0, tests[1]);
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+    const config = override({ providers: ['echo'], tests });
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+      /planned test differs/,
+    );
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
+it('checks nested grading criteria even when the expected value matches', async () => {
+  const test = (threshold: number): AtomicTestCase => ({
+    ...testCase,
+    assert: [{ type: 'assert-set', assert: [{ type: 'levenshtein', threshold, value: 'C' }] }],
+  });
+  const record = await create({ tests: [test(1), test(0)] });
+  const id = await seed(record, ERROR, 0, 0, test(0));
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('checks expanded members produced by transformVars before retrying any row', async () => {
+  const record = await create({
+    defaultTest: { options: { transformVars: '({ name: ["B", "A"], nonce: context.uuid })' } },
+  });
+  const metadata = { __promptfoo: { sourceTestIndex: 0 } };
+  const input = { metadata, vars: { name: 'B', nonce: 'old' } };
+  const id = await seed(record, ERROR, 1, 0, input);
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  // The same expanded member can still regenerate its nonce.
+  const matching = await create(record.config);
+  await seed(matching, ERROR, 0, 0, input);
+  await retryCommand(matching.id, flags);
+  expect(await matching.getResults()).toMatchObject([{ response: { output: 'Hello B' } }]);
+});
+
+it('matches redacted credentials while still checking the other variables', async () => {
+  const input = { vars: { name: 'World', apiKey: 'fixture', password: 'fixture' } };
+  const tests = [input, { vars: { name: 'other' } }];
+  const record = await create({ tests });
+  const id = await seed(record, ERROR, 0, 0, input);
+  const config = override({ providers: ['echo'], tests: [...tests].reverse() });
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+    /planned test differs/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  await retryCommand(record.id, { ...flags, config: override({ providers: ['echo'], tests }) });
+  expect(await record.getResults()).toMatchObject([
+    {
+      success: true,
+      testCase: { vars: { name: 'World', apiKey: '[REDACTED]', password: '[REDACTED]' } },
+    },
+  ]);
+});
+
+it('compares redacted schema and provider output without changing the values used for grading', async () => {
+  const input: AtomicTestCase = {
+    ...testCase,
+    providerOutput: { token: 'fixture' },
+    assert: [{ type: 'is-json', value: { properties: { token: { const: 'fixture' } } } }],
+  };
+  const record = await create({ tests: [input] });
+  await seed(record, ERROR, 0, 0, input);
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    {
+      success: true,
+      testCase: {
+        providerOutput: { token: '[REDACTED]' },
+        assert: [{ value: { properties: { token: '[REDACTED]' } } }],
+      },
+    },
+  ]);
+});
+
+it.each(['PROMPTFOO_EVAL_TIMEOUT_MS', 'PROMPTFOO_MAX_EVAL_TIME_MS'])(
+  'preserves the error when retry preparation exceeds %s',
+  async (deadline) => {
+    const hook = path.join(directory, 'stall.cjs');
+    writeFileSync(
+      hook,
+      "module.exports = (event) => event === 'beforeEach' ? new Promise(() => {}) : undefined",
+    );
+    const record = await create({ extensions: ['file://' + hook] });
+    const id = await seed(record);
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    vi.stubEnv(deadline, '50');
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/timed out after 50ms|aborted/i);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
+
+it('isolates beforeEach mutations across serial prompt columns', async () => {
+  const hook = path.join(directory, 'hook.cjs');
+  writeFileSync(
+    hook,
+    `module.exports = (event, ctx) => {
+      if (event === 'beforeEach') {
+        ctx.test.assert.push({ type: 'contains', value: 'World' });
+        return ctx;
+      }
+    }`,
+  );
+  const prompts = [prompt, { raw: 'Bye {{name}}', label: 'Farewell' }];
+  const record = await create({ extensions: ['file://' + hook] }, undefined, prompts);
+  const input: AtomicTestCase = { ...testCase, assert: [{ type: 'contains', value: 'World' }] };
+  await seed(record, ERROR, 0, 0, input);
+  await seed(record, ERROR, 0, 1, input);
+  await retryCommand(record.id, { ...flags, maxConcurrency: 1 });
+  const rows = await record.getResults();
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.success).toBe(true);
+    expect(row.testCase.assert).toEqual(input.assert);
+  }
+});
+
+it('cleans up prepared sessions without replacing errors when validation fails', async () => {
+  const hook = path.join(directory, 'session.cjs');
+  writeFileSync(
+    hook,
+    `module.exports = (event, ctx) => {
+    if (event === 'beforeEach') ctx.test.vars.sessionId = 'session';
+    if (event === 'afterEach') require('node:fs').writeFileSync(__dirname + '/closed', ctx.test.vars.sessionId);
+    return ctx;
+  }`,
+  );
+  const record = await create({ extensions: ['file://' + hook] });
+  const id = await seed(record, ERROR, 0, 0, { ...testCase, threshold: 1 });
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(readFileSync(path.join(directory, 'closed'), 'utf8')).toBe('session');
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('ignores the scheduling delay initialized on a shared target and grader', async () => {
+  const record = await create({
+    basePath: directory,
+    tests: [{ ...testCase, options: { provider: 'echo' } }],
+  });
+  const provider = await loadApiProvider('echo', { basePath: directory });
+  provider.delay = 0;
+  await seed(record, ERROR, 0, 0, { ...testCase, options: { provider } });
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([{ success: true }]);
+});
+
+it('tests grading ambiguity before hooks for pending and completed rows alike', async () => {
+  const hook = path.join(directory, 'append.cjs');
+  writeFileSync(
+    hook,
+    "module.exports = (event, ctx) => { if (event === 'beforeEach') { ctx.test.vars.name += '!'; return ctx; } }",
+  );
+  const extensions = ['file://' + hook];
+  const other = { vars: { name: 'World!' } };
+  const record = await create({ extensions, tests: [testCase, other] });
+  await seed(record, ERROR, 0, 0, other);
+  await seed(record, NONE, 1, 0, { vars: { name: 'World!!' } });
+  const config = override({
+    providers: ['echo'],
+    extensions,
+    tests: [{ ...testCase, assert: [{ type: 'equals', value: 'Hello World!' }] }, other],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.fetchResultsByTestIdx(0)).toMatchObject([{ success: true }]);
+});
+
+it.each(['llm-rubric', 'agent-rubric'] as const)(
+  'recognizes the %s display value added during grading',
+  async (type) => {
+    const rubricPrompt = 'Judge {{output}}';
+    const record = await create({ tests: [{ ...testCase, assert: [{ type, rubricPrompt }] }] });
+    await seed(record, ERROR, 0, 0, {
+      ...testCase,
+      assert: [{ type, rubricPrompt, value: rubricPrompt }],
+    });
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValue({ error: 'offline' });
+    await retryCommand(record.id, flags);
+    expect(target).toHaveBeenCalledOnce();
+  },
+);
+
+it('retains the per-test provider on a timed-out retry so it can be retried again', async () => {
+  const record = await create({ basePath: directory, tests: [{ ...testCase, provider: 'echo' }] });
+  const provider = await loadApiProvider('echo', { basePath: directory });
+  await seed(record, ERROR, 0, 0, { ...testCase, provider });
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(() => new Promise(() => {}));
+  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '50');
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    { failureReason: ERROR, testCase: { provider: { id: 'echo' } } },
+  ]);
+  vi.unstubAllEnvs();
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([{ success: true }]);
+});
+
+it('allows a grading edit for a unique input with multiple repetitions', async () => {
+  const old: AtomicTestCase = { ...testCase, assert: [{ type: 'equals', value: 'bad' }] };
+  const other = { vars: { name: 'Other' } };
+  const record = await create({ tests: [old, other] });
+  record.runtimeOptions = { repeat: 2 };
+  await record.save();
+  await seed(record, ERROR, 1, 0, old);
+  const config = override({
+    providers: ['echo'],
+    tests: [{ ...testCase, assert: [{ type: 'equals', value: 'Hello World' }] }, other],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.getResults()).toMatchObject([{ success: true }]);
+});
+
+it.each([false, true])(
+  'allows generated values for a known input (source index: %s)',
+  async (indexed) => {
+    const metadata = indexed ? { __promptfoo: { sourceTestIndex: 0 } } : undefined;
+    const tests = [{ ...testCase, metadata }, ...(indexed ? [{ vars: { name: 'Other' } }] : [])];
+    const record = await create({
+      tests,
+      defaultTest: { options: { transformVars: '{ ...vars, conversationId: context.uuid }' } },
+    });
+    await seed(record, ERROR, 0, 0, {
+      metadata,
+      vars: { ...testCase.vars, conversationId: 'old' },
+    });
+    await retryCommand(record.id, flags);
+    expect(await record.getResults()).toMatchObject([
+      { success: true, testCase: { vars: { name: 'World', conversationId: expect.any(String) } } },
+    ]);
+  },
+);
+
+it.each([
+  { messages: [{ role: 'user', content: 'hi' }], disableVarExpansion: false },
+  { messages: ['first', 'second'], disableVarExpansion: true },
+])(
+  'retries generated values with one array input (%o)',
+  async ({ messages, disableVarExpansion }) => {
+    const input = { vars: { ...testCase.vars, messages } };
+    const record = await create({
+      tests: [input],
+      defaultTest: { options: { disableVarExpansion, transformVars: '({ nonce: context.uuid })' } },
+    });
+    await seed(record, ERROR, 0, 0, { vars: { ...input.vars, nonce: 'old' } });
+    await retryCommand(record.id, flags);
+    expect(await record.getResults()).toMatchObject([{ success: true, testCase: input }]);
+  },
+);
+
+it('does not retry a scalar result as a list when expansion is disabled later', async () => {
+  const record = await create({
+    tests: [{ vars: { name: ['World', 'Other'] } }],
+    defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
+  });
+  const id = await seed(record, ERROR, 0, 0, {
+    vars: { name: 'World', nonce: 'old' },
+    metadata: { __promptfoo: { sourceTestIndex: 0 } },
+  });
+  vi.stubEnv('PROMPTFOO_DISABLE_VAR_EXPANSION', 'true');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it.each([false, true])(
+  'resolves generated scenario inputs within their own config row (expanded: %s)',
+  async (expanded) => {
+    const source = { sourceTestIndex: 0 };
+    const tests = expanded ? [testCase] : [];
+    const record = await create({
+      tests,
+      defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
+      scenarios: [
+        {
+          config: [
+            { vars: { name: 'First' } },
+            { vars: { name: expanded ? ['Other', 'World'] : 'World' } },
+          ],
+          tests: [{ metadata: { __promptfoo: source } }],
+        },
+      ],
+    });
+    const id = await seed(record, ERROR, tests.length + 1, 0, {
+      metadata: { conversationId: '__scenario_1__', __promptfoo: { ...source, scenarioIndex: 1 } },
+      vars: { name: 'World', nonce: 'old' },
+    });
+    if (expanded) {
+      await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+      expect(await getErrorResultIds(record.id)).toEqual([id]);
+    } else {
+      await retryCommand(record.id, flags);
+      expect(await record.getResults()).toMatchObject([
+        { success: true, response: { output: 'Hello World' } },
+      ]);
+    }
+  },
+);
 
 it('reports missing evaluations and skips config loading if only assertions failed', async () => {
   await expect(retryCommand('missing', flags)).rejects.toThrow(/missing.*not found/);
@@ -193,7 +556,7 @@ it('uses the original range and repetition to identify the requested error', asy
   });
   record.runtimeOptions = { filterRange: '1:3', repeat: 2 };
   await record.save();
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, { vars: { name: 'intended' } });
   await retryCommand(record.id, flags);
   expect(await record.getResults()).toMatchObject([
     { testIdx: 1, success: true, response: { output: 'Hello intended' } },
@@ -216,7 +579,10 @@ it.each([
     const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
     record.runtimeOptions = filters;
     await record.save();
-    await seed(record, ERROR, 2);
+    await seed(record, ERROR, 2, 0, {
+      ...last.tests[0],
+      metadata: { conversationId: '__scenario_1__' },
+    });
     const config = useConfig
       ? override({ providers: ['echo'], tests, scenarios: [{ config: [{}], tests }, last] })
       : undefined;
@@ -265,7 +631,11 @@ it.each([
   const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
   record.runtimeOptions = { testSelection: 'report' };
   await record.save();
-  const id = await seed(record);
+  const id = await seed(record, ERROR, 0, 0, {
+    ...target,
+    metadata: { conversationId: '__scenario_0__', __promptfoo: { scenarioIndex: 0 } },
+    provider: await loadApiProvider('echo', { basePath: directory }),
+  });
   const stale = override({ providers: ['echo'], scenarios: [{ config: [{}], tests: [] }] });
   await expect(retryCommand(record.id, { ...flags, config: stale })).rejects.toThrow(
     /missing a previously selected test/,
@@ -316,7 +686,7 @@ it('replays default, case and scenario prompt IDs in their saved columns', async
   );
   await seed(record, ERROR, 0, 0);
   await seed(record, ERROR, 1, 1);
-  await seed(record, ERROR, 2, 1);
+  await seed(record, ERROR, 2, 1, { ...testCase, metadata: { conversationId: '__scenario_0__' } });
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect(saved.prompts.map((p) => p.label)).toEqual(['Other', 'Selected']);
@@ -391,7 +761,7 @@ it.each([
     const record = await create({ tests, commandLineOptions: { maxConcurrency: 4, delay: 2 } });
     await seed(record, ASSERT);
     for (let idx = 1; idx < tests.length; idx++) {
-      await seed(record, ERROR, idx);
+      await seed(record, ERROR, idx, 0, tests[idx]);
     }
     let running = 0;
     let peak = 0;

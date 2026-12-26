@@ -234,12 +234,13 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
-  /** Only the identifiers needed to scope retries and clean up replaced errors. */
-  static async getErrorIndexRows(evalId: string) {
+  /** Read test inputs only for verifying the retry plan, never the full outputs. */
+  static async getErrorIndexRows(evalId: string, includeTestCase = false) {
     const db = await getDb();
-    const { id, testIdx, promptIdx } = evalResultsTable;
+    const { id, testIdx, promptIdx, testCase } = evalResultsTable;
+    const indices = { id, testIdx, promptIdx };
     return db
-      .select({ id, testIdx, promptIdx })
+      .select(includeTestCase ? { ...indices, testCase } : indices)
       .from(evalResultsTable)
       .where(
         and(
