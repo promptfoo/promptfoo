@@ -161,6 +161,19 @@ describe('BLEU', () => {
   });
 });
 
+it.each(['gleu', 'not-gleu', 'meteor', 'not-meteor'] as const)(
+  '%s rejects gaps before or after an exact reference',
+  async (type) => {
+    for (const index of [0, 1]) {
+      const value = new Array<string>(2);
+      value[index] = 'answer';
+      await expect(grade({ type, value }, 'answer')).rejects.toThrow(
+        'must have a string or array of strings value',
+      );
+    }
+  },
+);
+
 describe('GLEU', () => {
   it('takes the best normalized reference', async () => {
     const assertion = { type: 'gleu', value: ['bad', 'good dog', 'dog'] } as const;

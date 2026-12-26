@@ -179,6 +179,15 @@ describe('bounded METEOR reference scoring', () => {
     },
   );
 
+  it('stops synonym lookups once all reference words are matched', async () => {
+    const { WordNet } = await import('natural');
+    const lookup = vi.spyOn(WordNet.prototype, 'lookup');
+    await score('cat cat', 'cat');
+    expect(lookup).not.toHaveBeenCalled();
+    await score('dog feline', 'cat');
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
   it('bounds concurrent WordNet lookups across references', async () => {
     const { WordNet } = await import('natural');
     let active = 0;

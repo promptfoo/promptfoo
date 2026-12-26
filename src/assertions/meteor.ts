@@ -150,7 +150,7 @@ async function matchSynonymEnums(
   const wordMatch: MatchPair[] = [];
   const referenceCopy = [...enumReferenceList];
 
-  for (let i = enumCandidateList.length - 1; i >= 0; i--) {
+  for (let i = enumCandidateList.length - 1; i >= 0 && referenceCopy.length > 0; i--) {
     const candidateWord = enumCandidateList[i][1];
 
     // Get all synsets and their synonyms
@@ -293,7 +293,9 @@ export async function handleMeteorAssertion({
   // Validate inputs
   invariant(
     typeof renderedValue === 'string' ||
-      (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
+      (Array.isArray(renderedValue) &&
+        // Unlike every, findIndex visits empty slots in sparse reference lists.
+        renderedValue.findIndex((reference) => typeof reference !== 'string') === -1),
     '"meteor" assertion must have a string or array of strings value',
   );
 

@@ -141,7 +141,9 @@ export function handleGleuScore({
   // Validate inputs
   invariant(
     typeof renderedValue === 'string' ||
-      (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
+      (Array.isArray(renderedValue) &&
+        // Unlike every, findIndex visits empty slots in sparse reference lists.
+        renderedValue.findIndex((reference) => typeof reference !== 'string') === -1),
     '"gleu" assertion must have a string or array of strings value',
   );
 
