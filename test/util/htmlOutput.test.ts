@@ -25,6 +25,7 @@ it('filters the exported report and opens the selected result with its own varia
         success,
         failureReason,
         score,
+        namedScores: { ['quality' + marker]: testIdx === 2 ? 0.125 : 0 },
         testIdx,
         prompt,
         vars,
@@ -60,6 +61,7 @@ it('filters the exported report and opens the selected result with its own varia
   expect(rows[1].textContent).toContain('FAIL');
   expect(rows[1].textContent).toContain('Score 0.00');
   expect(rows[2].textContent).toContain('ERROR');
+  expect(rows[0].textContent).toContain('quality' + marker + ' 0.00');
   const status = document.querySelector<HTMLSelectElement>('select')!;
   status.value = 'fail';
   status.dispatchEvent(new Event('change'));
@@ -79,6 +81,7 @@ it('filters the exported report and opens the selected result with its own varia
   }
   rows[2].querySelector('button')!.click();
   const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(drawer.textContent).toContain('quality' + marker + ' 0.13');
   expect(drawer.hidden).toBe(false);
   expect(drawer.textContent).toContain('row 3, prompt 1');
   for (const value of [
