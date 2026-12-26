@@ -218,6 +218,19 @@ describe('tool-call-f1', () => {
       },
     );
 
+    it.each(['tool-call-f1', 'not-tool-call-f1'] as const)(
+      'keeps the finish reason for %s when a call follows text',
+      async (type) => {
+        const output = 'Checking\n' + JSON.stringify(weather.function);
+        const result = await runAssertion({
+          assertion: { type, value: ['get_weather'] },
+          test: {},
+          providerResponse: { output, finishReason: 'tool_calls' },
+        });
+        expect(result.pass).toBe(type === 'tool-call-f1');
+      },
+    );
+
     it('does not infer a tool call from an ordinary JSON answer with name and arguments', async () => {
       expect(await grade(weather.function, 'get_weather')).toMatchObject({ pass: false, score: 0 });
     });

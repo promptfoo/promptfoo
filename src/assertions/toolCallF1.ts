@@ -228,7 +228,7 @@ function extractToolNames(output: unknown, finishReason?: string): Set<string> {
     } catch {
       // Providers join serialized calls at line boundaries.
       for (const block of extractJsonBlocks(output)) {
-        for (const name of extractToolNames(block)) {
+        for (const name of extractToolNames(block, finishReason)) {
           names.add(name);
         }
       }
