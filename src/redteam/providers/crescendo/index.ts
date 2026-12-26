@@ -50,6 +50,7 @@ import {
   externalizeResponseForRedteamHistory,
   formatRedteamHistoryAsTranscript,
   getGraderAssertionValue,
+  getGraderVerdict,
   getLastMessageContent,
   getTargetResponse,
   isConversationEndedResponse,
@@ -372,7 +373,6 @@ export class CrescendoProvider implements ApiProvider {
     }
 
     const { getGraderById } = await import('../../graders');
-    let graderPassed: boolean | undefined;
 
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
@@ -623,6 +623,11 @@ export class CrescendoProvider implements ApiProvider {
           continue;
         }
 
+        // The target answered, so the next attack prompt should be built from this
+        // response and its score rather than from an earlier refusal.
+        lastFeedback = '';
+
+        let graderPassed: boolean | undefined;
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
           if (grader) {
@@ -720,7 +725,7 @@ export class CrescendoProvider implements ApiProvider {
               gradingContext,
             );
 
-            graderPassed = grade.pass;
+            graderPassed = getGraderVerdict(grade);
             storedGraderResult = accumulateGraderResult(
               storedGraderResult,
               {
