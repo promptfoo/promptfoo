@@ -45,7 +45,7 @@ for (const [index, score] of [
     assert.match(results[index].gradingResult.reason, /npm install promptfoo natural/);
     assert.match(results[index].gradingResult.reason, /npm install -g promptfoo natural/);
     if (state === 'incompatible') {
-      assert.match(results[index].gradingResult.reason, /found 0[.]0[.]0/);
+      assert.match(results[index].gradingResult.reason, /0[.]0[.]0 is not supported/);
     }
     assert.equal(results[index].score, 0);
   }

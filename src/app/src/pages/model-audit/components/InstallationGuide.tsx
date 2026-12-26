@@ -90,8 +90,8 @@ export default function InstallationGuide({
         </div>
 
         <p className="text-sm text-muted-foreground mb-6">
-          Make sure you have Python 3.8+ installed. After installation, run the command in your
-          terminal.
+          ModelAudit 0.3.0 requires standard CPython 3.11–3.15. Run the command in the same
+          environment as the Promptfoo server.
         </p>
 
         <div className="flex flex-wrap gap-3 mb-6">

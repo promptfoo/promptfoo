@@ -37,13 +37,7 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
   }, [posthog, email, userId]);
 
   useEffect(() => {
-    if (sdk) {
-      // A fresh server response can revoke telemetry. Keep the browser's own
-      // opt-out preference intact when the server enables it again.
-      sdk.set_config({ disable_session_recording: !telemetryEnabled });
-      return;
-    }
-    if (!POSTHOG_KEY || !telemetryEnabled || DISABLE_TELEMETRY === 'true') {
+    if (sdk || !POSTHOG_KEY || !telemetryEnabled || DISABLE_TELEMETRY === 'true') {
       return;
     }
 
@@ -56,22 +50,16 @@ export const PostHogProvider = ({ children }: PostHogProviderProps) => {
         client.init(POSTHOG_KEY, {
           api_host: POSTHOG_HOST,
           disable_external_dependency_loading: true,
-          before_send: (event) => (useUserStore.getState().telemetryEnabled ? event : null),
+          // A replay can expose evaluation content even when inputs are masked.
+          // Keep it disabled independently of remote settings and telemetry consent.
+          disable_session_recording: true,
+          before_send: (event) =>
+            event?.event !== '$snapshot' && useUserStore.getState().telemetryEnabled ? event : null,
           loaded: () => setSdk(client),
           capture_pageview: false,
           autocapture: {
             dom_event_allowlist: ['click'],
             url_allowlist: [],
-          },
-          session_recording: {
-            maskAllInputs: true,
-            maskTextFn(text, element) {
-              const elementId = element?.id ?? '';
-              if (!elementId.startsWith('eval-output-cell-')) {
-                return text;
-              }
-              return '*'.repeat(text.trim().length);
-            },
           },
           opt_out_capturing_by_default: import.meta.env.DEV,
           advanced_disable_decide: false,

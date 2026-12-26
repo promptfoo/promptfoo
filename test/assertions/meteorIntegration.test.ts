@@ -1,18 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 
-// Vitest wraps errors from a mock factory. Throw at access time so the
-// loader sees the original Node resolution error.
-vi.mock('natural/package.json', () => ({
-  get default() {
-    throw Object.assign(new Error("Cannot find package 'natural'"), {
-      code: 'ERR_MODULE_NOT_FOUND',
-    });
-  },
-}));
+vi.mock('../../src/util/packageVersion', () => ({ getPackageVersion: () => '0.0.0' }));
 
 it.each(['meteor', 'not-meteor'] as const)(
-  'returns installation instructions for %s without Natural',
+  'returns installation instructions for %s with incompatible Natural',
   async (type) => {
     const assertion = { type, value: 'car' } as const;
     const result = await runAssertion({
