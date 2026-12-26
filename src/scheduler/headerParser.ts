@@ -9,6 +9,15 @@ export interface ParsedRateLimitHeaders {
   retryAfterMs?: number; // Relative duration in milliseconds
 }
 
+const RESET_HEADERS = [
+  ['x-ratelimit-reset-requests', 'resetAtRequests'],
+  ['x-ratelimit-reset-tokens', 'resetAtTokens'],
+  ['anthropic-ratelimit-requests-reset', 'resetAtRequests'],
+  ['anthropic-ratelimit-tokens-reset', 'resetAtTokens'],
+  ['x-ratelimit-reset', 'resetAt'],
+  ['ratelimit-reset', 'resetAt'],
+] as const;
+
 /**
  * Parse rate limit headers from response.
  */
@@ -47,14 +56,7 @@ export function parseRateLimitHeaders(
 
   // Keep the first valid header for legacy consumers, and the first per budget.
   // Parse each clock once, relative to the same wire receipt time.
-  for (const [name, field] of [
-    ['x-ratelimit-reset-requests', 'resetAtRequests'],
-    ['x-ratelimit-reset-tokens', 'resetAtTokens'],
-    ['anthropic-ratelimit-requests-reset', 'resetAtRequests'],
-    ['anthropic-ratelimit-tokens-reset', 'resetAtTokens'],
-    ['x-ratelimit-reset', 'resetAt'],
-    ['ratelimit-reset', 'resetAt'],
-  ] as const) {
+  for (const [name, field] of RESET_HEADERS) {
     if (h[name] !== undefined && result[field] === undefined) {
       const parsed = parseResetTime(h[name], now);
       if (parsed !== null) {
