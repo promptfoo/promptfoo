@@ -42,6 +42,8 @@ assert:
 
 With an array, `not-similar` passes only when the output is dissimilar to **every** value. Both assertions stop at the first match and include token usage for every comparison made.
 
+If a live comparison uses 3 tokens and the deciding match reuses a cached 5-token result, the assertion reports 8 tokens in total. Only the 3 tokens from the live comparison count toward incurred usage.
+
 ## Similarity Metrics
 
 You can specify which metric to use by including it in the assertion type. The default is `similar` (cosine similarity).
