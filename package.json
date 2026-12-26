@@ -147,7 +147,7 @@
     },
     "@docusaurus/core": {
       "tinypool": "^2.2.0",
-      "webpack-dev-server": "^6.2.1"
+      "webpack-dev-server": "6.4.0"
     },
     "@openai/agents-core": {
       "tar@7.5.22": "^8.1.2",
@@ -230,6 +230,7 @@
     "@types/supertest": "^7.0.0",
     "@types/ws": "^8.18.1",
     "@vitest/coverage-v8": "^5.1.2",
+    "ai": "^6.0.286",
     "block-no-verify": "1.4.9",
     "block-no-verify-compat": "npm:block-no-verify@1.4.6",
     "concurrently": "^10.0.0",
@@ -238,6 +239,7 @@
     "husky": "^9.1.7",
     "ibm-cloud-sdk-core": "5.6.2",
     "knip": "~6.27.0",
+    "natural": "^8.2.6",
     "node-sql-parser": "^5.4.0",
     "oxc-parser": "^0.163.0",
     "pdf-parse": "^2.4.5",
@@ -246,6 +248,7 @@
     "prettier": "^3.10.2",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "read-excel-file": "^9.3.28",
+    "sharp": "^0.35.5",
     "source-map-support": "^0.5.21",
     "supertest": "^7.3.0",
     "tsdown": "0.23.10",
@@ -270,11 +273,7 @@
     "@smithy/node-http-handler": "^4.4.14",
     "google-auth-library": "^11.4.1",
     "hono": "^4.13.26",
-    "natural": "^8.2.6",
-    "node-sql-parser": "^5.4.0",
-    "pdf-parse": "^2.4.5",
-    "read-excel-file": "^9.3.28",
-    "sharp": "^0.35.5"
+    "read-excel-file": "^9.3.28"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.21.0",
@@ -296,7 +295,6 @@
     "@opentelemetry/sdk-trace": "^3.0.0",
     "@opentelemetry/semantic-conventions": "^1.40.0",
     "acorn": "^8.19.2",
-    "ai": "^6.0.286",
     "ajv": "^8.18.0",
     "ajv-formats": "^3.0.1",
     "async": "^3.2.6",
@@ -383,11 +381,16 @@
     "@openai/codex-security": ">=0.2.0 <0.14.0",
     "@opencode-ai/sdk": "*",
     "@slack/web-api": "*",
+    "ai": "*",
     "ibm-cloud-sdk-core": "*",
     "jks-js": "^1.1.5",
+    "natural": "*",
+    "node-sql-parser": "*",
+    "pdf-parse": "*",
     "playwright": "*",
     "playwright-extra": "*",
-    "puppeteer-extra-plugin-stealth": "*"
+    "puppeteer-extra-plugin-stealth": "*",
+    "sharp": "*"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {
@@ -417,10 +420,22 @@
     "@slack/web-api": {
       "optional": true
     },
+    "ai": {
+      "optional": true
+    },
     "ibm-cloud-sdk-core": {
       "optional": true
     },
     "jks-js": {
+      "optional": true
+    },
+    "natural": {
+      "optional": true
+    },
+    "node-sql-parser": {
+      "optional": true
+    },
+    "pdf-parse": {
       "optional": true
     },
     "playwright": {
@@ -430,6 +445,9 @@
       "optional": true
     },
     "puppeteer-extra-plugin-stealth": {
+      "optional": true
+    },
+    "sharp": {
       "optional": true
     }
   }
