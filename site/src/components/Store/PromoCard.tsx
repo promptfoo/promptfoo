@@ -28,10 +28,7 @@ export function PromoCard() {
               boxShadow: 'var(--store-card-shadow-hover)',
             },
           },
-          '&:active': {
-            opacity: 0.9,
-            transform: 'scale(0.98)',
-          },
+          '&:active': { opacity: 0.9, transform: 'scale(0.98)' },
           '&:focus-visible': {
             outline: '2px solid var(--ifm-color-primary)',
             outlineOffset: '2px',
@@ -81,21 +78,13 @@ export function PromoCard() {
         <Box sx={{ px: 1.5, py: 1.25, textAlign: 'left' }}>
           <Typography
             variant="body2"
-            sx={{
-              fontWeight: 500,
-              lineHeight: 1.3,
-              color: 'var(--ifm-font-color-base)',
-            }}
+            sx={{ fontWeight: 500, lineHeight: 1.3, color: 'var(--ifm-font-color-base)' }}
           >
             Contributor Discount
           </Typography>
           <Typography
             variant="body2"
-            sx={{
-              mt: 0.25,
-              color: 'var(--ifm-color-emphasis-700)',
-              fontSize: '0.8rem',
-            }}
+            sx={{ mt: 0.25, color: 'var(--ifm-color-emphasis-700)', fontSize: '0.8rem' }}
           >
             Learn more
           </Typography>
