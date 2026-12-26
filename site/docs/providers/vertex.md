@@ -128,13 +128,14 @@ Migrate both targets and explicitly configured graders. For example, try Gemini 
 
 ### Gemini Decisions (preview)
 
-Use `vertex:decisions:gemini-decision-2` with Google Cloud OAuth and a project ID. The provider supports the same [questions, classifier and rubric assertions](./google.md#gemini-decisions-api) as Gemini Decisions on the Developer API. Decision 2 accepts the full probability range from 0 to 1 for `noul` and returns no generated output tokens.
+Use `vertex:decisions:gemini-decision-2` with Google Cloud OAuth. Set `GOOGLE_CLOUD_PROJECT` or `config.projectId`, or let Application Default Credentials (ADC) supply the project. For user credentials, run `gcloud auth application-default login` followed by `gcloud auth application-default set-quota-project PROJECT_ID`. The provider respects the ADC quota project unless you override `X-Goog-User-Project` in `config.headers`. Service accounts usually omit this header.
+
+The provider supports the same [questions, classifier and rubric assertions](./google.md#gemini-decisions-api) as Gemini Decisions on the Developer API. Decision 2 accepts the full probability range from 0 to 1 for `noul` and returns no generated output tokens.
 
 ```yaml
 providers:
   - id: vertex:decisions:gemini-decision-2
     config:
-      projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
       region: global
       questions:
         damaged:
