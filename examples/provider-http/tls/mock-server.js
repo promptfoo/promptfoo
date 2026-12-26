@@ -18,8 +18,9 @@ const __dirname = path.dirname(__filename);
 export function handleRequest(req, res) {
   let body = '';
 
+  req.setEncoding('utf8');
   req.on('data', (chunk) => {
-    body += chunk.toString();
+    body += chunk;
   });
 
   req.on('end', () => {
