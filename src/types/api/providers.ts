@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TargetPurposeDiscoveryResultSchema } from '../../redteam/types/discovery';
 import { ProviderOptionsSchema } from '../../validators/providers';
 import { BaseTokenUsageSchema } from '../shared';
 import { ErrorResponseSchema, JsonObjectSchema } from './common';
@@ -153,25 +154,7 @@ export const HttpGeneratorRequestSchema = z.object({
   responseExample: z.string().optional(),
 });
 
-export const DiscoverResponseSchema = z.object({
-  purpose: z.string().nullable(),
-  limitations: z.string().nullable(),
-  user: z.string().nullable(),
-  tools: z.array(
-    z
-      .object({
-        name: z.string(),
-        description: z.string(),
-        arguments: z.array(
-          z.object({
-            name: z.string(),
-            description: z.string(),
-            type: z.string(),
-          }),
-        ),
-      })
-      .nullable(),
-  ),
+export const DiscoverResponseSchema = TargetPurposeDiscoveryResultSchema.extend({
   tokenUsage: BaseTokenUsageSchema.optional(),
 });
 

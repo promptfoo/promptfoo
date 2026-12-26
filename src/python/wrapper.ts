@@ -1,9 +1,4 @@
-import logger from '../logger';
-import {
-  createSecureTempDirectory,
-  removeSecureTempDirectory,
-  writeSecureTempFile,
-} from '../util/secureTempFiles';
+import { runInlineScript } from '../interpreters/wrapper';
 import { runPython } from './pythonUtils';
 
 /**
@@ -18,22 +13,5 @@ export async function runPythonCode<T = unknown>(
   method: string,
   args: (string | object | undefined)[],
 ): Promise<T> {
-  let tempDirectory: string | undefined;
-  try {
-    tempDirectory = await createSecureTempDirectory('promptfoo-python-code-');
-    const tempFilePath = await writeSecureTempFile(tempDirectory, 'script.py', code);
-    // Necessary to await so temp file doesn't get deleted.
-    return await runPython<T>(tempFilePath, method, args);
-  } catch (error) {
-    logger.error(`Error executing Python code: ${error}`);
-    throw error;
-  } finally {
-    if (tempDirectory) {
-      try {
-        await removeSecureTempDirectory(tempDirectory);
-      } catch (error) {
-        logger.error(`Error removing temporary Python code directory: ${error}`);
-      }
-    }
-  }
+  return runInlineScript('Python', code, (file) => runPython<T>(file, method, args));
 }

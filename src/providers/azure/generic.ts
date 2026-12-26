@@ -5,11 +5,11 @@ import { resolveProviderEnv } from '../env';
 import { throwConfigurationError } from './util';
 import type { TokenCredential } from '@azure/identity';
 
-import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  EnvOverrides,
   ProviderResponse,
 } from '../../types/index';
 import type { AzureCompletionOptions, AzureProviderOptions, AzureResponsesOptions } from './types';
