@@ -27,10 +27,10 @@ afterEach(() => {
   removeTempDir(directory);
 });
 
-async function writeLegacy(key: string) {
+async function writeLegacy(key: string, bytes = data) {
   const file = path.join(directory, key);
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, data);
+  await writeFile(file, bytes);
 }
 
 it.each([root, info])('validates %s paths before accessing storage', async (base) => {
@@ -95,6 +95,24 @@ it('handles legacy files, unsatisfiable offsets and full-response fallbacks', as
     .set('Range', 'bytes=0-0')
     .expect(200)
     .expect('Content-Length', '3');
+});
+
+it('revalidates the whole file before deciding whether a range is satisfiable', async () => {
+  await writeLegacy(audio);
+  const { headers } = await get(audio).expect(200);
+  await get(audio).set('Range', 'bytes=1-').expect(206).expect('ETag', headers.etag);
+  for (const range of ['bytes=1-', 'bytes=99-']) {
+    const res = await get(audio).set('Range', range).set('If-None-Match', headers.etag).expect(304);
+    expect(res.headers['content-range']).toBeUndefined();
+  }
+});
+
+it('returns an empty representation for a nonzero suffix of an empty file', async () => {
+  await writeLegacy(audio, Buffer.alloc(0));
+  await get(audio).set('Range', 'bytes=-1').expect(200).expect('Content-Length', '0');
+  for (const range of ['bytes=-0', 'bytes=0-']) {
+    await get(audio).set('Range', range).expect(416).expect('Content-Range', 'bytes */0');
+  }
 });
 
 it('reads the exact mixed-case legacy file and denies both endpoints after deletion', async () => {

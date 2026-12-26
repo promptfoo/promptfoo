@@ -28,8 +28,6 @@ const APPLICATION_JSON = 'application/json';
 const TEXT_CSV = 'text/csv';
 const SERVER_OPENAPI_VERSION = '3.1.0';
 
-// OpenAPI path parameters are independent fields; runtime media schemas also
-// enforce that blob uses a full hash while legacy types use short filenames.
 const MediaRangeHeaders = z.object({
   Range: z.string().optional().describe('One byte range, for example bytes=0-1023 or bytes=-512.'),
   'If-Range': z
@@ -38,6 +36,8 @@ const MediaRangeHeaders = z.object({
     .describe('Local downloads return the full file when this is present.'),
 });
 
+// OpenAPI path parameters are independent fields; runtime media schemas also
+// enforce that blob uses a full hash while legacy types use short filenames.
 const OpenApiMediaParamsSchema = z.object({
   type: z.enum(['audio', 'image', 'video', 'blob']),
   filename: z
@@ -196,6 +196,7 @@ export function createServerOpenApiRegistry() {
         },
       },
     },
+    304: { description: 'Stored representation is unchanged' },
     416: {
       description: 'Unsatisfiable byte range',
       headers: {

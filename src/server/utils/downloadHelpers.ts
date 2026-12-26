@@ -22,6 +22,7 @@ export function setDownloadHeaders(res: Response, fileName: string, contentType:
  */
 export function sendMediaBytes(req: Request, res: Response, data: Uint8Array): void {
   res.setHeader('Accept-Ranges', 'bytes');
+  res.vary('Accept-Encoding');
   const range = req.get('Range');
   const match =
     range && req.method === 'GET' && req.get('If-Range') === undefined
@@ -34,6 +35,15 @@ export function sendMediaBytes(req: Request, res: Response, data: Uint8Array): v
 
   const [, first, last] = match;
   const size = data.length;
+  // Revalidate using Express's full-response ETag, never a hash of the slice.
+  const etag = req.app.get('etag fn')?.(Buffer.from(data.buffer, data.byteOffset, size));
+  if (etag) {
+    res.setHeader('ETag', etag);
+  }
+  if (req.fresh || (!size && !first && Number(last) > 0)) {
+    res.send(data);
+    return;
+  }
   const start = first ? Number(first) : Math.max(size - Number(last), 0);
   const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
   if (start > end) {
@@ -43,8 +53,7 @@ export function sendMediaBytes(req: Request, res: Response, data: Uint8Array): v
     return;
   }
 
-  // Byte offsets refer to the stored bytes. Do not compress the slice or
-  // generate a representation ETag from just this part of the object.
+  // Compression would invalidate the byte offsets.
   res.append('Cache-Control', 'no-transform');
   res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
   res.setHeader('Content-Length', end - start + 1);

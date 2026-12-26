@@ -2694,6 +2694,7 @@
               "application/octet-stream": { "schema": { "type": "string", "format": "binary" } }
             }
           },
+          "304": { "description": "Stored representation is unchanged" },
           "400": {
             "description": "Validation error",
             "content": {
@@ -5954,6 +5955,7 @@
               }
             }
           },
+          "304": { "description": "Stored representation is unchanged" },
           "400": {
             "description": "Validation error",
             "content": {

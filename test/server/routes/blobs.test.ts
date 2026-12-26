@@ -130,6 +130,7 @@ describe('serving stored bytes', () => {
       .set('Range', 'bytes=1-2048')
       .expect(206)
       .expect('Content-Length', '2048')
+      .expect('Vary', /Accept-Encoding/i)
       .expect('Content-Disposition', 'attachment')
       .expect('X-Content-Type-Options', 'nosniff');
     expect(res.headers['content-encoding']).toBeUndefined();
