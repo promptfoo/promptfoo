@@ -6,7 +6,7 @@ description: Step-by-step tutorials for evaluating LLMs, comparing models, and t
 
 # Eval Guides
 
-Practical tutorials to help you get the most out of promptfoo evals. Each guide walks through a real-world scenario with working configuration examples you can adapt to your own use case.
+Tutorials and example configurations for Promptfoo evals and red team testing.
 
 ## Evaluation Techniques
 
@@ -16,6 +16,7 @@ Learn how to measure specific aspects of LLM output quality.
 - [Preventing Hallucinations](/docs/guides/prevent-llm-hallucinations) — Measure and reduce hallucination rates with perplexity, RAG, and controlled decoding
 - [Evaluating JSON Outputs](/docs/guides/evaluate-json) — Validate structured LLM outputs against schemas
 - [Evaluating Coding Agents](/docs/guides/evaluate-coding-agents) — Test AI coding assistants
+- [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals) — Check answers, tool order, and latency with OpenTelemetry spans
 - [Evaluating OSWorld with Inspect](/docs/guides/evaluate-osworld-with-inspect) — Run desktop computer-use benchmark tasks through Inspect
 - [Testing Agent Skills](/docs/guides/test-agent-skills) — Compare Claude and Codex skill versions with routing, quality, cost, latency, and trace checks
 - [Evaluating Factuality](/docs/guides/factuality-eval) — Score responses for factual accuracy

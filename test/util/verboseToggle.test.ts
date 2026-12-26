@@ -1,193 +1,94 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { isCI } from '../../src/envars';
+import { getLogLevel, setLogLevel } from '../../src/logger';
+import {
+  disableVerboseToggle,
+  initVerboseToggle,
+  isVerboseToggleActive,
+} from '../../src/util/verboseToggle';
+import { mockTerminal } from './terminal';
 
 vi.mock('../../src/envars', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/envars')>()),
-  isCI: vi.fn(() => false),
+  isCI: vi.fn(),
 }));
 
-describe('verboseToggle', () => {
-  beforeEach(() => {
-    vi.resetModules();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('should export initVerboseToggle function', async () => {
-    const { initVerboseToggle } = await import('../../src/util/verboseToggle');
-    expect(typeof initVerboseToggle).toBe('function');
-  });
-
-  it('should export disableVerboseToggle function', async () => {
-    const { disableVerboseToggle } = await import('../../src/util/verboseToggle');
-    expect(typeof disableVerboseToggle).toBe('function');
-  });
-
-  it('should export isVerboseToggleActive function', async () => {
-    const { isVerboseToggleActive } = await import('../../src/util/verboseToggle');
-    expect(typeof isVerboseToggleActive).toBe('function');
-  });
-
-  it('should return null when not in TTY mode', async () => {
-    // Save original values
-    const originalStdinIsTTY = process.stdin.isTTY;
-    const originalStdoutIsTTY = process.stdout.isTTY;
-
-    // Mock non-TTY mode
-    Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
-    Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true });
-
-    const { initVerboseToggle } = await import('../../src/util/verboseToggle');
-    const result = initVerboseToggle({ onInterrupt: vi.fn() });
-
-    expect(result).toBeNull();
-
-    // Restore original values
-    Object.defineProperty(process.stdin, 'isTTY', {
-      value: originalStdinIsTTY,
-      configurable: true,
-    });
-    Object.defineProperty(process.stdout, 'isTTY', {
-      value: originalStdoutIsTTY,
-      configurable: true,
-    });
-  });
-
-  it('should initially report toggle as inactive', async () => {
-    const { isVerboseToggleActive } = await import('../../src/util/verboseToggle');
-    // In non-TTY test environment, toggle won't be enabled
-    expect(isVerboseToggleActive()).toBe(false);
-  });
-
-  it('disableVerboseToggle should not throw when not initialized', async () => {
-    const { disableVerboseToggle } = await import('../../src/util/verboseToggle');
-    expect(() => disableVerboseToggle()).not.toThrow();
-  });
-
-  it('should fall back to process.exit(130) when onInterrupt throws so Ctrl+C is never broken', async () => {
-    const originalStdinIsTTY = process.stdin.isTTY;
-    const originalStdoutIsTTY = process.stdout.isTTY;
-    const originalSetRawMode = process.stdin.setRawMode;
-    const onInterrupt = vi.fn(() => {
-      throw new Error('caller-decided shutdown failed');
-    });
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    const stderrWriteSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-
-    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
-    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
-    Object.defineProperty(process.stdin, 'setRawMode', { value: vi.fn(), configurable: true });
-
-    try {
-      const { initVerboseToggle, isVerboseToggleActive } = await import(
-        '../../src/util/verboseToggle'
-      );
-
-      initVerboseToggle({ onInterrupt });
-      expect(() => process.stdin.emit('data', '\u0003')).not.toThrow();
-
-      expect(onInterrupt).toHaveBeenCalledTimes(1);
-      expect(exitSpy).toHaveBeenCalledWith(130);
-      expect(isVerboseToggleActive()).toBe(false);
-    } finally {
-      Object.defineProperty(process.stdin, 'isTTY', {
-        value: originalStdinIsTTY,
-        configurable: true,
-      });
-      Object.defineProperty(process.stdout, 'isTTY', {
-        value: originalStdoutIsTTY,
-        configurable: true,
-      });
-      Object.defineProperty(process.stdin, 'setRawMode', {
-        value: originalSetRawMode,
-        configurable: true,
-      });
-      stderrWriteSpy.mockRestore();
-      exitSpy.mockRestore();
-    }
-  });
-
-  it('should remove its exit listener during cleanup so init/teardown cycles do not leak', async () => {
-    const originalStdinIsTTY = process.stdin.isTTY;
-    const originalStdoutIsTTY = process.stdout.isTTY;
-    const originalSetRawMode = process.stdin.setRawMode;
-    const stderrWriteSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-
-    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
-    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
-    Object.defineProperty(process.stdin, 'setRawMode', { value: vi.fn(), configurable: true });
-
-    try {
-      const { initVerboseToggle, disableVerboseToggle } = await import(
-        '../../src/util/verboseToggle'
-      );
-
-      const before = process.listenerCount('exit');
-      const cleanup = initVerboseToggle({ onInterrupt: vi.fn() });
-      expect(cleanup).not.toBeNull();
-      expect(process.listenerCount('exit')).toBe(before + 1);
-
-      disableVerboseToggle();
-      expect(process.listenerCount('exit')).toBe(before);
-    } finally {
-      Object.defineProperty(process.stdin, 'isTTY', {
-        value: originalStdinIsTTY,
-        configurable: true,
-      });
-      Object.defineProperty(process.stdout, 'isTTY', {
-        value: originalStdoutIsTTY,
-        configurable: true,
-      });
-      Object.defineProperty(process.stdin, 'setRawMode', {
-        value: originalSetRawMode,
-        configurable: true,
-      });
-      stderrWriteSpy.mockRestore();
-    }
-  });
-
-  it('should delegate Ctrl+C to the caller without exiting the process', async () => {
-    const originalStdinIsTTY = process.stdin.isTTY;
-    const originalStdoutIsTTY = process.stdout.isTTY;
-    const originalSetRawMode = process.stdin.setRawMode;
-    const onInterrupt = vi.fn();
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    const stderrWriteSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-
-    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
-    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
-    Object.defineProperty(process.stdin, 'setRawMode', {
-      value: vi.fn(),
-      configurable: true,
-    });
-
-    try {
-      const { initVerboseToggle, isVerboseToggleActive } = await import(
-        '../../src/util/verboseToggle'
-      );
-
-      initVerboseToggle({ onInterrupt });
-      process.stdin.emit('data', '\u0003');
-
-      expect(onInterrupt).toHaveBeenCalledTimes(1);
-      expect(exitSpy).not.toHaveBeenCalled();
-      expect(isVerboseToggleActive()).toBe(false);
-    } finally {
-      Object.defineProperty(process.stdin, 'isTTY', {
-        value: originalStdinIsTTY,
-        configurable: true,
-      });
-      Object.defineProperty(process.stdout, 'isTTY', {
-        value: originalStdoutIsTTY,
-        configurable: true,
-      });
-      Object.defineProperty(process.stdin, 'setRawMode', {
-        value: originalSetRawMode,
-        configurable: true,
-      });
-      stderrWriteSpy.mockRestore();
-      exitSpy.mockRestore();
-    }
-  });
+beforeEach(() => {
+  vi.mocked(isCI).mockReturnValue(false);
+  setLogLevel('info');
 });
+
+afterEach(() => {
+  disableVerboseToggle();
+  vi.restoreAllMocks();
+});
+
+it.each(['CI', 'stdin', 'stdout'] as const)(
+  'avoids taking over the terminal with noninteractive %s',
+  (piped) => {
+    const tty = mockTerminal();
+    if (piped === 'CI') {
+      vi.mocked(isCI).mockReturnValue(true);
+    } else {
+      tty[piped].isTTY = false;
+    }
+    expect(initVerboseToggle({ onInterrupt: vi.fn() })).toBeNull();
+    expect(tty.stdin.setRawMode).not.toHaveBeenCalled();
+    expect(tty.stdin.listenerCount('data')).toBe(0);
+  },
+);
+
+it('toggles the live log level once per key and releases both listeners on cleanup', () => {
+  const { stdin, stderr } = mockTerminal();
+  const exits = process.listeners('exit');
+  const options = { onInterrupt: vi.fn() };
+  const cleanup = initVerboseToggle(options);
+  initVerboseToggle(options);
+  expect(isVerboseToggleActive()).toBe(true);
+  stdin.write('x');
+  expect(getLogLevel()).toBe('info');
+  stdin.write('v');
+  expect(getLogLevel()).toBe('debug');
+  expect(stderr.read(stderr.readableLength).toString()).toContain('DEBUG ON');
+  stdin.write('V');
+  expect(getLogLevel()).toBe('info');
+  expect(stderr.read(stderr.readableLength).toString()).toContain('DEBUG OFF');
+  cleanup!();
+  expect(stdin.setRawMode.mock.calls).toEqual([[true], [false]]);
+  expect(stdin.listenerCount('data')).toBe(0);
+  expect(stdin.isPaused()).toBe(true);
+  expect(process.listeners('exit')).toEqual(exits);
+  expect(isVerboseToggleActive()).toBe(false);
+});
+
+it('restores the terminal on process exit', () => {
+  const { stdin } = mockTerminal();
+  const exits = process.listeners('exit');
+  initVerboseToggle({ onInterrupt: vi.fn() });
+  const cleanup = process.listeners('exit').find((listener) => !exits.includes(listener));
+  cleanup!(0);
+  expect(stdin.setRawMode.mock.calls).toEqual([[true], [false]]);
+});
+
+it.each([false, true])(
+  'releases stdin before passing Ctrl+C to the caller (handler throws: %s)',
+  (throws) => {
+    const { stdin } = mockTerminal();
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never);
+    let restored = false;
+    const onInterrupt = vi.fn(() => {
+      restored =
+        stdin.isPaused() &&
+        stdin.setRawMode.mock.lastCall?.[0] === false &&
+        !isVerboseToggleActive();
+      if (throws) {
+        throw new Error('cannot interrupt');
+      }
+    });
+    initVerboseToggle({ onInterrupt });
+    stdin.write('\u0003');
+    expect(onInterrupt).toHaveBeenCalledOnce();
+    expect(restored).toBe(true);
+    expect(exit.mock.calls).toEqual(throws ? [[130]] : []);
+  },
+);

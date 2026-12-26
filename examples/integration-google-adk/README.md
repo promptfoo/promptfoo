@@ -13,7 +13,7 @@ It demonstrates:
 ## Prerequisites
 
 - Python 3.10+
-- Node.js >=22.22.0
+- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
 - A Google API key for the default Gemini model
 
 ## Quick Start
@@ -46,7 +46,7 @@ npx promptfoo@latest eval -c promptfooconfig.workflow.yaml --no-cache
 npx promptfoo@latest view
 ```
 
-The default model is `gemini-2.5-flash`, using ADK 2.x.
+The source defaults to `gemini-2.5-flash` with ADK 2.x.
 
 ADK 2.9.2 still supports `SequentialAgent`, but deprecates it in favor of
 `Workflow`. This example retains the original sequential-agent trace contract;
