@@ -391,7 +391,7 @@ export async function restoreTestFilters(
   }
   if (metadata === REDACTED) {
     throw new Error(
-      'PROMPTFOO_STRIP_METADATA removed the metadata filter from this copy. Retry or resume the original evaluation instead.',
+      'The metadata filter was redacted from this copy. Retry or resume the original evaluation instead.',
     );
   }
   if (metadata && !testSuite.tests?.length && testSuite.scenarios === undefined) {

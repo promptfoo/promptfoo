@@ -599,6 +599,18 @@ describe('privacy of the shared snapshot and result rows', () => {
     expect(prompt.id).toBe('file:///home/alice/project/first/prompt.txt');
   });
 
+  it('keeps metadata selectors local even when sharing metadata', async () => {
+    vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'false');
+    const filterMetadata = 'apiKey=synthetic-credential';
+    evaluation.runtimeOptions = { filterMetadata };
+    evaluation.config = { commandLineOptions: { filterMetadata } };
+    await share();
+    await expectUploadsToExclude(/synthetic-credential/);
+    expect((await body(0)).runtimeOptions).toEqual({ filterMetadata: '[REDACTED]' });
+    expect(evaluation.runtimeOptions.filterMetadata).toBe(filterMetadata);
+    expect(evaluation.config.commandLineOptions?.filterMetadata).toBe(filterMetadata);
+  });
+
   it('honors saved strip flags when sharing outside the evaluation scope', async () => {
     vi.stubEnv('PROMPTFOO_STRIP_TEST_VARS', 'false');
     vi.stubEnv('PROMPTFOO_STRIP_METADATA', 'false');

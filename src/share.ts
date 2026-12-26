@@ -280,7 +280,7 @@ async function sendEvalRecord(
   let evalData: Record<string, unknown> = {
     ...evalFields,
     config: redactedConfig,
-    runtimeOptions: sanitizeRuntimeOptions(evalRecord.runtimeOptions, stripFlags),
+    runtimeOptions: sanitizeRuntimeOptions(evalRecord.runtimeOptions, 'output'),
     prompts: evalRecord.prompts.map((prompt) =>
       stripPromptPaths(projectPrompt(prompt, stripFlags.shouldStripPromptText)),
     ),
