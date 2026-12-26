@@ -30,7 +30,7 @@ import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import {
-  collectTemplateReferencedVariables,
+  collectTemplateFreeSymbols,
   extractVariablesFromTemplate,
   getNunjucksEngine,
 } from './util/templates';
@@ -413,17 +413,23 @@ function renderStringBounded(
   return rendered;
 }
 
-function getVariableDependencies(value: string, regex: RegExp): Set<string> {
+type VariableDependencyScan = {
+  references: Set<string>;
+  freeOutputOffsets?: Set<number>;
+};
+
+function scanVariableDependencies(value: string, regex: RegExp): VariableDependencyScan {
   const references = new Set<string>();
-  const referencedInAst =
-    value.includes('{%') || value.includes('{#') ? collectTemplateReferencedVariables(value) : null;
-  for (const [, name] of value.matchAll(regex)) {
-    if (referencedInAst !== null && !referencedInAst.has(name)) {
+  const analysis =
+    value.includes('{%') || value.includes('{#') ? collectTemplateFreeSymbols(value) : null;
+  for (const match of value.matchAll(regex)) {
+    const name = match[1];
+    if (analysis !== null && !analysis.freeOutputOffsets.has(match.index)) {
       continue;
     }
     references.add(name);
   }
-  return references;
+  return analysis ? { references, freeOutputOffsets: analysis.freeOutputOffsets } : { references };
 }
 
 function addDependent(dependents: Map<string, Set<string>>, target: string, parent: string): void {
@@ -522,14 +528,22 @@ function buildVariableDependencies(
   variables: Record<string, VarValue>,
   regex: RegExp,
   isSkipped: (key: string) => boolean,
-): Map<string, Set<string>> {
+): {
+  dependencies: Map<string, Set<string>>;
+  freeOutputOffsetsByKey: Map<string, Set<number>>;
+} {
   const dependencies = new Map<string, Set<string>>();
+  const freeOutputOffsetsByKey = new Map<string, Set<number>>();
   for (const [key, value] of Object.entries(variables)) {
     if (typeof value === 'string' && !isSkipped(key)) {
-      dependencies.set(key, getVariableDependencies(value, regex));
+      const scan = scanVariableDependencies(value, regex);
+      dependencies.set(key, scan.references);
+      if (scan.freeOutputOffsets) {
+        freeOutputOffsetsByKey.set(key, scan.freeOutputOffsets);
+      }
     }
   }
-  return dependencies;
+  return { dependencies, freeOutputOffsetsByKey };
 }
 
 function findCyclicVariables(
@@ -590,7 +604,11 @@ function resolveVariableReferences(
   const skippedVars = new Set(skipResolveVars);
   const resolvedFromSkipped = varsResolvedFromSkipped ?? new Set<string>();
   const isSkipped = (key: string) => skippedVars.has(key) || resolvedFromSkipped.has(key);
-  const dependencies = buildVariableDependencies(variables, regex, isSkipped);
+  const { dependencies, freeOutputOffsetsByKey } = buildVariableDependencies(
+    variables,
+    regex,
+    isSkipped,
+  );
   const dependents = new Map<string, Set<string>>();
   const cyclicVars = findCyclicVariables(dependencies, dependents);
 
@@ -606,33 +624,40 @@ function resolveVariableReferences(
         if (typeof value !== 'string' || resolvedFromSkipped.has(key) || !value.includes('{{')) {
           continue;
         }
+        const freeOutputOffsets = freeOutputOffsetsByKey.get(key);
         const inheritedDependencies = new Set(previousReferences);
         let referencesSkipped = false;
         // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
-        const newValue = value.replace(regex, (placeholder: string, varName: string) => {
-          if (!previousReferences.has(varName)) {
-            return placeholder;
-          }
-          const replacement = Object.prototype.hasOwnProperty.call(variables, varName)
-            ? variables[varName]
-            : undefined;
-          const opaque = isSkipped(varName);
-          if (
-            replacement === undefined ||
-            opaque !== resolveSkipped ||
-            (!opaque && cyclicVars.has(varName))
-          ) {
-            return placeholder;
-          }
-          referencesSkipped ||= opaque;
-          if (!opaque) {
-            dependencies.get(varName)?.forEach((name) => inheritedDependencies.add(name));
-          }
-          const text = String(replacement);
-          // Charge before replace can assemble the expanded string.
-          budget.charge(key, text.length - placeholder.length);
-          return text;
-        });
+        const newValue = value.replace(
+          regex,
+          (placeholder: string, varName: string, offset: number) => {
+            if (
+              !previousReferences.has(varName) ||
+              (freeOutputOffsets !== undefined && !freeOutputOffsets.has(offset))
+            ) {
+              return placeholder;
+            }
+            const replacement = Object.prototype.hasOwnProperty.call(variables, varName)
+              ? variables[varName]
+              : undefined;
+            const opaque = isSkipped(varName);
+            if (
+              replacement === undefined ||
+              opaque !== resolveSkipped ||
+              (!opaque && cyclicVars.has(varName))
+            ) {
+              return placeholder;
+            }
+            referencesSkipped ||= opaque;
+            if (!opaque) {
+              dependencies.get(varName)?.forEach((name) => inheritedDependencies.add(name));
+            }
+            const text = String(replacement);
+            // Charge before replace can assemble the expanded string.
+            budget.charge(key, text.length - placeholder.length);
+            return text;
+          },
+        );
         if (referencesSkipped) {
           resolvedFromSkipped.add(key);
         }
@@ -645,7 +670,13 @@ function resolveVariableReferences(
         if (resolveSkipped) {
           continue;
         }
-        const references = getVariableDependencies(newValue, regex);
+        const scan = scanVariableDependencies(newValue, regex);
+        if (scan.freeOutputOffsets) {
+          freeOutputOffsetsByKey.set(key, scan.freeOutputOffsets);
+        } else {
+          freeOutputOffsetsByKey.delete(key);
+        }
+        const references = scan.references;
         updateVariableDependencies(key, previousReferences, references, dependencies, dependents);
         // Inlining an acyclic dependency can only carry over existing
         // paths. Only mark `key` and its ancestors cyclic when a newly

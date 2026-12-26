@@ -331,6 +331,13 @@ describe('resolveVariables', () => {
       }),
     ).toBe('Local World');
     expect(
+      await render('{{message}}', {
+        message: '{{pad}}'.repeat(5) + '{{name}}{% set name = "Local" %}{{name}}',
+        pad: 'x',
+        name: 'Global',
+      }),
+    ).toBe('xxxxxGlobalLocal');
+    expect(
       await render('{{a}}', {
         a: '{{a}}{% set a = "Hello" %}{{a}}',
       }),

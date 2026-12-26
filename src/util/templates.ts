@@ -138,7 +138,11 @@ function collectFromImportBindingNames(namesNode: unknown): string[] {
   return names;
 }
 
-type FreeSymbolVisitor = (symbolName: string) => boolean;
+type FreeSymbolVisitor = (
+  symbolName: string,
+  node: NunjucksAstNode,
+  parent?: NunjucksParentContext,
+) => boolean;
 
 function astNodeListVisitsFreeSymbol(
   nodes: readonly unknown[],
@@ -370,7 +374,7 @@ function astVisitsFreeSymbol(
 ): boolean {
   if (node.typename === 'Symbol' && typeof node.value === 'string') {
     if (!boundSymbols.has(node.value) && !isNonReferenceSymbol(parent)) {
-      return visitFreeSymbol(node.value);
+      return visitFreeSymbol(node.value, node, parent);
     }
     return false;
   }
@@ -614,20 +618,48 @@ export function templateReferencesVariable(template: string, variableName: strin
   return analyzeTemplateReference(template, variableName).referenced;
 }
 
+export type TemplateFreeSymbolAnalysis = {
+  referenced: Set<string>;
+  freeOutputOffsets: Set<number>;
+};
+
+function computeLineStarts(template: string): number[] {
+  const lineStarts = [0];
+  for (let i = 0; i < template.length; i += 1) {
+    if (template.charCodeAt(i) === 10) {
+      lineStarts.push(i + 1);
+    }
+  }
+  return lineStarts;
+}
+
 /**
  * Parse a Nunjucks template once and collect all free (unbound) variable
- * symbols referenced as real expressions. Returns `null` when parsing fails so
- * callers can fall back conservatively.
+ * symbols plus the character offsets of free `{{ ... }}` Output nodes.
+ * Returns `null` when parsing fails so callers can fall back conservatively.
  */
-export function collectTemplateReferencedVariables(template: string): Set<string> | null {
+export function collectTemplateFreeSymbols(template: string): TemplateFreeSymbolAnalysis | null {
   const parseResult = parseNunjucksTemplate(template);
   if (!parseResult.ok) {
     return null;
   }
   const referenced = new Set<string>();
-  astVisitsFreeSymbol(parseResult.ast, (symbolName) => {
+  const freeOutputOffsets = new Set<number>();
+  let lineStarts: number[] | undefined;
+  astVisitsFreeSymbol(parseResult.ast, (symbolName, _node, parent) => {
     referenced.add(symbolName);
+    if (
+      parent?.node.typename === 'Output' &&
+      typeof parent.node.lineno === 'number' &&
+      typeof parent.node.colno === 'number'
+    ) {
+      lineStarts ??= computeLineStarts(template);
+      const lineStart = lineStarts[parent.node.lineno];
+      if (lineStart !== undefined) {
+        freeOutputOffsets.add(lineStart + parent.node.colno);
+      }
+    }
     return false;
   });
-  return referenced;
+  return { referenced, freeOutputOffsets };
 }
