@@ -806,7 +806,7 @@ tests:
 
 ### trajectory:tool-args-match {#trajectorytool-args-match}
 
-The `trajectory:tool-args-match` assertion checks traced tool-call arguments. Use it when the agent must not only invoke the right tool, but also pass the right parameters.
+The `trajectory:tool-args-match` assertion checks traced tool-call arguments. Emit `tool.arguments` or `gen_ai.tool.call.arguments` for predictable matching. When reading fallback attributes such as `input.value`, Promptfoo ignores token counts, MIME types and schemas. Use it when the agent must not only invoke the right tool, but also pass the right parameters.
 
 Example:
 

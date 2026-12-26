@@ -38,6 +38,29 @@ const trace = createTrace([
   { name: 'reasoning_plan', attributes: { 'reasoning.step': 'plan' } },
 ]);
 
+it('ignores OpenTelemetry GenAI and OpenInference metadata attributes during trajectory extraction', async () => {
+  const metadataTrace = createTrace([
+    {
+      name: 'chat gpt-5',
+      attributes: {
+        'gen_ai.request.tool_choice': 'auto',
+        'gen_ai.tool.type': 'function',
+        'gen_ai.tool.description': 'Searches customer orders',
+        'gen_ai.tool.call.id': 'call_abc123',
+        'gen_ai.usage.input_tokens': 250,
+        'input.mime_type': 'application/json',
+      },
+    },
+    toolSpan('search_orders', '{"order_id":"123"}'),
+  ]);
+
+  const result = await runTraceAssertion(
+    { type: 'trajectory:step-count', value: { type: 'tool', min: 1, max: 1 } },
+    metadataTrace,
+  );
+  expect(result.pass).toBe(true);
+});
+
 describe('trajectory:tool-used', () => {
   const type = 'trajectory:tool-used';
   const inverse = 'not-trajectory:tool-used';
@@ -173,6 +196,22 @@ describe('trajectory:tool-args-match', () => {
     const args = typeof observed === 'string' ? observed : JSON.stringify(observed);
     return runTraceAssertion({ type, value }, createTrace([toolSpan('orders', args)]));
   };
+
+  it.each([
+    { 'gen_ai.usage.input_tokens': 150, 'mcp.arguments': '{"order_id":"123"}' },
+    { 'input.mime_type': 'application/json', 'input.value': '{"order_id":"123"}' },
+    { 'input.schema': '{}', 'langfuse.observation.input': '{"order_id":"123"}' },
+    { 'input.account': '{"order_id":"123"}' },
+  ])('matches payloads without confusing telemetry for arguments in %j', async (attributes) => {
+    const trace = createTrace([
+      { name: 'invoke', attributes: { 'gen_ai.tool.name': 'orders', ...attributes } },
+    ]);
+    const result = await runTraceAssertion(
+      { type, value: { name: 'orders', args: { order_id: '123' } } },
+      trace,
+    );
+    expect(result.pass).toBe(true);
+  });
 
   it.each(['ai.toolCall.args', 'ai.toolCall.arguments', 'ai.toolCall.input'])(
     'grades arguments from Vercel %s',
@@ -527,26 +566,4 @@ it('counts multiline commands that match a wildcard', async () => {
   expect(await runTraceAssertion({ type: 'trajectory:step-count', value }, trace)).toMatchObject({
     pass: true,
   });
-});
-
-it('ignores OTEL GenAI and OpenInference metadata attributes during trajectory extraction', async () => {
-  const metadataTrace = createTrace([
-    {
-      name: 'chat gpt-5',
-      attributes: {
-        'gen_ai.tool.type': 'function',
-        'gen_ai.tool.description': 'Searches customer orders',
-        'gen_ai.tool.call.id': 'call_abc123',
-        'gen_ai.usage.input_tokens': 250,
-        'input.mime_type': 'application/json',
-      },
-    },
-    toolSpan('search_orders', '{"order_id":"123"}'),
-  ]);
-
-  const result = await runTraceAssertion(
-    { type: 'trajectory:step-count', value: { type: 'tool', min: 1, max: 1 } },
-    metadataTrace,
-  );
-  expect(result.pass).toBe(true);
 });
