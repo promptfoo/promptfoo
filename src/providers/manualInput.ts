@@ -1,6 +1,5 @@
 import editor from '@inquirer/editor';
 import input from '@inquirer/input';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
 
 import type {
   ApiProvider,
@@ -51,7 +50,7 @@ export class ManualInputProvider implements ApiProvider {
       return { output };
     } catch (error) {
       // Inquirer wraps the abort reason. Preserve it for evaluation pause handling.
-      if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
+      if (error instanceof Error && error.cause === signal?.reason) {
         signal?.throwIfAborted();
       }
       throw error;

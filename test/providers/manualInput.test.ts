@@ -43,3 +43,27 @@ describe('ManualInputProvider', () => {
     await expect(pending).rejects.toBe(reason);
   });
 });
+
+it('does not display a prompt when the caller already cancelled', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const reason = new Error('paused');
+  await expect(
+    new ManualInputProvider().callApi('hello', undefined, {
+      abortSignal: AbortSignal.abort(reason),
+    }),
+  ).rejects.toBe(reason);
+  expect(input).not.toHaveBeenCalled();
+  expect(log).not.toHaveBeenCalled();
+});
+
+it('preserves an independent input failure even when cancellation races it', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const controller = new AbortController();
+  const failure = new Error('input closed');
+  vi.mocked(input).mockRejectedValueOnce(failure);
+  const pending = new ManualInputProvider().callApi('hello', undefined, {
+    abortSignal: controller.signal,
+  });
+  controller.abort();
+  await expect(pending).rejects.toBe(failure);
+});
