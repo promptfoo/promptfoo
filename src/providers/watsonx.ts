@@ -7,6 +7,7 @@ import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import invariant from '../util/invariant';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
+import { getFinishFields } from './finishReason';
 import { getRequestTimeoutMs, parseChatPrompt } from './shared';
 import { loadWatsonXDependency } from './watsonx-availability';
 import type { WatsonXAI as WatsonXAIClient } from '@ibm-cloud/watsonx-ai';
@@ -124,6 +125,19 @@ const TIER_PRICING = {
   mistral_large: 10.07,
 };
 
+// These two IBM aliases should not affect other providers or their callbacks.
+function getWatsonXFinishFields(raw: unknown) {
+  const fields = getFinishFields(typeof raw === 'string' ? raw : undefined);
+  switch (fields.finishReason) {
+    case 'eos_token':
+      return { finishReason: 'stop' };
+    case 'token_limit':
+      return { finishReason: 'length' };
+    default:
+      return fields;
+  }
+}
+
 function convertResponse(response: z.infer<typeof TextGenResponseSchema>): ProviderResponse {
   const firstResult = response.results && response.results[0];
 
@@ -147,6 +161,7 @@ function convertResponse(response: z.infer<typeof TextGenResponseSchema>): Provi
     error: undefined,
     output: firstResult.generated_text || '',
     tokenUsage,
+    ...getWatsonXFinishFields(firstResult.stop_reason),
     cost: undefined,
     cached: undefined,
     logProbs: undefined,
@@ -174,8 +189,8 @@ function sortObject(obj: any): any {
 
 const WATSONX_SECRET_FIELD_NAMES = new Set(['apiKey', 'apiBearerToken']);
 const WATSONX_CACHE_HASH_KEY = 'promptfoo:watsonx:cache-key:v1';
-// Older responses may contain a cost from another region or an unknown tier priced as zero.
-const WATSONX_RESPONSE_CACHE_VERSION = 'v3';
+// Responses cached before v4 can lack a finish reason.
+const WATSONX_RESPONSE_CACHE_VERSION = 'v4';
 
 function hashWatsonXCacheValue(value: unknown): string {
   return crypto
@@ -630,7 +645,7 @@ export class WatsonXProvider implements ApiProvider {
     return withGenAISpan(
       spanContext,
       () => this.callApiInternal(prompt, context, options),
-      extractGenAIResponse,
+      (response) => extractGenAIResponse(response, true),
     );
   }
 
@@ -810,7 +825,7 @@ export class WatsonXChatProvider extends WatsonXProvider {
       const messages = parseChatPrompt(prompt, [{ role: 'user' as const, content: prompt }]);
 
       // Build chat params
-      const params: Record<string, any> = {
+      const params = {
         modelId,
         projectId,
         messages,
@@ -822,12 +837,9 @@ export class WatsonXChatProvider extends WatsonXProvider {
         ...(signal && { signal }),
       };
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const response: any = await waitWithAbort((client as any).textChat(params), signal);
+      const response = await waitWithAbort(client.textChat(params), signal);
       throwIfAborted(signal);
-      const result = response.result as any;
-
-      const providerResponse = this.convertChatResponse(result);
+      const providerResponse = this.convertChatResponse(response.result);
 
       providerResponse.cost = await calculateWatsonXCost(
         client,
@@ -857,29 +869,23 @@ export class WatsonXChatProvider extends WatsonXProvider {
     }
   }
 
-  private convertChatResponse(result: any): ProviderResponse {
+  private convertChatResponse(
+    result: Awaited<ReturnType<WatsonXAIClient['textChat']>>['result'],
+  ): ProviderResponse {
     const choice = result?.choices?.[0];
     const message = choice?.message;
 
-    // Handle tool calls if present
-    if (message?.tool_calls?.length) {
-      return {
-        output: JSON.stringify(message.tool_calls),
-        tokenUsage: {
-          prompt: result?.usage?.prompt_tokens,
-          completion: result?.usage?.completion_tokens,
-          total: result?.usage?.total_tokens,
-        },
-      };
-    }
-
     return {
-      output: message?.content || '',
+      output: message?.tool_calls?.length
+        ? JSON.stringify(message.tool_calls)
+        : message?.content || '',
       tokenUsage: {
         prompt: result?.usage?.prompt_tokens,
         completion: result?.usage?.completion_tokens,
         total: result?.usage?.total_tokens,
       },
+      // Only a real choices list can supply a finish reason for grading.
+      ...getWatsonXFinishFields(Array.isArray(result?.choices) ? choice?.finish_reason : undefined),
     };
   }
 }
