@@ -123,8 +123,11 @@ export class SlotQueue {
       return;
     }
     this.activeCount--;
-    this.onSlotReleased?.(this.waiting.length);
-    this.processQueue();
+    try {
+      this.onSlotReleased?.(this.waiting.length);
+    } finally {
+      this.processQueue();
+    }
   }
 
   /**
