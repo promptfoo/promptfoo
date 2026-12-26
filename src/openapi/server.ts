@@ -634,6 +634,8 @@ export function createServerOpenApiRegistry() {
     operationId: 'saveEval',
     tags: ['Eval'],
     summary: 'Save an evaluation result',
+    description:
+      'Legacy v3 saves require data.results.table.head.prompts. Prompts need text and a label, ID or raw prompt for indexing. For v4 saves, provide config and results. Each row requires nonnegative integer promptIdx and testIdx values. An empty array is allowed for chunked uploads.',
     request: {
       body: jsonBody(EvalSchemas.Save.Request),
     },

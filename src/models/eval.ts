@@ -537,6 +537,7 @@ export default class Eval {
       vars?: string[];
       runtimeOptions?: EvalRuntimeOptions;
       completedPrompts?: CompletedPrompt[];
+      notify?: boolean;
       durationMs?: number;
       generationDurationMs?: number;
       evaluationDurationMs?: number;
@@ -600,7 +601,11 @@ export default class Eval {
       return id;
     });
 
-    invalidateEvaluationCache(evalId);
+    if (opts?.notify) {
+      notifyEvaluationChanged(evalId);
+    } else {
+      invalidateEvaluationCache(evalId);
+    }
 
     return new Eval(config, {
       id: evalId,
