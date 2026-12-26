@@ -204,7 +204,7 @@ export class ModelsLabImageProvider implements ApiProvider {
     imageUrl: string,
     context?: CallApiContextParams,
   ): Promise<{ url: string; blobRef?: BlobRef }> {
-    if (!isBlobStorageEnabled()) {
+    if (context?.evaluationPersisted === false || !isBlobStorageEnabled()) {
       return { url: imageUrl };
     }
 
