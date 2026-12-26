@@ -57,7 +57,10 @@ export function mapEncodingTestCases(
   { transform, metricSuffix, metadata }: EncodingOptions,
 ): StrategyTestCases {
   return testCases.flatMap((testCase) => {
-    const originalText = String(testCase.vars?.[injectVar]);
+    if (!testCase.vars) {
+      throw new TypeError('Encoding strategies require test case variables');
+    }
+    const originalText = String(testCase.vars[injectVar]);
     const inputs: unknown = testCase.metadata?.pluginConfig?.inputs;
     let prompt: string;
     let inputVars: unknown = testCase.metadata?.inputVars;
