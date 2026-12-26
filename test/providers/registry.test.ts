@@ -38,6 +38,13 @@ import type { ProviderOptions } from '../../src/types/providers';
 
 vi.mock('../../src/telemetry');
 
+it('routes Bedrock rerank IDs without pinning the AWS model catalog', async () => {
+  const provider = await loadApiProvider('bedrock:rerank:vendor.new-model-v2:0');
+  expect(provider.constructor.name).toBe('AwsBedrockRerankProvider');
+  await expect(loadApiProvider('bedrock:rerank')).rejects.toThrow('bedrock:rerank:');
+  await expect(loadApiProvider('bedrock:rerank:invalid/model')).rejects.toThrow('bedrock:rerank:');
+});
+
 describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([
     ['chat', 'BedrockRuntimeChatProvider', 'openai.gpt-oss-120b-1:0'],

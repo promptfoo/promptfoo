@@ -23,6 +23,7 @@ Use the [AWS model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/m
 | Mantle responses                             | `bedrock:responses:<id>`                                     | Responses on Mantle                                                |
 | Mantle chat completions                      | `bedrock:mantle:<id>`                                        | Chat Completions on Mantle                                         |
 | Text embeddings                              | `bedrock:embedding:<id>`                                     | Model-specific InvokeModel embedding request                       |
+| Text reranking                               | `bedrock:rerank:<id>`                                        | Agent Runtime Rerank                                               |
 | Knowledge Base RAG                           | `bedrock:kb:<model-id>`                                      | RetrieveAndGenerate                                                |
 | Deployed Agents                              | `bedrock-agent:<agent-id>`                                   | InvokeAgent                                                        |
 | Nova Sonic speech                            | `bedrock:<sonic-model-id>`                                   | InvokeModelWithBidirectionalStream                                 |
@@ -1825,6 +1826,42 @@ When loading image files as variables, promptfoo automatically converts them to 
 - bmp
 - webp
 - svg
+
+## Text reranking
+
+Compare Amazon Rerank 1.0 and Cohere Rerank 3.5 by sending a JSON prompt with
+one `query` and an array of 1–1000 text `documents`. Set `numberOfResults` to
+return only the top matches, or omit it to rank every document.
+
+```yaml
+providers:
+  - id: bedrock:rerank:amazon.rerank-v1:0
+    config:
+      region: us-west-2
+  - id: bedrock:rerank:cohere.rerank-v3-5:0
+    config:
+      region: us-west-2
+prompts:
+  - '{"query":"What is the capital of France?","documents":["Tokyo is in Japan.","Paris is the capital of France."],"numberOfResults":1}'
+tests:
+  - assert:
+      - type: javascript
+        value: output.results[0].index === 1
+```
+
+Each entry in `output.results` contains the zero-based document `index` and
+`relevanceScore`, in the order returned by AWS. The provider follows pagination.
+
+AWS bills by search units. The [Rerank API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_Rerank.html)
+doesn't report the billable chunk count, so Promptfoo leaves cost unset. See
+[Bedrock pricing](https://aws.amazon.com/bedrock/pricing/) for regional rates.
+
+Install `@aws-sdk/client-bedrock-agent-runtime` and use AWS credentials with
+[reranking permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-prereq.html).
+Reranking doesn't support Bedrock API keys or guardrails. The default region is `us-west-2` when
+neither the provider nor the environment specifies a region. Check
+[AWS model IDs and region availability](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-supported.html)
+before overriding it.
 
 ## Embeddings
 
