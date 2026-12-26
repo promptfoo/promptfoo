@@ -1,4 +1,4 @@
-import { ResultFailureReason } from '../../types/results';
+import { isErrorResult } from './promptMetrics';
 
 import type {
   RepeatStabilityConfidenceInterval,
@@ -123,7 +123,7 @@ export class RepeatStabilityCalculator {
     if (isCachedResult(result)) {
       group.cached++;
     }
-    if (result.failureReason === ResultFailureReason.ERROR) {
+    if (isErrorResult(result)) {
       group.errors++;
     } else if (result.success) {
       group.passed++;

@@ -25,13 +25,17 @@ export function createDefaultPromptMetrics(): PromptMetrics {
   };
 }
 
+export function isErrorResult(row: { failureReason: number }) {
+  return row.failureReason === ResultFailureReason.ERROR;
+}
+
 export function updatePromptResultCounts(
   metrics: PromptMetrics,
   row: Pick<EvaluateResult, 'success' | 'failureReason' | 'response'>,
 ) {
   metrics.testPassCount += row.success ? 1 : 0;
   if (!row.success) {
-    if (row.failureReason === ResultFailureReason.ERROR) {
+    if (isErrorResult(row)) {
       metrics.testErrorCount += 1;
     } else {
       metrics.testFailCount += 1;
