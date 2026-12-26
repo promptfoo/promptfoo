@@ -301,9 +301,9 @@ tests:
 
 ### Audio transcription
 
-For recorded speech, use the [multipart HTTP provider](./http.md#sending-multipartform-data) with Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions). The `mistral:` chat route does not upload audio files.
+Both audio examples use the HTTP provider with `MISTRAL_API_KEY`. Promptfoo does not estimate their cost.
 
-Set `MISTRAL_API_KEY` for both audio examples. This eval uploads `sample.wav` from the config directory for each model and grades the returned text. Choose [transcription models](https://docs.mistral.ai/models) available to your account and replace the expected phrase with one from your recording.
+Place `sample.wav` next to your config and replace `good morning` with a phrase from the recording. The [multipart request](./http.md#sending-multipartform-data) uploads the file to Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions) once per [model](https://docs.mistral.ai/models).
 
 ```yaml
 prompts:
@@ -335,7 +335,7 @@ tests:
 
 ### Text to speech
 
-Mistral's synchronous [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. This eval uses a [preset voice](https://docs.mistral.ai/studio/audio/text-to-speech/voices), attaches the recording to the result, and checks for the RIFF and WAVE signatures. This smoke test cannot tell whether the file plays or contains intelligible speech. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
+Mistral's synchronous [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. This eval uses [Sheila](https://docs.mistral.ai/studio/audio/text-to-speech/voices) and attaches the WAV to the result. Run `promptfoo eval` with result storage enabled. The assertion checks the header and minimum size only. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
 
 ```yaml
 prompts: ['Good morning.']
