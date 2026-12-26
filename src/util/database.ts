@@ -11,7 +11,12 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
-import Eval, { insertEval, insertEvalDatasetAndTags, insertEvalPrompts } from '../models/eval';
+import Eval, {
+  type EvalPageCursor,
+  insertEval,
+  insertEvalDatasetAndTags,
+  insertEvalPrompts,
+} from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import { getStripFlags } from '../models/evalResult';
 import {
@@ -142,16 +147,13 @@ export async function updateResult(
   }
 }
 
-async function getPromptsWithPredicate(
-  predicate: (datasetId: string) => boolean,
-  limit: number,
-): Promise<PromptWithMetadata[]> {
-  // TODO(ian): Make this use a proper database query
-  const evals_ = await Eval.getMany(limit);
-
+function groupPrompts(
+  evals: Eval[],
+  predicate: (datasetId: string) => boolean = () => true,
+): PromptWithMetadata[] {
   const groupedPrompts: { [hash: string]: PromptWithMetadata } = {};
 
-  for (const eval_ of evals_) {
+  for (const eval_ of evals) {
     const timestamp = eval_.createdAt;
     const createdAt = new Date(timestamp).toISOString();
     const datasetId = sha256(JSON.stringify(eval_.config.tests || []));
@@ -177,15 +179,14 @@ async function getPromptsWithPredicate(
   return Object.values(groupedPrompts);
 }
 
-export function getPromptsForTestCasesHash(
+export async function getPromptsForTestCasesHash(
   testCasesSha256: string,
   limit: number = DEFAULT_QUERY_LIMIT,
 ) {
-  return getPromptsWithPredicate((datasetId) => datasetId === testCasesSha256, limit);
+  return groupPrompts(await Eval.getMany(limit), (datasetId) => datasetId === testCasesSha256);
 }
 
-export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCasesWithMetadata[]> {
-  const evals = await Eval.getMany(limit);
+function groupTestCases(evals: Eval[]): TestCasesWithMetadata[] {
   const groupedTestCases: Record<
     string,
     Omit<TestCasesWithMetadata, 'prompts'> & {
@@ -233,28 +234,39 @@ export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCas
   }));
 }
 
-export function getPrompts(limit: number = DEFAULT_QUERY_LIMIT) {
-  return getPromptsWithPredicate(() => true, limit);
+export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCasesWithMetadata[]> {
+  return groupTestCases(await Eval.getMany(limit));
+}
+
+export async function getPrompts(limit: number = DEFAULT_QUERY_LIMIT) {
+  return groupPrompts(await Eval.getMany(limit));
+}
+
+// The display limit is appropriate for listing resources, but an explicit
+// ID lookup must be able to search older evaluations. Keep only one page
+// of metadata in memory, preserving the newest matching prefix.
+async function findInEvalPages<T extends { id: string }>(
+  hash: string,
+  group: (evals: Eval[]) => T[],
+): Promise<T | undefined> {
+  let before: EvalPageCursor | undefined;
+  while (true) {
+    const { evals, nextCursor } = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, before);
+    const match = group(evals).find((resource) => resource.id.startsWith(hash));
+    if (match || !nextCursor || evals.length < DEFAULT_QUERY_LIMIT) {
+      return match;
+    }
+    // The ID breaks ties when several evaluations share a timestamp.
+    before = nextCursor;
+  }
 }
 
 export async function getPromptFromHash(hash: string) {
-  const prompts = await getPrompts();
-  for (const prompt of prompts) {
-    if (prompt.id.startsWith(hash)) {
-      return prompt;
-    }
-  }
-  return undefined;
+  return findInEvalPages(hash, groupPrompts);
 }
 
 export async function getDatasetFromHash(hash: string) {
-  const datasets = await getTestCases();
-  for (const dataset of datasets) {
-    if (dataset.id.startsWith(hash)) {
-      return dataset;
-    }
-  }
-  return undefined;
+  return findInEvalPages(hash, groupTestCases);
 }
 
 export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean> {
@@ -262,7 +274,7 @@ export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean
   const recentEvals = await db
     .select({ id: evalsTable.id })
     .from(evalsTable)
-    .orderBy(desc(evalsTable.createdAt))
+    .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
     .limit(DEFAULT_QUERY_LIMIT)
     .all();
   return recentEvals.some(({ id }) => id.startsWith(prefix));
