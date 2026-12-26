@@ -1,6 +1,6 @@
 import { toUSVString } from 'node:util';
 
-import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, lt, or, type SQL, sql } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT, HUMAN_ASSERTION_TYPE } from '../constants';
 import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
@@ -497,7 +497,10 @@ export default class Eval {
     return evalInstance;
   }
 
-  static async getMany(limit: number = DEFAULT_QUERY_LIMIT): Promise<Eval[]> {
+  static async getMany(
+    limit: number = DEFAULT_QUERY_LIMIT,
+    before?: Pick<Eval, 'createdAt' | 'id'>,
+  ): Promise<Eval[]> {
     const db = await getDb();
     const evals = await db
       .select({
@@ -509,8 +512,16 @@ export default class Eval {
         prompts: evalsTable.prompts,
       })
       .from(evalsTable)
+      .where(
+        before
+          ? or(
+              lt(evalsTable.createdAt, before.createdAt),
+              and(eq(evalsTable.createdAt, before.createdAt), lt(evalsTable.id, before.id)),
+            )
+          : undefined,
+      )
       .limit(limit)
-      .orderBy(desc(evalsTable.createdAt))
+      .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
       .all();
     return evals.map(
       (e) =>

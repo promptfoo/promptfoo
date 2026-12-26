@@ -7,7 +7,9 @@ import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
 import { showCommand } from '../../src/commands/show';
+import { DEFAULT_QUERY_LIMIT } from '../../src/constants';
 import { getDb } from '../../src/database/index';
+import { evalsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -218,6 +220,51 @@ it.each(['prompt', 'dataset'])(
     }
   },
 );
+
+it('finds prompts and datasets in older evaluations without changing list limits', async () => {
+  await save('eval-old', 'Rome', 1000, 'Earlier');
+  await save('anchor-tied', 'Paris', 2000, 'Tied');
+
+  // Seed two full pages of newer evaluations with the same timestamp.
+  // Using the persisted eval metadata is sufficient for the show/query path.
+  const db = await getDb();
+  const newerPrompt = createCompletedPrompt('Newer');
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 }, (_, index) => ({
+    id: 'newer-' + String(index).padStart(3, '0'),
+    createdAt: 2000,
+    results: {},
+    config: { tests: dataset('Oslo') },
+    prompts: [newerPrompt],
+  }));
+  for (let offset = 0; offset < rows.length; offset += 50) {
+    await db
+      .insert(evalsTable)
+      .values(rows.slice(offset, offset + 50))
+      .run();
+  }
+
+  expect((await ok('list', 'prompts', '--ids-only')).lines).not.toContain(earlier);
+  expect((await ok('list', 'datasets', '--ids-only')).lines).not.toContain(rome);
+  for (const [kind, hash, source] of [
+    ['prompt', earlier, 'eval-o'],
+    ['dataset', rome, 'eval-o'],
+    ['prompt', id('Tied'), 'anchor'],
+    ['dataset', id(JSON.stringify(dataset('Paris'))), 'anchor'],
+  ] as const) {
+    for (const value of [hash, short(hash)]) {
+      for (const args of [
+        ['show', kind, value],
+        ['show', value],
+      ]) {
+        const result = await run(...args);
+        expect.soft(result.code, args.join(' ') + ': ' + result.stderr).toBe(0);
+        const heading = kind === 'prompt' ? 'Prompt ' : 'Dataset ';
+        expect.soft(result.lines).toContain(heading + value);
+        expect.soft(result.stdout).toContain(source);
+      }
+    }
+  }
+});
 
 it.each([
   ['show', 'missing'],
