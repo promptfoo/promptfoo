@@ -3,8 +3,12 @@ import { assertions, type GradingConfig } from 'promptfoo';
 declare global {
   namespace jest {
     interface Matchers<R> {
-      toMatchSemanticSimilarity(expected: string, threshold?: number, grading?: GradingConfig): R;
-      toPassLLMRubric(rubric: string, grading: GradingConfig): R;
+      toMatchSemanticSimilarity(
+        expected: string,
+        threshold?: number,
+        grading?: GradingConfig,
+      ): Promise<Awaited<R>>;
+      toPassLLMRubric(rubric: string, grading: GradingConfig): Promise<Awaited<R>>;
     }
   }
 }

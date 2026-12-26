@@ -214,6 +214,15 @@ class PDFLoaderTest(unittest.TestCase):
                     load_pdf_pages(self.base_url)
                 reader.assert_not_called()
 
+    def test_empty_store_stops_before_model_requests(self) -> None:
+        import retrieve
+
+        with patch.object(retrieve, "open_store") as store:
+            store.return_value.get.return_value = {"ids": []}
+            with self.assertRaisesRegex(ValueError, "ingest.py"):
+                retrieve.call_api("What changed?", {}, {})
+            store.return_value.similarity_search.assert_not_called()
+
     def test_missing_file_prevents_partial_ingestion(self) -> None:
         import ingest
 

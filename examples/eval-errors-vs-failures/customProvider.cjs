@@ -1,10 +1,6 @@
-class CustomApiProvider {
-  constructor(options = {}) {
-    this.providerId = options.id || 'local-error-example';
-  }
-
+module.exports = class CustomApiProvider {
   id() {
-    return this.providerId;
+    return 'local-error-example';
   }
 
   async callApi(prompt) {
@@ -13,6 +9,4 @@ class CustomApiProvider {
     }
     return { output: 'Scripted local response' };
   }
-}
-
-module.exports = CustomApiProvider;
+};

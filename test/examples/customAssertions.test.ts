@@ -14,6 +14,7 @@ describe.each([
     ['banana', false, 0.5, 1, 0],
     ['yellow', false, 0.5, 0, 1],
     ['yellowish', false, 0, 0, 0],
+    ['yellow bananébanana', false, 0.5, 0, 1],
   ] as const)('grades both components of %s', async (output, pass, score, banana, yellow) => {
     const result = await runAssertion({
       providerResponse: { output },
@@ -33,17 +34,23 @@ describe.each([
 });
 
 it.each([
-  ['ahoy', true],
-  ['bonjour', false],
-  ['hoy', false],
-] as const)('checks the whole keyword %s from the current CSV row', async (keyword, pass) => {
-  const result = await runAssertion({
-    providerResponse: { output: 'Ahoy!' },
-    assertion: { type: 'javascript', value: file('eval-custom-grader-csv/customAssertion.ts') },
-    test: { vars: { keyword } },
-  });
-  expect(result.pass).toBe(pass);
-});
+  ['ahoy', 'Ahoy!', true],
+  ['bonjour', 'Ahoy!', false],
+  ['hoy', 'Ahoy!', false],
+  ['', 'Ahoy!', false],
+  ['café', 'Café!', true],
+  ['caf', 'Café!', false],
+] as const)(
+  'checks the whole keyword %s from the current CSV row',
+  async (keyword, output, pass) => {
+    const result = await runAssertion({
+      providerResponse: { output },
+      assertion: { type: 'javascript', value: file('eval-custom-grader-csv/customAssertion.ts') },
+      test: { vars: { keyword } },
+    });
+    expect(result.pass).toBe(pass);
+  },
+);
 
 it.each([
   ['APPLE', true],

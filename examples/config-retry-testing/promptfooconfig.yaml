@@ -1,10 +1,11 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Retry simulated provider errors
+sharing: false
 prompts:
   - '{{operation}}'
 providers:
-  - file://errorProvider.js
+  - id: file://errorProvider.cjs
+    label: Local lookup service
 tests:
   - vars:
       operation: [Local lookup, Remote lookup]
-outputPath: retry-test-results-offline.json

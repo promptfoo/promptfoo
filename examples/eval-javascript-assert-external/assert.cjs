@@ -1,6 +1,7 @@
 exports.customFunction = (output) => {
-  const banana = /\bbananas?\b/i.test(output);
-  const yellow = /\byellow\b/i.test(output);
+  const words = output.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const banana = words.includes('banana') || words.includes('bananas');
+  const yellow = words.includes('yellow');
   return {
     pass: banana && yellow,
     score: (Number(banana) + Number(yellow)) / 2,

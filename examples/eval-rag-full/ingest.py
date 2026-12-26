@@ -58,12 +58,16 @@ def process_pdfs() -> list[Document]:
     return chunks
 
 
-def create_vector_store(chunks: list[Document], batch_size: int = 100) -> None:
-    db = Chroma(
+def open_store() -> Chroma:
+    return Chroma(
         embedding_function=OpenAIEmbeddings(model=OPENAI_AI_EMBEDDING_MODEL),
         persist_directory=CHROMA_PATH,
         collection_name="rag_collection",
     )
+
+
+def create_vector_store(chunks: list[Document], batch_size: int = 100) -> None:
+    db = open_store()
     # executor.map keeps the corpus order stable. Upsert the same IDs on retry.
     with tqdm(total=len(chunks), desc="Embedding documents") as progress:
         for start in range(0, len(chunks), batch_size):
