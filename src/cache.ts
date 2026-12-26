@@ -501,19 +501,20 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
   }
   if (typeof value === 'string') {
     const text = value.trim();
-    if (text.startsWith('{') || text.startsWith('[')) {
+    const isStructured = text.startsWith('{') || text.startsWith('[');
+    if (isStructured || text.startsWith('"')) {
       try {
         const parsed = JSON.parse(text);
         // Duplicate properties can hide credentials from the recursive check.
         // Non-secret JSON keeps caching regardless of its original spelling.
-        if (hasDuplicateJsonKeys(text)) {
+        if (isStructured && hasDuplicateJsonKeys(text)) {
           return true;
         }
         return hasSensitiveCacheValue(parsed, fieldName, depth + 1);
       } catch {
         // A bracketed role marker can start plain text. Keep malformed
         // structured payloads out of the cache.
-        if (!/^(?:\[[\w /-]+\]|\{[\w /-]+\})/.test(text)) {
+        if (isStructured && !/^(?:\[[\w /-]+\]|\{[\w /-]+\})/.test(text)) {
           return true;
         }
       }

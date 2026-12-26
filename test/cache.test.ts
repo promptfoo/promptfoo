@@ -59,6 +59,8 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(
     hasSensitiveCacheValue('[{"reference":"ghp_' + 'a'.repeat(36) + '","reference":"ok"}]'),
   ).toBe(true);
+  expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ apiKey: 'opaque' })))).toBe(true);
+  expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ temperature: 1.0 })))).toBe(false);
 });
 
 describe('request identity and replay', () => {

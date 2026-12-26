@@ -228,6 +228,17 @@ it.each(['{"temperature":1.0}', '{"name":"\\u0041lice"}'])(
   },
 );
 
+it('bypasses caching for nested JSON string with a credential', async () => {
+  const cache = enableCache();
+  write('console.log("ran")');
+  const target = new ScriptCompletionProvider(script);
+  const requestBody = JSON.stringify(JSON.stringify({ apiKey: 'opaque' }));
+  const context = { prompt: { raw: prompt, label: 'row' }, vars: { requestBody } };
+  expect(await target.callApi(prompt, context)).toEqual({ output: 'ran' });
+  expect(await target.callApi(prompt, context)).toEqual({ output: 'ran' });
+  expect(cache.size).toBe(0);
+});
+
 it('bypasses reads and writes when the caller busts the cache', async () => {
   enableCache();
   write('console.log(JSON.parse(process.argv.at(-1)).bustCache ? "fresh" : "normal")');
