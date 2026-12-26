@@ -394,7 +394,7 @@ describe('word count', () => {
   it.each([
     [undefined, 'must have a value'],
     [{}, 'must have "min" and/or "max" properties'],
-    ['invalid', 'must be a number or an object with min/max properties'],
+    ['invalid', 'must be a finite number or an object with min/max properties'],
     [{ min: 2, max: 1 }, 'min (2) must be less than or equal to max (1)'],
   ] as const)('rejects invalid count %j', async (value, reason) => {
     await expect(grade({ type: 'word-count', value }, 'two words')).rejects.toThrow(reason);
@@ -423,3 +423,14 @@ it.each(['word-count', 'not-word-count'] as const)('%s rejects invalid bounds', 
     );
   }
 });
+
+it.each(['word-count', 'not-word-count'] as const)(
+  '%s rejects empty or non-finite scalar counts',
+  async (type) => {
+    for (const value of ['', '   ', NaN, Infinity, -Infinity, 'Infinity', '-Infinity']) {
+      await expect(grade({ type, value }, 'hello world')).rejects.toThrow(
+        'must be a finite number or an object with min/max properties',
+      );
+    }
+  },
+);
