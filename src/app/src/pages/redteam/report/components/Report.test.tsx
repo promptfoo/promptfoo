@@ -1,5 +1,4 @@
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
-import { mockWindowLocation } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
 import { screen, within } from '@testing-library/react';
@@ -18,7 +17,6 @@ vi.mock('@app/hooks/useTelemetry', () => {
 });
 
 beforeEach(() => {
-  mockWindowLocation('?evalId=scan');
   useReportStore.setState({ showUntestedPlugins: false, severityFilter: null });
 });
 
@@ -54,17 +52,18 @@ function serveReport(
   tokenUsage?: TokenUsage,
   plugins?: object[],
   generation?: object,
+  redteamRetryMode: string | null = 'default',
 ) {
   mockCallApiRoutes([
     {
-      path: '/results/' + id,
+      path: '/results/' + encodeURIComponent(id),
       response: {
         data: {
           version: 4,
           config: {
             description: id,
             redteam: { frameworks: ['owasp:api'], plugins },
-            metadata: { generation },
+            metadata: { generation, redteamRetryMode },
           },
           prompts,
           results: {
@@ -78,7 +77,7 @@ function serveReport(
   ]);
 }
 
-const report = (evalId?: string) => (
+const report = (evalId = 'scan') => (
   <MemoryRouter>
     <Report evalId={evalId} />
   </MemoryRouter>
@@ -354,6 +353,31 @@ it('shows coverage for the selected target and leaves errors out of examples and
   }
   await selectOption(screen.getByRole('combobox'), 'First');
   expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+});
+
+it('lets embedded users inspect other targets and avoids retries for unknown selections', async () => {
+  serveReport(
+    'scan',
+    [
+      result(sql, true, 'safe'),
+      { ...result(sql, false, 'error', undefined, 1), failureReason: ResultFailureReason.ERROR },
+    ],
+    [target('First'), target('Second')],
+    undefined,
+    undefined,
+    undefined,
+    null,
+  );
+  renderWithProviders(
+    <MemoryRouter>
+      <Report evalId="scan" embedded />
+    </MemoryRouter>,
+  );
+  await selectOption(await screen.findByRole('combobox', { name: 'Target' }), 'Second');
+  const warning = screen.getByRole('alert', { name: 'Test coverage' });
+  expect(warning).toHaveTextContent('1 test could not be graded');
+  expect(warning).toHaveTextContent('original settings and filters');
+  expect(warning).not.toHaveTextContent('promptfoo retry');
 });
 
 it('shows a scan-wide target failure even on a target that finished', async () => {

@@ -44,7 +44,7 @@ it('excludes errors from risk, rates and findings and reports gaps by plugin', a
   });
   const { scan, results, evaluation } = await runScan(
     [error('intent'), error('competitors'), error('competitors'), passed, failed],
-    { redteamRemote: true },
+    { redteamRetryMode: 'remote' },
   );
   expect(scan).toMatchObject({
     status: 'partial',
@@ -86,6 +86,8 @@ it('gives no risk rating or rates when every test errored', async () => {
     failureRate: null,
   });
   expect(evaluation.riskLevel).toBeNull();
+  expect(scan.retryCommand).toBeUndefined();
+  expect(scan.recovery).toMatch(/original settings and filters/);
 });
 
 it('preserves missing generation coverage separately from grading errors', async () => {

@@ -92,6 +92,7 @@ export const EvalCommandSchema = CommandLineOptionsSchema.extend({
 }).partial();
 
 export type EvalCommandOptions = z.infer<typeof EvalCommandSchema>;
+type EvalInvocation = Partial<CommandLineOptions & Command> & Pick<EvalCommandOptions, 'remote'>;
 
 export function getFailedTestExitCode(): number {
   const code = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
@@ -306,7 +307,7 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
 }
 
 export async function doEval(
-  cmdObj: Partial<CommandLineOptions & Command>,
+  cmdObj: EvalInvocation,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
@@ -327,7 +328,7 @@ export async function doEval(
 }
 
 async function doEvalWithEnv(
-  cmdObj: Partial<CommandLineOptions & Command>,
+  cmdObj: EvalInvocation,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
@@ -379,12 +380,16 @@ async function doEvalWithEnv(
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
     envFileOverrides: EnvOverrides | undefined,
-    cmdObj: Partial<CommandLineOptions & Command>,
+    cmdObj: EvalInvocation,
     defaultConfig: Partial<UnifiedConfig>,
     evaluateOptions: InternalEvaluateOptions,
     initialization?: boolean,
   ) => {
     const startTime = Date.now();
+    // Keep the choice in this evaluation's scope, including nested provider resolution.
+    if (cmdObj.remote) {
+      cliState.remote = true;
+    }
     let config: Partial<UnifiedConfig>;
     let testSuite: TestSuite;
     let _basePath: string | undefined;
@@ -717,15 +722,17 @@ async function doEvalWithEnv(
     const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
-    const hasActiveTestFilter =
-      filterRange !== undefined ||
+    const hasUnsavedTestFilter =
       cmdObj.filterFailing !== undefined ||
       cmdObj.filterFailingOnly !== undefined ||
       cmdObj.filterErrorsOnly !== undefined ||
-      filterFirstN !== undefined ||
       cmdObj.filterMetadata !== undefined ||
-      cmdObj.filterPattern !== undefined ||
       filterSample !== undefined;
+    const hasActiveTestFilter =
+      hasUnsavedTestFilter ||
+      filterRange !== undefined ||
+      filterFirstN !== undefined ||
+      cmdObj.filterPattern !== undefined;
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
@@ -892,15 +899,18 @@ async function doEvalWithEnv(
       providerSelectorMode: 'runtime-first',
     };
 
-    if (!resumeEval && (config.metadata || (config.redteam && cliState.remote))) {
+    if (!resumeEval && (config.metadata || config.redteam)) {
       // Describe the actual run for display. Saved metadata never enables remote grading.
       const {
         generationAccounting: _previousUsage,
-        redteamRemote: _previousRemote,
+        redteamRetryMode: _previousMode,
         ...metadata
       } = config.metadata ?? {};
-      if (config.redteam && cliState.remote && !neverGenerateRemote()) {
-        metadata.redteamRemote = true;
+      // Filters can renumber tests without saving the selection. Retrying by index
+      // could overwrite an error with the verdict for a different input.
+      if (cmdObj.write && config.redteam && !hasUnsavedTestFilter) {
+        metadata.redteamRetryMode =
+          cliState.remote && !neverGenerateRemote() ? 'remote' : 'default';
       }
       config = { ...config, metadata };
     }
@@ -1130,7 +1140,8 @@ async function doEvalWithEnv(
       evalId: evalRecord.id,
       isRedteam,
       generation: config.metadata?.generation,
-      redteamRemote: config.metadata?.redteamRemote === true,
+      redteamRetryMode: config.metadata?.redteamRetryMode,
+      prompts: evalRecord.prompts,
       writeToDatabase: cmdObj.write !== false,
       shareableUrl: null, // Not available yet if sharing in background
       wantsToShare,

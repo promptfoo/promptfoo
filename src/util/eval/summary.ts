@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { getRedteamRetryCommand } from '../../presentation/redteamMetrics';
+import { getRedteamRetryCommand, RERUN_REDTEAM } from '../../presentation/redteamMetrics';
 import { formatDuration } from '../../util/formatDuration';
 import { getRedteamInterruption } from '../providerResponse';
 
@@ -14,8 +14,10 @@ import type { TokenUsageTracker } from '../../util/tokenUsage';
 interface CoverageParams extends Pick<EvaluateStats, 'successes' | 'failures' | 'errors'> {
   /** Unique identifier for the evaluation */
   evalId: string;
-  redteamRemote?: boolean;
-  scan?: Pick<EvaluateSummaryV3, 'prompts' | 'results'>;
+  redteamRetryMode?: unknown;
+  prompts?: EvaluateSummaryV3['prompts'];
+  results?: EvaluateSummaryV3['results'];
+  targetErrorStatus?: number;
   /** Requests omitted during red team generation. */
   generation?: { failedPlugins?: unknown[]; emptyContexts?: string[] };
   /** Whether results should be written to database */
@@ -51,8 +53,6 @@ export interface EvalSummaryParams extends CoverageParams {
   maxConcurrency: number;
   /** Token usage tracker for provider-level breakdown */
   tracker: TokenUsageTracker;
-  /** HTTP status code if the scan was aborted due to a non-transient target error (401, 403, 404, 501) */
-  targetErrorStatus?: number;
   /** Aggregate pass/fail consistency for repeated test executions. */
   repeatStability?: RepeatStabilitySummary;
 }
@@ -67,27 +67,33 @@ function getTokenUsageTotal(usage: TokenUsageBreakdown | undefined): number {
 }
 
 export function getRedteamCoverage(params: CoverageParams) {
-  const { errors, generation, writeToDatabase, evalId, redteamRemote, scan } = params;
-  const recovery = scan && getRedteamInterruption(scan.prompts, scan.results);
+  const { errors, generation, writeToDatabase, evalId, redteamRetryMode } = params;
   const gradedTests = params.successes + params.failures;
+  const interruption = getRedteamInterruption(
+    params.prompts ?? [],
+    params.results ?? gradedTests + errors,
+    params.targetErrorStatus,
+  );
   const gradingIncomplete = errors > 0 || gradedTests === 0;
   const plugins = generation?.failedPlugins?.length ?? 0;
   const contexts = generation?.emptyContexts?.length ?? 0;
+  const retryCommand =
+    !interruption && errors > 0 && writeToDatabase
+      ? getRedteamRetryCommand(evalId, redteamRetryMode)
+      : undefined;
   return {
     gradedTests,
-    recovery,
+    interruption,
+    retryCommand,
+    recovery: interruption ?? (errors && !retryCommand ? RERUN_REDTEAM : undefined),
     gradingIncomplete,
-    partial: gradingIncomplete || plugins > 0 || contexts > 0,
+    partial: Boolean(interruption) || gradingIncomplete || plugins > 0 || contexts > 0,
     generationGaps: [
       plugins && `${plugins} plugin request${plugins === 1 ? '' : 's'}`,
       contexts && `${contexts} context${contexts === 1 ? '' : 's'}`,
     ]
       .filter(Boolean)
       .join(' and '),
-    retryCommand:
-      !recovery && errors > 0 && writeToDatabase
-        ? getRedteamRetryCommand(evalId, redteamRemote)
-        : undefined,
   };
 }
 
@@ -369,14 +375,10 @@ function getResultsLines(
     ...(cacheHits ? [formatResultLine(cacheHits, 'cache hits', totalTests)] : []),
     chalk.gray(`Duration: ${formatDuration(duration)} (concurrency: ${maxConcurrency})`),
   );
-  if (coverage && errors > 0 && params.targetErrorStatus == null) {
-    lines.push(
-      chalk.yellow(
-        coverage.retryCommand
-          ? `After fixing the errors, run ${coverage.retryCommand}`
-          : 'Check the target and grader errors, then rerun the scan.',
-      ),
-    );
+  if (coverage?.recovery && params.targetErrorStatus == null) {
+    lines.push(chalk.yellow(coverage.recovery));
+  } else if (coverage?.retryCommand) {
+    lines.push(chalk.yellow(`After fixing the errors, run ${coverage.retryCommand}`));
   }
   return [...lines, ''];
 }

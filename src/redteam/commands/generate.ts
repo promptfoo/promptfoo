@@ -279,7 +279,12 @@ export async function doGenerateRedteam(
     logger.info('Cache is disabled');
   }
 
-  return withCacheEnabled(cacheOverride, () => doGenerateRedteamInternal(options));
+  return cliState.withConfig(cliState.config, () => {
+    if (options.remote) {
+      cliState.remote = true;
+    }
+    return withCacheEnabled(cacheOverride, () => doGenerateRedteamInternal(options));
+  });
 }
 
 async function doGenerateRedteamInternal(

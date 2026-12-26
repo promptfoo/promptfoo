@@ -49,30 +49,40 @@ it('explains an aborted scan after an authentication failure', () => {
 
 describe('incomplete red team scans', () => {
   it.each([
-    { redteamRemote: false, retry: 'promptfoo retry eval-123 --no-share' },
-    { redteamRemote: true, retry: 'promptfoo retry eval-123 --remote --no-share' },
-  ])('reports graded rates and retries (remote $redteamRemote)', ({ redteamRemote, retry }) => {
-    const output = summary({
-      isRedteam: true,
-      redteamRemote,
-      writeToDatabase: true,
-      failures: 1,
-      errors: 2,
-    });
-    expect(output).toContain('Red team incomplete');
-    expect(output).toContain('2 of 4 tests graded');
-    expect(output).toContain('1 passed (50.00%)');
-    expect(output).toContain('1 failed (50.00%)');
-    expect(output).toContain(retry);
-  });
+    { redteamRetryMode: 'default', retry: 'promptfoo retry eval-123 --no-share' },
+    { redteamRetryMode: 'remote', retry: 'promptfoo retry eval-123 --remote --no-share' },
+  ])(
+    'reports graded rates and retries (remote $redteamRetryMode)',
+    ({ redteamRetryMode, retry }) => {
+      const output = summary({
+        isRedteam: true,
+        redteamRetryMode,
+        writeToDatabase: true,
+        failures: 1,
+        errors: 2,
+      });
+      expect(output).toContain('Red team incomplete');
+      expect(output).toContain('2 of 4 tests graded');
+      expect(output).toContain('1 passed (50.00%)');
+      expect(output).toContain('1 failed (50.00%)');
+      expect(output).toContain(retry);
+    },
+  );
 
   it.each([
+    { writeToDatabase: true, redteamRetryMode: undefined },
     { writeToDatabase: false },
     { writeToDatabase: true, evalId: 'eval-1 && exit' },
     { writeToDatabase: true, evalId: '--help' },
     { writeToDatabase: true, evalId: undefined },
   ])('omits unsafe and unsaved retry commands for %j', (options) => {
-    const output = summary({ ...options, isRedteam: true, successes: 0, errors: 1 });
+    const output = summary({
+      redteamRetryMode: 'default',
+      ...options,
+      isRedteam: true,
+      successes: 0,
+      errors: 1,
+    });
     expect(output).toContain('No tests received a verdict');
     expect(output).not.toContain('Red team complete');
     expect(output).not.toContain('promptfoo retry');

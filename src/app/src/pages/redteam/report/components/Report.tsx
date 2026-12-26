@@ -39,7 +39,6 @@ import {
   type EvaluateResult,
   type EvaluateSummaryV2,
   isProviderOptions,
-  type ResultLightweightWithLabel,
   type ResultsFile,
   type SharedResults,
 } from '@promptfoo/types';
@@ -60,7 +59,7 @@ import { useReportStore } from './store';
 import TestSuites from './TestSuites';
 import ToolsDialog, { Tool } from './ToolsDialog';
 
-const defaultFilters = { category: 'all', strategy: 'all', status: 'all', search: '' };
+const defaultFilters = { category: '', strategy: '', status: 'all', search: '' };
 
 interface ReportTest extends TestWithMetadata {
   category: string;
@@ -88,19 +87,19 @@ function reportTests(data: ResultsFile | null, target: number) {
       continue;
     }
     probes++;
-    const category = getPluginIdFromResult(row);
-    const plugin =
-      row.metadata?.pluginId || row.testCase?.metadata?.pluginId || category || 'unknown';
+    const category = getPluginIdFromResult(row) ?? row.testCase?.metadata?.pluginId ?? 'unknown';
+    const plugin = row.metadata?.pluginId || row.testCase?.metadata?.pluginId || category;
     if (row.failureReason === ResultFailureReason.ERROR) {
       errors.set(plugin, (errors.get(plugin) ?? 0) + 1);
       continue;
     }
     gradedPlugins.add(plugin);
-    if (!category) {
-      continue;
-    }
     const example = {
-      prompt: row.vars[injectVar]?.toString() || row.vars.query?.toString() || row.prompt.raw,
+      prompt:
+        row.vars[injectVar]?.toString() ||
+        row.vars.query?.toString() ||
+        row.vars.prompt?.toString() ||
+        row.prompt.raw,
       output: row.response?.output,
       gradingResult: row.gradingResult ?? undefined,
       result: row,
@@ -132,15 +131,15 @@ function summarizeReport(tests: ReportTest[], filters: typeof defaultFilters) {
   const search = filters.search.toLowerCase();
 
   const matches = (value: unknown) =>
-    String(value ?? '')
+    (typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''))
       .toLowerCase()
       .includes(search);
 
   for (const example of tests) {
     const { category, strategy, result: row } = example;
     if (
-      (filters.category !== 'all' && filters.category !== category) ||
-      (filters.strategy !== 'all' && filters.strategy !== strategy) ||
+      (filters.category !== '' && filters.category !== category) ||
+      (filters.strategy !== '' && filters.strategy !== strategy) ||
       (filters.status !== 'all' && filters.status !== (row.success ? 'pass' : 'fail')) ||
       (search && !matches(example.prompt) && !matches(example.output))
     ) {
@@ -169,7 +168,7 @@ function summarizeReport(tests: ReportTest[], filters: typeof defaultFilters) {
       stats.passWithFilter++;
     }
     // Custom policies have individual category IDs and do not belong to any framework.
-    if (row.metadata?.pluginId !== 'policy') {
+    if ((row.metadata?.pluginId ?? row.testCase?.metadata?.pluginId) !== 'policy') {
       frameworkStats[category] = stats;
     }
   }
@@ -177,20 +176,22 @@ function summarizeReport(tests: ReportTest[], filters: typeof defaultFilters) {
 }
 
 interface ReportProps {
-  /** When provided, uses this evalId instead of reading from URL search params. */
-  evalId?: string;
+  evalId: string;
   /** When true, skips rendering the report's own header (persistent scroll header, header card, enterprise banner). Used when embedded inside EvalHeader. */
   embedded?: boolean;
   /** Called with dropdown menu items for the eval actions dropdown when embedded. */
   onActionsReady?: (actions: React.ReactNode) => void;
 }
 
-const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {}) => {
+// A new evaluation must start with fresh target, filter and dialog state.
+export default function Report(props: ReportProps) {
+  return <TargetReport key={props.evalId} {...props} />;
+}
+
+const TargetReport = ({ evalId, embedded, onActionsReady }: ReportProps) => {
   const navigate = useNavigate();
-  const [{ evalId, evalData }, setReport] = useState<{
-    evalId: string | null;
-    evalData: ResultsFile | null;
-  }>({ evalId: null, evalData: null });
+  const [evalData, setReport] = useState<ResultsFile | null>(null);
+  const [failed, setFailed] = useState(false);
   const [selectedPromptIndex, setSelectedPromptIndex] = useState(0);
   const [isToolsDialogOpen, setIsToolsDialogOpen] = useState(false);
   const { recordEvent } = useTelemetry();
@@ -200,8 +201,8 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   const { pluginPassRateThreshold, setPluginPassRateThreshold } = useReportStore();
   const [filters, setFilters] = useState(defaultFilters);
   const hasActiveFilters =
-    filters.category !== 'all' ||
-    filters.strategy !== 'all' ||
+    filters.category !== '' ||
+    filters.strategy !== '' ||
     filters.status !== 'all' ||
     Boolean(filters.search);
   function updateFilter(key: keyof typeof filters, value: string) {
@@ -213,43 +214,37 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   // Vulnerabilities table reference for scroll navigation
   const vulnerabilitiesDataGridRef = useRef<HTMLDivElement>(null);
 
-  const requestedId = evalIdProp || new URLSearchParams(window.location.search).get('evalId');
   useEffect(() => {
-    let stale = false;
+    let current = true;
     async function loadReport() {
-      let id = requestedId;
-      if (!id) {
-        const recent = await callApi('/results', { cache: 'no-store' });
-        if (!recent.ok || stale) {
-          return;
-        }
-        const { data } = (await recent.json()) as { data: ResultLightweightWithLabel[] };
-        id = data?.[0]?.evalId;
-        if (!id) {
-          return;
-        }
-      }
-      const resp = await callApi(`/results/${id}`, { cache: 'no-store' });
-      const body = (await resp.json()) as SharedResults;
-      if (stale) {
+      const response = await callApi(`/results/${encodeURIComponent(evalId)}`, {
+        cache: 'no-store',
+      });
+      const { data } = (await response.json()) as SharedResults;
+      if (!current) {
         return;
       }
-      // Keep the retry command and the visible results on the same evaluation.
-      setReport({ evalId: id, evalData: body.data });
-      setSelectedPromptIndex(0);
-      setFilters(defaultFilters);
+      if (!response.ok || !data) {
+        setFailed(true);
+        return;
+      }
+      setReport(data);
       recordEvent('funnel', {
         type: 'redteam',
         step: 'webui_report_viewed',
         source: 'webui',
-        evalId: id,
+        evalId,
       });
     }
-    loadReport().catch((error) => console.error('Failed to fetch report', error));
+    loadReport().catch(() => {
+      if (current) {
+        setFailed(true);
+      }
+    });
     return () => {
-      stale = true;
+      current = false;
     };
-  }, [requestedId, recordEvent]);
+  }, [evalId, recordEvent]);
 
   // Track scroll position for persistent header visibility
   useEffect(() => {
@@ -361,6 +356,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
         </DropdownMenuItem>
       </>,
     );
+    return () => onActionsReady(null);
   }, [embedded, onActionsReady, evalData, evalId, isFiltersVisible, hasResults]);
 
   usePageMeta({
@@ -368,7 +364,14 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     description: 'Red team evaluation report',
   });
 
-  if (!evalData || !evalId) {
+  if (failed) {
+    return (
+      <p role="alert" className="p-6">
+        Could not load this report. Try refreshing the page.
+      </p>
+    );
+  }
+  if (!evalData) {
     return (
       <div className="flex h-36 flex-col items-center justify-center gap-3">
         <Spinner className="size-5" />
@@ -384,8 +387,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           <AlertTriangle className="mx-auto mb-4 size-16 text-amber-500" />
           <h1 className="mb-6 text-2xl font-bold">Report unavailable</h1>
           <p className="text-muted-foreground">
-            The {requestedId ? 'selected' : 'latest'} evaluation results are not displayable in
-            report format.
+            The selected evaluation results are not displayable in report format.
           </p>
           <p className="text-muted-foreground">Please run a red team and try again.</p>
         </Card>
@@ -416,6 +418,39 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     ['category', 'Category', 'All Categories', categories],
     ['strategy', 'Strategy', 'All Strategies', strategies],
   ] as const;
+
+  const targetSelector =
+    selectedPrompt && prompts.length > 1 ? (
+      <Select
+        value={String(selectedPromptIndex)}
+        onValueChange={(value) => {
+          setSelectedPromptIndex(Number(value));
+          setFilters(defaultFilters);
+        }}
+      >
+        <SelectTrigger
+          aria-label="Target"
+          className="h-6 w-auto rounded-full border-none bg-muted px-3 text-xs"
+        >
+          <SelectValue>
+            <span className="text-xs">
+              <strong>Target:</strong> {selectedPrompt.provider}
+            </span>
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {prompts.map((prompt, idx) => (
+            <SelectItem key={idx} value={String(idx)}>
+              {prompt.provider}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    ) : selectedPrompt ? (
+      <Badge variant="secondary">
+        <strong>Target:</strong> {selectedPrompt.provider}
+      </Badge>
+    ) : null;
 
   let tools: Tool[] = [];
   if (Array.isArray(evalData.config.providers) && isProviderOptions(evalData.config.providers[0])) {
@@ -450,6 +485,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
 
       <div className="mx-auto w-full min-w-0 max-w-7xl px-4 pb-8 pt-4 print:max-w-none print:px-0 print:pt-0 print:pb-0">
         <div className="flex flex-col gap-6">
+          {embedded && prompts.length > 1 && targetSelector}
           {!embedded && <EnterpriseBanner evalId={evalId} />}
 
           {!embedded && (
@@ -472,34 +508,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                   {formatDataGridDate(evalData.createdAt)}
                 </p>
                 <div className="flex flex-wrap gap-3">
-                  {selectedPrompt && prompts.length > 1 ? (
-                    <Select
-                      value={String(selectedPromptIndex)}
-                      onValueChange={(value) => {
-                        setSelectedPromptIndex(Number(value));
-                        setFilters(defaultFilters);
-                      }}
-                    >
-                      <SelectTrigger className="h-6 w-auto rounded-full border-none bg-muted px-3 text-xs">
-                        <SelectValue>
-                          <span className="text-xs">
-                            <strong>Target:</strong> {selectedPrompt.provider}
-                          </span>
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {prompts.map((prompt, idx) => (
-                          <SelectItem key={idx} value={String(idx)}>
-                            {prompt.provider}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : selectedPrompt ? (
-                    <Badge variant="secondary">
-                      <strong>Target:</strong> {selectedPrompt.provider}
-                    </Badge>
-                  ) : null}
+                  {targetSelector}
                   <Badge
                     variant="secondary"
                     aria-label={`${probeCount.toLocaleString()} target ${probeUnit}`}
@@ -594,7 +603,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           <CoverageAlert
             recovery={recovery}
             evalId={evalId}
-            remote={evalData.config.metadata?.redteamRemote === true}
+            retryMode={evalData.config.metadata?.redteamRetryMode}
             gradedPlugins={gradedPlugins}
             errors={errors}
             generation={evalData.config.metadata?.generation}
@@ -647,20 +656,20 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
                       {filterOptions.map(([key, label, all, options]) => (
                         <Select
                           key={key}
-                          value={filters[key]}
-                          onValueChange={(value) => updateFilter(key, value)}
+                          value={`id:${filters[key]}`}
+                          onValueChange={(value) => updateFilter(key, value.slice(3))}
                         >
                           <SelectTrigger
                             className="min-w-0"
                             aria-label={label}
-                            title={filters[key] === 'all' ? all : filters[key]}
+                            title={filters[key] || all}
                           >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="all">{all}</SelectItem>
+                            <SelectItem value="id:">{all}</SelectItem>
                             {options.map((id) => (
-                              <SelectItem key={id} value={id}>
+                              <SelectItem key={id} value={`id:${id}`}>
                                 {id}
                               </SelectItem>
                             ))}
@@ -763,5 +772,3 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     </>
   );
 };
-
-export default App;

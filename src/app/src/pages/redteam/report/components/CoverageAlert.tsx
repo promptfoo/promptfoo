@@ -1,11 +1,11 @@
 import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import { CopyButton } from '@app/components/ui/copy-button';
-import { getRedteamRetryCommand } from '@promptfoo/presentation/redteamMetrics';
+import { getRedteamRetryCommand, RERUN_REDTEAM } from '@promptfoo/presentation/redteamMetrics';
 import { AlertTriangle } from 'lucide-react';
 
 interface CoverageProps {
   evalId: string | null;
-  remote: boolean;
+  retryMode: unknown;
   recovery?: string | null;
   gradedPlugins: Set<string>;
   errors: Map<string, number>;
@@ -17,7 +17,7 @@ interface CoverageProps {
 
 export default function CoverageAlert({
   evalId,
-  remote,
+  retryMode,
   recovery,
   gradedPlugins,
   errors,
@@ -46,7 +46,7 @@ export default function CoverageAlert({
     ...failedPlugins.map((p) => p.pluginId),
   ]).size;
   const errorCount = Array.from(errors.values()).reduce((sum, n) => sum + n, 0);
-  const retry = !recovery && errors.size > 0 && getRedteamRetryCommand(evalId, remote);
+  const retry = !recovery && errors.size > 0 && getRedteamRetryCommand(evalId, retryMode);
 
   return (
     <Alert variant="warning" aria-label="Test coverage" className="items-start">
@@ -75,12 +75,13 @@ export default function CoverageAlert({
                   {Array.from(errors, ([id, count]) => `${id} (${count})`).join(', ')}
                 </p>
               )}
+              {!recovery && errors.size > 0 && !retry && <p>{RERUN_REDTEAM}</p>}
               {retry && (
                 <>
                   <p>
                     Run this in the original project to retry only ungraded tests across all
                     targets.
-                    {remote && ' This uses remote grading.'}
+                    {retryMode === 'remote' && ' This uses remote grading.'}
                   </p>
                   <div className="mt-1 flex items-center gap-2 rounded bg-background/70 px-2 py-1 text-foreground">
                     <code className="min-w-0 flex-1 text-xs sm:text-sm">{retry}</code>
