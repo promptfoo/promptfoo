@@ -155,3 +155,14 @@ it('edits the saved test languages from Review, normalizing ISO codes and cleari
   await user.keyboard('{Backspace}');
   expect(languages()).toBeUndefined();
 });
+
+it('edits and clears the grader language independently of test languages', async () => {
+  const user = await review({ language: ['English'], graderLanguage: 'Japanese' });
+  const input = screen.getByLabelText('Grader output language');
+  expect(input).toHaveValue('Japanese');
+  await user.clear(input);
+  expect(settings().config.graderLanguage).toBeUndefined();
+  await user.type(input, 'French');
+  expect(settings().config.graderLanguage).toBe('French');
+  expect(settings().config.language).toEqual(['English']);
+});

@@ -219,7 +219,7 @@ redteam:
   graderLanguage: Japanese
 ```
 
-Promptfoo asks the LLM grader to write its explanation in the selected language. The grader retains machine-readable markers required by the rubric. Deterministic verdicts and provider errors keep their existing wording.
+Use one language for `graderLanguage`, even when `language` lists several test generation languages. Leave it blank to keep the existing grader behavior. Promptfoo asks the LLM grader to write its explanation in that language and preserve the rubric's machine-readable markers. Deterministic verdicts and provider errors keep their existing wording.
 
 For more details on customizing graders, see [Configuring the Grader](/docs/red-team/troubleshooting/grading-results#customizing-graders-for-specific-plugins-in-the-open-source).
 

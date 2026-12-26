@@ -340,6 +340,7 @@ export const RedteamConfigSchema = z
       .describe('Global grading examples that apply to all plugins'),
     graderLanguage: z
       .string()
+      .trim()
       .optional()
       .describe('Language for grader judgment reason output (e.g. "Japanese", "French")'),
   })

@@ -1524,7 +1524,9 @@ function createRunEvalTest(
   evalId: string,
 ): AtomicTestCase {
   const globalGraderExamples = testSuite.redteam?.graderExamples;
-  const globalGraderLanguage = testSuite.redteam?.graderLanguage;
+  // Invalid suites can still be evaluated after a config warning.
+  const language = testSuite.redteam?.graderLanguage;
+  const globalGraderLanguage = typeof language === 'string' ? language.trim() : undefined;
   const testOptions =
     globalGraderExamples || globalGraderLanguage
       ? {

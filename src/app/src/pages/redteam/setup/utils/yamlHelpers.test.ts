@@ -15,6 +15,11 @@ const config: Config = {
 };
 
 describe('generateOrderedYaml', () => {
+  it('omits a blank grader language', () => {
+    const yaml = generateOrderedYaml({ ...config, graderLanguage: '   ' });
+    expect(load(yaml)).not.toHaveProperty('redteam.graderLanguage');
+  });
+
   it('exports the wizard settings in a readable order for the CLI', () => {
     const settings = {
       ...config,
@@ -35,6 +40,7 @@ describe('generateOrderedYaml', () => {
       entities: ['Member'],
       testGenerationInstructions: 'Use billing terminology',
       language: 'English',
+      graderLanguage: '  Brazilian Portuguese  ',
       numTests: 3,
       maxCharsPerMessage: 120,
       maxConcurrency: 4,
@@ -86,6 +92,7 @@ describe('generateOrderedYaml', () => {
         { id: 'custom', config: { option: true, stateful: true } },
       ],
       language: 'English',
+      graderLanguage: 'Brazilian Portuguese',
       numTests: 3,
       maxCharsPerMessage: 120,
       maxConcurrency: 4,
