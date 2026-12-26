@@ -1071,7 +1071,8 @@ async function doEvalWithEnv(
 
     const { successes, failures, errors, cacheHits, tokenUsage } = evalRecord.getStats();
     const totalTests = successes + failures + errors;
-    const passRate = (successes / totalTests) * 100;
+    // Scale the count first so 29/50 doesn't fall just below a 58% threshold.
+    const passRate = (successes * 100) / totalTests;
 
     // Output results table immediately (before share completes)
     if (cmdObj.table && getLogLevel() !== 'debug' && totalTests < 500) {
