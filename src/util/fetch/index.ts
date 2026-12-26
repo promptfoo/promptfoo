@@ -405,6 +405,12 @@ export function fetchWithTimeout(
       });
   });
 }
+
+/** Read the body within the time left after fetchWithTimeout received the headers. */
+export function readResponseTextWithDeadline(response: Response): Promise<string> {
+  return readWithResponseDeadline(response, () => response.text());
+}
+
 /**
  * Check if a response indicates rate limiting
  */

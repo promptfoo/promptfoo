@@ -1662,6 +1662,23 @@ describe('polling and cache policy', () => {
     expect((await result).error).toMatch(/polling.*timed out/i);
   });
 
+  it('clears the pending poll timer when the caller aborts between requests', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    reply(pending);
+    reply(pending);
+    const result = omni().callApi('Edit', context({}), { abortSignal: controller.signal });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const reason = new Error('Stop polling');
+    controller.abort(reason);
+    await expect(result).rejects.toMatchObject({ name: 'AbortError', message: reason.message });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
   it('honors a zero prompt timeout without even the first poll', async () => {
     reply(pending);
     const result = await omni({ timeoutMs: 30 }).callApi('Edit', context({ timeoutMs: 0 }));
