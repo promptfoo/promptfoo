@@ -785,9 +785,6 @@ export async function runAssertions({
   }[] = test.assert
     .map((assertion, i) => {
       if (assertion.type === 'assert-set') {
-        assertion.assert.forEach((subAssert, j) =>
-          rejectNestedComparison(subAssert, `assert[${i}].assert[${j}]`),
-        );
         const subAssertResult = new AssertionsResult({
           threshold: assertion.threshold,
           parentAssertionSet: {
@@ -799,6 +796,7 @@ export async function runAssertions({
         subAssertResults.push(subAssertResult);
 
         return assertion.assert.map((subAssert, j) => {
+          rejectNestedComparison(subAssert, `assert[${i}].assert[${j}]`);
           return {
             assertion: subAssert,
             assertResult: subAssertResult,

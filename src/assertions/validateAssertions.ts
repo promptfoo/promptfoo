@@ -3,6 +3,7 @@ import {
   type Assertion,
   AssertionOrSetSchema,
   type AssertionSet,
+  type Scenario,
   type TestCase,
 } from '../types/index';
 
@@ -15,13 +16,12 @@ export class AssertValidationError extends Error {
 
 // select-best and max-score compare all outputs of a test after every row has run. The evaluator
 // only looks for them in the test's own assert list, so inside an assert-set they never run.
-const COMPARISON_ASSERTION_TYPES = new Set<string>(['select-best', 'max-score']);
-
-export function rejectNestedComparison(assertion: { type: string }, context: string): void {
-  if (COMPARISON_ASSERTION_TYPES.has(assertion.type)) {
+export function rejectNestedComparison(assertion: Assertion | AssertionSet, context: string): void {
+  const { type } = assertion;
+  if (type === 'select-best' || type === 'max-score') {
     throw new AssertValidationError(
       `Invalid assertion at ${context}:\n` +
-        `${assertion.type} compares the outputs of every prompt and provider in a test, ` +
+        `${type} compares the outputs of every prompt and provider in a test, ` +
         `so it cannot be used inside an assert-set. Move it to the test's assert list.`,
     );
   }
@@ -43,8 +43,7 @@ function parseAssertion(assertion: unknown, context: string): Assertion | Assert
     );
   }
 
-  const assertionObj = assertion as Record<string, unknown>;
-  if (!('type' in assertionObj) || assertionObj.type === undefined) {
+  if (!('type' in assertion) || assertion.type === undefined) {
     throw new AssertValidationError(
       `Invalid assertion at ${context}:\n` +
         `Missing required 'type' property\n\n` +
@@ -69,7 +68,7 @@ function parseAssertion(assertion: unknown, context: string): Assertion | Assert
 
   // For assert-set, also validate nested assertions recursively
   if (result.data.type === 'assert-set') {
-    const assertSet = result.data as AssertionSet;
+    const assertSet = result.data;
     if (!assertSet.assert || !Array.isArray(assertSet.assert)) {
       throw new AssertValidationError(
         `Invalid assertion at ${context}:\n` +
@@ -86,19 +85,41 @@ function parseAssertion(assertion: unknown, context: string): Assertion | Assert
   return result.data;
 }
 
+// Scenario rows have historically bypassed schema validation. Check only comparison
+// placement here, before the evaluator combines config and test assertion lists.
+function checkScenarioRow(row: Partial<TestCase>, path: string): void {
+  if (!Array.isArray(row.assert)) {
+    return;
+  }
+  row.assert.forEach((entry, i) => {
+    if (entry?.type === 'assert-set' && Array.isArray(entry.assert)) {
+      entry.assert.forEach((child, j) => {
+        if (child) {
+          rejectNestedComparison(child, `${path}.assert[${i}].assert[${j}]`);
+        }
+      });
+    }
+  });
+}
+
 // Maximum number of assertions per test case to prevent DoS
 const MAX_ASSERTIONS_PER_TEST = 10000;
 
 /**
- * Validate assertions in test cases and defaultTest.
+ * Validate assertions in tests and defaults, and comparison placement in active scenarios.
  * Uses Zod schema validation for type safety and helpful error messages.
  *
  * @param tests - Array of test cases to validate
  * @param defaultTest - Optional default test case to validate
+ * @param scenarios - Resolved scenarios after test filtering
  * @throws AssertValidationError if any assertion is malformed
  */
 
-export function validateAssertions(tests: TestCase[], defaultTest?: Partial<TestCase>): void {
+export function validateAssertions(
+  tests: TestCase[],
+  defaultTest?: Partial<TestCase>,
+  scenarios?: Scenario[],
+): void {
   // Validate defaultTest assertions
   if (defaultTest?.assert) {
     if (!Array.isArray(defaultTest.assert)) {
@@ -136,4 +157,11 @@ export function validateAssertions(tests: TestCase[], defaultTest?: Partial<Test
       }
     }
   }
+
+  scenarios?.forEach(({ config, tests: rows }, i) => {
+    if (config?.length && rows?.length) {
+      config.forEach((row, j) => checkScenarioRow(row, `scenarios[${i}].config[${j}]`));
+      rows.forEach((row, j) => checkScenarioRow(row, `scenarios[${i}].tests[${j}]`));
+    }
+  });
 }

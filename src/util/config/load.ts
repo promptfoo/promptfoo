@@ -1323,11 +1323,12 @@ async function resolveLoadedConfig(
     env: runtimeEnv,
   };
 
-  // Validate assertions in tests and defaultTest using Zod schema
+  // Validate assertions and comparison placement after scenario filtering.
   // Note: defaultTest can be a string (file://) reference, so only pass if it's an object
   validateAssertions(
     testSuite.tests || [],
     typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined,
+    testSuite.scenarios,
   );
 
   // Validate provider references in tests and scenarios

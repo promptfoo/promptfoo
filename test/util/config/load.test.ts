@@ -1015,6 +1015,36 @@ tests:
     );
   });
 
+  it.each([
+    ['config', 'select-best'],
+    ['config', 'max-score'],
+    ['tests', 'select-best'],
+    ['tests', 'max-score'],
+  ])('locates a comparison inside a scenario %s assertion set (%s)', async (scope, type) => {
+    const invalid = { assert: [valid, { type: 'assert-set', assert: [valid, { type }] }] };
+    const active = { config: [{}], tests: [{ assert: [valid] }] };
+    const scenarios = [active, { ...active, [scope]: [{ assert: [valid] }, invalid] }];
+    await expect(resolveFiles({ ...base, scenarios })).rejects.toThrow(
+      `Invalid assertion at scenarios[1].${scope}[1].assert[1].assert[1]:\n${type} compares the outputs`,
+    );
+  });
+
+  it('allows scenario comparisons beside sets and skips scenarios with no selected tests', async () => {
+    const set = { type: 'assert-set', assert: [valid] };
+    const comparison = { type: 'max-score' };
+    const active = {
+      config: [{ assert: [set] }],
+      tests: [{ description: 'keep', assert: [comparison] }],
+    };
+    const inactive = {
+      config: [{ assert: [{ ...set, assert: [comparison] }] }],
+      tests: [{ description: 'omit', assert: [valid] }],
+    };
+    const config = file('selected.json', { ...base, scenarios: [inactive, active] });
+    const { testSuite } = await resolve({ config: [config], filterPattern: 'keep' }, {});
+    expect(testSuite.scenarios).toMatchObject([{ tests: [] }, active]);
+  });
+
   it('preserves nested assertion sets, plugin types and explicit nulls for evaluation', async () => {
     const assert = [
       { type: 'assert-set', assert: [valid, { type: 'contains', value: 'substring' }] },
