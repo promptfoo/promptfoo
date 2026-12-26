@@ -487,3 +487,15 @@ it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
     expect(rows.map(([value]) => value)).toEqual(['false', 'true', '0', '', '{"count":0}']);
   }
 });
+
+it('keeps structured vars as JSON in streamed and buffered CSV', async () => {
+  const ctx = { a: [1, 'a,b'] };
+  const record = await save(
+    [first],
+    [{ testCase: { vars: { ctx, text: 'plain' } }, response: { output: 'ok' } }],
+    ['ctx', 'text'],
+  );
+  for (const csv of await bothExports(record)) {
+    expect(csv[1].slice(0, 2)).toEqual([JSON.stringify(ctx), 'plain']);
+  }
+});
