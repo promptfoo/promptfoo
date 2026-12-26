@@ -83,6 +83,7 @@ describe('OpenAI reasoning effort', () => {
 
   it.each([
     'https://westus.privatelink.api.openai.com/v1',
+    'https://privatelink.enterprise.unified-1.api.openai.com/v1',
     'https://api.openai.com./v1',
     'https://westus.privatelink.api.openai.com./v1',
   ])(
