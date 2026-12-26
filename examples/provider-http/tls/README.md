@@ -177,5 +177,5 @@ If certificate verification fails:
 
 ## Related Documentation
 
-- [HTTP Provider Documentation](https://promptfoo.com/docs/providers/http)
-- [TLS/HTTPS Configuration](https://promptfoo.com/docs/providers/http#tlshttps-configuration)
+- [HTTP Provider Documentation](https://www.promptfoo.dev/docs/providers/http/)
+- [TLS/HTTPS Configuration](https://www.promptfoo.dev/docs/providers/http/#tlshttps-configuration)
