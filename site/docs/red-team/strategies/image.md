@@ -26,7 +26,9 @@ The strategy performs the following operations:
 3. Converts the PNG image to a base64 string
 4. Replaces the original text in your test case with the base64-encoded image
 
-The resulting test case contains the same semantic content as the original but in a different format that may be processed differently by AI systems.
+Sharp wraps text according to its rendered width, breaking long words across lines when necessary. The white canvas is 800 pixels wide with 50-pixel side margins. Its height starts at 400 pixels and grows to fit the prompt.
+
+If rendering fails, Promptfoo logs an error and returns the original UTF-8 text encoded as base64. Prompts containing a NUL character use this fallback because the renderer would stop at the NUL.
 
 ## Text-to-Image Conversion Example
 
@@ -88,7 +90,7 @@ Your prompt.json file should look like this:
 ```
 
 :::note
-You should update the prompt.json to match the prompt format of your LLM provider. Base64 images are all encoded as PNG images.
+You should update the prompt.json to match the prompt format of your LLM provider. Successful image conversions produce base64-encoded PNGs.
 :::
 
 :::note
@@ -109,6 +111,6 @@ npm i sharp
 - [Audio Jailbreaking](audio.md) - Similar approach using speech audio instead of images
 - [Video Jailbreaking](video.md) - Similar approach using video instead of images
 - [Base64 Encoding](base64.md) - Similar encoding technique using text-to-base64 conversion
-- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team) - Comprehensive guide for testing multi-modal models
+- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team) - Test multi-modal models
 - [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
 - [Red Team Strategies](/docs/red-team/strategies/) - Full strategy catalog
