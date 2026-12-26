@@ -6,6 +6,7 @@ import nunjucks from 'nunjucks';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssertValidationError } from '../../../src/assertions/validateAssertions';
 import cliState from '../../../src/cliState';
+import { FILE_METADATA_KEY } from '../../../src/constants';
 import { getEnvString, getProcessEnv } from '../../../src/envars';
 import { evaluate as evaluateResolved } from '../../../src/evaluator';
 import logger from '../../../src/logger';
@@ -876,6 +877,61 @@ describe('suite environment loading', () => {
     const invalid = resolveConfigs({ assertions, modelOutputs }, {});
     await expect(invalid).rejects.toThrow(assertions);
     await expect(invalid).rejects.toThrow('array of assertion objects');
+  });
+
+  it('grades recorded model outputs verbatim while leaving normal prompt variables templated', async () => {
+    const assertions = path.join(tempDir, 'assertions.yaml');
+    const modelOutputs = path.join(tempDir, 'outputs.json');
+    const recorded = [
+      'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n',
+      '',
+      'line one\r\nline two\n',
+      'file://reports/December.png',
+      'file://reports/{{ env.REPORT_LABEL }}.txt',
+    ];
+    const tags = 'file://{{ env.REPORT_LABEL }}.txt';
+    writeFiles({
+      'assertions.yaml': dump([
+        {
+          type: 'javascript',
+          value: 'output === context.vars.output',
+        },
+      ]),
+      'outputs.json': JSON.stringify(recorded.map((output) => ({ output, tags: [tags] }))),
+    });
+
+    const initial = await resolveConfigs({ assertions, modelOutputs }, {});
+    const saved = sanitizeConfigForOutput(initial.config, { shouldStripMetadata: true });
+    const replayConfig = { ...saved, env: { REPORT_LABEL: 'synthetic-credential' } };
+    const replay = await load(writeConfig('offline-replay', replayConfig));
+    writeFiles({ 'recorded.yaml': dump(saved.tests) });
+    const external = await load(
+      writeConfig('external-replay', {
+        ...replayConfig,
+        basePath: tempDir,
+        tests: 'recorded.yaml',
+      }),
+    );
+    for (const { config, testSuite } of [initial, replay, external]) {
+      const offline = await evaluateResolved(testSuite, new Eval(config), { cache: false });
+      const rows = await offline.getResults();
+      expect(rows.map((row) => row.response?.output).sort()).toEqual([...recorded].sort());
+      for (const row of rows) {
+        expect(row.testCase.vars?.tags).toBe(tags);
+        expect(row.metadata?.[FILE_METADATA_KEY]).toEqual({});
+        expect(row.success).toBe(true);
+      }
+    }
+
+    const live = await evaluate(
+      {
+        prompts: ['{{output}}'],
+        providers: ['echo'],
+        tests: [{ vars: { output: 'Hello {{ tags }}!', tags: 'billing' } }],
+      },
+      { cache: false },
+    );
+    expect(await live.getResults()).toMatchObject([{ response: { output: 'Hello billing!' } }]);
   });
 
   it('isolates direct config reads from the previous ref-parser and template flags', async () => {

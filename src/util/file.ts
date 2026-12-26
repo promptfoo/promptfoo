@@ -15,6 +15,7 @@ import {
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
@@ -284,14 +285,22 @@ export function maybeLoadConfigFromExternalFile(
   basePath?: string,
 ): any {
   if (basePath !== undefined) {
-    return cliState.withBasePath(basePath, () => maybeLoadConfigFromExternalFile(config, context));
+    return cliState.withBasePath(basePath, () => loadConfigReferences(config, context));
   }
+  return loadConfigReferences(config, context);
+}
+
+function loadConfigReferences(
+  config: unknown,
+  context?: 'assertion' | 'general' | 'vars',
+  literalKeys?: string[],
+): unknown {
   if (Array.isArray(config)) {
-    return config.map((item) => maybeLoadConfigFromExternalFile(item, context));
+    return config.map((item) => loadConfigReferences(item, context));
   }
   if (typeof config === 'object' && config !== null) {
-    const result: Record<string, any> = {};
-    for (const key of Object.keys(config)) {
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(config)) {
       // Detect assertion contexts: if we have a sibling 'type' key with 'python' or 'javascript'
       // and current key is 'value', switch to assertion context
       const isAssertionValue =
@@ -305,7 +314,13 @@ export function maybeLoadConfigFromExternalFile(
       const isVarsField = key === 'vars';
 
       const childContext = isAssertionValue ? 'assertion' : isVarsField ? 'vars' : context;
-      const value = maybeLoadConfigFromExternalFile(config[key], childContext);
+      const value = literalKeys?.includes(key)
+        ? child
+        : loadConfigReferences(
+            child,
+            childContext,
+            isVarsField ? recordedOutputKeys(config) : undefined,
+          );
 
       if (key === '__proto__') {
         Object.defineProperty(result, key, {
@@ -320,7 +335,7 @@ export function maybeLoadConfigFromExternalFile(
     }
     return result;
   }
-  return maybeLoadFromExternalFile(config, context);
+  return typeof config === 'string' ? maybeLoadFromExternalFile(config, context) : config;
 }
 
 /**

@@ -64,7 +64,8 @@ import {
   type TestSuite,
   TestSuiteConfigSchema,
 } from '../types/index';
-import { type ApiProvider, isApiProvider } from '../types/providers';
+import { type ApiProvider, type CallApiContextParams, isApiProvider } from '../types/providers';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
@@ -138,7 +139,6 @@ import type {
   VarValue,
 } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
-import type { CallApiContextParams } from '../types/providers';
 import type {
   EvaluationRecord,
   EvaluationStore,
@@ -318,6 +318,7 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
 
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
+  literalKeys?: string[],
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
   const combinations: Record<string, VarValue>[] = [{}];
@@ -325,7 +326,11 @@ export function generateVarCombinations(
   for (const key of keys) {
     let values: Array<string | object> = [];
 
-    if (typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    if (
+      !literalKeys?.includes(key) &&
+      typeof vars[key] === 'string' &&
+      vars[key].startsWith('file://')
+    ) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -1285,7 +1290,7 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {});
+      : generateVarCombinations(testCase.vars || {}, recordedOutputKeys(testCase));
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);

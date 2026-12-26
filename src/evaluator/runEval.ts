@@ -34,7 +34,13 @@ import {
   type RunEvalOptions,
   type TestSuite,
 } from '../types/index';
-import { type ApiProvider, isApiProvider } from '../types/providers';
+import {
+  type ApiProvider,
+  type CallApiContextParams,
+  type CallApiOptionsParams,
+  isApiProvider,
+} from '../types/providers';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { isAbortError } from '../util/fetch/errors';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
@@ -57,7 +63,6 @@ import type {
   Vars,
 } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
-import type { CallApiContextParams, CallApiOptionsParams } from '../types/providers';
 
 export const CONVERSATION_VAR_NAME = '_conversation';
 const PROMPT_CONVERSATION_CACHE_MAX = 1024;
@@ -277,7 +282,7 @@ function createRunEvalState({
   promptIndex: number;
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
-  const fileMetadata = collectFileMetadata(vars);
+  const fileMetadata = collectFileMetadata(vars, recordedOutputKeys(test));
   // Provider identifiers and prompt ids can both collide, but every result-table
   // column has a unique index. Encode the components as a tuple because identifiers
   // can contain separators that would make concatenated keys ambiguous.
@@ -415,9 +420,10 @@ async function renderRunEvalPrompt({
   testSuite?: TestSuite;
   vars: Vars;
 }): Promise<RenderedRunEvalPrompt> {
-  const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
-    ? [getRedteamInjectVar(test, promptForRender, testSuite)]
-    : undefined;
+  const skipRenderVars = recordedOutputKeys(test) ?? [];
+  if (shouldSkipRedteamInjectVar(test, testSuite, isRedteam)) {
+    skipRenderVars.push(getRedteamInjectVar(test, promptForRender, testSuite));
+  }
   const renderedPrompt = await renderPrompt(
     promptForRender,
     vars,
