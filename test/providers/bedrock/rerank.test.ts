@@ -113,6 +113,7 @@ describe('Bedrock Rerank', () => {
       { guardrailIdentifier: 'guard' },
       { guardrailVersion: '1' },
       { apiKey: 'private' },
+      { accessKeyId: '', secretAccessKey: '' },
       { accessKeyId: 'incomplete' },
       { sessionToken: 'orphan' },
     ]) {

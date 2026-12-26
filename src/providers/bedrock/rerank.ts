@@ -41,7 +41,9 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
       return { error: 'Bedrock Rerank does not support guardrails.' };
     }
     const { accessKeyId, secretAccessKey, sessionToken } = this.config;
-    if ((accessKeyId || secretAccessKey || sessionToken) && !(accessKeyId && secretAccessKey)) {
+    const explicit =
+      accessKeyId !== undefined || secretAccessKey !== undefined || sessionToken !== undefined;
+    if (explicit && !(accessKeyId && secretAccessKey)) {
       return {
         error:
           'Bedrock Rerank requires both accessKeyId and secretAccessKey for explicit credentials.',
