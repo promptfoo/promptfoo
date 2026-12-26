@@ -273,8 +273,6 @@
     "google-auth-library": "^11.4.1",
     "hono": "^4.13.26",
     "natural": "^8.2.6",
-    "node-sql-parser": "^5.4.0",
-    "pdf-parse": "^2.4.5",
     "read-excel-file": "^9.3.28"
   },
   "dependencies": {
@@ -386,6 +384,8 @@
     "ai": "*",
     "ibm-cloud-sdk-core": "*",
     "jks-js": "^1.1.5",
+    "node-sql-parser": "*",
+    "pdf-parse": "*",
     "playwright": "*",
     "playwright-extra": "*",
     "puppeteer-extra-plugin-stealth": "*",
@@ -426,6 +426,12 @@
       "optional": true
     },
     "jks-js": {
+      "optional": true
+    },
+    "node-sql-parser": {
+      "optional": true
+    },
+    "pdf-parse": {
       "optional": true
     },
     "playwright": {

@@ -204,7 +204,7 @@ function rejectedDockerCommands(commands: string[][]) {
       if (command === 'pkg') {
         return (
           args.join(' ') !==
-          'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.sharp'
+          'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp'
         );
       }
       // Require global options to follow a recognized subcommand.
