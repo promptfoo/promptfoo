@@ -876,7 +876,9 @@ describe('environment and credential selection', () => {
 
   it('still checks the local key when explicitly required', () => {
     const config = { provider_id: 'anthropic', apiKeyRequired: true };
-    expect(checkProviderApiKeys([provider(config)]).size).toBe(1);
+    expect(checkProviderApiKeys([provider(config)])).toEqual(
+      new Map([['ANTHROPIC_API_KEY', ['opencode:sdk']]]),
+    );
     expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: 'key' })]).size).toBe(0);
   });
 
