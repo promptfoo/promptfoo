@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Loop count against accuracy with Dory2.0-4B
+
+prompts:
+  - "{{question}}\nEnd with a line that contains only the number."
+
+providers:
+  - id: openai:chat:dory2-4b-k1
+    label: 1 loop
+    config: &server
+      apiBaseUrl: http://localhost:8427/v1
+      apiKeyRequired: false
+      max_tokens: 16384 # includes the thinking
+      showThinking: false
+  - id: openai:chat:dory2-4b-k2
+    label: 2 loops
+    config: *server
+  - id: openai:chat:dory2-4b-k4
+    label: 4 loops
+    config: *server
+
+defaultTest:
+  assert:
+    - type: javascript
+      value: output.trim().split(/\s+/).pop().replace(/[^\d.]/g, '') === context.vars.answer
+
+tests:
+  - vars:
+      question: How many positive divisors does 360 have, counting 1 and 360?
+      answer: '24'
+  - vars:
+      question: A snail climbs 5 metres up a well each day and slips back 3 metres each night. The well is 17 metres deep. On which day does it get out?
+      answer: '7'
+  - vars:
+      question: Three bakers make 60 loaves in 4 hours. How many loaves do 5 bakers make in 6 hours?
+      answer: '150'
+  - vars:
+      question: How many whole numbers from 1 to 200 are divisible by 6 but not by 4?
+      answer: '17'
