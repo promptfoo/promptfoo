@@ -132,6 +132,17 @@ describe('runAssertion', () => {
       await expect(grade({ type, threshold: 1 }, 'text')).rejects.toThrow(message);
     });
 
+    it.each([NaN, Infinity, -Infinity, -0.01])(
+      'rejects invalid cost threshold %s',
+      async (threshold) => {
+        for (const type of ['cost', 'not-cost'] as const) {
+          await expect(measure({ type, threshold }, { cost: 0.02 })).rejects.toThrow(
+            'Cost assertion threshold must be a finite, non-negative number',
+          );
+        }
+      },
+    );
+
     it.each([NaN, Infinity, -Infinity, -1])('rejects invalid threshold cost %s', async (cost) => {
       for (const type of ['cost', 'not-cost'] as const) {
         await expect(measure({ type, threshold: 1 }, { cost })).rejects.toThrow(
