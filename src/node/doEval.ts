@@ -37,6 +37,7 @@ import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
 import {
   ConfigResolutionError,
+  getResultFilters,
   logConfigResolutionError,
   renderConfigEnvTemplates,
   resolveConfigs,
@@ -150,7 +151,7 @@ async function resolveReplayConfigs(
 }
 
 // Compatibility export for existing source consumers.
-export { EvalRunError } from '../evaluator/errors';
+export { EvalRunError };
 
 function failEvalRun(
   message: string,
@@ -705,7 +706,12 @@ async function doEvalWithEnv(
         ? resumeRuntimeOptions.filterRange
         : undefined;
     const resumeConfigFilterRange = commandLineOptions?.filterRange ?? evaluateOptions.filterRange;
-    const resumeFilterRange = persistedFilterRange ?? resumeConfigFilterRange;
+    // Plain test snapshots already include the range. Scenario ranges apply
+    // later, after the evaluator combines the groups.
+    const resumeFilterRange =
+      resumeEval?.runtimeOptions?.testSelection && !hasScenarios
+        ? undefined
+        : (persistedFilterRange ?? resumeConfigFilterRange);
     if (resumeEval && cmdObj.filterRange && cmdObj.filterRange !== resumeFilterRange) {
       logger.warn(
         `Ignoring --filter-range ${cmdObj.filterRange}: resuming ${resumeEval.id} with stored range ${resumeFilterRange ?? '(none)'} to preserve test indices.`,
@@ -717,15 +723,16 @@ async function doEvalWithEnv(
     const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    const resultFilters = getResultFilters(cmdObj);
+    const testSelection = resultFilters
+      ? 'report'
+      : cmdObj.filterMetadata
+        ? 'metadata'
+        : cmdObj.filterPattern || filterSample !== undefined
+          ? 'configured'
+          : undefined;
     const hasActiveTestFilter =
-      filterRange !== undefined ||
-      cmdObj.filterFailing !== undefined ||
-      cmdObj.filterFailingOnly !== undefined ||
-      cmdObj.filterErrorsOnly !== undefined ||
-      filterFirstN !== undefined ||
-      cmdObj.filterMetadata !== undefined ||
-      cmdObj.filterPattern !== undefined ||
-      filterSample !== undefined;
+      filterRange !== undefined || testSelection !== undefined || filterFirstN !== undefined;
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
@@ -734,12 +741,11 @@ async function doEvalWithEnv(
       if (shouldApplyFiltersToImplicitDefaultTest) {
         const defaultMetadata =
           typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest?.metadata : undefined;
-        testSuite.tests = defaultMetadata ? [{ metadata: defaultMetadata }] : [{}];
+        testSuite.tests = [{ vars: {}, metadata: defaultMetadata }];
+        config.tests = testSuite.tests;
       }
       const filterOptions: FilterOptions = {
-        failing: cmdObj.filterFailing,
-        failingOnly: cmdObj.filterFailingOnly,
-        errorsOnly: cmdObj.filterErrorsOnly,
+        // resolveConfigs already matched prior results across the entire suite.
         firstN: filterFirstN,
         metadata: cmdObj.filterMetadata,
         pattern: cmdObj.filterPattern,
@@ -747,7 +753,24 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
+      const original = testSuite.tests ?? [];
       testSuite.tests = await filterTests(testSuite, filterOptions);
+      if (testSelection && Array.isArray(config.tests)) {
+        // Persist the authored rows in the sampled order. Instantiated test
+        // providers can contain credentials and must stay out of config.tests.
+        const authored = config.tests;
+        const byTest = new Map(original.map((test, i) => [test, authored[i]]));
+        config.tests = testSuite.tests.map((test, i) => {
+          const internal = test.metadata?.__promptfoo;
+          if (internal?.sourceTestIndex !== undefined) {
+            internal.sourceTestIndex = i;
+          }
+          return byTest.get(test)!;
+        });
+        if (!testSuite.tests.length) {
+          config.scenarios ??= [];
+        }
+      }
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);
@@ -890,6 +913,7 @@ async function doEvalWithEnv(
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
+      testSelection,
     };
 
     if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {

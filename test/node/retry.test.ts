@@ -256,6 +256,47 @@ it('preserves errors when a replacement config excludes a recorded pair', async 
   expect(await getErrorResultIds(record.id)).toEqual([id]);
 });
 
+it.each([
+  { conversationId: '__scenario_0__', __promptfoo: { scenarioIndex: 0 } },
+  { __promptfoo: { scenarioRows: { 0: {} } } },
+])('retries selected scenario rows with a replacement config (%j)', async (metadata) => {
+  const target = { ...testCase, provider: 'echo' };
+  const selected = { ...target, metadata };
+  const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
+  record.runtimeOptions = { testSelection: 'report' };
+  await record.save();
+  const id = await seed(record);
+  const stale = override({ providers: ['echo'], scenarios: [{ config: [{}], tests: [] }] });
+  await expect(retryCommand(record.id, { ...flags, config: stale })).rejects.toThrow(
+    /missing a previously selected test/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  const duplicate = override({
+    providers: ['echo'],
+    scenarios: [{ config: [{}], tests: [target, target] }],
+  });
+  await expect(retryCommand(record.id, { ...flags, config: duplicate })).rejects.toThrow(
+    /ambiguous/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  const config = override({
+    providers: ['echo'],
+    tests: [{ vars: { name: 'unrelated' } }],
+    scenarios: [
+      {
+        config: [{}],
+        tests: [
+          { ...testCase, options: { prefix: 'wrong provider' } },
+          target,
+          { ...target, description: 'another named test' },
+        ],
+      },
+    ],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.getResults()).toMatchObject([{ response: { output: 'Hello World' } }]);
+});
+
 it('replays default, case and scenario prompt IDs in their saved columns', async () => {
   const prompts = [
     { id: 'other-id', raw: 'other text', label: 'Other' },
@@ -470,4 +511,54 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
   await deleteErrorResults(ids, record);
   expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
+});
+
+it.each(['configured', 'report'] as const)(
+  'reuses only the %s selection from a replacement config',
+  async (testSelection) => {
+    const record = await create();
+    record.runtimeOptions = { testSelection };
+    await record.save();
+    const id = await seed(record);
+    const excluded = { vars: { name: 'wrong' } };
+    const replace = (...tests: (typeof testCase)[]) =>
+      retryCommand(record.id, { ...flags, config: override({ providers: ['echo'], tests }) });
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(replace(excluded)).rejects.toThrow(/missing/);
+    await expect(replace(testCase, testCase)).rejects.toThrow(/ambiguous/);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+    await replace(excluded, testCase);
+    expect(await record.getResults()).toMatchObject([{ response: { output: 'Hello World' } }]);
+  },
+);
+
+it('refuses a replacement that moves an error behind an extra repeat', async () => {
+  const first = { vars: { name: 'passed' } };
+  const record = await create({ tests: [first, testCase] });
+  record.runtimeOptions = { testSelection: 'configured' };
+  await record.save();
+  const id = await seed(record, ERROR, 1);
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  for (const changes of [
+    { tests: [{ ...first, options: { repeat: 2 } }, testCase] },
+    { tests: [first, testCase], defaultTest: { options: { repeat: 2 } } },
+  ]) {
+    const config = override({ providers: ['echo'], ...changes });
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(/expansion/);
+  }
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('retains runtime inputs from the report on a replacement retry', async () => {
+  const vars = { ...testCase.vars, sessionId: 'saved' };
+  const record = await create({ tests: [{ vars }] });
+  record.runtimeOptions = { testSelection: 'report' };
+  await record.save();
+  await seed(record);
+  const config = override({ providers: ['echo'] });
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await retryCommand(record.id, { ...flags, config });
+  expect(target.mock.calls[0][1]?.vars).toMatchObject(vars);
 });

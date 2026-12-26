@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import * as path from 'path';
 
+import { globSync } from 'glob/raw';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
@@ -13,11 +14,13 @@ import { runPython } from './python/pythonUtils';
 import telemetry from './telemetry';
 import {
   type ApiProvider,
+  type AtomicTestCase,
   type CompletedPrompt,
   type EvaluateResult,
   isApiProvider,
   type NunjucksFilterMap,
   type Prompt,
+  type Scenario,
   type TestCase,
   type TestSuite,
   type UnifiedConfig,
@@ -30,7 +33,7 @@ import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { loadOptionalPackage } from './util/optionalPackage';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
-import { transform } from './util/transform';
+import { TransformInputType, transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
 type FileMetadata = Record<string, { path: string; type: string; format?: string }>;
@@ -1045,4 +1048,108 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
   }
 
   return updatedContext;
+}
+
+// Result filters must see exactly the same rows as the evaluator.
+export function buildScenarioTests(
+  scenario: Scenario,
+  data: Scenario['config'][number],
+  scenarioIndex: number,
+  defaultTest?: TestCase,
+): AtomicTestCase[] {
+  return (scenario.tests || [{}]).map((test) => {
+    const metadata = { ...defaultTest?.metadata, ...data.metadata, ...test.metadata };
+    metadata.conversationId ??= `__scenario_${scenarioIndex}__`;
+    // Multiple scenarios can intentionally share a conversation.
+    const { scenarioRows, ...source } = metadata.__promptfoo ?? {};
+    metadata.__promptfoo = { ...source, scenarioIndex };
+
+    return {
+      ...defaultTest,
+      ...data,
+      ...test,
+      vars: { ...defaultTest?.vars, ...data.vars, ...test.vars, ...scenarioRows?.[scenarioIndex] },
+      options: { ...defaultTest?.options, ...data.options, ...test.options },
+      assert: [...(data.assert || []), ...(test.assert || [])],
+      metadata,
+    } as AtomicTestCase;
+  });
+}
+
+export function getTestVarCombinations(test: AtomicTestCase, mode: 'match' | 'run' = 'run') {
+  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion
+    ? [test.vars]
+    : generateVarCombinations(test.vars || {}, mode);
+}
+
+export function generateVarCombinations(
+  vars: Record<string, string | string[] | unknown>,
+  mode: 'match' | 'run' = 'run',
+): Record<string, VarValue>[] {
+  let combinations: Record<string, VarValue>[] = [{}];
+  for (const [key, value] of Object.entries(vars)) {
+    // Only string arrays expand. Structured inputs stay intact.
+    let values = Array.isArray(value) && typeof value[0] === 'string' ? value : [value];
+    if (typeof value === 'string' && value.startsWith('file://')) {
+      const filePath = value.slice('file://'.length);
+      const cwd = cliState.basePath || process.cwd();
+      const paths = globSync(filePath, { cwd, windowsPathsNoEscape: true });
+      if (paths.length) {
+        values = paths.map((path) => `file://${path}`);
+      } else if (mode === 'run') {
+        throw new Error(
+          `No files found for variable ${key} at path ${filePath} in directory ${cwd}`,
+        );
+      }
+      // Missing file references remain comparable until their test is selected.
+    }
+    const next = [];
+    for (const combination of combinations) {
+      for (const member of values) {
+        next.push({ ...combination, [key]: member });
+      }
+    }
+    combinations = next;
+  }
+  return combinations;
+}
+
+export async function applyInputTransform(
+  testCase: AtomicTestCase,
+  inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
+) {
+  const inputTransform = testCase.options?.transformVars || inputTransformDefault;
+  if (!inputTransform || testCase.metadata?.__promptfoo?.varsTransformed) {
+    return;
+  }
+
+  const choices = testCase.metadata?.__promptfoo?.selectedVarIndices;
+  const values = choices && testCase.vars?.[choices.key];
+  const selected =
+    Array.isArray(values) && Array.isArray(choices?.indices)
+      ? new Set(choices.indices.map((index: number) => values[index]))
+      : undefined;
+
+  const transformedVars = await transform(
+    inputTransform,
+    testCase.vars,
+    {
+      prompt: {},
+      uuid: crypto.randomUUID(),
+    },
+    true,
+    TransformInputType.VARS,
+  );
+  invariant(
+    typeof transformedVars === 'object',
+    'Transform function did not return a valid object',
+  );
+  const vars: Record<string, VarValue> = { ...testCase.vars, ...transformedVars };
+  if (selected) {
+    const output = vars[choices.key];
+    const kept = Array.isArray(output) ? output.filter((value) => selected.has(value)) : [];
+    invariant(new Set(kept).size === selected.size, 'Missing selected array members.');
+    vars[choices.key] = kept;
+  }
+  testCase.vars = vars;
 }
