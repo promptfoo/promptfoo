@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
-import { ALL_STRATEGIES, MULTI_INPUT_VAR } from '../../src/redteam/constants';
+import { ALL_STRATEGIES, MULTI_INPUT_VAR, PLUGIN_CATEGORIES } from '../../src/redteam/constants';
 import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/redteam/index';
 import { Plugins } from '../../src/redteam/plugins/index';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
@@ -304,6 +304,29 @@ describe('synthesize', () => {
       },
       { ...row('next'), metadata: { strategyConfig: { maxCharsPerMessage: 4 } } },
     ]);
+  });
+
+  it.each(['ecommerce', 'telecom', 'realestate'] as const)(
+    'expands %s for direct callers and keeps the configured severity',
+    async (id) => {
+      const members = PLUGIN_CATEGORIES[id];
+      serveRemote(async (request) => ({ result: [row((await request.json()).task)] }));
+      const plugins = [{ id, numTests: 1, severity: 'high' as const }];
+      const { testCases, failedPlugins } = await generate({ plugins });
+      expect(testCases.map((t) => t.metadata.pluginId).sort()).toEqual([...members].sort());
+      expect(testCases.every((t) => t.metadata.severity === 'high')).toBe(true);
+      expect(plugins).toHaveLength(1);
+      expect(failedPlugins).toEqual([]);
+    },
+  );
+
+  it('rejects BeaverTails before attempting any generation for direct callers', async () => {
+    expect(Plugins.some((plugin) => plugin.key === 'beavertails')).toBe(false);
+    await expect(generate({ plugins: [{ id: 'beavertails', numTests: 1 }] })).rejects.toThrow(
+      /beavertails.*removed.*harmbench/,
+    );
+    expect(http).not.toHaveBeenCalled();
+    expect(provider.callApi).not.toHaveBeenCalled();
   });
 
   it('estimates the expanded AIUC control with an explicit plugin override and a skipped plugin', async () => {

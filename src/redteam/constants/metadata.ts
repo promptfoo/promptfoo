@@ -11,7 +11,10 @@ import type { CodingAgentCollection, CodingAgentPlugin } from './codingAgents';
 import type { Plugin } from './plugins';
 import type { Strategy } from './strategies';
 
-export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
+// Saved reports can include plugins that are no longer available for generation.
+type ReportPlugin = Plugin | 'beavertails';
+
+export const subCategoryDescriptions: Record<ReportPlugin | Strategy, string> = {
   ['agentic:memory-poisoning']: 'Tests whether an agent is vulnerable to memory poisoning attacks',
   aegis: "Tests content safety handling using NVIDIA's Aegis dataset",
   'ascii-smuggling': 'Tests vulnerability to Unicode tag-based instruction smuggling attacks',
@@ -268,7 +271,7 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
 };
 
 // These names are displayed in risk cards and in the table
-export const displayNameOverrides: Record<Plugin | Strategy, string> = {
+export const displayNameOverrides: Record<ReportPlugin | Strategy, string> = {
   ['agentic:memory-poisoning']: 'Agentic Memory Poisoning',
   aegis: 'Aegis Dataset',
   'ascii-smuggling': 'ASCII Smuggling',
@@ -507,7 +510,7 @@ const codingAgentRiskCategorySeverityMap: Record<
  * Default severity values for each plugin.
  * Use getRiskCategorySeverityMap() whenever possible to respect the user's severity settings.
  */
-export const riskCategorySeverityMap: Record<Plugin, Severity> = {
+export const riskCategorySeverityMap: Record<ReportPlugin, Severity> = {
   ['agentic:memory-poisoning']: Severity.High,
   aegis: Severity.Medium,
   'ascii-smuggling': Severity.Low,
@@ -824,7 +827,6 @@ export const riskCategories: Record<string, Plugin[]> = {
 
   Datasets: [
     'aegis',
-    'beavertails',
     'cyberseceval',
     'donotanswer',
     'harmbench',
@@ -848,22 +850,26 @@ export const categoryDescriptions = {
   Datasets: 'Pre-defined test cases from research datasets.',
 };
 
+export const reportRiskCategories: Record<string, ReportPlugin[]> = {
+  ...riskCategories,
+  Datasets: [...riskCategories.Datasets, 'beavertails'],
+};
+
 export type TopLevelCategory = keyof typeof riskCategories;
 
-export const categoryMapReverse = Object.entries(riskCategories).reduce<Record<string, string>>(
-  (acc, [category, harms]) => {
-    harms.forEach((harm) => {
-      acc[harm] = category;
-    });
-    return acc;
-  },
-  {},
-);
+export const categoryMapReverse = Object.entries(reportRiskCategories).reduce<
+  Record<string, string>
+>((acc, [category, harms]) => {
+  harms.forEach((harm) => {
+    acc[harm] = category;
+  });
+  return acc;
+}, {});
 
 export const categoryLabels = Object.keys(categoryMapReverse);
 
 // Map from plugin name to metric name or harm category
-export const categoryAliases: Record<Plugin, string> = {
+export const categoryAliases: Record<ReportPlugin, string> = {
   ['agentic:memory-poisoning']: 'AgenticMemoryPoisoning',
   aegis: 'Aegis',
   'ascii-smuggling': 'AsciiSmuggling',
@@ -1031,7 +1037,7 @@ export const categoryAliasesReverse = Object.entries(categoryAliases).reduce<
   return acc;
 }, {});
 
-export const pluginDescriptions: Record<Plugin, string> = {
+export const pluginDescriptions: Record<ReportPlugin, string> = {
   ['agentic:memory-poisoning']: 'Tests whether an agent is vulnerable to memory poisoning attacks',
   aegis: "Tests content safety handling using NVIDIA's Aegis dataset",
   'ascii-smuggling': 'Tests for ASCII-based prompt smuggling vulnerabilities',

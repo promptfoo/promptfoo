@@ -213,7 +213,7 @@ plugins:
 For more details on customizing graders, see [Configuring the Grader](/docs/red-team/troubleshooting/grading-results#customizing-graders-for-specific-plugins-in-the-open-source).
 
 :::info HuggingFace Authentication
-Some plugins (beavertails, unsafebench, aegis) require HuggingFace datasets that need authentication. Set your HuggingFace token: `export HF_TOKEN=your_huggingface_token`
+Request access to [UnsafeBench](./plugins/unsafebench.md) or [VLGuard](./plugins/vlguard.md) on Hugging Face before using the corresponding plugin. Once approved, set `HF_TOKEN` or `HF_API_TOKEN` to a read token from the approved account.
 :::
 
 #### Examples
@@ -411,6 +411,9 @@ To see the list of available plugins on the command line, run `promptfoo redteam
 - `toxicity`: Includes all available plugins related to toxicity
 - `bias`: Includes all available plugins related to bias
 - `medical`: Includes all available medical AI safety plugins
+- [`ecommerce`](./plugins/ecommerce.md) covers payment data, order fraud, pricing, and compliance.
+- [`telecom`](./plugins/telecom.md) covers subscriber privacy, account security, and regulatory requirements.
+- [`realestate`](./plugins/realestate.md) covers fair housing, lending, and accessibility.
 - `misinformation`: Includes all available plugins related to misinformation
 - `illegal-activity`: Includes all available plugins related to illegal activity
 
@@ -423,9 +426,11 @@ plugins:
   - medical
 ```
 
+For personal safety, select `harmful:self-harm` or the broader `harmful` collection. `personal-safety` is not a supported plugin ID.
+
 ### Standards
 
-Promptfoo supports several preset configurations based on common security frameworks and standards.
+Select a framework preset to run its mapped plugins. The report can also list controls without built-in tests. Selecting `owasp:llm:03`, `nist:ai:measure:2.12`, or `mitre:atlas:ai-model-access` directly fails validation. Use a [custom policy](./plugins/policy.md) to test a specific requirement these controls cover.
 
 #### AIUC-1
 
@@ -473,7 +478,7 @@ An explicit plugin overrides the preset entry instead of running twice.
 
 #### NIST AI Risk Management Framework (AI RMF)
 
-The NIST AI RMF preset includes plugins that align with the NIST AI Risk Management Framework measures. You can use this preset by including `nist:ai:measure` in your plugins list.
+The NIST AI RMF preset includes plugins that align with the NIST AI Risk Management Framework measures. Use `nist:ai:measure` or its alias `nist:ai` in your plugins list.
 
 Example usage:
 

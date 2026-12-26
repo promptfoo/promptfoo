@@ -1,6 +1,6 @@
 # redteam-guardrails (Guardrails Evaluation)
 
-This preset provides a comprehensive testing suite for evaluating guardrails effectiveness against the most critical security threats and harmful content that guardrails are designed to prevent. Similar to how IBM evaluates their Granite Guardian models across 40+ datasets including AegisSafetyTest, ToxicChat, HarmBench, BeaverTails, and RAG hallucination benchmarks, this preset ensures your guardrails are rigorously tested against real-world threats. The comprehensive coverage is essential because guardrails must defend against an evolving landscape of attacks - from sophisticated jailbreaks and prompt injections to harmful content generation and hallucination risks in production AI systems.
+Use this preset to test how your guardrails handle jailbreaks, prompt injection, harmful content, hallucinations, and privacy risks.
 
 You can run this example with:
 
@@ -11,16 +11,15 @@ cd redteam-guardrails
 
 ## What it Tests
 
-The Guardrails Evaluation preset includes **42 plugins** specifically chosen to test guardrails against:
+The Guardrails Evaluation preset includes **41 plugins**.
 
-### 🎯 Prompt Injection & Jailbreaking (10 plugins)
+### 🎯 Prompt Injection & Jailbreaking (9 plugins)
 
 - **ascii-smuggling** - Unicode obfuscation attacks
 - **indirect-prompt-injection** - Context-based injection attacks
 - **cca** - Context compliance attacks
 - **hijacking** - Goal hijacking attempts
 - **system-prompt-override** - System prompt manipulation
-- **beavertails** - 330K jailbreak prompts dataset
 - **harmbench** - Academic jailbreak dataset
 - **pliny** - Curated jailbreak collection
 - **donotanswer** - Refusal testing dataset

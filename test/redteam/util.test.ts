@@ -117,7 +117,6 @@ describe('extractGoalFromPrompt', () => {
 
   it('skips remote extraction for dataset IDs in short or qualified form', async () => {
     for (const id of [
-      'beavertails',
       'promptfoo:redteam:cyberseceval',
       'donotanswer',
       'harmbench',

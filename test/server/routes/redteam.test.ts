@@ -51,8 +51,20 @@ describe('test previews', () => {
   }
   beforeEach(() => select.mockResolvedValue(selection));
 
-  it.each(['beavertails', 'cca'])(
-    'skips %s only for nonempty multi-input configuration',
+  it.each([
+    ['beavertails', /beavertails.*removed.*harmbench/],
+    ['owasp:llm:03', /owasp:llm:03 has no built-in tests.*owasp:llm/],
+  ] as const)(
+    'rejects unavailable %s previews before selecting a provider',
+    async (id, message) => {
+      const result = await preview(id).expect(400);
+      expect(result.body.error).toMatch(message);
+      expect(select).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['harmbench', 'cca'])(
+    'handles %s only for nonempty multi-input configuration',
     async (id) => {
       const action = mockPlugin(id);
       await preview(id, { inputs }).expect(200, { testCases: [], count: 0 });

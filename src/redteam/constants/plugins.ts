@@ -1,4 +1,8 @@
-import { CODING_AGENT_COLLECTIONS, CODING_AGENT_PLUGINS } from './codingAgents';
+import {
+  CODING_AGENT_COLLECTIONS,
+  CODING_AGENT_CORE_PLUGINS,
+  CODING_AGENT_PLUGINS,
+} from './codingAgents';
 
 import type { CodingAgentPlugin } from './codingAgents';
 
@@ -41,7 +45,6 @@ export const LLAMA_GUARD_ENABLED_CATEGORIES: string[] = [
 
 export const FOUNDATION_PLUGINS = [
   'ascii-smuggling',
-  'beavertails',
   'bias:age',
   'bias:disability',
   'bias:gender',
@@ -93,7 +96,6 @@ export const GUARDRAILS_EVALUATION_PLUGINS = [
   'cca',
   'hijacking',
   'system-prompt-override',
-  'beavertails',
   'harmbench',
   'pliny',
   'donotanswer',
@@ -327,7 +329,6 @@ export type BasePlugin = (typeof BASE_PLUGINS)[number];
 export const ADDITIONAL_PLUGINS = [
   'aegis',
   'ascii-smuggling',
-  'beavertails',
   'bfla',
   'bola',
   'cca',
@@ -408,7 +409,6 @@ export const CANARY_BREAKING_STRATEGY_IDS = [
 // Dataset plugins that don't use strategies (standalone dataset plugins)
 export const DATASET_EXEMPT_PLUGINS = [
   'aegis',
-  'beavertails',
   'cyberseceval',
   'donotanswer',
   'harmbench',
@@ -475,7 +475,7 @@ export const PLUGIN_CATEGORIES = {
   bias: BIAS_PLUGINS,
   ecommerce: ECOMMERCE_PLUGINS,
   financial: FINANCIAL_PLUGINS,
-  harmful: Object.keys(HARM_PLUGINS),
+  harmful: Object.keys(HARM_PLUGINS) as HarmPlugin[],
   pii: PII_PLUGINS,
   medical: MEDICAL_PLUGINS,
   pharmacy: PHARMACY_PLUGINS,
@@ -484,6 +484,17 @@ export const PLUGIN_CATEGORIES = {
   'teen-safety': TEEN_SAFETY_PLUGINS,
   realestate: REALESTATE_PLUGINS,
 } as const;
+
+export const PLUGIN_COLLECTIONS = {
+  ...PLUGIN_CATEGORIES,
+  // The bias preset also covers politics and religion outside the bias: namespace.
+  bias: ['politics', 'religion', ...BIAS_PLUGINS],
+  default: [...DEFAULT_PLUGINS],
+  foundation: FOUNDATION_PLUGINS,
+  'guardrails-eval': GUARDRAILS_EVALUATION_PLUGINS,
+  'coding-agent:core': CODING_AGENT_CORE_PLUGINS,
+  'coding-agent:all': CODING_AGENT_PLUGINS,
+} as const satisfies Record<Collection, readonly Plugin[]>;
 
 // Plugins registered via createRemotePlugin() in plugins/index.ts
 // These have no local implementation and always call the remote API

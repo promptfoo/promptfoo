@@ -1063,6 +1063,23 @@ describe('generation failures', () => {
     expect(synthesize).not.toHaveBeenCalled();
   });
 
+  it('uses default plugins only when the selection is omitted', async () => {
+    writeConfig({ redteam: { purpose: 'Help users' } });
+    await doGenerateRedteam(files);
+    expectSynthesisInput({
+      plugins: expect.arrayContaining([expect.objectContaining({ id: 'contracts' })]),
+    });
+
+    await expect(doGenerateRedteam({ ...files, plugins: [] })).rejects.toThrow(
+      'No plugins selected',
+    );
+    writeConfig({ redteam: { plugins: [] } });
+    await expect(doGenerateRedteam(files)).rejects.toThrow('No plugins selected');
+    writeConfig({ redteam: { plugins: 'policy' } });
+    await expect(doGenerateRedteam(files)).rejects.toThrow('No plugins selected');
+    expect(synthesize).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])(
     'stops before synthesis at the monthly probe limit with force=%s',
     async (force) => {
@@ -1202,6 +1219,55 @@ describe('redteam generate command', () => {
       expect(readConfig()).toMatchObject({ targets: [{ id: providerId, config: {} }] });
     },
   );
+
+  it('reports a retired plugin once before prompting for email', async () => {
+    writeConfig({ redteam: { plugins: ['beavertails'] } });
+    vi.mocked(neverGenerateRemote).mockReturnValue(false);
+    vi.mocked(checkEmailStatusAndMaybeExit).mockResolvedValue('ok');
+
+    await runCommand(['-c', files.config]);
+
+    expect(process.exitCode).toBe(1);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/^Invalid redteam configuration:.*harmbench/s),
+    );
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('beavertails'));
+    expect(checkEmailStatusAndMaybeExit).not.toHaveBeenCalled();
+    expect(synthesize).not.toHaveBeenCalled();
+  });
+
+  it('allows --plugins to replace a retired plugin in the file', async () => {
+    writeConfig({ redteam: { plugins: [{ id: 'beavertails' }] } });
+    await runCommand(['-c', files.config, '--plugins', 'harmbench']);
+
+    expectSynthesisInput({ plugins: [expect.objectContaining({ id: 'harmbench' })] });
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('beavertails'));
+
+    // The saved override cannot mask the invalid selection on the next run.
+    await runCommand(['-c', files.config]);
+    expect(process.exitCode).toBe(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('beavertails'));
+  });
+
+  it('regenerates cached cases when only --plugins changes', async () => {
+    const args = ['-c', files.config, '-o', files.output, '--plugins'];
+    await runCommand([...args, 'contracts']);
+    await runCommand([...args, 'pii:direct']);
+    expect(readConfig().redteam?.plugins).toMatchObject([{ id: 'pii:direct' }]);
+
+    await runCommand([...args, 'pii:direct']);
+    expect(synthesize).toHaveBeenCalledTimes(2);
+  });
+
+  it('inherits valid preset settings when --plugins replaces a retired selection', async () => {
+    const preset = { id: 'pii', config: { name: 'Eva' }, numTests: 1, severity: Severity.Critical };
+    writeConfig({ redteam: { plugins: ['beavertails', preset], numTests: 2 } });
+
+    await runCommand(['-c', files.config, '--plugins', 'pii:direct']);
+
+    expectSynthesisInput({ plugins: [{ ...preset, id: 'pii:direct' }] });
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('beavertails'));
+  });
 
   it('rejects a malformed cloud target before fetching a config', async () => {
     await expect(runCommand(['-c', configId, '-t', 'not-a-uuid'])).rejects.toThrow(/target.*UUID/i);
