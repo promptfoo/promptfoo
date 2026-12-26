@@ -10,6 +10,8 @@ export const AnthropicSharedConfigInputSchema = z.strictObject({
   apiKey: z.string().optional(),
   apiKeyEnvar: z.string().optional(),
   apiBaseUrl: z.string().optional(),
+  // Larger delays overflow Node's timer and turn into an almost immediate timeout.
+  streamIdleTimeout: z.number().int().positive().max(2_147_483_647).nullable().optional(),
   apiKeyRequired: z
     .boolean()
     .optional()
@@ -167,6 +169,7 @@ export const AnthropicMessagesConfigInputSchema = AnthropicSharedConfigInputSche
 }).describe('Serializable Anthropic Messages configuration');
 export const AnthropicCompletionConfigInputSchema = AnthropicSharedConfigInputSchema.omit({
   apiKeyRequired: true,
+  streamIdleTimeout: true,
   cost: true,
   inputCost: true,
   outputCost: true,
