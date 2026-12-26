@@ -139,6 +139,8 @@ describe('xAI chat requests', () => {
   it.each([
     ['grok-4.7', 'high'],
     ['grok-4.6', 'xhigh'],
+    ['grok-4.6-latest', 'xhigh'],
+    ['grok-4.7-latest', 'xhigh'],
     ['grok-4.3', 'high'],
     ...grok43.map((model) => [model, 'none']),
     ...grok45.map((model) => [model, 'medium']),
@@ -513,6 +515,10 @@ describe('xAI chat catalog and cost estimates', () => {
     ['grok-4.7', { region: 'eu-west-1' }, regular, 0.0038],
     ['grok-4.7', { ...us, apiBaseUrl: 'https://us.api.x.ai.example.com/v1' }, regular, 0.0038],
     ['grok-4.6', us, regular, 0.00418],
+    ['grok-4.6-latest', us, regular, 0.00418],
+    ['grok-4.6-latest', { apiBaseUrl: 'https://us.api.grok.com/v1' }, regular, 0.00418],
+    ['grok-4.6-latest', { apiBaseUrl: 'https://us.api.grok.com.example.org/v1' }, regular, 0.0038],
+    ['grok-4.7-latest', us, tokens(200_000, 1000, 100_000), 0.5632],
     ['grok-4.7', us, tokens(200_000, 1000, 100_000), 0.5632],
     ['grok-4.7', { ...us, ...custom }, regular, 1.6],
   ] as const)(
@@ -523,7 +529,7 @@ describe('xAI chat catalog and cost estimates', () => {
   );
 
   it('leaves usage unpriced for unpublished slugs or absent token counts', async () => {
-    for (const model of ['grok-4.7-fast', 'grok-4.7-latest', 'grok-4.6-latest']) {
+    for (const model of ['grok-4.7-fast', 'grok-4.6-preview']) {
       expect(await charge(model, tokens(5, 2)), model).toBeUndefined();
     }
     expect(await charge('grok-4.5')).toBeUndefined();

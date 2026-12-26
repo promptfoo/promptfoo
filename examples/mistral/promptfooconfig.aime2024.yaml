@@ -11,16 +11,13 @@ prompts:
     End with: "Therefore, the answer is [your answer]."
 
 providers:
-  - id: mistral:mistral-medium-3-5
-    label: Mistral Medium 3.5
+  - id: mistral:mistral-5-0-flash
     config:
       reasoning_effort: high
       temperature: 0.7
       top_p: 0.95
       max_tokens: 40960
-  # Use Small 4 with explicit reasoning instead of the deprecated Magistral snapshot.
   - id: mistral:mistral-small-latest
-    label: Mistral Small 4
     config:
       reasoning_effort: high
       temperature: 0.7

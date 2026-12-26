@@ -2,7 +2,7 @@
 description: 'Compare reasoning capabilities across Mistral models'
 
 providers:
-  - id: mistral:mistral-medium-3-5
+  - id: mistral:mistral-5-0-flash
     config:
       reasoning_effort: high
   - mistral:mistral-large-latest
@@ -23,8 +23,6 @@ tests:
     assert:
       - type: llm-rubric
         value: 'Shows clear mathematical reasoning and arrives at correct answer ($14,500)'
-      - type: cost
-        threshold: 0.10
 
   - vars:
       problem: 'If I have 3 boxes with 4 apples each, and I eat 2 apples from the first box and 1 apple from the second box, how many apples do I have left in total?'

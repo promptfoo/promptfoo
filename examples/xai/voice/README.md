@@ -25,7 +25,7 @@ npx promptfoo@latest eval
 
 ### Models
 
-- `grok-voice-think-fast-2.0` - The voice model documented by xAI's [Voice Agent API guide](https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech). The model is selected via the `?model=` query parameter on the realtime WebSocket URL.
+- `grok-voice-3.0` - The voice model documented by xAI's [Voice Agent API guide](https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech). The model is selected via the `?model=` query parameter on the realtime WebSocket URL.
 
 ### Voices
 

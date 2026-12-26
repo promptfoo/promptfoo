@@ -39,7 +39,7 @@ Similarity assertions use a separate embedding provider. Moderation defaults to 
 
 ### Choosing a text API
 
-On xAI’s global and regional endpoints, `xai:<model>` uses Responses for Grok 4.7, 4.6, 4.5, 4.3, 4.20, and Build 0.1, including their catalog aliases. It uses Chat Completions for older or unrecognized models, custom gateways, and Chat features such as `search_parameters`, local MCP, and `functionToolCallbacks`. [xAI migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison)
+On xAI’s global and regional endpoints, `xai:<model>` uses Responses for Grok 4.7, 4.6, 4.5, 4.3 and 4.20, including their catalog aliases. It uses Chat Completions for older or unrecognized models, custom gateways, and Chat features such as `search_parameters`, local MCP, and `functionToolCallbacks`. [xAI migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison)
 
 Use `xai:chat:grok-4.3` to pin Chat for transforms that read `response.raw.choices`. Use `xai:responses:grok-4.3` to pin Responses. Configure the destination with `apiHost`, `apiBaseUrl`, or `region` for shorthand, or `XAI_API_BASE_URL` for explicit Responses.
 
@@ -49,7 +49,7 @@ The xAI provider includes support for the following model formats. [xAI recommen
 
 :::caution Legacy xAI model aliases
 
-[xAI periodically retires older model slugs](https://docs.x.ai/developers/migration/may-15-retirement) and keeps them working through redirects. As of the May 15, 2026 (12:00 PM PT) retirement, requests to the `grok-4-1-fast`, `grok-4-fast`, `grok-4-0709`, and `grok-3` families redirect to `grok-4.3` and use Grok 4.3 pricing. Requests to `grok-code-fast-1` route to `grok-build-0.1`, while `grok-imagine-image-pro` routes to `grok-imagine-image-quality`. For new configs, use a current canonical model ID directly.
+[xAI periodically retires older model slugs](https://docs.x.ai/developers/migration/may-15-retirement) and keeps them working through redirects. As of the May 15, 2026 (12:00 PM PT) retirement, requests to the `grok-4-1-fast`, `grok-4-fast`, `grok-4-0709`, and `grok-3` families redirect to `grok-4.3` and use Grok 4.3 pricing. For new configs, use a current canonical model ID directly.
 
 :::
 
@@ -63,13 +63,13 @@ xAI documents Grok 4.7 on its global and [US regional endpoints](https://docs.x.
 
 - `xai:grok-4.7` - Responses API with a 500K context, text and image input, text output, and server-side tools
 
-Use the exact `grok-4.7` model ID. [Grok 4.7 Fast](https://docs.x.ai/developers/grok-4-7#fast-variant) is available in Cursor and Grok Build, but not on the public xAI API.
+xAI lists [`grok-4.7-latest`](https://docs.grok.com/developers/models/grok-4.7) as an alias. [Grok 4.7 Fast](https://docs.x.ai/developers/grok-4-7#fast-variant) is unavailable on the public API.
 
 ### Grok 4.6 Models
 
 - `xai:grok-4.6` - Previous flagship reasoning model for coding, agentic tasks, and knowledge work (500K context, text and image input)
 
-xAI does not publish any aliases for this model, so target the exact `grok-4.6` id. There is no `grok-4.6-latest`.
+xAI lists [`grok-4.6-latest`](https://docs.grok.com/developers/models/grok-4.6) as an alias.
 
 ### Grok 4.5 Models
 
@@ -103,12 +103,11 @@ These legacy IDs remain recognized for backward compatibility and redirect to Gr
 - `xai:grok-4-1-fast-reasoning` and its `-latest` aliases - Redirect with low reasoning effort
 - `xai:grok-4-1-fast-non-reasoning` and its `-latest` aliases - Redirect with reasoning disabled
 
+<a id="grok-code-fast-specific-behavior"></a>
+
 ### Grok Code Fast Models
 
-- `xai:grok-build-0.1` - Canonical Grok Build coding model (256K context)
-- `xai:grok-code-fast-1` - Legacy alias that routes to `grok-build-0.1`
-- `xai:grok-code-fast` - Alias for `grok-build-0.1`
-- `xai:grok-code-fast-1-0825` - Versioned alias for `grok-build-0.1`
+xAI [stopped serving `grok-build-0.1` on November 19, 2026](https://docs.grok.com/developers/release-notes). This model was the redirect target for `grok-code-fast-1`. Use `xai:grok-4.7` for new coding evals and rerun your baseline. [`grok-build-latest`](https://docs.grok.com/developers/models/grok-4.5) is a separate alias for Grok 4.5.
 
 ### Grok-4 Fast Models
 
@@ -255,33 +254,18 @@ providers:
       max_output_tokens: 4096
 ```
 
-### Grok Code Fast Specific Behavior
-
-Grok Code Fast is retired. For `grok-code-fast-1`, xAI recommends `grok-build-0.1` for code
-workloads; use `xai:grok-build-0.1` in Promptfoo configs instead of relying on the retired slug.
-
-```yaml
-providers:
-  - id: xai:grok-build-0.1
-    config:
-      temperature: 0.1 # Lower temperature often preferred for coding tasks
-      max_output_tokens: 4096
-```
-
 ### Region Support
 
-You can specify a region to use a region-specific API endpoint:
+To use the [US regional endpoint](https://docs.grok.com/developers/advanced-api-usage/regions) for Grok 4.7 or 4.6, set `apiBaseUrl`.
 
 ```yaml
 providers:
-  - id: xai:grok-4.3
+  - id: xai:grok-4.7
     config:
-      region: eu-west-1 # Will use https://eu-west-1.api.x.ai/v1
+      apiBaseUrl: https://us.api.grok.com/v1
 ```
 
-This is equivalent to setting `base_url="https://eu-west-1.api.x.ai/v1"` in the Python client. The same `region` option is also accepted by the xAI image, video, and realtime voice providers.
-
-xAI's global endpoint routes requests to models available to your team. For data residency, check [regional availability](https://docs.x.ai/developers/advanced-api-usage/regions) before selecting an endpoint. The US endpoint (`region: us`) currently serves only Grok 4.7 and 4.6. It does not serve `grok-4.3` or the image, video, and voice APIs.
+Promptfoo supports both `api.grok.com` and `api.x.ai`. For these models, the US endpoints add 10% to the estimated token cost. `region: us` selects `https://us.api.x.ai/v1`. Check regional availability before choosing a model.
 
 ### Live Search (Beta)
 
@@ -436,7 +420,6 @@ The Responses API works with current canonical Grok models, including:
 - `grok-4.20-0309-reasoning`
 - `grok-4.20-0309-non-reasoning`
 - `grok-4.20-multi-agent-0309`
-- `grok-build-0.1`
 
 Retired aliases may still resolve through xAI's documented redirects; use canonical IDs for new configurations.
 
@@ -779,14 +762,14 @@ The xAI Voice Agent API enables real-time voice conversations with Grok models v
 
 ```yaml
 providers:
-  - xai:voice:grok-voice-think-fast-2.0
+  - xai:voice:grok-voice-3.0
 ```
 
 #### Configuration
 
 ```yaml
 providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
+  - id: xai:voice:grok-voice-3.0
     config:
       voice: 'eve' # ara, rex, sal, eve, or leo
       instructions: 'You are a helpful voice assistant.'
@@ -814,7 +797,7 @@ Use any lowercase [built-in voice ID or custom voice ID](https://docs.x.ai/devel
 | eve   | Female voice |
 | leo   | Male voice   |
 
-Use `grok-voice-think-fast-2.0` to pin the current flagship model or `grok-voice-latest` to follow xAI's recommended alias. See [voice pricing](#voice-pricing).
+The `xai:voice:` default is `grok-voice-3.0`. xAI [deprecated Voice 2.0](https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech). Use `xai:voice:grok-voice-latest` to follow future upgrades. See [voice pricing](#voice-pricing).
 
 #### Turn Detection
 
@@ -856,7 +839,7 @@ You can define custom function tools inline or load them from external files:
 
 ```yaml
 providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
+  - id: xai:voice:grok-voice-3.0
     config:
       # Inline tool definition
       tools:
@@ -932,7 +915,7 @@ You can configure a custom WebSocket endpoint for the Voice API, useful for prox
 
 ```yaml
 providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
+  - id: xai:voice:grok-voice-3.0
     config:
       # Option 1: Full base URL (transforms https:// to wss://)
       apiBaseUrl: 'https://my-proxy.example.com/v1'
@@ -955,7 +938,7 @@ For advanced use cases like local testing, custom proxies, or endpoints requirin
 
 ```yaml
 providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
+  - id: xai:voice:grok-voice-3.0
     config:
       # Use this URL exactly as-is (no transformation applied)
       websocketUrl: 'wss://custom-endpoint.example.com/path?token=xyz&session=abc'
@@ -996,7 +979,7 @@ prompts:
   - file://input.json
 
 providers:
-  - id: xai:voice:grok-voice-think-fast-2.0
+  - id: xai:voice:grok-voice-3.0
     config:
       voice: 'eve'
       instructions: 'You are a helpful voice assistant.'

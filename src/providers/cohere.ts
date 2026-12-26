@@ -99,7 +99,12 @@ interface CohereV2Message {
   content: unknown;
 }
 
-const COHERE_V2_CHAT_MODELS = new Set(['command-a-plus-05-2026', 'north-mini-code-1-0']);
+const COHERE_V2_CHAT_MODELS = new Set([
+  'command-a-plus-05-2026',
+  'north-mini-code-1.0',
+  'north-small-translate-1.0',
+  'north-mini-code-1-0', // Preserve v2 routing for existing configurations.
+]);
 const DEFAULT_COHERE_API_BASE_URL = 'https://api.cohere.ai';
 const DEFAULT_COHERE_EMBEDDING_API_BASE_URL = 'https://api.cohere.com/v1';
 
@@ -218,7 +223,7 @@ function getV2ConfigError(params: Record<string, any>): string | undefined {
     }
   }
   if (params.safety_mode === 'OFF') {
-    return 'Cohere v2 Chat API safety_mode "OFF" is not supported for command-a-plus-05-2026 or north-mini-code-1-0. Use "CONTEXTUAL" or "STRICT".';
+    return 'Cohere v2 Chat API safety_mode "OFF" is not supported for this model. Use "CONTEXTUAL" or "STRICT".';
   }
   const hasTools = hasV2RequestValue(params.tools);
   const hasDocuments = hasV2RequestValue(params.documents);
@@ -546,8 +551,7 @@ function getV2ResponseMetadata(data: any): Record<string, unknown> | undefined {
 export class CohereChatCompletionProvider implements ApiProvider {
   env?: EnvOverrides;
   static COHERE_CHAT_MODELS = [
-    'command-a-plus-05-2026',
-    'north-mini-code-1-0',
+    ...COHERE_V2_CHAT_MODELS,
     'command-a-03-2025',
     'command-r7b-12-2024',
     'command-a-translate-08-2025',

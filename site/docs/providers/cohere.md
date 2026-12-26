@@ -19,7 +19,8 @@ Next, edit the promptfoo configuration file to point to the Cohere provider.
 The following chat models are confirmed supported. For the complete list of supported models, see [Cohere Models](https://docs.cohere.com/docs/models).
 
 - `command-a-plus-05-2026`
-- `north-mini-code-1-0`
+- `north-mini-code-1.0`
+- `north-small-translate-1.0`
 - `command-a-03-2025`
 - `command-r7b-12-2024`
 - `command-a-translate-08-2025`
@@ -42,7 +43,9 @@ September 15, 2025 deprecation announcement; new configurations should use the d
 hosted API offers the model without token charges until the account's rate limit; production use is
 available through Cohere Model Vault, so Promptfoo does not assign a speculative per-token price.
 
-`north-mini-code-1-0` is Cohere's agentic coding model. It supports a 256K-token context and up to
+Use [`north-small-translate-1.0`](https://docs.cohere.com/docs/north-small-translate-1.0) for translation through the free Chat v2 API. Specify the target language in the prompt.
+
+[`north-mini-code-1.0`](https://docs.cohere.com/docs/north-mini-code-1.0) is Cohere's agentic coding model. It supports a 256K-token context and up to
 64K output tokens through the v2 Chat API. Cohere also offers it without token charges until the
 account's rate limit, with production deployment available through Model Vault.
 
@@ -107,8 +110,7 @@ Both models detect the language automatically. Use `language: en` to specify a l
 
 ## Control over prompting
 
-By default, a regular string prompt is wrapped in the appropriate chat format. Command A+ and North
-Mini Code use Cohere's v2 Chat API, so Promptfoo sends them in a `messages` array; existing models
+By default, a regular string prompt is wrapped in the appropriate chat format. Command A+ and the North models use Cohere's v2 Chat API, so Promptfoo sends them in a `messages` array; existing models
 continue to use the v1 `message` field. For those v2 models, Promptfoo also converts `chatHistory` and
 `preamble_override` to v2 messages. The v1-only `connectors`, `search_queries_only`, and
 `prompt_truncation` features are not available with them; use v2 tools instead of connectors.

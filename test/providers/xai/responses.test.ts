@@ -163,6 +163,8 @@ describe('xAI Responses requests', () => {
 
   it.each([
     ['grok-4.6', 'none'],
+    ['grok-4.6-latest', 'none'],
+    ['grok-4.7-latest', 'none'],
     ['grok-4.6', 'minimal'],
     ['grok-4.5', 'xhigh'],
     ['grok-4.5-latest', 'none'],
@@ -663,6 +665,7 @@ describe('current Grok shorthand', () => {
 
   it.each([
     ['grok-4.6', 2048],
+    ['grok-4.6-latest', 2048],
     ['grok-4.20-0309-non-reasoning', 1024],
   ] as const)(
     'preserves the effective Chat limit on %s when both caps are configured',
@@ -672,6 +675,18 @@ describe('current Grok shorthand', () => {
       });
       const { body } = await provider.getOpenAiBody('hello');
       expect(body.max_output_tokens).toBe(limit);
+    },
+  );
+
+  it.each(['https://api.x.ai/v1', 'https://api.grok.com/v1', 'https://us.api.grok.com/v1'])(
+    'keeps the Grok 4.7 alias on Responses at %s',
+    async (apiBaseUrl) => {
+      const model = 'grok-4.7-latest';
+      const provider = createXAITextProvider(model, {
+        config: { apiBaseUrl, max_tokens: 64, reasoning_effort: 'xhigh' },
+      });
+      const { body } = await provider.getOpenAiBody('hello');
+      expect(body).toMatchObject({ model, max_output_tokens: 64, reasoning: { effort: 'xhigh' } });
     },
   );
 

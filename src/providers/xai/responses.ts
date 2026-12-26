@@ -20,6 +20,7 @@ import {
   calculateXAIUsageCost,
   getXAIRequestOption,
   getXAIRequestSettings,
+  isGrok47,
   omitUnsupportedXAISampling,
   resolveGrok47ReasoningEffort,
   validateXAIReasoningEffort,
@@ -207,8 +208,9 @@ export function resolveXAIReasoning(
   if (value == null) {
     return undefined;
   }
-  const reasoning =
-    model === 'grok-4.7' ? resolveGrok47Reasoning(value, vars) : renderVarsInObject(value, vars);
+  const reasoning = isGrok47(model)
+    ? resolveGrok47Reasoning(value, vars)
+    : renderVarsInObject(value, vars);
   validateXAIReasoningEffort(
     model,
     (reasoning as { effort?: unknown })?.effort,
@@ -316,7 +318,7 @@ export class XAIResponsesProvider implements ApiProvider {
       context?.prompt?.config,
     );
     const input = parseResponsesPrompt(prompt, false);
-    const usesGrok47 = model === 'grok-4.7';
+    const usesGrok47 = isGrok47(model);
 
     // Handle max_output_tokens
     const maxOutputTokens = config.max_output_tokens ?? 4096;
