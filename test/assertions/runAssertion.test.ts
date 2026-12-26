@@ -135,6 +135,18 @@ describe('runAssertion', () => {
       });
     });
 
+    it('reports an exact inverse cutoff even when fixed decimals cannot express it', async () => {
+      const threshold = 0.049266006084026655;
+      const result = await measure(
+        { type: 'not-perplexity-score', threshold },
+        { logProbs: [-2.96] },
+      );
+      expect(result).toMatchObject({
+        pass: false,
+        reason: `Perplexity score ${threshold} is greater than or equal to threshold ${threshold}`,
+      });
+    });
+
     it('does not round a perplexity score just below the threshold up to it', async () => {
       // Perplexity 1.004 gives a normalized score of 0.499, which rounds to 0.50 at two decimals.
       const sample = { logProbs: [-Math.log(1.004)] };

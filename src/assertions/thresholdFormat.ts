@@ -26,5 +26,6 @@ export function formatAgainstThreshold(
     digits += 1;
     text = format(value, digits);
   }
-  return text;
+  // toFixed counts decimal places, so tiny values can still round across the cutoff.
+  return side(Number(text)) === actual ? text : String(value);
 }
