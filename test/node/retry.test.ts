@@ -19,6 +19,7 @@ import Eval from '../../src/models/eval';
 import { getTotalResultRowCount } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
+import { loadApiProvider } from '../../src/providers';
 import { EchoProvider } from '../../src/providers/echo';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
@@ -138,18 +139,14 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
 it('rebuilds weighted totals and rendered assertion counts from a legacy row and a retried row', async () => {
   const first = { type: 'equals', value: 'Hello World', metric: 'accuracy' } as const;
   const legacy = { vars: { label: 'accuracy', name: 'Ada' } };
-  const record = await create({
-    tests: [
-      legacy,
-      {
-        ...testCase,
-        assert: [
-          { ...first, weight: 3 },
-          { ...first, value: 'different' },
-        ],
-      },
+  const failed = {
+    ...testCase,
+    assert: [
+      { ...first, weight: 3 },
+      { ...first, value: 'different' },
     ],
-  });
+  };
+  const record = await create({ tests: [legacy, failed] });
   const pass = { pass: true, score: 1, reason: 'passed', assertion: first };
   const kept = await EvalResult.createFromEvaluateResult(
     record.id,
@@ -169,7 +166,7 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
       },
     }),
   );
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, failed);
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect((await saved.fetchResultsByTestIdx(0))[0].id).toBe(kept.id);
@@ -223,6 +220,8 @@ it('allows an explicit edit of one test across multiple prompt columns', async (
 
 it.each([
   { options: { prefix: 'second' } },
+  { provider: 'echo' },
+  { threshold: 0.1 },
   { providerOutput: 'second' },
   { assert: [{ type: 'equals', value: 'second' }] },
 ] satisfies Partial<AtomicTestCase>[])(
@@ -239,6 +238,35 @@ it.each([
     expect(await getErrorResultIds(record.id)).toEqual([id]);
   },
 );
+
+it('checks nested grading criteria even when the expected value matches', async () => {
+  const test = (threshold: number): AtomicTestCase => ({
+    ...testCase,
+    assert: [{ type: 'assert-set', assert: [{ type: 'levenshtein', threshold, value: 'C' }] }],
+  });
+  const record = await create({ tests: [test(1), test(0)] });
+  const id = await seed(record, ERROR, 0, 0, test(0));
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('checks expanded members produced by transformVars before retrying any row', async () => {
+  const record = await create({
+    defaultTest: { options: { transformVars: '({ name: ["B", "A"], nonce: context.uuid })' } },
+  });
+  const metadata = { __promptfoo: { sourceTestIndex: 0 } };
+  const input = { metadata, vars: { name: 'B', nonce: 'old' } };
+  const id = await seed(record, ERROR, 1, 0, input);
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  // The same expanded member can still regenerate its nonce.
+  const matching = await create(record.config);
+  await seed(matching, ERROR, 0, 0, input);
+  await retryCommand(matching.id, flags);
+  expect(await matching.getResults()).toMatchObject([{ response: { output: 'Hello B' } }]);
+});
 
 it('matches redacted credentials while still checking the other variables', async () => {
   const input = { vars: { name: 'World', apiKey: 'fixture', password: 'fixture' } };
@@ -279,20 +307,23 @@ it('compares redacted schema and provider output without changing the values use
   ]);
 });
 
-it('preserves the error and skips the provider when retry preparation times out', async () => {
-  const hook = path.join(directory, 'stall.cjs');
-  writeFileSync(
-    hook,
-    "module.exports = (event) => event === 'beforeEach' ? new Promise(() => {}) : undefined",
-  );
-  const record = await create({ extensions: ['file://' + hook] });
-  const id = await seed(record);
-  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
-  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '50');
-  await expect(retryCommand(record.id, flags)).rejects.toThrow(/timed out after 50ms/);
-  expect(target).not.toHaveBeenCalled();
-  expect(await getErrorResultIds(record.id)).toEqual([id]);
-});
+it.each(['PROMPTFOO_EVAL_TIMEOUT_MS', 'PROMPTFOO_MAX_EVAL_TIME_MS'])(
+  'preserves the error when retry preparation exceeds %s',
+  async (deadline) => {
+    const hook = path.join(directory, 'stall.cjs');
+    writeFileSync(
+      hook,
+      "module.exports = (event) => event === 'beforeEach' ? new Promise(() => {}) : undefined",
+    );
+    const record = await create({ extensions: ['file://' + hook] });
+    const id = await seed(record);
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    vi.stubEnv(deadline, '50');
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/timed out after 50ms|aborted/i);
+    expect(target).not.toHaveBeenCalled();
+    expect(await getErrorResultIds(record.id)).toEqual([id]);
+  },
+);
 
 it('isolates beforeEach mutations across serial prompt columns', async () => {
   const hook = path.join(directory, 'hook.cjs');
@@ -480,7 +511,10 @@ it('keeps report-selected scenario rows when retrying with a replacement config'
   const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
   record.runtimeOptions = { testSelection: 'report' };
   await record.save();
-  const id = await seed(record);
+  const id = await seed(record, ERROR, 0, 0, {
+    ...selected,
+    provider: await loadApiProvider('echo', { basePath: directory }),
+  });
   const stale = override({ providers: ['echo'], scenarios: [{ config: [{}], tests: [] }] });
   await expect(retryCommand(record.id, { ...flags, config: stale })).rejects.toThrow(
     /missing a previously selected test/,

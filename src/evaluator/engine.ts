@@ -73,6 +73,7 @@ import {
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
+import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
 import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
@@ -1184,6 +1185,19 @@ function appendRunEvalOptionsForTestCase({
   const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
   const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
   const varCombinations = getTestVarCombinations(testCase);
+  // Transforms can introduce expansion even when the authored inputs are scalar.
+  // Keep the keys with the source so a later retry also detects a collapsed expansion.
+  if (testCase.options?.transformVars || testSuite.extensions?.length) {
+    const expandedVarKeys = Object.keys(testCase.vars ?? {}).filter((key) =>
+      canExpandVariable(testCase.vars?.[key]),
+    );
+    if (expandedVarKeys.length) {
+      testCase.metadata = {
+        ...testCase.metadata,
+        __promptfoo: { ...testCase.metadata?.__promptfoo, expandedVarKeys },
+      };
+    }
+  }
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -1685,100 +1699,120 @@ async function filterCompletedResumeSteps(
   }
 
   // Never fall back to a full run when the saved scope cannot be read.
-  if (cliState.retryMode) {
-    // Limit retries to the same ERROR rows selected for cleanup. Previously
-    // excluded or unstarted pairs have no row and must never become eligible.
-    const errorRows = store.readErrorIndexRows
-      ? await store.readErrorIndexRows()
-      : (await store.readResults())
-          .filter((row) => row.failureReason === ResultFailureReason.ERROR)
-          .map((row) => store.toEvaluateResult(row));
-    const selected = errorRows.filter(
-      (row) => !retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id)),
-    );
-    const errors = new Set(selected.map(getResultIndexKey));
-    invariant(
-      !retryErrorResultIds.size || selected.length === retryErrorResultIds.size,
-      'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
-    );
-    // A previous retry may have committed replacements before cleanup failed.
-    const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
-    for (const key of errors) {
-      if (completedPairs.has(key)) {
-        errors.delete(key);
-      }
-    }
-    const pending = runEvalOptions.filter((step) => errors.delete(getResultIndexKey(step)));
-    invariant(
-      errors.size === 0,
-      'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
-    );
-    // Older evaluations saved the full config even when a filter changed
-    // test indices. Validate all rows before making the first provider call.
-    const byPair = await prepareRetrySteps(pending);
-    // Match EvalResult persistence without changing what runs. Grading
-    // overrides can compare the same candidate against multiple errors.
-    const projected = new Map<AtomicTestCase, AtomicTestCase>();
-    const asSaved = (testCase: AtomicTestCase) => {
-      let test = projected.get(testCase);
-      if (!test) {
-        test = sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
-        projected.set(testCase, test);
-      }
-      return test;
-    };
-    const { config } = store;
-    const isUnexpanded = createRetrySourceCheck(config);
-    const single =
-      !config.scenarios?.length &&
-      Array.isArray(config.tests) &&
-      config.tests.length === 1 &&
-      runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
-    for (const row of selected) {
-      const target = byPair.get(getResultIndexKey(row));
-      if (!target) {
-        continue;
-      }
-      const planned = asSaved(target.test);
-      const saved = row.testCase;
-      invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
-      const unexpanded = isUnexpanded(saved, planned, single);
-      if (override && single && unexpanded && !completedPairs.size) {
-        continue;
-      }
-      // Only the saved config can use a source index to recognize regenerated inputs.
-      const dynamic =
-        !override &&
-        unexpanded &&
-        Boolean(config.extensions?.length || planned.options?.transformVars);
-      invariant(
-        matchesRetryInput(saved, planned, dynamic),
-        'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
-      );
-      // An override can change the grading criteria for an unambiguous input.
-      if (
-        saved.assert &&
-        !isDeepStrictEqual(saved.assert.map(retryCriterion), planned.assert?.map(retryCriterion))
-      ) {
-        invariant(
-          override &&
-            !runEvalOptions.some(
-              (step) =>
-                (step.repeatGroupId ?? step.testIdx) !== (target.repeatGroupId ?? target.testIdx) &&
-                matchesRetryInput(saved, asSaved(step.test)),
-            ),
-          'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
-        );
-      }
+  if (!cliState.retryMode) {
+    const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: false });
+    const pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
+    const skipped = runEvalOptions.length - pending.length;
+    if (skipped > 0) {
+      logger.info(`Resuming: skipping ${skipped} previously completed cases`);
     }
     return pending;
   }
 
-  const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: false });
-  const pending = runEvalOptions.filter((step) => !completedPairs.has(getResultIndexKey(step)));
-  const skipped = runEvalOptions.length - pending.length;
-  if (skipped > 0) {
-    logger.info(`Resuming: skipping ${skipped} previously completed cases`);
+  // Limit retries to the same ERROR rows selected for cleanup. Previously
+  // excluded or unstarted pairs have no row and must never become eligible.
+  const errorRows = store.readErrorIndexRows
+    ? await store.readErrorIndexRows()
+    : (await store.readResults())
+        .filter((row) => row.failureReason === ResultFailureReason.ERROR)
+        .map((row) => store.toEvaluateResult(row));
+  const selected = errorRows.filter(
+    (row) => !retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id)),
+  );
+  const errors = new Set(selected.map(getResultIndexKey));
+  invariant(
+    !retryErrorResultIds.size || selected.length === retryErrorResultIds.size,
+    'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
+  );
+  // A previous retry may have committed replacements before cleanup failed.
+  const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
+  for (const key of errors) {
+    if (completedPairs.has(key)) {
+      errors.delete(key);
+    }
+  }
+  const pending = runEvalOptions.filter((step) => errors.delete(getResultIndexKey(step)));
+  invariant(
+    errors.size === 0,
+    'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
+  );
+  // Older evaluations saved the full config even when a filter changed
+  // test indices. Validate all rows before making the first provider call.
+  const byPair = await prepareRetrySteps(pending);
+  // Match EvalResult persistence without changing what runs. Grading
+  // overrides can compare the same candidate against multiple errors.
+  const projected = new Map<AtomicTestCase, AtomicTestCase>();
+  const asSaved = (testCase: AtomicTestCase) => {
+    let test = projected.get(testCase);
+    if (!test) {
+      test = sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
+      if (override) {
+        projected.set(testCase, test);
+      }
+    }
+    return test;
+  };
+  const { config } = store;
+  const single =
+    !config.scenarios?.length &&
+    Array.isArray(config.tests) &&
+    config.tests.length === 1 &&
+    runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
+  for (const row of selected) {
+    const target = byPair.get(getResultIndexKey(row));
+    if (!target) {
+      continue;
+    }
+    const planned = asSaved(target.test);
+    const saved = row.testCase;
+    invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
+    const source = saved.metadata?.__promptfoo;
+    const current = planned.metadata?.__promptfoo;
+    const memberKeys: string[] = [
+      ...(source?.expandedVarKeys ?? []),
+      ...(current?.expandedVarKeys ?? []),
+    ];
+    const sameMembers = memberKeys.every((key) =>
+      isDeepStrictEqual(saved.vars?.[key], planned.vars?.[key]),
+    );
+    if (
+      override &&
+      single &&
+      !completedPairs.size &&
+      sameMembers &&
+      canEditSingleInput(config, saved, planned)
+    ) {
+      continue;
+    }
+    // Only the saved config can use a source index to recognize regenerated variables.
+    const sameSource =
+      Number.isInteger(source?.sourceTestIndex) &&
+      source.sourceTestIndex === current?.sourceTestIndex &&
+      source.scenarioIndex === current?.scenarioIndex;
+    const dynamic =
+      !override &&
+      (single || sameSource) &&
+      Boolean(config.extensions?.length || planned.options?.transformVars);
+    invariant(
+      sameMembers && matchesRetryInput(saved, planned, dynamic),
+      'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
+    );
+    // An override can change the grading criteria for an unambiguous input.
+    if (
+      saved.threshold !== planned.threshold ||
+      !isDeepStrictEqual(saved.options?.provider, planned.options?.provider) ||
+      !isDeepStrictEqual(saved.assert ?? [], planned.assert ?? [])
+    ) {
+      invariant(
+        override &&
+          !runEvalOptions.some(
+            (step) =>
+              (step.repeatGroupId ?? step.testIdx) !== (target.repeatGroupId ?? target.testIdx) &&
+              matchesRetryInput(saved, asSaved(step.test)),
+          ),
+        'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
+      );
+    }
   }
   return pending;
 }
@@ -1787,14 +1821,35 @@ async function filterCompletedResumeSteps(
 // to every pending step before comparing inputs or calling any providers.
 async function prepareRetrySteps(steps: RunEvalOptions[]) {
   const byPair = new Map<string, RunEvalOptions>();
+  const providers = buildConfiguredProviderMap(steps[0]?.testSuite?.providers ?? []);
   for (const step of steps) {
+    step.abortSignal?.throwIfAborted();
     if (step.testSuite?.extensions?.length) {
-      await withEvalStepTimeout(step.evaluateOptions?.timeoutMs || getEvalTimeoutMs(), () =>
-        withCacheNamespace(getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions), () =>
-          applyBeforeEach(step),
-        ),
-      );
+      const timeoutMs = step.evaluateOptions?.timeoutMs || getEvalTimeoutMs();
+      const controller = new AbortController();
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(
+              () => controller.abort(new Error(`Evaluation timed out after ${timeoutMs}ms`)),
+              timeoutMs,
+            )
+          : undefined;
+      const signal = step.abortSignal
+        ? AbortSignal.any([step.abortSignal, controller.signal])
+        : controller.signal;
+      try {
+        await waitForPromiseWithAbort(
+          withCacheNamespace(getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions), () =>
+            applyBeforeEach(step),
+          ),
+          signal,
+        );
+        signal.throwIfAborted();
+      } finally {
+        clearTimeout(timer);
+      }
     }
+    resolveRuntimeGradingProviderReferences(step.test, providers);
     byPair.set(getResultIndexKey(step), step);
   }
   return byPair;
@@ -1807,59 +1862,35 @@ async function applyBeforeEach(step: RunEvalOptions) {
   step.test = test;
 }
 
-// Scenario source indices are local to their group. Match buildTestsFromSuite's
-// flattened config rows and variable precedence before trusting a generated input.
-function createRetrySourceCheck({ tests, defaultTest, scenarios }: EvaluationStore['config']) {
-  const rows = scenarios?.every((scenario) => typeof scenario !== 'string')
-    ? scenarios.flatMap(({ config, tests }) => config.map(({ vars }) => ({ tests, vars })))
-    : [];
-  return (saved: AtomicTestCase, planned: AtomicTestCase, single: boolean) => {
-    const { sourceTestIndex, scenarioIndex } = saved.metadata?.__promptfoo ?? {};
-    const target = planned.metadata?.__promptfoo;
-    if (
-      !single &&
-      (!Number.isInteger(sourceTestIndex) ||
-        sourceTestIndex !== target?.sourceTestIndex ||
-        scenarioIndex !== target?.scenarioIndex)
-    ) {
-      return false;
-    }
-    const row = scenarioIndex === undefined ? { tests, vars: undefined } : rows[scenarioIndex];
-    const test = Array.isArray(row?.tests) && row.tests[single ? 0 : sourceTestIndex];
-    if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
-      return false;
-    }
-    const vars = { ...defaultTest?.vars, ...row.vars, ...test.vars };
-    return Object.entries(vars).every(([key, value]) => {
-      if (!canExpandVariable(value)) {
-        return true;
-      }
-      // Expansion may have been disabled only after the original run.
-      const current = planned.vars?.[key];
-      return (
-        isVarExpansionDisabled(planned) &&
-        (!Array.isArray(value) || Array.isArray(current)) &&
-        isDeepStrictEqual(saved.vars?.[key], current)
-      );
-    });
-  };
-}
-
-function retryCriterion(assertion: AssertionOrSet): unknown[] {
-  return [
-    assertion.type,
-    'assert' in assertion ? assertion.assert.map(retryCriterion) : assertion.value,
-  ];
+// A replacement config can turn an expanded original suite into one scalar test.
+function canEditSingleInput(
+  { tests, defaultTest }: EvaluationStore['config'],
+  saved: AtomicTestCase,
+  planned: AtomicTestCase,
+) {
+  const test = Array.isArray(tests) && tests[0];
+  if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
+    return false;
+  }
+  return (
+    Object.entries({ ...defaultTest?.vars, ...test.vars }).every(
+      ([key, value]) =>
+        !canExpandVariable(value) ||
+        (isVarExpansionDisabled(planned) &&
+          isDeepStrictEqual(saved.vars?.[key], planned.vars?.[key])),
+    ) && isDeepStrictEqual(saved.provider, planned.provider)
+  );
 }
 
 function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase, dynamic = false) {
   return (
-    (!saved.description || saved.description === planned.description) &&
+    saved.description === planned.description &&
     (!saved.metadata?.conversationId ||
       saved.metadata.conversationId === planned.metadata?.conversationId) &&
     (!saved.metadata?.strategyId || saved.metadata.strategyId === planned.metadata?.strategyId) &&
     saved.options?.prefix === planned.options?.prefix &&
     saved.options?.suffix === planned.options?.suffix &&
+    isDeepStrictEqual(saved.provider, planned.provider) &&
     isDeepStrictEqual(saved.providerOutput, planned.providerOutput) &&
     (dynamic ||
       isDeepStrictEqual(filterRuntimeVars(saved.vars) ?? {}, filterRuntimeVars(planned.vars) ?? {}))
@@ -2022,29 +2053,6 @@ function createPromptEvalCounts(prompts: CompletedPrompt[]) {
 function reservePromptEvalCount(context: EvalProcessingContext, promptIdx: number) {
   context.promptEvalCounts[promptIdx] = (context.promptEvalCounts[promptIdx] ?? 0) + 1;
   return context.promptEvalCounts[promptIdx];
-}
-
-async function withEvalStepTimeout<T>(
-  timeoutMs: number,
-  run: (clear: () => void) => Promise<T>,
-  controller?: AbortController,
-) {
-  if (timeoutMs <= 0) {
-    return run(() => {});
-  }
-  let timer: NodeJS.Timeout | undefined;
-  const clear = () => clearTimeout(timer);
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller?.abort();
-      reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-  try {
-    return await Promise.race([run(clear), timeout]);
-  } finally {
-    clear();
-  }
 }
 
 function createEvalStepTimeoutResult(
@@ -2509,13 +2517,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   ) {
     if (!(cliState.retryMode && cliState.resume && this.store.persisted)) {
       await applyBeforeEach(evalStep);
+      // Python hooks can strip live provider instances. Resolve after the hook,
+      // as prepareRetrySteps already did for persisted retries.
+      resolveRuntimeGradingProviderReferences(
+        evalStep.test,
+        buildConfiguredProviderMap(testSuite.providers),
+      );
     }
-    // Resolve graders after the hook: Python hooks get the test as JSON, which strips
-    // provider instances down to plain objects.
-    resolveRuntimeGradingProviderReferences(
-      evalStep.test,
-      buildConfiguredProviderMap(testSuite.providers),
-    );
 
     const rows = await runEvalInternal(
       {
@@ -2682,30 +2690,44 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         : abortController.signal,
     };
 
+    let timeoutId: NodeJS.Timeout | undefined;
+    let didTimeout = false;
+    const clearEvalStepTimeout = () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutId = undefined;
+      }
+    };
+
     try {
-      return await withEvalStepTimeout(
-        timeoutMs,
-        (clear) =>
-          this.processEvalStep(
-            evalStepWithSignal,
-            index,
-            {
-              deferGrading,
-              onRowsReady: clear,
-              providerCallQueue,
-              shouldSkipStaleRows: () => abortController.signal.aborted,
-            },
-            context,
-          ),
-        abortController,
-      );
+      return await Promise.race([
+        this.processEvalStep(
+          evalStepWithSignal,
+          index,
+          {
+            deferGrading,
+            onRowsReady: clearEvalStepTimeout,
+            providerCallQueue,
+            shouldSkipStaleRows: () => didTimeout,
+          },
+          context,
+        ),
+        new Promise<void>((_, reject) => {
+          timeoutId = setTimeout(() => {
+            didTimeout = true;
+            abortController.abort();
+            reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        }),
+      ]);
     } catch (error) {
-      if (!abortController.signal.aborted) {
+      if (!didTimeout) {
         throw error;
       }
       await this.addEvalStepTimeoutResult(evalStep, index, timeoutMs, error, context);
     } finally {
       evalStep.test = evalStepWithSignal.test;
+      clearEvalStepTimeout();
     }
   }
 
