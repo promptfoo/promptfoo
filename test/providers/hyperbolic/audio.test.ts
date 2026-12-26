@@ -22,6 +22,7 @@ it('sends the prompt audio controls and replays the WAV for free', async () => {
     options: {
       config: {
         apiKey: 'configured-key',
+        cost: 0.002,
         apiBaseUrl: custom,
         language: 'EN',
         speaker: 'EN-US',
@@ -38,7 +39,7 @@ it('sends the prompt audio controls and replays the WAV for free', async () => {
     p.callApi('Hello', { prompt: { label: 'Hello', raw: 'Hello', config }, vars: {} });
   send.mockResolvedValueOnce(Response.json({ audio: data }));
   const result = { isBase64: true, output: data, audio: { data, format: 'wav' } };
-  expect(await call()).toMatchObject({ ...result, cached: false, cost: 0.000005 });
+  expect(await call()).toMatchObject({ ...result, cached: false, cost: 0.01 });
   expect(await call()).toMatchObject({ ...result, cached: true, cost: 0 });
   expect(send).toHaveBeenCalledOnce();
   const [request] = send.mock.calls[0];
@@ -79,7 +80,7 @@ it('keeps custom audio model and voice overrides on the configured endpoint', as
     speaker: 'EN-AU',
     ...fields,
   });
-  expect(result).toMatchObject({ audio: { data, format: 'wav' }, cost: 0.000005 });
+  expect(result).toMatchObject({ audio: { data, format: 'wav' }, cost: undefined });
 });
 
 it.each([
@@ -89,6 +90,7 @@ it.each([
     'API error: 400 Bad Request\n{"error":"API Error"}',
   ],
   [{}, {}, 'No audio data returned from API'],
+  [{ audio: 42 }, {}, 'No audio data returned from API'],
 ] as const)('returns the error for %j', async (body, init, error) => {
   const p = await loadApiProvider(selector, {
     env,
@@ -96,4 +98,13 @@ it.each([
   });
   send.mockResolvedValueOnce(Response.json(body, init));
   expect(await p.callApi('Hello')).toEqual({ error });
+});
+
+it('passes an explicitly selected model to the custom endpoint', async () => {
+  const p = await loadApiProvider('hyperbolic:audio:org:model', {
+    options: { config: { apiKey: 'test', apiBaseUrl: custom } },
+  });
+  send.mockResolvedValueOnce(Response.json({ audio: data }));
+  await p.callApi('hello');
+  expect(await send.mock.calls[0][0].json()).toEqual({ text: 'hello', model: 'org:model' });
 });

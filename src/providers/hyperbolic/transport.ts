@@ -1,6 +1,6 @@
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
 
 import type { CallApiContextParams } from '../../types/providers';
 
@@ -49,7 +49,7 @@ export async function requestHyperbolicJson<T>(
       },
       getRequestTimeoutMs(),
       'json',
-      context?.bustCache ?? context?.debug ?? false,
+      shouldBustProviderCache(context),
     );
     signal?.throwIfAborted();
     if (status < 200 || status >= 300) {

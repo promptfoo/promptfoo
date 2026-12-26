@@ -89,6 +89,8 @@ it.each([
 it.each([
   ['unknown-model', usage],
   [deepseek, { completion_tokens: 500 }],
+  [deepseek, { ...usage, prompt_tokens: -1 }],
+  [deepseek, { ...usage, prompt_tokens_details: { cached_tokens: 1001 } }],
 ] as const)('returns the answer without a price for %s with usage %j', async (model, reported) => {
   send.mockResolvedValueOnce(Response.json({ choices, usage: reported }));
   const result = await (await load(model)).callApi('explain');
@@ -144,5 +146,14 @@ it.each([
   vi.stubEnv('MISSING_KEY', undefined);
   const provider = await load(deepseek, config);
   await expect(provider.callApi('hello')).rejects.toThrow('API key is not set');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('rejects the retired inference host before sending an explicit key', async () => {
+  const provider = await load(deepseek, {
+    apiBaseUrl: 'https://api.hyperbolic.xyz/v1',
+    apiKey: 'test',
+  });
+  await expect(provider.callApi('hello')).rejects.toThrow('retired');
   expect(send).not.toHaveBeenCalled();
 });

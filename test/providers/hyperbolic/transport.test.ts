@@ -139,6 +139,10 @@ describe.each([HyperbolicAudioProvider, HyperbolicImageProvider])('%s credential
       });
 
       expect(provider.getApiKey()).toBe(expected);
+      expect(JSON.parse(JSON.stringify(provider))).not.toHaveProperty('env');
+      if (apiKey) {
+        expect(JSON.stringify(provider)).not.toContain(apiKey);
+      }
       if (!expected) {
         await expect(provider.callApi('hello')).rejects.toThrow('API key is not set');
         expect(fetchWithCache).not.toHaveBeenCalled();

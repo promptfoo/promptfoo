@@ -1,4 +1,5 @@
 import { resolveConfiguredApiKey } from '../credentials';
+import { serializeProvider } from '../serialization';
 import { getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
 
 import type { EnvOverrides } from '../../types/env';
@@ -10,6 +11,7 @@ import type {
 import type { ApiProvider } from '../../types/providers';
 
 export type HyperbolicAudioOptions = {
+  cost?: number;
   apiKey?: string;
   apiKeyEnvar?: string;
   apiBaseUrl?: string;
@@ -35,6 +37,10 @@ export class HyperbolicAudioProvider implements ApiProvider {
     this.modelName = modelName || 'Melo-TTS';
     this.config = options.config || {};
     this.env = options.env;
+  }
+
+  toJSON() {
+    return serializeProvider(this, 'hyperbolic:audio');
   }
 
   getApiKey(): string | undefined {
@@ -76,26 +82,20 @@ export class HyperbolicAudioProvider implements ApiProvider {
 
     const body: Record<string, unknown> = {
       text: prompt,
+      model: config.model || (this.modelName === 'Melo-TTS' ? undefined : this.modelName),
     };
 
-    if (config.model) {
-      body.model = config.model;
-    }
-    if (config.voice) {
-      body.voice = config.voice;
-    }
-    if (config.speed !== undefined) {
-      body.speed = config.speed;
-    }
-    if (config.language) {
-      body.language = config.language;
-    }
-    if (config.speaker) {
-      body.speaker = config.speaker;
-    }
-    for (const parameter of ['sdp_ratio', 'noise_scale', 'noise_scale_w'] as const) {
-      if (config[parameter] !== undefined) {
-        body[parameter] = config[parameter];
+    for (const key of [
+      'voice',
+      'speed',
+      'language',
+      'speaker',
+      'sdp_ratio',
+      'noise_scale',
+      'noise_scale_w',
+    ] as const) {
+      if (config[key] !== undefined && config[key] !== '') {
+        body[key] = config[key];
       }
     }
 
@@ -111,31 +111,25 @@ export class HyperbolicAudioProvider implements ApiProvider {
     }
     const { data, cached, latencyMs } = result;
 
-    try {
-      if (!data.audio) {
-        return {
-          error: 'No audio data returned from API',
-        };
-      }
-
-      const cost = cached ? 0 : (prompt.length / 1000) * 0.001;
-
+    if (typeof data.audio !== 'string' || !data.audio.trim()) {
       return {
-        output: data.audio,
-        cached,
-        latencyMs,
-        cost,
-        isBase64: true,
-        audio: {
-          data: data.audio,
-          format: 'wav',
-        },
-      };
-    } catch (err) {
-      return {
-        error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
+        error: 'No audio data returned from API',
       };
     }
+
+    const cost = cached ? 0 : config.cost === undefined ? undefined : prompt.length * config.cost;
+
+    return {
+      output: data.audio,
+      cached,
+      latencyMs,
+      cost,
+      isBase64: true,
+      audio: {
+        data: data.audio,
+        format: 'wav',
+      },
+    };
   }
 }
 

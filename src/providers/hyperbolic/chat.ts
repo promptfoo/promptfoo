@@ -1,4 +1,5 @@
 import invariant from '../../util/invariant';
+import { isSafeTokenCount } from '../../util/numeric';
 import { resolveConfiguredApiKey } from '../credentials';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
@@ -24,10 +25,6 @@ const rates = new Map<string, [input: number, cachedInput: number, output: numbe
 ]);
 
 export class HyperbolicProvider extends OpenAiChatCompletionProvider {
-  protected get apiKey(): string | undefined {
-    return this.config.apiKey;
-  }
-
   constructor(modelName: string, providerOptions: ProviderOptions) {
     super(modelName, {
       ...providerOptions,
@@ -43,6 +40,11 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
   }
 
   override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {
+    if (new URL(this.getApiUrl(config)).hostname === 'api.hyperbolic.xyz') {
+      throw new Error(
+        'Hyperbolic retired this endpoint. Remove the URL override and use a new sk_live_ key.',
+      );
+    }
     // Choose the ambient key only for the hosted API. An explicit variable that
     // fails to resolve must never fall through to another vendor or credential.
     const apiKeyEnvar =
@@ -74,7 +76,7 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
   }
 
   toJSON() {
-    return serializeProvider(this, 'hyperbolic', () => this.apiKey);
+    return serializeProvider(this, 'hyperbolic');
   }
 
   protected override calculateResponseCost(
@@ -86,10 +88,13 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
       return 0;
     }
     const usage = data.usage;
+    const cacheHits = usage?.prompt_tokens_details?.cached_tokens ?? 0;
     if (
       !usage ||
-      !Number.isFinite(usage.prompt_tokens) ||
-      !Number.isFinite(usage.completion_tokens)
+      !isSafeTokenCount(usage.prompt_tokens) ||
+      !isSafeTokenCount(usage.completion_tokens) ||
+      !isSafeTokenCount(cacheHits) ||
+      cacheHits > usage.prompt_tokens
     ) {
       return undefined;
     }
@@ -102,10 +107,6 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
       return undefined;
     }
     const cachedInput = inputOverride ?? (rate && rate[1] / 1e6) ?? input;
-    const cacheHits = Math.min(
-      usage.prompt_tokens,
-      Math.max(0, usage.prompt_tokens_details?.cached_tokens ?? 0),
-    );
     // Completion tokens already include any reasoning tokens.
     return (
       (usage.prompt_tokens - cacheHits) * input +
