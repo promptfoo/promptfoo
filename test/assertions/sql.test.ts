@@ -233,7 +233,9 @@ it('fails closed on inverse SQL assertions if the installed parser is broken', a
   vi.spyOn(parser.default, 'Parser').mockImplementation(() => {
     throw new Error('Broken parser');
   });
-  onTestFinished(() => vi.restoreAllMocks());
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
   await expect(grade('not-is-sql', 'SELECT 1')).rejects.toThrow('Broken parser');
 });
 
