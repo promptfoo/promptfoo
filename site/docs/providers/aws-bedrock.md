@@ -2218,7 +2218,9 @@ providers:
 
 ## Stability AI images
 
-AWS lists the [Stability AI models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-stability-ai.html) as Legacy with an end-of-life date of May 9, 2027. Check that your account still has access. For Stable Image Core, Ultra, or Stable Diffusion 3.5 Large, use the regional model ID in `us-west-2`.
+Under [AWS's Legacy model policy](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html), new customers cannot use these models. Existing customers can lose access after 15 days of inactivity. AWS lists May 9, 2027 as the end-of-life date.
+
+For Stable Image Core, Ultra, or Stable Diffusion 3.5 Large, use the regional ID from the [model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-stability-ai.html) in `us-west-2` (the provider default).
 
 ```yaml
 providers:
@@ -2231,7 +2233,7 @@ prompts:
 
 For [editing, control, and upscaling](https://docs.aws.amazon.com/bedrock/latest/userguide/stable-image-services.html), use the `us.` inference profile from the model card. Send the native request as a JSON object in the prompt. For example, with `bedrock:us.stability.stable-image-remove-background-v1:0`, use `{"image":"{{image}}"}` and supply base64 image data or an image data URL in the `image` variable.
 
-The provider returns an image data URL and estimates the cost per output image. It defaults to `us-west-2` if you don't set a region. It does not cache requests or support Bedrock guardrails.
+The provider returns an image data URL. It estimates costs using known per-image rates, which may differ from AWS extended access prices. It does not cache requests or support Bedrock guardrails.
 
 ## Video Generation
 
