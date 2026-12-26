@@ -20,8 +20,9 @@ const execFileAsync = promisify(execFile);
 const FILESYSTEM_MCP_READY_MARKER = 'running on stdio';
 const FILESYSTEM_MCP_READY_TIMEOUT_MS = 30000;
 
-function formatFilesystemMcpExitReason(code: number | null, signal: NodeJS.Signals | null): string {
-  return code === null ? (signal ? `signal ${signal}` : 'unknown reason') : `code ${code}`;
+function exitBeforeReady(code: number | null, signal: NodeJS.Signals | null) {
+  const reason = code === null ? (signal ? `signal ${signal}` : 'unknown reason') : `code ${code}`;
+  return `Filesystem MCP server exited before ready: ${reason}`;
 }
 
 // The server reads no configuration from the environment; pass only what Node needs.
@@ -146,6 +147,11 @@ export function startFilesystemMcpServer(rootDir: string, checkout = rootDir): C
       logger.debug(`MCP server stderr: ${message.trim()}`);
     });
 
+    // A queued write may fail after the bridge disconnects and the child exits.
+    mcpProcess.stdin?.on('error', (error) => {
+      logger.debug(`MCP server input error: ${error.message}`);
+    });
+
     // Handle process errors
     mcpProcess.on('error', (error) => {
       logger.error(`MCP server process error: ${error.message}`);
@@ -181,12 +187,7 @@ export function waitForFilesystemMcpServerReady(
 ): Promise<void> {
   if (mcpProcess.exitCode !== null || mcpProcess.signalCode !== null || mcpProcess.killed) {
     return Promise.reject(
-      new FilesystemMcpError(
-        `Filesystem MCP server exited before ready: ${formatFilesystemMcpExitReason(
-          mcpProcess.exitCode,
-          mcpProcess.signalCode,
-        )}`,
-      ),
+      new FilesystemMcpError(exitBeforeReady(mcpProcess.exitCode, mcpProcess.signalCode)),
     );
   }
 
@@ -197,63 +198,37 @@ export function waitForFilesystemMcpServerReady(
   }
 
   return new Promise((resolve, reject) => {
-    let stderrBuffer = '';
-    let settled = false;
-
-    const cleanup = () => {
+    const finish = (failure?: string) => {
       clearTimeout(timeout);
       stderr.off('data', onStderr);
+      mcpProcess.stdin?.off('error', onError);
       mcpProcess.off('error', onError);
       mcpProcess.off('exit', onExit);
-    };
-
-    const settle = (callback: () => void) => {
-      if (!settled) {
-        settled = true;
-        cleanup();
-        callback();
+      if (failure) {
+        reject(new FilesystemMcpError(failure));
+      } else {
+        resolve();
       }
     };
 
+    let tail = '';
     const onStderr = (chunk: Buffer) => {
-      stderrBuffer += chunk.toString('utf8');
-
-      if (stderrBuffer.includes(FILESYSTEM_MCP_READY_MARKER)) {
-        settle(resolve);
-        return;
+      const message = tail + chunk.toString('utf8');
+      if (message.includes(FILESYSTEM_MCP_READY_MARKER)) {
+        finish();
       }
-
-      if (stderrBuffer.length > 4096) {
-        stderrBuffer = stderrBuffer.slice(-4096);
-      }
+      tail = message.slice(-FILESYSTEM_MCP_READY_MARKER.length);
     };
-
-    const onError = (error: Error) => {
-      settle(() => {
-        reject(
-          new FilesystemMcpError(`Filesystem MCP server error before ready: ${error.message}`),
-        );
-      });
-    };
-
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      settle(() => {
-        const reason = formatFilesystemMcpExitReason(code, signal);
-        reject(new FilesystemMcpError(`Filesystem MCP server exited before ready: ${reason}`));
-      });
-    };
-
+    const onError = (error: Error) =>
+      finish(`Filesystem MCP server error before ready: ${error.message}`);
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
+      finish(exitBeforeReady(code, signal));
     const timeout = setTimeout(() => {
-      settle(() => {
-        reject(
-          new FilesystemMcpError(
-            `Timed out waiting for filesystem MCP server to be ready after ${timeoutMs}ms`,
-          ),
-        );
-      });
+      finish(`Timed out waiting for filesystem MCP server to be ready after ${timeoutMs}ms`);
     }, timeoutMs);
 
     stderr.on('data', onStderr);
+    mcpProcess.stdin?.once('error', onError);
     mcpProcess.once('error', onError);
     mcpProcess.once('exit', onExit);
   });

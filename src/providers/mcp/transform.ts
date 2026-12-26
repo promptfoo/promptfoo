@@ -107,7 +107,7 @@ export function transformMCPToolsToGoogle(tools: MCPTool[]): GoogleTool[] {
       parameters,
     };
   });
-  return [{ functionDeclarations }];
+  return functionDeclarations.length ? [{ functionDeclarations }] : [];
 }
 
 export async function transformMCPConfigToClaudeCode(
