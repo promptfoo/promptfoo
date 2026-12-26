@@ -1,6 +1,6 @@
 import { mapEncodingTestCases } from './encoding';
 
-import type { TestCase } from '../../types/index';
+type StrategyTestCases = Parameters<typeof mapEncodingTestCases>[0];
 
 // FNV-1a hash and mulberry32 generator: a scramble must be reproducible across
 // runs so that a regenerated test suite stays comparable.
@@ -60,7 +60,10 @@ export function toTypoglycemia(text: string): string {
 /**
  * Add typoglycemia encoding to test cases
  */
-export function addTypoglycemia(testCases: TestCase[], injectVar: string): TestCase[] {
+export function addTypoglycemia(
+  testCases: StrategyTestCases,
+  injectVar: string,
+): StrategyTestCases {
   // This strategy accepts cases without vars. The shared mapper requires a vars object.
   const cases = testCases.map((test) => (test.vars ? test : { ...test, vars: {} }));
   return mapEncodingTestCases(cases, injectVar, {
