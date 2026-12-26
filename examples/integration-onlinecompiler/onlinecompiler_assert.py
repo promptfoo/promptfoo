@@ -82,7 +82,9 @@ def run_tests(compiler: str, code: str, tests: list) -> dict:
                 time.sleep(wait)
                 continue
             # Error bodies can echo submitted code or test inputs into eval artifacts.
-            raise RuntimeError(f"OnlineCompiler.io answered HTTP {error.code}") from None
+            raise RuntimeError(
+                f"OnlineCompiler.io answered HTTP {error.code}"
+            ) from None
     raise RuntimeError("unreachable")
 
 
