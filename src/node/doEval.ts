@@ -296,7 +296,7 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
 }
 
 export async function doEval(
-  cmdObj: EvalCommandOptions,
+  cmdObj: Omit<EvalCommandOptions, 'help'>,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
