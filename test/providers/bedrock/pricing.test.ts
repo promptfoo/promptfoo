@@ -67,6 +67,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     [usLuna, undefined],
     [usLuna, 'eu-west-1'],
     [profileArn, 'us-west-2'],
+    [profileArn.replace('gpt-6', 'gpt-daybreak-blue-6'), 'us-west-2'],
     [globalLuna, 'cn-north-1'],
     [globalLuna, 'us-gov-east-1'],
     [globalLuna, 'invalid-region'],
@@ -126,7 +127,7 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
         expectedInput + (1000 * output) / 1e6,
         10,
       );
-      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-west-1')).toBeCloseTo(
+      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-east-1')).toBeCloseTo(
         2 * (expectedInput + input / 1e6) + (1500 * output) / 1e6,
         10,
       );

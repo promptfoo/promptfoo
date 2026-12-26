@@ -348,6 +348,11 @@ describe.each([
     it.each([
       ['us.openai.gpt-daybreak-blue-6-sol', 'ca-central-1', 0.012859],
       ['global.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', 0.0005845],
+      [
+        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-daybreak-blue-6-luna',
+        'us-west-2',
+        undefined,
+      ],
       ['us.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', undefined],
       ['us.openai.gpt-6-luna', 'eu-west-1', undefined],
     ] as const)('sends %s with reasoning disabled in %s', async (model, region, expected) => {

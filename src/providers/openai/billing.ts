@@ -728,12 +728,22 @@ export function getBedrockBillingEndpoint(
 }
 
 /** System inference profile IDs and ARNs identify both the model and its billing geography. */
-export function getBedrockGptInferenceProfile(modelId: string) {
+export function getBedrockGptInferenceProfile(modelId: string, region?: string) {
   const match =
-    /^(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
-      getBedrockGpt6BaseModel(modelId),
+    /^(?:arn:(aws|aws-us-gov):bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-(?:daybreak-blue-)?\d[^/]*)$/.exec(
+      modelId,
     );
-  return match && { scope: match[1], model: match[2] };
+  if (!match) {
+    return null;
+  }
+  const [, partition, arnRegion, scope, model] = match;
+  if (
+    partition &&
+    ((partition === 'aws-us-gov') !== (scope === 'us-gov') || (region && arnRegion !== region))
+  ) {
+    return null;
+  }
+  return { scope, model: getBedrockGpt6BaseModel(model), region: region ?? arnRegion };
 }
 
 function applyOpenAIProcessingRates(
@@ -948,7 +958,9 @@ function getBedrockTextRates(
   // Generic OpenAI clients send Bedrock's wire model ID. Only interpret its
   // namespace and inference profile on the corresponding AWS service endpoint.
   const runtimeProfile =
-    endpoint?.service === 'runtime' ? getBedrockGptInferenceProfile(modelId) : null;
+    endpoint?.service === 'runtime'
+      ? getBedrockGptInferenceProfile(modelId, endpoint.region)
+      : null;
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
@@ -971,7 +983,7 @@ function getBedrockTextRates(
     standardTier,
     unpricedCacheWrite,
     profile,
-    govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
+    govCloud: region ? BEDROCK_GOVCLOUD_REGION.test(region) : profile === 'us-gov',
   };
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {
