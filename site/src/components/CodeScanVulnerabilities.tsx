@@ -2,13 +2,12 @@ import React from 'react';
 
 import styles from '../pages/landing-page.module.css';
 
+type VulnerabilityTypesSectionProps = { title: string; children: React.ReactNode };
+
 export default function VulnerabilityTypesSection({
   title,
   children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
+}: VulnerabilityTypesSectionProps) {
   const vulnerabilities = [
     {
       severity: 'critical',
