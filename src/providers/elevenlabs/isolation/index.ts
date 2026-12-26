@@ -10,7 +10,7 @@ import path from 'path';
 import logger from '../../../logger';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
-import { CostTracker } from '../cost-tracker';
+import { ISOLATION_PER_MINUTE } from '../pricing';
 import { encodeAudio } from '../tts/audio';
 
 import type {
@@ -31,7 +31,6 @@ import type { AudioIsolationConfig } from './types';
  */
 export class ElevenLabsIsolationProvider implements ApiProvider {
   private client: ElevenLabsClient;
-  private costTracker: CostTracker;
   private env?: EnvOverrides;
   config: AudioIsolationConfig;
 
@@ -59,8 +58,6 @@ export class ElevenLabsIsolationProvider implements ApiProvider {
       baseUrl: this.config.baseUrl,
       timeout: this.config.timeout || 120000, // 2 minutes for audio processing
     });
-
-    this.costTracker = new CostTracker();
   }
 
   id(): string {
@@ -122,12 +119,8 @@ export class ElevenLabsIsolationProvider implements ApiProvider {
         latency,
       });
 
-      // Track cost (roughly based on audio duration)
-      // Estimate duration from file size (rough approximation)
-      const estimatedDurationSeconds = audioBuffer.length / 32000; // ~32KB per second for typical MP3
-      const cost = this.costTracker.trackSTT(estimatedDurationSeconds, {
-        operation: 'audio_isolation',
-      });
+      // Approximate duration at 256 kbit/s when the endpoint returns only audio.
+      const cost = (audioBuffer.length / 32_000 / 60) * ISOLATION_PER_MINUTE;
 
       return {
         output: `Audio isolated successfully from ${filename}`,

@@ -1,10 +1,10 @@
 import { isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
-import { shouldBustProviderCache } from '../../shared';
+import { shouldBustProviderCache, withResponseCacheMetadata } from '../../shared';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsCache } from '../cache';
 import { ElevenLabsClient } from '../client';
-import { CostTracker } from '../cost-tracker';
+import { synthesisCost } from '../pricing';
 import { encodeAudio, saveAudioFile } from './audio';
 import { createPronunciationDictionary } from './pronunciation';
 import {
@@ -30,7 +30,6 @@ import type { ElevenLabsTTSConfig, TTSResponse, TTSStreamConfig } from './types'
 export class ElevenLabsTTSProvider implements ApiProvider {
   private client: ElevenLabsClient;
   private cache: ElevenLabsCache;
-  private costTracker: CostTracker;
   public config: ElevenLabsTTSConfig;
   private env?: EnvOverrides;
 
@@ -65,8 +64,6 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       enabled: this.config.cache !== false,
       ttl: this.config.cacheTTL,
     });
-
-    this.costTracker = new CostTracker();
 
     // Override id if provided
     if (id) {
@@ -174,9 +171,10 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     }
 
     const startTime = Date.now();
+    const characters = Array.from(prompt).length;
 
     logger.debug('[ElevenLabs TTS] Generating speech', {
-      textLength: prompt.length,
+      textLength: characters,
       voiceId: this.config.voiceId,
       modelId: this.config.modelId,
       streaming: this.config.streaming,
@@ -184,7 +182,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
     // Route to streaming if enabled
     if (this.config.streaming) {
-      return this.handleStreamingRequest(prompt, startTime);
+      return this.handleStreamingRequest(prompt, startTime, characters);
     }
 
     const locators = this.dictionaryLocators;
@@ -214,7 +212,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     const cached = useCache ? await this.cache.get<TTSResponse>(cacheKey) : null;
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
-      return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
+      return this.buildResponse(cached, true, characters, Date.now() - startTime);
     }
 
     // Make API call
@@ -251,7 +249,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
       logger.debug('[ElevenLabs TTS] API request', {
         endpoint: `/text-to-speech/${this.config.voiceId}`,
-        textLength: prompt?.length || 0,
+        textLength: characters,
         modelId: this.config.modelId,
       });
 
@@ -286,7 +284,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         logger.debug('[ElevenLabs TTS] Audio saved to file', { path: savedPath });
       }
 
-      return this.buildResponse(ttsResponse, false, prompt.length, Date.now() - startTime);
+      return this.buildResponse(ttsResponse, false, characters, Date.now() - startTime);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs TTS] API call failed', {
@@ -298,8 +296,8 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       return {
         error: `ElevenLabs TTS API error: ${errorMessage}`,
         tokenUsage: {
-          total: prompt.length,
-          prompt: prompt.length,
+          total: characters,
+          prompt: characters,
           completion: 0,
           numRequests: 1,
         },
@@ -313,40 +311,33 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     characters: number,
     latency: number,
   ): ProviderResponse {
-    // Track cost only for non-cached responses
-    const cost = cacheHit
-      ? undefined
-      : this.costTracker.trackTTS(characters, {
-          voiceId: this.config.voiceId,
-          modelId: this.config.modelId,
+    const cost = synthesisCost(this.config.modelId, characters);
+    return withResponseCacheMetadata(
+      {
+        output: `Generated ${characters} characters of speech`,
+        audio: {
+          data: ttsResponse.audio.data,
+          format: ttsResponse.audio.format,
+        },
+        tokenUsage: {
+          total: characters,
+          prompt: characters,
+          completion: 0,
+          numRequests: 1,
+        },
+        ...(cost === undefined ? {} : { cost }),
+        metadata: {
+          voiceId: ttsResponse.voiceId,
+          modelId: ttsResponse.modelId,
+          outputFormat: this.config.outputFormat,
+          latency,
           cacheHit,
-        });
-
-    return {
-      output: `Generated ${characters} characters of speech`,
-      cached: cacheHit,
-      audio: {
-        data: ttsResponse.audio.data,
-        format: ttsResponse.audio.format,
+          audioDuration: ttsResponse.audio.durationMs,
+          audioSize: ttsResponse.audio.sizeBytes,
+        },
       },
-      tokenUsage: {
-        total: characters,
-        prompt: characters,
-        completion: 0,
-        cached: cacheHit ? characters : undefined,
-        numRequests: 1,
-      },
-      cost,
-      metadata: {
-        voiceId: ttsResponse.voiceId,
-        modelId: ttsResponse.modelId,
-        outputFormat: this.config.outputFormat,
-        latency,
-        cacheHit,
-        audioDuration: ttsResponse.audio.durationMs,
-        audioSize: ttsResponse.audio.sizeBytes,
-      },
-    };
+      cacheHit,
+    );
   }
 
   private parseConfig(
@@ -406,6 +397,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
   private async handleStreamingRequest(
     prompt: string,
     startTime: number,
+    characters: number,
   ): Promise<ProviderResponse> {
     try {
       const apiKey = this.getApiKey();
@@ -439,7 +431,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       const combinedAudio = combineStreamingChunks(session.chunks);
 
       // Calculate metrics
-      const metrics = calculateStreamingMetrics(session, prompt.length);
+      const metrics = calculateStreamingMetrics(session, characters);
 
       // Encode audio
       const audioData = await encodeAudio(
@@ -464,38 +456,11 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         logger.debug('[ElevenLabs TTS] Streaming audio saved to file', { path: savedPath });
       }
 
-      // Track cost
-      const cost = this.costTracker.trackTTS(prompt.length, {
-        voiceId: this.config.voiceId,
-        modelId: this.config.modelId,
-        streaming: true,
-      });
-
+      const response = this.buildResponse(ttsResponse, false, characters, Date.now() - startTime);
       return {
-        output: `Generated ${prompt.length} characters of speech (streaming)`,
-        cached: false,
-        audio: {
-          data: ttsResponse.audio.data,
-          format: ttsResponse.audio.format,
-        },
-        tokenUsage: {
-          total: prompt.length,
-          prompt: prompt.length,
-          completion: 0,
-          numRequests: 1,
-        },
-        cost,
-        metadata: {
-          voiceId: ttsResponse.voiceId,
-          modelId: ttsResponse.modelId,
-          outputFormat: this.config.outputFormat,
-          latency: Date.now() - startTime,
-          cacheHit: false,
-          streaming: true,
-          audioDuration: ttsResponse.audio.durationMs,
-          audioSize: ttsResponse.audio.sizeBytes,
-          ...metrics,
-        },
+        ...response,
+        output: `${response.output} (streaming)`,
+        metadata: { ...response.metadata, streaming: true, ...metrics },
       };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -504,8 +469,8 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       return {
         error: `ElevenLabs TTS streaming error: ${errorMessage}`,
         tokenUsage: {
-          total: prompt.length,
-          prompt: prompt.length,
+          total: characters,
+          prompt: characters,
           completion: 0,
           numRequests: 1,
         },

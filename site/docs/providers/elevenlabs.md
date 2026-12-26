@@ -69,7 +69,7 @@ providers:
 ```
 
 :::tip
-Get your API key from [ElevenLabs Settings](https://elevenlabs.io/app/settings/api-keys). Free tier includes 10,000 characters/month.
+Get your API key from [ElevenLabs Settings](https://elevenlabs.io/app/settings/api-keys).
 :::
 
 ## Capabilities
@@ -87,7 +87,8 @@ Use a voice ID from your [ElevenLabs voice list](https://elevenlabs.io/docs/api-
 
 **Models available:**
 
-- `eleven_flash_v2_5` - Fastest, lowest latency (~200ms)
+- `eleven_v4` and `eleven_v3` - Expressive speech. Use the non-streaming TTS endpoint.
+- `eleven_flash_v2_5` and `eleven_flash_v2` - Low-latency speech
 - `eleven_turbo_v2_5` - Deprecated low-latency model; prefer Flash v2.5 for new configurations
 - `eleven_multilingual_v2` - Default model, suited to consistent long-form speech
 
@@ -108,7 +109,9 @@ providers:
 
 ### Speech-to-Text (STT)
 
-Transcribe audio with speaker diarization and accuracy metrics. The default is `scribe_v2`; [ElevenLabs scheduled Scribe v1 for removal on July 9, 2026](https://elevenlabs.io/docs/changelog/2026/6/8). The legacy `modelId: scribe_v1` remains configurable for compatible endpoints.
+Transcribe audio with speaker diarization and accuracy metrics. Use `scribe_v3`, `scribe_v2` (default) or `scribe_v2_medical` for batch transcription. [Realtime Scribe and Text to Dialogue](https://elevenlabs.io/docs/overview/models) use separate WebSocket APIs.
+
+The [legacy](https://elevenlabs.io/docs/changelog/2026/6/8) `modelId: scribe_v1` remains configurable for compatible endpoints.
 
 - `elevenlabs:stt` - Speech-to-text transcription
 
@@ -249,7 +252,7 @@ providers:
 
   - id: elevenlabs:tts:2EiwWnXFnvU5JabPnv8n
     config:
-      modelId: eleven_turbo_v2_5
+      modelId: eleven_v4
 
 tests:
   - description: Audio generation succeeds
@@ -400,9 +403,9 @@ providers:
 
 ## Cost Tracking
 
-Promptfoo reports estimated costs when the provider has enough usage information. Estimates use built-in rates and may differ from your bill; consult [ElevenLabs pricing](https://elevenlabs.io/pricing) for current plans and rates.
+Promptfoo reports estimated costs when the provider has enough usage information. Estimates use [ElevenAPI list prices](https://elevenlabs.io/pricing/api). Models without a known rate omit the estimate. Your bill can vary by plan and add-ons.
 
-STT estimates require a known audio duration in the API response's `duration_ms` field. Responses without duration omit `cost`; they do not report free transcription. A `cost` assertion requires a reported cost, so omit it for native Scribe responses without duration.
+Batch transcription estimates use [`audio_duration_secs`](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) or a compatible endpoint's `duration_ms`. If the response omits duration, Promptfoo omits `cost`. A `cost` assertion requires a reported cost. Cached TTS and STT results retain the estimate for budget assertions and incur no new charge. Custom `baseUrl` endpoints bypass the shared cache.
 
 For responses that include a cost estimate, apply a budget assertion:
 
@@ -446,9 +449,9 @@ providers:
       modelId: eleven_flash_v2_5
 
   - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
-    label: Turbo Model (Legacy Comparison)
+    label: Eleven v4
     config:
-      modelId: eleven_turbo_v2_5
+      modelId: eleven_v4
 
 tests:
   - description: Audio generation completes quickly
@@ -818,11 +821,7 @@ curl -H "xi-api-key: $ELEVENLABS_API_KEY" https://api.elevenlabs.io/v1/voices
 
 **Issue: Cost estimates don't match billing**
 
-Solution: Cost tracking is estimated based on:
-
-- TTS: Character count × model rate
-- STT: Known audio duration × per-minute rate; omitted when duration is unavailable
-- Agents: Conversation duration × LLM rates
+Speech synthesis estimates use character count. Batch transcription estimates use reported duration. Voice isolation approximates duration from file size at 256 kbit/s. Agent estimates use conversation duration and exclude LLM charges.
 
 For exact costs, check your [ElevenLabs billing dashboard](https://elevenlabs.io/app/usage).
 

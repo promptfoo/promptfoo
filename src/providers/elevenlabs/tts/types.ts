@@ -28,6 +28,9 @@ export interface ElevenLabsTTSConfig extends ElevenLabsBaseConfig {
  * TTS model identifiers, including legacy values for compatible endpoints.
  */
 export type TTSModel =
+  | 'eleven_v4'
+  | 'eleven_v3'
+  | 'eleven_flash_v2'
   | 'eleven_flash_v2_5'
   | 'eleven_turbo_v2_5'
   | 'eleven_turbo_v2'

@@ -59,12 +59,29 @@ function speechError(error: unknown): ProviderResponse {
   return { error: 'Fish Audio speech request failed.' };
 }
 
+// USD per million UTF-8 bytes. Unknown headers fall back to paid S3 Pro upstream.
+// https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits
+const TTS_PRICES = new Map([
+  ['s3-pro', 15],
+  ['s3-pro-free', 0],
+  ['drama-3', 50],
+]);
+
 export class FishAudioTtsProvider implements ApiProvider {
-  readonly modelName = 's3-pro';
+  readonly modelName: string;
+  private readonly price: number;
   readonly config: FishAudioConfig;
   private readonly env: ProviderOptions['env'];
 
-  constructor(options: ProviderOptions<FishAudioConfig> = {}) {
+  constructor(options: ProviderOptions<FishAudioConfig> = {}, modelName = 's3-pro') {
+    const price = TTS_PRICES.get(modelName);
+    if (price === undefined) {
+      throw new Error(
+        `Invalid Fish Audio provider. Use ${Array.from(TTS_PRICES.keys(), (id) => `fish-audio:tts:${id}`).join(', ')}.`,
+      );
+    }
+    this.modelName = modelName;
+    this.price = price;
     this.config = { apiKeyEnvar: 'FISH_API_KEY', ...options.config };
     this.env = options.env;
   }
@@ -114,6 +131,7 @@ export class FishAudioTtsProvider implements ApiProvider {
       withResponseCacheMetadata(
         {
           output: `Generated ${Array.from(prompt).length} characters of speech`,
+          cost: (Buffer.byteLength(prompt, 'utf8') * this.price) / 1e6,
           audio: { data, format },
           latencyMs: Date.now() - started,
         },

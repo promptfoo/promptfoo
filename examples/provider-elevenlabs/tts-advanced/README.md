@@ -273,10 +273,7 @@ providers:
 
 ## Cost Optimization
 
-All advanced features use the same character-based pricing as basic TTS:
-
-- ~$0.00002 per character (~$0.02 per 1000 characters)
-- Free tier: 10,000 characters/month
+Promptfoo estimates synthesis cost from the character count and the [model’s API rate](https://elevenlabs.io/pricing/api). Additional operations can incur separate charges.
 
 **Cost Tracking**:
 

@@ -45,17 +45,20 @@ describe('ElevenLabs transcript cache', () => {
     expect(send).toHaveBeenCalledTimes(3);
   });
 
-  it('bypasses reads and writes when provider caching is disabled', async () => {
-    expect(await transcribe({ cache: false })).toMatchObject({ cached: false });
-    expect(await transcribe()).toMatchObject({ output: text, cached: false });
-    send.mockResolvedValueOnce(Response.json({ text: 'fresh transcript' }));
-    expect(await transcribe({ cache: false })).toMatchObject({
-      output: 'fresh transcript',
-      cached: false,
-    });
-    expect(await transcribe()).toMatchObject({ output: text, cached: true });
-    expect(send).toHaveBeenCalledTimes(3);
-  });
+  it.each([{ cache: false }, { baseUrl: 'https://example.org' }])(
+    'bypasses shared reads and writes with %o',
+    async (config) => {
+      expect(await transcribe(config)).toMatchObject({ cached: false });
+      expect(await transcribe()).toMatchObject({ output: text, cached: false });
+      send.mockResolvedValueOnce(Response.json({ text: 'fresh transcript' }));
+      expect(await transcribe(config)).toMatchObject({
+        output: 'fresh transcript',
+        cached: false,
+      });
+      expect(await transcribe()).toMatchObject({ output: text, cached: true });
+      expect(send).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('honors a disabled cache scope even when provider caching is enabled', async () => {
     await withCacheEnabled(false, async () => {
@@ -63,6 +66,13 @@ describe('ElevenLabs transcript cache', () => {
     });
     expect((await transcribe()).cached).toBe(false);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves the estimate on cache hits', async () => {
+    send.mockResolvedValueOnce(Response.json({ text, audio_duration_secs: 3600 }));
+    expect(await transcribe()).toMatchObject({ cost: 0.2, cached: false });
+    expect(await transcribe()).toMatchObject({ cost: 0.2, cached: true });
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('expires the transcript after the configured TTL in seconds', async ({ onTestFinished }) => {
