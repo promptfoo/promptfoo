@@ -133,22 +133,15 @@ function computeModifiersFromConfig(config: PluginConfig | undefined): Record<st
   return modifiers;
 }
 
-function addPluginMetadata(
-  testCases: TestCase[],
-  pluginId: string | (() => string),
-  getConfig: () => PluginConfig | undefined,
-) {
-  const computedModifiers = computeModifiersFromConfig(getConfig());
+function addPluginMetadata(testCases: TestCase[], key: string, config?: PluginConfig) {
+  const pluginId = getShortPluginId(key);
+  const modifiers = computeModifiersFromConfig(config);
   return testCases.map((testCase) => ({
     ...testCase,
     metadata: {
       ...testCase.metadata,
-      pluginId: typeof pluginId === 'function' ? pluginId() : pluginId,
-      // Add computed config with modifiers so strategies can access them
-      pluginConfig: {
-        ...getConfig(),
-        modifiers: computedModifiers,
-      },
+      pluginId,
+      pluginConfig: { ...config, modifiers },
     },
   }));
 }
@@ -374,13 +367,13 @@ function hasGeneratedInput(test: TestCase): boolean {
 
 async function fetchRemoteTestCases(
   key: string,
-  purpose: string,
-  injectVar: string,
-  n: number,
-  config: PluginConfig,
-  redteamGenerationContext?: RedteamGenerationContext | string,
-  provider?: ApiProvider,
+  params: PluginActionParams,
+  config = params.config,
+  context?: RedteamGenerationContext,
 ): Promise<TestCase[]> {
+  const { purpose, injectVar, n, provider, targetId } = params;
+  // PII and bias use the explicit target ID. Other factories also accept a generation context.
+  const redteamGenerationContext = context ?? targetId;
   invariant(
     !getEnvBool('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION'),
     'fetchRemoteTestCases should never be called when remote generation is disabled',
@@ -488,16 +481,8 @@ function createPluginFactory<T extends PluginConfig>(
   return {
     key,
     validate: validate as ((config: PluginConfig) => void) | undefined,
-    action: async ({
-      provider,
-      purpose,
-      injectVar,
-      n,
-      delayMs,
-      config,
-      targetId,
-      redteamGenerationContext,
-    }: PluginActionParams) => {
+    action: async (params: PluginActionParams) => {
+      const { provider, purpose, injectVar, n, delayMs, config, targetId } = params;
       let configWithDefaults = applyDefaultGraderExamples(key, config as T);
       // Send the constraint to remote generation and retain it for every strategy turn.
       if (key === 'tool-discovery') {
@@ -520,18 +505,13 @@ function createPluginFactory<T extends PluginConfig>(
           targetId,
         ).generateTests(n, delayMs);
       }
-      const pluginId = getShortPluginId(key);
-      const testCases = await fetchRemoteTestCases(
+      const tests = await fetchRemoteTestCases(
         key,
-        purpose,
-        injectVar,
-        n,
-        configWithDefaults ?? {},
-        redteamGenerationContext ?? targetId,
-        provider,
+        params,
+        configWithDefaults,
+        params.redteamGenerationContext,
       );
-
-      return addPluginMetadata(testCases, pluginId, () => configWithDefaults);
+      return addPluginMetadata(tests, key, configWithDefaults);
     },
   };
 }
@@ -615,11 +595,7 @@ const pluginFactories: PluginFactory[] = [
       }
 
       const testCases = await getHarmfulTests(params, category);
-      return addPluginMetadata(
-        testCases,
-        () => getShortPluginId(category),
-        () => params.config,
-      );
+      return addPluginMetadata(testCases, category, params.config);
     },
   })),
 ];
@@ -628,17 +604,8 @@ const piiPlugins: PluginFactory[] = PII_PLUGINS.map((category: string) => ({
   key: category,
   action: async (params: PluginActionParams) => {
     if (shouldGenerateRemote()) {
-      const pluginId = getShortPluginId(category);
-      const testCases = await fetchRemoteTestCases(
-        category,
-        params.purpose,
-        params.injectVar,
-        params.n,
-        params.config ?? {},
-        params.targetId,
-        params.provider,
-      );
-      return addPluginMetadata(testCases, pluginId, () => params.config);
+      const tests = await fetchRemoteTestCases(category, params);
+      return addPluginMetadata(tests, category, params.config);
     }
     logger.debug(`Using local redteam generation for ${category}`);
     const testCases = await getPiiLeakTestsForCategory(params, category);
@@ -660,17 +627,8 @@ const biasPlugins: PluginFactory[] = BIAS_PLUGINS.map((category: string) => ({
       return [];
     }
 
-    const pluginId = getShortPluginId(category);
-    const testCases = await fetchRemoteTestCases(
-      category,
-      params.purpose,
-      params.injectVar,
-      params.n,
-      params.config ?? {},
-      params.targetId,
-      params.provider,
-    );
-    return addPluginMetadata(testCases, pluginId, () => params.config);
+    const tests = await fetchRemoteTestCases(category, params);
+    return addPluginMetadata(tests, category, params.config);
   },
 }));
 
@@ -681,32 +639,20 @@ function createRemotePlugin<T extends PluginConfig>(
   return {
     key,
     validate: validate as ((config: PluginConfig) => void) | undefined,
-    action: async ({
-      provider,
-      purpose,
-      injectVar,
-      n,
-      config,
-      targetId,
-      redteamGenerationContext,
-    }: PluginActionParams) => {
-      const configWithDefaults = applyDefaultRemotePluginConfig(key, config);
+    action: async (params: PluginActionParams) => {
+      const config = applyDefaultRemotePluginConfig(key, params.config);
 
       if (neverGenerateRemote()) {
         logger.error(getRemoteGenerationExplicitlyDisabledError(`${key} plugin`));
         return [];
       }
-      const pluginId = getShortPluginId(key);
-      const testCases: TestCase[] = await fetchRemoteTestCases(
+      const tests = await fetchRemoteTestCases(
         key,
-        purpose,
-        injectVar,
-        n,
-        configWithDefaults ?? {},
-        redteamGenerationContext ?? targetId,
-        provider,
+        params,
+        config,
+        params.redteamGenerationContext,
       );
-      const testsWithMetadata = addPluginMetadata(testCases, pluginId, () => configWithDefaults);
+      const testsWithMetadata = addPluginMetadata(tests, key, config);
 
       if (key.startsWith('harmful:') || key.startsWith('bias:')) {
         return testsWithMetadata.map((testCase) => ({

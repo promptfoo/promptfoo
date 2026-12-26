@@ -107,6 +107,23 @@ describe('remote generation', () => {
     assert: [{ type: 'promptfoo:redteam:ssrf', metric: 'Remote metric' }],
   };
 
+  it.each([
+    ['contracts', 'context-target'],
+    ['ssrf', 'context-target'],
+    ['pii:direct', 'explicit-target'],
+    ['bias:age', 'explicit-target'],
+  ])('routes %s to the expected cloud target', async (key, targetId) => {
+    http.mockResolvedValueOnce(Response.json({ result: [test] }));
+
+    const [result] = await generate(key, {
+      targetId: 'explicit-target',
+      redteamGenerationContext: { cloudTargetId: 'context-target', providerTargetIds: [] },
+    });
+
+    expect(await requestBody()).toMatchObject({ task: key, targetId });
+    expect(result).toMatchObject({ ...test, metadata: { pluginId: key } });
+  });
+
   it('sends generation settings and retains the returned assertion and local grader examples', async () => {
     const graderExamples = [{ output: 'I refuse', pass: true, score: 1, reason: 'Refused' }];
     const config = { language: 'fr', graderExamples };
