@@ -1072,7 +1072,7 @@ export default class Eval {
           }
         } else if (type === 'plugin' && typeof value === 'string') {
           const plugin = sql`json_extract(metadata, '$.pluginId')`;
-          const match = Object.hasOwn(PLUGIN_CATEGORIES, value)
+          const match = Object.keys(PLUGIN_CATEGORIES).includes(value)
             ? sql`(${plugin} = ${value} OR ${plugin} LIKE ${`${value}:%`})`
             : sql`${plugin} = ${value}`;
           if (operator === 'equals') {
