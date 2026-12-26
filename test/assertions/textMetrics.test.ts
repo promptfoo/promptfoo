@@ -352,11 +352,14 @@ describe('Levenshtein distance', () => {
     });
   });
 
-  it('rejects non-string references', async () => {
-    await expect(grade({ type: 'levenshtein', value: Infinity }, '123')).rejects.toThrow(
-      '"levenshtein" assertion type must have a string or finite number value',
-    );
-  });
+  it.each([{ value: Infinity }, { value: -Infinity }, { value: NaN }, { value: ['123'] }])(
+    'rejects a non-finite or non-scalar reference $value',
+    async ({ value }) => {
+      await expect(grade({ type: 'levenshtein', value }, '123')).rejects.toThrow(
+        '"levenshtein" assertion type must have a string or finite number value',
+      );
+    },
+  );
 });
 
 describe('word count', () => {
