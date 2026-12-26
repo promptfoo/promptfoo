@@ -280,7 +280,8 @@ async function logExampleInstructions(
   const cdCommand = `cd ${examplePath}`;
   const isRunnableFromRoot = await hasRootPromptfooConfig(examplePath);
 
-  if (exampleName.includes('redteam') || !isRunnableFromRoot) {
+  const requiresParser = ['config-pdf-variables', 'eval-sql-validation'].includes(exampleName);
+  if (requiresParser || exampleName.includes('redteam') || !isRunnableFromRoot) {
     if (readmeExists) {
       logger.info(`View the README file at ${chalk.bold(readmePath)} to get started!`);
     } else {
