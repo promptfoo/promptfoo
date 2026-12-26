@@ -11,6 +11,7 @@ import {
   loadGoogleTools,
   mergeParts,
   resolveGoogleConfigFileReference,
+  sanitizeSchemaForGemini,
 } from '../../../src/providers/google/util';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -632,4 +633,61 @@ it('appends streamed parts to the same accumulator without copying earlier chunk
   const accumulator: Part[] = [{ text: 'first' }];
   expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
   expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
+});
+
+describe('sanitizeSchemaForGemini local $ref', () => {
+  it('inlines $defs and definitions references in properties and items', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          address: { $ref: '#/$defs/Address' },
+          tags: { type: 'array', items: { $ref: '#/definitions/Tag' } },
+        },
+        required: ['address'],
+        $defs: {
+          Address: {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+          },
+        },
+        definitions: { Tag: { type: 'string', enum: ['a', 'b'] } },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        address: {
+          type: 'OBJECT',
+          properties: { city: { type: 'STRING' } },
+          required: ['city'],
+        },
+        tags: { type: 'ARRAY', items: { type: 'STRING', enum: ['a', 'b'] } },
+      },
+      required: ['address'],
+    });
+  });
+
+  it('lets sibling keys win and survives cyclic or missing refs', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        node: { $ref: '#/$defs/Node', description: 'root' },
+        missing: { $ref: '#/$defs/Nope', type: 'string' },
+      },
+      $defs: {
+        Node: {
+          type: 'object',
+          properties: { child: { $ref: '#/$defs/Node' } },
+        },
+      },
+    };
+    expect(sanitizeSchemaForGemini(schema)).toEqual({
+      type: 'OBJECT',
+      properties: {
+        node: { type: 'OBJECT', description: 'root', properties: { child: {} } },
+        missing: { type: 'STRING' },
+      },
+    });
+  });
 });

@@ -2421,13 +2421,52 @@ const JSON_SCHEMA_TYPE_MAP: Record<string, string> = {
  * - Removes unsupported properties (additionalProperties, $schema, default, title, etc.)
  * - Converts type values to uppercase (string → STRING, object → OBJECT)
  * - Recursively processes nested schemas in 'properties' and 'items'
+ * - Inlines local $ref targets ($defs/definitions), which Gemini cannot express
  *
  * @param schema - The JSON Schema object to sanitize
  * @returns A sanitized schema compatible with Gemini's function calling API
  */
-export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<string, any> {
+function resolveLocalSchemaRef(
+  ref: unknown,
+  rootSchema: Record<string, any>,
+): Record<string, any> | undefined {
+  if (typeof ref !== 'string' || !ref.startsWith('#/')) {
+    return undefined;
+  }
+  let node: any = rootSchema;
+  for (const part of ref.slice(2).split('/')) {
+    const key = decodeURIComponent(part).replaceAll('~1', '/').replaceAll('~0', '~');
+    if (!node || typeof node !== 'object' || !(key in node)) {
+      return undefined;
+    }
+    node = node[key];
+  }
+  return node && typeof node === 'object' && !Array.isArray(node) ? node : undefined;
+}
+
+export function sanitizeSchemaForGemini(
+  schema: Record<string, any>,
+  rootSchema: Record<string, any> = schema,
+  seenRefs: ReadonlySet<string> = new Set(),
+): Record<string, any> {
   if (!schema || typeof schema !== 'object') {
     return schema;
+  }
+
+  // Gemini's Schema subset cannot express $ref/$defs, so inline local
+  // references (e.g. MCP tool schemas pointing into $defs) instead of
+  // dropping the referenced property entirely. Sibling keys win over the
+  // referenced schema; unresolvable or cyclic refs fall back to siblings.
+  if (typeof schema.$ref === 'string') {
+    const { $ref, ...siblings } = schema;
+    const referenced = seenRefs.has($ref) ? undefined : resolveLocalSchemaRef($ref, rootSchema);
+    if (referenced) {
+      return sanitizeSchemaForGemini({ ...referenced, ...siblings }, rootSchema, new Set([
+        ...seenRefs,
+        $ref,
+      ]));
+    }
+    return sanitizeSchemaForGemini(siblings, rootSchema, seenRefs);
   }
 
   const result: Record<string, any> = {};
@@ -2451,14 +2490,22 @@ export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<str
       result[key] = {};
       for (const [propName, propSchema] of Object.entries(value)) {
         if (typeof propSchema === 'object' && propSchema !== null) {
-          result[key][propName] = sanitizeSchemaForGemini(propSchema as Record<string, any>);
+          result[key][propName] = sanitizeSchemaForGemini(
+            propSchema as Record<string, any>,
+            rootSchema,
+            seenRefs,
+          );
         } else {
           result[key][propName] = propSchema;
         }
       }
     } else if (key === 'items' && typeof value === 'object' && value !== null) {
       // Recursively sanitize array item schema
-      result[key] = sanitizeSchemaForGemini(value as Record<string, any>);
+      result[key] = sanitizeSchemaForGemini(
+        value as Record<string, any>,
+        rootSchema,
+        seenRefs,
+      );
     } else {
       // Pass through allowed primitive values (enum, required, maxItems, etc.)
       result[key] = value;
