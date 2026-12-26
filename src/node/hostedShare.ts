@@ -4,20 +4,28 @@ import { getEnvBool, getEnvString, isNonInteractive, parseEnvBool } from '../env
 import { cloudConfig } from '../globalConfig/cloud';
 import { readGlobalConfig } from '../globalConfig/globalConfig';
 import { HOSTED_ORIGIN } from '../globalConfig/hosted';
+import logger from '../logger';
 import { fetchWithProxy } from '../util/fetch/index';
 
 import type Eval from '../models/eval';
 
-// Cloud normally wins over an eval's sharing configuration. A saved hosted
-// login must never silently redirect a different project's upload.
-function hasCustomDestination(evaluation?: Eval): boolean {
-  const sharing = evaluation?.config.sharing;
-  // Saved evals can specify a destination outside the current process's environment.
-  const env: Record<string, string | undefined> | undefined = evaluation?.config.env;
+const PROJECT_MISMATCH =
+  'The authorized project differs from the selected project. Check your project in Promptfoo and retry.';
+
+export function boundShareTeam(evaluation?: Eval) {
+  const metadata = evaluation?.config?.metadata;
+  return metadata?.configId ? metadata.teamId : undefined;
+}
+
+// Neither a saved eval nor the current directory may silently redirect a hosted upload.
+function hasCustomDestination(config?: Eval['config']): boolean {
+  const sharing = config?.sharing;
+  const env: Record<string, string | undefined> | undefined = config?.env;
   const destinations = [
     env?.PROMPTFOO_REMOTE_API_BASE_URL,
     env?.PROMPTFOO_REMOTE_APP_BASE_URL,
     env?.PROMPTFOO_SHARING_APP_BASE_URL,
+    env?.PROMPTFOO_CLOUD_API_URL,
     getEnvString('PROMPTFOO_REMOTE_API_BASE_URL'),
     getEnvString('PROMPTFOO_REMOTE_APP_BASE_URL'),
     getEnvString('PROMPTFOO_SHARING_APP_BASE_URL'),
@@ -32,16 +40,10 @@ function hasCustomDestination(evaluation?: Eval): boolean {
   );
 }
 
-export function hostedShareConflict(evaluation?: Eval): string | undefined {
-  if (cloudConfig.hasHostedLogin() && hasCustomDestination(evaluation)) {
-    return 'The configured sharing destination conflicts with the saved Promptfoo login. Check your sharing settings or run promptfoo auth logout.';
-  }
-}
-
 const hostedIdentity = z.object({
   app: z.object({ url: z.literal(HOSTED_ORIGIN) }),
   // The hosted actor can omit its email. The project is authoritative.
-  user: z.object({ email: z.string() }),
+  user: z.object({ email: z.string().default('') }),
   organization: z.object({ id: z.string().min(1), name: z.string().nullish() }),
   tokenScope: z.object({
     type: z.literal('team-scoped'),
@@ -50,24 +52,14 @@ const hostedIdentity = z.object({
   }),
 });
 
-async function confirmDestination({
-  user,
-  organization,
-  tokenScope,
-}: z.infer<typeof hostedIdentity>) {
+function projectLabel({ user, organization, tokenScope }: z.infer<typeof hostedIdentity>) {
   // Treat display names as untrusted, including terminal escape and bidi characters.
   const label = [user.email, organization.name, tokenScope.teamName]
     .filter(Boolean)
     .join(' / ')
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
     .slice(0, 180);
-  const approved = await confirm({
-    message: `Save this login and share with ${label} (project ID ${tokenScope.teamId})? Confirm only if it matches your browser.`,
-    default: false,
-  });
-  if (!approved) {
-    throw new Error('Sharing cancelled. No login was saved.');
-  }
+  return `${label} (project ID ${tokenScope.teamId})`.trim();
 }
 
 async function checkLogin(token: string) {
@@ -90,86 +82,90 @@ async function checkLogin(token: string) {
   return result.data;
 }
 
-/** Only an explicit, interactive eval share may start a browser sign-in. */
-export async function ensureShareLogin(
-  evaluation: Eval,
-  sharingEnabled: boolean,
-  onStatus: (message: string) => void,
-): Promise<boolean> {
-  if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
-    throw new Error('Sharing is disabled by PROMPTFOO_DISABLE_SHARING.');
+async function verifyOrRenew(existing: string | undefined, canPrompt: boolean) {
+  const current = existing ? await checkLogin(existing) : null;
+  if (current) {
+    return { identity: current };
   }
-  const conflict = hostedShareConflict(evaluation);
-  if (conflict) {
-    throw new Error(conflict);
+  if (!canPrompt) {
+    throw new Error('Promptfoo login expired. Sign in again before sharing.');
   }
-  if (
-    isNonInteractive() ||
-    process.env.PROMPTFOO_API_KEY ||
-    cloudConfig.getAuthHeaderName().toLowerCase() !== 'authorization'
-  ) {
-    return sharingEnabled;
-  }
-
-  const { cloud: saved, account } = readGlobalConfig();
-  const host = saved?.apiHost || process.env.PROMPTFOO_CLOUD_API_URL;
-  if (host && host.replace(/\/+$/, '') !== HOSTED_ORIGIN) {
-    return sharingEnabled;
-  }
-  if (saved?.apiKey) {
-    if (!cloudConfig.hasHostedLogin()) {
-      return sharingEnabled;
-    }
-  } else if (
-    sharingEnabled ||
-    hasCustomDestination(evaluation) ||
-    (saved?.appUrl && saved.appUrl !== HOSTED_ORIGIN) ||
-    (typeof evaluation.config.sharing === 'object' && evaluation.config.sharing?.appBaseUrl)
-  ) {
-    // A self-hosted or custom destination must never be redirected to hosted Cloud.
-    return sharingEnabled;
-  }
-
-  let token = saved?.apiKey;
-  let identity = token ? await checkLogin(token) : null;
+  const { requestShareLogin } = await import('./shareBrowser');
+  const newToken = await requestShareLogin();
+  const identity = await checkLogin(newToken);
   if (!identity) {
-    const { requestShareLogin } = await import('./shareBrowser');
-    token = await requestShareLogin(onStatus);
-    identity = await checkLogin(token);
-    if (!identity) {
-      throw new Error('The browser credential was rejected. Sign in again.');
-    }
+    throw new Error('The browser credential was rejected. Sign in again.');
+  }
+  return { identity, newToken };
+}
+
+/** Always verify the effective hosted credential. Only an interactive share may renew it. */
+export async function ensureShareLogin(
+  evaluation?: Eval,
+  currentConfig?: Eval['config'],
+  allowBrowser = false,
+): Promise<string | undefined> {
+  const existing = cloudConfig.getApiKey();
+  const canPrompt =
+    allowBrowser &&
+    !isNonInteractive() &&
+    !process.env.PROMPTFOO_API_KEY &&
+    cloudConfig.getAuthHeaderName().toLowerCase() === 'authorization';
+  if ((existing && !cloudConfig.hasHostedLogin()) || (!existing && !canPrompt)) {
+    return;
   }
 
-  const { organization, tokenScope, user } = identity;
-  const previousOrg = saved?.currentOrganizationId;
-  const previousTeam = cloudConfig.getCurrentTeamId(previousOrg);
-  const metadata = evaluation.config.metadata;
-  if (
-    (metadata?.configId && metadata.teamId && metadata.teamId !== tokenScope.teamId) ||
-    (saved?.apiKey &&
-      ((previousOrg && organization.id !== previousOrg) ||
-        (previousTeam && tokenScope.teamId !== previousTeam)))
-  ) {
+  if (process.env.PROMPTFOO_API_KEY && process.env.PROMPTFOO_API_KEY !== existing) {
     throw new Error(
-      'The authorized project differs from the selected project. Check your project in Promptfoo and retry.',
+      'PROMPTFOO_API_KEY conflicts with the saved Promptfoo login. Unset the key or run promptfoo auth logout.',
     );
+  }
+  const { cloud: saved, account } = readGlobalConfig();
+  if (
+    hasCustomDestination(evaluation?.config) ||
+    (currentConfig && hasCustomDestination(currentConfig)) ||
+    (saved?.apiHost && cloudConfig.getApiHost() !== HOSTED_ORIGIN) ||
+    (saved?.appUrl && saved.appUrl.replace(/\/+$/, '') !== HOSTED_ORIGIN)
+  ) {
+    if (existing) {
+      throw new Error(
+        'The configured sharing destination conflicts with the saved Promptfoo login. Check your sharing settings or run promptfoo auth logout.',
+      );
+    }
+    return;
   }
 
-  if (token && token !== saved?.apiKey) {
-    // A local process can forge HTTP headers. Confirm a new destination before
-    // granting it access to eval data, even if the credential is valid.
-    if (!saved?.apiKey || !previousOrg || !previousTeam || account?.email !== user.email) {
-      await confirmDestination(identity);
-    }
-    cloudConfig.saveBrowserLogin(
-      HOSTED_ORIGIN,
-      token,
-      user.email,
-      organization.id,
-      tokenScope.teamId,
-    );
-    onStatus('Promptfoo sign-in complete.');
+  const previousOrg = existing && cloudConfig.getCurrentOrganizationId();
+  const previousTeam = existing && cloudConfig.getCurrentTeamId(previousOrg);
+  const team = boundShareTeam(evaluation);
+  if (team && previousTeam && team !== previousTeam) {
+    throw new Error(PROJECT_MISMATCH);
   }
-  return true;
+
+  const { identity, newToken } = await verifyOrRenew(existing, canPrompt);
+  const { organization, tokenScope, user } = identity;
+  if (
+    (team && team !== tokenScope.teamId) ||
+    (previousOrg && organization.id !== previousOrg) ||
+    (previousTeam && tokenScope.teamId !== previousTeam)
+  ) {
+    throw new Error(PROJECT_MISMATCH);
+  }
+
+  const project = projectLabel(identity);
+  if (newToken) {
+    // A local process can forge HTTP headers. Confirm each new destination in the terminal.
+    if (!previousOrg || !previousTeam || account?.email !== user.email) {
+      const approved = await confirm({
+        message: `Save this login and share with ${project}? Confirm only if it matches your browser.`,
+        default: false,
+      });
+      if (!approved) {
+        throw new Error('Sharing cancelled. No login was saved.');
+      }
+    }
+    cloudConfig.saveBrowserLogin(newToken, user.email, organization.id, tokenScope.teamId);
+    logger.info('Promptfoo sign-in complete.');
+  }
+  return project;
 }

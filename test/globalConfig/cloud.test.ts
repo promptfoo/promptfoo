@@ -154,6 +154,15 @@ describe('CloudConfig', () => {
     },
   );
 
+  it('keeps manual hosted logins opted out of automatic uploads unless already enabled', async () => {
+    const host = 'https://promptfoo.openai.com';
+    await cloudConfig.validateAndSetApiToken('sk-promptfoo-cli-synthetic', host);
+    expect(cloudConfig.getSharing()).toBe(false);
+    cloudConfig.setSharing(true);
+    await cloudConfig.validateAndSetApiToken('sk-promptfoo-cli-renewed', host);
+    expect(cloudConfig.getSharing()).toBe(true);
+  });
+
   it.each([true, false])(
     'preserves public sharing preference %s when the license field is omitted',
     async (previous) => {

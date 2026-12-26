@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import semver from 'semver';
 import { z } from 'zod';
-import { getEnvBool, isCI } from '../envars';
+import { isCI } from '../envars';
 import { getAuthor } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
@@ -20,6 +20,7 @@ import { getHuggingFaceMetadata, isHuggingFaceModel } from '../util/huggingfaceM
 import { getModelAuditDelegationEnv, parseModelAuditArgs } from '../util/modelAuditCliParser';
 import { checkModelAuditInstalled } from '../util/modelAuditInstall';
 import { getModelAuditVerdict, parseCompleteModelAuditResults } from '../util/modelAuditResults';
+import { shouldShareResults } from '../util/sharing';
 import type { Command } from 'commander';
 
 import type { ModelAuditIssue, ModelAuditScanResults } from '../types/modelAudit';
@@ -627,21 +628,12 @@ async function processJsonResults(
     revisionInfo,
   );
 
-  // Determine if we should share (matches eval command behavior)
-  const hasExplicitDisable =
-    options.share === false || options.noShare === true || getEnvBool('PROMPTFOO_DISABLE_SHARING');
-
-  let wantsToShare: boolean;
-  if (hasExplicitDisable) {
-    wantsToShare = false;
-  } else if (options.share === true) {
-    wantsToShare = true;
-  } else {
-    // An interactive eval share must not opt unrelated model scans into uploading.
-    wantsToShare =
-      cloudConfig.isEnabled() &&
-      (!cloudConfig.hasHostedLogin() || cloudConfig.getSharing() !== false);
-  }
+  const wantsToShare = shouldShareResults({
+    cliShare: options.share,
+    cliNoShare: options.noShare,
+    // Keep legacy scan defaults. Hosted project logins honor the eval sharing preference.
+    configShare: cloudConfig.hasHostedLogin() ? undefined : cloudConfig.isEnabled(),
+  });
 
   // Check if sharing is actually possible (cloud enabled or custom share URL configured)
   const canShare = isModelAuditSharingEnabled();

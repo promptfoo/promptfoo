@@ -428,13 +428,7 @@ it('auth logout clears the credentials and email, then reports an absent session
 
 describe('auth whoami', () => {
   it('recognizes a signed hosted user without an email', async () => {
-    cloudConfig.saveBrowserLogin(
-      'https://promptfoo.openai.com',
-      'sk-promptfoo-cli-synthetic',
-      '',
-      'org',
-      'team',
-    );
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'team');
     vi.mocked(fetch).mockResolvedValueOnce(
       Response.json({
         ...identity,

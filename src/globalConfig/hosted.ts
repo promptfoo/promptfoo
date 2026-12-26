@@ -2,5 +2,5 @@
 export const HOSTED_ORIGIN = 'https://promptfoo.openai.com';
 
 export function isHostedOrigin(url: string) {
-  return URL.canParse(url) && new URL(url).origin === HOSTED_ORIGIN;
+  return URL.parse(url)?.origin === HOSTED_ORIGIN;
 }

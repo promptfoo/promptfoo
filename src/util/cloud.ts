@@ -681,6 +681,28 @@ function convertErrorsToReadableMessage(
   return errors.map((error) => `${error.type} ${error.id}: ${error.message}`).join(', ');
 }
 
+// Hosted sign-in also enables permission checks during unshared evals. Send
+// only the identifiers needed to authorize a provider or its linked target.
+function hostedPermissionConfig({ providers, metadata, redteam }: Partial<UnifiedConfig>) {
+  return {
+    providers: (Array.isArray(providers) ? providers : [providers]).map((entry) => {
+      const ref = normalizeProviderRef(entry);
+      if (ref.kind !== 'options' && ref.kind !== 'map') {
+        return ref.id;
+      }
+      const linkedTargetId = ref.loadOptions.config?.linkedTargetId;
+      return {
+        id: ref.loadProviderPath,
+        label: ref.label,
+        config: typeof linkedTargetId === 'string' ? { linkedTargetId } : undefined,
+      };
+    }),
+    prompts: [], // Required by the server's UnifiedConfig schema.
+    metadata: metadata && { configId: metadata.configId, teamId: metadata.teamId },
+    redteam: redteam ? {} : undefined,
+  };
+}
+
 /**
  * Validates that the current user has necessary permissions for the given configuration.
  * Checks with PromptFoo Cloud to ensure providers and other resources can be accessed.
@@ -718,7 +740,7 @@ export async function checkCloudPermissions(config: Partial<UnifiedConfig>): Pro
     }
 
     const response = await makeRequest('permissions/check', 'POST', {
-      config: minimalConfig,
+      config: cloudConfig.hasHostedLogin() ? hostedPermissionConfig(config) : minimalConfig,
     });
 
     if (!response.ok) {
