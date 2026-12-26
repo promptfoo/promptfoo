@@ -114,7 +114,7 @@ Configuration options:
 
 ## Model Support
 
-TrueFoundry supports models from multiple providers. Use the format `provider-account/model-name`:
+Select a `provider-account/model-name` enabled on your TrueFoundry gateway. The account names below are examples.
 
 ### OpenAI Models
 
@@ -138,22 +138,6 @@ providers:
     config:
       omitDefaults: true
   - truefoundry:anthropic-main/claude-haiku-4-5
-```
-
-### Google Gemini Models
-
-```yaml
-providers:
-  - truefoundry:vertex-ai-main/gemini-3.8-flash
-  - truefoundry:vertex-ai-main/gemini-3.5-flash-lite
-```
-
-### Other Providers
-
-```yaml
-providers:
-  - truefoundry:groq-main/openai/gpt-oss-120b
-  - truefoundry:mistral-main/mistral-large-latest
 ```
 
 ## Embeddings

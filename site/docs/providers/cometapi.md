@@ -20,6 +20,8 @@ You can obtain an API key from the [CometAPI console](https://www.cometapi.com/c
 
 You can also supply `config.apiKey` or select a credential variable with `config.apiKeyEnvar`. CometAPI does not fall back to `OPENAI_API_KEY` by default; set `apiKeyEnvar: OPENAI_API_KEY` to use that variable explicitly.
 
+To use a trusted proxy, set `config.apiBaseUrl` and select the proxy's credential. The configured URL receives your prompts and the selected key.
+
 ## Configuration
 
 The provider uses the following syntax:
