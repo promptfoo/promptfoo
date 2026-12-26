@@ -320,6 +320,7 @@ const sidebars = {
     ]),
     category('Enterprise', [
       doc('enterprise/index'),
+      doc('enterprise/on-prem'),
       doc('enterprise/authentication'),
       doc('enterprise/sso'),
       doc('enterprise/service-accounts'),
