@@ -1,9 +1,7 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import LinkedInIcon from '@mui/icons-material/LinkedIn';
 import Avatar from '@mui/material/Avatar';
 import Box from '@mui/material/Box';
@@ -14,37 +12,27 @@ import IconButton from '@mui/material/IconButton';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import Typography from '@mui/material/Typography';
 import Layout from '@theme/Layout';
+import PageMetadata from '../components/PageMetadata';
 import { SITE_CONSTANTS } from '../constants';
 
 const AboutPageContent = () => {
   const { colorMode } = useColorMode();
 
   const theme = React.useMemo(
-    () =>
-      createTheme({
-        palette: {
-          mode: colorMode === 'dark' ? 'dark' : 'light',
-        },
-      }),
+    () => createTheme({ palette: { mode: colorMode === 'dark' ? 'dark' : 'light' } }),
     [colorMode],
   );
 
   return (
     <ThemeProvider theme={theme}>
       <Container maxWidth="lg">
-        <Box
-          sx={{
-            py: 8,
-          }}
-        >
+        <Box sx={{ py: 8 }}>
           <Typography
             variant="h2"
             component="h2"
             align="center"
             gutterBottom
-            sx={{
-              fontWeight: 'bold',
-            }}
+            sx={{ fontWeight: 'bold' }}
           >
             Securing the Future of AI
           </Typography>
@@ -52,30 +40,16 @@ const AboutPageContent = () => {
             variant="h5"
             component="h2"
             align="center"
-            sx={{
-              color: 'text.secondary',
-              mb: 2,
-            }}
+            sx={{ color: 'text.secondary', mb: 2 }}
           >
             Promptfoo helps developers and enterprises build secure, reliable AI applications.
           </Typography>
         </Box>
 
-        <Box
-          sx={{
-            mb: 8,
-          }}
-        >
+        <Box sx={{ mb: 8 }}>
           <Grid container spacing={4}>
             <Grid size={{ xs: 12, md: 6 }}>
-              <Typography
-                variant="h4"
-                component="h3"
-                gutterBottom
-                sx={{
-                  fontWeight: 'medium',
-                }}
-              >
+              <Typography variant="h4" component="h3" gutterBottom sx={{ fontWeight: 'medium' }}>
                 About Us
               </Typography>
               <Typography variant="body1" component="p" sx={{ mb: 2 }}>
@@ -110,29 +84,16 @@ const AboutPageContent = () => {
 
         <Divider sx={{ my: 8 }} />
 
-        <Box
-          sx={{
-            mb: 8,
-          }}
-        >
+        <Box sx={{ mb: 8 }}>
           <Typography
             variant="h4"
             component="h3"
             align="center"
-            sx={{
-              mb: 8,
-              fontWeight: 'medium',
-            }}
+            sx={{ mb: 8, fontWeight: 'medium' }}
           >
             Our founders
           </Typography>
-          <Grid
-            container
-            spacing={4}
-            sx={{
-              justifyContent: 'center',
-            }}
-          >
+          <Grid container spacing={4} sx={{ justifyContent: 'center' }}>
             {[
               {
                 name: 'Ian Webster',
@@ -150,11 +111,7 @@ const AboutPageContent = () => {
               },
             ].map((leader) => (
               <Grid size={{ xs: 12, sm: 6, md: 4 }} key={leader.name}>
-                <Box
-                  sx={{
-                    textAlign: 'center',
-                  }}
-                >
+                <Box sx={{ textAlign: 'center' }}>
                   <Avatar
                     alt={leader.name}
                     src={leader.image}
@@ -169,13 +126,7 @@ const AboutPageContent = () => {
                       mb: 1,
                     }}
                   >
-                    <Typography
-                      variant="h6"
-                      component="h4"
-                      sx={{
-                        fontWeight: 'medium',
-                      }}
-                    >
+                    <Typography variant="h6" component="h4" sx={{ fontWeight: 'medium' }}>
                       {leader.name}
                     </Typography>
                     {leader.linkedin && (
@@ -196,9 +147,7 @@ const AboutPageContent = () => {
                     variant="subtitle1"
                     component="p"
                     gutterBottom
-                    sx={{
-                      color: 'text.secondary',
-                    }}
+                    sx={{ color: 'text.secondary' }}
                   >
                     {leader.title}
                   </Typography>
@@ -211,40 +160,20 @@ const AboutPageContent = () => {
 
         <Divider sx={{ my: 8 }} />
 
-        <Box
-          sx={{
-            mb: 8,
-          }}
-        >
+        <Box sx={{ mb: 8 }}>
           <Typography
             variant="h4"
             component="h3"
             align="center"
-            sx={{
-              fontWeight: 'medium',
-              mb: 4,
-            }}
+            sx={{ fontWeight: 'medium', mb: 4 }}
           >
             Early Supporters
           </Typography>
-          <Typography
-            variant="body1"
-            component="p"
-            align="center"
-            sx={{
-              mb: 8,
-            }}
-          >
+          <Typography variant="body1" component="p" align="center" sx={{ mb: 8 }}>
             We're grateful to the investors and operators who backed Promptfoo early and helped us
             build open-source, application-focused AI security.
           </Typography>
-          <Grid
-            container
-            spacing={4}
-            sx={{
-              justifyContent: 'center',
-            }}
-          >
+          <Grid container spacing={4} sx={{ justifyContent: 'center' }}>
             {[
               {
                 name: 'Ganesh Bell',
@@ -261,11 +190,7 @@ const AboutPageContent = () => {
                 image: '/img/team/joel.jpeg',
                 description: 'Investment Partner, Andreessen Horowitz\nCISO, Box',
               },
-              {
-                name: 'Tobi Lutke',
-                image: '/img/team/tobi.jpeg',
-                description: 'CEO, Shopify',
-              },
+              { name: 'Tobi Lutke', image: '/img/team/tobi.jpeg', description: 'CEO, Shopify' },
               {
                 name: 'Stanislav Vishnevskiy',
                 image: '/img/team/stan.jpeg',
@@ -283,11 +208,7 @@ const AboutPageContent = () => {
               },
             ].map((investor) => (
               <Grid size={{ xs: 12, sm: 6, md: 4 }} key={investor.name}>
-                <Box
-                  sx={{
-                    textAlign: 'center',
-                  }}
-                >
+                <Box sx={{ textAlign: 'center' }}>
                   <Avatar
                     alt={investor.name}
                     src={investor.image}
@@ -297,18 +218,13 @@ const AboutPageContent = () => {
                     variant="h6"
                     component="h4"
                     gutterBottom
-                    sx={{
-                      fontWeight: 'medium',
-                    }}
+                    sx={{ fontWeight: 'medium' }}
                   >
                     {investor.name}
                   </Typography>
                   <Typography
                     variant="body2"
-                    sx={{
-                      color: 'text.secondary',
-                      whiteSpace: 'pre-line',
-                    }}
+                    sx={{ color: 'text.secondary', whiteSpace: 'pre-line' }}
                   >
                     {investor.description}
                   </Typography>
@@ -320,19 +236,13 @@ const AboutPageContent = () => {
 
         <Divider sx={{ my: 8 }} />
 
-        <Box
-          sx={{
-            mb: 8,
-          }}
-        >
+        <Box sx={{ mb: 8 }}>
           <Typography
             variant="h4"
             component="h3"
             align="center"
             gutterBottom
-            sx={{
-              fontWeight: 'medium',
-            }}
+            sx={{ fontWeight: 'medium' }}
           >
             An Incredible Open Source Community
           </Typography>
@@ -340,13 +250,7 @@ const AboutPageContent = () => {
             Promptfoo is proud to be supported by a vibrant community of over{' '}
             {SITE_CONSTANTS.CONTRIBUTOR_COUNT} open source contributors.
           </Typography>
-          <Box
-            sx={{
-              display: 'flex',
-              justifyContent: 'center',
-              mt: 4,
-            }}
-          >
+          <Box sx={{ display: 'flex', justifyContent: 'center', mt: 4 }}>
             <a href="https://github.com/promptfoo/promptfoo/graphs/contributors">
               <img
                 src="https://contrib.rocks/image?repo=promptfoo/promptfoo"
@@ -356,20 +260,8 @@ const AboutPageContent = () => {
           </Box>
         </Box>
 
-        <Box
-          sx={{
-            textAlign: 'center',
-            mb: 8,
-          }}
-        >
-          <Typography
-            variant="h4"
-            component="h3"
-            gutterBottom
-            sx={{
-              fontWeight: 'medium',
-            }}
-          >
+        <Box sx={{ textAlign: 'center', mb: 8 }}>
+          <Typography variant="h4" component="h3" gutterBottom sx={{ fontWeight: 'medium' }}>
             Ready to Secure Your AI Applications?
           </Typography>
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
@@ -385,34 +277,16 @@ const AboutPageContent = () => {
 };
 
 const AboutPage = () => {
-  const { siteConfig } = useDocusaurusContext();
-  const siteUrl = siteConfig.url;
+  const description =
+    "Learn about Promptfoo's mission to secure AI applications and our team of industry veterans.";
 
   return (
-    <Layout
-      title="About Promptfoo | AI Security Experts"
-      description="Learn about Promptfoo's mission to secure AI applications and our team of industry veterans."
-    >
-      <Head>
-        <meta property="og:title" content="About Promptfoo - Securing the Future of AI" />
-        <meta
-          property="og:description"
-          content="Learn about Promptfoo's mission to secure AI applications and our team of industry veterans."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/about-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/about`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="About Promptfoo - Securing the Future of AI" />
-        <meta
-          name="twitter:description"
-          content="Learn about Promptfoo's mission to secure AI applications and our team of industry veterans."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/about-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/about`} />
-      </Head>
+    <Layout title="About Promptfoo | AI Security Experts" description={description}>
+      <PageMetadata
+        slug="about"
+        title="About Promptfoo - Securing the Future of AI"
+        description={description}
+      />
       <AboutPageContent />
     </Layout>
   );
