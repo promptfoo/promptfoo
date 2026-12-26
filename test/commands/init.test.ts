@@ -229,6 +229,13 @@ it('uses a selected catalog name literally and resets refs after a failed legacy
   ]);
 });
 
+it('points Vercel users to the SDK installation instructions', async () => {
+  directory('integration-vercel/ai-gateway', [config, 'README.md']);
+  await run('vercel-ai-gateway');
+  expect(logs('info')).toContain('README.md');
+  expect(logs('info')).not.toContain('promptfoo eval');
+});
+
 it('reports a post-download instruction failure without offering another download', async () => {
   directory('config-js', [config]);
   const failure = new Error('Cannot display instructions');
@@ -266,6 +273,16 @@ it.each([
   }
   expect(info).not.toContain('\u0008');
 });
+
+it.each(['config-pdf-variables', 'eval-sql-validation'])(
+  'points to the parser setup in the README for %s',
+  async (name) => {
+    directory(name, [config, 'README.md']);
+    await run(name);
+    expect(logs('info')).toContain(path.join(name, 'README.md'));
+    expect(logs('info')).not.toContain('promptfoo eval');
+  },
+);
 
 it('reports both failed refs and offers alternatives after declining to retry a malformed escape', async () => {
   vi.mocked(confirm).mockResolvedValueOnce(false);

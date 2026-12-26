@@ -1714,6 +1714,20 @@ async function main(): Promise<void> {
         ),
       );
     }
+    for (const [parser, version] of Object.entries({
+      'pdf-parse': '^2.4.5',
+      'node-sql-parser': '^5.4.0',
+    })) {
+      await timeAsyncPhase(`check optional ${parser}`, () =>
+        runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+          name: parser,
+          package: parser,
+          version,
+          script: 'optional-parsers.cjs',
+          env: { PARSER: parser, PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
+        }),
+      );
+    }
     await timeAsyncPhase('check optional JKS support', () =>
       runOptionalJksChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default'),
     );
@@ -1732,6 +1746,15 @@ async function main(): Promise<void> {
         consumerNpmEnv,
         values.profile === 'default',
       ),
+    );
+    await timeAsyncPhase('check optional Vercel SDK', () =>
+      runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+        name: 'Vercel AI',
+        package: 'ai',
+        version: '^6.0.286',
+        script: 'optional-vercel.mjs',
+        env: { PROMPTFOO_CACHE_ENABLED: 'false' },
+      }),
     );
     await timeAsyncPhase('check optional Slack SDK', () =>
       runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {

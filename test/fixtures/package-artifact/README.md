@@ -18,6 +18,11 @@ and web assets. Evaluations cover success, assertion failure, and provider error
 with caching disabled and isolated configuration paths. CommonJS also checks
 writable exports and Zod constructor identity.
 
+Both profiles check ordinary evaluations and actionable PDF/SQL installation errors
+through ESM and CommonJS with each parser absent or incompatible. The default
+profile also installs supported parsers and exercises a local
+PDF file variable plus SQL table allowlisting through the public evaluation API.
+
 Both profiles check that `jks-js` and `node-forge` are absent from the default
 consumer, ordinary HTTP and PEM signing/mutual TLS still work, and JKS signing
 reports how to install the optional package. The default profile then installs real
@@ -51,6 +56,9 @@ Both profiles check WatsonX with neither SDK, each SDK individually missing, and
 each SDK incompatible, in ESM and CommonJS. The default profile installs both SDKs
 and exercises real text/chat requests against a local bearer-token server, plus
 IAM authenticator construction without external token requests.
+
+Both profiles check missing and incompatible Vercel AI SDKs in ESM and CommonJS.
+The default profile runs the real SDK with a stubbed gateway response.
 
 Both profiles verify that Claude Agent and Codex SDKs are absent by default, in
 ESM and CommonJS. The default profile installs incompatible and supported real
