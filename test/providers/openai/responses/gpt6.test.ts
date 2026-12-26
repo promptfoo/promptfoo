@@ -650,6 +650,12 @@ describe('Responses token prices by platform', () => {
       'bedrock-runtime.us-east-1.amazonaws.com',
       undefined,
     ],
+    [
+      'arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.openai.gpt-6.2-sol',
+      'bedrock-runtime.us-east-1.amazonaws.com',
+      undefined,
+    ],
+    ['us.openai.gpt-6.2-sol', 'bedrock-runtime.eu-west-1.amazonaws.com', undefined],
     ['in.openai.gpt-5.6-terra', 'bedrock-runtime.ap-south-1.amazonaws.com', 0.0154],
     ['in.openai.gpt-5.6-luna', 'bedrock-runtime.ap-south-2.amazonaws.com', 0.00154],
     [

@@ -9,9 +9,7 @@ import {
   isClaudeSonnet5Model,
   isClaudeSonnet55Model,
 } from '../anthropic/util';
-import { calculateOpenAIUsageCost } from '../openai/billing';
-import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { isBedrockGptProfileRegion } from './openaiModels';
+import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
@@ -542,18 +540,11 @@ export function calculateBedrockCost(
   }
 
   const normalizedModelId = modelId.toLowerCase();
-  // GPT-6, GPT-5.6 Sol and Daybreak 5.6 profiles share Runtime billing with the HTTP adapters.
-  const gptProfile =
-    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-6(?:\.\d+)?-[a-z]+|gpt-5\.6-(?:sol|cyber)|gpt-daybreak-blue-5\.6-sol)$/.exec(
-      normalizedModelId,
-    );
+  const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
   if (gptProfile) {
-    const [, arnRegion, profile, model] = gptProfile;
-    const sourceRegion = region ?? arnRegion;
+    const { scope: profile, model, region: sourceRegion } = gptProfile;
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
-      (arnRegion && region && arnRegion !== region) ||
-      !isBedrockGptProfileRegion(profile, sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
         (count) => !Number.isSafeInteger(count) || count < 0,
       ) ||
@@ -580,35 +571,6 @@ export function calculateBedrockCost(
         bedrockProfile: profile,
         serviceTier: serviceTier?.type,
       },
-    );
-  }
-  const govCloudProfile =
-    /^(?:arn:aws-us-gov:bedrock:us-gov-(?:east|west)-1:\d{12}:inference-profile\/)?us-gov\.openai\.(gpt-5\.6-(?:terra|luna|cyber))$/.exec(
-      normalizedModelId,
-    );
-  if (govCloudProfile) {
-    if (
-      (region && !/^us-gov-(?:east|west)-1$/.test(region)) ||
-      (serviceTier?.type && serviceTier.type !== 'default') ||
-      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      ) ||
-      cacheWrite1hTokens !== 0
-    ) {
-      return undefined;
-    }
-    const rates = getBedrockGovCloudTextRates(
-      govCloudProfile[1],
-      promptTokens + cacheReadTokens + cacheWriteTokens,
-    );
-    if (!rates) {
-      return undefined;
-    }
-    return (
-      promptTokens * rates.input +
-      cacheReadTokens * rates.cachedInput +
-      cacheWriteTokens * rates.cacheWriteInput +
-      completionTokens * rates.output
     );
   }
   const isGlobalEndpoint =

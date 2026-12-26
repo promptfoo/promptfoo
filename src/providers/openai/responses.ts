@@ -1021,17 +1021,19 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       (data as { service_tier?: string | null }).service_tier ?? config.service_tier;
     const modelName = this.getBillingModelName(config);
     const unprefixedModelName = normalizeOpenAiBillingModelName(modelName);
-    const bedrockEndpoint = this.getBedrockEndpoint();
-    const isBedrock = this.getGenAISystem() === 'bedrock' || bedrockEndpoint !== undefined;
+    const endpoint = this.getBedrockEndpoint();
+    const isBedrock = this.getGenAISystem() === 'bedrock' || endpoint !== null;
     const runtimeProfile =
-      bedrockEndpoint === 'runtime' ? getBedrockGptInferenceProfile(unprefixedModelName) : null;
+      endpoint?.service === 'runtime'
+        ? getBedrockGptInferenceProfile(unprefixedModelName, endpoint.region)
+        : null;
     const billingModelName =
       runtimeProfile?.model ??
-      (isBedrock && bedrockEndpoint !== 'runtime'
+      (isBedrock && endpoint?.service !== 'runtime'
         ? unprefixedModelName.replace(/^openai\./, '')
         : unprefixedModelName);
     const regionalProcessing =
-      bedrockEndpoint === 'runtime'
+      endpoint?.service === 'runtime'
         ? Boolean(runtimeProfile && runtimeProfile.scope !== 'global')
         : isBedrock || this.modelName.startsWith('openai.');
     const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
@@ -1075,12 +1077,12 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     };
   }
 
-  private getBedrockEndpoint(): 'mantle' | 'runtime' | undefined {
-    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname)?.service;
+  private getBedrockEndpoint() {
+    return getBedrockBillingEndpoint(URL.parse(this.getApiUrl())?.hostname);
   }
 
   private supportsPersistedGpt6EffortUpdates(): boolean {
-    return this.getGenAISystem() !== 'bedrock' && this.getBedrockEndpoint() === undefined;
+    return this.getGenAISystem() !== 'bedrock' && this.getBedrockEndpoint() === null;
   }
 
   private getPolicyResponse(

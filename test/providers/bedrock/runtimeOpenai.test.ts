@@ -543,6 +543,11 @@ describe.each([
       0.0376475,
     ],
     ['us-gov.openai.gpt-5.4', 'us-gov-east-1', undefined],
+    [
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+      'us-gov-west-1',
+      undefined,
+    ],
   ] as const)(
     'preserves the Runtime profile %s and prices only published routes',
     async (model, region, expected) => {

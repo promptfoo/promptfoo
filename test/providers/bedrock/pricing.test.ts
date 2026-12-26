@@ -123,7 +123,7 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
         expectedInput + (1000 * output) / 1e6,
         10,
       );
-      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-west-1')).toBeCloseTo(
+      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-east-1')).toBeCloseTo(
         2 * (expectedInput + input / 1e6) + (1500 * output) / 1e6,
         10,
       );
@@ -260,6 +260,10 @@ describe('Bedrock Converse Daybreak 5.6 profiles', () => {
   );
 
   it('uses long-context rates only for Blue and rejects mismatched regions', () => {
+    const arn =
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber';
+    expect(calculateBedrockCost(arn, 100, 100, 0, 0, 'us-gov-west-1')).toBeUndefined();
+    expect(calculateBedrockCost(arn, 100, 100)).toBeCloseTo(0.0118125, 12);
     const cyber = 'us.openai.gpt-5.6-cyber';
     expect(calculateBedrockCost(cyber, 272_000, 100, 1, 0, 'us-east-1')).toBeUndefined();
     expect(calculateBedrockCost(cyber, 100, 100, 0, 0, 'us-gov-east-1')).toBeUndefined();
