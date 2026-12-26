@@ -15,6 +15,70 @@ describe.each([
   { service: 'AI Studio', Provider: AIStudioChatProvider },
   { service: 'Vertex Express', Provider: VertexChatProvider },
 ])('$service MCP tools', ({ Provider }) => {
+  it('sends shared MCP definitions as sanitized parameters for each use', async () => {
+    const tools = ['$defs', 'definitions'].map((key, index) => {
+      const address = { $ref: `#/${key}/Address` };
+      return {
+        name: `route_${index}`,
+        description: 'Find a route',
+        inputSchema: {
+          type: 'object' as const,
+          properties: {
+            from: address,
+            to: { ...address, description: 'Destination' },
+            stops: { type: 'array', items: address },
+          },
+          required: ['from', 'to'],
+          [key]: {
+            Address: {
+              type: 'object',
+              properties: { city: { type: 'string', default: 'Rome' } },
+              required: ['city'],
+              additionalProperties: false,
+            },
+          },
+        },
+      };
+    });
+    configure.mockImplementation((server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+    });
+    http.mockResolvedValueOnce(
+      Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }),
+    );
+    const provider = new Provider('gemini-2.5-pro', {
+      config: { apiKey: 'key', expressMode: true, mcp: { enabled: true, servers } },
+    });
+    try {
+      expect(await withCacheEnabled(false, () => provider.callApi('test'))).toMatchObject({
+        output: 'ok',
+      });
+      const body = await http.mock.calls[0][0].json();
+      const address = {
+        type: 'OBJECT',
+        properties: { city: { type: 'STRING' } },
+        required: ['city'],
+      };
+      expect(body.tools[0].functionDeclarations).toEqual(
+        tools.map(({ name, description }) => ({
+          name,
+          description,
+          parameters: {
+            type: 'OBJECT',
+            properties: {
+              from: address,
+              to: { ...address, description: 'Destination' },
+              stops: { type: 'ARRAY', items: address },
+            },
+            required: ['from', 'to'],
+          },
+        })),
+      );
+    } finally {
+      await provider.cleanup();
+    }
+  });
+
   it('omits the tools field when the MCP server exposes no tools', async () => {
     configure.mockImplementation((server) => {
       server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [] }));
