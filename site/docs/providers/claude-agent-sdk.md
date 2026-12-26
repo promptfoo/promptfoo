@@ -422,6 +422,8 @@ For detailed MCP configuration, see [Claude Code MCP documentation](https://docs
 
 By default, the Claude Agent SDK provider does not look for settings files, CLAUDE.md, or slash commands. You can enable this by specifying `setting_sources`:
 
+Enable `project` or `local` only in directories you trust: settings in or above the working directory can run hook commands without another permission prompt. Keep `setting_sources: []` for untrusted directories. This disables settings discovery; configured tools can still run.
+
 ```yaml
 providers:
   - id: anthropic:claude-agent-sdk

@@ -147,7 +147,7 @@
     },
     "@docusaurus/core": {
       "tinypool": "^2.2.0",
-      "webpack-dev-server": "^6.2.1"
+      "webpack-dev-server": "6.4.0"
     },
     "@openai/agents-core": {
       "tar@7.5.22": "^8.1.2",
@@ -197,8 +197,8 @@
     "ibm-cloud-sdk-core": "5.6.2"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.347",
-    "@asteasolutions/zod-to-openapi": "^9.1.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.348",
+    "@asteasolutions/zod-to-openapi": "^9.3.0",
     "@aws-sdk/client-bedrock-agent-runtime": "^3.1045.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1045.0",
     "@aws-sdk/client-s3": "^3.1003.0",
@@ -210,7 +210,7 @@
     "@ibm-cloud/watsonx-ai": "^1.7.17",
     "@langfuse/client": "^6.1.0",
     "@openai/agents": "^0.23.2",
-    "@openai/codex-sdk": "^0.177.4",
+    "@openai/codex-sdk": "^0.178.0",
     "@openai/codex-security": "^0.13.0",
     "@opencode-ai/sdk": "^1.19.6",
     "@slack/web-api": "^8.7.0",
@@ -241,11 +241,12 @@
     "node-sql-parser": "^5.4.0",
     "oxc-parser": "^0.163.0",
     "pdf-parse": "^2.4.5",
-    "playwright": "^1.63.0",
+    "playwright": "^1.66.0",
     "playwright-extra": "^4.3.6",
     "prettier": "^3.10.2",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "read-excel-file": "^9.3.28",
+    "sharp": "^0.35.5",
     "source-map-support": "^0.5.21",
     "supertest": "^7.3.0",
     "tsdown": "0.23.10",
@@ -271,22 +272,19 @@
     "google-auth-library": "^11.4.1",
     "hono": "^4.13.26",
     "natural": "^8.2.6",
-    "node-sql-parser": "^5.4.0",
-    "pdf-parse": "^2.4.5",
-    "read-excel-file": "^9.3.28",
-    "sharp": "^0.35.5"
+    "read-excel-file": "^9.3.28"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.21.0",
     "@apidevtools/json-schema-ref-parser": "^16.1.0",
     "@hono/node-server": "2.1.13",
-    "@inquirer/checkbox": "^6.0.0",
-    "@inquirer/confirm": "^7.0.0",
-    "@inquirer/core": "^13.0.0",
-    "@inquirer/editor": "^6.0.0",
-    "@inquirer/input": "^6.0.0",
-    "@inquirer/search": "^5.0.0",
-    "@inquirer/select": "^6.0.0",
+    "@inquirer/checkbox": "^7.0.0",
+    "@inquirer/confirm": "^8.0.0",
+    "@inquirer/core": "^14.0.0",
+    "@inquirer/editor": "^7.0.0",
+    "@inquirer/input": "^7.0.0",
+    "@inquirer/search": "^6.0.0",
+    "@inquirer/select": "^7.0.0",
     "@libsql/client": "^0.18.0",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^3.0.0",
@@ -385,9 +383,12 @@
     "@slack/web-api": "*",
     "ibm-cloud-sdk-core": "*",
     "jks-js": "^1.1.5",
+    "node-sql-parser": "*",
+    "pdf-parse": "*",
     "playwright": "*",
     "playwright-extra": "*",
-    "puppeteer-extra-plugin-stealth": "*"
+    "puppeteer-extra-plugin-stealth": "*",
+    "sharp": "*"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {
@@ -423,6 +424,12 @@
     "jks-js": {
       "optional": true
     },
+    "node-sql-parser": {
+      "optional": true
+    },
+    "pdf-parse": {
+      "optional": true
+    },
     "playwright": {
       "optional": true
     },
@@ -430,6 +437,9 @@
       "optional": true
     },
     "puppeteer-extra-plugin-stealth": {
+      "optional": true
+    },
+    "sharp": {
       "optional": true
     }
   }
