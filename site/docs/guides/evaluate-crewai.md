@@ -463,7 +463,7 @@ tests:
           rails_skills = ['ror', 'ruby on rails']
           return all(
               any(has_skill(candidate, skill) for skill in rails_skills)
-              and has_skill(candidate, 'react')
+              and any(has_skill(candidate, skill) for skill in ['react', 'reactjs'])
               for candidate in output.get('candidates', [])
           )
 ```

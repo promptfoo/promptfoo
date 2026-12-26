@@ -54,7 +54,7 @@ tests:
           requiredSkills:
             - [Python]
             - [Django]
-            - [React]
+            - [React, ReactJS]
         value: &matchSkills |
           import re
           import unicodedata

@@ -400,6 +400,9 @@ print(json.dumps(result))
     expect(evaluateSkills('Full-Stack', ['Python\u200bista', 'Django', 'React'])).toBe(false);
     expect(evaluateSkills('Full-Stack', ['Python', 'Django', 'React\u200dNative'])).toBe(false);
     expect(evaluateSkills('Full-Stack', ['Python', 'Django', 'React'])).toBe(true);
+    expect(evaluateSkills('Full-Stack', ['Python', 'Django', 'ReactJS'])).toBe(true);
+    expect(evaluateSkills('Full-Stack', ['Python', 'Django', 'React.js'])).toBe(true);
+    expect(evaluateSkills('Full-Stack', ['Python', 'Django', 'ReactJSX'])).toBe(false);
     expect(evaluateSkills('Full-Stack', ['Python3.12', 'Django4', 'React'])).toBe(true);
     expect(evaluateSkills('Full-Stack', ['Python3ista', 'Django', 'React'])).toBe(false);
     expect(evaluateSkills('Full-Stack', ['Python\n', '\tDjango', 'React'])).toBe(true);
@@ -493,6 +496,8 @@ print(json.dumps(result))
       evaluatePythonAssertion(assertion, outputWithSkills(['Ruby on Rails', 'React\u200dNative'])),
     ).toBe(false);
     expect(evaluatePythonAssertion(assertion, outputWithSkills(['RoR', 'React']))).toBe(true);
+    expect(evaluatePythonAssertion(assertion, outputWithSkills(['RoR', 'ReactJS']))).toBe(true);
+    expect(evaluatePythonAssertion(assertion, outputWithSkills(['RoR', 'ReactJSX']))).toBe(false);
     expect(evaluatePythonAssertion(assertion, validOutput)).toBe(true);
   });
 });
