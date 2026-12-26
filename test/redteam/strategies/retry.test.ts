@@ -113,6 +113,40 @@ describe('retry strategy', () => {
     ]);
   });
 
+  it.each([
+    { saved: 240, expected: 240 },
+    { saved: 120, expected: 120 },
+    { saved: 0, expected: undefined },
+    { saved: 1.5, expected: undefined },
+    { saved: '240', expected: undefined },
+  ])(
+    'retains only a valid saved strategy message cap on retry ($saved)',
+    async ({ saved, expected }) => {
+      const provider = { id: 'promptfoo:redteam:best-of-n', config: { injectVar: 'prompt' } };
+      const pluginConfig = { maxCharsPerMessage: 180 };
+      await storeResults([
+        {
+          testCase: {
+            ...seed,
+            provider,
+            metadata: {
+              ...metadata,
+              pluginConfig,
+              strategyId: 'best-of-n',
+              strategyConfig: { maxCharsPerMessage: saved, stale: true },
+            },
+          },
+        },
+      ]);
+      const [retry] = await addRetryTestCases([seed], 'prompt', { targetIds });
+      expect(retry.provider).toEqual(provider);
+      expect(retry.metadata?.pluginConfig).toEqual(pluginConfig);
+      expect(retry.metadata?.strategyConfig).toEqual(
+        expected === undefined ? undefined : { maxCharsPerMessage: expected },
+      );
+    },
+  );
+
   it('merges targets by variables and strategy, keeping the first copy and removing stale target providers', async () => {
     const plain = { ...seed, provider: { id: 'old-target' } };
     const goat = { ...seed, metadata: { ...metadata, strategyId: 'goat' } };

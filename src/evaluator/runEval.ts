@@ -10,7 +10,12 @@ import logger from '../logger';
 import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers/agentWorkspace';
 import { providerRegistry } from '../providers/providerRegistry';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
-import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
+import {
+  getScopedMaxCharsPerMessage,
+  sendsRenderedPromptToTarget,
+  throwIfTargetPromptExceedsMaxChars,
+  tightestMaxCharsPerMessage,
+} from '../redteam/shared/promptLength';
 import { getSessionId } from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
@@ -426,7 +431,16 @@ async function renderRunEvalPrompt({
     skipRenderVars,
   );
   if (isRedteam) {
-    throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
+    // Direct-target tests send this rendered prompt. Adaptive providers send
+    // different messages and check those themselves, so a plugin cap must not
+    // reject their seed. The suite cap remains a ceiling for every path.
+    const scopedLimit = sendsRenderedPromptToTarget(test.provider)
+      ? getScopedMaxCharsPerMessage(test.metadata)
+      : undefined;
+    throwIfTargetPromptExceedsMaxChars(
+      renderedPrompt,
+      tightestMaxCharsPerMessage(testSuite?.redteam?.maxCharsPerMessage, scopedLimit),
+    );
   }
   const promptConfig = mergeProviderPromptConfig(promptForRender.config, test.options);
   const setup = createRunEvalSetup({ provider, prompt: promptForRender, promptConfig, vars });

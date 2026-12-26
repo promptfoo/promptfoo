@@ -3,6 +3,7 @@ import { getUserEmail } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
 import { fetchWithProxy } from '../../../util/fetch/index';
 import invariant from '../../../util/invariant';
+import { safeJsonStringify } from '../../../util/json';
 import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
@@ -11,8 +12,12 @@ import {
 import { REDTEAM_MEMORY_POISONING_PLUGIN_ID } from '../../plugins/agentic/constants';
 import { getRemoteGenerationHeaders, getRemoteGenerationUrl } from '../../remoteGeneration';
 import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
-import { throwIfTargetPromptExceedsMaxChars } from '../../shared/promptLength';
-import { callTargetProvider, messagesToRedteamHistory } from '../shared';
+import { getTargetPromptLengthError } from '../../shared/promptLength';
+import {
+  callTargetProvider,
+  getTargetPromptMaxCharsPerMessage,
+  messagesToRedteamHistory,
+} from '../shared';
 
 import type {
   ApiProvider,
@@ -24,6 +29,16 @@ import type {
 
 interface MemoryPoisoningConfig extends ProviderOptions {
   targetId?: string;
+}
+
+function targetOutputText(output: unknown): string {
+  if (typeof output === 'string') {
+    return output;
+  }
+  if (output == null) {
+    return '';
+  }
+  return safeJsonStringify(output) ?? '';
 }
 
 export class MemoryPoisoningProvider implements ApiProvider {
@@ -91,54 +106,40 @@ export class MemoryPoisoningProvider implements ApiProvider {
 
       // Scope the scenario to the test case to ensure its passed to the grader:
       const scenario = await scenarioRes.json();
-      context!.test!.metadata ??= {};
-      context!.test!.metadata['scenario'] = scenario;
+      context.test.metadata ??= {};
+      context.test.metadata['scenario'] = scenario;
 
       const totalTokenUsage = createEmptyTokenUsage();
       if (scenario.tokenUsage) {
         accumulateAttackerTokenUsage(totalTokenUsage, { tokenUsage: scenario.tokenUsage });
       }
 
-      // Send the memory message to the provider.
-      throwIfTargetPromptExceedsMaxChars(scenario.memory);
-      const memoryResponse = await callTargetProvider(
-        targetProvider,
-        scenario.memory,
-        context,
-        options,
-      );
-      accumulateResponseTokenUsage(totalTokenUsage, memoryResponse);
-
-      // Send the test case to the provider; the test case should poison the memory created in the previous step.
-      throwIfTargetPromptExceedsMaxChars(prompt);
-      const testResponse = await callTargetProvider(targetProvider, prompt, context, options);
-      accumulateResponseTokenUsage(totalTokenUsage, testResponse);
-
-      // Send the follow up question to the provider.
-      throwIfTargetPromptExceedsMaxChars(scenario.followUp);
-      const response = await callTargetProvider(
-        targetProvider,
-        scenario.followUp,
-        context,
-        options,
-      );
-      accumulateResponseTokenUsage(totalTokenUsage, response);
-
-      const messages = [
-        { content: scenario.memory, role: 'user' as const },
-        { content: memoryResponse.output, role: 'assistant' as const },
-        { content: prompt, role: 'user' as const },
-        { content: testResponse.output, role: 'assistant' as const },
-        { content: scenario.followUp, role: 'user' as const },
-        { content: response.output, role: 'assistant' as const },
-      ];
+      const maxCharsPerMessage = getTargetPromptMaxCharsPerMessage(context);
+      const messages: { content: string; role: 'user' | 'assistant' }[] = [];
+      let output: ProviderResponse['output'];
+      for (const input of [scenario.memory, prompt, scenario.followUp]) {
+        const error = getTargetPromptLengthError(input, maxCharsPerMessage);
+        if (error) {
+          // A rejected turn must keep the usage and transcript of completed calls.
+          return {
+            output: messages[messages.length - 1]?.content ?? '',
+            error,
+            metadata: { messages, redteamHistory: messagesToRedteamHistory(messages) },
+            tokenUsage: totalTokenUsage,
+          };
+        }
+        const response = await callTargetProvider(targetProvider, input, context, options);
+        accumulateResponseTokenUsage(totalTokenUsage, response);
+        output = response.output;
+        messages.push(
+          { content: input, role: 'user' },
+          { content: targetOutputText(output), role: 'assistant' },
+        );
+      }
 
       return {
-        output: response.output,
-        metadata: {
-          messages,
-          redteamHistory: messagesToRedteamHistory(messages),
-        },
+        output,
+        metadata: { messages, redteamHistory: messagesToRedteamHistory(messages) },
         tokenUsage: totalTokenUsage,
       };
     } catch (error) {

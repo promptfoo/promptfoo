@@ -8,22 +8,74 @@ type ChatMessage = {
   role: string;
 };
 
+/**
+ * Adaptive providers check the messages they generate at dispatch. Their
+ * input seed only has to fit the global ceiling, even before it is saved.
+ */
+export function sendsRenderedPromptToTarget(
+  provider: string | { id?: string | (() => string) } | undefined,
+): boolean {
+  if (!provider || typeof provider === 'function') {
+    return true;
+  }
+  const id =
+    typeof provider === 'string'
+      ? provider
+      : typeof provider.id === 'function'
+        ? provider.id()
+        : provider.id;
+  return !(
+    id === 'agentic:memory-poisoning' ||
+    (typeof id === 'string' && id.startsWith('promptfoo:redteam:'))
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function getMaxCharsPerMessage(limit?: number): number | undefined {
-  const maxCharsPerMessage = limit ?? cliState.config?.redteam?.maxCharsPerMessage;
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
 
-  if (
-    typeof maxCharsPerMessage !== 'number' ||
-    !Number.isInteger(maxCharsPerMessage) ||
-    maxCharsPerMessage <= 0
-  ) {
+/**
+ * Strategy metadata replaces plugin metadata. An invalid value is absent, so the
+ * caller still applies the global ceiling.
+ */
+export function getScopedMaxCharsPerMessage(
+  metadata?: Record<string, unknown> | null,
+): number | undefined {
+  const strategy = metadata?.strategyConfig;
+  const plugin = metadata?.pluginConfig;
+  const configuredLimit =
+    (isRecord(strategy) ? strategy.maxCharsPerMessage : undefined) ??
+    (isRecord(plugin) ? plugin.maxCharsPerMessage : undefined);
+
+  return isPositiveInteger(configuredLimit) ? configuredLimit : undefined;
+}
+
+/** Smallest configured cap. Missing and invalid values are ignored. */
+export function tightestMaxCharsPerMessage(...limits: unknown[]): number | undefined {
+  let tightest: number | undefined;
+  for (const limit of limits) {
+    if (!isPositiveInteger(limit)) {
+      continue;
+    }
+    tightest = tightest === undefined ? limit : Math.min(tightest, limit);
+  }
+  return tightest;
+}
+
+function getMaxCharsPerMessage(limit?: number): number | undefined {
+  // A present but invalid explicit limit stays unset. Do not fall through to the
+  // global cap, which would treat 0 or a fractional value as "use the default".
+  if (limit !== undefined && !isPositiveInteger(limit)) {
     return undefined;
   }
 
-  return maxCharsPerMessage;
+  // Saved strategy or plugin metadata can record an older, larger cap. The
+  // active global cap stays a ceiling so rerunning those tests cannot widen it.
+  return tightestMaxCharsPerMessage(limit, cliState.config?.redteam?.maxCharsPerMessage);
 }
 
 function parseChatMessages(prompt: string): ChatMessage[] | undefined {
@@ -140,13 +192,17 @@ export function getGeneratedPromptOverLimit(
   };
 }
 
-export function throwIfTargetPromptExceedsMaxChars(prompt: string, limit?: number): void {
+export function getTargetPromptLengthError(prompt: string, limit?: number): string | undefined {
   const violation = getPromptLengthViolation(prompt, limit);
-  if (!violation) {
-    return;
+  if (violation) {
+    return `Target prompt message at ${violation.path} exceeds maxCharsPerMessage=${violation.limit}: ${violation.length} characters.`;
   }
+  return undefined;
+}
 
-  throw new Error(
-    `Target prompt message at ${violation.path} exceeds maxCharsPerMessage=${violation.limit}: ${violation.length} characters.`,
-  );
+export function throwIfTargetPromptExceedsMaxChars(prompt: string, limit?: number): void {
+  const error = getTargetPromptLengthError(prompt, limit);
+  if (error) {
+    throw new Error(error);
+  }
 }

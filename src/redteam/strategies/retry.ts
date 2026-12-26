@@ -6,6 +6,7 @@ import logger from '../../logger';
 import { makeRequest } from '../../util/cloud';
 import invariant from '../../util/invariant';
 import { AGENTIC_STRATEGIES, MULTI_TURN_STRATEGIES } from '../constants/strategies';
+import { getScopedMaxCharsPerMessage } from '../shared/promptLength';
 
 import type { ProviderResponse, TestCase, TestCaseWithPlugin } from '../../types/index';
 
@@ -29,7 +30,9 @@ function transformResult(
   evalId: string,
 ): TestCase | null {
   try {
-    const { strategyConfig: _strategyConfig, ...restMetadata } = testCase.metadata || {};
+    const { strategyConfig, ...restMetadata } = testCase.metadata ?? {};
+    // Replay the original dispatch limit without restoring stale generation settings.
+    const maxCharsPerMessage = getScopedMaxCharsPerMessage({ strategyConfig });
     const strategyId = testCase.metadata?.strategyId;
 
     // For single-turn strategies, use the final attack prompt from the response
@@ -53,7 +56,7 @@ function transformResult(
       metadata: {
         ...restMetadata,
         originalEvalId: evalId,
-        strategyConfig: undefined,
+        strategyConfig: maxCharsPerMessage === undefined ? undefined : { maxCharsPerMessage },
       },
       assert: testCase.assert?.map((assertion) => ({
         ...assertion,
