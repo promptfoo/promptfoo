@@ -7,6 +7,26 @@ import os
 import sys
 
 
+def _module_name_conflicts(module_name, script_path):
+    if (
+        module_name in sys.modules
+        or module_name in sys.builtin_module_names
+        or importlib.machinery.FrozenImporter.find_spec(module_name) is not None
+    ):
+        return True
+
+    # A normal import may prefer a sibling package (or another module on sys.path).
+    # Keep the basename only when it resolves to the provider itself or is unused.
+    spec = importlib.machinery.PathFinder.find_spec(module_name)
+    if spec is None:
+        return False
+    if spec.origin is None:
+        return True
+    return os.path.normcase(os.path.realpath(spec.origin)) != os.path.normcase(
+        os.path.realpath(script_path)
+    )
+
+
 def call_method(script_path, method_name, *args):
     script_dir = os.path.dirname(os.path.abspath(script_path))
     module_name = os.path.basename(script_path).rsplit(".", 1)[0]
@@ -15,12 +35,7 @@ def call_method(script_path, method_name, *args):
 
     print(f"Importing module {module_name} from {script_dir} ...")
 
-    # Preserve imported modules and uncached built-in or frozen modules.
-    while (
-        module_name in sys.modules
-        or module_name in sys.builtin_module_names
-        or importlib.machinery.FrozenImporter.find_spec(module_name) is not None
-    ):
+    while _module_name_conflicts(module_name, script_path):
         module_name = f"_promptfoo_{module_name}"
 
     spec = importlib.util.spec_from_file_location(module_name, script_path)
