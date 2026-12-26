@@ -53,10 +53,12 @@ describe('audio uploads', () => {
     const p = await loadApiProvider('openai:transcription', { env: { OPENAI_API_KEY: 'test' } });
     for (const config of [
       { known_speaker_names: ['Alice'] },
+      { response_format: 'verbose_json' },
+      { response_format: 'diarized_json' },
       { timestamp_granularities: ['word' as const] },
     ]) {
       expect((await p.callApi(file, context(config))).error).toMatch(
-        /speaker labels or word timestamps/,
+        /speaker labels or timestamps/,
       );
     }
     expect(fetchAudio).not.toHaveBeenCalled();

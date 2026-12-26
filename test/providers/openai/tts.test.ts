@@ -57,8 +57,9 @@ describe('speech requests and playback', () => {
     const turn = vi
       .spyOn(OpenAiRealtimeProvider.prototype, 'callApi')
       .mockResolvedValueOnce({ output: 'text without speech' })
+      .mockResolvedValueOnce({ audio: { format: 'wav', data: 'AQ==' }, cost: 0.02 })
       .mockResolvedValue({
-        audio: { format: 'wav', data: 'AQ==' },
+        audio: { format: 'wav', data: 'AQ==', transcript: prompt },
         output: prompt,
         tokenUsage: { total: 11, numRequests: 1 },
         cost: 0.01,
@@ -66,6 +67,10 @@ describe('speech requests and playback', () => {
     const p = create({}, 'gpt-realtime-2.1-mini');
     await withCacheEnabled(true, async () => {
       expect((await p.callApi(prompt)).error).toMatch(/no audio/);
+      expect(await p.callApi(prompt)).toMatchObject({
+        error: expect.stringMatching(/no transcript/),
+        cost: 0.02,
+      });
       expect(await p.callApi(prompt)).toMatchObject({ cost: 0.01 });
       expect(await p.callApi(prompt)).toMatchObject({
         audio: { data: 'AQ==' },
@@ -73,7 +78,7 @@ describe('speech requests and playback', () => {
         tokenUsage: { cached: 11, numRequests: 0 },
         cost: 0,
       });
-      expect(turn).toHaveBeenCalledTimes(2);
+      expect(turn).toHaveBeenCalledTimes(3);
     });
   });
 

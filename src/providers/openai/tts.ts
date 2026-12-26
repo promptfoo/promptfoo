@@ -251,10 +251,19 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
     });
     // Preserve literal input even when the prompt looks like chat JSON.
     const result = await provider.callApi(JSON.stringify({ prompt }), undefined, callApiOptions);
-    if (!result.error && !result.audio?.data) {
-      return { ...result, error: 'Realtime speech returned no audio.' };
+    if (result.error) {
+      return result;
     }
-    return result;
+    // Realtime also carries the recording in metadata. Store it only once for speech.
+    const { audio, tokenUsage, cost } = result;
+    if (!audio?.data || !audio.transcript?.trim()) {
+      return {
+        error: `Realtime speech returned no ${audio?.data ? 'transcript' : 'audio'}.`,
+        tokenUsage,
+        cost,
+      };
+    }
+    return { output: audio.transcript, audio, tokenUsage, cost };
   }
 
   async callApi(
@@ -371,61 +380,61 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
       }
     }
 
+    const requestHttpSpeech = async (): Promise<ProviderResponse> => {
+      const response = await fetchWithRetries(
+        url,
+        {
+          method: 'POST',
+          headers: requestHeaders,
+          body: JSON.stringify(body),
+          ...(callApiOptions?.abortSignal ? { signal: callApiOptions.abortSignal } : {}),
+        },
+        getRequestTimeoutMs(),
+        config.maxRetries,
+      );
+
+      if (!response.ok) {
+        const rawError = await response.text();
+        let message = response.statusText;
+        try {
+          message = JSON.parse(rawError)?.error?.message || message;
+        } catch {
+          message = rawError || message;
+        }
+        return { error: `API error ${response.status}: ${message}` };
+      }
+
+      const audioBytes = Buffer.from(await response.arrayBuffer());
+      // A raw `format` field can only arrive through passthrough (for gateways).
+      const { format: passthroughFormat } = body as typeof body & { format?: string };
+      const audioFormat = body.response_format || passthroughFormat || 'mp3';
+      const isPcm = audioFormat === 'pcm';
+      const audio = (isPcm ? convertPcm16ToWav(audioBytes) : audioBytes).toString('base64');
+      const isHd = model === 'tts-1-hd' || model === 'tts-1-hd-1106';
+      const isLegacy = model === 'tts-1' || model === 'tts-1-1106' || isHd;
+
+      return {
+        output: `Generated ${characterCount} characters of speech`,
+        audio: { data: audio, format: isPcm ? 'wav' : audioFormat },
+        ...(isLegacy ? { cost: (characterCount * (isHd ? 30 : 15)) / 1e6 } : {}),
+      };
+    };
+
     const requestSpeech = async (): Promise<ProviderResponse> => {
       try {
-        if (realtime) {
-          const result = await this.generateRealtimeSpeech(
-            model,
-            body.input,
-            { ...options, apiKey, headers: customHeaders },
-            callApiOptions,
-          );
-          result.latencyMs = Date.now() - startedAt;
-          if (useCache && !result.error) {
-            await cacheResponse(cacheKey, result);
-          }
+        const result: ProviderResponse = realtime
+          ? await this.generateRealtimeSpeech(
+              model,
+              body.input,
+              { ...options, apiKey, headers: customHeaders },
+              callApiOptions,
+            )
+          : await requestHttpSpeech();
+        if (result.error) {
           return result;
         }
-        const response = await fetchWithRetries(
-          url,
-          {
-            method: 'POST',
-            headers: requestHeaders,
-            body: JSON.stringify(body),
-            ...(callApiOptions?.abortSignal ? { signal: callApiOptions.abortSignal } : {}),
-          },
-          getRequestTimeoutMs(),
-          config.maxRetries,
-        );
-
-        if (!response.ok) {
-          const rawError = await response.text();
-          let message = response.statusText;
-          try {
-            message = JSON.parse(rawError)?.error?.message || message;
-          } catch {
-            message = rawError || message;
-          }
-          return { error: `API error ${response.status}: ${message}` };
-        }
-
-        const audioBytes = Buffer.from(await response.arrayBuffer());
-        // A raw `format` field can only arrive through passthrough (for gateways).
-        const { format: passthroughFormat } = body as typeof body & { format?: string };
-        const audioFormat = body.response_format || passthroughFormat || 'mp3';
-        const isPcm = audioFormat === 'pcm';
-        const audio = (isPcm ? convertPcm16ToWav(audioBytes) : audioBytes).toString('base64');
-        const isHd = model === 'tts-1-hd' || model === 'tts-1-hd-1106';
-        const isLegacy = model === 'tts-1' || model === 'tts-1-1106' || isHd;
-
-        const result: ProviderResponse = {
-          output: `Generated ${characterCount} characters of speech`,
-          audio: { data: audio, format: isPcm ? 'wav' : audioFormat },
-          ...(isLegacy ? { cost: (characterCount * (isHd ? 30 : 15)) / 1e6 } : {}),
-          cached: false,
-          latencyMs: Date.now() - startedAt,
-        };
-
+        result.cached = false;
+        result.latencyMs = Date.now() - startedAt;
         if (useCache) {
           await cacheResponse(cacheKey, result);
         }

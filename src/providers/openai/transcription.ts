@@ -138,11 +138,13 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
         (config.known_speaker_names?.length ||
           config.known_speaker_references?.length ||
           config.timestamp_granularities?.length ||
-          ('response_format' in config && config.response_format === 'diarized_json'))
+          ('response_format' in config &&
+            (config.response_format === 'diarized_json' ||
+              config.response_format === 'verbose_json')))
       ) {
         return {
           error:
-            'gpt-transcribe cannot return speaker labels or word timestamps. Choose an explicit model that supports the requested metadata.',
+            'gpt-transcribe cannot return speaker labels or timestamps. Choose an explicit model that supports the requested metadata.',
         };
       }
       const hasOption = (
