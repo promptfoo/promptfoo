@@ -214,6 +214,7 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
     ])
     .optional(),
   mcp: McpClientConfigInputSchema.optional(),
+  showThinking: z.boolean().optional(),
   useAssistantRole: z.boolean().optional(),
   streaming: z.boolean().optional(),
   store: z.boolean().optional(),
