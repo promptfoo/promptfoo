@@ -547,3 +547,16 @@ it('renders template variables inside object-valued trajectory assertions', asyn
   });
   expect(result.pass).toBe(true);
 });
+
+it('renders sequence matchers without changing the shared assertion', async () => {
+  const value = [{ name: '{{ expectedTool }}' }, 'compose_reply'];
+  const result = await runAssertion({
+    assertion: { type: 'trajectory:tool-sequence', value },
+    test: { vars: { expectedTool: 'search_orders' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(true);
+  expect(value[0]).toEqual({ name: '{{ expectedTool }}' });
+});

@@ -5,8 +5,6 @@ import { getNunjucksEngine } from './templates';
 import type { VarValue } from '../types';
 import type { EnvOverrides } from '../types/env';
 
-export { getNunjucksEngine };
-
 /**
  * Replaces every Nunjucks template `{{ ... }}` in `value`. A template runs from `{{` to the
  * next `}}`, so its content may contain `}` but not `}}`. The scan is linear in the length
