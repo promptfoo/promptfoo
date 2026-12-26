@@ -5,8 +5,7 @@ import { parseResponsesPrompt } from '../responses/input';
 import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
-import type { CallApiContextParams } from '../../types/providers';
-import type { VarValue } from '../../types/shared';
+import type { CallApiContextParams, VarValue } from '../../types/index';
 
 // Loaded API fragments stay open for compatible endpoints. Validate the structure
 // consumed locally without stripping vendor fields or imposing the SDK's model list.
