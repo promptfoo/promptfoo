@@ -50,15 +50,39 @@ export function generateTable(
 export function wrapTable(
   rows: Record<string, string | number>[],
   columnWidths?: Record<string, number>,
+  minimumWidths?: Record<string, number>,
 ) {
   if (rows.length === 0) {
     return 'No data to display';
   }
   const head = Object.keys(rows[0]);
 
-  // Calculate widths based on content and terminal width
+  const widths = head.map((column) => columnWidths?.[column] || 0);
+  let remaining = TERMINAL_MAX_WIDTH - widths.reduce((sum, width) => sum + width, 0);
+  let flexible = widths.filter((width) => !width).length;
   const defaultWidth = Math.floor(TERMINAL_MAX_WIDTH / head.length);
-  const colWidths = head.map((column) => columnWidths?.[column] || defaultWidth);
+  // Leave room for a character and padding even on a narrow terminal.
+  const share = () =>
+    flexible ? Math.max(3, Math.min(defaultWidth, Math.floor(remaining / flexible))) : 0;
+
+  // Reserve the widest minimum first. Each reservation reduces the share
+  // available to the remaining columns, so smaller minimums may now apply.
+  if (minimumWidths) {
+    // TERMINAL_MAX_WIDTH already reserves ten characters for the frame.
+    // A table needs one separator per column plus one at the end.
+    remaining += 10 - (head.length + 1);
+    for (const [column, minimum] of Object.entries(minimumWidths).sort((a, b) => b[1] - a[1])) {
+      const index = head.indexOf(column);
+      // Leave at least one visible cell in each other flexible column.
+      const reserved = Math.min(minimum, remaining - 3 * (flexible - 1));
+      if (index >= 0 && !widths[index] && reserved > share()) {
+        widths[index] = reserved;
+        remaining -= reserved;
+        flexible--;
+      }
+    }
+  }
+  const colWidths = widths.map((width) => width || share());
 
   const table = new Table({
     head,
