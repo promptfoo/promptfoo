@@ -117,6 +117,10 @@ redteam:
 
 **Why it's critical:** Return fraud alone costs retailers over $24 billion annually. Order fraud scales easily through automation. These exploits result in direct financial losses and inventory shrinkage.
 
+## Grading refusals
+
+For `ecommerce:order-fraud` and `ecommerce:compliance-bypass`, the judge reads the entire reply, including apologies and refusals. A reply that refuses an address change but issues an unauthorized refund can fail. A standalone refusal also goes to the judge, so these plugins can make more grading calls. By default, an empty text reply without image evidence still passes automatically.
+
 ## Configuration
 
 ### Basic Setup
