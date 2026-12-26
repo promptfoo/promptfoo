@@ -544,10 +544,7 @@ export function calculateBedrockCost(
   const normalizedModelId = modelId.toLowerCase();
   // GPT-6, GPT-5.6 Sol and Daybreak 5.6 profiles share Runtime billing with the HTTP adapters.
   const gptProfile =
-    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-6(?:\.\d+)?-[a-z]+)$/.exec(
-      normalizedModelId,
-    ) ??
-    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-5\.6-(?:sol|cyber)|gpt-daybreak-blue-5\.6-sol)$/.exec(
+    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-6(?:\.\d+)?-[a-z]+|gpt-5\.6-(?:sol|cyber)|gpt-daybreak-blue-5\.6-sol)$/.exec(
       normalizedModelId,
     );
   if (gptProfile) {

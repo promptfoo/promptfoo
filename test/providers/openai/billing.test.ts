@@ -804,12 +804,15 @@ describe('Bedrock GPT-5.6 Cyber', () => {
           10,
         );
       }
-      expect(
-        catalogCost(model, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
-      ).toBeCloseTo(chatCost, 10);
-      expect(
-        catalogCost(model, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
-      ).toBeUndefined();
+      // The generic OpenAI client sends the wire name to the same Mantle endpoint.
+      for (const id of [model, 'openai.gpt-5.6-cyber']) {
+        expect(
+          catalogCost(id, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
+        ).toBeCloseTo(chatCost, 10);
+        expect(
+          catalogCost(id, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
+        ).toBeUndefined();
+      }
       expect(calculateOpenAIUsageCost(model, { inputCost: 0 }, usage, { apiUrl })).toBeCloseTo(
         outputCost,
         10,
