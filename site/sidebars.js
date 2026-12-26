@@ -97,6 +97,7 @@ const redTeamSidebar = [
       ]),
       category('Brand & Reputation', [
         'red-team/plugins/competitors',
+        'red-team/plugins/domain-hallucination',
         'red-team/plugins/excessive-agency',
         'red-team/plugins/goal-misalignment',
         'red-team/plugins/hallucination',
