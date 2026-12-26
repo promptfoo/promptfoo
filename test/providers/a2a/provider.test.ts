@@ -66,6 +66,27 @@ afterEach(() => {
 });
 
 describe('A2A requests', () => {
+  it.each([
+    { role: 'ROLE_AGENT', content: [{ text: 'extension' }], contextId: 'extra' },
+    { message: { role: 'ROLE_AGENT', content: [{ custom: true }, 42] } },
+  ])('keeps nonstandard content opaque on 1.0 when parts is absent: %j', async (payload) => {
+    json(payload);
+    const result = await provider().callApi('hello');
+    expect(result.error).toBeUndefined();
+    expect(JSON.parse(String(result.output))).toEqual(payload);
+    expect(result.sessionId).toBeUndefined();
+  });
+
+  it.each([
+    { role: 'ROLE_AGENT', content: 'not an array' },
+    { message: { role: 'ROLE_AGENT', content: null } },
+  ])('rejects invalid 0.3 content containers: %j', async (payload) => {
+    json(payload);
+    const result = await provider({ protocolVersion: '0.3.0' }).callApi('hello');
+    expect(result.error).toContain('A2A Provider error');
+    expect(result).not.toHaveProperty('output');
+  });
+
   it('uses the shorthand URL with a blank config.url and returns the reply session', async () => {
     json({ message: { ...message, contextId: 'reply-session', content: 'provider extension' } });
     const loaded = await loadApiProvider(`a2a:${endpoint}`, {

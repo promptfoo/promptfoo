@@ -86,7 +86,8 @@ const MEDIA_STRATEGY_DEFAULTS = {
 type MediaStrategyId = keyof typeof MEDIA_STRATEGY_DEFAULTS;
 
 interface A2AEndpoint {
-  operationPrefix: string;
+  legacyRest: boolean;
+  operationPrefix: '' | '/v1';
   protocolVersion: string;
   streaming: boolean;
   tenant?: string;
@@ -165,10 +166,12 @@ function textFromPart(part: unknown): string[] {
   return [];
 }
 
-function textFromMessage(message?: A2AMessage): string[] {
+function textFromMessage(message: A2AMessage | undefined, legacyRest: boolean): string[] {
   const parts =
     message?.parts ??
-    (Array.isArray(message?.content) ? A2AMessagePartsSchema.parse(message.content) : []);
+    (legacyRest && message?.content !== undefined
+      ? A2AMessagePartsSchema.parse(message.content)
+      : []);
   return parts.flatMap(textFromPart);
 }
 
@@ -246,10 +249,6 @@ function hasDeclaredInterfaces(card: A2AAgentCard): boolean {
 function canUseCardUrl(card: A2AAgentCard): boolean {
   const preferredTransport = card.preferredTransport?.toUpperCase();
   return preferredTransport === HTTP_JSON_BINDING;
-}
-
-function isLegacyRest(protocolVersion: string): boolean {
-  return /^0\.3(?:\.|$)/.test(protocolVersion);
 }
 
 function getTestMetadata(context?: CallApiContextParams): Record<string, unknown> {
@@ -330,7 +329,7 @@ function getDefaultTextPart(
 }
 
 function getDefaultMediaPart(
-  protocolVersion: string,
+  legacyRest: boolean,
   contextVars: Record<string, unknown>,
   context?: CallApiContextParams,
 ): A2APart | undefined {
@@ -349,7 +348,7 @@ function getDefaultMediaPart(
   const raw = parsedDataUrl?.raw ?? mediaValue;
   const mediaType = parsedDataUrl?.mediaType ?? defaults.mediaType;
 
-  if (isLegacyRest(protocolVersion)) {
+  if (legacyRest) {
     return {
       file: {
         fileWithBytes: raw,
@@ -368,11 +367,11 @@ function getDefaultMediaPart(
 
 function getDefaultMessage(
   prompt: string,
-  protocolVersion: string,
+  legacyRest: boolean,
   contextVars: Record<string, unknown> = {},
   context?: CallApiContextParams,
 ): A2AMessage {
-  const mediaPart = getDefaultMediaPart(protocolVersion, contextVars, context);
+  const mediaPart = getDefaultMediaPart(legacyRest, contextVars, context);
   let parts: A2APart[];
   if (mediaPart) {
     const mediaValue =
@@ -390,9 +389,7 @@ function getDefaultMessage(
     parts = [{ text: prompt }];
   }
 
-  return isLegacyRest(protocolVersion)
-    ? { role: 'ROLE_USER', content: parts }
-    : { role: 'ROLE_USER', parts };
+  return legacyRest ? { role: 'ROLE_USER', content: parts } : { role: 'ROLE_USER', parts };
 }
 
 async function parseJsonResponse(response: Response): Promise<unknown> {
@@ -412,21 +409,26 @@ function providerError(error: unknown): ProviderResponse {
   return { error: `A2A Provider error: ${message}` };
 }
 
-function parseSendPayload(payload: unknown): A2AFinalResponse {
-  const raw = payload;
-  const maybeEnvelope =
-    payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
-  const task = maybeEnvelope.task
-    ? A2ATaskSchema.parse(maybeEnvelope.task)
-    : maybeEnvelope.id && maybeEnvelope.status
-      ? A2ATaskSchema.parse(payload)
-      : undefined;
-  const message = maybeEnvelope.message
-    ? A2AMessageSchema.parse(maybeEnvelope.message)
-    : maybeEnvelope.role && (maybeEnvelope.parts || Array.isArray(maybeEnvelope.content))
-      ? A2AMessageSchema.parse(payload)
-      : undefined;
-  return { events: [], message, raw, task };
+function parseSendPayload(payload: unknown, legacyRest: boolean): A2AFinalResponse {
+  const final: A2AFinalResponse = { events: [], raw: payload };
+  if (!payload || typeof payload !== 'object') {
+    return final;
+  }
+  if ('task' in payload && payload.task) {
+    final.task = A2ATaskSchema.parse(payload.task);
+  } else if ('id' in payload && payload.id && 'status' in payload && payload.status) {
+    final.task = A2ATaskSchema.parse(payload);
+  }
+  if ('message' in payload && payload.message) {
+    final.message = A2AMessageSchema.parse(payload.message);
+  } else if (
+    'role' in payload &&
+    payload.role &&
+    (('parts' in payload && payload.parts) || (legacyRest && 'content' in payload))
+  ) {
+    final.message = A2AMessageSchema.parse(payload);
+  }
+  return final;
 }
 
 function mergeArtifactParts(
@@ -667,13 +669,7 @@ export class A2AProvider implements ApiProvider {
       } as RequestVars;
       const endpoint = await this.resolveEndpoint(vars, context, options);
       const mode = this.resolveMode(endpoint);
-      const message = this.buildMessage(
-        prompt,
-        endpoint.protocolVersion,
-        vars,
-        context,
-        contextVars,
-      );
+      const message = this.buildMessage(prompt, endpoint.legacyRest, vars, context, contextVars);
       const body = {
         ...(endpoint.tenant ? { tenant: endpoint.tenant } : {}),
         message,
@@ -689,7 +685,7 @@ export class A2AProvider implements ApiProvider {
         mode === 'stream'
           ? await this.sendStreaming(endpoint, body, vars, context, options)
           : await this.sendAndPoll(endpoint, body, vars, context, options);
-      const output = this.extractOutput(final);
+      const output = this.extractOutput(final, endpoint.legacyRest);
       const transformContext = {
         events: final.events,
         message: final.message,
@@ -746,11 +742,14 @@ export class A2AProvider implements ApiProvider {
       (usesDiscoveredInterface ? cardInterface?.protocolVersion : undefined) ??
       (usesDiscoveredInterface || usesCardUrl ? card?.protocolVersion : undefined) ??
       DEFAULT_PROTOCOL_VERSION;
+    const legacyRest = /^0\.3(?:\.|$)/.test(protocolVersion);
     // A 0.3 card advertises the service root. A manually configured URL may already include /v1.
-    const explicitV1 =
-      configuredUrl && normalizeBaseUrl(new URL(configuredUrl).pathname).endsWith('/v1');
+    const appendV1 =
+      legacyRest &&
+      (!configuredUrl || !normalizeBaseUrl(new URL(configuredUrl).pathname).endsWith('/v1'));
     return {
-      operationPrefix: isLegacyRest(protocolVersion) && !explicitV1 ? '/v1' : '',
+      legacyRest,
+      operationPrefix: appendV1 ? '/v1' : '',
       protocolVersion,
       streaming: this.config.mode === 'stream' || card?.capabilities?.streaming === true,
       tenant:
@@ -797,14 +796,14 @@ export class A2AProvider implements ApiProvider {
 
   private buildMessage(
     prompt: string,
-    protocolVersion: string,
+    legacyRest: boolean,
     vars: RequestVars,
     context?: CallApiContextParams,
     contextVars: Record<string, unknown> = context?.vars ?? {},
   ): A2AMessage {
     const configuredMessage = this.config.message
       ? renderTemplate(this.config.message, vars, context)
-      : getDefaultMessage(prompt, protocolVersion, contextVars, context);
+      : getDefaultMessage(prompt, legacyRest, contextVars, context);
     const message = A2AMessageSchema.parse(configuredMessage);
     return {
       ...message,
@@ -857,9 +856,7 @@ export class A2AProvider implements ApiProvider {
     return {
       Accept: 'application/a2a+json, application/json',
       'A2A-Version': endpoint.protocolVersion,
-      'Content-Type': isLegacyRest(endpoint.protocolVersion)
-        ? 'application/json'
-        : 'application/a2a+json',
+      'Content-Type': endpoint.legacyRest ? 'application/json' : 'application/a2a+json',
       ...this.renderHeaders(vars, context),
       ...auth.headers,
       ...extra,
@@ -901,7 +898,7 @@ export class A2AProvider implements ApiProvider {
       this.getTimeoutMs(),
     );
     const payload = await parseJsonResponse(response);
-    const final = parseSendPayload(payload);
+    const final = parseSendPayload(payload, endpoint.legacyRest);
     if (
       final.task?.id &&
       !isTerminalTask(final.task) &&
@@ -915,7 +912,7 @@ export class A2AProvider implements ApiProvider {
         task,
       };
     }
-    this.throwForTaskState(final.task);
+    this.throwForTaskState(final.task, endpoint.legacyRest);
     return final;
   }
 
@@ -955,7 +952,7 @@ export class A2AProvider implements ApiProvider {
       );
       lastTask = A2ATaskSchema.parse(await parseJsonResponse(response));
       if (isTerminalTask(lastTask) || needsCallerAction(lastTask)) {
-        this.throwForTaskState(lastTask);
+        this.throwForTaskState(lastTask, endpoint.legacyRest);
         return lastTask;
       }
       const waitMs = Math.min(this.config.polling.intervalMs, Math.max(0, deadline - Date.now()));
@@ -1035,7 +1032,7 @@ export class A2AProvider implements ApiProvider {
           events.push(eventPayload);
           current = mergeStreamEvent(event, current);
           if (isTerminalTask(current.task)) {
-            this.throwForTaskState(current.task);
+            this.throwForTaskState(current.task, endpoint.legacyRest);
             return {
               events,
               message: current.message,
@@ -1043,7 +1040,7 @@ export class A2AProvider implements ApiProvider {
               task: current.task,
             };
           }
-          this.throwForTaskState(current.task);
+          this.throwForTaskState(current.task, endpoint.legacyRest);
         }
       }
     } finally {
@@ -1083,7 +1080,7 @@ export class A2AProvider implements ApiProvider {
         task: await this.pollTask(endpoint, current.task.id, vars, context, options),
       };
     }
-    this.throwForTaskState(current.task);
+    this.throwForTaskState(current.task, endpoint.legacyRest);
     return {
       events,
       message: current.message,
@@ -1092,12 +1089,12 @@ export class A2AProvider implements ApiProvider {
     };
   }
 
-  private throwForTaskState(task?: A2ATask): void {
+  private throwForTaskState(task: A2ATask | undefined, legacyRest: boolean): void {
     const state = normalizeTaskState(getTaskState(task));
     if (!state || state === 'TASK_STATE_COMPLETED') {
       return;
     }
-    const text = textFromMessage(task?.status?.message).join('\n');
+    const text = textFromMessage(task?.status?.message, legacyRest).join('\n');
     if (state === 'TASK_STATE_FAILED') {
       throw new Error(`A2A task failed${text ? `: ${text}` : ''}`);
     }
@@ -1115,8 +1112,8 @@ export class A2AProvider implements ApiProvider {
     }
   }
 
-  private extractOutput(final: A2AFinalResponse): string {
-    const messageText = textFromMessage(final.message);
+  private extractOutput(final: A2AFinalResponse, legacyRest: boolean): string {
+    const messageText = textFromMessage(final.message, legacyRest);
     if (messageText.length > 0) {
       return messageText.join('\n');
     }
@@ -1126,13 +1123,13 @@ export class A2AProvider implements ApiProvider {
     if (artifactText.length > 0) {
       return artifactText.join('\n');
     }
-    const statusText = textFromMessage(final.task?.status?.message);
+    const statusText = textFromMessage(final.task?.status?.message, legacyRest);
     if (statusText.length > 0) {
       return statusText.join('\n');
     }
     const historyText =
       final.task?.history?.flatMap((message) =>
-        isAgentMessage(message) ? textFromMessage(message) : [],
+        isAgentMessage(message) ? textFromMessage(message, legacyRest) : [],
       ) ?? [];
     if (historyText.length > 0) {
       return historyText.join('\n');
