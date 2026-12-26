@@ -270,6 +270,10 @@ With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check
 | `dontAsk`           | Deny permissions that aren't pre-approved (no prompts)                |
 | `auto`              | Use a model classifier to approve or deny permission prompts          |
 
+In SDK 0.3.347, even read-only Bash commands and commands allowed by `acceptEdits` can require review if they include `$`, brackets, comments, assignments, newlines, or non-ASCII letters. The SDK asks `can_use_tool` to review them. It denies them in `dontAsk` mode or without a callback.
+
+As of SDK 0.3.341, `acceptEdits` no longer approves `mv` automatically. Use the `can_use_tool` callback to review moves that your permission rules leave undecided.
+
 [Claude Code 2.1.278](https://github.com/anthropics/claude-code/releases/tag/v2.1.278), bundled with SDK 0.3.278, makes server-side permission classification the default for `auto` mode for Claude API and Enterprise users, as well as Bedrock, Vertex, Foundry, and gateway users. For Bedrock, Vertex, Foundry, and gateways, set `CLAUDE_CODE_AUTO_MODE_SERVER: '0'` in the provider's `config.env` to opt out and use the client-side classifier.
 
 :::warning
@@ -399,6 +403,9 @@ If you use `path_to_claude_code_executable` or `spawn_claude_code_process`, use 
 startup. Avoid `--sdk-url` with sensitive MCP settings because it forces the SDK to put server
 headers and environment variables on the command line, where other users may see them.
 
+With SDK 0.3.347, a custom `spawn_claude_code_process` must write a newline after every output
+record, including the final result. The SDK discards an unterminated last line.
+
 When tool search is enabled, the SDK defers MCP tool definitions until the model searches for them.
 Tool search runs only when `ToolSearch` is among the available tools, for example when it is listed
 in `tools` or `append_allowed_tools`. Set `alwaysLoad: true` on a server to put its tools in the
@@ -423,6 +430,8 @@ For detailed MCP configuration, see [Claude Code MCP documentation](https://docs
 ## Setting Sources
 
 By default, the Claude Agent SDK provider does not look for settings files, CLAUDE.md, or slash commands. You can enable this by specifying `setting_sources`:
+
+Enable `project` or `local` only in directories you trust: settings in or above the working directory can run hook commands without another permission prompt. Keep `setting_sources: []` for untrusted directories. This disables settings discovery; configured tools can still run.
 
 ```yaml
 providers:
@@ -838,6 +847,8 @@ Leave `credentials.allowPlaintextInject` disabled unless the target is a trusted
 See the [Claude Code sandbox documentation](https://docs.claude.com/en/docs/claude-code/settings#sandbox-settings) for more details.
 
 ## Settings
+
+With SDK 0.3.347, inline `settings` and `sandbox` can appear in the process arguments, which other users on the machine may be able to read. Avoid secrets in these objects. When you don't set `sandbox`, you can use a settings file with restricted permissions. To grant an exception to `sandbox.filesystem.denyRead`, list it in `sandbox.filesystem.allowRead`. Listing it only in `settings.sandbox.filesystem.allowRead` no longer grants access.
 
 Apply additional settings via a file path or inline object. These load into the "flag settings" layer, which has the highest priority among user-controlled settings:
 
