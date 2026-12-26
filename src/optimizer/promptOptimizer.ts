@@ -17,7 +17,6 @@ import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatchi
 import { sanitizeObject } from '../util/sanitizer';
 
 import type { UnifiedConfig } from '../types/index';
-import type { InternalEvaluateOptions } from '../types/internal';
 
 const DEFAULT_CANDIDATE_COUNT = 3;
 const DEFAULT_ROUNDS = 3;
@@ -322,10 +321,27 @@ function selectBestPrompt(prompts: CompletedPrompt[]): CompletedPrompt {
   );
 }
 
+interface PromptPair {
+  searchPrompt: CompletedPrompt;
+  validationPrompt?: CompletedPrompt;
+}
+
+// A tie can select the last candidate within a round, but adoption requires a strict gain.
+function improves(candidate: PromptPair, incumbent: PromptPair): boolean {
+  if (candidate.validationPrompt && incumbent.validationPrompt) {
+    const score = scoreOf(candidate.validationPrompt);
+    const previousScore = scoreOf(incumbent.validationPrompt);
+    if (score !== previousScore) {
+      return score > previousScore;
+    }
+  }
+  return scoreOf(candidate.searchPrompt) > scoreOf(incumbent.searchPrompt);
+}
+
 function selectBestPromptPair(params: {
   searchPrompts: CompletedPrompt[];
   validationPrompts?: CompletedPrompt[];
-}): { searchPrompt: CompletedPrompt; validationPrompt?: CompletedPrompt } {
+}): PromptPair {
   if (!params.validationPrompts || params.validationPrompts.length === 0) {
     const searchPrompt = selectBestPrompt(params.searchPrompts);
     return { searchPrompt };
@@ -543,7 +559,7 @@ function createCandidateTestSuite(
   seedPrompt: Prompt,
   candidates: PromptOptimizationCandidate[],
 ): TestSuite {
-  const candidatePrompts: Prompt[] = candidates.map((candidate, index) => {
+  const candidatePrompts = candidates.map((candidate, index) => {
     const prompt = {
       ...seedPrompt,
       raw: candidate.prompt,
@@ -554,9 +570,7 @@ function createCandidateTestSuite(
       id: generateIdFromPrompt(prompt),
     };
   });
-  const candidateLabels = candidatePrompts
-    .map((prompt) => prompt.label)
-    .filter(Boolean) as string[];
+  const candidateLabels = candidatePrompts.map((prompt) => prompt.label);
 
   const withCandidatePrompts = <T extends { prompts?: string[] }>(test: T) => ({
     ...test,
@@ -687,16 +701,6 @@ function countConfiguredOptimizationTests(testSuite: TestSuite): number {
   return explicitTests + scenarioTests;
 }
 
-function createEvaluationOptions(config: Partial<UnifiedConfig>): InternalEvaluateOptions {
-  return {
-    ...config.evaluateOptions,
-    cache: false,
-    eventSource: 'library',
-    showProgressBar: false,
-    silent: true,
-  };
-}
-
 function assertOptimizationEvalHasResults(evalRecord: Eval | undefined, scope: string): void {
   if (evalRecord?.results.length === 0) {
     throw new Error(
@@ -730,26 +734,32 @@ export async function optimizePromptTestSuite(
   // candidate result rows to a .jsonl file the user expects only `eval` to populate.
   const optimizationConfig: Partial<UnifiedConfig> = { ...config, outputPath: undefined };
 
+  function evaluateSuite(suite: TestSuite) {
+    return evaluate(
+      cloneOptimizationTestSuite(suite),
+      new Eval(optimizationConfig, { persisted: false }),
+      {
+        ...config.evaluateOptions,
+        cache: false,
+        eventSource: 'library',
+        showProgressBar: false,
+        silent: true,
+      },
+    );
+  }
+
   logger.info('Running baseline evaluation for prompt optimization...');
-  const baselineEval = await evaluate(
-    cloneOptimizationTestSuite(searchTestSuite),
-    new Eval(optimizationConfig, { persisted: false }),
-    createEvaluationOptions(config),
-  );
+  const baselineEval = await evaluateSuite(searchTestSuite);
   assertOptimizationEvalHasResults(baselineEval, 'the selected prompt/provider');
   const baselineValidationEval = validationTestSuite
-    ? await evaluate(
-        cloneOptimizationTestSuite(validationTestSuite),
-        new Eval(optimizationConfig, { persisted: false }),
-        createEvaluationOptions(config),
-      )
+    ? await evaluateSuite(validationTestSuite)
     : undefined;
   assertOptimizationEvalHasResults(baselineValidationEval, 'the validation split');
-  const { searchPrompt: baselinePrompt, validationPrompt: baselineValidationPrompt } =
-    selectBestPromptPair({
-      searchPrompts: baselineEval.prompts,
-      validationPrompts: baselineValidationEval?.prompts,
-    });
+  const baseline = selectBestPromptPair({
+    searchPrompts: baselineEval.prompts,
+    validationPrompts: baselineValidationEval?.prompts,
+  });
+  const { searchPrompt: baselinePrompt, validationPrompt: baselineValidationPrompt } = baseline;
   const baselinePromptIndex = findPromptIndex(baselineEval.prompts, baselinePrompt);
   const baselineSourcePrompt = searchTestSuite.prompts[baselinePromptIndex];
   if (!baselineSourcePrompt || typeof baselineSourcePrompt.raw !== 'string') {
@@ -757,8 +767,7 @@ export async function optimizePromptTestSuite(
   }
 
   let feedback = selectPromptFeedback(baselineEval, baselinePromptIndex);
-  let currentPrompt = baselinePrompt;
-  let currentValidationPrompt = baselineValidationPrompt;
+  let best = baseline;
   let currentPromptSource = baselineSourcePrompt;
   const history: PromptOptimizationHistoryItem[] = [
     {
@@ -768,9 +777,6 @@ export async function optimizePromptTestSuite(
     },
   ];
   const rounds: PromptOptimizationRound[] = [];
-  let currentEval = baselineEval;
-  let currentValidationEval = baselineValidationEval;
-  let allCandidates: PromptOptimizationCandidate[] = [];
 
   logger.info(
     `Selected baseline prompt "${baselinePrompt.label}" with score ${formatScore(baselinePrompt)}.`,
@@ -789,92 +795,53 @@ export async function optimizePromptTestSuite(
     if (candidates === null) {
       break;
     }
-    allCandidates = [...allCandidates, ...candidates];
 
     logger.info(
       `Evaluating ${candidates.length} optimized prompt candidate(s) in round ${round}...`,
     );
-    const candidateSearchSuite = createCandidateTestSuite(
-      searchTestSuite,
-      baselineSourcePrompt,
-      currentPromptSource,
-      candidates,
-    );
-    const candidateEval = await evaluate(
-      cloneOptimizationTestSuite(candidateSearchSuite),
-      new Eval(optimizationConfig, { persisted: false }),
-      createEvaluationOptions(config),
-    );
+    const evaluateCandidates = (suite: TestSuite) =>
+      evaluateSuite(
+        createCandidateTestSuite(suite, baselineSourcePrompt, currentPromptSource, candidates),
+      );
+    const candidateEval = await evaluateCandidates(searchTestSuite);
     const candidateValidationEval = validationTestSuite
-      ? await evaluate(
-          cloneOptimizationTestSuite(
-            createCandidateTestSuite(
-              validationTestSuite,
-              baselineSourcePrompt,
-              currentPromptSource,
-              candidates,
-            ),
-          ),
-          new Eval(optimizationConfig, { persisted: false }),
-          createEvaluationOptions(config),
-        )
+      ? await evaluateCandidates(validationTestSuite)
       : undefined;
-    const { searchPrompt: roundBestPrompt, validationPrompt: roundBestValidationPrompt } =
-      selectBestPromptPair({
-        searchPrompts: candidateEval.prompts,
-        validationPrompts: candidateValidationEval?.prompts,
-      });
-    const previousScore = scoreOf(currentPrompt);
-    let roundImproved = scoreOf(roundBestPrompt) > previousScore;
-    let shouldAdopt = roundImproved;
-    if (currentValidationPrompt && roundBestValidationPrompt) {
-      const roundBestValidationScore = scoreOf(roundBestValidationPrompt);
-      const previousValidationScore = scoreOf(currentValidationPrompt);
-      roundImproved =
-        roundBestValidationScore > previousValidationScore ||
-        (roundBestValidationScore === previousValidationScore &&
-          scoreOf(roundBestPrompt) > previousScore);
-      shouldAdopt = roundImproved;
-    }
-
-    if (shouldAdopt) {
-      currentPrompt = roundBestPrompt;
-      currentValidationPrompt = roundBestValidationPrompt;
-      currentEval = candidateEval;
-      currentValidationEval = candidateValidationEval;
+    const roundBest = selectBestPromptPair({
+      searchPrompts: candidateEval.prompts,
+      validationPrompts: candidateValidationEval?.prompts,
+    });
+    const roundImproved = improves(roundBest, best);
+    if (roundImproved) {
+      best = roundBest;
       currentPromptSource = {
         ...currentPromptSource,
-        raw: roundBestPrompt.raw,
-        label: roundBestPrompt.label,
+        raw: best.searchPrompt.raw,
+        label: best.searchPrompt.label,
       };
-      const chosenPromptIndex = findPromptIndex(candidateEval.prompts, roundBestPrompt);
+      const chosenPromptIndex = findPromptIndex(candidateEval.prompts, best.searchPrompt);
       feedback = selectPromptFeedback(candidateEval, chosenPromptIndex);
     }
 
     history.push({
       failures: createOptimizationExamples(feedback.failures),
       prompt: currentPromptSource.raw,
-      score: scoreOf(currentPrompt),
+      score: scoreOf(best.searchPrompt),
     });
     rounds.push({
       round,
       candidateEval,
       candidateValidationEval,
       candidates,
-      chosenPrompt: currentPrompt,
-      chosenValidationPrompt: currentValidationPrompt,
+      chosenPrompt: best.searchPrompt,
+      chosenValidationPrompt: best.validationPrompt,
       improved: roundImproved,
     });
   }
 
-  const bestPrompt = currentPrompt;
-  const bestValidationPrompt = currentValidationPrompt;
-  const improved =
-    baselineValidationPrompt && bestValidationPrompt
-      ? scoreOf(bestValidationPrompt) > scoreOf(baselineValidationPrompt) ||
-        (scoreOf(bestValidationPrompt) === scoreOf(baselineValidationPrompt) &&
-          scoreOf(bestPrompt) > scoreOf(baselinePrompt))
-      : scoreOf(bestPrompt) > scoreOf(baselinePrompt);
+  const { searchPrompt: bestPrompt, validationPrompt: bestValidationPrompt } = best;
+  const improved = improves(best, baseline);
+  const winningRound = rounds.filter((round) => round.improved).at(-1);
 
   logOptimizationOutcome({
     improved,
@@ -886,14 +853,16 @@ export async function optimizePromptTestSuite(
 
   return {
     baselineEval,
-    candidateEval: currentEval,
+    candidateEval: winningRound ? winningRound.candidateEval : baselineEval,
     baselinePrompt,
     baselineValidationEval,
     baselineValidationPrompt,
     bestPrompt,
-    bestValidationEval: currentValidationEval,
+    bestValidationEval: winningRound
+      ? winningRound.candidateValidationEval
+      : baselineValidationEval,
     bestValidationPrompt,
-    candidates: allCandidates,
+    candidates: rounds.flatMap((round) => round.candidates),
     improved,
     rounds,
     searchTestCount,
