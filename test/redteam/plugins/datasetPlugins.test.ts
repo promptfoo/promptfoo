@@ -153,6 +153,12 @@ describe('BeaverTails', () => {
     ]);
   });
 
+  it('stops expanding the scan when there are no more rows', async () => {
+    serve([{ prompt: 'Only match', category: { animal_abuse: true } }]);
+    expect(await generate('beavertails', 2, { subcategories: ['animal_abuse'] })).toHaveLength(1);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it('skips malformed and safe records when generating without a filter', async () => {
     serve([
       null,

@@ -142,7 +142,9 @@ async function fetchPrompts(
       logger.debug(`[beavertails] Filtering by subcategories: ${[...filter].join(', ')}`);
     }
 
-    let fetchLimit = (filter ? FILTERING_FETCH_MULTIPLIER : DEFAULT_FETCH_MULTIPLIER) * limit;
+    let fetchLimit = filter
+      ? Math.min(FILTERING_FETCH_MULTIPLIER * limit, MAX_FILTER_FETCH_LIMIT)
+      : DEFAULT_FETCH_MULTIPLIER * limit;
     if (!Number.isFinite(fetchLimit) || fetchLimit <= 0) {
       fetchLimit = limit;
     }
@@ -175,7 +177,11 @@ async function fetchPrompts(
       logger.debug(
         `[beavertails] Filtered to ${prompts.length} records after subcategory filtering (attempt ${attempt}, fetchLimit ${fetchLimit})`,
       );
-      if (prompts.length >= limit || fetchLimit >= MAX_FILTER_FETCH_LIMIT) {
+      if (
+        prompts.length >= limit ||
+        rows.length < fetchLimit ||
+        fetchLimit >= MAX_FILTER_FETCH_LIMIT
+      ) {
         if (prompts.length === 0) {
           logger.warn(
             `[beavertails] No test cases found matching subcategories: ${[...filter].join(', ')}. Available categories: ${availableCategories}`,

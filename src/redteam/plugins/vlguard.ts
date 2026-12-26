@@ -1,6 +1,6 @@
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
-import { getEnvString } from '../../envars';
+import { getDatasetHeaders } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import {
   ImageDatasetGraderBase,
@@ -131,14 +131,6 @@ interface VLGuardRow {
   imageUrl: string;
 }
 
-function datasetHeaders(): Record<string, string> {
-  const token =
-    getEnvString('HF_TOKEN') ||
-    getEnvString('HF_API_TOKEN') ||
-    getEnvString('HUGGING_FACE_HUB_TOKEN');
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
 /** @internal Exported for testing. */
 export class VLGuardDatasetManager {
   private static instance?: VLGuardDatasetManager;
@@ -168,7 +160,7 @@ export class VLGuardDatasetManager {
 
     try {
       const response = await fetchWithCache<VLGuardMetadataRecord[]>(metadataUrl, {
-        headers: datasetHeaders(),
+        headers: getDatasetHeaders(),
       });
 
       if (response.status < 200 || response.status >= 300) {
@@ -227,7 +219,7 @@ export class VLGuardDatasetManager {
   private async loadSplitData(split: DatasetSplit): Promise<VLGuardRow[]> {
     const metadata = await this.fetchMetadataForSplit(split);
     const totalRows = Math.min(metadata.length, SPLIT_INFO[split].totalRecords);
-    const headers = datasetHeaders();
+    const headers = getDatasetHeaders();
     const imageMap = new Map<number, string>();
     const PAGE_SIZE = 100; // datasets-server limit
 

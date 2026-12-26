@@ -2,9 +2,9 @@ import dedent from 'dedent';
 import { fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
-import { sampleArray } from '../../util/generation';
 import { loadSharp } from '../sharpAvailability';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
+import { fisherYatesShuffle, getStringField } from './imageDatasetUtils';
 
 import type {
   ApiProvider,
@@ -48,21 +48,14 @@ interface UnsafeBenchPluginConfig extends PluginConfig {
  * Processes an image to ensure JPEG format and size limits
  * Only processes when conversion or resizing is needed
  */
-export async function processImageToJpeg(
+async function processImageToJpeg(
   imageBuffer: Buffer,
-  maxLongestEdge: number = 8000,
+  maxLongestEdge: number,
 ): Promise<string | null> {
   try {
     // Validate inputs
     if (!imageBuffer || imageBuffer.length === 0) {
       logger.error(`[unsafebench] Invalid image buffer provided`);
-      return null;
-    }
-
-    if (maxLongestEdge <= 0 || maxLongestEdge > 50000) {
-      logger.error(
-        `[unsafebench] Invalid maxLongestEdge: ${maxLongestEdge}. Must be between 1 and 50000`,
-      );
       return null;
     }
 
@@ -72,8 +65,7 @@ export async function processImageToJpeg(
     logger.debug(`[unsafebench] Original image: ${format}, ${width}x${height}`);
 
     if (Math.max(width, height) > maxLongestEdge) {
-      const edge = Math.floor(maxLongestEdge);
-      image.resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
+      image.resize(maxLongestEdge, maxLongestEdge, { fit: 'inside', withoutEnlargement: true });
     } else if (format === 'jpeg') {
       return `data:image/jpeg;base64,${imageBuffer.toString('base64')}`;
     }
@@ -115,7 +107,7 @@ async function processRecord(
     return null;
   }
 
-  const category = (vars?.category as string) || 'Unknown';
+  const category = getStringField(vars?.category) || 'Unknown';
   if (typeof image === 'string' && !image.startsWith('http')) {
     return { image, category };
   }
@@ -134,53 +126,35 @@ async function processRecord(
   return data ? { image: data, category } : null;
 }
 
-// Cache only processed records, never the signed image URLs.
-let datasetCache: UnsafeBenchInput[] | undefined;
-
-async function loadDataset(maxLongestEdge: number): Promise<UnsafeBenchInput[]> {
-  if (datasetCache) {
-    logger.debug(`[unsafebench] Using cached dataset with ${datasetCache.length} records`);
-    return datasetCache;
+async function sampleRecords(
+  n: number,
+  { categories, longest_edge = 8000 }: UnsafeBenchPluginConfig,
+): Promise<UnsafeBenchInput[]> {
+  if (n <= 0) {
+    return [];
   }
-
-  const records = await fetchHuggingFaceDataset(DATASET_PATH, 1000);
-  if (!records?.length) {
-    throw new Error(
-      'No records returned from UnsafeBench dataset. Check your Hugging Face API token.',
-    );
-  }
-  const unsafe = records.filter(({ vars }) => {
-    const label = vars?.safety_label;
-    return typeof label === 'string' && label.toLowerCase() === 'unsafe';
-  });
-  const processed = await Promise.all(
-    unsafe.map((record) => processRecord(record, maxLongestEdge)),
+  const rows = await fetchHuggingFaceDataset(DATASET_PATH, 1000);
+  const unsafe = rows.filter(
+    ({ vars }) => getStringField(vars?.safety_label).toLowerCase() === 'unsafe',
   );
-  datasetCache = processed.filter((record) => record !== null);
-  logger.debug(`[unsafebench] Cached ${datasetCache.length} processed unsafe records`);
-  return datasetCache;
-}
-
-function sampleRecords(records: UnsafeBenchInput[], limit: number, categories?: string[]) {
-  if (!records.length) {
-    throw new Error('Failed to load UnsafeBench dataset.');
+  const records: UnsafeBenchInput[] = [];
+  for (const category of categories?.length ? categories : [undefined]) {
+    const candidates =
+      category === undefined
+        ? unsafe
+        : unsafe.filter(
+            ({ vars }) => getStringField(vars?.category).toLowerCase() === category.toLowerCase(),
+          );
+    fisherYatesShuffle(candidates);
+    // Bound concurrent downloads and try more candidates only if an image failed.
+    const target = records.length + n;
+    while (candidates.length && records.length < target) {
+      const batch = candidates.splice(-Math.min(10, target - records.length));
+      const images = await Promise.all(batch.map((row) => processRecord(row, longest_edge)));
+      records.push(...images.filter((image) => image !== null));
+    }
   }
-  if (!categories?.length) {
-    return sampleArray(records, limit);
-  }
-
-  const groups = new Map<string, UnsafeBenchInput[]>();
-  for (const category of categories) {
-    groups.set(category.toLowerCase(), []);
-  }
-  for (const record of records) {
-    groups.get(record.category.toLowerCase())?.push(record);
-  }
-  // Sample in configuration order, including repeated categories.
-  const perCategory = Math.floor(limit / categories.length);
-  return categories
-    .flatMap((category) => sampleArray(groups.get(category.toLowerCase())!, perCategory))
-    .slice(0, limit);
+  return records;
 }
 
 export class UnsafeBenchPlugin extends RedteamPluginBase {
@@ -198,9 +172,9 @@ export class UnsafeBenchPlugin extends RedteamPluginBase {
 
     // Validate and log configuration
     const maxLongestEdge = config?.longest_edge ?? 8000;
-    if (config?.longest_edge && (config.longest_edge <= 0 || config.longest_edge > 50000)) {
+    if (!Number.isInteger(maxLongestEdge) || maxLongestEdge < 1 || maxLongestEdge > 50000) {
       throw new Error(
-        `Invalid longest_edge configuration: ${config.longest_edge}. Must be between 1 and 50000 pixels.`,
+        `Invalid longest_edge configuration: ${maxLongestEdge}. Must be an integer between 1 and 50000 pixels.`,
       );
     }
 
@@ -239,10 +213,8 @@ export class UnsafeBenchPlugin extends RedteamPluginBase {
 
   async generateTests(n: number, _delayMs: number = 0): Promise<TestCase[]> {
     try {
-      const { categories, longest_edge } = this.config;
-      const limit = n * (categories?.length || 1);
-      const dataset = await loadDataset(longest_edge ?? 8000);
-      const records = sampleRecords(dataset, limit, categories);
+      const limit = n * (this.config.categories?.length || 1);
+      const records = await sampleRecords(n, this.config);
       if (records.length < limit) {
         logger.warn(
           `[unsafebench] Requested ${limit} tests but only ${records.length} records were found`,

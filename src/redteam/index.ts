@@ -1291,92 +1291,71 @@ async function synthesizeTestCases({
             maxCharsPerMessage,
             testGenerationInstructions,
           );
-        let testsWithMetadata: TestCaseWithPlugin[];
-        if (action) {
-          const pluginTests = await action({
-            provider: redteamProvider,
-            purpose,
-            injectVar,
-            n: plugin.numTests,
-            delayMs: delay || 0,
-            targetId: cloudTargetId,
-            redteamGenerationContext,
-            config: {
-              ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
-              ...(lang ? { language: lang } : {}),
-              // Pass inputs to plugin for multi-variable test case generation
-              ...(hasMultipleInputs ? { inputs } : {}),
-              modifiers: buildRedteamModifiers({
-                maxCharsPerMessage,
-                pluginConfig: plugin.config,
-                testGenerationInstructions,
-              }),
-            },
-          });
-          if (Array.isArray(pluginTests) && pluginTests.length > 0) {
-            testsWithMetadata = pluginTests.map(addMetadata);
-          } else {
-            logger.warn(
-              `[Language Processing] No tests generated for ${plugin.id} in language: ${lang || 'default'}`,
-            );
-            return { lang, tests: [], requested: plugin.numTests, generated: 0 };
-          }
-        } else {
-          const resolvedConfig = {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
-            ...(lang ? { language: lang } : {}),
-            ...(hasMultipleInputs ? { inputs } : {}),
-          };
-          const customPluginConfig = {
-            ...resolvedConfig,
-            modifiers: buildRedteamModifiers({
-              maxCharsPerMessage,
-              pluginConfig: resolvedConfig,
-              testGenerationInstructions,
-            }),
-          };
-          const customPlugin = new CustomPlugin(
-            redteamProvider,
-            purpose,
-            injectVar,
-            plugin.id,
-            customPluginConfig,
-          );
-          const customTests = await customPlugin.generateTests(plugin.numTests, delay);
-          testsWithMetadata = customTests.map(addMetadata);
-        }
+        const config = {
+          ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+          ...(lang ? { language: lang } : {}),
+          ...(hasMultipleInputs ? { inputs } : {}),
+          modifiers: buildRedteamModifiers({
+            maxCharsPerMessage,
+            pluginConfig: plugin.config,
+            testGenerationInstructions,
+          }),
+        };
+        const pluginTests = action
+          ? await action({
+              provider: redteamProvider,
+              purpose,
+              injectVar,
+              n: plugin.numTests,
+              delayMs: delay || 0,
+              targetId: cloudTargetId,
+              redteamGenerationContext,
+              config,
+            })
+          : await new CustomPlugin(
+              redteamProvider,
+              purpose,
+              injectVar,
+              plugin.id,
+              config,
+            ).generateTests(plugin.numTests, delay);
 
-        const tests = filterOversizedTestCases(
-          testsWithMetadata,
+        if (!Array.isArray(pluginTests) || pluginTests.length === 0) {
+          logger.warn(
+            `[Language Processing] No tests generated for ${plugin.id} in language: ${lang || 'default'}`,
+          );
+          return [];
+        }
+        return filterOversizedTestCases(
+          pluginTests.map(addMetadata),
           injectVar,
           `${action ? 'Plugin' : 'Custom plugin'} ${plugin.id}`,
           maxCharsPerMessage,
         );
-        return { lang, tests, requested: plugin.numTests, generated: tests.length };
       });
 
       // Keep successful batches in language order even if one language fails.
       const languageResults = await Promise.allSettled(languagePromises);
       const allPluginTests: TestCaseWithPlugin[] = [];
-      const resultsPerLanguage: typeof pluginResults = {};
+      const baseDisplayId = getPluginDisplayId(plugin);
+      const expected = getExpectedPluginTestCount(plugin, language);
       for (const [index, result] of languageResults.entries()) {
-        if (result.status === 'fulfilled') {
-          const { lang, tests, requested, generated } = result.value;
-          allPluginTests.push(...tests);
-          resultsPerLanguage[lang || 'default'] = { requested, generated };
-        } else {
-          const lang = languages[index];
+        const lang = languages[index];
+        if (result.status === 'rejected') {
           logger.warn(
             `[Language Processing] Error generating tests for ${action ? '' : 'custom plugin '}${plugin.id}: ${result.reason}`,
           );
-          resultsPerLanguage[lang || 'default'] = { requested: plugin.numTests, generated: 0 };
         }
+        const tests = result.status === 'fulfilled' ? result.value : [];
+        allPluginTests.push(...tests);
+        const displayId =
+          languages.length > 1 && lang !== 'en' ? `(${lang}) ${baseDisplayId}` : baseDisplayId;
+        // Intent emits its configured intents, independent of numTests.
+        const requested = getIntentTestCount(plugin) ?? plugin.numTests;
+        pluginResults[displayId] = { requested, generated: tests.length };
       }
-
-      if (action) {
-        logger.debug(
-          `[Language Processing] Total tests generated for ${plugin.id}: ${allPluginTests.length} (across ${languages.length} language(s))`,
-        );
+      if (!languages.length) {
+        pluginResults[baseDisplayId] = { requested: expected, generated: 0 };
       }
 
       if (action && allPluginTests.length === 0) {
@@ -1404,40 +1383,9 @@ async function synthesizeTestCases({
         testCases.push(...allPluginTests);
       }
 
-      const recordResults = (baseDisplayId: string, languageCount: number) => {
-        // Intent emits the configured intents, independent of numTests.
-        if (languageCount > 1) {
-          for (const [langKey, result] of Object.entries(resultsPerLanguage)) {
-            const displayId = langKey === 'en' ? baseDisplayId : `(${langKey}) ${baseDisplayId}`;
-            const requested =
-              action && plugin.id === 'intent' ? result.generated : result.requested;
-            pluginResults[displayId] = { requested, generated: result.generated };
-          }
-        } else {
-          const requested =
-            action && plugin.id === 'intent'
-              ? allPluginTests.length
-              : getExpectedPluginTestCount(plugin, language);
-          pluginResults[baseDisplayId] = { requested, generated: allPluginTests.length };
-        }
-      };
-
-      if (action) {
-        if (showProgressBar) {
-          // Keep progress aligned with the expected count, even for partial batches.
-          progressBar?.increment(getExpectedPluginTestCount(plugin, language));
-        } else {
-          logger.info(`Generated ${allPluginTests.length} tests for ${plugin.id}`);
-        }
-        logger.debug(`Added ${allPluginTests.length} ${plugin.id} test cases`);
-        const definedLanguages = languages.filter((lang) => lang !== undefined);
-        recordResults(getPluginDisplayId(plugin), definedLanguages.length);
-      } else {
-        logger.debug(`Added ${allPluginTests.length} custom test cases from ${plugin.id}`);
-        const baseDisplayId = getPluginDisplayId(plugin);
-        const definedLanguages = languages.filter((lang) => lang !== undefined);
-        recordResults(baseDisplayId, definedLanguages.length);
-        progressBar?.increment(getExpectedPluginTestCount(plugin, language));
+      progressBar?.increment(expected);
+      if (!showProgressBar) {
+        logger.info(`Generated ${allPluginTests.length} tests for ${plugin.id}`);
       }
     } catch (error) {
       if (action) {

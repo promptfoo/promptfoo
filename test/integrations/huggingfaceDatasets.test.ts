@@ -200,7 +200,7 @@ it.each([105, 150])(
     expect((await run('', 120)).map((row) => row.vars?.n)).toEqual(numbers(count));
     expect(fetch.mock.calls.map(([u]) => query(u))).toEqual([
       { offset: 0, length: 100 },
-      { offset: 100, length: 20 },
+      { offset: 100, length: count - 100 },
     ]);
   },
 );
@@ -224,4 +224,14 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
         '&tag=full+set',
     ),
   );
+});
+
+it('fills short bounded pages and stops at the end when the limit exceeds the dataset', async () => {
+  fetch.mockImplementation(async (url) => {
+    const { offset, length } = query(url);
+    return page(310, offset, Math.min(length, 50));
+  });
+  expect((await run('', 90)).map((t) => t.vars?.n)).toEqual(numbers(90));
+  expect((await run('', 1000)).map((t) => t.vars?.n)).toEqual(numbers(310));
+  expect(fetch.mock.calls.every(([url]) => query(url).offset < 310)).toBe(true);
 });
