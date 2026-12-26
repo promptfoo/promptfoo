@@ -28,7 +28,11 @@ import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingPro
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
-import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
+import {
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+  templateReferencesVariable,
+} from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
@@ -53,46 +57,252 @@ export async function extractTextFromPDF(pdfPath: string): Promise<string> {
   }
 }
 
+// A name bound inside a template must not be replaced with its global value.
+function hasTemplateBlocks(template: string): boolean {
+  return template.includes('{%') || template.includes('{#');
+}
+
+function globalReferences(template: string, regex: RegExp): Iterable<RegExpMatchArray> {
+  const matches = template.matchAll(regex);
+  if (!hasTemplateBlocks(template)) {
+    return matches;
+  }
+  // Analyze each distinct name once per template, even if it occurs many times.
+  const globals = new Map<string, boolean>();
+  return [...matches].filter(([, name]) => {
+    if (!globals.has(name)) {
+      globals.set(name, templateReferencesVariable(template, name));
+    }
+    return globals.get(name);
+  });
+}
+
+// Builds the placeholder reference graph: each string-valued variable maps to the
+// names of the variables its placeholders reference, in order.
+function buildReferenceGraph(
+  variables: Record<string, VarValue>,
+  regex: RegExp,
+): Map<string, string[]> {
+  const refs = new Map<string, string[]>();
+  for (const [key, value] of Object.entries(variables)) {
+    if (typeof value === 'string') {
+      refs.set(
+        key,
+        [...globalReferences(value, regex)].map((match) => match[1]),
+      );
+    }
+  }
+  return refs;
+}
+
+// Pops the strongly connected component rooted at `root` off the SCC stack and,
+// when it is cyclic (more than one member, or a self-reference), records its
+// members in `cyclic`.
+function collectSccIfCyclic(
+  root: string,
+  refs: Map<string, string[]>,
+  sccStack: string[],
+  onStack: Set<string>,
+  cyclic: Set<string>,
+): void {
+  const members: string[] = [];
+  let member: string;
+  do {
+    member = sccStack.pop() as string;
+    onStack.delete(member);
+    members.push(member);
+  } while (member !== root);
+  if (members.length > 1 || (refs.get(root) ?? []).includes(root)) {
+    for (const name of members) {
+      cyclic.add(name);
+    }
+  }
+}
+
+interface TarjanState {
+  refs: Map<string, string[]>;
+  indexOf: Map<string, number>;
+  lowlink: Map<string, number>;
+  onStack: Set<string>;
+  sccStack: string[];
+  cyclic: Set<string>;
+  counter: number;
+}
+
+// Iterative Tarjan walk from `start`: assigns index/lowlink, pushes discovered
+// nodes, and pops strongly connected components as their roots complete.
+function strongConnectFrom(start: string, state: TarjanState): void {
+  const { refs, indexOf, lowlink, onStack, sccStack, cyclic } = state;
+  indexOf.set(start, state.counter);
+  lowlink.set(start, state.counter);
+  state.counter++;
+  sccStack.push(start);
+  onStack.add(start);
+  const work = [{ node: start, childIndex: 0 }];
+  while (work.length > 0) {
+    const top = work[work.length - 1];
+    const children = refs.get(top.node) ?? [];
+    if (top.childIndex < children.length) {
+      const child = children[top.childIndex++];
+      if (!indexOf.has(child)) {
+        indexOf.set(child, state.counter);
+        lowlink.set(child, state.counter);
+        state.counter++;
+        sccStack.push(child);
+        onStack.add(child);
+        work.push({ node: child, childIndex: 0 });
+      } else if (onStack.has(child)) {
+        lowlink.set(
+          top.node,
+          Math.min(lowlink.get(top.node) as number, indexOf.get(child) as number),
+        );
+      }
+    } else {
+      work.pop();
+      if (work.length > 0) {
+        const parent = work[work.length - 1].node;
+        lowlink.set(
+          parent,
+          Math.min(lowlink.get(parent) as number, lowlink.get(top.node) as number),
+        );
+      }
+      if (lowlink.get(top.node) === indexOf.get(top.node)) {
+        collectSccIfCyclic(top.node, refs, sccStack, onStack, cyclic);
+      }
+    }
+  }
+}
+
+// Returns the names of string-valued variables whose placeholder references form
+// a cycle (direct or transitive). Iterative Tarjan SCC: a variable is cyclic when
+// its strongly connected component has more than one member or it references
+// itself. Iterative so long reference chains cannot overflow the call stack.
+function findCyclicVars(variables: Record<string, VarValue>, regex: RegExp): Set<string> {
+  const state: TarjanState = {
+    refs: buildReferenceGraph(variables, regex),
+    indexOf: new Map(),
+    lowlink: new Map(),
+    onStack: new Set(),
+    sccStack: [],
+    cyclic: new Set(),
+    counter: 0,
+  };
+  for (const start of state.refs.keys()) {
+    if (!state.indexOf.has(start)) {
+      strongConnectFrom(start, state);
+    }
+  }
+  return state.cyclic;
+}
+
+// Inlining a string preserves reachability unless the replacement joins pieces
+// into a new placeholder. Non-string values such as arrays can add edges too.
+function introducesReference(
+  variables: Record<string, VarValue>,
+  original: string,
+  replacement: VarValue,
+  updated: string,
+  regex: RegExp,
+): boolean {
+  if (!updated.includes('{{')) {
+    return false;
+  }
+  const inherited = new Set<string>();
+  for (const text of [original, replacement]) {
+    if (typeof text === 'string') {
+      for (const [, name] of text.matchAll(regex)) {
+        inherited.add(name);
+      }
+    }
+  }
+  for (const [, name] of updated.matchAll(regex)) {
+    // A terminal name cannot close a cycle. Self-references see the updated string.
+    const target = variables[name];
+    if (!inherited.has(name) && typeof target === 'string' && target.includes('{{')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveVariables(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
 ): Record<string, VarValue> {
+  resolveVariableReferences(variables, skipResolveVars, varsResolvedFromSkipped);
+  return variables;
+}
+
+// Reuse the resolver's cycle information during text rendering.
+function resolveVariableReferences(
+  variables: Record<string, VarValue>,
+  skipResolveVars?: string[],
+  varsResolvedFromSkipped?: Set<string>,
+): ReadonlySet<string> {
+  const variableNames = new Set(Object.keys(variables));
+  const skipped = new Set(skipResolveVars);
+  const isSkipped = (name: string) => skipped.has(name) || varsResolvedFromSkipped?.has(name);
   let resolved: boolean;
-  const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
+  const regex = /\{\{\s*(\w+)\s*\}\}/g; // Matches {{variableName}}, {{ variableName }}, etc.
+
+  // Never inline a cyclic variable: doing so can grow its contents on every pass.
+  let cyclicVars = findCyclicVars(variables, regex);
 
   let iterations = 0;
   do {
     resolved = true;
-    for (const key of Object.keys(variables)) {
-      if (
-        skipResolveVars?.includes(key) ||
-        varsResolvedFromSkipped?.has(key) ||
-        typeof variables[key] !== 'string'
-      ) {
+    for (const key of variableNames) {
+      const value = variables[key];
+      if (isSkipped(key) || typeof value !== 'string') {
         continue;
       }
-      const value = variables[key] as string;
-      const match = regex.exec(value);
+      // Find the first placeholder whose variable is defined. An unresolved placeholder is
+      // left in place - the final nunjucks render will fail if necessary - but it must not
+      // block resolvable placeholders that follow it in the same string.
+      // Cyclic variables (self-references and cycles of any length) are skipped:
+      // replacing them would substitute the value into itself on every pass,
+      // growing it instead of resolving it.
+      let match: RegExpMatchArray | undefined;
+      for (const candidate of globalReferences(value, regex)) {
+        const varName = candidate[1];
+        // Skipped variables (skipResolveVars / varsResolvedFromSkipped) are opaque:
+        // their literal contents are inlined as-is and the consumer is marked as
+        // resolved-from-skipped, so cycle checks must not look inside them.
+        if (
+          !variableNames.has(varName) ||
+          variables[varName] === undefined ||
+          (!isSkipped(varName) && cyclicVars.has(varName))
+        ) {
+          continue;
+        }
+        match = candidate;
+        break;
+      }
       if (match) {
         const [placeholder, varName] = match;
-        if (variables[varName] === undefined) {
-          // Do nothing - final nunjucks render will fail if necessary.
-          // logger.warn(`Variable "${varName}" not found for substitution.`);
-        } else {
-          // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
-          variables[key] = value.replace(placeholder, () => variables[varName] as string);
-          if (skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName)) {
-            varsResolvedFromSkipped?.add(key);
-          }
-          resolved = false; // Indicate that we've made a replacement and should check again
+        // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
+        const updated = value.replace(placeholder, () => String(variables[varName]));
+        variables[key] = updated;
+        if (isSkipped(varName)) {
+          varsResolvedFromSkipped?.add(key);
         }
+        // An edge to a noncyclic dependency cannot be part of a cycle, even
+        // when the consumer is cyclic. A skipped dependency can itself be cyclic.
+        if (
+          cyclicVars.has(varName) ||
+          introducesReference(variables, value, variables[varName], updated, regex)
+        ) {
+          cyclicVars = findCyclicVars(variables, regex);
+        }
+        resolved = false; // Indicate that we've made a replacement and should check again
       }
     }
     iterations++;
   } while (!resolved && iterations < 5);
 
-  return variables;
+  // Skipped values are literal inputs for filters, even when their text looks cyclic.
+  return new Set([...cyclicVars].filter((key) => !isSkipped(key)));
 }
 
 // Utility: Detect partial/unclosed Nunjucks tags and wrap in {% raw %} if needed
@@ -107,11 +317,18 @@ function autoWrapRawIfPartialNunjucks(prompt: string): string {
   return prompt;
 }
 
-function referencesUndefinedVariables(template: string, vars: Record<string, VarValue>): boolean {
+function referencesUnresolvedVariables(
+  template: string,
+  vars: Record<string, VarValue>,
+  cyclicVars: ReadonlySet<string>,
+): boolean {
   return extractVariablesFromTemplate(template).some((variableName) => {
     const rootVariableName = /^([A-Za-z_]\w*)/.exec(variableName)?.[1];
     return Boolean(
-      rootVariableName && rootVariableName !== 'env' && vars[rootVariableName] === undefined,
+      rootVariableName &&
+        rootVariableName !== 'env' &&
+        (vars[rootVariableName] === undefined || cyclicVars.has(rootVariableName)) &&
+        (!hasTemplateBlocks(template) || templateReferencesVariable(template, rootVariableName)),
     );
   });
 }
@@ -443,7 +660,7 @@ export async function renderPrompt(
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  const cyclicVars = resolveVariableReferences(vars, skipRenderVars, varsResolvedFromSkipped);
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -541,12 +758,13 @@ export async function renderPrompt(
         if (
           typeof value !== 'string' ||
           skipRenderVars?.includes(key) ||
-          varsResolvedFromSkipped.has(key)
+          varsResolvedFromSkipped.has(key) ||
+          cyclicVars.has(key)
         ) {
           return [key, value];
         }
 
-        if (referencesUndefinedVariables(value, vars)) {
+        if (referencesUnresolvedVariables(value, vars, cyclicVars)) {
           return [key, value];
         }
 

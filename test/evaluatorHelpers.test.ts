@@ -568,3 +568,30 @@ it.each(['Alice', 'notes\\draft', 'first line\nsecond line'])(
     expect(JSON.parse(renderedPrompt)).toEqual([{ content: `"${name}"` }]);
   },
 );
+
+it('leaves cycles literal when rendering a text prompt', async () => {
+  const vars = { a: '{{a}}{{a}}', sum: '{{ 2 + 3 }}' };
+  expect(await render('{{a}} {{sum}}', vars)).toBe('{{a}}{{a}} 5');
+});
+
+it('keeps an alias pointing to a mutual cycle literal', async () => {
+  const vars = { a: '{{b}}', b: '{{a}}', alias: '{{a}}' };
+  expect(await render('{{alias}}', vars)).toBe('{{a}}');
+});
+
+it.each([
+  ['{% set a = "Hello" %}{{a}}', 'Hello'],
+  ['{% for a in ["local"] %}{{a}}{% endfor %}', 'local'],
+])('renders local bindings in %s', async (a, expected) => {
+  expect(await render('{{a}}', { a })).toBe(expected);
+});
+
+it('keeps a filtered opaque payload available when it resembles a cycle', async () => {
+  const vars = { wrapped: '{{ payload | trim }}', payload: '{{payload}}' };
+  expect(await render('{{wrapped}}', vars, ['payload'])).toBe('{{payload}}');
+});
+
+it('keeps opaque aliases available to filtered wrappers', async () => {
+  const vars = { wrapped: '{{ alias | trim }}', alias: '{{payload}}', payload: '{{alias}}' };
+  expect(await render('{{wrapped}}', vars, ['payload'])).toBe('{{alias}}');
+});
