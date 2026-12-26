@@ -2,6 +2,8 @@ import { expect, it } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { receiveHttp } from './http/receiver';
 
+import type { ApiModerationProvider, ApiProvider } from '../../src/types/providers';
+
 it.each([
   'google:gemini-2.5-flash',
   'google:embedding:gemini-embedding-001',
@@ -9,6 +11,12 @@ it.each([
   'azure:completion:davinci',
   'azure:embedding:text-embedding-ada-002',
   'azure:responses:gpt-4o',
+  'azure:image:mai-image-2-5',
+  'azure:moderation',
+  'openai:image:gpt-image-1',
+  'openai:tts:tts-1',
+  'openai:transcription:whisper-1',
+  'openai:moderation:omni-moderation-latest',
   'openai:chat:gpt-4o',
   'openrouter:gpt-4o-mini',
   'openai:completion:babbage-002',
@@ -22,19 +30,22 @@ it.each([
     res.writeHead(307, { location });
     res.end();
   });
-  const provider = await loadApiProvider(id, {
+  const provider: ApiProvider & Partial<ApiModerationProvider> = await loadApiProvider(id, {
     options: {
       config: {
         apiBaseUrl: gateway.origin,
+        endpoint: gateway.origin,
         apiKey: 'local-key',
         headers: { 'x-proxy-key': 'local-secret' },
       },
     },
   });
   const prompt = 'private prompt';
-  const result = provider.callEmbeddingApi
-    ? await provider.callEmbeddingApi(prompt)
-    : await provider.callApi(prompt);
+  // Transcription uploads this fixture, which itself contains the private prompt.
+  const input = id.startsWith('openai:transcription:') ? import.meta.filename : prompt;
+  const result = await (provider.callEmbeddingApi?.(prompt) ??
+    provider.callModerationApi?.(prompt, prompt) ??
+    provider.callApi(input));
 
   expect(gateway.requests).toHaveLength(2);
   expect(gateway.requests[1]).toMatchObject({
