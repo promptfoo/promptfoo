@@ -185,24 +185,30 @@ export async function createStreamResponse(
     );
   } else if (typeof transform === 'string') {
     const source = transform.trim();
-    // A parenthesized tuple may itself contain an arrow callback. Evaluate it once
-    // and only invoke the result if the expression actually produced a handler.
-    const mayBeHandler = /^(\(.*?\)\s*=>|function\s*\(.*?\))/s.test(source);
-    const body = !mayBeHandler && /\breturn\b/.test(source) ? source : `return (${source});`;
+    const compile = () => {
+      const params = ['accumulator', 'data', 'context', 'process'];
+      // Let the parser distinguish expressions from statement bodies. A nested
+      // arrow or return statement says nothing about the outer expression.
+      try {
+        return new Function(...params, `return (${source}\n);`);
+      } catch (error) {
+        if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
+          throw error;
+        }
+        return new Function(...params, source);
+      }
+    };
     let compiled: Function | undefined;
     return (accumulator, data, context) => {
       // Compile lazily so malformed handlers still surface through the frame error path.
-      compiled ??= new Function(
-        'accumulator',
-        'data',
-        'context',
-        'process',
-        `try { ${body} } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-      );
-      const result = compiled(accumulator, data, context, getProcessShim());
-      return mayBeHandler && typeof result === 'function'
-        ? result(accumulator, data, context)
-        : result;
+      compiled ??= compile();
+      try {
+        const result = compiled(accumulator, data, context, getProcessShim());
+        return typeof result === 'function' ? result(accumulator, data, context) : result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Error executing streamResponse function: ${message}`);
+      }
     };
   }
 
@@ -348,8 +354,9 @@ export class WebSocketProvider implements ApiProvider {
               settle(processResult(accumulator));
             }
           } catch (err) {
-            logger.debug(`[WebSocket Provider]: ${(err as Error).message}`);
-            settle(new Error(`Error executing streamResponse function: ${(err as Error).message}`));
+            const message = err instanceof Error ? err.message : String(err);
+            logger.debug(`[WebSocket Provider]: ${message}`);
+            settle(new Error(`Error executing streamResponse function: ${message}`));
           }
           return;
         }

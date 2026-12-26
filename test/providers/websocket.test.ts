@@ -431,6 +431,8 @@ it.each([
   ['throwing function', throwing(new Error('broken stream')), /broken stream/],
   ['thrown string', throwing('broken stream'), /broken stream/],
   ['throwing expression', '(a, b) => { throw new Error("broken stream") }', /broken stream/],
+  ['thrown null', '(a, b) => { throw null }', /streamResponse/],
+  ['thrown undefined', '(a, b) => { throw undefined }', /streamResponse/],
   ['bad syntax', 'invalid !!!', /streamResponse/],
   ['malformed result', () => ({}), /streamResponse/],
 ] as const)(
@@ -439,6 +441,15 @@ it.each([
     await expect(fromPeer({ streamResponse }, 'part')).rejects.toThrow(message);
   },
 );
+
+it('keeps multiline statements with a nested callback as a function body', async () => {
+  const streamResponse = `(accumulator.output ??= []).push(
+    ...JSON.parse(data.data).map((part) => part.text));
+    return [{ output: accumulator.output.join('') }, true];`;
+  expect(await fromPeer({ streamResponse }, '[{"text":"a"},{"text":"b"}]')).toEqual({
+    output: 'ab',
+  });
+});
 
 it('keeps the tuple returned by a multiline expression with a nested callback', async () => {
   const streamResponse = `(
