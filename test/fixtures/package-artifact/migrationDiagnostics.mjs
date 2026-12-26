@@ -7,6 +7,8 @@ import path from 'node:path';
 const MAX_JOURNAL_BYTES = 64 * 1024;
 const MAX_NATIVE_BYTES = 64 * 1024 * 1024;
 const MAX_QUERY_MS = 10_000;
+const MAX_EVENTS = 20;
+const EVENT_GRACE_MS = 1000;
 const phases = new Set([
   'seed-start',
   'seed-imported',
@@ -296,7 +298,7 @@ export function selectCrashEvents(
   ) {
     return [];
   }
-  return (Array.isArray(events) ? events : []).slice(0, 20).flatMap((event) => {
+  return (Array.isArray(events) ? events : []).slice(0, MAX_EVENTS).flatMap((event) => {
     const eventTime = Date.parse(event?.time);
     const eventPid = /^0x[0-9a-f]+$/i.test(event?.ProcessId ?? '')
       ? Number.parseInt(event.ProcessId.slice(2), 16)
@@ -305,7 +307,7 @@ export function selectCrashEvents(
       eventPid !== pid ||
       !Number.isFinite(eventTime) ||
       eventTime < start ||
-      eventTime > finish + 1000 ||
+      eventTime > finish + EVENT_GRACE_MS ||
       typeof event?.AppPath !== 'string' ||
       path.win32.normalize(event.AppPath).toLowerCase() !==
         path.win32.normalize(executable).toLowerCase()
@@ -370,6 +372,12 @@ function parseWindowsEvents(xml) {
   const invalid = () => {
     throw new Error('Unexpected Windows event XML');
   };
+  const set = (key, value) => {
+    if (Object.hasOwn(event, key)) {
+      invalid();
+    }
+    event[key] = value;
+  };
   parser.on('doctype', invalid);
   parser.on('opentag', ({ name, attributes }) => {
     if (
@@ -386,10 +394,10 @@ function parseWindowsEvents(xml) {
         event = {};
         break;
       case 'Events/Event/System/Provider':
-        event.provider = attributes.Name;
+        set('provider', attributes.Name);
         break;
       case 'Events/Event/System/TimeCreated':
-        event.time = attributes.SystemTime;
+        set('time', attributes.SystemTime);
         break;
       case 'Events/Event/System/EventID':
         field = 'id';
@@ -401,10 +409,7 @@ function parseWindowsEvents(xml) {
         break;
     }
     if (field) {
-      if (Object.hasOwn(event, field)) {
-        invalid();
-      }
-      event[field] = '';
+      set(field, '');
     }
   });
   const collectText = (text) => {
@@ -461,7 +466,7 @@ export function collectCrashEvents(
     // Query the local log directly to keep PowerShell startup out of the replay budget.
     // Only normalized timestamps enter XPath. Match the PID and executable in this process.
     const from = new Date(start).toISOString();
-    const until = new Date(finish + 1000).toISOString();
+    const until = new Date(finish + EVENT_GRACE_MS).toISOString();
     const filter = `*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '${from}' and @SystemTime <= '${until}']]]`;
     const systemDir = path.win32.join(systemRoot, 'System32');
     const output = execute(
@@ -471,7 +476,7 @@ export function collectCrashEvents(
         'Application',
         `/q:${filter}`,
         '/rd:true',
-        '/c:20',
+        `/c:${MAX_EVENTS}`,
         '/f:xml',
         '/e:Events',
         '/uni:true',

@@ -221,6 +221,13 @@ describe('installed migration diagnostics', () => {
     ['query error', '<Error>secret-canary</Error>', 'unavailable'],
     ['malformed XML', '<Events><Event></Events>', 'unavailable'],
     ['doctype', '<!DOCTYPE Events><Events/>', 'unavailable'],
+    [
+      'conflicting identities',
+      '<Events>' +
+        applicationError.replace('<System>', '<System><Provider Name="Other"/>') +
+        '</Events>',
+      'unavailable',
+    ],
   ])('keeps %s distinct from a matched native crash', (_name, response, expected) => {
     const result = diagnostics.collectCrashEvents(request, {
       platform: 'win32',
