@@ -237,7 +237,8 @@
   pointer-events: none;
 }
 
-.imageContainer {
+.imageContainer,
+.placeholderImage {
   position: relative;
   width: 100%;
   max-width: 380px;
@@ -266,17 +267,11 @@
 }
 
 .placeholderImage {
-  width: 100%;
-  max-width: 380px;
   aspect-ratio: 16 / 9;
   display: flex;
   align-items: center;
   justify-content: center;
   background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 50%, #1e40af 100%);
-  border-radius: 16px;
-  position: relative;
-  overflow: hidden;
-  z-index: 1;
   box-shadow:
     0 8px 32px rgba(37, 99, 235, 0.25),
     0 2px 8px rgba(0, 0, 0, 0.1);
