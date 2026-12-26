@@ -6,7 +6,6 @@ import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
-import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { resolveProviderApiKey } from '../credentials';
 import {
   CLAUDE_CODE_OAUTH_BETA_FEATURES,
@@ -207,13 +206,6 @@ function canonicalize(value: unknown): unknown {
     return Object.fromEntries(entries);
   }
   return value;
-}
-
-// Legacy completions and text-only cache entries don't carry token counts.
-export function legacyTextResponse(output: string, cached: boolean): ProviderResponse {
-  const tokenUsage = createEmptyTokenUsage();
-  tokenUsage.numRequests = cached ? 0 : 1;
-  return { output, tokenUsage, ...(cached && { cached: true }) };
 }
 
 export function hashAnthropicCacheValue(value: unknown): string {

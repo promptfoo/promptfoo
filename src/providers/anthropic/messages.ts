@@ -36,7 +36,7 @@ import {
   CLAUDE_CODE_X_APP,
   isCredentialExpired,
 } from './claudeCodeAuth';
-import { AnthropicGenericProvider, hashAnthropicCacheValue, legacyTextResponse } from './generic';
+import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
 import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
@@ -54,6 +54,7 @@ import {
   isDisabledThinkingRejectedAtEffort,
   isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
+  legacyTextResponse,
   normalizeAnthropicModelName,
   normalizeClaudeThinkingConfig,
   outputFromMessage,

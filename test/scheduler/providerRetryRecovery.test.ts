@@ -285,6 +285,13 @@ describe('scheduler recovery outside provider transport retries', () => {
       code: 'rate_limit_disabled',
       retry: false,
     },
+    {
+      reason: 'conflicting provider code',
+      message: 'Slow down',
+      code: 429,
+      providerCode: 'credit_balance_exhausted',
+      retry: false,
+    },
     { reason: 'payment required', message: 'Slow down', code: 402, retry: false },
     { reason: 'ramp limit', message: 'Slow down', detail: 'ramp_limit_exceeded', retry: true },
     {
@@ -297,13 +304,14 @@ describe('scheduler recovery outside provider transport retries', () => {
     { reason: 'gateway veto', message: 'Rate limit exceeded', veto: true, retry: false },
   ])(
     'handles an explicit Anthropic $reason before message_start',
-    async ({ message, code, detail, veto, retry }) => {
+    async ({ message, code, detail, providerCode, veto, retry }) => {
       const throttle = event('error', {
         error: {
           type: 'rate_limit_error',
           message,
           code,
           details: detail && { error_code: detail },
+          metadata: providerCode && { provider_code: providerCode },
         },
       });
       if (veto) {

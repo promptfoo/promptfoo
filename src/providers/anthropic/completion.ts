@@ -7,8 +7,8 @@ import {
 } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import { AnthropicGenericProvider, hashAnthropicCacheValue, legacyTextResponse } from './generic';
-import { formatLegacyCompletionPrompt } from './util';
+import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
+import { formatLegacyCompletionPrompt, legacyTextResponse } from './util';
 
 import type { ProviderResponse } from '../../types/index';
 import type { ProviderOptions } from '../../types/providers';
