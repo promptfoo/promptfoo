@@ -772,6 +772,10 @@ export async function runAssertions({
   const mainAssertResult = new AssertionsResult({
     threshold: test.threshold,
   });
+  if (test.assert.length === 1 && test.assert[0].type === 'select-best') {
+    // The comparison keeps the winner's score and zeros the others.
+    return mainAssertResult.testResult(assertScoringFunction, 1);
+  }
   const subAssertResults: AssertionsResult[] = [];
   const asserts: {
     assertion: Assertion;
@@ -913,8 +917,10 @@ export async function runCompareAssertion(
   // The matcher needs options and vars, not the assertion list. A runtime assertion can
   // contain a provider with a circular SDK client, which getFinalTest cannot deep-clone.
   test = getFinalTest({ ...test, assert: undefined }, assertion);
+  const resolvedVars = context?.vars ?? test.vars ?? {};
+  const renderedCriteria = nunjucks.renderString(assertion.value, resolvedVars);
   const comparisonResults = await matchesSelectBest(
-    assertion.value,
+    renderedCriteria,
     outputs,
     test.options,
     test.vars,
@@ -930,6 +936,12 @@ export async function runCompareAssertion(
   };
   return comparisonResults.map((result) => ({
     ...result,
+    ...(renderedCriteria !== assertion.value && {
+      metadata: {
+        ...result.metadata,
+        renderedAssertionValue: renderedCriteria,
+      },
+    }),
     assertion: safeAssertion,
   }));
 }
