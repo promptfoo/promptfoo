@@ -1,8 +1,9 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
 import { deferred } from '@app/tests/apiMocks';
+import { restoreTestTimers, useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createBrowserRouter, RouterProvider } from 'react-router';
 import { io } from 'socket.io-client';
@@ -89,7 +90,7 @@ afterEach(() => {
   cleanup();
   router.dispose();
   vi.unstubAllEnvs();
-  vi.useRealTimers();
+  restoreTestTimers();
   useTableStore.setState(useTableStore.getInitialState(), true);
   useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
   useApiConfig.setState(useApiConfig.getInitialState(), true);
@@ -167,13 +168,13 @@ it('uses the last requested evaluation when both responses arrive after navigati
 
 it('restores the search for each evaluation on navigation and Back', async () => {
   await visit('/eval/first?search=weather');
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  fireEvent.change(screen.getByDisplayValue('weather'), { target: { value: 'pending' } });
+  const timers = useTestTimers({ shouldAdvanceTime: true });
+  await userEvent.type(screen.getByDisplayValue('weather'), 's');
   await go('/eval/next?search=rain');
   expect(screen.getByDisplayValue('rain')).toBeVisible();
   expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
   await act(() => router.navigate(-1));
-  await act(() => vi.advanceTimersByTimeAsync(350));
+  await act(() => timers.advanceByAsync(350));
   expect(new URLSearchParams(location.search).get('search')).toBe('weather');
   expect(screen.getByDisplayValue('weather')).toBeVisible();
   expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');

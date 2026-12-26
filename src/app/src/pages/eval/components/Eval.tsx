@@ -68,11 +68,11 @@ function parseFiltersParam(filtersParam: string | null) {
 /** True when a delete signal removed the displayed eval (or all evals, for a delete-all). */
 function displayedEvalWasDeleted(
   displayedEvalId: string | null | undefined,
-  deletedEvalIds: string[],
+  deletedEvalIds?: string[],
 ): boolean {
   return (
-    deletedEvalIds.length === 0 ||
-    (displayedEvalId ? deletedEvalIds.includes(displayedEvalId) : false)
+    deletedEvalIds?.length === 0 ||
+    Boolean(displayedEvalId && deletedEvalIds?.includes(displayedEvalId))
   );
 }
 
@@ -105,7 +105,6 @@ export default function Eval({ fetchId }: EvalOptions) {
   const discovery = useRef(new AbortController());
   const [failed, setFailed] = useState(false);
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
-  const [defaultEvalId, setDefaultEvalId] = useState<string | undefined>(undefined);
   const isHydratingFiltersRef = useRef(false);
 
   // ================================
@@ -194,13 +193,10 @@ export default function Eval({ fetchId }: EvalOptions) {
     // /eval/:id/table. The recent-evals list is only needed for the dropdown, so fetch it
     // concurrently and don't let a transient /api/results failure drop the pinned eval's refresh.
     if (fetchId && deletedEvalIds === undefined && scopedEvalId === fetchId) {
-      const [recents] = await Promise.all([
+      await Promise.all([
         fetchRecentFileEvals({ reportFailure: false }),
         reloadInBackground(fetchId),
       ]);
-      if (!signal.aborted && recents?.length) {
-        setDefaultEvalId(recents[0].evalId);
-      }
       return;
     }
 
@@ -209,12 +205,11 @@ export default function Eval({ fetchId }: EvalOptions) {
       return;
     }
     const displayed = fetchId ?? useTableStore.getState().evalId;
-    const deleted = deletedEvalIds && displayedEvalWasDeleted(displayed, deletedEvalIds);
+    const deleted = displayedEvalWasDeleted(displayed, deletedEvalIds);
     if (!newRecentEvals && !deleted) {
       return;
     }
     const latest = newRecentEvals?.[0]?.evalId;
-    setDefaultEvalId(latest);
     if (!latest) {
       clearEvalState();
     }
@@ -282,7 +277,6 @@ export default function Eval({ fetchId }: EvalOptions) {
   useLayoutEffect(() => {
     setEvalId(null);
     setRecentEvals([]);
-    setDefaultEvalId(undefined);
   }, [apiBaseUrl, setEvalId]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on route or server changes
@@ -335,11 +329,9 @@ export default function Eval({ fetchId }: EvalOptions) {
         }
         id = evals[0].evalId;
       }
-      if (await loadEvalById(id)) {
-        setDefaultEvalId(id);
-        if (fetchId) {
-          fetchRecentFileEvals({ reportFailure: false });
-        }
+      const loaded = await loadEvalById(id);
+      if (loaded && fetchId) {
+        fetchRecentFileEvals({ reportFailure: false });
       }
     };
     load();
@@ -467,7 +459,6 @@ export default function Eval({ fetchId }: EvalOptions) {
       {isRedteam && evalId && <EnterpriseBanner evalId={evalId} className="mb-4 mt-4 mx-4" />}
       <ResultsView
         requestedEvalId={fetchId}
-        defaultEvalId={defaultEvalId}
         recentEvals={recentEvals}
         onRecentEvalSelected={handleRecentEvalSelection}
       />
