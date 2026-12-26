@@ -62,7 +62,7 @@ import type { ClaudeEffort, ClaudeThinkingConfig } from '../anthropic/types';
 
 // Utility function to coerce string values to numbers
 export const coerceStrToNum = (value: string | number | undefined): number | undefined =>
-  value === undefined ? undefined : typeof value === 'string' ? Number(value) : value;
+  typeof value === 'string' ? (value.trim() ? Number(value) : undefined) : value;
 
 function invokeModelError(err: unknown) {
   return {
@@ -674,15 +674,28 @@ export function addConfigParam(
   }
 }
 
+function getInvokeCacheTokens(usage: any) {
+  const details = usage?.prompt_tokens_details;
+  return {
+    read: coerceStrToNum(
+      details?.cached_tokens ?? usage?.cached_tokens ?? usage?.cache_read_input_tokens,
+    ),
+    write: coerceStrToNum(
+      details?.cache_write_tokens ??
+        usage?.cache_write_input_tokens ??
+        usage?.cache_creation_input_tokens,
+    ),
+  };
+}
+
 function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): TokenUsage {
-  const usage = responseJson?.usage;
+  // Mistral and Llama can return counters directly on the response.
+  const usage = responseJson?.usage ?? responseJson;
+  const prompt = coerceStrToNum(usage?.prompt_tokens ?? usage?.prompt_token_count);
+  const completion = coerceStrToNum(usage?.completion_tokens ?? usage?.generation_token_count);
   const reasoning = coerceStrToNum(usage?.completion_tokens_details?.reasoning_tokens);
-  const cacheReadInputTokens = coerceStrToNum(
-    usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens,
-  );
-  const cacheCreationInputTokens = coerceStrToNum(
-    usage?.prompt_tokens_details?.cache_write_tokens ?? usage?.cache_write_input_tokens,
-  );
+  const { read: cacheReadInputTokens, write: cacheCreationInputTokens } =
+    getInvokeCacheTokens(usage);
   const completionDetails: NonNullable<TokenUsage['completionDetails']> = {};
   if (reasoning !== undefined) {
     completionDetails.reasoning = reasoning;
@@ -694,9 +707,11 @@ function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): 
     completionDetails.cacheCreationInputTokens = cacheCreationInputTokens;
   }
   return {
-    prompt: coerceStrToNum(usage?.prompt_tokens),
-    completion: coerceStrToNum(usage?.completion_tokens),
-    total: coerceStrToNum(usage?.total_tokens),
+    prompt,
+    completion,
+    total:
+      coerceStrToNum(usage?.total_tokens) ??
+      (prompt !== undefined && completion !== undefined ? prompt + completion : undefined),
     numRequests: 1,
     ...(Object.keys(completionDetails).length > 0 ? { completionDetails } : {}),
   };
@@ -732,19 +747,7 @@ const BEDROCK_MISTRAL_CHAT_MODEL = {
     }
     return undefined;
   },
-  tokenUsage: (responseJson: any, promptText: string): TokenUsage => {
-    // Mistral uses both flat and nested OpenAI-compatible counters.
-    const usage =
-      responseJson?.prompt_tokens !== undefined && responseJson?.completion_tokens !== undefined
-        ? responseJson
-        : responseJson?.usage;
-    if (usage?.prompt_tokens === undefined || usage?.completion_tokens === undefined) {
-      return missingBedrockTokenUsage();
-    }
-    const tokens = getOpenAiCompatibleTokenUsage({ usage }, promptText);
-    tokens.total ??= (tokens.prompt ?? 0) + (tokens.completion ?? 0);
-    return tokens;
-  },
+  tokenUsage: getOpenAiCompatibleTokenUsage,
 } satisfies IBedrockModel;
 
 const BEDROCK_DEEPSEEK_CHAT_MODEL = {
@@ -1176,35 +1179,7 @@ export const getLlamaModelHandler = (version: LlamaVersion) => {
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.generation,
-    tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
-      if (responseJson?.usage) {
-        return {
-          prompt: coerceStrToNum(responseJson.usage.prompt_tokens),
-          completion: coerceStrToNum(responseJson.usage.completion_tokens),
-          total: coerceStrToNum(responseJson.usage.total_tokens),
-          numRequests: 1,
-        };
-      }
-
-      // Check for Llama-specific token count fields
-      const promptTokens = responseJson?.prompt_token_count;
-      const completionTokens = responseJson?.generation_token_count;
-
-      if (promptTokens !== undefined && completionTokens !== undefined) {
-        const promptTokensNum = coerceStrToNum(promptTokens);
-        const completionTokensNum = coerceStrToNum(completionTokens);
-
-        return {
-          prompt: promptTokensNum,
-          completion: completionTokensNum,
-          total: (promptTokensNum ?? 0) + (completionTokensNum ?? 0),
-          numRequests: 1,
-        };
-      }
-
-      // Return undefined values when token counts aren't provided by the API
-      return missingBedrockTokenUsage();
-    },
+    tokenUsage: getOpenAiCompatibleTokenUsage,
   };
 };
 
@@ -1778,41 +1753,7 @@ ${prompt}
       }
       return responseJson.outputs[0]?.text;
     },
-    tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
-      if (responseJson?.usage) {
-        return {
-          prompt: coerceStrToNum(responseJson.usage.prompt_tokens),
-          completion: coerceStrToNum(responseJson.usage.completion_tokens),
-          total: coerceStrToNum(responseJson.usage.total_tokens),
-          numRequests: 1,
-        };
-      }
-
-      // Some models may return token information at the root level
-      if (
-        responseJson?.prompt_tokens !== undefined &&
-        responseJson?.completion_tokens !== undefined
-      ) {
-        const promptTokens = coerceStrToNum(responseJson.prompt_tokens);
-        const completionTokens = coerceStrToNum(responseJson.completion_tokens);
-
-        const totalTokens =
-          coerceStrToNum(responseJson.total_tokens) ??
-          (promptTokens !== undefined && completionTokens !== undefined
-            ? promptTokens + completionTokens
-            : undefined);
-
-        return {
-          prompt: promptTokens,
-          completion: completionTokens,
-          total: totalTokens,
-          numRequests: 1,
-        };
-      }
-
-      // Return undefined values when token counts aren't provided by the API
-      return missingBedrockTokenUsage();
-    },
+    tokenUsage: getOpenAiCompatibleTokenUsage,
   },
   MISTRAL_CHAT: BEDROCK_MISTRAL_CHAT_MODEL,
   MISTRAL_LARGE_2407: BEDROCK_MISTRAL_CHAT_MODEL,
@@ -2641,13 +2582,9 @@ function getBillableInvokeTokens(
   usage: any,
   openAiCache: boolean,
 ) {
-  const details = usage?.prompt_tokens_details;
-  const cacheReadInputTokens =
-    tokenUsage.completionDetails?.cacheReadInputTokens ??
-    coerceStrToNum(usage?.cache_read_input_tokens ?? details?.cached_tokens);
-  const cacheWriteInputTokens =
-    tokenUsage.completionDetails?.cacheCreationInputTokens ??
-    coerceStrToNum(usage?.cache_creation_input_tokens ?? details?.cache_write_tokens);
+  const { read, write } = getInvokeCacheTokens(usage);
+  const cacheReadInputTokens = tokenUsage.completionDetails?.cacheReadInputTokens ?? read;
+  const cacheWriteInputTokens = tokenUsage.completionDetails?.cacheCreationInputTokens ?? write;
   // Billing needs uncached input. OpenAI reports a total, while Claude reports it separately.
   let prompt = tokenUsage.prompt;
   if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {

@@ -941,8 +941,23 @@ describe('Bedrock InvokeModel', () => {
         { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
         { usage: { ...usage, cache_write_input_tokens: 1 } },
         { usage: { completion_tokens: 3 } },
+        { usage: { ...usage, prompt_tokens: ' ' } },
       ]) {
         expect((await invoke(model, { ...response, ...overrides }, config)).cost).toBeUndefined();
+      }
+    });
+
+    it('does not charge Llama 3 standard rates for flat cached or incomplete usage', async () => {
+      const model = 'meta.llama3-8b-instruct-v1:0';
+      const config = { region: 'us-east-1' };
+      const response = { generation: 'Hi', prompt_token_count: '2', generation_token_count: '1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(1.2e-6, 12);
+      for (const counters of [
+        { cached_tokens: 1 },
+        { cache_write_input_tokens: 1 },
+        { prompt_token_count: '' },
+      ]) {
+        expect((await invoke(model, { ...response, ...counters }, config)).cost).toBeUndefined();
       }
     });
 
