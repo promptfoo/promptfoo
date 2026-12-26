@@ -46,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestSelection } from '../util/eval/filterTests';
+import { restoreTestSelection, selectTests } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -729,7 +729,7 @@ async function doEvalWithEnv(
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
-    let reportTestIndices: EvalRuntimeOptions['reportTestIndices'] = null;
+    let selectedTestIndices: EvalRuntimeOptions['selectedTestIndices'] = null;
     // Apply filtering only when not resuming, to preserve test indices
     if (!resumeEval) {
       if (shouldApplyFiltersToImplicitDefaultTest) {
@@ -748,22 +748,14 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
-      const sourceTests = testSuite.tests;
-      testSuite.tests = await filterTests(testSuite, filterOptions);
-      if (filterOptions.failing || filterOptions.failingOnly || filterOptions.errorsOnly) {
-        // The report may change or disappear. Keep the selected order without
-        // copying live providers or report-only session variables into runtime options.
-        const indices = new Map(sourceTests?.map((test, index) => [test, index]));
-        reportTestIndices = testSuite.tests.map((test) => indices.get(test) ?? null);
-        // A selected implicit test has no config index. Normal replay synthesizes it.
-        if (
-          shouldApplyFiltersToImplicitDefaultTest &&
-          reportTestIndices.length === 1 &&
-          reportTestIndices[0] === 0
-        ) {
-          reportTestIndices = null;
-        }
-      }
+      const selection = await selectTests(
+        testSuite,
+        filterOptions,
+        shouldApplyFiltersToImplicitDefaultTest,
+        cmdObj.var,
+      );
+      testSuite.tests = selection.tests;
+      selectedTestIndices = selection.indices;
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);
@@ -904,7 +896,7 @@ async function doEvalWithEnv(
       ...options,
       filterFirstN,
       filterPattern: cmdObj.filterPattern || undefined,
-      reportTestIndices,
+      selectedTestIndices,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };

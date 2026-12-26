@@ -577,7 +577,10 @@ it.each([
           vars: { ...test.vars, _label: 'authored' },
         })),
       ],
-      defaultTest: { assert: [{ type: 'contains', value: 'Hello' }] },
+      defaultTest: {
+        vars: { _group: 'inherited' },
+        assert: [{ type: 'contains', value: 'Hello' }],
+      },
     };
     const report = path.join(dir, 'prior.json');
     const call = vi.spyOn(EchoProvider.prototype, 'callApi');
@@ -611,6 +614,22 @@ it.each([
   },
 );
 
+it.each([{ filterMetadata: 'category=Bob' }, { filterSample: 1, filterSampleSeed: 42 }])(
+  'retries the original selected input with %o',
+  async (flags) => {
+    const call = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ error: 'offline' });
+    const cases = tests.map((test) => ({ ...test, metadata: { category: test.vars.name } }));
+    const result = await run({ tests: cases }, { ...flags, write: true });
+    expect(call.mock.calls.map(([input]) => input)).toEqual(['Hello Bob']);
+    call.mockClear();
+    await doEval({ retryErrors: true }, {}, undefined, {});
+    expect(call.mock.calls.map(([input]) => input)).toEqual(['Hello Bob']);
+    expect(await outputs((await Eval.findById(result.id))!)).toEqual(['Hello Bob']);
+  },
+);
+
 it('preserves a report-only error when the saved config cannot reproduce its input', async () => {
   const report = path.join(dir, 'generated.json');
   const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
@@ -621,14 +640,66 @@ it('preserves a report-only error when the saved config cannot reproduce its inp
 
   call.mockClear();
   await expect(doEval({ retryErrors: true }, {}, undefined, {})).rejects.toThrow(
-    /report selection/,
+    /replay the selection/,
   );
   expect(call).not.toHaveBeenCalled();
   expect(await result.getResults()).toMatchObject([{ id: error.id, success: false }]);
 });
 
+it('keeps report runtime values ahead of --var overrides and refuses to silently replace them', async () => {
+  const report = path.join(dir, 'session.json');
+  const config = { tests: [tests[1]], defaultTest: { vars: { _group: 'original' } } };
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+  await run(config, { output: [report], write: false });
+  const result = await run(config, {
+    filterErrorsOnly: report,
+    var: { _group: 'override' },
+    write: true,
+  });
+  const [error] = await result.getResults();
+  expect(error.testCase.vars).toMatchObject({ _group: 'original' });
+  call.mockClear();
+  await expect(doEval({ retryErrors: true }, {}, undefined, {})).rejects.toThrow(
+    /replay the selection/,
+  );
+  expect(call).not.toHaveBeenCalled();
+  expect(await result.getResults()).toMatchObject([{ id: error.id, success: false }]);
+});
+
+it('retries a legacy error with the same grading providers as the saved references', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    {
+      tests: [tests[1]],
+      providers: [{ id: 'echo', label: 'named' }],
+      defaultTest: {
+        options: { provider: 'echo' },
+        assert: [{ type: 'contains', provider: { text: 'echo' }, value: 'Bob' }],
+      },
+    },
+    { write: true },
+  );
+  delete result.runtimeOptions!.selectedTestIndices;
+  await result.save();
+  await doEval({ retryErrors: true }, {}, undefined, {});
+  expect(await result.getResults()).toMatchObject([
+    { success: true, response: { output: 'Hello Bob' } },
+  ]);
+});
+
 it.each([
   { field: 'vars', cases: tests },
+  {
+    field: 'prompt prefix',
+    cases: [{ vars: { name: ['Bob', 'Carol'] }, options: { prefix: 'Other ' } }, tests[1]],
+  },
+  {
+    field: 'assertions',
+    cases: [
+      { vars: { name: ['Bob', 'Carol'] }, assert: [{ type: 'contains', value: 'other' }] },
+      tests[1],
+    ],
+  },
   {
     field: 'metadata',
     cases: ['skip', 'keep'].map((category) => ({ ...tests[1], metadata: { category } })),
@@ -649,7 +720,7 @@ it.each([
       { filterErrorsOnly: report, filterMetadata, write: true },
     );
     const [error] = await result.getResults();
-    delete result.runtimeOptions!.reportTestIndices;
+    delete result.runtimeOptions!.selectedTestIndices;
     await result.save();
 
     call.mockClear();

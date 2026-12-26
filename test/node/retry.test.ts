@@ -139,18 +139,14 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
 it('rebuilds weighted totals and rendered assertion counts from a legacy row and a retried row', async () => {
   const first = { type: 'equals', value: 'Hello World', metric: 'accuracy' } as const;
   const legacy = { vars: { label: 'accuracy', name: 'Ada' } };
-  const record = await create({
-    tests: [
-      legacy,
-      {
-        ...testCase,
-        assert: [
-          { ...first, weight: 3 },
-          { ...first, value: 'different' },
-        ],
-      },
+  const weighted = {
+    ...testCase,
+    assert: [
+      { ...first, weight: 3 },
+      { ...first, value: 'different' },
     ],
-  });
+  };
+  const record = await create({ tests: [legacy, weighted] });
   const pass = { pass: true, score: 1, reason: 'passed', assertion: first };
   const kept = await EvalResult.createFromEvaluateResult(
     record.id,
@@ -170,7 +166,7 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
       },
     }),
   );
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, weighted);
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect((await saved.fetchResultsByTestIdx(0))[0].id).toBe(kept.id);

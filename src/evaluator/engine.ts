@@ -94,6 +94,7 @@ import {
   isNonCredentialHeader,
   isSecretEnvVarName,
   isSecretField,
+  mapTestProviderRefs,
   REDACTED,
   sanitizeObject,
   sanitizeUrl,
@@ -116,6 +117,7 @@ import {
   PROMPTFOO_METADATA_KEY,
   sanitizeForDbWithSecrets,
   sanitizeResultForJsonlArtifact,
+  serializeResultProviderRefs,
 } from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
@@ -1807,6 +1809,16 @@ function buildRepeatCacheContextByTestIdx(runEvalOptions: RunEvalOptions[]) {
   return repeatCacheContextByTestIdx;
 }
 
+// Grader IDs and resolved descriptors may differ in runtime fields such as delay.
+function retryProviderIdentity(provider: unknown): unknown {
+  if (isProviderTypeMap(provider)) {
+    return Object.fromEntries(
+      Object.entries(provider).map(([type, value]) => [type, retryProviderIdentity(value)]),
+    );
+  }
+  return providerToIdentifier(provider as AtomicTestCase['provider']) ?? provider;
+}
+
 function retryInput(test: AtomicTestCase, saved = test) {
   const metadata = { ...test.metadata };
   // Legacy rows may predate the generated conversation ID in mergeScenarioTest.
@@ -1816,19 +1828,26 @@ function retryInput(test: AtomicTestCase, saved = test) {
   ) {
     delete metadata.conversationId;
   }
-  return {
-    description: test.description ?? null,
-    vars: test.vars ?? {},
-    metadata,
-    provider: providerToIdentifier(test.provider) ?? null,
-  };
+  // Graders can still be string IDs in the plan and resolved references in SQLite.
+  return mapTestProviderRefs(
+    {
+      description: test.description ?? null,
+      vars: test.vars ?? {},
+      metadata,
+      options: test.options ?? {},
+      assert: test.assert ?? [],
+      threshold: test.threshold ?? null,
+      provider: test.provider ?? null,
+    },
+    retryProviderIdentity,
+  );
 }
 
 async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
   retryErrorResultIds: ReadonlySet<string>,
-  restorePromptColumns: boolean,
+  replayProviders?: Record<string, ApiProvider>,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1840,7 +1859,8 @@ async function filterCompletedResumeSteps(
     // index match alone could overwrite an ERROR with another test's result.
     // An explicit retry -c, unlike saved-config replay, may replace inputs.
     const verifyInput =
-      restorePromptColumns && store.evaluation.runtimeOptions?.reportTestIndices === undefined;
+      replayProviders !== undefined &&
+      store.evaluation.runtimeOptions?.selectedTestIndices === undefined;
     // Limit retries to the same ERROR rows selected for cleanup. Previously
     // excluded or unstarted pairs have no row and must never become eligible.
     const errorRows = store.readErrorIndexRows
@@ -1881,12 +1901,14 @@ async function filterCompletedResumeSteps(
         }
         // Use the same redactions as persistence and compare after transforms
         // and variable expansion, before dispatching any replacement calls.
+        const testCase = { ...test };
+        resolveRuntimeGradingProviderReferences(testCase, replayProviders);
+        const planned = sanitizeForDbWithSecrets(
+          serializeResultProviderRefs({ testCase }).testCase,
+        );
         invariant(
           row.testCase &&
-            isDeepStrictEqual(
-              retryInput(row.testCase),
-              sanitizeForDbWithSecrets(retryInput(test, row.testCase)),
-            ),
+            isDeepStrictEqual(retryInput(row.testCase), retryInput(planned, row.testCase)),
           `Cannot retry because the saved test input at index ${row.testIdx} does not match the evaluation plan. Existing ERROR results were preserved. Run a new evaluation with the intended tests.`,
         );
       }
@@ -3945,13 +3967,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
     const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
-    const selectedByReport =
-      cliState.resume && this.store.evaluation.runtimeOptions?.reportTestIndices != null;
-    // Flat report selections already include the range. Scenario ranges still
+    const hasSavedSelection =
+      cliState.resume && this.store.evaluation.runtimeOptions?.selectedTestIndices != null;
+    // Flat saved selections already include the range. Scenario ranges still
     // apply to the combined plan after expansion, just as in the original run.
     const range =
-      selectedByReport && !testSuite.scenarios?.length ? undefined : options.filterRange;
-    if (cliState.resume && !selectedByReport && firstN !== undefined && testSuite.tests) {
+      hasSavedSelection && !testSuite.scenarios?.length ? undefined : options.filterRange;
+    if (cliState.resume && !hasSavedSelection && firstN !== undefined && testSuite.tests) {
       // The range below precedes first-N only for suites without scenarios.
       const offset =
         !testSuite.scenarios?.length && options.filterRange
@@ -4058,8 +4080,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       tests,
     });
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
-    if (cliState.resume && this.store.persisted) {
-      const providerMap = buildConfiguredProviderMap(testSuite.providers);
+    const providerMap =
+      cliState.resume && this.store.persisted
+        ? buildConfiguredProviderMap(testSuite.providers)
+        : undefined;
+    if (providerMap) {
       for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
           // Steps resolve graders after their beforeEach hook, which completed rows skip.
@@ -4074,7 +4099,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       runEvalOptions,
       this.store,
       this.retryErrorResultIds,
-      options.restorePromptColumns === true,
+      options.restorePromptColumns ? providerMap : undefined,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
