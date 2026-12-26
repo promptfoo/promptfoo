@@ -180,6 +180,12 @@
       "allowedVersions": "<1.4.7 || >=1.4.9"
     },
     {
+      "description": "Keep the second contributor check until block-no-verify alone passes the shell expansion regression in test/blockNoVerify.test.ts (#13501).",
+      "matchManagers": ["npm"],
+      "matchDepNames": ["block-no-verify-compat"],
+      "allowedVersions": "1.4.6"
+    },
+    {
       "description": "Hold ibm-cloud-sdk-core below 5.6.3 until upstream fixes JSON secret redaction with escaped quotes; 5.6.3 can expose secret suffixes in debug logs (#11472).",
       "matchPackageNames": ["ibm-cloud-sdk-core"],
       "allowedVersions": "<5.6.3"
