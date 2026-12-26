@@ -1123,6 +1123,25 @@ describe('generation failures', () => {
     },
   );
 
+  it('writes an incomplete batch and retries it in strict mode without replacing the result', async () => {
+    const pluginId = 'harmful:misinformation-disinformation';
+    const result = synthesisResult();
+    result.testCases[0].metadata = { pluginId };
+    result.failedPlugins = [{ pluginId, requested: 50, generated: 1 }];
+    synthesize.mockResolvedValue(result);
+    const write = vi.spyOn(await import('../../../src/util/config/writer'), 'writePromptfooConfig');
+    const message = `${pluginId} (1/50 tests)`;
+
+    await doGenerateRedteam(files);
+    expect(readConfig().tests).toEqual(result.testCases);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(message));
+
+    await expect(doGenerateRedteam({ ...files, strict: true })).rejects.toThrow(message);
+    expect(synthesize).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(readConfig().tests).toEqual(result.testCases);
+  });
+
   it('reports every failed plugin while writing partial results by default', async () => {
     synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
     await doGenerateRedteam(files);
