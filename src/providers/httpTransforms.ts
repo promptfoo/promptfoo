@@ -1,3 +1,4 @@
+import { parseExpressionAt } from 'acorn';
 import logger from '../logger';
 import { safeJsonStringify } from '../util/json';
 import { getProcessShim } from '../util/processShim';
@@ -6,6 +7,56 @@ import { normalizeResponseTransformResult } from './transformResult';
 
 import type { FetchWithCacheResult } from '../cache';
 import type { CallApiContextParams, ProviderResponse } from '../types/index';
+
+// A request body can start with a helper declaration. Nested callbacks in a
+// value (e.g. an object containing a map call) aren't transform handlers.
+function inlineInvocation(source: string, args: string): string | undefined {
+  if (!source.startsWith('(') && !/^function\b/.test(source)) {
+    return;
+  }
+  const call = `(${source})(${args})`;
+  const legacy = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(source);
+  try {
+    // Match the runtime function scope, including lexical new.target.
+    const wrapper = parseExpressionAt(`function(){return (${source});}`, 0, {
+      ecmaVersion: 'latest',
+    });
+    const statement = wrapper.type === 'FunctionExpression' && wrapper.body.body[0];
+    const value = statement && statement.type === 'ReturnStatement' && statement.argument;
+    if (
+      value &&
+      (value.type === 'ArrowFunctionExpression' ||
+        (value.type === 'FunctionExpression' && !value.generator))
+    ) {
+      return call;
+    }
+    // Preserve existing bound handlers and factories, but never call a
+    // container. Member calls must retain the receiver of the method.
+    if (legacy && value && value.type !== 'MemberExpression' && value.type !== 'ChainExpression') {
+      return `(fn => typeof fn === "function" ? fn(${args}) : fn)((${source}))`;
+    }
+  } catch {
+    // Leave statement bodies and syntax errors to the existing evaluator.
+  }
+  return legacy ? call : undefined;
+}
+
+function synchronousResponse(value: unknown): ProviderResponse {
+  const response = normalizeResponseTransformResult(value);
+  // Observe both stored promises before throwing. Don't evaluate user getters.
+  let pending = false;
+  for (const field of ['output', 'error']) {
+    const result: unknown = Object.getOwnPropertyDescriptor(response, field)?.value;
+    if (result instanceof Promise) {
+      void result.catch(() => undefined);
+      pending = true;
+    }
+  }
+  if (pending) {
+    throw new Error('Response transforms must return a synchronous result');
+  }
+  return response;
+}
 
 export interface TransformResponseContext {
   response: FetchWithCacheResult<any>;
@@ -41,25 +92,22 @@ export async function createTransformResponse(
       `Response transform with file:// reference should be pre-loaded before calling createTransformResponse. This is a bug in the HTTP provider implementation.`,
     );
   } else if (typeof parser === 'string') {
+    const trimmedParser = parser.trim();
+    const invocation = inlineInvocation(trimmedParser, 'json, text, context');
     return (data, text, context) => {
       try {
-        const trimmedParser = parser.trim();
-        // Check if it's a function expression (either arrow or regular)
-        const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(trimmedParser);
         // Add process parameter for ESM compatibility - allows process.mainModule.require to work
         const transformFn = new Function(
           'json',
           'text',
           'context',
           'process',
-          isFunctionExpression
-            ? `try { return (${trimmedParser})(json, text, context); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`
-            : `try { return (${trimmedParser}); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
+          `try { return ${invocation ?? `(${trimmedParser})`}; } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
         );
         const processShim = getProcessShim();
-        const resp = transformFn(data || null, text, context || undefined, processShim);
+        const resp: unknown = transformFn(data || null, text, context || undefined, processShim);
 
-        return normalizeResponseTransformResult(resp);
+        return invocation ? synchronousResponse(resp) : normalizeResponseTransformResult(resp);
       } catch (err) {
         logger.error(
           `[Http Provider] Error in response transform: ${String(err)}. Data: ${safeJsonStringify(data)}. Text: ${text}. Context: ${safeJsonStringify(context)}.`,
@@ -100,16 +148,13 @@ export async function createTransformRequest(
       `Request transform with file:// reference should be pre-loaded before calling createTransformRequest. This is a bug in the HTTP provider implementation.`,
     );
   } else if (typeof transform === 'string') {
+    const trimmedTransform = transform.trim();
+    const invocation = inlineInvocation(trimmedTransform, 'prompt, vars, context');
     return async (prompt, vars, context) => {
       try {
-        const trimmedTransform = transform.trim();
-        // Check if it's a function expression (either arrow or regular)
-        const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(trimmedTransform);
-
         let body: string;
-        if (isFunctionExpression) {
-          // For function expressions, call them with the arguments
-          body = `try { return (${trimmedTransform})(prompt, vars, context); } catch(e) { throw new Error('Transform failed: ' + e.message) }`;
+        if (invocation) {
+          body = `try { return ${invocation}; } catch(e) { throw new Error('Transform failed: ' + e.message) }`;
         } else {
           // Check if it contains a return statement
           const hasReturn = /\breturn\b/.test(trimmedTransform);
