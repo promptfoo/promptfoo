@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import confirm from '@inquirer/confirm';
 import { Command } from 'commander';
+import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
@@ -264,6 +265,128 @@ it('finds prompts and datasets in older evaluations without changing list limits
       }
     }
   }
+});
+
+it('finds resources past a legacy text timestamp cursor and into integer timestamps', async () => {
+  const db = await getDb();
+  const timestamp = '2020-01-02 03:04:05';
+  // SQLite's INTEGER-affinity column still accepts text, as produced by CURRENT_TIMESTAMP.
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
+    id: 'legacy-' + String(index).padStart(3, '0'),
+    createdAt: sql`${timestamp}`,
+    results: {},
+    config: { tests: dataset('Legacy ' + index) },
+    prompts: [createCompletedPrompt('Legacy ' + index)],
+  }));
+  for (let offset = 0; offset < rows.length; offset += 50) {
+    await db
+      .insert(evalsTable)
+      .values(rows.slice(offset, offset + 50))
+      .run();
+  }
+  await save('integer-old', 'Rome', 1000, 'Earlier');
+
+  // Include a row written using the schema default, rather than a JS Date.
+  await db
+    .insert(evalsTable)
+    .values({
+      id: 'legacy-default',
+      results: {},
+      config: { tests: dataset('Default') },
+      prompts: [createCompletedPrompt('Default')],
+    })
+    .run();
+
+  const storageType = sql<string>`typeof(${evalsTable.createdAt})`;
+  expect(
+    await db
+      .select({ type: storageType, count: sql<number>`count(*)` })
+      .from(evalsTable)
+      .groupBy(storageType)
+      .orderBy(storageType)
+      .all(),
+  ).toEqual([
+    { type: 'integer', count: 1 },
+    { type: 'text', count: DEFAULT_QUERY_LIMIT * 2 + 2 },
+  ]);
+
+  // Inspect page IDs directly: a lookup could otherwise succeed while skipping
+  // some legacy rows, especially when its resource also exists in numeric rows.
+  const page1 = await Eval.getManyPage(DEFAULT_QUERY_LIMIT);
+  const page2 = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, page1.nextCursor);
+  const page3 = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, page2.nextCursor);
+  const emptyPage = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, page3.nextCursor);
+  const expected = ['legacy-default', ...rows.map(({ id }) => id).reverse(), 'integer-old'];
+  expect(page1.evals.map(({ id }) => id)).toEqual(expected.slice(0, DEFAULT_QUERY_LIMIT));
+  expect(page2.evals.map(({ id }) => id)).toEqual(
+    expected.slice(DEFAULT_QUERY_LIMIT, DEFAULT_QUERY_LIMIT * 2),
+  );
+  expect(page3.evals.map(({ id }) => id)).toEqual(expected.slice(DEFAULT_QUERY_LIMIT * 2));
+  expect(page1.nextCursor?.createdAt).toBe(timestamp);
+  expect(page2.nextCursor?.createdAt).toBe(timestamp);
+  expect(page3.nextCursor?.createdAt).toBe(1000);
+  expect(emptyPage).toEqual({ evals: [], nextCursor: undefined });
+  expect((await ok('list', 'evals', '--ids-only')).lines).toEqual(
+    expected.slice(0, DEFAULT_QUERY_LIMIT),
+  );
+
+  for (const [label, city] of [
+    ['Default', 'Default'],
+    ['Legacy 200', 'Legacy 200'],
+    ['Legacy 100', 'Legacy 100'],
+    ['Legacy 0', 'Legacy 0'],
+    ['Earlier', 'Rome'],
+  ]) {
+    for (const [kind, hash] of [
+      ['prompt', id(label)],
+      ['dataset', id(JSON.stringify(dataset(city)))],
+    ]) {
+      for (const args of [
+        ['show', kind, hash],
+        ['show', short(hash)],
+      ]) {
+        const result = await run(...args);
+        expect.soft(result.code, args.join(' ') + ': ' + result.stderr).toBe(0);
+        expect
+          .soft(result.lines)
+          .toContain((kind === 'prompt' ? 'Prompt ' : 'Dataset ') + args.at(-1));
+      }
+    }
+  }
+});
+
+it('routes full IDs from the recent eval list consistently when timestamps tie', async () => {
+  const db = await getDb();
+  const boundaryId = 'tie-101';
+  await save(boundaryId, 'Paris', 2000, 'Latest');
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
+    id: 'tie-' + String(DEFAULT_QUERY_LIMIT * 2 - index).padStart(3, '0'),
+    createdAt: 2000,
+    results: {},
+    config: { tests: dataset('Oslo') },
+    prompts: [createCompletedPrompt('Tied')],
+  })).filter(({ id }) => id !== boundaryId);
+  for (let offset = 0; offset < rows.length; offset += 50) {
+    await db
+      .insert(evalsTable)
+      .values(rows.slice(offset, offset + 50))
+      .run();
+  }
+  const listed = (await ok('list', 'evals', '--ids-only')).lines;
+  expect(listed).toHaveLength(DEFAULT_QUERY_LIMIT);
+  expect(listed[0]).toBe('tie-200');
+  expect(listed.at(-1)).toBe(boundaryId);
+  expect(listed).not.toContain('tie-000');
+
+  const shown = await run('show', boundaryId);
+  expect.soft(shown.code, shown.stderr).toBe(0);
+  expect.soft(shown.stdout).toContain('Paris reply');
+  const deleted = await run('delete', boundaryId);
+  expect.soft(deleted.code, deleted.stderr).toBe(0);
+  expect.soft(await Eval.findById(boundaryId)).toBeUndefined();
+  expect(await Eval.findById('tie-000')).toBeDefined();
+  // Preserve the existing default recent-only bare-delete window.
+  expect((await run('delete', 'tie-000')).code).toBe(1);
 });
 
 it.each([

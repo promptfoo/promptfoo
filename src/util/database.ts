@@ -11,7 +11,12 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
-import Eval, { insertEval, insertEvalDatasetAndTags, insertEvalPrompts } from '../models/eval';
+import Eval, {
+  type EvalPageCursor,
+  insertEval,
+  insertEvalDatasetAndTags,
+  insertEvalPrompts,
+} from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import { getStripFlags } from '../models/evalResult';
 import {
@@ -244,15 +249,15 @@ async function findInEvalPages<T extends { id: string }>(
   hash: string,
   group: (evals: Eval[]) => T[],
 ): Promise<T | undefined> {
-  let before: Pick<Eval, 'createdAt' | 'id'> | undefined;
+  let before: EvalPageCursor | undefined;
   while (true) {
-    const evals = await Eval.getMany(DEFAULT_QUERY_LIMIT, before);
+    const { evals, nextCursor } = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, before);
     const match = group(evals).find((resource) => resource.id.startsWith(hash));
-    if (match || evals.length < DEFAULT_QUERY_LIMIT) {
+    if (match || !nextCursor || evals.length < DEFAULT_QUERY_LIMIT) {
       return match;
     }
     // The ID breaks ties when several evaluations share a timestamp.
-    before = evals[evals.length - 1];
+    before = nextCursor;
   }
 }
 
@@ -269,7 +274,7 @@ export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean
   const recentEvals = await db
     .select({ id: evalsTable.id })
     .from(evalsTable)
-    .orderBy(desc(evalsTable.createdAt))
+    .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
     .limit(DEFAULT_QUERY_LIMIT)
     .all();
   return recentEvals.some(({ id }) => id.startsWith(prefix));

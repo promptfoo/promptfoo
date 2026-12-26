@@ -105,6 +105,12 @@ export function createEvalId(createdAt: Date = new Date()) {
   return `eval-${randomSequence(6)}-${createdAt.toISOString().slice(0, 19)}`;
 }
 
+export interface EvalPageCursor {
+  id: string;
+  // SQLite can retain legacy strings even in the INTEGER-affinity column.
+  createdAt: number | string;
+}
+
 type EvalInsertDb = Pick<Awaited<ReturnType<typeof getDb>>, 'insert'>;
 
 const MAX_EVAL_ID_ATTEMPTS = 8;
@@ -497,15 +503,22 @@ export default class Eval {
     return evalInstance;
   }
 
-  static async getMany(
-    limit: number = DEFAULT_QUERY_LIMIT,
-    before?: Pick<Eval, 'createdAt' | 'id'>,
-  ): Promise<Eval[]> {
+  static async getMany(limit: number = DEFAULT_QUERY_LIMIT): Promise<Eval[]> {
+    return (await Eval.getManyPage(limit)).evals;
+  }
+
+  static async getManyPage(
+    limit: number,
+    before?: EvalPageCursor,
+  ): Promise<{ evals: Eval[]; nextCursor?: EvalPageCursor }> {
     const db = await getDb();
+    // The cursor must use the same SQLite value and storage class as ORDER BY,
+    // independently of Date normalization when hydrating an Eval.
+    const rawCreatedAt = sql<number | string>`${evalsTable.createdAt}`;
     const evals = await db
       .select({
         id: evalsTable.id,
-        createdAt: evalsTable.createdAt,
+        createdAt: rawCreatedAt,
         author: evalsTable.author,
         description: evalsTable.description,
         config: evalsTable.config,
@@ -515,25 +528,29 @@ export default class Eval {
       .where(
         before
           ? or(
-              lt(evalsTable.createdAt, before.createdAt),
-              and(eq(evalsTable.createdAt, before.createdAt), lt(evalsTable.id, before.id)),
+              lt(rawCreatedAt, before.createdAt),
+              and(eq(rawCreatedAt, before.createdAt), lt(evalsTable.id, before.id)),
             )
           : undefined,
       )
       .limit(limit)
       .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
       .all();
-    return evals.map(
-      (e) =>
-        new Eval(e.config, {
-          id: e.id,
-          createdAt: new Date(e.createdAt),
-          author: e.author,
-          description: e.description || undefined,
-          prompts: e.prompts || [],
-          persisted: true,
-        }),
-    );
+    const last = evals.at(-1);
+    return {
+      nextCursor: last ? { id: last.id, createdAt: last.createdAt } : undefined,
+      evals: evals.map(
+        (e) =>
+          new Eval(e.config, {
+            id: e.id,
+            createdAt: new Date(e.createdAt),
+            author: e.author,
+            description: e.description || undefined,
+            prompts: e.prompts || [],
+            persisted: true,
+          }),
+      ),
+    };
   }
 
   static async create(
