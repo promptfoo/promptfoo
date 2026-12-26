@@ -138,6 +138,24 @@ describe('matchesContextRelevance', () => {
     const result = await grade(source, output);
     expect(result.metadata?.relevantSentenceCount).toBe(count);
   });
+  it.each([
+    ['"', '"'],
+    ["'", "'"],
+    ['“', '”'],
+    ['「', '」'],
+    ['(', ')'],
+  ])('recognizes source labels inside %s%s', async (open, close) => {
+    const chunks = ['A', 'B'].map((label) => `Intro: ${open}${label}) Ready.${close}`);
+    const output = 'A) Ready.\nB) Ready.';
+    expect(await grade(chunks, output, 0.75)).toMatchObject({ pass: true, score: 1 });
+    expect((await grade([chunks.join(' '), 'Ready.'], output)).score).toBe(0.5);
+  });
+
+  it.each(["John's.", 'Tom’s.'])('keeps an apostrophe inside %s', async (name) => {
+    const result = await grade('It is ' + name + ' Beta is next.', 'S. Beta is next.', 0.75);
+    expect(result).toMatchObject({ pass: false, score: 0.5 });
+  });
+
   it('rejects an empty cue and excludes bare list markers from the numerator', async () => {
     const source = 'Paris is the capital of France. Berlin is the capital of Germany.';
     expect((await grade(source, 'Candidate sentences:', 0)).metadata?.graderError).toBe(true);

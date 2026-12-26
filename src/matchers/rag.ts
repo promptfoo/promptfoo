@@ -283,7 +283,11 @@ function normalizeForComparison(value: string): string {
 // Match the whole label, even inside a chunk. "1. Alpha" is not "11. Alpha".
 function containsSourceLabel(unit: string, text: string): boolean {
   for (let i = unit.indexOf(text); i !== -1; i = unit.indexOf(text, i + 1)) {
-    if (i === 0 || /[ 。！？]/.test(unit[i - 1])) {
+    if (i === 0 || /[ 。！？\p{Ps}]/u.test(unit[i - 1])) {
+      return true;
+    }
+    // A quote can open a labeled passage. An apostrophe in "John's." cannot.
+    if (/\p{Quotation_Mark}/u.test(unit[i - 1]) && !/[\p{L}\p{N}]['’]$/u.test(unit.slice(0, i))) {
       return true;
     }
   }
