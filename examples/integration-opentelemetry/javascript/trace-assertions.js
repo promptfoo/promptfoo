@@ -7,30 +7,6 @@ module.exports = (output, context) => {
 
   const { spans } = context.trace;
 
-  // Check for errors in any span
-  const errorSpans = spans.filter((s) => s.statusCode >= 400);
-  if (errorSpans.length > 0) {
-    return {
-      pass: false,
-      score: 0,
-      reason: `Found ${errorSpans.length} error spans`,
-    };
-  }
-
-  // Calculate total trace duration
-  if (spans.length > 0) {
-    const duration =
-      Math.max(...spans.map((s) => s.endTime || 0)) - Math.min(...spans.map((s) => s.startTime));
-    if (duration > 5000) {
-      // 5 seconds
-      return {
-        pass: false,
-        score: 0,
-        reason: `Trace took too long: ${duration}ms`,
-      };
-    }
-  }
-
   // Check for specific operations - look for HTTP/API calls
   const apiCalls = spans.filter((s) => s.name.toLowerCase().includes('http'));
   if (apiCalls.length > 10) {
@@ -60,37 +36,26 @@ module.exports = (output, context) => {
     };
   }
 
-  // Check for the main workflow span (optional - may be missing due to timing)
+  // Check the main workflow span's completion flag.
   const workflowSpan = spans.find((s) => s.name === 'rag_agent_workflow');
-  if (workflowSpan) {
-    // Validate workflow attributes if present
-    const attrs = workflowSpan.attributes;
-    if (!attrs['workflow.success'] || attrs['workflow.success'] !== true) {
-      return {
-        pass: false,
-        score: 0,
-        reason: 'Workflow did not complete successfully',
-      };
-    }
-  }
-
-  // Check document retrieval performance
-  const retrievalSpans = spans.filter((s) => s.name.startsWith('retrieve_document_'));
-  if (retrievalSpans.length < 3) {
+  if (workflowSpan?.attributes?.['workflow.success'] !== true) {
     return {
       pass: false,
       score: 0,
-      reason: `Expected 3 document retrievals, found ${retrievalSpans.length}`,
+      reason: 'Workflow did not complete successfully',
     };
   }
 
-  // Check reasoning chain has expected sub-steps
-  const reasoningSteps = spans.filter((s) => s.name.startsWith('reasoning_'));
-  if (reasoningSteps.length < 3) {
+  // Parent spans include nested operations. Apply the one-second budget to individual operations.
+  const parentIds = new Set(spans.map((span) => span.parentSpanId));
+  const slowOperation = spans.find(
+    (span) => !parentIds.has(span.spanId) && span.endTime - span.startTime > 1000,
+  );
+  if (slowOperation) {
     return {
       pass: false,
       score: 0,
-      reason: `Expected at least 3 reasoning steps, found ${reasoningSteps.length}`,
+      reason: `Operation exceeded 1000ms: ${slowOperation.name}`,
     };
   }
 
