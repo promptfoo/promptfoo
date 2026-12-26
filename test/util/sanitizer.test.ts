@@ -22,6 +22,13 @@ afterEach(() => {
 });
 
 describe('sanitizeConfigForOutput', () => {
+  it('redacts inline Java keystores in saved HTTP providers', () => {
+    const provider = (jksContent: string) => ({
+      providers: [{ id: 'http', config: { tls: { jksContent, keyAlias: 'client' } } }],
+    });
+    expect(sanitizeConfigForOutput(provider('AP8='))).toEqual(provider('[REDACTED]'));
+  });
+
   it('redacts credentials on saved provider endpoints and preserves public resource URLs', () => {
     const resourceUrl = 'https://gateway.example/resources/2e163f4d-28e2-4f84-b6d2-05e13058d6aa';
     const settings = (address: string, user: string) => ({

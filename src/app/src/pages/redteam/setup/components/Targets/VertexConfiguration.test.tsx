@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import { getVertexTokenLimit, getVertexTokenRoute, transferVertexTokenLimit } from './helpers';
@@ -47,14 +47,25 @@ function savedTarget(): ProviderOptions {
   return JSON.parse(screen.getByTestId('saved-vertex-target').textContent ?? '');
 }
 
-async function replaceText(
-  user: ReturnType<typeof userEvent.setup>,
-  input: HTMLElement,
-  value: string,
-) {
+function renderEditor(initial: ProviderOptions, kind: 'vertex' | 'foundation' = 'vertex') {
+  const user = userEvent.setup();
+  render(<Editor initial={initial} foundation={kind === 'foundation'} />);
+  return user;
+}
+
+async function replaceText(user: UserEvent, input: HTMLElement, value: string) {
   await user.click(input);
   await user.keyboard('{Control>}a{/Control}');
   await user.paste(value);
+}
+
+async function replaceModel(user: UserEvent, input: HTMLElement, id: string, method: string) {
+  if (method === 'type') {
+    await user.clear(input);
+    await user.type(input, id);
+  } else {
+    await replaceText(user, input, id);
+  }
 }
 
 describe('VertexConfiguration', () => {
@@ -72,21 +83,15 @@ describe('VertexConfiguration', () => {
   )(
     'retains the ordinary normal owner $source ($value, $method)',
     async ({ source, value, method }) => {
-      const user = userEvent.setup();
       const config = {
         ...(value === undefined ? {} : { max_tokens: value }),
         maxOutputTokens: 160,
         generationConfig: { maxOutputTokens: 48 },
       };
-      render(<Editor foundation initial={{ id: source, config }} />);
+      const user = renderEditor({ id: source, config }, 'foundation');
       const input = screen.getByLabelText(/Model ID/);
       const id = 'google:gemini-3.8-flash';
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({
         id,
@@ -101,24 +106,16 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'keeps an ordinary Chat null when migrating to Responses by %s',
     async (method) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'openai:chat:gpt-4.1',
-            config: { max_tokens: null, max_output_tokens: 128 },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'openai:chat:gpt-4.1',
+          config: { max_tokens: null, max_output_tokens: 128 },
+        },
+        'foundation',
       );
       const input = screen.getByLabelText(/Model ID/);
       const id = 'openai:responses:gpt-6-luna';
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config: { max_output_tokens: null } });
     },
@@ -159,8 +156,7 @@ describe('VertexConfiguration', () => {
   ])(
     'reopens the Azure effective-model normal field for $id with $config',
     async ({ id, config, key }) => {
-      const user = userEvent.setup();
-      render(<Editor foundation initial={{ id, config: { ...config, [key]: 64 } }} />);
+      const user = renderEditor({ id, config: { ...config, [key]: 64 } }, 'foundation');
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByLabelText('Max Tokens');
       expect(cap).toHaveValue(64);
@@ -172,21 +168,13 @@ describe('VertexConfiguration', () => {
   );
 
   it.each(['paste', 'type'])('preserves ordinary OpenAI numeric strings by %s', async (method) => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        foundation
-        initial={{ id: 'openai:chat:gpt-6-luna', config: { max_completion_tokens: '128' } }}
-      />,
+    const user = renderEditor(
+      { id: 'openai:chat:gpt-6-luna', config: { max_completion_tokens: '128' } },
+      'foundation',
     );
     const input = screen.getByLabelText(/Model ID/);
     const id = 'openai:responses:gpt-6-luna';
-    if (method === 'type') {
-      await user.clear(input);
-      await user.type(input, id);
-    } else {
-      await replaceText(user, input, id);
-    }
+    await replaceModel(user, input, id, method);
     await user.tab();
     expect(savedTarget()).toEqual({ id, config: { max_output_tokens: '128' } });
   });
@@ -210,17 +198,11 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'keeps the uncapped owner until a Responses-only ID completes by %s',
     async (method) => {
-      const user = userEvent.setup();
       const config = { max_completion_tokens: 64, max_output_tokens: 128 };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const input = screen.getByLabelText(/Model ID/);
       const id = 'openai:gpt-5.4-pro';
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config });
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -244,20 +226,12 @@ describe('VertexConfiguration', () => {
   )(
     'preserves numeric-string migration semantics for $id ($method, $value)',
     async ({ id, value, key, expected, method }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{ id: 'google:gemini-3.8-flash', config: { maxOutputTokens: value } }}
-        />,
+      const user = renderEditor(
+        { id: 'google:gemini-3.8-flash', config: { maxOutputTokens: value } },
+        'foundation',
       );
       const input = screen.getByLabelText(/Model ID/);
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config: { [key]: expected } });
     },
@@ -268,17 +242,11 @@ describe('VertexConfiguration', () => {
   )(
     'preserves the native image provider family cap for $family by $method',
     async ({ family, method }) => {
-      const user = userEvent.setup();
       const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const input = screen.getByLabelText(/Model ID/);
       const id = `${family}:gemini-3.1-flash-image`;
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config });
       expect(getVertexTokenLimit(savedTarget())).toBe(64);
@@ -331,17 +299,12 @@ describe('VertexConfiguration', () => {
   )(
     'retains the provider family null owner from $source by $method',
     async ({ source, sourceKey, destination, key, method }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor foundation initial={{ id: source, config: { [sourceKey]: null, [key]: 128 } }} />,
+      const user = renderEditor(
+        { id: source, config: { [sourceKey]: null, [key]: 128 } },
+        'foundation',
       );
       const input = screen.getByLabelText(/Model ID/);
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, destination);
-      } else {
-        await replaceText(user, input, destination);
-      }
+      await replaceModel(user, input, destination, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id: destination, config: { [key]: null } });
     },
@@ -350,29 +313,21 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'preserves the provider family Claude fallback after a null source by %s',
     async (method) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'openai:chat:gpt-6-luna',
-            config: {
-              max_tokens: 64,
-              max_completion_tokens: null,
-              max_output_tokens: 256,
-              maxOutputTokens: 512,
-            },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'openai:chat:gpt-6-luna',
+          config: {
+            max_tokens: 64,
+            max_completion_tokens: null,
+            max_output_tokens: 256,
+            maxOutputTokens: 512,
+          },
+        },
+        'foundation',
       );
       const input = screen.getByLabelText(/Model ID/);
       const id = 'vertex:claude-sonnet-5-5';
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({
         id,
@@ -409,12 +364,7 @@ describe('VertexConfiguration', () => {
       const user = userEvent.setup();
       render(<Editor foundation={source.startsWith('google:')} initial={{ id: source, config }} />);
       const input = screen.getByLabelText(/Model ID/);
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config: expected });
     },
@@ -425,16 +375,10 @@ describe('VertexConfiguration', () => {
       ['paste', 'type'].map((method) => ({ id, method })),
     ),
   )('preserves configured provider family layers for $id by $method', async ({ id, method }) => {
-    const user = userEvent.setup();
     const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
     const input = screen.getByLabelText(/Model ID/);
-    if (method === 'type') {
-      await user.clear(input);
-      await user.type(input, id);
-    } else {
-      await replaceText(user, input, id);
-    }
+    await replaceModel(user, input, id, method);
     await user.tab();
     expect(savedTarget()).toEqual({ id, config });
     expect(getVertexTokenLimit(savedTarget())).toBe(id.endsWith('chat-bison') ? 128 : 64);
@@ -443,17 +387,11 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'commits a missing provider family legacy cap on blur by %s',
     async (method) => {
-      const user = userEvent.setup();
       const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const input = screen.getByLabelText(/Model ID/);
       const id = 'google:chat-bison';
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config: { ...config, maxOutputTokens: 64 } });
     },
@@ -462,20 +400,14 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'preserves a configured provider family legacy null by %s',
     async (method) => {
-      const user = userEvent.setup();
       const config = {
         maxOutputTokens: null,
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
       };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const input = screen.getByLabelText(/Model ID/);
       const id = 'google:chat-bison';
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config });
       expect(getVertexTokenLimit(savedTarget())).toBeNull();
@@ -490,17 +422,11 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves a dormant Google completion cap for $model by $method',
     async ({ model, method }) => {
-      const user = userEvent.setup();
       const config = { max_completion_tokens: 64 };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const input = screen.getByLabelText(/Model ID/);
       const id = `openai:chat:${model}`;
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({ id, config });
     },
@@ -509,9 +435,8 @@ describe('VertexConfiguration', () => {
   it.each(['openai:chat', 'openai:chat:'])(
     'commits a dormant Google completion cap when choosing %s on blur',
     async (id) => {
-      const user = userEvent.setup();
       const config = { max_completion_tokens: 64 };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const input = screen.getByLabelText(/Model ID/);
       await user.clear(input);
       await user.type(input, id);
@@ -532,22 +457,16 @@ describe('VertexConfiguration', () => {
   ])(
     'keeps a known external owner over dormant native caps ($method, completion=$completion)',
     async ({ completion, method }) => {
-      const user = userEvent.setup();
       const config = {
         max_tokens: 48,
         maxOutputTokens: 128,
         generationConfig: { maxOutputTokens: 64 },
         ...(completion !== undefined && { max_completion_tokens: completion }),
       };
-      render(<Editor initial={{ id: 'openai:chat:gpt-5', config }} />);
+      const user = renderEditor({ id: 'openai:chat:gpt-5', config });
       const input = screen.getByLabelText(/Model ID/);
       const id = 'google:gemini-3.8-flash';
-      if (method === 'type') {
-        await user.clear(input);
-        await user.type(input, id);
-      } else {
-        await replaceText(user, input, id);
-      }
+      await replaceModel(user, input, id, method);
       await user.tab();
       expect(savedTarget()).toEqual({
         id,
@@ -559,9 +478,8 @@ describe('VertexConfiguration', () => {
   );
 
   it('commits a completed unknown destination from a known external owner on blur', async () => {
-    const user = userEvent.setup();
     const config = { max_completion_tokens: 72, max_tokens: 48, maxOutputTokens: 128 };
-    render(<Editor initial={{ id: 'openai:chat:gpt-5', config }} />);
+    const user = renderEditor({ id: 'openai:chat:gpt-5', config });
     const input = screen.getByLabelText(/Model ID/);
     const id = 'anthropic:messages:claude-sonnet-5-5';
     await user.clear(input);
@@ -571,9 +489,8 @@ describe('VertexConfiguration', () => {
   });
 
   it('keeps the draft origin while the optional Chat selector has no final colon', async () => {
-    const user = userEvent.setup();
     const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
     const model = screen.getByLabelText(/Model ID/);
     await user.clear(model);
     await user.type(model, 'vertex:chat');
@@ -598,21 +515,15 @@ describe('VertexConfiguration', () => {
     { raw: 64, method: 'paste' },
     { raw: 64, method: 'type' },
   ])('keeps the draft origin through Live ($method, raw=$raw)', async ({ raw, method }) => {
-    const user = userEvent.setup();
     const id = 'vertex:gemini-3.8-flash';
     const config = {
       maxOutputTokens: 128,
       generationConfig: { maxOutputTokens: 64, topP: 0.8 },
       ...(raw !== undefined && { max_tokens: raw }),
     };
-    render(<Editor initial={{ id, config }} />);
+    const user = renderEditor({ id, config });
     const model = screen.getByLabelText(/Model ID/);
-    if (method === 'type') {
-      await user.clear(model);
-      await user.type(model, 'google:live:gemini-3.8-live');
-    } else {
-      await replaceText(user, model, 'google:live:gemini-3.8-live');
-    }
+    await replaceModel(user, model, 'google:live:gemini-3.8-live', method);
     await user.tab();
     expect(savedTarget().config).toEqual(config);
     await replaceText(user, model, id);
@@ -639,20 +550,14 @@ describe('VertexConfiguration', () => {
   ])(
     'keeps the ordinary draft origin and dormant cap ($method, raw=$raw)',
     async ({ raw, method }) => {
-      const user = userEvent.setup();
       const config = {
         omitDefaults: true,
         max_completion_tokens: 64,
         ...(raw !== undefined && { max_tokens: raw }),
       };
-      render(<Editor foundation initial={{ id: 'openai:chat:gpt-4.1', config }} />);
+      const user = renderEditor({ id: 'openai:chat:gpt-4.1', config }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'type') {
-        await user.clear(model);
-        await user.type(model, 'openai:chat:gpt-4.1-mini');
-      } else {
-        await replaceText(user, model, 'openai:chat:gpt-4.1-mini');
-      }
+      await replaceModel(user, model, 'openai:chat:gpt-4.1-mini', method);
       await user.tab();
       expect(savedTarget()).toEqual({ id: 'openai:chat:gpt-4.1-mini', config });
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -663,27 +568,19 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'carries the ordinary draft origin into the native layer by %s',
     async (method) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'openai:chat:gpt-4.1',
-            config: {
-              max_tokens: 32,
-              maxOutputTokens: 128,
-              generationConfig: { maxOutputTokens: 64 },
-            },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'openai:chat:gpt-4.1',
+          config: {
+            max_tokens: 32,
+            maxOutputTokens: 128,
+            generationConfig: { maxOutputTokens: 64 },
+          },
+        },
+        'foundation',
       );
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'type') {
-        await user.clear(model);
-        await user.type(model, 'vertex:gemini-3.8-flash');
-      } else {
-        await replaceText(user, model, 'vertex:gemini-3.8-flash');
-      }
+      await replaceModel(user, model, 'vertex:gemini-3.8-flash', method);
       await user.tab();
       expect(savedTarget().config).toEqual({
         maxOutputTokens: 128,
@@ -701,19 +598,13 @@ describe('VertexConfiguration', () => {
     { top: undefined, method: 'paste' },
     { top: undefined, method: 'type' },
   ])('completes a native-other draft origin ($method, top=$top)', async ({ top, method }) => {
-    const user = userEvent.setup();
     const config = {
       ...(top !== undefined && { maxOutputTokens: top }),
       generationConfig: { maxOutputTokens: 64 },
     };
-    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
     const model = screen.getByLabelText(/Model ID/);
-    if (method === 'type') {
-      await user.clear(model);
-      await user.type(model, 'vertex:chat-bison');
-    } else {
-      await replaceText(user, model, 'vertex:chat-bison');
-    }
+    await replaceModel(user, model, 'vertex:chat-bison', method);
     await user.tab();
     expect(savedTarget()).toEqual({
       id: 'vertex:chat-bison',
@@ -723,15 +614,10 @@ describe('VertexConfiguration', () => {
   });
 
   it('keeps the completed PaLM draft origin cap on a reverse native transition', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:chat-bison',
-          config: { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:chat-bison',
+      config: { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } },
+    });
     await replaceText(user, screen.getByLabelText(/Model ID/), 'google:gemini-3.8-flash');
     await user.tab();
     expect(savedTarget().config).toEqual({
@@ -746,35 +632,26 @@ describe('VertexConfiguration', () => {
     { same: true, method: 'paste' },
     { same: true, method: 'type' },
   ])('retains the plain Responses draft origin (same=$same, $method)', async ({ same, method }) => {
-    const user = userEvent.setup();
     const id = 'vertex:responses:gpt-6-luna';
     const config = same
       ? { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } }
       : { max_tokens: 64 };
-    render(<Editor foundation initial={{ id, config }} />);
+    const user = renderEditor({ id, config }, 'foundation');
     const model = screen.getByLabelText(/Model ID/);
     const destination = same ? id : 'vertex:claude-sonnet-5-5';
-    if (method === 'type') {
-      await user.clear(model);
-      await user.type(model, destination);
-    } else {
-      await replaceText(user, model, destination);
-    }
+    await replaceModel(user, model, destination, method);
     await user.tab();
     expect(savedTarget()).toEqual({ id: destination, config });
     expect(getVertexTokenLimit(savedTarget())).toBe(same ? undefined : 64);
   });
 
   it('commits a shorter ordinary draft origin when bare Chat is chosen', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        foundation
-        initial={{
-          id: 'openai:chat:gpt-4.1',
-          config: { max_tokens: 48, max_completion_tokens: 64 },
-        }}
-      />,
+    const user = renderEditor(
+      {
+        id: 'openai:chat:gpt-4.1',
+        config: { max_tokens: 48, max_completion_tokens: 64 },
+      },
+      'foundation',
     );
     await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat');
     await user.tab();
@@ -784,9 +661,8 @@ describe('VertexConfiguration', () => {
   it.each(['vertex:chat:', 'vertex:chat:g'])(
     'retains native layers after blurring the equivalent prefix %s',
     async (prefix) => {
-      const user = userEvent.setup();
       const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
       const model = screen.getByLabelText(/Model ID/);
       const destination = 'vertex:chat:gemini-3.8-flash';
       await user.clear(model);
@@ -806,13 +682,12 @@ describe('VertexConfiguration', () => {
   );
 
   it('retains a Google fallback across blur in a Vertex model-name prefix', async () => {
-    const user = userEvent.setup();
     const config = {
       maxOutputTokens: 128,
       generationConfig: { maxOutputTokens: 64, topP: 0.8 },
       seed: 7,
     };
-    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
     const model = screen.getByLabelText(/Model ID/);
     await user.clear(model);
     await user.type(model, 'vertex:g');
@@ -827,13 +702,12 @@ describe('VertexConfiguration', () => {
   it.each([128, undefined])(
     'retains Google fallback %s across blur at an incomplete Vertex namespace',
     async (top) => {
-      const user = userEvent.setup();
       const config = {
         ...(top !== undefined && { maxOutputTokens: top }),
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
         seed: 7,
       };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
       await user.clear(model);
       await user.type(model, 'vertex:');
@@ -860,20 +734,14 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves Google fallback $top through a $method native Vertex draft',
     async ({ top, method }) => {
-      const user = userEvent.setup();
       const config = {
         ...(top !== undefined && { maxOutputTokens: top }),
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
         seed: 7,
       };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, 'vertex:gemini-4-argon');
-      } else {
-        await user.clear(model);
-        await user.type(model, 'vertex:gemini-4-argon');
-      }
+      await replaceModel(user, model, 'vertex:gemini-4-argon', method);
       await user.tab();
       expect(savedTarget()).toEqual({ id: 'vertex:gemini-4-argon', config });
       expect(getVertexTokenLimit(savedTarget())).toBe(64);
@@ -887,9 +755,8 @@ describe('VertexConfiguration', () => {
   );
 
   it('commits a completed Foundation native-other draft on blur', async () => {
-    const user = userEvent.setup();
     const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 };
-    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
     const model = screen.getByLabelText(/Model ID/);
     await user.clear(model);
     await user.type(model, 'vertex:chat-bison');
@@ -908,16 +775,10 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'does not create a native fallback while replacing a Gemini ID by %s',
     async (method) => {
-      const user = userEvent.setup();
       const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, 'vertex:chat:gemini-4-argon');
-      } else {
-        await user.clear(model);
-        await user.type(model, 'vertex:chat:gemini-4-argon');
-      }
+      await replaceModel(user, model, 'vertex:chat:gemini-4-argon', method);
       await user.tab();
       expect(savedTarget()).toEqual({ id: 'vertex:chat:gemini-4-argon', config });
       expect(getVertexTokenLimit(savedTarget())).toBe(64);
@@ -938,16 +799,10 @@ describe('VertexConfiguration', () => {
   ])(
     'commits a missing native cap for $destination only on blur after $method',
     async ({ destination, method }) => {
-      const user = userEvent.setup();
       const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, destination);
-      } else {
-        await user.clear(model);
-        await user.type(model, destination);
-      }
+      await replaceModel(user, model, destination, method);
       expect(savedTarget()).toEqual({ id: destination, config });
       await user.tab();
       expect(savedTarget()).toEqual({
@@ -966,28 +821,20 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves a prompt fallback during a same-Google $method ID edit (legacy=$legacy)',
     async ({ legacy, method }) => {
-      const user = userEvent.setup();
       const config = {
         maxOutputTokens: 128,
         generationConfig: { maxOutputTokens: 64, topP: 0.8 },
         seed: 7,
       };
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            config: { ...config, ...(legacy && { max_tokens: 32 }) },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'google:gemini-3.8-flash',
+          config: { ...config, ...(legacy && { max_tokens: 32 }) },
+        },
+        'foundation',
       );
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, 'google:gemini-4-argon');
-      } else {
-        await user.clear(model);
-        await user.type(model, 'google:gemini-4-argon');
-      }
+      await replaceModel(user, model, 'google:gemini-4-argon', method);
       expect(savedTarget()).toEqual({ id: 'google:gemini-4-argon', config });
       expect(getVertexTokenLimit(savedTarget())).toBe(64);
     },
@@ -1000,13 +847,12 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves native fallback $top behind selected nested $nested while typing',
     async ({ top, nested }) => {
-      const user = userEvent.setup();
       const config = {
         maxOutputTokens: top,
         generationConfig: { maxOutputTokens: nested, topP: 0.8 },
         seed: 7,
       };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
       await user.clear(model);
       await user.type(model, 'google:gemini-4-argon');
@@ -1016,12 +862,11 @@ describe('VertexConfiguration', () => {
   );
 
   it('preserves a native fallback behind an empty overriding layer while typing', async () => {
-    const user = userEvent.setup();
     const config = {
       maxOutputTokens: 128,
       passthrough: { generationConfig: { temperature: 0.4 }, seed: 7 },
     };
-    render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
     expect(getVertexTokenLimit(savedTarget())).toBeUndefined();
     const model = screen.getByLabelText(/Model ID/);
     await user.clear(model);
@@ -1033,24 +878,16 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'clears a retained native fallback after an onward OpenAI %s edit',
     async (method) => {
-      const user = userEvent.setup();
       const generationConfig = { maxOutputTokens: 64, topP: 0.8 };
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            config: { maxOutputTokens: 128, generationConfig, seed: 7 },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'google:gemini-3.8-flash',
+          config: { maxOutputTokens: 128, generationConfig, seed: 7 },
+        },
+        'foundation',
       );
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, 'openai:chat:gpt-6-luna');
-      } else {
-        await user.clear(model);
-        await user.type(model, 'openai:chat:gpt-6-luna');
-      }
+      await replaceModel(user, model, 'openai:chat:gpt-6-luna', method);
       expect(savedTarget().config).toEqual({
         ...(method === 'type' && { maxOutputTokens: 128 }),
         generationConfig,
@@ -1076,17 +913,11 @@ describe('VertexConfiguration', () => {
   ])(
     'keeps the plain Foundation native cap $value supported through a $method ID change',
     async ({ value, method }) => {
-      const user = userEvent.setup();
       const config = { maxOutputTokens: value, temperature: 0.25, seed: 7 };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
       const destination = 'vertex:gemini-3.8-flash';
-      if (method === 'paste') {
-        await replaceText(user, model, destination);
-      } else {
-        await user.clear(model);
-        await user.type(model, destination);
-      }
+      await replaceModel(user, model, destination, method);
       expect(savedTarget()).toEqual({ id: destination, config });
     },
   );
@@ -1101,17 +932,11 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves configured native $value from uncapped $source by $method',
     async ({ source, value, method }) => {
-      const user = userEvent.setup();
       const config = { maxOutputTokens: value, temperature: 0.25, seed: 7 };
-      render(<Editor foundation initial={{ id: source, config }} />);
+      const user = renderEditor({ id: source, config }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
       const destination = 'google:gemini-3.8-flash';
-      if (method === 'paste') {
-        await replaceText(user, model, destination);
-      } else {
-        await user.clear(model);
-        await user.type(model, destination);
-      }
+      await replaceModel(user, model, destination, method);
       expect(savedTarget()).toEqual({ id: destination, config });
     },
   );
@@ -1124,20 +949,17 @@ describe('VertexConfiguration', () => {
   ])(
     'writes active $value into the owning native layer of $destination',
     async ({ destination, value }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'openai:chat:gpt-4.1',
-            config: {
-              max_tokens: value,
-              maxOutputTokens: 128,
-              generationConfig: { maxOutputTokens: 32, topP: 0.8 },
-              seed: 7,
-            },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'openai:chat:gpt-4.1',
+          config: {
+            max_tokens: value,
+            maxOutputTokens: 128,
+            generationConfig: { maxOutputTokens: 32, topP: 0.8 },
+            seed: 7,
+          },
+        },
+        'foundation',
       );
       await replaceText(user, screen.getByLabelText(/Model ID/), destination);
       expect(savedTarget().config).toEqual({
@@ -1157,32 +979,23 @@ describe('VertexConfiguration', () => {
   ])(
     'keeps layered Google native precedence $value through a $method Vertex change',
     async ({ value, method }) => {
-      const user = userEvent.setup();
       const generationConfig = { maxOutputTokens: value, topP: 0.8 };
       const config = { maxOutputTokens: 128, generationConfig, seed: 7 };
-      render(<Editor foundation initial={{ id: 'google:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'google:gemini-3.8-flash', config }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, 'vertex:gemini-3.8-flash');
-      } else {
-        await user.clear(model);
-        await user.type(model, 'vertex:gemini-3.8-flash');
-      }
+      await replaceModel(user, model, 'vertex:gemini-3.8-flash', method);
       expect(savedTarget().config).toEqual(config);
       expect(getVertexTokenLimit(savedTarget())).toBe(value);
     },
   );
 
   it('carries the plain Foundation visible Google cap to Claude without changing wrapped policy', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        foundation
-        initial={{
-          id: 'google:gemini-3.8-flash',
-          config: { maxOutputTokens: 128, max_tokens: 48, seed: 7 },
-        }}
-      />,
+    const user = renderEditor(
+      {
+        id: 'google:gemini-3.8-flash',
+        config: { maxOutputTokens: 128, max_tokens: 48, seed: 7 },
+      },
+      'foundation',
     );
     await replaceText(user, screen.getByLabelText(/Model ID/), 'vertex:claude-sonnet-4-5-latest');
     expect(savedTarget().config).toEqual({ max_tokens: 128, seed: 7 });
@@ -1196,23 +1009,15 @@ describe('VertexConfiguration', () => {
   ])(
     'transfers the visible saved Google cap to $destination by $method',
     async ({ destination, method, key }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            config: { maxOutputTokens: 128, max_tokens: 32, temperature: 0.25 },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'google:gemini-3.8-flash',
+          config: { maxOutputTokens: 128, max_tokens: 32, temperature: 0.25 },
+        },
+        'foundation',
       );
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, destination);
-      } else {
-        await user.clear(model);
-        await user.type(model, destination);
-      }
+      await replaceModel(user, model, destination, method);
       expect(savedTarget().config).toEqual({ [key]: 128, temperature: 0.25 });
     },
   );
@@ -1227,12 +1032,9 @@ describe('VertexConfiguration', () => {
   ])(
     'uses the effective nested $id cap when leaving the Foundation editor',
     async ({ id, generationConfig }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{ id, config: { maxOutputTokens: 16, max_tokens: 32, generationConfig } }}
-        />,
+      const user = renderEditor(
+        { id, config: { maxOutputTokens: 16, max_tokens: 32, generationConfig } },
+        'foundation',
       );
       await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
       expect(savedTarget().config).toEqual({ generationConfig, max_completion_tokens: 64 });
@@ -1242,37 +1044,26 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type'])(
     'preserves explicit Google null when switching to OpenAI by %s',
     async (method) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            config: { maxOutputTokens: null, max_tokens: 32, seed: 7 },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'google:gemini-3.8-flash',
+          config: { maxOutputTokens: null, max_tokens: 32, seed: 7 },
+        },
+        'foundation',
       );
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, 'openai:chat:gpt-6-luna');
-      } else {
-        await user.clear(model);
-        await user.type(model, 'openai:chat:gpt-6-luna');
-      }
+      await replaceModel(user, model, 'openai:chat:gpt-6-luna', method);
       expect(savedTarget().config).toEqual({ max_completion_tokens: null, seed: 7 });
     },
   );
 
   it('keeps unknown Google IDs on the existing Foundation fallback', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        foundation
-        initial={{
-          id: 'google:embedding:text-embedding-004',
-          config: { max_tokens: 32, maxOutputTokens: 64 },
-        }}
-      />,
+    const user = renderEditor(
+      {
+        id: 'google:embedding:text-embedding-004',
+        config: { max_tokens: 32, maxOutputTokens: 64 },
+      },
+      'foundation',
     );
     await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
     expect(savedTarget().config).toEqual({ max_completion_tokens: 32, maxOutputTokens: 64 });
@@ -1286,19 +1077,13 @@ describe('VertexConfiguration', () => {
   ])(
     'writes a supported native cap when switching to $destination by $method',
     async ({ destination, method }) => {
-      const user = userEvent.setup();
       const config =
         destination === 'chat-bison'
           ? { generationConfig: { maxOutputTokens: 64, topP: 0.8 } }
           : { passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 } };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, `vertex:${destination}`);
-      } else {
-        await user.clear(model);
-        await user.type(model, `vertex:${destination}`);
-      }
+      await replaceModel(user, model, `vertex:${destination}`, method);
       await user.tab();
       expect(savedTarget().config).toEqual({ ...config, maxOutputTokens: 64 });
       expect(getVertexTokenLimit(savedTarget())).toBe(64);
@@ -1315,9 +1100,8 @@ describe('VertexConfiguration', () => {
       generationConfig: { maxOutputTokens: 64, topP: 0.8 },
     },
   ])('writes the PaLM native cap from a nested $id source', async ({ id, generationConfig }) => {
-    const user = userEvent.setup();
     const config = { generationConfig, temperature: 0.25 };
-    render(<Editor initial={{ id, config }} />);
+    const user = renderEditor({ id, config });
     await replaceText(user, screen.getByLabelText(/Model ID/), 'vertex:chat-bison');
     await user.tab();
     expect(savedTarget().config).toEqual({ ...config, maxOutputTokens: 64 });
@@ -1329,12 +1113,11 @@ describe('VertexConfiguration', () => {
     { destination: 'chat-bison', cap: 32 },
     { destination: 'chat-bison', cap: null },
   ])('preserves configured native $destination cap $cap', async ({ destination, cap }) => {
-    const user = userEvent.setup();
     const config = {
       maxOutputTokens: cap,
       passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
     };
-    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
     await replaceText(user, screen.getByLabelText(/Model ID/), `vertex:${destination}`);
     expect(savedTarget().config).toEqual(config);
     expect(getVertexTokenLimit(savedTarget())).toBe(cap);
@@ -1343,9 +1126,8 @@ describe('VertexConfiguration', () => {
   it.each(['meta/llama-4-maverick-17b-128e-instruct-maas', 'chat-bison'])(
     'keeps the existing Claude-origin legacy cap shape when switching to %s',
     async (destination) => {
-      const user = userEvent.setup();
       const config = { max_tokens: 64, temperature: 0.25 };
-      render(<Editor initial={{ id: 'vertex:claude-sonnet-4-5-latest', config }} />);
+      const user = renderEditor({ id: 'vertex:claude-sonnet-4-5-latest', config });
       await replaceText(user, screen.getByLabelText(/Model ID/), `vertex:${destination}`);
       expect(savedTarget().config).toEqual(config);
     },
@@ -1354,12 +1136,11 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type', 'type with blur'])(
     'carries an edited nested Gemini cap to an uncapped native Claude model by %s',
     async (method) => {
-      const user = userEvent.setup();
       const siblings = {
         projectId: 'fixture-project',
         generationConfig: { maxOutputTokens: 32, topP: 0.8 },
       };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config: siblings }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config: siblings });
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       await replaceText(user, screen.getByLabelText('Max Tokens'), '64');
       const model = screen.getByLabelText(/Model ID/);
@@ -1400,21 +1181,15 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves a configured native $destination cap when switching families by $method',
     async ({ destination, method }) => {
-      const user = userEvent.setup();
       const config = {
         generationConfig: { maxOutputTokens: 56, topP: 0.8 },
         ...(destination === 'top'
           ? { maxOutputTokens: 34 }
           : { max_tokens: destination === 'null' ? null : 48 }),
       };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'paste') {
-        await replaceText(user, model, 'vertex:claude-sonnet-4-5-latest');
-      } else {
-        await user.clear(model);
-        await user.type(model, 'vertex:claude-sonnet-4-5-latest');
-      }
+      await replaceModel(user, model, 'vertex:claude-sonnet-4-5-latest', method);
       await user.tab();
       expect(savedTarget().config).toEqual(config);
       expect(getVertexTokenLimit(savedTarget())).toBe(56);
@@ -1424,14 +1199,13 @@ describe('VertexConfiguration', () => {
   it.each([undefined, null])(
     'leaves an uncapped native family transition unchanged for %s',
     async (value) => {
-      const user = userEvent.setup();
       const config = {
         generationConfig: {
           temperature: 0.4,
           ...(value === null ? { maxOutputTokens: null } : {}),
         },
       };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
       await replaceText(user, screen.getByLabelText(/Model ID/), 'vertex:claude-sonnet-4-5-latest');
       expect(savedTarget().config).toEqual(config);
     },
@@ -1447,24 +1221,16 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves the normal $value cap while replacing a model ID by $method',
     async ({ value, method }) => {
-      const user = userEvent.setup();
       const siblings = { temperature: 0.25, seed: 7 };
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'openai:chat:gpt-6-luna',
-            config: { ...siblings, max_completion_tokens: value, max_tokens: 32 },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'openai:chat:gpt-6-luna',
+          config: { ...siblings, max_completion_tokens: value, max_tokens: 32 },
+        },
+        'foundation',
       );
       const model = screen.getByLabelText(/Model ID/);
-      if (method === 'type') {
-        await user.clear(model);
-        await user.type(model, 'openai:chat:gpt-6-sol');
-      } else {
-        await replaceText(user, model, 'openai:chat:gpt-6-sol');
-      }
+      await replaceModel(user, model, 'openai:chat:gpt-6-sol', method);
       await user.tab();
       expect(savedTarget().config).toEqual({
         ...siblings,
@@ -1474,15 +1240,12 @@ describe('VertexConfiguration', () => {
   );
 
   it('preserves a configured cap when typing from an unknown source with a null legacy field', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        foundation
-        initial={{
-          id: 'openai:openai/gpt-5',
-          config: { max_tokens: null, max_completion_tokens: 64, seed: 7 },
-        }}
-      />,
+    const user = renderEditor(
+      {
+        id: 'openai:openai/gpt-5',
+        config: { max_tokens: null, max_completion_tokens: 64, seed: 7 },
+      },
+      'foundation',
     );
     const model = screen.getByLabelText(/Model ID/);
     await user.clear(model);
@@ -1491,26 +1254,23 @@ describe('VertexConfiguration', () => {
   });
 
   it('clears all top-level aliases from a normal unknown OpenAI field without changing raw overrides', async () => {
-    const user = userEvent.setup();
     const siblings = {
       temperature: 0.25,
       generationConfig: { maxOutputTokens: 40, topP: 0.8 },
       passthrough: { max_tokens: 24, max_completion_tokens: 48, seed: 7 },
     };
-    render(
-      <Editor
-        foundation
-        initial={{
-          id: 'openai:openai/gpt-5',
-          config: {
-            ...siblings,
-            max_tokens: 80,
-            max_completion_tokens: 80,
-            max_output_tokens: 32,
-            maxOutputTokens: 64,
-          },
-        }}
-      />,
+    const user = renderEditor(
+      {
+        id: 'openai:openai/gpt-5',
+        config: {
+          ...siblings,
+          max_tokens: 80,
+          max_completion_tokens: 80,
+          max_output_tokens: 32,
+          maxOutputTokens: 64,
+        },
+      },
+      'foundation',
     );
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     await user.clear(screen.getByLabelText('Max Tokens'));
@@ -1526,15 +1286,12 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves nested native settings when a standalone Foundation cap is cleared: %j',
     async (config) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{
-            id: 'openai:chat:gpt-6-luna',
-            config: { ...config, max_completion_tokens: 80 },
-          }}
-        />,
+      const user = renderEditor(
+        {
+          id: 'openai:chat:gpt-6-luna',
+          config: { ...config, max_completion_tokens: 80 },
+        },
+        'foundation',
       );
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       await user.clear(screen.getByLabelText('Max Tokens'));
@@ -1550,20 +1307,14 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves canonical caps across an unclassified OpenAI ID (imported=$imported, $method)',
     async ({ imported, method }) => {
-      const user = userEvent.setup();
       const known = 'openai:chat:gpt-5';
       const unknown = 'openai:openai/gpt-5';
       const config = { max_completion_tokens: 64, temperature: 0.25, seed: 7 };
       const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
-      render(<Editor foundation initial={{ id: imported ? unknown : known, config, env }} />);
+      const user = renderEditor({ id: imported ? unknown : known, config, env }, 'foundation');
       const model = screen.getByLabelText(/Model ID/);
       const destination = imported ? known : unknown;
-      if (method === 'type') {
-        await user.clear(model);
-        await user.type(model, destination);
-      } else {
-        await replaceText(user, model, destination);
-      }
+      await replaceModel(user, model, destination, method);
       await user.tab();
       expect(savedTarget()).toEqual({
         id: destination,
@@ -1578,9 +1329,8 @@ describe('VertexConfiguration', () => {
   );
 
   it('preserves a configured destination cap when an unknown OpenAI source has an explicit null', async () => {
-    const user = userEvent.setup();
     const config = { max_tokens: null, max_completion_tokens: 64, temperature: 0.25 };
-    render(<Editor foundation initial={{ id: 'openai:openai/gpt-5', config }} />);
+    const user = renderEditor({ id: 'openai:openai/gpt-5', config }, 'foundation');
     await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-5');
     expect(savedTarget().config).toEqual(config);
   });
@@ -1588,12 +1338,9 @@ describe('VertexConfiguration', () => {
   it.each(['azure', 'azureopenai'])(
     'retains existing %s Chat fallback migration semantics',
     async (family) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          foundation
-          initial={{ id: `${family}:chat:gpt-5`, config: { max_completion_tokens: 32 } }}
-        />,
+      const user = renderEditor(
+        { id: `${family}:chat:gpt-5`, config: { max_completion_tokens: 32 } },
+        'foundation',
       );
       await replaceText(user, screen.getByLabelText(/Model ID/), `${family}:chat:gpt-6-luna`);
       expect(savedTarget().config).toEqual({});
@@ -1662,14 +1409,13 @@ describe('VertexConfiguration', () => {
     'bedrock:completion:openai.gpt-6-luna',
     'bedrock:converse:openai.gpt-6-luna',
   ])('preserves an unclassified destination output cap when switching to %s', async (id) => {
-    const user = userEvent.setup();
     const config = {
       max_tokens: 64,
       max_output_tokens: 128,
       region: 'us-east-1',
       temperature: 0.25,
     };
-    render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config }} />);
+    const user = renderEditor({ id: 'vertex:claude-sonnet-5-5', config });
     await replaceText(user, screen.getByLabelText(/Model ID/), id);
     expect(savedTarget()).toEqual({ id, config });
   });
@@ -1753,9 +1499,8 @@ describe('VertexConfiguration', () => {
   ])(
     'reopens the normal OpenAI cap for $name after leaving the Vertex editor',
     async ({ id, config, key }) => {
-      const user = userEvent.setup();
       const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
-      render(<Editor foundation initial={{ id, env, config: { ...config, [key]: 64 } }} />);
+      const user = renderEditor({ id, env, config: { ...config, [key]: 64 } }, 'foundation');
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByLabelText('Max Tokens');
       expect(cap).toHaveValue(64);
@@ -1769,8 +1514,7 @@ describe('VertexConfiguration', () => {
   it.each(['openai:chat', 'openai:chat:gpt-5'])(
     'edits and clears the legacy normal-field fallback when reopening %s',
     async (id) => {
-      const user = userEvent.setup();
-      render(<Editor foundation initial={{ id, config: { max_tokens: 64, temperature: 0.2 } }} />);
+      const user = renderEditor({ id, config: { max_tokens: 64, temperature: 0.2 } }, 'foundation');
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByLabelText('Max Tokens');
       expect(cap).toHaveValue(64);
@@ -1830,8 +1574,7 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves existing nested Gemini settings when clearing an external cap: %j',
     async (config) => {
-      const user = userEvent.setup();
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
       await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       await user.clear(screen.getByLabelText('Max Tokens'));
@@ -1848,15 +1591,10 @@ describe('VertexConfiguration', () => {
     'azureopenai:chat:gpt-6-luna',
     'azure:chat:gpt-6.2-astra',
   ])('writes a normal completion cap when editing the native raw fallback for %s', async (id) => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:claude-sonnet-5-5',
-          config: { passthrough: { max_tokens: 32, seed: 7 } },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:claude-sonnet-5-5',
+      config: { passthrough: { max_tokens: 32, seed: 7 } },
+    });
     await replaceText(user, screen.getByLabelText(/Model ID/), id);
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     const cap = screen.getByLabelText('Max Tokens');
@@ -1957,8 +1695,7 @@ describe('VertexConfiguration', () => {
   it.each(['openai', 'azure'])(
     'keeps a cleared cap unset through a %s reasoning/ordinary round trip',
     async (family) => {
-      const user = userEvent.setup();
-      render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } }} />);
+      const user = renderEditor({ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } });
       const model = screen.getByLabelText(/Model ID/);
       await replaceText(user, model, `${family}:chat:gpt-6-luna`);
       await replaceText(user, model, 'openai:responses:gpt-6-luna');
@@ -1999,7 +1736,6 @@ describe('VertexConfiguration', () => {
   });
 
   it('preserves Google OAuth identity and maps the token limit in both directions', async () => {
-    const user = userEvent.setup();
     const shared = {
       projectId: 'preview-project',
       credentials: 'file://fixture.json',
@@ -2007,21 +1743,17 @@ describe('VertexConfiguration', () => {
       googleAuthOptions: { quotaProjectId: 'quota-project' },
       scopes: ['https://www.googleapis.com/auth/cloud-platform'],
     };
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:claude-sonnet-5-5',
-          config: {
-            ...shared,
-            googleAuthOptions: { ...shared.googleAuthOptions, apiKey: 'fixture' },
-            apiBaseUrl: 'https://example.com/v1',
-            tools: [{ type: 'web_search' }],
-            max_tokens: 48,
-            region: 'us-central1',
-          },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:claude-sonnet-5-5',
+      config: {
+        ...shared,
+        googleAuthOptions: { ...shared.googleAuthOptions, apiKey: 'fixture' },
+        apiBaseUrl: 'https://example.com/v1',
+        tools: [{ type: 'web_search' }],
+        max_tokens: 48,
+        region: 'us-central1',
+      },
+    });
 
     await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
     expect(screen.getByRole('alert')).toHaveTextContent(/model ID/i);
@@ -2153,8 +1885,7 @@ describe('VertexConfiguration', () => {
   ])(
     'carries the configured cap of $expected from $model to Responses',
     async ({ model, config, expected }) => {
-      const user = userEvent.setup();
-      render(<Editor initial={{ id: `vertex:${model}`, config }} />);
+      const user = renderEditor({ id: `vertex:${model}`, config });
 
       await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'responses');
       expect(savedTarget().config.max_output_tokens).toBe(expected);
@@ -2162,33 +1893,23 @@ describe('VertexConfiguration', () => {
   );
 
   it('uses the Responses passthrough cap when switching to Gemini', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:responses:gpt-6-luna',
-          config: { max_output_tokens: 32, passthrough: { max_output_tokens: 64 } },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:responses:gpt-6-luna',
+      config: { max_output_tokens: 32, passthrough: { max_output_tokens: 64 } },
+    });
     await user.selectOptions(screen.getByLabelText('Vertex AI API'), 'vertex');
     expect(savedTarget().config).toEqual({ region: 'global', maxOutputTokens: 64 });
   });
 
   it('edits and clears an Omni passthrough cap without reviving lower-priority limits', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:interactions:gemini-omni-flash-preview',
-          config: {
-            maxOutputTokens: 34,
-            generationConfig: { max_output_tokens: 56, seed: 7 },
-            passthrough: { generation_config: { max_output_tokens: 82, thinking_level: 'low' } },
-          },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:interactions:gemini-omni-flash-preview',
+      config: {
+        maxOutputTokens: 34,
+        generationConfig: { max_output_tokens: 56, seed: 7 },
+        passthrough: { generation_config: { max_output_tokens: 82, thinking_level: 'low' } },
+      },
+    });
 
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     const cap = screen.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
@@ -2208,15 +1929,10 @@ describe('VertexConfiguration', () => {
   });
 
   it('edits a nested Gemini cap without changing its top-level fallback', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:gemini-3.8-flash',
-          config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56, seed: 7 } },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:gemini-3.8-flash',
+      config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56, seed: 7 } },
+    });
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     await replaceText(user, screen.getByRole('spinbutton', { name: 'Max Tokens' }), '72');
     expect(savedTarget().config).toEqual({
@@ -2235,18 +1951,13 @@ describe('VertexConfiguration', () => {
     ['google:gemini-omni-1.1-flash-preview', 32],
     ['google:gemini-4-argon', 32],
   ])('edits and transfers the effective cap in a retained %s editor', async (id, expected) => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id,
-          config: {
-            maxOutputTokens: 32,
-            generationConfig: { maxOutputTokens: 64, max_output_tokens: 32, temperature: 0.4 },
-          },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id,
+      config: {
+        maxOutputTokens: 32,
+        generationConfig: { maxOutputTokens: 64, max_output_tokens: 32, temperature: 0.4 },
+      },
+    });
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     const cap = screen.getByLabelText('Max Tokens');
     expect(cap).toHaveValue(expected);
@@ -2284,15 +1995,10 @@ describe('VertexConfiguration', () => {
   ])(
     'keeps the $model cap in its layer during a keyboard replacement',
     async ({ model, key, layer, siblings }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id: `vertex:${model}`,
-            config: { [key]: 34, [layer]: { [key]: 56, ...siblings } },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id: `vertex:${model}`,
+        config: { [key]: 34, [layer]: { [key]: 56, ...siblings } },
+      });
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
       await user.click(cap);
@@ -2309,8 +2015,7 @@ describe('VertexConfiguration', () => {
   );
 
   it('replaces a legacy Gemini cap before changing the model to Claude', async () => {
-    const user = userEvent.setup();
-    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config: { max_tokens: 128 } }} />);
+    const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config: { max_tokens: 128 } });
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     const cap = screen.getByRole('spinbutton', { name: 'Max Tokens' });
     await replaceText(user, cap, '64');
@@ -2326,16 +2031,11 @@ describe('VertexConfiguration', () => {
     ['openai:gpt-4.1', 'paste'],
     ['openai:gpt-4.1', 'type'],
   ])('carries the edited %s cap back to Gemini via %s', async (externalId, method) => {
-    const user = userEvent.setup();
     const gemini = 'vertex:gemini-3.8-flash';
-    render(
-      <Editor
-        initial={{
-          id: gemini,
-          config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 64, seed: 7 } },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: gemini,
+      config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 64, seed: 7 } },
+    });
     const model = screen.getByLabelText(/Model ID/);
     await replaceText(user, model, externalId);
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -2403,8 +2103,7 @@ describe('VertexConfiguration', () => {
   ])(
     'carries the Responses cap when users $edit',
     async ({ edit, origin, config, destination }) => {
-      const user = userEvent.setup();
-      render(<Editor initial={{ id: origin, config }} />);
+      const user = renderEditor({ id: origin, config });
       const model = screen.getByLabelText(/Model ID/);
       await replaceText(user, model, 'openai:responses:gpt-6-luna');
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -2447,19 +2146,14 @@ describe('VertexConfiguration', () => {
   ])(
     'uses and clears the configured GPT-6 Chat cap when max_completion_tokens is $completion',
     async ({ completion, expected }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id: 'openai:chat:gpt-6-luna',
-            config: {
-              max_tokens: 32,
-              ...(completion !== undefined && { max_completion_tokens: completion }),
-              passthrough: { max_tokens: 48, seed: 7 },
-            },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id: 'openai:chat:gpt-6-luna',
+        config: {
+          max_tokens: 32,
+          ...(completion !== undefined && { max_completion_tokens: completion }),
+          passthrough: { max_tokens: 48, seed: 7 },
+        },
+      });
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByRole('spinbutton', { name: 'Max Tokens' });
       expect(cap).toHaveValue(expected);
@@ -2469,9 +2163,8 @@ describe('VertexConfiguration', () => {
   );
 
   it('retains the destination Gemini cap when the source Claude model has no cap', async () => {
-    const user = userEvent.setup();
     const config = { generationConfig: { maxOutputTokens: 32, temperature: 0.3 } };
-    render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config }} />);
+    const user = renderEditor({ id: 'vertex:claude-sonnet-5-5', config });
     await replaceText(user, screen.getByLabelText(/Model ID/), 'google:gemini-3.8-flash');
     expect(savedTarget()).toEqual({ id: 'google:gemini-3.8-flash', config });
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -2482,8 +2175,7 @@ describe('VertexConfiguration', () => {
     { maxOutputTokens: 64, temperature: 0.3 },
     { maxOutputTokens: 32, generationConfig: { maxOutputTokens: 64, temperature: 0.3 } },
   ])('edits and clears the effective cap after switching to Google Live: %j', async (config) => {
-    const user = userEvent.setup();
-    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
     await replaceText(user, screen.getByLabelText(/Model ID/), 'google:live:gemini-2.0-flash-exp');
     expect(savedTarget().config.max_tokens).toBeUndefined();
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -2504,15 +2196,10 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type', 'external Responses'])(
     'retains the cap when changing to a reasoning Chat model via %s',
     async (method) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id: 'vertex:gemini-3.8-flash',
-            config: { maxOutputTokens: 64, max_tokens: 64 },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id: 'vertex:gemini-3.8-flash',
+        config: { maxOutputTokens: 64, max_tokens: 64 },
+      });
       const model = screen.getByLabelText(/Model ID/);
       let expected = 64;
       if (method === 'external Responses') {
@@ -2534,7 +2221,6 @@ describe('VertexConfiguration', () => {
   );
 
   it('uses the API host to edit the destination GPT-6 Chat cap', async () => {
-    const user = userEvent.setup();
     const config = {
       apiHost: 'api.openai.com',
       apiBaseUrl: 'https://openrouter.ai/api/v1',
@@ -2542,7 +2228,7 @@ describe('VertexConfiguration', () => {
       max_completion_tokens: 64,
       passthrough: { max_tokens: 32 },
     };
-    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config }} />);
+    const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config });
     await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat:gpt-6-luna');
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     const cap = screen.getByLabelText('Max Tokens');
@@ -2571,14 +2257,13 @@ describe('VertexConfiguration', () => {
   ])(
     'keeps Azure cap precedence for a retained $id target: $overrides',
     async ({ id, env, overrides }) => {
-      const user = userEvent.setup();
       const config = {
         ...overrides,
         max_tokens: 64,
         max_completion_tokens: 64,
         passthrough: { max_tokens: 32, user: 'fixture' },
       };
-      render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config, env }} />);
+      const user = renderEditor({ id: 'vertex:claude-sonnet-5-5', config, env });
       await replaceText(user, screen.getByLabelText(/Model ID/), id);
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByLabelText('Max Tokens');
@@ -2592,20 +2277,15 @@ describe('VertexConfiguration', () => {
   );
 
   it('edits and clears the Azure passthrough completion cap', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'azure:chat:gpt-6-luna',
-          env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
-          config: {
-            max_tokens: 16,
-            max_completion_tokens: 64,
-            passthrough: { max_tokens: 32, max_completion_tokens: 48, user: 'fixture' },
-          },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'azure:chat:gpt-6-luna',
+      env: { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' },
+      config: {
+        max_tokens: 16,
+        max_completion_tokens: 64,
+        passthrough: { max_tokens: 32, max_completion_tokens: 48, user: 'fixture' },
+      },
+    });
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
     const cap = screen.getByLabelText('Max Tokens');
     expect(cap).toHaveValue(48);
@@ -2622,15 +2302,10 @@ describe('VertexConfiguration', () => {
   it.each(['paste', 'type', 'type then paste suffix', 'type then replace', 'replace twice'])(
     'preserves the source cap across one model ID edit using %s',
     async (method) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id: 'vertex:claude-sonnet-5-5',
-            config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id: 'vertex:claude-sonnet-5-5',
+        config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
+      });
       const model = screen.getByLabelText(/Model ID/);
       const destination = 'openai:chat:gpt-6-luna';
       if (method === 'paste') {
@@ -2717,12 +2392,11 @@ describe('VertexConfiguration', () => {
   ])(
     'edits the effective Azure completion cap for $id with override $model',
     async ({ id, shared, modelName, model }) => {
-      const user = userEvent.setup();
       const config = {
         ...(modelName && { modelName }),
         passthrough: { max_tokens: 32, seed: 7, ...(model && { model }) },
       };
-      render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config }} />);
+      const user = renderEditor({ id: 'vertex:claude-sonnet-5-5', config });
       await replaceText(user, screen.getByLabelText(/Model ID/), id);
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByLabelText('Max Tokens');
@@ -2763,23 +2437,18 @@ describe('VertexConfiguration', () => {
   ])(
     'preserves Azure $model null precedence with $completion and $rawCompletion',
     async ({ model, completion, rawCompletion, expected }) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id: `azure:chat:${model}`,
-            config: {
-              max_tokens: 48,
-              max_completion_tokens: completion,
-              passthrough: {
-                max_tokens: 32,
-                ...(rawCompletion !== undefined && { max_completion_tokens: rawCompletion }),
-                seed: 7,
-              },
-            },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id: `azure:chat:${model}`,
+        config: {
+          max_tokens: 48,
+          max_completion_tokens: completion,
+          passthrough: {
+            max_tokens: 32,
+            ...(rawCompletion !== undefined && { max_completion_tokens: rawCompletion }),
+            seed: 7,
+          },
+        },
+      });
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByLabelText('Max Tokens');
       expect(cap).toHaveValue(expected);
@@ -2793,15 +2462,10 @@ describe('VertexConfiguration', () => {
   it.each([false, true])(
     'uses the current cap for a new model edit after blur (edit=%s)',
     async (edit) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id: 'vertex:claude-sonnet-5-5',
-            config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id: 'vertex:claude-sonnet-5-5',
+        config: { max_tokens: 64, passthrough: { max_tokens: 32 } },
+      });
       const model = screen.getByLabelText(/Model ID/);
       await replaceText(user, model, 'openai:chat:gpt-4.1');
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -2854,7 +2518,6 @@ describe('VertexConfiguration', () => {
   ])(
     'honors explicit endpoint precedence when editing a retained Chat target: %j',
     async ({ env, endpoint, expected }) => {
-      const user = userEvent.setup();
       const config = {
         ...endpoint,
         maxOutputTokens: 32,
@@ -2862,7 +2525,7 @@ describe('VertexConfiguration', () => {
         max_completion_tokens: 32,
         passthrough: { max_tokens: 64, user: 'fixture' },
       };
-      render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config, env }} />);
+      const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config, env });
       await replaceText(user, screen.getByLabelText(/Model ID/), 'openai:chat');
       await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
       const cap = screen.getByLabelText('Max Tokens');
@@ -2882,8 +2545,7 @@ describe('VertexConfiguration', () => {
   );
 
   it('keeps a cleared external Responses cap unset when renaming the model', async () => {
-    const user = userEvent.setup();
-    render(<Editor initial={{ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } }} />);
+    const user = renderEditor({ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } });
     const model = screen.getByLabelText(/Model ID/);
     await replaceText(user, model, 'openai:responses:gpt-6-luna');
     await user.click(screen.getByRole('button', { name: /Advanced Configuration/ }));
@@ -2896,15 +2558,10 @@ describe('VertexConfiguration', () => {
   });
 
   it('edits the Gemini cap while typing a full Responses provider ID', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:gemini-3.8-flash',
-          config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56 } },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:gemini-3.8-flash',
+      config: { maxOutputTokens: 34, generationConfig: { maxOutputTokens: 56 } },
+    });
     const model = screen.getByLabelText(/Model ID/);
     await user.clear(model);
     await user.type(model, 'vertex:res');
@@ -2923,19 +2580,14 @@ describe('VertexConfiguration', () => {
   it.each([false, true])(
     'uses the last complete model when typing a Responses ID (blur=%s)',
     async (blur) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id: 'vertex:gemini-3.8-flash',
-            config: {
-              max_tokens: 48,
-              maxOutputTokens: 34,
-              generationConfig: { maxOutputTokens: 56 },
-            },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id: 'vertex:gemini-3.8-flash',
+        config: {
+          max_tokens: 48,
+          maxOutputTokens: 34,
+          generationConfig: { maxOutputTokens: 56 },
+        },
+      });
       const model = screen.getByLabelText(/Model ID/);
       await replaceText(user, model, 'vertex:claude-sonnet-5-5');
       await user.clear(model);
@@ -2955,8 +2607,7 @@ describe('VertexConfiguration', () => {
     'vertex:responses:gpt-6.3-astra',
     'vertex:gpt-6.3-astra',
   ])('switches to %s', async (id) => {
-    const user = userEvent.setup();
-    render(<Editor initial={{ id: 'vertex:gemini-3.8-flash', config: {} }} />);
+    const user = renderEditor({ id: 'vertex:gemini-3.8-flash', config: {} });
 
     const model = screen.getByLabelText(/Model ID/);
     await replaceText(user, model, 'vertex:claude-sonnet-5-5');
@@ -2973,15 +2624,10 @@ describe('VertexConfiguration', () => {
   });
 
   it('edits a configured model without changing the route and flags conflicting overrides', async () => {
-    const user = userEvent.setup();
-    render(
-      <Editor
-        initial={{
-          id: 'vertex:responses',
-          config: { model: 'a', passthrough: { model: 'model:v1' } },
-        }}
-      />,
-    );
+    const user = renderEditor({
+      id: 'vertex:responses',
+      config: { model: 'a', passthrough: { model: 'model:v1' } },
+    });
     const model = screen.getByLabelText(/Model ID/);
     expect(model).toHaveValue('a');
     expect(screen.getByRole('alert')).toHaveTextContent('passthrough.model');
@@ -3001,21 +2647,16 @@ describe('VertexConfiguration', () => {
   it.each(['vertex:responses:gpt-6-luna', 'vertex:responses'])(
     'edits a saved Responses target %s, including clearing optional values',
     async (id) => {
-      const user = userEvent.setup();
-      render(
-        <Editor
-          initial={{
-            id,
-            config: {
-              ...(id === 'vertex:responses' && { model: 'gpt-6-luna' }),
-              projectId: 'preview-project',
-              apiBaseUrl: 'https://example.com/v1',
-              max_output_tokens: 32,
-              passthrough: { max_output_tokens: 48, metadata: { suite: 'example' } },
-            },
-          }}
-        />,
-      );
+      const user = renderEditor({
+        id,
+        config: {
+          ...(id === 'vertex:responses' && { model: 'gpt-6-luna' }),
+          projectId: 'preview-project',
+          apiBaseUrl: 'https://example.com/v1',
+          max_output_tokens: 32,
+          passthrough: { max_output_tokens: 48, metadata: { suite: 'example' } },
+        },
+      });
 
       expect(screen.getByText(/Google OAuth credentials are sent to that endpoint/)).toBeVisible();
       const model = screen.getByLabelText(/Model ID/);

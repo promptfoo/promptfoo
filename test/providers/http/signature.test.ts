@@ -339,3 +339,25 @@ it('names the stored key field when it contains a public key', async () => {
     'Private key from keyContent cannot be used: ' + notPrivate,
   );
 });
+
+it.each([{ jksContent: identity.keystore }, { jksPath: 'store.jks' }])(
+  'loads a named mutual TLS identity from a Java keystore',
+  async (source) => {
+    const dir = keyDirectory();
+    const data = Buffer.from(identity.keystore, 'base64');
+    writeFileSync(path.join(dir, 'store.jks'), data);
+    toPem.mockReturnValue({ other: {}, client: { cert: identity.cert, key: identity.key } });
+    const tls = { ...source, keyAlias: 'client', passphrase: 'password' };
+    const client = provider({ method: 'GET', tls }, 'https://example.com');
+    await cliState.withBasePath(dir, () => call(client));
+    expect(toPem).toHaveBeenCalledWith(data, 'password');
+    expect(fetch).toHaveBeenCalledOnce();
+  },
+);
+
+it('ignores a previous JKS upload on a saved server-only target', async () => {
+  const tls = { certificateType: 'none', jksContent: identity.keystore };
+  await call(provider({ method: 'GET', tls }, 'https://example.com'));
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(toPem).not.toHaveBeenCalled();
+});

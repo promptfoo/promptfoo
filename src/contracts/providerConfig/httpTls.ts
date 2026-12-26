@@ -13,7 +13,10 @@ export const HttpTlsFieldsSchema = z.strictObject({
   keyPath: z.string().optional().describe('Path to the client private key'),
   pfx: z.string().optional().describe('Base64-encoded PFX/PKCS12 bundle; Buffers are runtime-only'),
   pfxPath: z.string().optional().describe('Path to a PFX/PKCS12 bundle'),
-  passphrase: z.string().optional().describe('Passphrase for the PFX certificate'),
+  jksPath: z.string().optional().describe('Path to a Java keystore'),
+  jksContent: z.string().optional().describe('Base64-encoded Java keystore'),
+  keyAlias: z.string().optional().describe('Client key alias in the Java keystore'),
+  passphrase: z.string().optional().describe('Private key or keystore password'),
   rejectUnauthorized: z
     .boolean()
     .optional()

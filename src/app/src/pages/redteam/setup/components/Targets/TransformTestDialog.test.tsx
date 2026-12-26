@@ -1,4 +1,4 @@
-import { getCallApiMock, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
+import { deferred, getCallApiMock, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
 import { useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, within } from '@testing-library/react';
@@ -83,6 +83,7 @@ it('previews edited request code and saves it only upon Apply', async () => {
   expect(saved()).toEqual({ ...initial, transformRequest: transformCode });
   await user.click(open);
   expect(code()).toHaveValue(transformCode);
+  expect(screen.getByPlaceholderText('Enter a test prompt...')).toHaveValue(prompt);
   expect(apply()).toBeNull();
   expect(screen.queryByText('Transform executed successfully!')).toBeNull();
 });
@@ -113,6 +114,35 @@ it('formats a sample response, reports parser errors, then applies the response 
   expect(screen.getByDisplayValue('Found')).toBeVisible();
   await user.click(button('Apply Transform'));
   expect(saved()).toEqual({ ...initial, transformResponse: transformCode });
+});
+
+it('shows nested false output for the submitted sample even if code changes during the test', async () => {
+  const { user, replace } = renderTarget('http', { id: 'http', config: {} });
+  await user.click(button('Test'));
+  await replace(sample(), '{"answer":false}');
+  const pending = deferred<Response>();
+  api.mockReturnValueOnce(pending.promise);
+  await user.click(button('Run Test'));
+  expect(button('Run Test')).toBeDisabled();
+  await replace(code(), 'json.answer');
+  pending.resolve(Response.json({ success: true, result: { output: false } }));
+  expect(await screen.findByDisplayValue('false')).toBeVisible();
+  expect(screen.getByText(/No transform applied/)).toBeVisible();
+  expect(apply()).toBeNull();
+});
+
+it('reports server errors and requires a fresh test before applying edited code', async () => {
+  const { user, replace } = renderTarget('http', { id: 'http', config: initial });
+  await user.click(button('Test'));
+  await replace(sample(), '{"message":"ok"}');
+  api.mockResolvedValueOnce(Response.json(null, { status: 502 }));
+  await user.click(button('Run Test'));
+  expect(screen.getByText(/Server error: 502/)).toBeVisible();
+  api.mockResolvedValueOnce(Response.json({ success: true, result: 'ok' }));
+  await user.click(button('Run Test'));
+  expect(apply()).toBeVisible();
+  await replace(code(), 'json.other');
+  expect(apply()).toBeNull();
 });
 
 it('temporarily reports malformed JSON without discarding the input', async () => {

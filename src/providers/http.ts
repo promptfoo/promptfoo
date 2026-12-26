@@ -334,6 +334,39 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
   }
 }
 
+async function readJksEntry(
+  content: string | undefined,
+  file: string | undefined,
+  password: string,
+  keyAlias?: string,
+) {
+  const jks = await import('jks-js').catch(() => {
+    throw new Error(
+      `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
+    );
+  });
+  let data: Buffer;
+  if (content) {
+    data = Buffer.from(content, 'base64');
+  } else if (file) {
+    data = await fs.readFile(safeResolve(cliState.basePath || '', file));
+  } else {
+    throw new Error('JKS keystore content or path is required');
+  }
+  const keystore: Record<string, { cert?: string; key?: string }> = jks.toPem(data, password);
+  const aliases = Object.keys(keystore);
+  if (!aliases.length) {
+    throw new Error('No certificates found in JKS file');
+  }
+  const alias = keyAlias || aliases[0];
+  if (!aliases.includes(alias)) {
+    throw new Error(
+      `Alias '${alias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
+    );
+  }
+  return { entry: keystore[alias], alias };
+}
+
 function decodeInlinePfx(pfx: string | Buffer): string | Buffer {
   if (typeof pfx !== 'string') {
     return pfx;
@@ -449,46 +482,12 @@ export async function generateSignature(
           );
         }
 
-        // Use eval to avoid TypeScript static analysis of the dynamic import
-        const jksModule = await import('jks-js').catch(() => {
-          throw new Error(
-            `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
-          );
-        });
-
-        const jks = jksModule as any;
-        let keystoreData: Buffer;
-
-        if (signatureAuth.keystoreContent || signatureAuth.certificateContent) {
-          // Use base64 encoded content from database
-          const content = signatureAuth.keystoreContent || signatureAuth.certificateContent;
-          logger.debug(`[Signature Auth] Loading JKS from base64 content`);
-          keystoreData = Buffer.from(content, 'base64');
-        } else if (signatureAuth.keystorePath) {
-          // Use file path (existing behavior)
-          const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.keystorePath);
-          keystoreData = await fs.readFile(resolvedPath);
-        } else {
-          throw new Error(
-            'JKS keystore content or path is required. Provide keystoreContent/certificateContent or keystorePath',
-          );
-        }
-
-        const keystore = jks.toPem(keystoreData, keystorePassword);
-
-        const aliases = Object.keys(keystore);
-        if (aliases.length === 0) {
-          throw new Error('No certificates found in JKS file');
-        }
-
-        const targetAlias = signatureAuth.keyAlias || aliases[0];
-        const entry = keystore[targetAlias];
-
-        if (!entry) {
-          throw new Error(
-            `Alias '${targetAlias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
-          );
-        }
+        const { entry, alias: targetAlias } = await readJksEntry(
+          signatureAuth.keystoreContent || signatureAuth.certificateContent,
+          signatureAuth.keystorePath,
+          keystorePassword,
+          signatureAuth.keyAlias,
+        );
 
         if (!entry.key) {
           throw new Error('No private key found for the specified alias in JKS file');
@@ -747,7 +746,19 @@ export const HttpProviderConfigSchema = HttpProviderConfigFieldsSchema.strip().e
   tokenEstimation: TokenEstimationConfigSchema.optional(),
   auth: HttpAuthSchema.optional(),
   signatureAuth: HttpSignatureAuthSchema.optional().transform(preprocessSignatureAuthConfig),
-  tls: TlsCertificateSchema.optional(),
+  // Earlier editors retained uploaded keystores after switching certificate types.
+  tls: z.preprocess((tls) => {
+    if (
+      tls &&
+      typeof tls === 'object' &&
+      'certificateType' in tls &&
+      tls.certificateType &&
+      tls.certificateType !== 'jks'
+    ) {
+      return { ...tls, jksPath: undefined, jksContent: undefined, keyAlias: undefined };
+    }
+    return tls;
+  }, TlsCertificateSchema.optional()),
 });
 
 export interface HttpProviderConfig extends z.output<typeof HttpProviderConfigSchema> {
@@ -1495,7 +1506,7 @@ async function createHttpsAgent(
 ): Promise<Dispatcher> {
   const tlsOptions: https.AgentOptions = {};
   const basePath = cliState.basePath || '';
-  const usingJks = Boolean((tlsConfig as any).jksPath || (tlsConfig as any).jksContent);
+  const usingJks = Boolean(tlsConfig.jksPath || tlsConfig.jksContent);
 
   // Kick off all independent file reads in parallel. JKS and cert/key are
   // mutually exclusive, so at most we read CA + cert + key + PFX concurrently.
@@ -1533,70 +1544,24 @@ async function createHttpsAgent(
   // Handle JKS certificates for TLS (extract cert and key)
   if (usingJks) {
     try {
-      const jksModule = await import('jks-js').catch(() => {
-        throw new Error(
-          `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
-        );
-      });
-      const jks = jksModule as any;
-
-      const keystorePassword =
-        (tlsConfig as any).keystorePassword ||
-        tlsConfig.passphrase ||
-        getEnvString('PROMPTFOO_JKS_PASSWORD');
-
+      const keystorePassword = tlsConfig.passphrase || getEnvString('PROMPTFOO_JKS_PASSWORD');
       if (!keystorePassword) {
         throw new Error(
           'JKS keystore password is required for TLS. Provide it via passphrase or PROMPTFOO_JKS_PASSWORD environment variable',
         );
       }
 
-      let keystoreData: Buffer;
-      if ((tlsConfig as any).jksContent) {
-        logger.debug(`[HTTP Provider] Loading JKS from base64 content for TLS`);
-        keystoreData = Buffer.from((tlsConfig as any).jksContent, 'base64');
-      } else if ((tlsConfig as any).jksPath) {
-        const resolvedPath = safeResolve(basePath, (tlsConfig as any).jksPath);
-        logger.debug(`[HTTP Provider] Loading JKS from file for TLS: ${resolvedPath}`);
-        keystoreData = await fs.readFile(resolvedPath);
-      } else {
-        throw new Error('JKS content or path is required');
-      }
-
-      const keystore = jks.toPem(keystoreData, keystorePassword);
-      const aliases = Object.keys(keystore);
-
-      if (aliases.length === 0) {
-        throw new Error('No certificates found in JKS file');
-      }
-
-      const targetAlias = (tlsConfig as any).keyAlias || aliases[0];
-      const entry = keystore[targetAlias];
-
-      if (!entry) {
-        throw new Error(
-          `Alias '${targetAlias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
-        );
-      }
-
-      // Extract certificate and key from JKS entry
-      if (entry.cert) {
-        tlsOptions.cert = entry.cert;
-        logger.debug(
-          `[HTTP Provider] Extracted certificate from JKS for TLS (alias: ${targetAlias})`,
-        );
-      }
-
-      if (entry.key) {
-        tlsOptions.key = entry.key;
-        logger.debug(
-          `[HTTP Provider] Extracted private key from JKS for TLS (alias: ${targetAlias})`,
-        );
-      }
-
-      if (!tlsOptions.cert || !tlsOptions.key) {
+      const { entry } = await readJksEntry(
+        tlsConfig.jksContent,
+        tlsConfig.jksPath,
+        keystorePassword,
+        tlsConfig.keyAlias,
+      );
+      if (!entry.cert || !entry.key) {
         throw new Error('Failed to extract both certificate and key from JKS file');
       }
+      tlsOptions.cert = entry.cert;
+      tlsOptions.key = entry.key;
     } catch (err) {
       logger.error(`[HTTP Provider] Failed to load JKS certificate for TLS: ${String(err)}`);
       throw new Error(`Failed to load JKS certificate: ${String(err)}`);

@@ -1,13 +1,13 @@
 /// <reference types="@vitest/browser/matchers" />
 
-import { useState } from 'react';
+import { type ReactElement, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { ProvidersListSection } from '@app/pages/eval-creator/components/ProvidersListSection';
 import { afterEach, expect, it, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { type Locator, page, userEvent } from 'vitest/browser';
 import ProviderConfigEditor from './ProviderConfigEditor';
 import { getProviderEditorType } from './providerCatalog';
 
@@ -78,14 +78,7 @@ function renderEditor(
   mode?: 'eval' | 'redteam',
   providerType?: string,
 ) {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
-  flushSync(() =>
-    root?.render(
-      <Editor initial={initial} validate={validate} mode={mode} providerType={providerType} />,
-    ),
-  );
+  mount(<Editor initial={initial} validate={validate} mode={mode} providerType={providerType} />);
 }
 
 function SavedProviderEditor({ initial }: { initial: ProviderOptions }) {
@@ -100,12 +93,50 @@ function SavedProviderEditor({ initial }: { initial: ProviderOptions }) {
   );
 }
 
-afterEach(() => {
+function mount(editor: ReactElement) {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  flushSync(() => root?.render(editor));
+}
+
+function renderSavedProvider(initial: ProviderOptions) {
+  mount(<SavedProviderEditor initial={initial} />);
+}
+
+function unmount() {
   flushSync(() => root?.unmount());
   container?.remove();
+}
+
+afterEach(() => {
+  unmount();
   root = undefined;
   container = undefined;
 });
+
+function savedTarget(): ProviderOptions {
+  return JSON.parse(page.getByTestId('saved-target').element().textContent!);
+}
+
+const savedConfig = () => savedTarget().config;
+const modelId = () => page.getByLabelText('Model ID', { exact: false });
+const maxTokens = () => page.getByLabelText('Max Tokens');
+const maxOutputTokens = () => page.getByLabelText('Max Output Tokens');
+const inputValue = (field: Locator) => (field.element() as HTMLInputElement).value;
+
+const editProvider = (label: string) => page.getByRole('button', { name: `Edit ${label}` }).click();
+const openAdvanced = () => page.getByRole('button', { name: /Advanced Configuration/ }).click();
+const saveButton = () => page.getByRole('button', { name: 'Save Changes' });
+
+async function replaceModel(value: string, method: string, input = modelId()) {
+  if (method === 'type') {
+    await input.fill('');
+    await userEvent.type(input, value);
+  } else {
+    await input.fill(value);
+  }
+}
 
 it('validates a saved Vertex provider with a null config', async () => {
   // Eval Creator can load JSON with an explicit null config.
@@ -132,7 +163,7 @@ it.each(['generationConfig', 'generation_config'])(
       },
       true,
     );
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await openAdvanced();
     const cap = page.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
     await expect.element(cap).toHaveValue(0);
     const error = page.getByTestId('validation-error');
@@ -166,9 +197,9 @@ it('validates the migrated cap against the Vertex Responses minimum', async () =
   const error = page.getByTestId('validation-error');
   await expect.element(error).toBeEmptyDOMElement();
   await page.getByLabelText('Vertex AI API').selectOptions('responses');
-  await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  const cap = page.getByLabelText('Max Output Tokens');
+  await modelId().fill('gpt-6-luna');
+  await openAdvanced();
+  const cap = maxOutputTokens();
   await expect.element(cap).toHaveValue(8);
   await expect
     .element(error)
@@ -183,7 +214,7 @@ it('preserves a native Vertex token template when switching to Responses', async
   const error = page.getByTestId('validation-error');
   await expect.element(error, { timeout: 1500 }).toBeEmptyDOMElement();
   await page.getByLabelText('Vertex AI API').selectOptions('responses');
-  await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
+  await modelId().fill('gpt-6-luna');
   await expect
     .element(error, { timeout: 1500 })
     .toHaveTextContent('Max output tokens must be an integer of at least 16');
@@ -191,13 +222,13 @@ it('preserves a native Vertex token template when switching to Responses', async
   expect(JSON.parse((await saved.element()).textContent ?? '{}').config.max_output_tokens).toBe(
     template,
   );
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await openAdvanced();
   await expect.element(page.getByText(template, { exact: true }), { timeout: 1500 }).toBeVisible();
   await page.getByRole('button', { name: /clear.*(?:cap|token|template)/i }).click();
-  expect(JSON.parse(saved.element().textContent!).config).not.toHaveProperty('max_output_tokens');
+  expect(savedConfig()).not.toHaveProperty('max_output_tokens');
   await expect.element(error).toBeEmptyDOMElement();
-  await page.getByLabelText('Max Output Tokens').fill('16');
-  expect(JSON.parse(saved.element().textContent!).config.max_output_tokens).toBe(16);
+  await maxOutputTokens().fill('16');
+  expect(savedConfig().max_output_tokens).toBe(16);
 });
 
 it.each(['vertex:responses:gpt-6-luna', 'vertex:responses'])(
@@ -235,19 +266,18 @@ it.each(['google:gemini-3.8-flash', 'google:interactions:gemini-omni-flash-previ
   async (id) => {
     const config = { maxOutputTokens: 64, region: 'us-central1' };
     renderEditor({ id: 'vertex:gemini-3.8-flash', config }, false, 'eval');
-    await page.getByLabelText('Model ID', { exact: false }).fill(id);
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!)).toEqual({ id, config });
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await modelId().fill(id);
+    expect(savedTarget()).toEqual({ id, config });
+    await openAdvanced();
     const cap = page.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
     await expect.element(cap).toHaveValue(64);
     await cap.fill('72');
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    expect(savedConfig()).toEqual({
       ...config,
       maxOutputTokens: 72,
     });
     await cap.fill('');
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({ region: 'us-central1' });
+    expect(savedConfig()).toEqual({ region: 'us-central1' });
   },
 );
 
@@ -258,21 +288,20 @@ it.each([false, true])(
       id: 'vertex:gemini-3.8-flash',
       config: { maxOutputTokens: 64, passthrough: { max_tokens: 32, user: 'fixture' } },
     });
-    await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-4.1');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await modelId().fill('openai:chat:gpt-4.1');
+    await openAdvanced();
     const cap = page.getByRole('spinbutton', { name: 'Max Tokens' });
     await expect.element(cap, { timeout: 1500 }).toHaveValue(32);
     if (edit) {
       await cap.fill('72');
     }
     const expected = edit ? 72 : 32;
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!).config.passthrough).toEqual({
+    expect(savedConfig().passthrough).toEqual({
       max_tokens: expected,
       user: 'fixture',
     });
     await page.getByLabelText('Vertex AI API').selectOptions('responses');
-    expect(JSON.parse(saved.element().textContent!).config.max_output_tokens).toBe(expected);
+    expect(savedConfig().max_output_tokens).toBe(expected);
   },
 );
 
@@ -285,18 +314,17 @@ it('transfers the active Chat cap when its OpenRouter endpoint is a provider env
     passthrough: { max_tokens: 64 },
   };
   renderEditor({ id: 'vertex:gemini-3.8-flash', config, env }, false, 'eval');
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat');
-  const saved = page.getByTestId('saved-target');
+  await modelId().fill('openai:chat');
   const { max_tokens: _legacyCap, ...migratedConfig } = config;
-  expect(JSON.parse(saved.element().textContent!)).toEqual({
+  expect(savedTarget()).toEqual({
     id: 'openai:chat',
     config: migratedConfig,
     env,
   });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await openAdvanced();
   await expect.element(page.getByRole('spinbutton', { name: 'Max Tokens' })).toHaveValue(64);
   await page.getByLabelText('Vertex AI API').selectOptions('responses');
-  const target = JSON.parse(saved.element().textContent!);
+  const target = savedTarget();
   expect(target.config.max_output_tokens).toBe(64);
   expect(target.env).toEqual(env);
 });
@@ -315,10 +343,10 @@ it('transfers the active implicit Interactions cap from a retained Vertex editor
     'eval',
     'vertex',
   );
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await openAdvanced();
   await expect.element(page.getByRole('spinbutton', { name: 'Max Tokens' })).toHaveValue(64);
   await page.getByLabelText('Vertex AI API').selectOptions('responses');
-  const target = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  const target = savedTarget();
   expect(target.config.max_output_tokens).toBe(64);
 });
 
@@ -332,12 +360,12 @@ it('edits the Azure cap despite an OpenRouter provider env override', async () =
     false,
     'eval',
   );
-  await page.getByLabelText('Model ID', { exact: false }).fill('azure:chat:gpt-6-luna');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  const cap = page.getByLabelText('Max Tokens');
+  await modelId().fill('azure:chat:gpt-6-luna');
+  await openAdvanced();
+  const cap = maxTokens();
   await expect.element(cap, { timeout: 1500 }).toHaveValue(64);
   await cap.fill('72');
-  const target = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  const target = savedTarget();
   expect(target.config.max_completion_tokens).toBe(72);
   expect(target.config.passthrough.max_tokens).toBe(32);
 });
@@ -351,15 +379,13 @@ it('preserves the Claude cap while typing a GPT-6 Chat ID', async () => {
     false,
     'eval',
   );
-  const model = page.getByLabelText('Model ID', { exact: false });
+  const model = modelId();
   await model.fill('');
   await userEvent.type(model, 'openai:chat:gpt-6-luna');
-  const target = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  const target = savedTarget();
   expect(target.config.max_completion_tokens).toBe(64);
   await page.getByLabelText('Vertex AI API').selectOptions('responses');
-  expect(
-    JSON.parse(page.getByTestId('saved-target').element().textContent!).config.max_output_tokens,
-  ).toBe(64);
+  expect(savedConfig().max_output_tokens).toBe(64);
 });
 
 it.each([
@@ -386,16 +412,16 @@ it.each([
     const error = page.getByTestId('validation-error');
     await expect.element(error).toBeEmptyDOMElement();
     const id = 'vertex:responses:gpt-6-luna';
-    await page.getByLabelText('Model ID', { exact: false }).fill(id);
+    await modelId().fill(id);
     await expect
       .element(error, { timeout: 1500 })
       .toHaveTextContent('Max output tokens must be an integer of at least 16');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const cap = page.getByLabelText('Max Output Tokens');
+    await openAdvanced();
+    const cap = maxOutputTokens();
     await expect.element(cap).toHaveValue(0);
     await cap.fill('16');
     await expect.element(error).toBeEmptyDOMElement();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    expect(savedTarget()).toEqual({
       id,
       config: repaired,
     });
@@ -423,10 +449,10 @@ it.each([
   ['openai:responses:gpt-6-luna', 'max_output_tokens'],
 ])('writes the foundation token field when the Vertex model is changed to %s', async (id, key) => {
   renderEditor({ id: 'vertex:gemini-3.8-flash', config: {} }, false, 'eval');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await openAdvanced();
   const cap = page.getByRole('spinbutton', { name: /Max (Output )?Tokens/ });
   await cap.fill('64');
-  await page.getByLabelText('Model ID', { exact: false }).fill(id);
+  await modelId().fill(id);
   const saved = page.getByTestId('saved-target');
   expect(JSON.parse((await saved.element()).textContent ?? '{}')).toEqual({
     id,
@@ -465,9 +491,9 @@ it.each([
     renderEditor({ id: 'vertex:gemini-3.8-flash', config }, true, 'eval');
     const error = page.getByTestId('validation-error');
     await expect.element(error).toBeEmptyDOMElement();
-    await page.getByLabelText('Model ID', { exact: false }).fill('openai:responses:gpt-6-luna');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const cap = page.getByLabelText('Max Output Tokens');
+    await modelId().fill('openai:responses:gpt-6-luna');
+    await openAdvanced();
+    const cap = maxOutputTokens();
     await expect.element(cap, { timeout: 1500 }).toHaveValue(8);
     await expect
       .element(error, { timeout: 1500 })
@@ -520,16 +546,14 @@ it.each([
       false,
       'eval',
     );
-    await page.getByLabelText('Model ID', { exact: false }).fill(id);
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await modelId().fill(id);
+    await openAdvanced();
     await expect
       .element(page.getByRole('spinbutton', { name: 'Max Tokens' }), { timeout: 1500 })
       .toHaveValue(expected);
     await page.getByLabelText('Vertex AI API').selectOptions('responses');
-    await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
-    expect(
-      JSON.parse(page.getByTestId('saved-target').element().textContent!).config.max_output_tokens,
-    ).toBe(expected);
+    await modelId().fill('gpt-6-luna');
+    expect(savedConfig().max_output_tokens).toBe(expected);
   },
 );
 
@@ -545,8 +569,8 @@ it.each([
       true,
       'eval',
     );
-    await page.getByLabelText('Model ID', { exact: false }).fill(id);
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await modelId().fill(id);
+    await openAdvanced();
     const cap = page.getByRole('spinbutton', { name: 'Max Tokens' });
     await cap.fill('-1');
     await expect.element(cap).toHaveValue(-1);
@@ -570,8 +594,8 @@ it.each([
       true,
       'eval',
     );
-    await page.getByLabelText('Model ID', { exact: false }).fill(id);
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await modelId().fill(id);
+    await openAdvanced();
     const cap = page.getByRole('spinbutton', { name: 'Max Tokens' });
     await cap.fill('72');
     await expect.element(cap).toHaveValue(72);
@@ -601,10 +625,10 @@ it.each([
   'preserves the $name when leaving Vertex Responses in the foundation editor ($input, clear=$clear)',
   async ({ config, input, clear }) => {
     renderEditor({ id: 'google:gemini-3.8-flash', config }, true, 'eval');
-    const model = page.getByLabelText('Model ID', { exact: false });
+    const model = modelId();
     await model.fill('vertex:responses:gpt-6-luna');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const cap = page.getByLabelText('Max Output Tokens');
+    await openAdvanced();
+    const cap = maxOutputTokens();
     if ('passthrough' in config) {
       await expect.element(cap).toHaveValue(40);
     }
@@ -616,25 +640,20 @@ it.each([
     }
 
     const destination = 'openai:responses:gpt-6-luna';
-    if (input === 'type') {
-      await model.fill('');
-      await userEvent.type(model, destination);
-    } else {
-      await model.fill(destination);
-    }
+    await replaceModel(destination, input, model);
     await expect.element(model).toHaveValue(destination);
-    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    const saved = savedTarget();
     expect(saved.id).toBe(destination);
     expect(saved.config).not.toHaveProperty('max_tokens');
     if (clear) {
       expect(saved.config).not.toHaveProperty('max_output_tokens');
       expect(saved.config.passthrough).not.toHaveProperty('max_output_tokens');
-      await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(null);
+      await expect.element(maxOutputTokens()).toHaveValue(null);
     } else if ('passthrough' in config) {
       expect(saved.config.passthrough.max_output_tokens).toBe(64);
     } else {
       expect(saved.config.max_output_tokens).toBe(64);
-      await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(64);
+      await expect.element(maxOutputTokens()).toHaveValue(64);
     }
     if ('passthrough' in config) {
       expect(saved.config.passthrough.metadata).toEqual({ suite: 'retained-foundation' });
@@ -647,7 +666,7 @@ it.each(['vertex', 'google'])(
   'preserves the caret during an external model edit in the %s editor',
   async (family) => {
     renderEditor({ id: `${family}:gemini-3.8-flash`, config: { max_tokens: 64 } }, false, 'eval');
-    const model = page.getByLabelText('Model ID', { exact: false });
+    const model = modelId();
     await model.fill('openai:chat:gpt-5-mini');
     await model.click();
     await userEvent.keyboard('{End}' + '{ArrowLeft}'.repeat('-mini'.length));
@@ -657,9 +676,9 @@ it.each(['vertex', 'google'])(
     const input = model.element() as HTMLInputElement;
     expect(input.selectionStart).toBe(expected.indexOf('-mini'));
     expect(input.selectionEnd).toBe(expected.indexOf('-mini'));
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).id).toBe(expected);
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(64);
+    expect(savedTarget().id).toBe(expected);
+    await openAdvanced();
+    await expect.element(maxTokens()).toHaveValue(64);
   },
 );
 
@@ -679,14 +698,14 @@ it.each([false, true])(
       'eval',
       'vertex',
     );
-    const model = page.getByLabelText('Model ID', { exact: false });
+    const model = modelId();
     if (!remounted) {
       await model.fill('openai:chat:gpt-6-luna');
     }
     await model.fill('openai:chat');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('80');
-    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    await openAdvanced();
+    await maxTokens().fill('80');
+    const saved = savedTarget();
     expect(saved.id).toBe('openai:chat');
     expect(saved.config.max_tokens).toBe(80);
   },
@@ -694,36 +713,30 @@ it.each([false, true])(
 
 it('uses the default bare Chat model after shortening an external ID in the Vertex editor', async () => {
   renderEditor({ id: 'vertex:gemini-3.8-flash', config: { maxOutputTokens: 64 } }, false, 'eval');
-  const model = page.getByLabelText('Model ID', { exact: false });
+  const model = modelId();
   await model.fill('openai:chat:gpt-6-luna');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  const cap = page.getByLabelText('Max Tokens');
+  await openAdvanced();
+  const cap = maxTokens();
   await cap.fill('32');
   await model.fill('openai:chat:gpt-4.1');
   await cap.fill('64');
   await model.fill('openai:chat');
   await cap.fill('72');
-  expect(
-    JSON.parse(page.getByTestId('saved-target').element().textContent!).config
-      .max_completion_tokens,
-  ).toBe(72);
+  expect(savedConfig().max_completion_tokens).toBe(72);
 });
 
 it('retains the source cap while typing an unrecognized external prefix in the Vertex editor', async () => {
   renderEditor({ id: 'vertex:gemini-3.8-flash', config: { maxOutputTokens: 64 } }, false, 'eval');
-  const model = page.getByLabelText('Model ID', { exact: false });
+  const model = modelId();
   await model.fill('openai:chat:gpt-6-luna');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  const cap = page.getByLabelText('Max Tokens');
+  await openAdvanced();
+  const cap = maxTokens();
   await cap.fill('32');
   await model.fill('openai:cha');
   await expect.element(cap).toHaveValue(32);
   await cap.fill('72');
   await model.fill('openai:chat');
-  expect(
-    JSON.parse(page.getByTestId('saved-target').element().textContent!).config
-      .max_completion_tokens,
-  ).toBe(72);
+  expect(savedConfig().max_completion_tokens).toBe(72);
 });
 
 it('transfers the displayed external reasoning cap after the Vertex editor remounts', async () => {
@@ -733,12 +746,10 @@ it('transfers the displayed external reasoning cap after the Vertex editor remou
     'eval',
     'vertex',
   );
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(48);
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai:responses:gpt-6-luna');
-  expect(
-    JSON.parse(page.getByTestId('saved-target').element().textContent!).config.max_output_tokens,
-  ).toBe(48);
+  await openAdvanced();
+  await expect.element(maxTokens()).toHaveValue(48);
+  await modelId().fill('openai:responses:gpt-6-luna');
+  expect(savedConfig().max_output_tokens).toBe(48);
 });
 
 it('preserves the Responses cap when typing Chat after the Vertex editor remounts', async () => {
@@ -750,19 +761,18 @@ it('preserves the Responses cap when typing Chat after the Vertex editor remount
     false,
     'redteam',
   );
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai:responses:gpt-6-luna');
-  const retained = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  await modelId().fill('openai:responses:gpt-6-luna');
+  const retained = savedTarget();
   expect(retained.config.max_output_tokens).toBe(64);
-  flushSync(() => root?.unmount());
-  container?.remove();
+  unmount();
   renderEditor(retained, false, 'redteam', 'vertex');
-  const model = page.getByLabelText('Model ID', { exact: false });
+  const model = modelId();
   await model.fill('');
   await userEvent.type(model, 'openai:chat:gpt-6-luna');
-  const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  const saved = savedTarget();
   expect(saved.config.max_completion_tokens).toBe(64);
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(64);
+  await openAdvanced();
+  await expect.element(maxTokens()).toHaveValue(64);
 });
 
 it('edits the Azure Astra completion cap instead of an ignored raw cap', async () => {
@@ -771,10 +781,10 @@ it('edits the Azure Astra completion cap instead of an ignored raw cap', async (
     false,
     'eval',
   );
-  await page.getByLabelText('Model ID', { exact: false }).fill('azure:chat:gpt-6-astra');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('72');
-  const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+  await modelId().fill('azure:chat:gpt-6-astra');
+  await openAdvanced();
+  await maxTokens().fill('72');
+  const saved = savedTarget();
   expect(saved.config.max_completion_tokens).toBe(72);
   expect(saved.config.passthrough.max_tokens).toBe(32);
 });
@@ -786,21 +796,20 @@ it.each([
   'reopens the edited $family GPT-5 cap without a stale completion alias (clear=$clear)',
   async ({ family, clear }) => {
     renderEditor({ id: 'vertex:claude-sonnet-5-5', config: { max_tokens: 64 } }, false, 'eval');
-    const model = page.getByLabelText('Model ID', { exact: false });
+    const model = modelId();
     await model.fill(`${family}:chat:gpt-6-luna`);
     await model.fill(`${family}:chat:gpt-5`);
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill(clear ? '' : '80');
-    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    await openAdvanced();
+    await maxTokens().fill(clear ? '' : '80');
+    const saved = savedTarget();
     expect(saved.config).toEqual(clear ? {} : { max_tokens: 80 });
-    flushSync(() => root?.unmount());
-    container?.remove();
+    unmount();
     renderEditor(saved, false, 'eval');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const reopened = page.getByLabelText('Max Tokens');
+    await openAdvanced();
+    const reopened = maxTokens();
     await expect.element(reopened).toHaveValue(clear ? null : 80);
     await reopened.fill('90');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({
+    expect(savedConfig()).toEqual({
       max_tokens: 90,
     });
   },
@@ -812,18 +821,17 @@ it('clears an imported dormant completion cap after editing and remounting ordin
     false,
     'redteam',
   );
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-4.1');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('64');
-  const retained = JSON.parse(page.getByTestId('saved-target').element().textContent!);
-  flushSync(() => root?.unmount());
-  container?.remove();
+  await modelId().fill('openai:chat:gpt-4.1');
+  await openAdvanced();
+  await maxTokens().fill('64');
+  const retained = savedTarget();
+  unmount();
   renderEditor(retained, false, 'redteam', 'vertex');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('');
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-6-luna');
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({});
-  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(null);
+  await openAdvanced();
+  await maxTokens().fill('');
+  await modelId().fill('openai:chat:gpt-6-luna');
+  expect(savedConfig()).toEqual({});
+  await expect.element(maxTokens()).toHaveValue(null);
 });
 
 it('clears an imported dormant Responses cap after editing and remounting GPT-6 Chat', async () => {
@@ -832,62 +840,51 @@ it('clears an imported dormant Responses cap after editing and remounting GPT-6 
     false,
     'redteam',
   );
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-6-luna');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('64');
-  const retained = JSON.parse(page.getByTestId('saved-target').element().textContent!);
-  flushSync(() => root?.unmount());
-  container?.remove();
+  await modelId().fill('openai:chat:gpt-6-luna');
+  await openAdvanced();
+  await maxTokens().fill('64');
+  const retained = savedTarget();
+  unmount();
   renderEditor(retained, false, 'redteam', 'vertex');
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('');
-  await page.getByLabelText('Model ID', { exact: false }).fill('openai:responses:gpt-6-luna');
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({});
-  await expect.element(page.getByLabelText('Max Output Tokens')).toHaveValue(null);
+  await openAdvanced();
+  await maxTokens().fill('');
+  await modelId().fill('openai:responses:gpt-6-luna');
+  expect(savedConfig()).toEqual({});
+  await expect.element(maxOutputTokens()).toHaveValue(null);
 });
 
 it.each(['openai', 'azure'])(
   'saves and reopens an edited native %s raw fallback in the actual provider dialog',
   async (family) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'vertex:claude-sonnet-5-5',
-            label: 'Raw fallback',
-            config: { passthrough: { max_tokens: 32, seed: 7 } },
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Raw fallback' }).click();
-    await page.getByLabelText('Model ID', { exact: false }).fill(`${family}:chat:gpt-6-luna`);
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(32);
-    await page.getByLabelText('Max Tokens').fill('72');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    renderSavedProvider({
+      id: 'vertex:claude-sonnet-5-5',
+      label: 'Raw fallback',
+      config: { passthrough: { max_tokens: 32, seed: 7 } },
+    });
+    await editProvider('Raw fallback');
+    await modelId().fill(`${family}:chat:gpt-6-luna`);
+    await openAdvanced();
+    await expect.element(maxTokens()).toHaveValue(32);
+    await maxTokens().fill('72');
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       max_completion_tokens: 72,
       passthrough: { max_tokens: 32, seed: 7 },
     });
-    await page.getByRole('button', { name: 'Edit Raw fallback' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(72);
-    await page.getByLabelText('Max Tokens').fill('90');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    await editProvider('Raw fallback');
+    await openAdvanced();
+    await expect.element(maxTokens()).toHaveValue(72);
+    await maxTokens().fill('90');
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       max_completion_tokens: 90,
       passthrough: { max_tokens: 32, seed: 7 },
     });
-    await page.getByRole('button', { name: 'Edit Raw fallback' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    await editProvider('Raw fallback');
+    await openAdvanced();
+    await maxTokens().fill('');
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       passthrough: { max_tokens: 32, seed: 7 },
     });
   },
@@ -901,50 +898,40 @@ it.each([
 ])(
   'saves, reopens, edits and clears the normal cap for $name in the actual dialog',
   async ({ id, config }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'vertex:claude-sonnet-5-5',
-            label: 'Chat cap',
-            env,
-            config: { ...config, max_tokens: 64 },
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Chat cap' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
+    renderSavedProvider({
+      id: 'vertex:claude-sonnet-5-5',
+      label: 'Chat cap',
+      env,
+      config: { ...config, max_tokens: 64 },
+    });
+    await editProvider('Chat cap');
+    const model = modelId();
     await model.fill('openai:chat:gpt-6-luna');
     await model.fill(id);
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!)).toEqual({
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id,
       label: 'Chat cap',
       env,
       config: { ...config, max_completion_tokens: 64 },
     });
-    await page.getByRole('button', { name: 'Edit Chat cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const cap = page.getByLabelText('Max Tokens');
-    expect((cap.element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Chat cap');
+    await openAdvanced();
+    const cap = maxTokens();
+    expect(inputValue(cap)).toBe('64');
     await cap.fill('80');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       ...config,
       max_completion_tokens: 80,
     });
-    await page.getByRole('button', { name: 'Edit Chat cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('80');
-    await page.getByLabelText('Max Tokens').fill('');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual(config);
+    await editProvider('Chat cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('80');
+    await maxTokens().fill('');
+    await saveButton().click();
+    expect(savedConfig()).toEqual(config);
   },
 );
 
@@ -965,20 +952,15 @@ it.each([
       false,
       'redteam',
     );
-    await page.getByLabelText('Model ID', { exact: false }).fill(external);
-    const retained = JSON.parse(page.getByTestId('saved-target').element().textContent!);
-    flushSync(() => root?.unmount());
-    container?.remove();
+    await modelId().fill(external);
+    const retained = savedTarget();
+    unmount();
     renderEditor(retained, false, 'redteam', 'vertex');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      siblings,
-    );
-    await page.getByLabelText('Model ID', { exact: false }).fill(destination);
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      siblings,
-    );
+    await openAdvanced();
+    await maxTokens().fill('');
+    expect(savedConfig()).toEqual(siblings);
+    await modelId().fill(destination);
+    expect(savedConfig()).toEqual(siblings);
   },
 );
 
@@ -988,30 +970,19 @@ it.each([
   'bedrock:completion:openai.gpt-6-luna',
   'bedrock:converse:openai.gpt-6-luna',
 ])('saves and reopens the existing output cap for unclassified destination %s', async (id) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const config = { max_tokens: 64, max_output_tokens: 128, region: 'us-east-1', temperature: 0.25 };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{ id: 'vertex:claude-sonnet-5-5', label: 'Existing cap', config }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Existing cap' }).click();
-  await page.getByLabelText('Model ID', { exact: false }).fill(id);
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  renderSavedProvider({ id: 'vertex:claude-sonnet-5-5', label: 'Existing cap', config });
+  await editProvider('Existing cap');
+  await modelId().fill(id);
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id,
     label: 'Existing cap',
     config,
   });
-  await page.getByRole('button', { name: 'Edit Existing cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe(
-    '128',
-  );
+  await editProvider('Existing cap');
+  await openAdvanced();
+  expect(inputValue(maxOutputTokens())).toBe('128');
 });
 
 it.each([
@@ -1029,20 +1000,13 @@ it.each([
       ...(source === 'null' ? { max_tokens: null, max_output_tokens: null } : {}),
     };
     renderEditor({ id: 'vertex:claude-sonnet-5-5', config }, false, 'redteam');
-    const model = page.getByLabelText('Model ID', { exact: false });
+    const model = modelId();
     await model.fill('openai:responses:gpt-6-luna');
-    if (method === 'type') {
-      await model.fill('');
-      await userEvent.type(model, 'vertex:gemini-3.8-flash');
-    } else {
-      await model.fill('vertex:gemini-3.8-flash');
-    }
+    await replaceModel('vertex:gemini-3.8-flash', method, model);
     await userEvent.tab();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      config,
-    );
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    expect(savedConfig()).toEqual(config);
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
@@ -1056,44 +1020,28 @@ it.each([
 ])(
   'saves and returns without losing an OpenAI cap (imported=$imported, explicit=$explicit, $method)',
   async ({ imported, explicit, method }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const known = 'openai:chat:gpt-5';
     const unknown = 'openai:openai/gpt-5';
     const config = { max_completion_tokens: 64, temperature: 0.25, seed: 7 };
     const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: imported ? unknown : known, label: 'Namespace cap', env, config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Namespace cap' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
+    renderSavedProvider({ id: imported ? unknown : known, label: 'Namespace cap', env, config });
+    await editProvider('Namespace cap');
     const destination = imported ? known : explicit ? 'openai:chat:openai/gpt-5' : unknown;
-    if (method === 'type') {
-      await model.fill('');
-      await userEvent.type(model, destination);
-    } else {
-      await model.fill(destination);
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!)).toEqual({
+    await replaceModel(destination, method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: destination,
       label: 'Namespace cap',
       env,
       config: imported || explicit ? config : { ...config, max_tokens: 64 },
     });
-    await page.getByRole('button', { name: 'Edit Namespace cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Namespace cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
     if (!imported && !explicit) {
-      await page.getByLabelText('Model ID', { exact: false }).fill(known);
-      await page.getByRole('button', { name: 'Save Changes' }).click();
-      expect(JSON.parse(saved.element().textContent!)).toEqual({
+      await modelId().fill(known);
+      await saveButton().click();
+      expect(savedTarget()).toEqual({
         id: known,
         label: 'Namespace cap',
         env,
@@ -1125,28 +1073,19 @@ it.each([
 ])(
   'validates the visible normal completion cap on Save: $name',
   async ({ id, value, raw, reject }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = {
       max_completion_tokens: 64,
       ...(raw === undefined ? {} : { passthrough: { max_completion_tokens: raw } }),
     };
-    flushSync(() =>
-      root?.render(<SavedProviderEditor initial={{ id, label: 'Validate cap', config }} />),
-    );
-    await page.getByRole('button', { name: 'Edit Validate cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill(String(value));
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      reject ? config : { ...config, max_completion_tokens: value },
-    );
+    renderSavedProvider({ id, label: 'Validate cap', config });
+    await editProvider('Validate cap');
+    await openAdvanced();
+    await maxTokens().fill(String(value));
+    await saveButton().click();
+    expect(savedConfig()).toEqual(reject ? config : { ...config, max_completion_tokens: value });
     if (reject) {
-      await expect.element(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
-      expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
-        String(value),
-      );
+      await expect.element(saveButton()).toBeDisabled();
+      expect(inputValue(maxTokens())).toBe(String(value));
     } else {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
     }
@@ -1156,22 +1095,11 @@ it.each([
 it.each([null, '{{ token_budget }}', 1.5, Infinity, NaN])(
   'preserves the existing allowed normal completion value %s on Save',
   async (value) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { max_completion_tokens: value };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: 'openai:chat:gpt-5', label: 'Optional cap', config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Optional cap' }).click();
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      JSON.parse(JSON.stringify(config)),
-    );
+    renderSavedProvider({ id: 'openai:chat:gpt-5', label: 'Optional cap', config });
+    await editProvider('Optional cap');
+    await saveButton().click();
+    expect(savedConfig()).toEqual(JSON.parse(JSON.stringify(config)));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   },
 );
@@ -1181,99 +1109,79 @@ it.each([
   'azure:chat:gpt-6-luna',
   'anthropic:messages:claude-sonnet-5-5',
 ])('clears a naturally produced native cap after saving and reopening as %s', async (external) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const siblings = {
     temperature: 0.25,
     generationConfig: { temperature: 0.4 },
     passthrough: { seed: 7 },
   };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{
-          id: 'vertex:gemini-3.8-flash',
-          label: 'Reopened native cap',
-          config: siblings,
-        }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('80');
-  await page.getByLabelText('Model ID', { exact: false }).fill(external);
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  const saved = page.getByTestId('saved-target');
-  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+  renderSavedProvider({
+    id: 'vertex:gemini-3.8-flash',
+    label: 'Reopened native cap',
+    config: siblings,
+  });
+  await editProvider('Reopened native cap');
+  await openAdvanced();
+  await maxTokens().fill('80');
+  await modelId().fill(external);
+  await saveButton().click();
+  expect(savedConfig()).toEqual({
     ...siblings,
     maxOutputTokens: 80,
     [external.startsWith('anthropic:') ? 'max_tokens' : 'max_completion_tokens']: 80,
   });
-  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('80');
-  await page.getByLabelText('Max Tokens').fill('');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
-  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
-  await page.getByLabelText('Model ID', { exact: false }).fill('vertex:gemini-3.8-flash');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
-  await page.getByRole('button', { name: 'Edit Reopened native cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+  await editProvider('Reopened native cap');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('80');
+  await maxTokens().fill('');
+  await saveButton().click();
+  expect(savedConfig()).toEqual(siblings);
+  await editProvider('Reopened native cap');
+  await modelId().fill('vertex:gemini-3.8-flash');
+  await saveButton().click();
+  expect(savedConfig()).toEqual(siblings);
+  await editProvider('Reopened native cap');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('');
 });
 
 it.each(['openai:openai/gpt-5', 'openai:chat:openai/gpt-5'])(
   'clears a naturally entered cap after saving the namespaced ID %s',
   async (destination) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { temperature: 0.25, seed: 7 };
     const env = { OPENAI_API_BASE_URL: 'https://compat.example/v1' };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'openai:chat:gpt-5',
-            label: 'Clear namespace cap',
-            config,
-            env,
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('80');
-    await page.getByLabelText('Model ID', { exact: false }).fill(destination);
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    renderSavedProvider({
+      id: 'openai:chat:gpt-5',
+      label: 'Clear namespace cap',
+      config,
+      env,
+    });
+    await editProvider('Clear namespace cap');
+    await openAdvanced();
+    await maxTokens().fill('80');
+    await modelId().fill(destination);
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       ...config,
       max_completion_tokens: 80,
       ...(destination === 'openai:openai/gpt-5' ? { max_tokens: 80 } : {}),
     });
-    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!)).toEqual({
+    await editProvider('Clear namespace cap');
+    await openAdvanced();
+    await maxTokens().fill('');
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: destination,
       label: 'Clear namespace cap',
       config,
       env,
     });
-    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
-    await page.getByLabelText('Model ID', { exact: false }).fill('openai:chat:gpt-5');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual(config);
-    await page.getByRole('button', { name: 'Edit Clear namespace cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+    await editProvider('Clear namespace cap');
+    await modelId().fill('openai:chat:gpt-5');
+    await saveButton().click();
+    expect(savedConfig()).toEqual(config);
+    await editProvider('Clear namespace cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('');
   },
 );
 
@@ -1285,41 +1193,26 @@ it.each([
 ])(
   'saves explicit null after replacing a model ID ($method, OpenRouter=$openRouter)',
   async ({ method, openRouter }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const env = openRouter ? { OPENAI_API_BASE_URL: 'https://openrouter.ai/api/v1' } : {};
     const config = { max_completion_tokens: null, max_tokens: 32, temperature: 0.25, seed: 7 };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'openai:chat:gpt-6-luna',
-            label: 'Explicit null cap',
-            config,
-            env,
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Explicit null cap' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'type') {
-      await model.fill('');
-      await userEvent.type(model, 'openai:chat:gpt-6-sol');
-    } else {
-      await model.fill('openai:chat:gpt-6-sol');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({
+      id: 'openai:chat:gpt-6-luna',
+      label: 'Explicit null cap',
+      config,
+      env,
+    });
+    await editProvider('Explicit null cap');
+    await replaceModel('openai:chat:gpt-6-sol', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'openai:chat:gpt-6-sol',
       label: 'Explicit null cap',
       env,
       config: { max_completion_tokens: null, temperature: 0.25, seed: 7 },
     });
-    await page.getByRole('button', { name: 'Edit Explicit null cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+    await editProvider('Explicit null cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('');
   },
 );
 
@@ -1334,11 +1227,9 @@ it('keeps Bedrock alternate API settings when its normal output cap is cleared',
     id: 'bedrock:responses:openai.gpt-6-luna',
     config: { ...siblings, max_output_tokens: 64, max_tokens: 16 },
   });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Output Tokens').fill('');
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-    siblings,
-  );
+  await openAdvanced();
+  await maxOutputTokens().fill('');
+  expect(savedConfig()).toEqual(siblings);
 });
 
 it.each([
@@ -1349,9 +1240,6 @@ it.each([
 ])(
   'saves an edited $layer native cap through Claude and Responses by $method',
   async ({ layer, method }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const initialConfig = {
       projectId: 'fixture-project',
       region: 'global',
@@ -1360,30 +1248,17 @@ it.each([
         ? { generationConfig: { maxOutputTokens: 32, topP: 0.8 } }
         : { maxOutputTokens: 32 }),
     };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'vertex:gemini-3.8-flash',
-            label: 'Native family cap',
-            config: initialConfig,
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Native family cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('64');
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill('vertex:claude-sonnet-4-5-latest');
-    } else {
-      await model.fill('');
-      await userEvent.type(model, 'vertex:claude-sonnet-4-5-latest');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    renderSavedProvider({
+      id: 'vertex:gemini-3.8-flash',
+      label: 'Native family cap',
+      config: initialConfig,
+    });
+    await editProvider('Native family cap');
+    await openAdvanced();
+    await maxTokens().fill('64');
+    await replaceModel('vertex:claude-sonnet-4-5-latest', method);
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       projectId: 'fixture-project',
       region: 'global',
       temperature: 0.25,
@@ -1393,13 +1268,13 @@ it.each([
           }
         : { maxOutputTokens: 64 }),
     });
-    await page.getByRole('button', { name: 'Edit Native family cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Native family cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
     await page.getByLabelText('Vertex AI API').selectOptions('responses');
-    await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!)).toEqual({
+    await modelId().fill('gpt-6-luna');
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:responses',
       label: 'Native family cap',
       config: {
@@ -1410,11 +1285,9 @@ it.each([
         model: 'gpt-6-luna',
       },
     });
-    await page.getByRole('button', { name: 'Edit Native family cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe(
-      '64',
-    );
+    await editProvider('Native family cap');
+    await openAdvanced();
+    expect(inputValue(maxOutputTokens())).toBe('64');
   },
 );
 
@@ -1426,9 +1299,6 @@ it.each([
 ])(
   'saves a supported native destination cap for $destination by $method',
   async ({ destination, method }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = {
       projectId: 'fixture-project',
       region: 'us-east5',
@@ -1437,37 +1307,24 @@ it.each([
         ? { generationConfig: { maxOutputTokens: 64, topP: 0.8 } }
         : { passthrough: { generationConfig: { maxOutputTokens: 64, topP: 0.8 }, seed: 7 } }),
     };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: 'vertex:gemini-3.8-flash', label: 'Native destination cap', config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Native destination cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill(`vertex:${destination}`);
-    } else {
-      await model.fill('');
-      await userEvent.type(model, `vertex:${destination}`);
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!)).toEqual({
+    renderSavedProvider({ id: 'vertex:gemini-3.8-flash', label: 'Native destination cap', config });
+    await editProvider('Native destination cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
+    await replaceModel(`vertex:${destination}`, method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: `vertex:${destination}`,
       label: 'Native destination cap',
       config: { ...config, maxOutputTokens: 64 },
     });
-    await page.getByRole('button', { name: 'Edit Native destination cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Native destination cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
     await page.getByLabelText('Vertex AI API').selectOptions('responses');
-    await page.getByLabelText('Model ID', { exact: false }).fill('gpt-6-luna');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!)).toEqual({
+    await modelId().fill('gpt-6-luna');
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:responses',
       label: 'Native destination cap',
       config: {
@@ -1486,42 +1343,36 @@ it.each([
   'google:interactions:gemini-4-hydrogen',
   'google:live:gemini-3.8-live',
 ])('reopens, edits and clears the effective native cap after saving %s', async (destination) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const siblings = { temperature: 0.25, generationConfig: { temperature: 0.4 } };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{ id: 'vertex:gemini-3.8-flash', label: 'Google owner cap', config: siblings }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Google owner cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('64');
-  await page.getByLabelText('Model ID', { exact: false }).fill(destination);
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  const saved = page.getByTestId('saved-target');
-  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+  renderSavedProvider({
+    id: 'vertex:gemini-3.8-flash',
+    label: 'Google owner cap',
+    config: siblings,
+  });
+  await editProvider('Google owner cap');
+  await openAdvanced();
+  await maxTokens().fill('64');
+  await modelId().fill(destination);
+  await saveButton().click();
+  expect(savedConfig()).toEqual({
     ...siblings,
     maxOutputTokens: 64,
   });
-  await page.getByRole('button', { name: 'Edit Google owner cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
-  await page.getByLabelText('Max Tokens').fill('128');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+  await editProvider('Google owner cap');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('64');
+  await maxTokens().fill('128');
+  await saveButton().click();
+  expect(savedConfig()).toEqual({
     ...siblings,
     maxOutputTokens: 128,
   });
-  await page.getByRole('button', { name: 'Edit Google owner cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
-  await page.getByLabelText('Max Tokens').fill('');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
+  await editProvider('Google owner cap');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('128');
+  await maxTokens().fill('');
+  await saveButton().click();
+  expect(savedConfig()).toEqual(siblings);
 });
 
 it.each([
@@ -1532,44 +1383,28 @@ it.each([
 ])(
   'keeps a reopened Google edit when switching to $destination by $method',
   async ({ destination, method, key }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const env = {
       GOOGLE_API_HOST: 'google.example',
       OPENAI_API_BASE_URL: 'https://compat.example/v1',
     };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            label: 'Google onward cap',
-            env,
-            config: { maxOutputTokens: 64, temperature: 0.25 },
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Google onward cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('128');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    const saved = page.getByTestId('saved-target');
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    renderSavedProvider({
+      id: 'google:gemini-3.8-flash',
+      label: 'Google onward cap',
+      env,
+      config: { maxOutputTokens: 64, temperature: 0.25 },
+    });
+    await editProvider('Google onward cap');
+    await openAdvanced();
+    await maxTokens().fill('128');
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       maxOutputTokens: 128,
       temperature: 0.25,
     });
-    await page.getByRole('button', { name: 'Edit Google onward cap' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill(destination);
-    } else {
-      await model.fill('');
-      await userEvent.type(model, destination);
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!)).toEqual({
+    await editProvider('Google onward cap');
+    await replaceModel(destination, method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: destination,
       label: 'Google onward cap',
       env,
@@ -1587,10 +1422,10 @@ it('carries a Google passthrough cap into the Live API generation config', async
     },
   });
   const id = 'google:live:gemini-3.8-live';
-  await page.getByLabelText('Model ID', { exact: false }).fill(id);
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await expect.element(page.getByLabelText('Max Tokens')).toHaveValue(64);
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  await modelId().fill(id);
+  await openAdvanced();
+  await expect.element(maxTokens()).toHaveValue(64);
+  expect(savedTarget()).toEqual({
     id,
     config: {
       maxOutputTokens: 64,
@@ -1656,41 +1491,26 @@ it.each([
   'uses the existing native layer ownership in a reopened $id editor',
   async ({ id, config, edited, cleared }) => {
     renderEditor({ id, config }, false, 'eval');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const cap = page.getByLabelText('Max Tokens');
-    expect((cap.element() as HTMLInputElement).value).toBe('64');
+    await openAdvanced();
+    const cap = maxTokens();
+    expect(inputValue(cap)).toBe('64');
     await cap.fill('128');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      edited,
-    );
+    expect(savedConfig()).toEqual(edited);
     await cap.fill('');
     await userEvent.tab();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      cleared,
-    );
+    expect(savedConfig()).toEqual(cleared);
   },
 );
 
 it.each([0, -1])('keeps the existing positive rule on the visible Google cap %s', async (value) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const config = { maxOutputTokens: 64, max_tokens: 64 };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{ id: 'google:gemini-3.8-flash', label: 'Google validation', config }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Google validation' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill(String(value));
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-    config,
-  );
-  await expect.element(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+  renderSavedProvider({ id: 'google:gemini-3.8-flash', label: 'Google validation', config });
+  await editProvider('Google validation');
+  await openAdvanced();
+  await maxTokens().fill(String(value));
+  await saveButton().click();
+  expect(savedConfig()).toEqual(config);
+  await expect.element(saveButton()).toBeDisabled();
 });
 
 it.each([
@@ -1700,23 +1520,12 @@ it.each([
 ])(
   'preserves allowed Google value $value independently of dormant raw $raw',
   async ({ value, raw }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { maxOutputTokens: value, ...(raw === undefined ? {} : { max_tokens: raw }) };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: 'google:gemini-3.8-flash', label: 'Allowed Google cap', config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Allowed Google cap' }).click();
-    await page.getByRole('button', { name: 'Save Changes' }).click();
+    renderSavedProvider({ id: 'google:gemini-3.8-flash', label: 'Allowed Google cap', config });
+    await editProvider('Allowed Google cap');
+    await saveButton().click();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
-      config,
-    );
+    expect(savedConfig()).toEqual(config);
   },
 );
 
@@ -1727,89 +1536,58 @@ it('preserves an explicit custom editor choice for a known Google ID', async () 
     'eval',
     'custom',
   );
-  await expect.element(page.getByLabelText('Max Tokens')).not.toBeInTheDocument();
+  await expect.element(maxTokens()).not.toBeInTheDocument();
   expect(page.getByTestId('validation-error').element().textContent).toBe('');
 });
 
 it.each(['paste', 'type'])(
   'keeps the native owner after a saved Google to Vertex %s change',
   async (method) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const siblings = { temperature: 0.25, seed: 7, projectId: 'fixture-project', region: 'global' };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            label: 'Native destination',
-            config: { ...siblings, maxOutputTokens: 128 },
-          }}
-        />,
-      ),
-    );
-    const saved = page.getByTestId('saved-target');
-    await page.getByRole('button', { name: 'Edit Native destination' }).click();
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    await page.getByRole('button', { name: 'Edit Native destination' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill('vertex:gemini-3.8-flash');
-    } else {
-      await model.fill('');
-      await userEvent.type(model, 'vertex:gemini-3.8-flash');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    renderSavedProvider({
+      id: 'google:gemini-3.8-flash',
+      label: 'Native destination',
+      config: { ...siblings, maxOutputTokens: 128 },
+    });
+    await editProvider('Native destination');
+    await saveButton().click();
+    await editProvider('Native destination');
+    await replaceModel('vertex:gemini-3.8-flash', method);
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       ...siblings,
       maxOutputTokens: 128,
     });
-    await page.getByRole('button', { name: 'Edit Native destination' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
-    await page.getByLabelText('Max Tokens').fill('160');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual({
+    await editProvider('Native destination');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('128');
+    await maxTokens().fill('160');
+    await saveButton().click();
+    expect(savedConfig()).toEqual({
       ...siblings,
       maxOutputTokens: 160,
     });
-    await page.getByRole('button', { name: 'Edit Native destination' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    await page.getByLabelText('Max Tokens').fill('');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(saved.element().textContent!).config).toEqual(siblings);
+    await editProvider('Native destination');
+    await openAdvanced();
+    await maxTokens().fill('');
+    await saveButton().click();
+    expect(savedConfig()).toEqual(siblings);
   },
 );
 
 it.each(['paste', 'type'])(
   'saves supported native null after a plain Google to Vertex %s change',
   async (method) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { maxOutputTokens: null, temperature: 0.25 };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            label: 'Native null',
-            config,
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Native null' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill('vertex:gemini-3.8-flash');
-    } else {
-      await model.fill('');
-      await userEvent.type(model, 'vertex:gemini-3.8-flash');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({
+      id: 'google:gemini-3.8-flash',
+      label: 'Native null',
+      config,
+    });
+    await editProvider('Native null');
+    await replaceModel('vertex:gemini-3.8-flash', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:gemini-3.8-flash',
       label: 'Native null',
       config,
@@ -1828,42 +1606,25 @@ it.each([
 ])(
   'saves configured native $value from uncapped $source by $method',
   async ({ source, value, method }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { maxOutputTokens: value, temperature: 0.25, seed: 7 };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: source,
-            label: 'Uncapped source',
-            config,
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Uncapped source' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill('google:gemini-3.8-flash');
-    } else {
-      await model.fill('');
-      await userEvent.type(model, 'google:gemini-3.8-flash');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({
+      id: source,
+      label: 'Uncapped source',
+      config,
+    });
+    await editProvider('Uncapped source');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('');
+    await replaceModel('google:gemini-3.8-flash', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'google:gemini-3.8-flash',
       label: 'Uncapped source',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Uncapped source' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
-      value === null ? '' : String(value),
-    );
+    await editProvider('Uncapped source');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe(value === null ? '' : String(value));
   },
 );
 
@@ -1879,11 +1640,11 @@ it.each([
       true,
       'eval',
     );
-    await page.getByLabelText('Model ID', { exact: false }).fill('vertex:gemini-3.8-flash');
+    await modelId().fill('vertex:gemini-3.8-flash');
     expect(page.getByTestId('validation-error').element().textContent).toBe(
       valid ? '' : 'Max tokens must be greater than 0 and a whole number',
     );
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual({
+    expect(savedConfig()).toEqual({
       maxOutputTokens: value,
     });
   },
@@ -1897,13 +1658,11 @@ it.each([false, true])(
       id: 'google:gemini-3.8-flash',
       config: { maxOutputTokens: 128, ...(nested && { generationConfig }), seed: 7 },
     });
-    await page.getByLabelText('Model ID', { exact: false }).fill('vertex:gemini-3.8-flash');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
-      nested ? '32' : '128',
-    );
-    await page.getByLabelText('Max Tokens').fill('160');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+    await modelId().fill('vertex:gemini-3.8-flash');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe(nested ? '32' : '128');
+    await maxTokens().fill('160');
+    expect(savedConfig()).toEqual(
       nested
         ? {
             maxOutputTokens: 128,
@@ -1912,8 +1671,8 @@ it.each([false, true])(
           }
         : { maxOutputTokens: 160, seed: 7 },
     );
-    await page.getByLabelText('Max Tokens').fill('');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!).config).toEqual(
+    await maxTokens().fill('');
+    expect(savedConfig()).toEqual(
       nested ? { generationConfig: { topP: 0.8 }, seed: 7 } : { seed: 7 },
     );
   },
@@ -1927,122 +1686,82 @@ it.each([
 ])(
   'saves a same-Google prompt fallback after $method (legacy=$legacy)',
   async ({ legacy, method }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = {
       maxOutputTokens: 128,
       generationConfig: { maxOutputTokens: 64, topP: 0.8 },
       seed: 7,
     };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            label: 'Prompt fallback',
-            config: { ...config, ...(legacy && { max_tokens: 32 }) },
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Prompt fallback' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill('google:gemini-4-argon');
-    } else {
-      await model.fill('');
-      await userEvent.type(model, 'google:gemini-4-argon');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({
+      id: 'google:gemini-3.8-flash',
+      label: 'Prompt fallback',
+      config: { ...config, ...(legacy && { max_tokens: 32 }) },
+    });
+    await editProvider('Prompt fallback');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
+    await replaceModel('google:gemini-4-argon', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'google:gemini-4-argon',
       label: 'Prompt fallback',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Prompt fallback' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Prompt fallback');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
 it('clears a typed native fallback before saving an onward OpenAI provider', async () => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const generationConfig = { maxOutputTokens: 64, topP: 0.8 };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{
-          id: 'google:gemini-3.8-flash',
-          label: 'Onward fallback',
-          config: { maxOutputTokens: 128, generationConfig, seed: 7 },
-        }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Onward fallback' }).click();
-  const model = page.getByLabelText('Model ID', { exact: false });
+  renderSavedProvider({
+    id: 'google:gemini-3.8-flash',
+    label: 'Onward fallback',
+    config: { maxOutputTokens: 128, generationConfig, seed: 7 },
+  });
+  await editProvider('Onward fallback');
+  const model = modelId();
   await model.fill('');
   await userEvent.type(model, 'openai:chat:gpt-6-luna');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  const saved = page.getByTestId('saved-target');
-  expect(JSON.parse(saved.element().textContent!).config).toEqual({
+  await saveButton().click();
+  expect(savedConfig()).toEqual({
     maxOutputTokens: 128,
     generationConfig,
     seed: 7,
     max_completion_tokens: 64,
   });
-  await page.getByRole('button', { name: 'Edit Onward fallback' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  await page.getByLabelText('Max Tokens').fill('');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(saved.element().textContent!).config).toEqual({ generationConfig, seed: 7 });
+  await editProvider('Onward fallback');
+  await openAdvanced();
+  await maxTokens().fill('');
+  await saveButton().click();
+  expect(savedConfig()).toEqual({ generationConfig, seed: 7 });
 });
 
 it.each(['paste', 'type'])(
   'saves a same-family Vertex %s edit without inventing a prompt fallback',
   async (method) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = {
       projectId: 'fixture-project',
       region: 'global',
       seed: 7,
       generationConfig: { maxOutputTokens: 64, topP: 0.8 },
     };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'vertex:gemini-3.8-flash',
-            label: 'Native draft cap',
-            config,
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Native draft cap' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'paste') {
-      await model.fill('vertex:chat:gemini-4-argon');
-    } else {
-      await model.fill('');
-      await userEvent.type(model, 'vertex:chat:gemini-4-argon');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({
+      id: 'vertex:gemini-3.8-flash',
+      label: 'Native draft cap',
+      config,
+    });
+    await editProvider('Native draft cap');
+    await replaceModel('vertex:chat:gemini-4-argon', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:chat:gemini-4-argon',
       label: 'Native draft cap',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Native draft cap' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Native draft cap');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
@@ -2052,9 +1771,6 @@ it.each([
   { top: undefined, method: 'paste' },
   { top: undefined, method: 'type' },
 ])('saves Google fallback $top after a $method native Vertex draft', async ({ top, method }) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const config = {
     ...(top !== undefined && { maxOutputTokens: top }),
     generationConfig: { maxOutputTokens: 64, topP: 0.8 },
@@ -2062,100 +1778,74 @@ it.each([
     projectId: 'fixture-project',
     region: 'global',
   };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{ id: 'google:gemini-3.8-flash', label: 'Foundation native draft', config }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Foundation native draft' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
-  const model = page.getByLabelText('Model ID', { exact: false });
-  if (method === 'paste') {
-    await model.fill('vertex:gemini-4-argon');
-  } else {
-    await model.fill('');
-    await userEvent.type(model, 'vertex:gemini-4-argon');
-  }
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  renderSavedProvider({ id: 'google:gemini-3.8-flash', label: 'Foundation native draft', config });
+  await editProvider('Foundation native draft');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('64');
+  await replaceModel('vertex:gemini-4-argon', method);
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id: 'vertex:gemini-4-argon',
     label: 'Foundation native draft',
     config,
   });
-  await page.getByRole('button', { name: 'Edit Foundation native draft' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  await editProvider('Foundation native draft');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('64');
 });
 
 it('saves and reopens a completed Foundation native-other draft after blur', async () => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const config = {
     generationConfig: { maxOutputTokens: 64, topP: 0.8 },
     seed: 7,
     projectId: 'fixture-project',
     region: 'global',
   };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{ id: 'google:gemini-3.8-flash', label: 'Completed native draft', config }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Completed native draft' }).click();
-  const model = page.getByLabelText('Model ID', { exact: false });
+  renderSavedProvider({ id: 'google:gemini-3.8-flash', label: 'Completed native draft', config });
+  await editProvider('Completed native draft');
+  const model = modelId();
   await model.fill('');
   await userEvent.type(model, 'vertex:chat-bison');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id: 'vertex:chat-bison',
     label: 'Completed native draft',
     config: { ...config, maxOutputTokens: 64 },
   });
-  await page.getByRole('button', { name: 'Edit Completed native draft' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  await editProvider('Completed native draft');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('64');
 });
 
 it.each([128, undefined])(
   'saves Google fallback %s after blurring an incomplete Vertex namespace',
   async (top) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = {
       ...(top !== undefined && { maxOutputTokens: top }),
       generationConfig: { maxOutputTokens: 64, topP: 0.8 },
       seed: 7,
     };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: 'google:gemini-3.8-flash', label: 'Interrupted native draft', config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Interrupted native draft' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
+    renderSavedProvider({
+      id: 'google:gemini-3.8-flash',
+      label: 'Interrupted native draft',
+      config,
+    });
+    await editProvider('Interrupted native draft');
+    const model = modelId();
     await model.fill('');
     await userEvent.type(model, 'vertex:');
     await userEvent.tab();
     await model.click();
     await userEvent.keyboard('{End}gemini-4-argon');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:gemini-4-argon',
       label: 'Interrupted native draft',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Interrupted native draft' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Interrupted native draft');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
@@ -2163,57 +1853,45 @@ it.each([
   { capValue: { toString: null }, displayed: '' },
   { capValue: 64.5, displayed: '64.5' },
 ])('recovers an invalid imported Google cap ($capValue)', async ({ capValue, displayed }) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const initial = {
     id: 'google:gemini-3.8-flash',
     label: 'Imported native cap',
     config: { maxOutputTokens: capValue, seed: 7 },
   };
-  flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
-  await page.getByRole('button', { name: 'Edit Imported native cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  const cap = page.getByLabelText('Max Tokens');
-  expect((cap.element() as HTMLInputElement).value).toBe(displayed);
-  const save = page.getByRole('button', { name: 'Save Changes' });
+  renderSavedProvider(initial);
+  await editProvider('Imported native cap');
+  await openAdvanced();
+  const cap = maxTokens();
+  expect(inputValue(cap)).toBe(displayed);
+  const save = saveButton();
   await save.click();
   expect((save.element() as HTMLButtonElement).disabled).toBe(true);
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
+  expect(savedTarget()).toEqual(initial);
   await cap.fill('80');
   await save.click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  expect(savedTarget()).toEqual({
     ...initial,
     config: { maxOutputTokens: 80, seed: 7 },
   });
-  await page.getByRole('button', { name: 'Edit Imported native cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('80');
+  await editProvider('Imported native cap');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('80');
 });
 
 it.each(['v', 'vertex:', 'vertex:g', 'vertex:gemini-4-argon'])(
   'edits the retained native cap while the Foundation model ID is %s',
   async (prefix) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = {
       maxOutputTokens: 128,
       generationConfig: { maxOutputTokens: 64, topP: 0.8 },
       seed: 7,
     };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: 'google:gemini-3.8-flash', label: 'Native draft owner', config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Native draft owner' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    const cap = page.getByLabelText('Max Tokens');
-    expect((cap.element() as HTMLInputElement).value).toBe('64');
-    const model = page.getByLabelText('Model ID', { exact: false });
+    renderSavedProvider({ id: 'google:gemini-3.8-flash', label: 'Native draft owner', config });
+    await editProvider('Native draft owner');
+    await openAdvanced();
+    const cap = maxTokens();
+    expect(inputValue(cap)).toBe('64');
+    const model = modelId();
     const destination = 'vertex:gemini-4-argon';
     await model.fill('');
     await userEvent.type(model, prefix);
@@ -2221,34 +1899,25 @@ it.each(['v', 'vertex:', 'vertex:g', 'vertex:gemini-4-argon'])(
     await userEvent.type(cap, '72');
     await model.click();
     await userEvent.keyboard(`{End}${destination.slice(prefix.length)}`);
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: destination,
       label: 'Native draft owner',
       config: { ...config, generationConfig: { maxOutputTokens: 72, topP: 0.8 } },
     });
-    await page.getByRole('button', { name: 'Edit Native draft owner' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('72');
+    await editProvider('Native draft owner');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('72');
   },
 );
 
 it.each([false, true])(
   'saves native Chat layers after typing with an intermediate alias blur=%s',
   async (blur) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: 'vertex:gemini-3.8-flash', label: 'Native Chat prefix', config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Native Chat prefix' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
+    renderSavedProvider({ id: 'vertex:gemini-3.8-flash', label: 'Native Chat prefix', config });
+    await editProvider('Native Chat prefix');
+    const model = modelId();
     await model.fill('');
     await userEvent.type(model, 'vertex:chat:');
     if (blur) {
@@ -2257,193 +1926,129 @@ it.each([false, true])(
       await userEvent.keyboard('{End}');
     }
     await userEvent.type(model, 'gemini-3.8-flash');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:chat:gemini-3.8-flash',
       label: 'Native Chat prefix',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Native Chat prefix' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Native Chat prefix');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
 it('saves the draft origin after an optional Chat selector without its final colon', async () => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const config = { generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{ id: 'vertex:gemini-3.8-flash', label: 'Chat draft origin', config }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Chat draft origin' }).click();
-  const model = page.getByLabelText('Model ID', { exact: false });
+  renderSavedProvider({ id: 'vertex:gemini-3.8-flash', label: 'Chat draft origin', config });
+  await editProvider('Chat draft origin');
+  const model = modelId();
   await model.fill('');
   await userEvent.type(model, 'vertex:chat');
   await userEvent.tab();
   await model.click();
   await userEvent.keyboard('{End}:gemini-4-argon');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id: 'vertex:chat:gemini-4-argon',
     label: 'Chat draft origin',
     config,
   });
-  await page.getByRole('button', { name: 'Edit Chat draft origin' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  await editProvider('Chat draft origin');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('64');
 });
 
 it.each(['paste', 'type'])(
   'saves the wrapped Live draft origin through Claude by %s',
   async (method) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const id = 'vertex:gemini-3.8-flash';
     const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } };
-    flushSync(() =>
-      root?.render(<SavedProviderEditor initial={{ id, label: 'Live draft origin', config }} />),
-    );
-    await page.getByRole('button', { name: 'Edit Live draft origin' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'type') {
-      await model.fill('');
-      await userEvent.type(model, 'google:live:gemini-3.8-live');
-    } else {
-      await model.fill('google:live:gemini-3.8-live');
-    }
+    renderSavedProvider({ id, label: 'Live draft origin', config });
+    await editProvider('Live draft origin');
+    const model = modelId();
+    await replaceModel('google:live:gemini-3.8-live', method, model);
     await userEvent.tab();
     await model.fill(id);
     await userEvent.tab();
     await model.fill('vertex:claude-sonnet-5-5');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:claude-sonnet-5-5',
       label: 'Live draft origin',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Live draft origin' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Live draft origin');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
 it.each(['paste', 'type'])(
   'saves the ordinary draft origin without activating a dormant cap by %s',
   async (method) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { omitDefaults: true, max_completion_tokens: 64 };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{ id: 'openai:chat:gpt-4.1', label: 'Ordinary draft origin', config }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Ordinary draft origin' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'type') {
-      await model.fill('');
-      await userEvent.type(model, 'openai:chat:gpt-4.1-mini');
-    } else {
-      await model.fill('openai:chat:gpt-4.1-mini');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({ id: 'openai:chat:gpt-4.1', label: 'Ordinary draft origin', config });
+    await editProvider('Ordinary draft origin');
+    await replaceModel('openai:chat:gpt-4.1-mini', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'openai:chat:gpt-4.1-mini',
       label: 'Ordinary draft origin',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Ordinary draft origin' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('');
+    await editProvider('Ordinary draft origin');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('');
   },
 );
 
 it.each(['paste', 'type'])(
   'saves the ordinary draft origin into the selected native layer by %s',
   async (method) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'openai:chat:gpt-4.1',
-            label: 'Native owner from ordinary',
-            config: {
-              max_tokens: 32,
-              maxOutputTokens: 128,
-              generationConfig: { maxOutputTokens: 64 },
-            },
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Native owner from ordinary' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'type') {
-      await model.fill('');
-      await userEvent.type(model, 'vertex:gemini-3.8-flash');
-    } else {
-      await model.fill('vertex:gemini-3.8-flash');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({
+      id: 'openai:chat:gpt-4.1',
+      label: 'Native owner from ordinary',
+      config: {
+        max_tokens: 32,
+        maxOutputTokens: 128,
+        generationConfig: { maxOutputTokens: 64 },
+      },
+    });
+    await editProvider('Native owner from ordinary');
+    await replaceModel('vertex:gemini-3.8-flash', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:gemini-3.8-flash',
       label: 'Native owner from ordinary',
       config: { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 32 } },
     });
-    await page.getByRole('button', { name: 'Edit Native owner from ordinary' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('32');
+    await editProvider('Native owner from ordinary');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('32');
   },
 );
 
 it.each(['paste', 'type'])(
   'saves a configured native-other cap from the draft origin by %s',
   async (method) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const config = { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64 } };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'google:gemini-3.8-flash',
-            label: 'Configured other draft origin',
-            config,
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: 'Edit Configured other draft origin' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'type') {
-      await model.fill('');
-      await userEvent.type(model, 'vertex:chat-bison');
-    } else {
-      await model.fill('vertex:chat-bison');
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({
+      id: 'google:gemini-3.8-flash',
+      label: 'Configured other draft origin',
+      config,
+    });
+    await editProvider('Configured other draft origin');
+    await replaceModel('vertex:chat-bison', method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id: 'vertex:chat-bison',
       label: 'Configured other draft origin',
       config,
     });
-    await page.getByRole('button', { name: 'Edit Configured other draft origin' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
+    await editProvider('Configured other draft origin');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('128');
   },
 );
 
@@ -2456,19 +2061,18 @@ it.each([false, true])(
       : { max_tokens: 64 };
     // Redteam can retain this explicit editor choice across persistence/rehydration.
     renderEditor({ id, config }, false, 'redteam', 'google');
-    const model = page.getByLabelText('Model ID', { exact: false });
+    const model = modelId();
     const destination = same ? id : 'vertex:claude-sonnet-5-5';
     await model.fill('');
     await userEvent.type(model, destination);
     await userEvent.tab();
-    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    const saved = savedTarget();
     expect(saved).toEqual({ id: destination, config });
-    flushSync(() => root?.unmount());
-    container?.remove();
+    unmount();
     renderEditor(saved, false, 'redteam', 'google');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+    await openAdvanced();
     const cap = page.getByLabelText(same ? 'Max Output Tokens' : 'Max Tokens');
-    expect((cap.element() as HTMLInputElement).value).toBe(same ? '' : '64');
+    expect(inputValue(cap)).toBe(same ? '' : '64');
   },
 );
 
@@ -2480,22 +2084,19 @@ it.each([
 ])(
   'commits an unknown draft origin on Save (wrapped=$wrapped, keyboard=$keyboard)',
   async ({ wrapped, keyboard }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const initial = {
       id: `${wrapped ? 'vertex' : 'google'}:gemini-3.8-flash`,
       label: 'Unknown draft origin',
       config: { maxOutputTokens: 128, generationConfig: { maxOutputTokens: 64, topP: 0.8 } },
     };
-    flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
-    await page.getByRole('button', { name: 'Edit Unknown draft origin' }).click();
-    const model = page.getByLabelText('Model ID', { exact: false });
+    renderSavedProvider(initial);
+    await editProvider('Unknown draft origin');
+    const model = modelId();
     await model.fill('');
     await userEvent.type(model, 'anthropic:messages:claude-sonnet-5-5');
     await userEvent.keyboard('{Enter}');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
-    const save = page.getByRole('button', { name: 'Save Changes' });
+    expect(savedTarget()).toEqual(initial);
+    const save = saveButton();
     if (keyboard) {
       for (let i = 0; i < 60 && document.activeElement !== save.element(); i++) {
         await userEvent.tab();
@@ -2505,14 +2106,14 @@ it.each([
     } else {
       await save.click();
     }
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    expect(savedTarget()).toEqual({
       ...initial,
       id: 'anthropic:messages:claude-sonnet-5-5',
       config: { ...initial.config, max_tokens: 64 },
     });
-    await page.getByRole('button', { name: 'Edit Unknown draft origin' }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await editProvider('Unknown draft origin');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
@@ -2522,37 +2123,20 @@ it.each([
   { model: 'gpt-4.1', method: 'paste' },
   { model: 'gpt-4.1', method: 'type' },
 ])('saves a dormant Google completion cap for $model by $method', async ({ model, method }) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const config = { max_completion_tokens: 64 };
-  flushSync(() =>
-    root?.render(
-      <SavedProviderEditor
-        initial={{ id: 'google:gemini-3.8-flash', label: 'Dormant Google cap', config }}
-      />,
-    ),
-  );
-  await page.getByRole('button', { name: 'Edit Dormant Google cap' }).click();
-  const input = page.getByLabelText('Model ID', { exact: false });
+  renderSavedProvider({ id: 'google:gemini-3.8-flash', label: 'Dormant Google cap', config });
+  await editProvider('Dormant Google cap');
   const id = `openai:chat:${model}`;
-  if (method === 'type') {
-    await input.fill('');
-    await userEvent.type(input, id);
-  } else {
-    await input.fill(id);
-  }
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  await replaceModel(id, method);
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id,
     label: 'Dormant Google cap',
     config,
   });
-  await page.getByRole('button', { name: 'Edit Dormant Google cap' }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe(
-    model === 'gpt-5' ? '64' : '',
-  );
+  await editProvider('Dormant Google cap');
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe(model === 'gpt-5' ? '64' : '');
 });
 
 it.each(['paste', 'type'])(
@@ -2564,22 +2148,15 @@ it.each(['paste', 'type'])(
       generationConfig: { maxOutputTokens: 64 },
     };
     renderEditor({ id: 'openai:chat:gpt-5', config }, false, 'redteam', 'vertex');
-    const input = page.getByLabelText('Model ID', { exact: false });
     const id = 'google:gemini-3.8-flash';
-    if (method === 'type') {
-      await input.fill('');
-      await userEvent.type(input, id);
-    } else {
-      await input.fill(id);
-    }
+    await replaceModel(id, method);
     await userEvent.tab();
-    const saved = JSON.parse(page.getByTestId('saved-target').element().textContent!);
+    const saved = savedTarget();
     expect(saved).toEqual({ id, config });
-    flushSync(() => root?.unmount());
-    container?.remove();
+    unmount();
     renderEditor(saved, false, 'redteam', 'vertex');
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
   },
 );
 
@@ -2636,29 +2213,20 @@ it.each(
 )(
   'saves the canonical provider family owner for $id by $method',
   async ({ source, id, config, expected, method }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const label = 'Provider family owner';
-    flushSync(() => root?.render(<SavedProviderEditor initial={{ id: source, label, config }} />));
-    await page.getByRole('button', { name: `Edit ${label}` }).click();
-    const input = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'type') {
-      await input.fill('');
-      await userEvent.type(input, id);
-    } else {
-      await input.fill(id);
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({ id: source, label, config });
+    await editProvider(label);
+    await replaceModel(id, method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id,
       label,
       config: expected,
     });
-    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    await editProvider(label);
     // The existing palm alias reopens in the custom editor; preserve that editor choice.
     if (!id.startsWith('palm:')) {
-      await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+      await openAdvanced();
       const cap = page.getByLabelText(
         id.startsWith('openai:responses:') || id === 'openai:gpt-5.4-pro'
           ? 'Max Output Tokens'
@@ -2669,7 +2237,7 @@ it.each(
         : Object.values(expected).includes(64)
           ? '64'
           : '';
-      expect((cap.element() as HTMLInputElement).value).toBe(value);
+      expect(inputValue(cap)).toBe(value);
     }
   },
 );
@@ -2690,113 +2258,80 @@ it.each(
 )(
   'saves the uncapped owner and numeric-string migration contract for $id by $method',
   async ({ id, config, expected, method }) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const label = 'Uncapped owner';
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor initial={{ id: 'google:gemini-3.8-flash', label, config }} />,
-      ),
-    );
-    await page.getByRole('button', { name: `Edit ${label}` }).click();
-    const input = page.getByLabelText('Model ID', { exact: false });
-    if (method === 'type') {
-      await input.fill('');
-      await userEvent.type(input, id);
-    } else {
-      await input.fill(id);
-    }
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    renderSavedProvider({ id: 'google:gemini-3.8-flash', label, config });
+    await editProvider(label);
+    await replaceModel(id, method);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id,
       label,
       config: expected,
     });
-    await page.getByRole('button', { name: `Edit ${label}` }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe(
-      '128',
-    );
+    await editProvider(label);
+    await openAdvanced();
+    expect(inputValue(maxOutputTokens())).toBe('128');
   },
 );
 
 it.each(['paste', 'type'])('saves an ordinary Chat null to Responses by %s', async (method) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const initial = {
     id: 'openai:chat:gpt-4.1',
     config: { max_tokens: null, max_output_tokens: 128 },
   };
-  flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
-  await page.getByRole('button', { name: `Edit ${initial.id}` }).click();
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  await expect.element(page.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
-  const input = page.getByLabelText('Model ID', { exact: false });
+  renderSavedProvider(initial);
+  await editProvider(initial.id);
+  await saveButton().click();
+  await expect.element(saveButton()).toBeDisabled();
+  expect(savedTarget()).toEqual(initial);
   const id = 'openai:responses:gpt-6-luna';
-  if (method === 'type') {
-    await input.fill('');
-    await userEvent.type(input, id);
-  } else {
-    await input.fill(id);
-  }
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  await replaceModel(id, method);
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id,
     label: id,
     config: { max_output_tokens: null },
   });
-  await page.getByRole('button', { name: `Edit ${id}` }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Output Tokens').element() as HTMLInputElement).value).toBe('');
+  await editProvider(id);
+  await openAdvanced();
+  expect(inputValue(maxOutputTokens())).toBe('');
 });
 
 it.each(['azure', 'azureopenai'])(
   'saves and reopens the Azure effective-model cap for %s',
   async (family) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const label = 'Azure effective model';
     const passthrough = { model: 'gpt-6-luna' };
-    flushSync(() =>
-      root?.render(
-        <SavedProviderEditor
-          initial={{
-            id: 'vertex:claude-sonnet-5-5',
-            label,
-            config: { max_tokens: 64, passthrough },
-          }}
-        />,
-      ),
-    );
-    await page.getByRole('button', { name: `Edit ${label}` }).click();
+    renderSavedProvider({
+      id: 'vertex:claude-sonnet-5-5',
+      label,
+      config: { max_tokens: 64, passthrough },
+    });
+    await editProvider(label);
     const id = `${family}:chat:deployment`;
-    await page.getByLabelText('Model ID', { exact: false }).fill(id);
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    await modelId().fill(id);
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id,
       label,
       config: { max_completion_tokens: 64, passthrough },
     });
-    await page.getByRole('button', { name: `Edit ${label}` }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
-    await page.getByLabelText('Max Tokens').fill('128');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    await editProvider(label);
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('64');
+    await maxTokens().fill('128');
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id,
       label,
       config: { max_completion_tokens: 128, passthrough },
     });
-    await page.getByRole('button', { name: `Edit ${label}` }).click();
-    await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-    expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('128');
-    await page.getByLabelText('Max Tokens').fill('');
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    await editProvider(label);
+    await openAdvanced();
+    expect(inputValue(maxTokens())).toBe('128');
+    await maxTokens().fill('');
+    await saveButton().click();
+    expect(savedTarget()).toEqual({
       id,
       label,
       config: { passthrough },
@@ -2809,64 +2344,52 @@ it.each(
     ['paste', 'type'].map((method) => ({ source, method })),
   ),
 )('saves the ordinary normal owner from $source by $method', async ({ source, method }) => {
-  container = document.createElement('div');
-  document.body.append(container);
-  root = createRoot(container);
   const config = {
     max_tokens: 64,
     maxOutputTokens: 160,
     generationConfig: { maxOutputTokens: 48 },
   };
-  flushSync(() => root?.render(<SavedProviderEditor initial={{ id: source, config }} />));
-  await page.getByRole('button', { name: `Edit ${source}` }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  renderSavedProvider({ id: source, config });
+  await editProvider(source);
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('64');
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id: source,
     label: source,
     config,
   });
-  await page.getByRole('button', { name: `Edit ${source}` }).click();
-  const input = page.getByLabelText('Model ID', { exact: false });
+  await editProvider(source);
   const id = 'google:gemini-3.8-flash';
-  if (method === 'type') {
-    await input.fill('');
-    await userEvent.type(input, id);
-  } else {
-    await input.fill(id);
-  }
-  await page.getByRole('button', { name: 'Save Changes' }).click();
-  expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+  await replaceModel(id, method);
+  await saveButton().click();
+  expect(savedTarget()).toEqual({
     id,
     label: source,
     config: { maxOutputTokens: 160, generationConfig: { maxOutputTokens: 64 } },
   });
-  await page.getByRole('button', { name: `Edit ${source}` }).click();
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  expect((page.getByLabelText('Max Tokens').element() as HTMLInputElement).value).toBe('64');
+  await editProvider(source);
+  await openAdvanced();
+  expect(inputValue(maxTokens())).toBe('64');
 });
 
 it.each([false, true])(
   'commits a completed unknown ID from an ordinary normal owner (keyboard=%s)',
   async (keyboard) => {
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
     const initial = {
       id: 'mistral:mistral-large-latest',
       label: 'Ordinary unknown owner',
       config: { max_tokens: 64, maxOutputTokens: 160, generationConfig: { maxOutputTokens: 48 } },
     };
-    flushSync(() => root?.render(<SavedProviderEditor initial={initial} />));
-    await page.getByRole('button', { name: `Edit ${initial.label}` }).click();
-    const input = page.getByLabelText('Model ID', { exact: false });
+    renderSavedProvider(initial);
+    await editProvider(initial.label);
+    const input = modelId();
     const id = 'custom:model';
     await input.fill('');
     await userEvent.type(input, id);
     await userEvent.keyboard('{Enter}');
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual(initial);
-    const save = page.getByRole('button', { name: 'Save Changes' });
+    expect(savedTarget()).toEqual(initial);
+    const save = saveButton();
     if (keyboard) {
       for (let i = 0; i < 60 && document.activeElement !== save.element(); i++) {
         await userEvent.tab();
@@ -2876,16 +2399,12 @@ it.each([false, true])(
     } else {
       await save.click();
     }
-    expect(JSON.parse(page.getByTestId('saved-target').element().textContent!)).toEqual({
+    expect(savedTarget()).toEqual({
       ...initial,
       id,
     });
   },
 );
-
-function savedConfig() {
-  return JSON.parse(page.getByTestId('saved-target').element().textContent!).config;
-}
 
 it.each([
   ['google:gemini-3.8-flash', 'max_tokens', 'maxOutputTokens'],
@@ -2893,8 +2412,8 @@ it.each([
   ['vertex:claude-sonnet-4-6', 'maxOutputTokens', 'max_tokens'],
 ])('reopens a legacy cap on %s and writes the native field', async (id, alias, key) => {
   renderEditor({ id, config: { [alias]: 48 } });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  const cap = page.getByLabelText('Max Tokens');
+  await openAdvanced();
+  const cap = maxTokens();
   await expect.element(cap).toHaveValue(48);
   await cap.fill('123');
   expect(savedConfig()).toEqual({ [key]: 123 });
@@ -2910,8 +2429,8 @@ it('edits and clears a cap in the effective generation config', async () => {
       passthrough: { generation_config: { max_output_tokens: 96, thinking_level: 'low' } },
     },
   });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
-  const cap = page.getByLabelText('Max Tokens');
+  await openAdvanced();
+  const cap = maxTokens();
   await expect.element(cap).toHaveValue(96);
   await cap.fill('123');
   expect(savedConfig()).toEqual({
@@ -2936,7 +2455,7 @@ it.each([
   ['google:gemini-3.8-flash', { apiHost, apiBaseUrl }, 'https://proxy.example.com'],
 ] as const)('edits the effective URL on %s from %j', async (id, config, currentUrl) => {
   renderEditor({ id, config });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await openAdvanced();
   const endpoint = page.getByLabelText('API Base URL');
   await expect.element(endpoint).toHaveValue(currentUrl);
   await endpoint.fill(`${apiBaseUrl}/v2`);
@@ -2952,7 +2471,7 @@ it('edits the Vertex host and carries the effective Gemini cap into Responses', 
       apiHost: 'original.example.com',
     },
   });
-  await page.getByRole('button', { name: /Advanced Configuration/ }).click();
+  await openAdvanced();
   const host = page.getByLabelText('API Host');
   await expect.element(host).toHaveValue('original.example.com');
   await host.fill('https://proxy.example.com/');
