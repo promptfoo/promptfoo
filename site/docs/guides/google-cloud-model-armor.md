@@ -31,6 +31,7 @@ providers:
     config:
       projectId: my-project-id
       region: us
+      expressMode: false
       modelArmor:
         promptTemplate: projects/my-project-id/locations/us/templates/basic-safety
 
@@ -147,6 +148,7 @@ providers:
     config:
       projectId: my-project-id
       region: us
+      expressMode: false
       modelArmor:
         promptTemplate: projects/my-project-id/locations/us/templates/basic-safety
         responseTemplate: projects/my-project-id/locations/us/templates/basic-safety
@@ -229,6 +231,7 @@ providers:
     config:
       projectId: my-project-id
       region: us
+      expressMode: false
       modelArmor:
         promptTemplate: projects/my-project-id/locations/us/templates/strict
 
@@ -237,6 +240,7 @@ providers:
     config:
       projectId: my-project-id
       region: us
+      expressMode: false
       modelArmor:
         promptTemplate: projects/my-project-id/locations/us/templates/moderate
 

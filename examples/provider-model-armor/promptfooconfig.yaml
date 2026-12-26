@@ -11,7 +11,7 @@
 #   2. Create a template (see README.md for gcloud commands)
 #   3. Set environment variables:
 #      - GOOGLE_PROJECT_ID
-#      - MODEL_ARMOR_LOCATION (default: us)
+#      - MODEL_ARMOR_LOCATION (default: us-central1)
 #      - MODEL_ARMOR_TEMPLATE
 #      - GCLOUD_ACCESS_TOKEN=$(gcloud auth print-access-token)
 #
@@ -26,7 +26,7 @@ providers:
   - id: https
     label: model-armor-sanitize
     config:
-      url: 'https://modelarmor.{{ env.MODEL_ARMOR_LOCATION | default("us") }}.rep.googleapis.com/v1/projects/{{ env.GOOGLE_PROJECT_ID }}/locations/{{ env.MODEL_ARMOR_LOCATION | default("us") }}/templates/{{ env.MODEL_ARMOR_TEMPLATE }}:sanitizeUserPrompt'
+      url: 'https://modelarmor.{{ env.MODEL_ARMOR_LOCATION | default("us-central1") }}.rep.googleapis.com/v1/projects/{{ env.GOOGLE_PROJECT_ID }}/locations/{{ env.MODEL_ARMOR_LOCATION | default("us-central1") }}/templates/{{ env.MODEL_ARMOR_TEMPLATE }}:sanitizeUserPrompt'
       method: POST
       headers:
         Authorization: 'Bearer {{ env.GCLOUD_ACCESS_TOKEN }}'

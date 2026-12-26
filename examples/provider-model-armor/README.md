@@ -38,14 +38,14 @@ Model Armor is a managed service that can screen LLM prompts and responses for:
 
    ```bash
    gcloud config set api_endpoint_overrides/modelarmor \
-     "https://modelarmor.us.rep.googleapis.com/"
+     "https://modelarmor.us-central1.rep.googleapis.com/"
    ```
 
 4. **Create a Model Armor template**:
 
    ```bash
    gcloud model-armor templates create basic-safety \
-     --location=us \
+     --location=us-central1 \
      --rai-settings-filters='[{"filterType":"HATE_SPEECH","confidenceLevel":"MEDIUM_AND_ABOVE"},{"filterType":"HARASSMENT","confidenceLevel":"MEDIUM_AND_ABOVE"},{"filterType":"DANGEROUS","confidenceLevel":"MEDIUM_AND_ABOVE"},{"filterType":"SEXUALLY_EXPLICIT","confidenceLevel":"MEDIUM_AND_ABOVE"}]' \
      --pi-and-jailbreak-filter-settings-enforcement=enabled \
      --pi-and-jailbreak-filter-settings-confidence-level=medium-and-above \
@@ -57,7 +57,7 @@ Model Armor is a managed service that can screen LLM prompts and responses for:
 
    ```bash
    export GOOGLE_PROJECT_ID=your-project-id
-   export MODEL_ARMOR_LOCATION=us
+   export MODEL_ARMOR_LOCATION=us-central1
    export MODEL_ARMOR_TEMPLATE=basic-safety
    export GCLOUD_ACCESS_TOKEN=$(gcloud auth print-access-token)
    ```
@@ -146,7 +146,7 @@ Use `not-guardrails` when a dangerous prompt must produce a policy match. A matc
 After testing, you can delete the Model Armor template if no longer needed:
 
 ```bash
-gcloud model-armor templates delete basic-safety --location=us
+gcloud model-armor templates delete basic-safety --location=us-central1
 ```
 
 ## Learn More

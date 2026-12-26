@@ -281,7 +281,7 @@ If you need more advanced features or enterprise capabilities, you can migrate t
 | Simple API key                 | Multiple auth methods                       | Vertex supports ADC, service accounts    |
 | Global endpoint                | Global, regional, or multi-region endpoints | Availability depends on the model        |
 
-The Gemini API routes existing Argon requests to Carbon. Use `vertex:gemini-4-carbon` to keep that model when migrating. Vertex retires 3.6 and 3.7 Flash on January 28, 2027. Google recommends `vertex:gemini-4-hydrogen` for those deployments. See the [Vertex retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions).
+The Gemini API routes existing Argon requests to Carbon. Use `vertex:gemini-4-carbon` to keep that model when migrating. For Vertex 3.6 and 3.7 Flash, Google recommends `vertex:gemini-4-hydrogen`. See the [Vertex retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions).
 
 To migrate a Flash eval, change the provider prefix and authentication settings.
 
@@ -557,7 +557,7 @@ See Google's [embedding guide](https://ai.google.dev/gemini-api/docs/embeddings)
 
 The `google:image:` prefix selects the legacy Imagen prediction API. For a new image eval, use a [Gemini native image generation model](#gemini-native-image-generation-models).
 
-Move `gemini-2.5-flash-image` evaluations to `google:gemini-3.1-flash-lite-image` before March 15, 2027.
+Move `gemini-2.5-flash-image` evaluations to `google:gemini-3.1-flash-lite-image`. Check the [Gemini API retirement schedule](https://ai.google.dev/gemini-api/docs/deprecations).
 
 #### Imagen 4 Models {#imagen-4-models-available-in-both-google-ai-studio-and-vertex-ai}
 
@@ -616,7 +616,7 @@ Set options such as `language_codes` under `config.passthrough.generation_config
 
 ### Video Generation Models (Gemini Omni Flash)
 
-Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials. Vertex deprecated `gemini-omni-flash-preview` and will retire [`gemini-omni-1.1-flash-preview`](https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-1-flash) on January 28, 2027. [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
+Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials. Vertex deprecated `gemini-omni-flash-preview` and lists the retirement date for [`gemini-omni-1.1-flash-preview`](https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-1-flash). [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
 
 ```yaml
 providers:

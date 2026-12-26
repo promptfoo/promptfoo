@@ -121,23 +121,14 @@ before selecting a non-global endpoint. For current GA Gemini 3 models, see Goog
 [global and non-global pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing).
 
 :::warning Vertex model retirement
-Google's [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) lists these retirement dates:
+Check the [Vertex retirement schedule and recommended replacements](https://docs.cloud.google.com/gemini/platform/models/model-versions) when pinning models. The [Gemini API schedule](https://ai.google.dev/gemini-api/docs/deprecations) is separate.
 
-| Vertex model                                                                                                | Announced retirement |
-| ----------------------------------------------------------------------------------------------------------- | -------------------- |
-| Gemini 2.5 Pro, Flash, and Flash-Lite                                                                       | October 20, 2026     |
-| Gemini 3.6 Flash and 3.7 Flash                                                                              | January 28, 2027     |
-| [Gemini Omni 1.1 Flash preview](https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-1-flash) | January 28, 2027     |
-| Gemini 2.5 Flash Image                                                                                      | March 15, 2027       |
-| `gemini-live-2.5-flash-native-audio`                                                                        | March 31, 2027       |
-| `text-embedding-004`, `text-embedding-005`, `text-multilingual-embedding-002`, `multimodalembedding@001`    | April 1, 2027        |
-
-Use Gemini 3.8 Flash or 3.5 Flash-Lite for Gemini 2.5 text workloads. Google recommends Gemini 4 Hydrogen for 3.6 and 3.7 Flash, Gemini 3.1 Flash-Lite Image for 2.5 Flash Image, and Omni 1.2 Flash for video. For native audio use [Gemini 3.8 Live](#live-api). For vector search see [embedding models](#embedding-models). Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex. The [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
+Migrate both targets and explicitly configured graders. For example, try Gemini 3.8 Flash or 3.5 Flash-Lite for 2.5 text workloads and Gemini 4 Hydrogen for 3.6 and 3.7 Flash. See [Live API](#live-api) for native audio and [embedding models](#embedding-models) for vector search. Run representative evals before switching.
 :::
 
 ### Gemini Decisions (preview)
 
-Use `vertex:decisions:gemini-decision-2` with Google Cloud OAuth and a project ID. The provider supports the same [questions, classifier and rubric assertions](./google.md#gemini-decisions-api) as Gemini Decisions on the Developer API. Decisions returns named answers with no generated output tokens.
+Use `vertex:decisions:gemini-decision-2` with Google Cloud OAuth and a project ID. The provider supports the same [questions, classifier and rubric assertions](./google.md#gemini-decisions-api) as Gemini Decisions on the Developer API. Decision 2 accepts the full probability range from 0 to 1 for `noul` and returns no generated output tokens.
 
 ```yaml
 providers:
@@ -158,7 +149,7 @@ tests:
         value: output.damaged.noul > 0.5
 ```
 
-The [Vertex Decisions API](https://docs.cloud.google.com/gemini/platform/models/capabilities/decisions/developer-guide) supports `global`, `us` and `eu` on `v1beta1` (default) and `v1`. Google makes no data residency commitment during preview. This provider uses Google-managed endpoints and bypasses the response cache. [Input pricing](https://cloud.google.com/model-garden/pricing) includes the questions and depends on the region and requested tier. Set `service_tier: priority` for Priority PayGo. Recheck thresholds when migrating a judge from Decision 1.
+The [Vertex Decisions API](https://docs.cloud.google.com/gemini/platform/models/capabilities/decisions/developer-guide) supports `global`, `us` and `eu` on `v1beta1` (default) and `v1`. Google makes no data residency commitment during preview. This provider uses Google-managed endpoints and bypasses the response cache. [Input pricing](https://cloud.google.com/model-garden/pricing) includes the questions and depends on the region and service tier. Estimates use the processed tier when Google returns it. Set `service_tier: priority` for Priority PayGo. Recheck thresholds when migrating a judge from Decision 1.
 
 ### Gemini Robotics ER 2
 
@@ -294,7 +285,7 @@ For [Gemma deployed from Model Garden](https://docs.cloud.google.com/gemini-ente
 Reference Vertex embedding models with the `vertex:embedding:` prefix. The provider accepts text strings for both API formats:
 
 - `vertex:embedding:gemini-embedding-2` uses `embedContent` and defaults to `global`. Set `region: us` or `region: eu` for a supported multi-region endpoint. Image, audio, video, and PDF embedding inputs are not yet exposed by promptfoo's embedding interface.
-- `vertex:embedding:gemini-embedding-001` remains the default for existing configurations and uses `predict`. Google schedules `text-embedding-004`, `text-embedding-005`, `text-multilingual-embedding-002` and `multimodalembedding@001` for [retirement on April 1, 2027](https://docs.cloud.google.com/gemini/platform/models/model-versions). Re-embed stored vectors and recalibrate similarity thresholds when changing models.
+- `vertex:embedding:gemini-embedding-001` remains the default for existing configurations and uses `predict`. For `text-embedding-004`, `text-embedding-005`, `text-multilingual-embedding-002` and `multimodalembedding@001`, check Google's [retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions). Re-embed stored vectors and recalibrate similarity thresholds when changing models.
 
 ```yaml
 defaultTest:
@@ -1341,6 +1332,7 @@ providers:
     config:
       projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
       region: us
+      expressMode: false
       modelArmor:
         promptTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us/templates/basic-safety'
         responseTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us/templates/basic-safety'
