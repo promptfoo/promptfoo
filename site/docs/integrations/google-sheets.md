@@ -108,6 +108,8 @@ Results are written with columns for test variables followed by prompt outputs. 
 | -------- | ----------- | ------------------------ | ------------------------------------- |
 | French   | Hello world | Bonjour le monde         | Bonjour monde                         |
 
+If the same provider and prompt appear more than once (for example, one model at two temperatures), the repeated columns are numbered: `[openai:gpt-5] Translate`, `[openai:gpt-5] Translate (2)`. Set a provider `label` for a more descriptive header.
+
 ## Using Custom Providers for Model-Graded Metrics
 
 When using Google Sheets for test cases, you can still use custom providers for model-graded metrics
