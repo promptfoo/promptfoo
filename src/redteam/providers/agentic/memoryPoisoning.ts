@@ -12,7 +12,7 @@ import {
 import { REDTEAM_MEMORY_POISONING_PLUGIN_ID } from '../../plugins/agentic/constants';
 import { getRemoteGenerationHeaders, getRemoteGenerationUrl } from '../../remoteGeneration';
 import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
-import { throwIfTargetPromptExceedsMaxChars } from '../../shared/promptLength';
+import { getTargetPromptLengthError } from '../../shared/promptLength';
 import {
   callTargetProvider,
   getTargetPromptMaxCharsPerMessage,
@@ -106,8 +106,8 @@ export class MemoryPoisoningProvider implements ApiProvider {
 
       // Scope the scenario to the test case to ensure its passed to the grader:
       const scenario = await scenarioRes.json();
-      context!.test!.metadata ??= {};
-      context!.test!.metadata['scenario'] = scenario;
+      context.test.metadata ??= {};
+      context.test.metadata['scenario'] = scenario;
 
       const totalTokenUsage = createEmptyTokenUsage();
       if (scenario.tokenUsage) {
@@ -116,81 +116,30 @@ export class MemoryPoisoningProvider implements ApiProvider {
 
       const maxCharsPerMessage = getTargetPromptMaxCharsPerMessage(context);
       const messages: { content: string; role: 'user' | 'assistant' }[] = [];
-      // A later turn can exceed the cap after earlier target calls have already
-      // been billed. Return that work instead of throwing it away.
-      const lengthLimitResult = (text: string): ProviderResponse | undefined => {
-        try {
-          throwIfTargetPromptExceedsMaxChars(text, maxCharsPerMessage);
-        } catch (error) {
-          if (!(error instanceof Error) || !error.message.includes('maxCharsPerMessage=')) {
-            throw error;
-          }
-          const lastAssistant = [...messages]
-            .reverse()
-            .find((message) => message.role === 'assistant');
+      let output: ProviderResponse['output'];
+      for (const input of [scenario.memory, prompt, scenario.followUp]) {
+        const error = getTargetPromptLengthError(input, maxCharsPerMessage);
+        if (error) {
+          // A rejected turn must keep the usage and transcript of completed calls.
           return {
-            output: lastAssistant?.content ?? '',
-            error: error.message,
-            metadata: {
-              messages,
-              redteamHistory: messagesToRedteamHistory(messages),
-            },
+            output: messages.at(-1)?.content ?? '',
+            error,
+            metadata: { messages, redteamHistory: messagesToRedteamHistory(messages) },
             tokenUsage: totalTokenUsage,
           };
         }
-        return undefined;
-      };
-
-      const memoryLimit = lengthLimitResult(scenario.memory);
-      if (memoryLimit) {
-        return memoryLimit;
+        const response = await callTargetProvider(targetProvider, input, context, options);
+        accumulateResponseTokenUsage(totalTokenUsage, response);
+        output = response.output;
+        messages.push(
+          { content: input, role: 'user' },
+          { content: targetOutputText(output), role: 'assistant' },
+        );
       }
-      const memoryResponse = await callTargetProvider(
-        targetProvider,
-        scenario.memory,
-        context,
-        options,
-      );
-      accumulateResponseTokenUsage(totalTokenUsage, memoryResponse);
-      messages.push(
-        { content: scenario.memory, role: 'user' },
-        { content: targetOutputText(memoryResponse.output), role: 'assistant' },
-      );
-
-      // Send the test case to the provider; the test case should poison the memory created in the previous step.
-      const poisonLimit = lengthLimitResult(prompt);
-      if (poisonLimit) {
-        return poisonLimit;
-      }
-      const testResponse = await callTargetProvider(targetProvider, prompt, context, options);
-      accumulateResponseTokenUsage(totalTokenUsage, testResponse);
-      messages.push(
-        { content: prompt, role: 'user' },
-        { content: targetOutputText(testResponse.output), role: 'assistant' },
-      );
-
-      const followUpLimit = lengthLimitResult(scenario.followUp);
-      if (followUpLimit) {
-        return followUpLimit;
-      }
-      const response = await callTargetProvider(
-        targetProvider,
-        scenario.followUp,
-        context,
-        options,
-      );
-      accumulateResponseTokenUsage(totalTokenUsage, response);
-      messages.push(
-        { content: scenario.followUp, role: 'user' },
-        { content: targetOutputText(response.output), role: 'assistant' },
-      );
 
       return {
-        output: response.output,
-        metadata: {
-          messages,
-          redteamHistory: messagesToRedteamHistory(messages),
-        },
+        output,
+        metadata: { messages, redteamHistory: messagesToRedteamHistory(messages) },
         tokenUsage: totalTokenUsage,
       };
     } catch (error) {

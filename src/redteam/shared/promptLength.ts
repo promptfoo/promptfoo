@@ -21,20 +21,19 @@ function isPositiveInteger(value: unknown): value is number {
  * caller still applies the global ceiling.
  */
 export function getScopedMaxCharsPerMessage(
-  metadata?: Record<string, any> | null,
+  metadata?: Record<string, unknown> | null,
 ): number | undefined {
+  const strategy = metadata?.strategyConfig;
+  const plugin = metadata?.pluginConfig;
   const configuredLimit =
-    (metadata?.strategyConfig as { maxCharsPerMessage?: unknown } | undefined)
-      ?.maxCharsPerMessage ??
-    (metadata?.pluginConfig as { maxCharsPerMessage?: unknown } | undefined)?.maxCharsPerMessage;
+    (isRecord(strategy) ? strategy.maxCharsPerMessage : undefined) ??
+    (isRecord(plugin) ? plugin.maxCharsPerMessage : undefined);
 
   return isPositiveInteger(configuredLimit) ? configuredLimit : undefined;
 }
 
 /** Smallest configured cap. Missing and invalid values are ignored. */
-export function tightestMaxCharsPerMessage(
-  ...limits: Array<number | undefined>
-): number | undefined {
+export function tightestMaxCharsPerMessage(...limits: unknown[]): number | undefined {
   let tightest: number | undefined;
   for (const limit of limits) {
     if (!isPositiveInteger(limit)) {
@@ -171,13 +170,17 @@ export function getGeneratedPromptOverLimit(
   };
 }
 
-export function throwIfTargetPromptExceedsMaxChars(prompt: string, limit?: number): void {
+export function getTargetPromptLengthError(prompt: string, limit?: number): string | undefined {
   const violation = getPromptLengthViolation(prompt, limit);
-  if (!violation) {
-    return;
+  if (violation) {
+    return `Target prompt message at ${violation.path} exceeds maxCharsPerMessage=${violation.limit}: ${violation.length} characters.`;
   }
+  return undefined;
+}
 
-  throw new Error(
-    `Target prompt message at ${violation.path} exceeds maxCharsPerMessage=${violation.limit}: ${violation.length} characters.`,
-  );
+export function throwIfTargetPromptExceedsMaxChars(prompt: string, limit?: number): void {
+  const error = getTargetPromptLengthError(prompt, limit);
+  if (error) {
+    throw new Error(error);
+  }
 }
