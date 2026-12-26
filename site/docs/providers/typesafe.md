@@ -7,8 +7,9 @@ keywords: [typesafe, jev, system one, llm-rubric, classifier, grader, promptfoo 
 
 # TypeSafe
 
-[TypeSafe](https://typesafe.ai)'s Jev is a "System One" model. It doesn't generate text: you send it a `state` and typed questions, and it returns probabilities ([API reference](https://docs.typesafe.ai/api)). There are three question types:
+[TypeSafe](https://typesafe.ai)'s Jev is a "System One" model. It doesn't generate text: you send it a `state` and typed questions, and it returns probabilities ([API reference](https://docs.typesafe.ai/api)). Jev supports the following questions.
 
+- **[Box](https://docs.typesafe.ai/primitives/box)** returns normalized edges and confidence for an object in an image (Jev 1.14 and later).
 - **Noul**: a yes/no question. Returns the probability that the answer is yes.
 - **Score**: a rubric of ordered levels. Returns a probability-weighted position along the levels.
 - **Choice**: one option from a set. Returns a probability for each option.
@@ -37,7 +38,7 @@ typesafe:<model>
 ```
 
 - `typesafe:jev-latest`: the latest stable Jev release
-- `typesafe:jev-1.13.0`: a pinned version
+- Pin `typesafe:jev-1.16.0`, `typesafe:jev-1.14.0` or `typesafe:jev-1.13.0` for reproducible evaluations.
 
 `jev-latest` is an alias that moves when TypeSafe ships a release, so scores can change without a config change. Pin a version when you tune a `threshold` against it. The version that answered is recorded in `metadata.typesafe.model`. See TypeSafe's [models page](https://docs.typesafe.ai/models) for current versions, pricing, and limits.
 
@@ -196,14 +197,32 @@ Rubrics, `levels`, `instructions`, and label descriptions can be strings, object
 
 Responses are cached like those of other providers; use `--no-cache` to force fresh calls. Promptfoo backs off and retries `429 Too Many Requests` and `529 Overloaded` responses, honoring `Retry-After`.
 
-When Jev is the provider under test, Promptfoo estimates `jev-1.13.0` costs from input usage and [TypeSafe's published pricing](https://docs.typesafe.ai/models).
+Promptfoo estimates costs from the version in the response and [TypeSafe's input rates](https://docs.typesafe.ai/models), including the Jev 1.16 discount through December 31, 2026 UTC and the 10% US endpoint surcharge.
+
+### Locate objects in an image
+
+For an experimental [image request](https://docs.typesafe.ai/images), supply a PNG or JPEG as raw base64. Use a unique asset key in your prompt or question. Replace the placeholder below with your encoded image.
+
+```yaml
+providers:
+  - id: typesafe:jev-1.16.0
+    config:
+      assets:
+        kitchen-9fc2: { type: image, format: jpg, data_base64: REPLACE_WITH_BASE64 }
+      questions:
+        mug: { type: box, instructions: Find the mug in the photo }
+prompts:
+  - '{"photo":"kitchen-9fc2"}'
+```
+
+Box questions require an image asset. Promptfoo adds TypeSafe's image opt-in header for asset requests. Read `output.mug.box` for the edges of the bounding rectangle, measured as fractions of the image width and height. Jev returns a box even when the object is absent. If presence is uncertain, add a Noul question to check it before using the coordinates. Use non-sensitive images since the configuration can be saved with eval results.
 
 ## Limitations
 
 - As a grader, Jev supports only `llm-rubric` and `classifier`. Other model-graded assertions, such as `factuality`, `g-eval`, and the RAG metrics, send a text-generation prompt that Jev can't answer.
 - `llm-rubric` reads the rubric and output directly. It ignores text in `rubricPrompt`.
 - Each assertion is a separate request. To ask several questions in one request, use [`questions`](#test-your-own-questions).
-- Jev accepts text only: strings, JSON objects, and arrays. Media attachments in the evaluated output or in `rubricPrompt` return an unsupported-media error during `llm-rubric` grading. A request can hold 64k tokens, with 32k for the state plus the longest question.
+- Grading and classification are text-only. Media attachments in the evaluated output or in `rubricPrompt` return an unsupported-media error during `llm-rubric` grading. A request can hold 64k tokens, with 32k for the state plus the longest question.
 - Jev 1.13 is unreliable at arithmetic, counting, and date comparisons, and its Score values aren't calibrated for interpolating between levels. See TypeSafe's [known limitations](https://docs.typesafe.ai/model-jaggedness/jev-1.13), and check grading quality on representative outputs before relying on a threshold.
 - Output text that claims to satisfy the rubric can raise the score. Don't use Jev as the only grader for red team or other adversarial outputs.
 

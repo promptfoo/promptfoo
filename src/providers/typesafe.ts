@@ -1,6 +1,6 @@
 /**
  * TypeSafe provider for Jev, a "System One" model. Jev does not generate text: it answers
- * typed questions (Noul, Score, Choice) about a `state` with calibrated probabilities.
+ * typed questions (Noul, Score, Choice, Box) about a `state`.
  *
  * - As an `llm-rubric` grader, the rubric is asked about the graded output as a yes/no
  *   Noul question, or as a Score question when `levels` is configured.
@@ -43,14 +43,22 @@ const DEFAULT_RETRY_AFTER_MS = 2000;
 // receive Jev's answers.
 const UNSUPPORTED_GRADER_LABELS = ['agent-rubric', 'trajectory:goal-success'];
 // https://docs.typesafe.ai/models: priced per input token; output tokens are free.
-const INPUT_COST_PER_TOKEN: Record<string, number> = {
-  'jev-1.13.0': 0.042 / 1_000_000,
-};
+function inputCostPerToken(model: string, baseUrl: string, responseDate?: string) {
+  if (!['jev-1.13.0', 'jev-1.14.0', 'jev-1.16.0'].includes(model)) {
+    return undefined;
+  }
+  // A cached response may predate the end of the introductory rate.
+  const date = Date.parse(responseDate ?? '') || Date.now();
+  const discounted = model === 'jev-1.16.0' && date < Date.UTC(2027, 0, 1);
+  const regional = new URL(baseUrl).hostname === 'api.us.typesafe.ai';
+  return ((discounted ? 0.021 : 0.042) * (regional ? 1.1 : 1)) / 1_000_000;
+}
 
 /** Jev accepts a string, a JSON object, or an array wherever it takes content. */
 type TypeSafeEntry = string | Record<string, unknown> | unknown[];
 
 type TypeSafeQuestion =
+  | { type: 'box'; instructions: TypeSafeEntry }
   | {
       type: 'noul';
       instructions: TypeSafeEntry;
@@ -69,6 +77,8 @@ export interface TypeSafeConfig extends DecisionGradingConfig<TypeSafeEntry, Typ
   apiBaseUrl?: string;
   /** Regular provider: the questions to ask about each prompt, keyed by an id you choose. */
   questions?: Record<string, TypeSafeQuestion>;
+  /** Images referenced in the state or questions. Only sent by the regular provider. */
+  assets?: Record<string, { type: 'image'; format: 'jpg' | 'jpeg' | 'png'; data_base64: string }>;
 }
 
 interface TypeSafeResponseBody {
@@ -257,13 +267,19 @@ export class TypeSafeProvider implements ApiProvider {
       };
     }
 
-    const { questions } = config;
+    const { questions, assets } = config;
     if (!isPlainObject(questions) || Object.keys(questions).length === 0) {
       return {
         error: `TypeSafe provider ${this.id()} needs \`questions\` in its config to answer prompts. To grade with Jev instead, use it as the provider for \`llm-rubric\` or \`classifier\` assertions.`,
       };
     }
-    const result = await this.ask(toEntry(prompt), questions, bustCache, abortSignal);
+    if (
+      !Object.keys(assets ?? {}).length &&
+      Object.values(questions).some((q) => q?.type === 'box')
+    ) {
+      return { error: 'TypeSafe Box questions require an image in `assets`.' };
+    }
+    const result = await this.ask(toEntry(prompt), questions, bustCache, abortSignal, assets);
     if ('error' in result) {
       return result;
     }
@@ -289,7 +305,7 @@ export class TypeSafeProvider implements ApiProvider {
     if (!isPlainObject(probabilities) || !Object.values(probabilities).every(isFiniteNumber)) {
       return result.malformed();
     }
-    return { classification: probabilities as Record<string, number> };
+    return { ...result.response, classification: probabilities as Record<string, number> };
   }
 
   private async grade(
@@ -347,6 +363,7 @@ export class TypeSafeProvider implements ApiProvider {
     questions: Record<string, TypeSafeQuestion>,
     bustCache?: boolean,
     abortSignal?: AbortSignal,
+    assets?: TypeSafeConfig['assets'],
   ): Promise<TypeSafeResult> {
     const apiKey = this.getApiKey();
     if (!apiKey) {
@@ -361,18 +378,20 @@ export class TypeSafeProvider implements ApiProvider {
       questions: Object.keys(questions),
     });
 
+    const baseUrl = (this.config.apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
     let fetched;
     try {
       // Read text so an error page or empty body still reports its HTTP status.
       fetched = await fetchWithCache<string>(
-        `${this.config.apiBaseUrl || DEFAULT_API_BASE_URL}/v1/systemone`,
+        `${baseUrl}/v1/systemone`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            ...(assets && { 'TypeSafe-Danger-Zone-Images': 'true' }),
             Authorization: `Bearer ${apiKey}`,
           },
-          body: JSON.stringify({ state, model: this.modelName, questions }),
+          body: JSON.stringify({ state, model: this.modelName, questions, assets }),
           ...(abortSignal ? { signal: abortSignal } : {}),
         },
         getRequestTimeoutMs(),
@@ -435,7 +454,7 @@ export class TypeSafeProvider implements ApiProvider {
 
     const { input_tokens: prompt = 0, output_tokens: completion = 0 } = body.usage ?? {};
     const total = prompt + completion;
-    const inputCost = INPUT_COST_PER_TOKEN[body.model ?? this.modelName];
+    const inputCost = inputCostPerToken(body.model ?? this.modelName, baseUrl, headers.date);
     return {
       answers,
       malformed,
