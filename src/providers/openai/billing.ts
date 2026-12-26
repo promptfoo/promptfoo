@@ -1646,6 +1646,13 @@ export function calculateOpenAIUsageCost(
       ? 0
       : usage.totalInputTokens * (inputRate ?? 0) + usage.totalOutputTokens * (outputRate ?? 0);
   }
+  if (
+    modelName === 'chat-latest' &&
+    options.serviceTier != null &&
+    !['default', 'standard', 'auto'].includes(options.serviceTier)
+  ) {
+    return options.cachedResponse ? 0 : calculateCustomUsageCost(usage, config, false);
+  }
   const tier = normalizeServiceTier(options.serviceTier);
   const inputOverride = config.inputCost ?? config.cost;
   // Healthcare lists Standard and Fast prices, but only Standard has cache-write rates.

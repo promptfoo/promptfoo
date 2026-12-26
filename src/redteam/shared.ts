@@ -8,14 +8,12 @@ import * as yaml from 'js-yaml';
 import logger, { clearLogCallbackIfOwned, setLogCallback, setLogLevel } from '../logger';
 import { doEval } from '../node/doEval';
 import { isCliEventSource } from '../types/eventSource';
-import { checkRemoteHealth } from '../util/apiHealth';
 import { loadDefaultConfig } from '../util/config/default';
 import { ConfigResolutionError } from '../util/config/load';
 import { formatDuration } from '../util/formatDuration';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { initVerboseToggle } from '../util/verboseToggle';
 import { doGenerateRedteam } from './commands/generate';
-import { getRemoteHealthUrl } from './remoteGeneration';
 import { PartialGenerationError } from './types';
 
 import type Eval from '../models/eval';
@@ -58,26 +56,6 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     } else {
       const configDir = path.dirname(configPath);
       redteamPath = path.join(configDir, 'redteam.yaml');
-    }
-
-    // Check API health before proceeding
-    try {
-      const healthUrl = getRemoteHealthUrl();
-      if (healthUrl) {
-        logger.debug(`Checking Promptfoo API health at ${healthUrl}...`);
-        const healthResult = await checkRemoteHealth(healthUrl);
-        if (healthResult.status !== 'OK') {
-          throw new Error(
-            `Unable to proceed with redteam: ${healthResult.message}\n` +
-              'Please check your API configuration or try again later.',
-          );
-        }
-        logger.debug('API health check passed');
-      }
-    } catch (error) {
-      logger.warn(
-        `API health check failed with error: ${error}.\nPlease check your API configuration or try again later.`,
-      );
     }
 
     if (options.liveRedteamConfig) {
