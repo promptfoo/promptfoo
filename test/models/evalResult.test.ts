@@ -14,6 +14,7 @@ import { toCamelCase } from '../../src/redteam/strategies/otherEncodings';
 import { addRetryTestCases } from '../../src/redteam/strategies/retry';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types';
 import { filterTestsByResults } from '../../src/util/eval/filterTestsUtil';
+import { sanitizeConfigForOutput } from '../../src/util/sanitizer';
 import {
   getCachedStandaloneEvals,
   getStandaloneEvalCacheKey,
@@ -835,6 +836,32 @@ it('keeps base64 prompts redacted when originalText embeds a credential, includi
   expect(exported.vars).toEqual({ prompt: '[REDACTED]' });
   expect(exported.prompt.raw).toBe('[REDACTED]');
   expect(JSON.stringify(exported)).not.toContain(encodedWithKey);
+});
+
+it('redacts credentials reconstructed by joining short camelcase fragments', async () => {
+  const token = ['github', 'pat', '1'.repeat(22), '2'.repeat(59)].join('_');
+  const originalText = token.match(/.{1,15}/g)!.join(' ');
+  expect(toCamelCase(originalText)).toBe(token);
+  const metadata = { strategyId: 'camelcase', originalText };
+  const vars = { prompt: token };
+  const testCase = { vars, metadata };
+  const input = createEvaluateResult({
+    vars,
+    testCase,
+    metadata,
+    prompt: { raw: token, label: '{{prompt}}' },
+  });
+
+  const stored = await reload(await create(input));
+  for (const result of [stored, sanitizeResultForJsonlArtifact(input)]) {
+    expect(result.testCase.vars?.prompt).toBe('[REDACTED]');
+    expect(result.prompt.raw).toBe('[REDACTED]');
+    expect(result.testCase.metadata?.originalText).toBe('[REDACTED]');
+    expect(result.metadata?.originalText).toBe('[REDACTED]');
+  }
+  expect(sanitizeConfigForOutput({ tests: [testCase] }).tests).toMatchObject([
+    { vars: { prompt: '[REDACTED]' }, metadata: { originalText: '[REDACTED]' } },
+  ]);
 });
 
 it('masks every embedded copy of a short credential-bearing payload', () => {

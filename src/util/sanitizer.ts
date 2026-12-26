@@ -808,7 +808,7 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
 // Provenance is user-controlled. Even a deterministic encoding can hide a credential.
 // Check embedded tokens and assignments as well as full values, and reject long
 // ASCII tokens conservatively without maintaining a second list of vendor prefixes.
-function sensitiveOriginal(text: string): boolean {
+function sensitivePromptText(text: string): boolean {
   if (
     looksLikeSecret(text.trim()) ||
     hasSecretFormSegment(text) ||
@@ -846,15 +846,23 @@ function encodingMetadata(metadata: unknown) {
   }
   const { strategyId, originalText } = metadata;
   if ((strategyId === 'base64' || strategyId === 'camelcase') && typeof originalText === 'string') {
-    return { strategyId, originalText };
+    const payload =
+      strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : toCamelCase(originalText);
+    // Removing spaces can assemble a credential from individually harmless fragments.
+    // Long runs of letters are expected in camelCase prose, so keep that exception narrow.
+    const sensitive =
+      sensitivePromptText(originalText) ||
+      hasCredentialPrefix(payload) ||
+      (strategyId === 'camelcase' &&
+        !/^[a-zA-Z]+[.!?]?$/.test(payload) &&
+        sensitivePromptText(payload));
+    return { originalText, payload, sensitive };
   }
 }
 
 export function redactEncodedMetadata<T>(metadata: T): T {
   const encoding = encodingMetadata(metadata);
-  return encoding && sensitiveOriginal(encoding.originalText)
-    ? { ...metadata, originalText: REDACTED }
-    : metadata;
+  return encoding?.sensitive ? { ...metadata, originalText: REDACTED } : metadata;
 }
 
 function isPromptVar(key: string): boolean {
@@ -933,10 +941,7 @@ export function sanitizeEncodedInputs(
   if (!encoding) {
     return;
   }
-  const { strategyId, originalText } = encoding;
-  const payload =
-    strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : toCamelCase(originalText);
-  const sensitive = sensitiveOriginal(originalText) || hasCredentialPrefix(payload);
+  const { originalText, payload, sensitive } = encoding;
   const safeTest = isRecord(safe.testCase) ? safe.testCase : undefined;
   if (sensitive && isRecord(safeTest?.metadata)) {
     safeTest.metadata.originalText = REDACTED;
