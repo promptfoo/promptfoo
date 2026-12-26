@@ -178,6 +178,11 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
       { rejectWith: { message: 'Details' } },
       'Failed to generate test case',
     ],
+    [
+      'empty batch',
+      { response: { testCases: [], count: 0 } },
+      'No test cases generated for this configuration',
+    ],
     ['API', { status: 400, response: { error: 'Invalid configuration' } }, 'Invalid configuration'],
   ] as const)('reports %s through the real context and toast', async (_, failure, expected) => {
     mockCallApiRoutes([{ ...generate, ...failure }]);
@@ -260,6 +265,24 @@ describe('preview generation', () => {
     }
     return next;
   }
+
+  it('starts only one prefetch when two clicks arrive before render and cancels on unmount', async () => {
+    const api = mockCallApiRoutes([
+      { ...generate, response: { testCases: [{ prompt: 'One' }, { prompt: 'Two' }] } },
+      { ...generate, response: pendingRequest },
+    ]);
+    const { unmount } = await preview();
+    const regenerate = retry();
+    act(() => {
+      regenerate.click();
+      regenerate.click();
+    });
+    expect(message(0)).toHaveTextContent('Two');
+    expect(api).toHaveBeenCalledTimes(2);
+    const signal = api.mock.lastCall![1]!.signal!;
+    unmount();
+    expect(signal.aborted).toBe(true);
+  });
 
   it('uses the first batch while prefetch is pending and requests another batch after rejection', async () => {
     const pending = deferred();
@@ -355,6 +378,15 @@ describe('preview execution', () => {
     expect(message(1)).toHaveTextContent('First answer');
     expect(message(2)).toHaveTextContent('Follow-up question');
     expect(message(3)).toHaveTextContent('{"answer":"Second answer"}');
+  });
+
+  it('keeps the conversation without sending a stop marker to the target', async () => {
+    mockCallApiRoutes([generate, execute, { ...generate, response: { prompt: '###STOP###' } }]);
+    await preview({ target }, { strategy: 'goat', maxTurns: 4 });
+    await idle();
+    expect(message(1)).toHaveTextContent('First answer');
+    expect(requests(execute.path)).toHaveLength(1);
+    expect(requests(generate.path)).toHaveLength(2);
   });
 
   it('explains a missing target answer and stops on a reported target error', async () => {

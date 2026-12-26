@@ -382,6 +382,22 @@ describe('validation during run preparation', () => {
     expect(jobStore().jobId).toBeNull();
   }
 
+  it('does not start polling when the server rejects the evaluation', async () => {
+    mockCallApiRoutes([
+      noJob,
+      verified,
+      noJob,
+      { ...run, status: 400, response: { error: 'Invalid plugin' } },
+    ]);
+    render(review());
+    await userEvent.setup().click(button('Run Now'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining('Invalid plugin'), 'error'),
+    );
+    expect(jobStore().jobId).toBeNull();
+    expect(button('Run Now')).toBeEnabled();
+  });
+
   it('explains why imported non-object target config blocks execution', async () => {
     loadConfig({
       target: { id: 'openinterpreter', config: null as unknown as Config['target']['config'] },
