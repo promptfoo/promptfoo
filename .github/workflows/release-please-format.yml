@@ -33,7 +33,7 @@ jobs:
       # PR-controlled .nvmrc — the install below happens before checkout.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 'lts/*'
+          node-version: '24.24.0'
 
       # Isolated install before checkout so a PR-controlled .npmrc cannot
       # redirect the registry or inject a package.
