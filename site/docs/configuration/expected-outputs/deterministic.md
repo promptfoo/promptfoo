@@ -299,7 +299,7 @@ See [`is-sql`](#is-sql) for advanced usage, including specific database types an
 
 ### Cost
 
-The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. Missing, negative, or non-finite costs or thresholds produce an error for both `cost` and `not-cost`.
+The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. For pass/fail checks, both `cost` and `not-cost` require a finite, non-negative cost and threshold. A missing or invalid value produces an error.
 
 This requires the provider to return cost information; an unknown cost cannot be checked. Use `--no-cache` when comparing fresh inference costs, because response-cache cost reporting depends on the provider.
 
@@ -310,7 +310,7 @@ providers:
   - openai:gpt-5-mini
   - openai:gpt-5
 assert:
-  # Pass if the LLM call costs less than $0.001
+  # Pass if the LLM call costs at most $0.001
   - type: cost
     threshold: 0.001
 ```
