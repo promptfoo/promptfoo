@@ -79,7 +79,7 @@ Each config schema also exports a matching `*InputJsonSchema` for JSON Schema co
 
 ## Models
 
-On OpenAI's API, `openai:<model>` defaults to Responses for text generation, including GPT-4o, GPT-4.1, GPT-5.5, and GPT-6 models. To choose the API explicitly, use `openai:responses:<model>` or `openai:chat:<model>`. See [migrating older configurations](#migrating-older-configurations) for Chat-specific settings and output formats.
+On OpenAI's API, `openai:<model>` defaults to Responses for text generation. To choose the API explicitly, use `openai:responses:<model>` or `openai:chat:<model>`. See [migrating older configurations](#migrating-older-configurations) for Chat-specific settings and output formats.
 
 `openai:chat:chat-latest` and `openai:responses:chat-latest` use [OpenAI's current ChatGPT Instant alias](https://developers.openai.com/api/docs/models/chat-latest). Its underlying snapshot can change; use a dated model for stable eval baselines.
 
@@ -1232,7 +1232,7 @@ To continue a stored response, set `previous_response_id` to its ID. To append t
 
 Promptfoo rejects retired model IDs on OpenAI's API. See [OpenAI's deprecation schedule](https://developers.openai.com/api/docs/deprecations) for shutdown dates and recommended replacements.
 
-On January 14, 2027, OpenAI retires `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini` and their listed snapshots. Try `openai:gpt-6-luna`. On Chat Completions, set `reasoning_effort: none` for function tools. Recheck token budgets and grading thresholds. For `gpt-image-2`, scheduled to retire February 10, try `openai:image:gpt-image-2.6-flare`.
+On January 14, 2027, OpenAI retires `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini` and their listed snapshots. Try `openai:gpt-6-luna`. On Chat Completions, set `reasoning_effort: none` for function tools. Recheck token budgets and grading thresholds. For `gpt-image-2`, scheduled to retire February 10, 2027, try `openai:image:gpt-image-2.6-flare`.
 
 OpenAI retired the following text models and their dated snapshots on December 11, 2026.
 
