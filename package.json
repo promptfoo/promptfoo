@@ -210,7 +210,7 @@
     "@ibm-cloud/watsonx-ai": "^1.7.17",
     "@langfuse/client": "^6.1.0",
     "@openai/agents": "^0.23.2",
-    "@openai/codex-sdk": "^0.177.4",
+    "@openai/codex-sdk": "^0.178.0",
     "@openai/codex-security": "^0.13.0",
     "@opencode-ai/sdk": "^1.19.6",
     "@slack/web-api": "^8.7.0",
