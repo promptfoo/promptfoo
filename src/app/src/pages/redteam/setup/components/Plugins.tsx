@@ -105,7 +105,7 @@ const DESCRIPTIONS_BY_TAB: Record<string, React.ReactNode> = {
 };
 
 export default function Plugins({ onNext, onBack }: PluginsProps) {
-  const { config, updateConfig } = useRedTeamConfig();
+  const { config, updatePlugins, updateConfig } = useRedTeamConfig();
   const { plugins: recentlyUsedPlugins, addPlugin } = useRecentlyUsedPlugins();
   const { recordEvent } = useTelemetry();
   const {
@@ -151,13 +151,13 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const saveRegularPlugins = useCallback(
     (regular: Config['plugins']) => {
-      updateConfig('plugins', [
-        ...regular,
-        ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'policy'),
-        ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'intent'),
-      ]);
+      const included = new Set(regular.map(pluginId));
+      const custom = config.plugins.filter(
+        (p) => typeof p === 'object' && !isRegularPlugin(p.id) && !included.has(p.id),
+      );
+      updatePlugins([...regular, ...custom]);
     },
-    [config.plugins, updateConfig],
+    [config.plugins, updatePlugins],
   );
 
   const handlePluginToggle = useCallback(
