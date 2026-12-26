@@ -98,26 +98,10 @@ export function getCloudBearerToken(url: string | URL | Request): string | undef
   return token ? `Bearer ${token}` : undefined;
 }
 
-function isPromptfooCloudTaskUrl(url: string | URL | Request): boolean {
-  if (!isPromptfooCloudApiHost(url)) {
-    return false;
-  }
-
-  try {
-    const targetUrl = new URL(getRequestUrlString(url));
-    const pathname = targetUrl.pathname.replace(/\/+$/, '');
-    return pathname.endsWith('/api/v1/task') || pathname.endsWith('/api/v1/task/harmful');
-  } catch {
-    return false;
-  }
-}
-
-/** Returns the persisted CLI team for authenticated Cloud task requests. */
-export function getCloudTaskTeamId(url: string | URL | Request): string | undefined {
-  if (!isPromptfooCloudTaskUrl(url)) {
-    return undefined;
-  }
-  if (!getCloudBearerToken(url)) {
+/** Only used after getCloudBearerToken has verified the origin and saved credential. */
+function getCloudTaskTeamId(url: string | URL | Request): string | undefined {
+  const pathname = new URL(getRequestUrlString(url)).pathname.replace(/\/+$/, '');
+  if (!pathname.endsWith('/api/v1/task') && !pathname.endsWith('/api/v1/task/harmful')) {
     return undefined;
   }
 
@@ -156,6 +140,28 @@ function setHeader(headers: HeadersInit | undefined, name: string, value: string
     return merged;
   }
   return { ...(headers ?? {}), [name]: value };
+}
+
+/**
+ * Share Cloud header selection between dispatch and cache identity. Report the
+ * credential header even for caller overrides, which also need fingerprinting.
+ */
+export function applyCloudHeaderDefaults(
+  url: string | URL | Request,
+  setIfMissing: (name: string, value: string) => void,
+): string | undefined {
+  const cloudAuth = getCloudBearerToken(url);
+  if (!cloudAuth) {
+    return undefined;
+  }
+
+  const authHeaderName = getCloudAuthHeaderName();
+  setIfMissing(authHeaderName, cloudAuth);
+  const teamId = getCloudTaskTeamId(url);
+  if (teamId) {
+    setIfMissing(PROMPTFOO_TEAM_ID_HEADER, teamId);
+  }
+  return authHeaderName;
 }
 
 function usesCustomCloudAuth(
@@ -242,20 +248,12 @@ export async function monkeyPatchFetch(
   // Inject only at the configured Cloud origin and preserve caller-supplied credentials.
   // Validation/rotation opts out because the candidate token/header may differ from the saved one.
   if (!options?.skipCloudAuthInjection) {
-    const cloudAuth = getCloudBearerToken(url);
-    if (cloudAuth) {
-      const cloudAuthHeaderName = getCloudAuthHeaderName();
-      const effectiveHeaders = getEffectiveHeaders(url, opts.headers);
-      if (!hasHeader(effectiveHeaders, cloudAuthHeaderName)) {
-        opts.headers = setHeader(effectiveHeaders, cloudAuthHeaderName, cloudAuth);
+    applyCloudHeaderDefaults(url, (name, value) => {
+      const effective = getEffectiveHeaders(url, opts.headers);
+      if (!hasHeader(effective, name)) {
+        opts.headers = setHeader(effective, name, value);
       }
-    }
-
-    const cloudTaskTeamId = getCloudTaskTeamId(url);
-    const headersWithAuth = getEffectiveHeaders(url, opts.headers);
-    if (cloudTaskTeamId && !hasHeader(headersWithAuth, PROMPTFOO_TEAM_ID_HEADER)) {
-      opts.headers = setHeader(headersWithAuth, PROMPTFOO_TEAM_ID_HEADER, cloudTaskTeamId);
-    }
+    });
   }
   if (
     restrictRedirects ||

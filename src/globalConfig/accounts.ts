@@ -15,9 +15,7 @@ import {
 } from '../types/email';
 import { fetchWithTimeout } from '../util/fetch/index';
 import { cloudConfig } from './cloud';
-import { readGlobalConfig, writeGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
-
-import type { GlobalConfig } from '../configTypes';
+import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
 
 const CI_PLACEHOLDER_EMAIL = 'ci-placeholder@promptfoo.dev';
 
@@ -61,15 +59,8 @@ export function getUserAuthInfo(): UserAuthInfo {
 }
 
 export function getUserId(): string {
-  let globalConfig = readGlobalConfig();
-  if (!globalConfig?.id) {
-    const newId = crypto.randomUUID();
-    globalConfig = { ...globalConfig, id: newId };
-    writeGlobalConfig(globalConfig);
-    return newId;
-  }
-
-  return globalConfig.id;
+  // readGlobalConfig creates and persists the ID if it is missing.
+  return readGlobalConfig().id!;
 }
 
 export function getUserEmail(): string | null {
@@ -81,16 +72,14 @@ export function setUserEmail(email: string) {
   const globalConfig = readGlobalConfig();
   const account = globalConfig?.account ?? {};
   account.email = email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function clearUserEmail() {
   const globalConfig = readGlobalConfig();
   const account = globalConfig?.account ?? {};
   delete account.email;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function getUserEmailNeedsValidation(): boolean {
@@ -102,8 +91,7 @@ export function setUserEmailNeedsValidation(needsValidation: boolean) {
   const globalConfig = readGlobalConfig();
   const account = globalConfig?.account ?? {};
   account.emailNeedsValidation = needsValidation;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function getUserEmailValidated(): boolean {
@@ -115,14 +103,13 @@ export function setUserEmailValidated(validated: boolean) {
   const globalConfig = readGlobalConfig();
   const account = globalConfig?.account ?? {};
   account.emailValidated = validated;
-  const config: Partial<GlobalConfig> = { account };
-  writeGlobalConfigPartial(config);
+  writeGlobalConfigPartial({ account });
 }
 
 export function getAuthor(override?: string | null): string | null {
-  const userEmail = getUserEmail();
+  const { email: userEmail, isLoggedIntoCloud } = getUserAuthInfo();
   const envAuthor = getEnvString('PROMPTFOO_AUTHOR');
-  if (isLoggedIntoCloud() && userEmail) {
+  if (isLoggedIntoCloud && userEmail) {
     if (override && override !== userEmail) {
       // Don't log the full emails — the rest of the codebase treats them as PII.
       logger.debug('[Author] Ignoring author override because cloud identity takes precedence');
@@ -143,8 +130,15 @@ export function isLoggedIntoCloud(): boolean {
  * Get the authentication method used for cloud access
  * @returns 'api-key' | 'email' | 'none'
  */
-export function getAuthMethod(): 'api-key' | 'email' | 'none' {
+export function getAuthMethod(): AuthMethod {
   return getUserAuthInfo().authMethod;
+}
+
+function isInvalidWorkEmail(status: UserEmailStatus): boolean {
+  return (
+    status === EmailValidationStatus.RISKY_EMAIL ||
+    status === EmailValidationStatus.DISPOSABLE_EMAIL
+  );
 }
 
 interface EmailStatusResult {
@@ -209,26 +203,13 @@ export async function checkEmailStatus(options?: {
     };
 
     if (options?.validate) {
-      const invalidStatuses: Set<EmailValidationStatus> = new Set([
-        EmailValidationStatus.RISKY_EMAIL,
-        EmailValidationStatus.DISPOSABLE_EMAIL,
-        EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED,
-      ]);
-      if (invalidStatuses.has(data.status)) {
-        if (data.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
-          setUserEmailValidated(false);
-          setUserEmailNeedsValidation(true);
-        }
-        // Tracking filtered emails via this telemetry endpoint for now to gauge sensitivity of validation
-        // We should take it out once we're happy with the sensitivity
-        if (
-          data.status === EmailValidationStatus.RISKY_EMAIL ||
-          data.status === EmailValidationStatus.DISPOSABLE_EMAIL
-        ) {
-          await telemetry.saveConsent(userEmail, {
-            source: 'filteredInvalidEmail',
-          });
-        }
+      if (data.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
+        setUserEmailValidated(false);
+        setUserEmailNeedsValidation(true);
+      } else if (isInvalidWorkEmail(data.status)) {
+        await telemetry.saveConsent(userEmail, {
+          source: 'filteredInvalidEmail',
+        });
       } else {
         setUserEmailValidated(true);
         // Track the validated email via telemetry
@@ -324,10 +305,7 @@ export async function checkEmailStatusAndMaybeExit(options?: {
   if (isCI()) {
     return EMAIL_OK_STATUS;
   }
-  if (
-    result.status === EmailValidationStatus.RISKY_EMAIL ||
-    result.status === EmailValidationStatus.DISPOSABLE_EMAIL
-  ) {
+  if (isInvalidWorkEmail(result.status)) {
     logger.error('Please use a valid work email.');
     setUserEmail('');
     return BAD_EMAIL_RESULT;

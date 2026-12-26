@@ -1,6 +1,8 @@
 import logger from '../logger';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
 
+import type { GlobalConfig } from '../configTypes';
+
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
 const CLOUD_HOSTNAMES = new Set([
@@ -70,26 +72,7 @@ interface CloudTokenValidation {
   hasActiveLicense?: boolean;
 }
 
-interface CloudConfigState {
-  appUrl: string;
-  apiHost?: string;
-  apiKey?: string;
-  authHeaderName?: string;
-  sharing?: boolean;
-  currentOrganizationId?: string;
-  currentTeamId?: string;
-  teams?: {
-    [organizationId: string]: {
-      currentTeamId?: string;
-      cache?: Array<{
-        id: string;
-        name: string;
-        slug: string;
-        lastFetched: string;
-      }>;
-    };
-  };
-}
+type CloudConfigState = NonNullable<GlobalConfig['cloud']> & { appUrl: string };
 
 export class CloudConfig {
   private configState: CloudConfigState | null = null;
