@@ -1,40 +1,12 @@
-class ErrorProneProvider {
-  constructor(options) {
-    this.providerId = options.id || 'error-prone-provider';
-    this.config = options.config || {};
-  }
-
+module.exports = class ErrorProneProvider {
   id() {
-    return this.providerId;
+    return 'error-prone-provider';
   }
 
   async callApi(prompt) {
-    console.log(`[ErrorProneProvider] Processing prompt: ${prompt}`);
-
-    // Throw error based on probability (50% chance)
-    if (Math.random() < 0.5) {
-      throw new Error('API request failed: Simulated error for testing retry logic');
+    if (prompt === 'Remote lookup' && process.env.DEMO_SERVICE_ONLINE !== '1') {
+      throw new Error('Simulated service outage');
     }
-
-    // Success cases - return a mock response
-    const responses = [
-      `Here's information about the topic you requested.`,
-      `This is a successful response for your query.`,
-      `I can help explain this concept clearly.`,
-      `This provider successfully processed your request.`,
-    ];
-
-    const randomResponse = responses[Math.floor(Math.random() * responses.length)];
-
-    return {
-      output: randomResponse,
-      tokenUsage: {
-        total: 50,
-        prompt: 20,
-        completion: 30,
-      },
-    };
+    return { output: prompt };
   }
-}
-
-module.exports = ErrorProneProvider;
+};

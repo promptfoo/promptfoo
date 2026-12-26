@@ -10,7 +10,7 @@ import concurrent.futures
 import logging
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from urllib.parse import quote
 
 from langchain_chroma import Chroma
@@ -96,25 +96,13 @@ def process_pdfs() -> List[Document]:
     all_chunks: List[Document] = []
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        # Submit all PDF processing tasks
-        future_to_pdf: Dict[
-            concurrent.futures.Future[Tuple[str, List[Document]]], str
-        ] = {
-            executor.submit(process_single_pdf, pdf_file): pdf_file
-            for pdf_file in PDF_FILES
-        }
-
-        # Process completed tasks with progress bar
-        with tqdm(total=len(PDF_FILES), desc="Processing PDFs") as pbar:
-            for future in concurrent.futures.as_completed(future_to_pdf):
-                pdf_file: str = future_to_pdf[future]
-                try:
-                    _, chunks = future.result()
-                    all_chunks.extend(chunks)
-                    pbar.update(1)
-                except Exception as e:
-                    logging.error(f"Failed to process {pdf_file}: {str(e)}")
-                    pbar.update(1)
+        documents = executor.map(process_single_pdf, PDF_FILES)
+        for filename, chunks in tqdm(
+            documents, total=len(PDF_FILES), desc="Processing PDFs"
+        ):
+            if not chunks:
+                raise RuntimeError(f"No text from {filename}. Vector store unchanged.")
+            all_chunks.extend(chunks)
 
     logging.info(f"Processed {len(all_chunks)} chunks from {len(PDF_FILES)} files")
     return all_chunks
@@ -145,7 +133,7 @@ def create_vector_store(chunks: List[Document], batch_size: int = 100) -> None:
 
     # Process remaining batches
     with tqdm(
-        total=len(chunks), initial=batch_size, desc="Embedding documents"
+        total=len(chunks), initial=len(current_batch), desc="Embedding documents"
     ) as pbar:
         for i in range(batch_size, len(chunks), batch_size):
             current_batch = chunks[i : i + batch_size]

@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 import requests
 from pypdf import PdfWriter
-from pypdf.errors import PdfReadError
 from pypdf.generic import (
     ArrayObject,
     DecodedStreamObject,
@@ -146,10 +145,8 @@ class PDFLoaderTest(unittest.TestCase):
         cls.thread.join(timeout=5)
         cls.proxy_environment.stop()
 
-    def test_page_text_and_metadata_keep_the_original_source_after_redirect(
-        self,
-    ) -> None:
-        url = self.base_url + "redirect.pdf"
+    def test_page_text_and_metadata_keep_the_source_url(self) -> None:
+        url = self.base_url + "report%20one.pdf"
         with patch("pdf_loader.requests.get", wraps=requests.get) as request:
             pages = load_pdf_pages(url)
         self.assertEqual(request.call_args.kwargs["timeout"], (10, 60))
@@ -176,15 +173,58 @@ class PDFLoaderTest(unittest.TestCase):
             )
 
     def test_download_requires_complete_success(self) -> None:
-        for filename, status in [("missing.pdf", 404), ("partial.pdf", 206)]:
+        for filename, status in [
+            ("missing.pdf", 404),
+            ("partial.pdf", 206),
+            ("redirect.pdf", 302),
+        ]:
             with (
                 self.subTest(filename=filename),
                 self.assertRaisesRegex(ValueError, str(status)),
             ):
                 load_pdf_pages(self.base_url + filename)
 
+    def test_declared_and_streamed_size_limits_before_parsing(self) -> None:
+        pdf = make_pdf()
+        size = len(pdf)
+        with (
+            patch("pdf_loader.MAX_PDF_BYTES", size),
+            patch("pdf_loader.requests.get") as get,
+        ):
+            response = get.return_value.__enter__.return_value
+            response.status_code = 200
+            response.headers = {}
+            response.iter_content.return_value = [pdf]
+            self.assertEqual(len(load_pdf_pages(self.base_url)), 3)
+
+            with patch("pdf_loader.PdfReader") as reader:
+                response.iter_content.reset_mock()
+                for length in ("invalid", str(size + 1)):
+                    response.headers = {"Content-Length": length}
+                    with self.assertRaisesRegex(ValueError, "Content-Length"):
+                        load_pdf_pages(self.base_url)
+                response.iter_content.assert_not_called()
+
+                response.headers = {}
+                response.iter_content.return_value = [pdf, b"x"]
+                with self.assertRaisesRegex(ValueError, "size limit"):
+                    load_pdf_pages(self.base_url)
+                reader.assert_not_called()
+
+    def test_missing_file_prevents_partial_ingestion(self) -> None:
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-key"}):
+            ingest = importlib.import_module("ingest")
+        with (
+            patch.object(ingest, "BASE_URL", self.base_url),
+            patch.object(ingest, "PDF_FILES", ["report one.pdf", "missing.pdf"]),
+            patch.object(ingest, "create_vector_store") as store,
+            self.assertRaisesRegex(RuntimeError, "missing.pdf"),
+        ):
+            ingest.main()
+        store.assert_not_called()
+
     def test_malformed_pdf_fails(self) -> None:
-        with self.assertRaises(PdfReadError):
+        with self.assertRaisesRegex(ValueError, "PDF signature"):
             load_pdf_pages(self.base_url + "invalid.pdf")
 
     def test_parser_security_regressions(self) -> None:

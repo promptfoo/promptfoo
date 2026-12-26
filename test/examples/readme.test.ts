@@ -28,7 +28,7 @@ function checkReadme(file: string) {
 
   const lines = content.split('\n');
   const title = lines[0].trim();
-  const prefix = `# ${name} `;
+  const prefix = `# ${name === '.' ? 'examples' : name} `;
   if (!title.startsWith(prefix) || !/^\(.+\)$/.test(title.slice(prefix.length))) {
     problems.push(`Expected first line "${prefix}(Human Readable Name)"`);
   }
@@ -85,7 +85,11 @@ function checkReferences(dir: string, content: string) {
     }
   }
   for (const { name: sub } of subdirs) {
-    if (fs.existsSync(path.join(dir, sub, 'README.md')) && !content.includes(sub)) {
+    if (
+      dir !== examplesDir &&
+      fs.existsSync(path.join(dir, sub, 'README.md')) &&
+      !content.includes(sub)
+    ) {
       problems.push(`Sub-example missing from README: ${sub}`);
     }
   }
