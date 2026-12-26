@@ -18,6 +18,37 @@ describe('Responses text format', () => {
     },
   );
 
+  it.each(['{{ schema }}', '{{ schema | dump | safe }}'])(
+    'keeps the inserted Responses schema literal for %s',
+    async (template) => {
+      const schema = {
+        type: 'object',
+        properties: {
+          answer: {
+            type: 'string',
+            description: 'Return {{literal}} exactly',
+            enum: ['{{literal}}'],
+          },
+        },
+      };
+      const provider = new OpenAiResponsesProvider('gpt-4.1', {
+        config: {
+          response_format: {
+            type: 'json_schema',
+            json_schema: { name: 'report', schema: template as unknown as typeof schema },
+          },
+        },
+      });
+      const { body } = await provider.getOpenAiBody('Return JSON', {
+        vars: { schema, literal: 'wrong' },
+        prompt: { raw: 'Return JSON', label: 'test' },
+      });
+      expect(body.text).toEqual({
+        format: { type: 'json_schema', name: 'report', schema, strict: true },
+      });
+    },
+  );
+
   const schema = { type: 'object', properties: { score: { type: 'number' } } };
   it.each([
     [{ schema }, 'response_schema'],
