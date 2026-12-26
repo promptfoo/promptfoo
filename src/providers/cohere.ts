@@ -7,6 +7,7 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import { HttpRateLimitError } from '../util/fetch/errors';
 import { resolveProviderApiKey } from './credentials';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
@@ -1090,6 +1091,30 @@ const audioTypes: Record<string, string> = {
   '.ogg': 'audio/ogg',
 };
 
+function transcriptionError(error: unknown): ProviderResponse {
+  if (error instanceof HttpRateLimitError) {
+    const retryAfterMs =
+      error.retryAfterMs ??
+      (error.resetAt === undefined ? undefined : Math.max(0, error.resetAt - Date.now()));
+    // Preserve scheduler recovery without exposing response bodies or arbitrary headers.
+    return {
+      error: `Cohere transcription failed (HTTP ${error.status}).`,
+      metadata: {
+        rateLimitKind: error.kind,
+        http: {
+          status: error.status,
+          statusText: 'Too Many Requests',
+          headers: retryAfterMs === undefined ? {} : { 'retry-after-ms': String(retryAfterMs) },
+        },
+      },
+    };
+  }
+  if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
+    return { error: 'Cohere transcription timed out.' };
+  }
+  return { error: 'Cohere transcription request failed.' };
+}
+
 export class CohereTranscriptionProvider implements ApiProvider {
   readonly config: CohereTranscriptionOptions;
   private readonly env?: EnvOverrides;
@@ -1222,10 +1247,7 @@ export class CohereTranscriptionProvider implements ApiProvider {
       return { output: text, metadata: { duration, language, words } };
     } catch (error) {
       throwIfAborted(signal);
-      if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
-        return { error: 'Cohere transcription timed out.' };
-      }
-      return { error: 'Cohere transcription request failed.' };
+      return transcriptionError(error);
     }
   }
 }
