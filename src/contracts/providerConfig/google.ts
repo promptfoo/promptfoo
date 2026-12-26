@@ -30,7 +30,7 @@ const Sampling = z.strictObject({
   topP: z.number().optional(),
   topK: z.number().optional(),
 });
-// Model support varies (XHIGH is Gemini 4 Hydrogen only); the Gemini API accepts either case.
+// Model support varies (XHIGH is available on Gemini 4 Hydrogen and Neon); the Gemini API accepts either case.
 const ThinkingLevel = z.enum([
   'MINIMAL',
   'LOW',
@@ -109,6 +109,8 @@ const OpenAiFunctionTool = z.strictObject({
     name: z.string(),
     description: z.string().optional(),
     parameters: JsonObject.optional(),
+    // Accepted for shared OpenAI tool lists; Gemini function declarations have no strict flag.
+    strict: z.boolean().nullable().optional(),
   }),
 });
 
@@ -214,6 +216,8 @@ export const GeminiSharedConfigInputSchema = Sampling.extend({
   mcp: McpClientConfigInputSchema.optional(),
   useAssistantRole: z.boolean().optional(),
   streaming: z.boolean().optional(),
+  store: z.boolean().optional(),
+  previousInteractionId: z.string().optional(),
 });
 
 export const GoogleAiStudioConfigInputSchema = GeminiSharedConfigInputSchema.extend({
@@ -239,7 +243,7 @@ export const VertexGeminiConfigInputSchema = GeminiSharedConfigInputSchema.exten
 });
 
 const Model =
-  'gemini-(?!(?:omni-flash-preview|decision-1|robotics-er-2-preview|3\\.5-live-translate-preview|3\\.5-transcribe-live)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-2\\.1$)[^:]+';
+  'gemini-(?!(?:omni-flash-preview|omni-1\\.2-flash|decision-1|robotics-er-2-preview|3\\.5-live-translate-preview|3\\.5-transcribe-live)$)(?!robotics-er-2-streaming-)(?![^:]*-image)(?!nano-banana-(?:2\\.1|3)$)[^:]+';
 const Options = z.strictObject({
   inputs: InputsInputSchema.optional(),
   label: z.string().optional(),
@@ -248,12 +252,16 @@ const Options = z.strictObject({
   delay: z.number().optional(),
   env: ProviderEnvOverridesSchema.catchall(z.string()).optional(),
 });
+// Live models use a separate WebSocket setup instead of GenerateContent options.
+const GenerateContentModel = `(?!gemini-(?:transcribe-live-1|4-live(?:-translate)?)$)${Model}`;
 export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   // These IDs route to Interactions here but stay on GenerateContent for Vertex.
   id: z
     .string()
     .regex(
-      new RegExp(`^(?:google|palm):(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe)$)${Model}$`),
+      new RegExp(
+        `^(?:google|palm):(?:chat:)?(?!gemini-(?:omni-1\\.1-flash|3\\.5-transcribe|transcribe-1)$)${GenerateContentModel}$`,
+      ),
     ),
   config: GoogleAiStudioConfigInputSchema.optional(),
 });
@@ -261,7 +269,11 @@ export const VertexGeminiProviderOptionsInputSchema = Options.extend({
   // Vertex routes the Omni 1.1 preview to Interactions; AI Studio keeps it on GenerateContent.
   id: z
     .string()
-    .regex(new RegExp(`^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)${Model}$`)),
+    .regex(
+      new RegExp(
+        `^vertex:(?:chat:)?(?!gemini-omni-1\\.1-flash-preview$)(?:${GenerateContentModel}|gemini-robotics-er-2-preview)$`,
+      ),
+    ),
   config: VertexGeminiConfigInputSchema.optional(),
 });
 export const GeminiProviderOptionsInputSchema = z.union([
