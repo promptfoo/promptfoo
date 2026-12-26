@@ -264,6 +264,7 @@ function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlug
       const policyId =
         metadata.policyId ?? getPolicyId(metadata.pluginConfig?.policy ?? metadata.policy);
       const language = getLanguageForTestCase(test);
+      const storedConfig: Record<string, unknown> = metadata.pluginConfig ?? {};
       const matches = results.filter(
         (row) =>
           row.generated > 0 &&
@@ -273,7 +274,7 @@ function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlug
           Object.entries(row.filters ?? {}).every(
             ([key, value]) =>
               ['policy', 'language', 'severity'].includes(key) ||
-              isDeepStrictEqual(value, metadata.pluginConfig?.[key]),
+              isDeepStrictEqual(value, storedConfig[key]),
           ),
       );
       if (matches.length === 1) {

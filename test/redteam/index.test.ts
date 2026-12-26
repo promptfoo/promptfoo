@@ -729,13 +729,14 @@ describe('strategy selection and results', () => {
     'only credits a HarmBench replay with the requested filters (%s)',
     async (category) => {
       pluginAction('harmbench').mockResolvedValue([row('fresh')]);
+      const pluginConfig = { language: 'en', categories: category && [category] };
       strategyAction('retry').mockResolvedValue([
         {
           ...row('previous'),
           metadata: {
             pluginId: 'harmbench',
             retry: true,
-            pluginConfig: { categories: category && [category] },
+            pluginConfig,
           },
         },
       ]);
