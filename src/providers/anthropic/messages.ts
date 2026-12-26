@@ -478,7 +478,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         signal?.throwIfAborted();
         // Keep the paused output rather than failing a row that already has a partial answer.
         logger.warn(
-          `Could not resume a paused Claude turn, so the output may be incomplete: ${err instanceof Error ? err.message : String(err)}`,
+          `Could not resume a paused Claude turn, so the output may be incomplete. If the continuation was accepted, it may already have been billed. ${err instanceof Error ? err.message : String(err)}`,
         );
         break;
       }

@@ -1448,6 +1448,27 @@ describe('AnthropicMessagesProvider', () => {
       expect(warnSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('warns about possible billing when an accepted continuation is interrupted', async () => {
+      const warn = vi.spyOn(logger, 'warn');
+      const interrupted = new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError('terminated'));
+        },
+      });
+      reply(
+        pausedTurn,
+        new Response(interrupted, { headers: { 'content-type': 'application/json' } }),
+      );
+
+      const partial = await createProvider().callApi('Research solar capacity');
+      expect(http).toHaveBeenCalledTimes(2);
+      expect(partial.error).toBeUndefined();
+      expect(partial.output).toContain('Searching for sources.');
+      expect(partial.finishReason).toBe('pause_turn');
+      expect(partial.tokenUsage?.total).toBe(1100);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('may already have been billed'));
+    });
+
     it.each([true, false])(
       'retains paused tool steps and retries on the next call (showThinking: %s)',
       async (showThinking) => {
