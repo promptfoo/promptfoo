@@ -364,7 +364,7 @@ it.each([
 });
 
 it.each([
-  ['openai:codex-sdk:gpt-6.2-sol', 'openai'],
+  ['openai:codex-sdk:gpt-6.2-sol', 'codex-sdk'],
   ['litellm:openai/gpt-6.2-sol', 'litellm'],
 ])('round-trips the model target %s through YAML import and Run Now', async (id, type) => {
   const user = await upload(id, { purpose: 'Answer questions' });
