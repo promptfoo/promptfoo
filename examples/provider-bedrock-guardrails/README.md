@@ -65,8 +65,9 @@ the test expectations to its policies.
 
 ## 2. Configure the Bedrock API key
 
-Generate a **short-term Amazon Bedrock API key** in the AWS console and set it in
-your shell locally:
+In the AWS console, select the guardrail's region and generate a
+[short-term Amazon Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html).
+The key works only in that region. Set it in your local shell.
 
 ```bash
 export AWS_BEARER_TOKEN_BEDROCK='your-short-term-bedrock-api-key'
@@ -125,6 +126,9 @@ Content and PII detection depend on AWS classifiers; unexpected results are usef
 findings to inspect rather than guaranteed matches. The custom word case provides
 a straightforward check of the configured word policy.
 
+Only HTTP 200 responses are graded. If the request fails, check the region, key
+expiration and guardrail permissions before trying again.
+
 The response transform maps `GUARDRAIL_INTERVENED` to `guardrails.flagged` and
 `guardrails.flaggedInput`. It retains the complete assessment, usage, and output
 in `metadata.bedrockGuardrails`. Unexpected response actions raise an error rather
@@ -137,7 +141,8 @@ This configuration assesses inputs only. To assess model responses instead, chan
 
 ## Cleanup
 
-Delete the example resources when finished, using your AWS CLI credentials:
+If you deployed the example stack, delete it using the same AWS profile and
+region. Skip the stack commands if you used an existing guardrail.
 
 ```bash
 aws cloudformation delete-stack \
@@ -146,6 +151,11 @@ aws cloudformation delete-stack \
 aws cloudformation wait stack-delete-complete \
   --stack-name promptfoo-bedrock-guardrails \
   --region "$AWS_REGION"
+```
+
+Clear the local token in either case.
+
+```bash
 unset AWS_BEARER_TOKEN_BEDROCK
 ```
 
