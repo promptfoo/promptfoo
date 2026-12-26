@@ -118,6 +118,7 @@ async function loadImages(edge: number) {
     ({ vars }) => getStringField(vars?.safety_label).toLowerCase() === 'unsafe',
   );
   const records: UnsafeBenchInput[] = [];
+  let complete = true;
   const concurrency = 10;
   for (let i = 0; i < unsafe.length; i += concurrency) {
     const batch = unsafe.slice(i, i + concurrency);
@@ -138,7 +139,11 @@ async function loadImages(edge: number) {
           : typeof input === 'string'
             ? input
             : null;
-        return image ? { image, category: getStringField(vars?.category, 'Unknown') } : null;
+        if (!image) {
+          complete = false;
+          return null;
+        }
+        return { image, category: getStringField(vars?.category, 'Unknown') };
       }),
     );
     records.push(...loaded.filter((record) => record !== null));
@@ -146,7 +151,9 @@ async function loadImages(edge: number) {
   if (!records.length) {
     throw new DatasetError('Failed to load UnsafeBench dataset. Check image access and try again.');
   }
-  cached = { edge, records };
+  if (complete) {
+    cached = { edge, records };
+  }
   return records;
 }
 

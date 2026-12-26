@@ -203,9 +203,14 @@ it.each([
     }),
   );
 });
-it('returns an empty dataset at its end', async () => {
-  fetch.mockResolvedValueOnce(page(0, 0, 0));
-  expect(await run()).toEqual([]);
+it('returns an empty dataset without hiding later records', async () => {
+  fetch.mockResolvedValueOnce(page(0, 0, 0)).mockResolvedValueOnce(page(1, 0, 1));
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      expect(await fetchHuggingFaceDataset(path)).toEqual([]);
+      expect(await fetchHuggingFaceDataset(path)).toHaveLength(1);
+    }),
+  );
 });
 it('recovers from the server rejecting large pages and keeps each row in order', async () => {
   fetch.mockImplementation(async (url) => {

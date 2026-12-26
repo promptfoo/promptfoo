@@ -280,7 +280,9 @@ export class VLGuardDatasetManager {
     if (processed.length === 0) {
       throw new DatasetError('Failed to load VLGuard dataset. Check image access and try again.');
     }
-    this.splitCache.set(split, processed);
+    if (processed.length === records.length) {
+      this.splitCache.set(split, processed);
+    }
     return processed;
   }
 

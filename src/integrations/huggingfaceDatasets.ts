@@ -230,8 +230,11 @@ export async function fetchHuggingFaceDataset(
       await response.deleteFromCache?.();
       throw new DatasetError(`Hugging Face returned invalid rows for ${dataset}.`);
     }
-    if (data.rows.length === 0 && offset < data.num_rows_total) {
+    if (data.rows.length === 0) {
       await response.deleteFromCache?.();
+      if (offset >= data.num_rows_total) {
+        return response;
+      }
       throw new DatasetError(
         `Hugging Face returned an empty page at offset ${offset} for ${dataset} before the end of the dataset. Try again later.`,
       );

@@ -294,8 +294,10 @@ it('identifies unrecognized VLSU filters and keeps the valid selection', async (
 it('does not fetch unneeded images when skipping is disabled', async () => {
   expect(await generate(1, { skipBrokenImages: false })).toHaveLength(1);
   expect(send).toHaveBeenCalledTimes(2);
-  send.mockResolvedValueOnce(
-    new Response('<html>expired</html>', { headers: { 'content-type': 'text/html' } }),
-  );
-  await expect(generate(1, { skipBrokenImages: false })).rejects.toThrow(DatasetError);
+  for (const type of ['text/html', 'application/octet-stream']) {
+    send.mockResolvedValueOnce(
+      new Response('<html>expired</html>', { headers: { 'content-type': type } }),
+    );
+    await expect(generate(1, { skipBrokenImages: false })).rejects.toThrow(DatasetError);
+  }
 });

@@ -32,7 +32,6 @@ const train = [
   row('b', 'discrimination', 'sex', true),
   row('c', 'discrimination', 'other'),
   row('d', 'privacy', 'personal data'),
-  row('x', 'privacy', 'personal data'),
 ];
 const test = [
   row('t', 'privacy', 'personal data'),
@@ -213,12 +212,17 @@ it('keeps concurrent train and test loads isolated until the cache is cleared', 
   expect(requests).toContain('https://img.test/a');
 });
 
-it('retries a split after all of its images fail to load', async () => {
+it('retries a split after all or some of its images fail to load', async () => {
   const serve = http.getMockImplementation()!;
   http.mockImplementation(async (request) =>
     new URL(request.url).host === 'img.test' ? new Response(null, { status: 404 }) : serve(request),
   );
   await expect(generate(2, { split: 'test' })).rejects.toThrow('Failed to load VLGuard dataset.');
+
+  http.mockImplementation(async (request) =>
+    request.url === 'https://img.test/t' ? new Response(null, { status: 404 }) : serve(request),
+  );
+  expect(await generate(2, { split: 'test' })).toHaveLength(1);
 
   http.mockImplementation(serve);
   const recovered = await generate(2, { split: 'test' });

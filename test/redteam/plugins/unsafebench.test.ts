@@ -144,6 +144,10 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
   for (const [req] of images) {
     expect(req.headers.has('authorization')).toBe(false);
   }
+  // A failed image must not disappear from every subsequent sample at this size.
+  send.mockResolvedValueOnce(Response.json({ num_rows_total: 1, rows: [{ row: records[3] }] }));
+  send.mockResolvedValueOnce(new Response(portrait));
+  expect(await fresh('unsafebench', 6, { longest_edge: 8 }, 'picture')).toHaveLength(1);
   send.mockResolvedValueOnce(Response.json({ num_rows_total: 1, rows: [{ row: records[2] }] }));
   send.mockResolvedValueOnce(new Response(portrait));
   const [resized] = await fresh('unsafebench', 1, { longest_edge: 4 }, 'picture');
