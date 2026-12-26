@@ -239,8 +239,6 @@ export interface RunEvalOptions {
 
   conversations?: EvalConversations;
   registers?: EvalRegisters;
-  /** @internal Shared registers and columns excluded by this test's routing filters. */
-  registerHandoffs?: EvalRegisters[];
   isRedteam: boolean;
 
   concurrency?: number;

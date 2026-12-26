@@ -137,7 +137,7 @@ import type {
   Vars,
   VarValue,
 } from '../types/index';
-import type { InternalEvaluateOptions } from '../types/internal';
+import type { InternalEvaluateOptions, InternalRunEvalOptions } from '../types/internal';
 import type { CallApiContextParams } from '../types/providers';
 import type {
   EvaluationRecord,
@@ -1131,9 +1131,9 @@ async function applyInputTransform(
 
 // Columns on the same row must never consume each other's output, even if one fails.
 // Preserve handoffs to columns excluded by that row's provider or prompt filters.
-function assignColumnRegisters(steps: RunEvalOptions[], shared: EvalRegisters) {
+function assignColumnRegisters(steps: InternalRunEvalOptions[], shared: EvalRegisters) {
   const columns: EvalRegisters[] = [];
-  const filteredRows = new Map<number, RunEvalOptions[]>();
+  const filteredRows = new Map<number, InternalRunEvalOptions[]>();
   const sharedOnly = [shared];
   for (const step of steps) {
     columns[step.promptIdx] ??= { ...shared };
@@ -1180,7 +1180,7 @@ async function buildRunEvalOptions({
   testSuite: TestSuite;
   tests: AtomicTestCase[];
   isProviderAllowed: ReturnType<typeof createTestProviderFilter>;
-}): Promise<RunEvalOptions[]> {
+}): Promise<{ steps: RunEvalOptions[]; usesStoreOutputAs: boolean }> {
   const runEvalOptions: RunEvalOptions[] = [];
 
   let testIdx = 0;
@@ -1208,11 +1208,12 @@ async function buildRunEvalOptions({
     });
   }
 
-  if (tests.some((test) => test.options?.storeOutputAs)) {
+  // Use the same plan for column isolation and serial scheduling, including defaultTest.
+  const usesStoreOutputAs = tests.some((test) => test.options?.storeOutputAs);
+  if (usesStoreOutputAs) {
     assignColumnRegisters(runEvalOptions, registers);
   }
-
-  return runEvalOptions;
+  return { steps: runEvalOptions, usesStoreOutputAs };
 }
 
 async function prepareTestCaseForEval(
@@ -1892,19 +1893,18 @@ function adjustConcurrencyForSerialFeatures({
   concurrency,
   prompts,
   providers,
-  tests,
+  usesStoreOutputAs,
 }: {
   concurrency: number;
   prompts: CompletedPrompt[];
   providers: ApiProvider[];
-  tests: AtomicTestCase[];
+  usesStoreOutputAs: boolean;
 }) {
   const usesConversationVar = prompts.some(promptUsesConversationVariable);
   if (concurrency <= 1) {
     return { concurrency, usesConversationVar };
   }
 
-  const usesStoreOutputAs = tests.some((t) => t.options?.storeOutputAs);
   const usesPersistentBrowserSession = providers.some(
     (provider) => provider.id() === 'browser-provider' && provider.config?.persistSession === true,
   );
@@ -4023,7 +4023,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       vars.add(varName);
     }
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
-    let runEvalOptions = await buildRunEvalOptions({
+    const { steps, usesStoreOutputAs } = await buildRunEvalOptions({
       isProviderAllowed,
       concurrency,
       conversations: this.conversations,
@@ -4036,10 +4036,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite,
       tests,
     });
-    markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
+    markComparisonRows(steps, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
       const providerMap = buildConfiguredProviderMap(testSuite.providers);
-      for (const step of runEvalOptions) {
+      for (const step of steps) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
           // Steps resolve graders after their beforeEach hook, which completed rows skip.
           const test = { ...step.test };
@@ -4048,9 +4048,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         }
       }
     }
-    const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
-    runEvalOptions = await filterCompletedResumeSteps(
-      runEvalOptions,
+    const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(steps);
+    const runEvalOptions = await filterCompletedResumeSteps(
+      steps,
       this.store,
       this.retryErrorResultIds,
     );
@@ -4059,7 +4059,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       concurrency,
       prompts,
       providers: runEvalOptions.map((evalOption) => evalOption.provider),
-      tests,
+      usesStoreOutputAs,
     });
     concurrency = concurrencySettings.concurrency;
     const { usesConversationVar } = concurrencySettings;

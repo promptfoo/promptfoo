@@ -402,6 +402,32 @@ describe('evaluator prompt and provider routing', () => {
     expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['edit A draft']);
   });
 
+  it('keeps active prompt columns separate while handing the last answer to excluded prompts', async () => {
+    const a = target('same', 'A');
+    const b = target('same', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [
+        { raw: 'X {{input}}', label: 'X' },
+        { raw: 'Y {{input}}', label: 'Y' },
+      ],
+      tests: [
+        { prompts: ['X'], vars: { input: 'draft' }, options: { storeOutputAs: 'text' } },
+        { vars: { input: 'read {{text}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X draft',
+      'X read A X draft',
+      'Y read B X draft',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X draft',
+      'X read B X draft',
+      'Y read B X draft',
+    ]);
+  });
+
   it('hands off a filtered output when beforeEach enables storage after routing', async () => {
     const hook = vi.spyOn(esm, 'importModule').mockResolvedValue({
       beforeEach: ({ test }: { test: TestCase }) => ({

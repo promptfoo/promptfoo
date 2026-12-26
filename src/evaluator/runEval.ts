@@ -56,7 +56,7 @@ import type {
   ScoringFunction,
   Vars,
 } from '../types/index';
-import type { InternalEvaluateOptions } from '../types/internal';
+import type { InternalEvaluateOptions, InternalRunEvalOptions } from '../types/internal';
 import type { CallApiContextParams, CallApiOptionsParams } from '../types/providers';
 
 export const CONVERSATION_VAR_NAME = '_conversation';
@@ -1439,7 +1439,7 @@ export async function runEvalInternal(
     evalId,
     providerCallQueue,
     rateLimitRegistry,
-  }: RunEvalOptions,
+  }: InternalRunEvalOptions,
   orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
     evaluationPersisted?: boolean;
     completedWork?: CompletedRunWork;
