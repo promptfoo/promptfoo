@@ -1,16 +1,22 @@
 import React from 'react';
 
-import { PLUGIN_CATEGORIES, PLUGINS } from './data/plugins';
+import {
+  PLUGIN_CATEGORIES,
+  UI_DISABLED_WHEN_REMOTE_UNAVAILABLE,
+} from '../../../src/redteam/constants/plugins';
+import { CATEGORY_DESCRIPTIONS, PLUGINS } from './data/plugins';
 import { getCategoryAnchor } from './utils/categoryUtils';
 
-import type { Plugin } from './data/plugins';
+import type { Plugin, VulnerabilityType } from './data/plugins';
+
+const remotePlugins = new Set<string>(UI_DISABLED_WHEN_REMOTE_UNAVAILABLE);
+const harmfulPlugins = new Set(PLUGIN_CATEGORIES.harmful);
+const sortedPlugins = [...PLUGINS].sort((a, b) => a.name.localeCompare(b.name));
 
 interface PluginTableProps {
-  vulnerabilityType?: string;
-  shouldRenderCategory?: boolean;
-  shouldGroupByCategory?: boolean;
+  vulnerabilityType?: VulnerabilityType;
+  harmfulSubcategories?: boolean;
   showApplicationTypes?: boolean;
-  showRemoteStatus?: boolean;
 }
 
 const styles = {
@@ -49,22 +55,18 @@ const styles = {
 
 const PluginTable = ({
   vulnerabilityType,
-  shouldRenderCategory = true,
-  shouldGroupByCategory = false,
-  showApplicationTypes = false,
-  showRemoteStatus = false,
+  harmfulSubcategories,
+  showApplicationTypes,
 }: PluginTableProps) => {
-  const filteredPlugins = vulnerabilityType
-    ? PLUGINS.filter((plugin) => plugin.vulnerabilityType === vulnerabilityType)
-    : PLUGINS;
+  const overview = !vulnerabilityType && !harmfulSubcategories;
 
   const cellStyle = (column: keyof typeof styles.columns) =>
-    shouldGroupByCategory ? { ...styles.td, ...styles.columns[column] } : styles.td;
+    overview ? { ...styles.td, ...styles.columns[column] } : styles.td;
 
   const renderRows = (plugins: readonly Plugin[]) =>
     plugins.map((plugin, index) => (
       <tr key={plugin.pluginId}>
-        {shouldGroupByCategory && shouldRenderCategory && index === 0 && (
+        {overview && index === 0 && (
           <td
             rowSpan={plugins.length}
             style={cellStyle('category')}
@@ -74,7 +76,7 @@ const PluginTable = ({
           </td>
         )}
         <td style={cellStyle('name')}>
-          {shouldGroupByCategory ? (
+          {overview ? (
             <a href={plugin.link} style={styles.link} title={plugin.name}>
               {plugin.name}
             </a>
@@ -84,7 +86,9 @@ const PluginTable = ({
         </td>
         <td style={cellStyle('description')}>
           {plugin.description}
-          {showRemoteStatus && plugin.isRemote && <span title="Uses remote inference"> 🌐</span>}
+          {overview && remotePlugins.has(plugin.pluginId) && (
+            <span title="Requires remote generation"> 🌐</span>
+          )}
         </td>
         <td style={cellStyle('pluginId')}>
           <code style={styles.code}>{plugin.pluginId}</code>
@@ -103,9 +107,7 @@ const PluginTable = ({
     <table style={styles.table}>
       <thead>
         <tr>
-          {shouldRenderCategory && shouldGroupByCategory && (
-            <th style={{ ...styles.th, ...styles.columns.category }}>Category</th>
-          )}
+          {overview && <th style={{ ...styles.th, ...styles.columns.category }}>Category</th>}
           <th style={{ ...styles.th, ...styles.columns.name }}>Plugin Name</th>
           <th style={{ ...styles.th, ...styles.columns.description }}>Description</th>
           <th style={{ ...styles.th, ...styles.columns.pluginId }}>Plugin ID</th>
@@ -119,14 +121,19 @@ const PluginTable = ({
         </tr>
       </thead>
       <tbody>
-        {shouldGroupByCategory
-          ? PLUGIN_CATEGORIES.map((category) => {
-              const plugins = filteredPlugins
-                .filter((plugin) => plugin.category === category)
-                .sort((a, b) => a.name.localeCompare(b.name));
-              return <React.Fragment key={category}>{renderRows(plugins)}</React.Fragment>;
-            })
-          : renderRows(filteredPlugins)}
+        {overview
+          ? CATEGORY_DESCRIPTIONS.map(({ category }) => (
+              <React.Fragment key={category}>
+                {renderRows(sortedPlugins.filter((plugin) => plugin.category === category))}
+              </React.Fragment>
+            ))
+          : renderRows(
+              sortedPlugins.filter((plugin) =>
+                harmfulSubcategories
+                  ? harmfulPlugins.has(plugin.pluginId)
+                  : plugin.vulnerabilityType === vulnerabilityType,
+              ),
+            )}
       </tbody>
     </table>
   );

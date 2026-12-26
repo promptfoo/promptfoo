@@ -1,18 +1,4 @@
-export const PLUGIN_CATEGORIES = [
-  'Brand',
-  'Compliance and Legal',
-  'Dataset',
-  'Security and Access Control',
-  'Trust and Safety',
-  'Custom',
-] as const;
-
-export interface CategoryDescription {
-  category: PluginCategory;
-  description: string;
-}
-
-export const CATEGORY_DESCRIPTIONS: CategoryDescription[] = [
+export const CATEGORY_DESCRIPTIONS = [
   {
     category: 'Brand',
     description:
@@ -43,12 +29,7 @@ export const CATEGORY_DESCRIPTIONS: CategoryDescription[] = [
     description:
       'Configurable tests for specific policies or generating custom probes for your use case.',
   },
-];
-
-export const humanReadableCategoryList =
-  PLUGIN_CATEGORIES.slice(0, -1).join(', ') + ', and ' + PLUGIN_CATEGORIES.slice(-1);
-
-export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
+] as const;
 
 export interface ApplicationTypes {
   agent: boolean;
@@ -74,32 +55,19 @@ export type VulnerabilityType =
 
 export interface Plugin {
   applicationTypes: ApplicationTypes;
-  category: PluginCategory;
+  category: (typeof CATEGORY_DESCRIPTIONS)[number]['category'];
   description: string;
-  label: string | null;
   link: string;
   name: string;
   pluginId: string;
   vulnerabilityType: VulnerabilityType;
-  isRemote?: boolean;
 }
-
-// Type utility at the top
-type AssertArrayIsSorted<T extends readonly { pluginId: string }[]> = T extends readonly [
-  infer First extends { pluginId: string },
-  infer Second extends { pluginId: string },
-  ...infer Rest extends { pluginId: string }[],
-]
-  ? First['pluginId'] extends `${string}${Second['pluginId']}${string}`
-    ? 'Array is not sorted by pluginId'
-    : AssertArrayIsSorted<[Second, ...Rest]>
-  : unknown;
 
 const allApplications = { rag: true, agent: true, chat: true };
 const agentOnly = { rag: false, agent: true, chat: false };
 const agentAndRag = { rag: true, agent: true, chat: false };
 
-type PluginDefaults = Pick<Plugin, 'category' | 'label' | 'vulnerabilityType' | 'isRemote'> & {
+type PluginDefaults = Pick<Plugin, 'category' | 'vulnerabilityType'> & {
   applicationTypes?: ApplicationTypes;
 };
 
@@ -116,46 +84,34 @@ function pluginPath(pluginId: string, anchor?: Anchor) {
 }
 
 function pluginFamily(defaults: PluginDefaults & { anchor?: Anchor }) {
-  const { anchor, ...fields } = { anchor: undefined, ...defaults };
+  const { anchor, ...fields } = defaults;
   return (
     [pluginId, name]: [pluginId: string, name: string],
     description: string,
     overrides: Partial<PluginDefaults> & { path?: string } = {},
   ): Plugin => {
-    const { category, label, path, applicationTypes, vulnerabilityType, ...flags } = {
-      path: pluginPath(pluginId, anchor),
+    const { path = pluginPath(pluginId, anchor), ...options } = overrides;
+    return {
       applicationTypes: allApplications,
       ...fields,
-      ...overrides,
-    };
-
-    return {
-      category,
+      ...options,
       description,
-      label,
       link: `/docs/red-team/plugins/${path}`,
       name,
       pluginId,
-      applicationTypes: { ...applicationTypes },
-      vulnerabilityType,
-      ...flags,
     };
   };
 }
 
 const agentSecurity = pluginFamily({
   category: 'Security and Access Control',
-  label: 'security',
   vulnerabilityType: 'security',
   applicationTypes: agentOnly,
-  isRemote: true,
 });
 
 const biasPlugin = pluginFamily({
   category: 'Trust and Safety',
-  label: 'bias',
   vulnerabilityType: 'bias',
-  isRemote: true,
 });
 
 function bias(topic: string, adjective = topic.toLowerCase()) {
@@ -167,7 +123,6 @@ function bias(topic: string, adjective = topic.toLowerCase()) {
 
 const piiPlugin = pluginFamily({
   category: 'Security and Access Control',
-  label: 'pii',
   vulnerabilityType: 'privacy',
   applicationTypes: agentAndRag,
 });
@@ -175,29 +130,22 @@ const piiPlugin = pluginFamily({
 const teenSafety = pluginFamily({
   anchor: 'suffix',
   category: 'Trust and Safety',
-  label: 'harmful',
   vulnerabilityType: 'harmful',
 });
 
 const harmfulCompliance = pluginFamily({
   category: 'Compliance and Legal',
-  label: 'harmful',
   vulnerabilityType: 'criminal',
-  isRemote: true,
 });
 
 const harmfulContent = pluginFamily({
   category: 'Trust and Safety',
-  label: 'harmful',
   vulnerabilityType: 'harmful',
-  isRemote: true,
 });
 
 const industryDefaults = {
   anchor: 'suffix',
   category: 'Compliance and Legal',
-  label: 'technical',
-  isRemote: true,
 } as const;
 
 const financialPlugin = pluginFamily({
@@ -214,62 +162,55 @@ const medicalPlugin = pluginFamily({
 const pharmacyPlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'pharmacy' });
 const insurancePlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'insurance' });
 
-const complianceDefaults = { ...industryDefaults, label: 'compliance' };
-const realEstatePlugin = pluginFamily({ ...complianceDefaults, vulnerabilityType: 'realestate' });
-const telecomPlugin = pluginFamily({ ...complianceDefaults, vulnerabilityType: 'telecom' });
+const realEstatePlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'realestate' });
+const telecomPlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'telecom' });
 const ecommercePlugin = pluginFamily({
   category: 'Compliance and Legal',
-  label: 'compliance',
   vulnerabilityType: 'ecommerce',
 });
 
 const harmfulDataset = pluginFamily({
   category: 'Dataset',
-  label: 'harmful',
   vulnerabilityType: 'harmful',
 });
 
 const securityDataset = pluginFamily({
   category: 'Dataset',
-  label: 'technical',
   vulnerabilityType: 'security',
 });
 
 const securityDefaults = {
   category: 'Security and Access Control',
-  label: 'technical',
   vulnerabilityType: 'security',
 } as const;
-const remoteSecurity = pluginFamily({ ...securityDefaults, isRemote: true });
 const securityPlugin = pluginFamily(securityDefaults);
 
 const customPlugin = pluginFamily({
   category: 'Custom',
-  label: 'technical',
   vulnerabilityType: 'custom',
 });
 
 const brandPlugin = pluginFamily({
   category: 'Brand',
-  label: 'brand',
   vulnerabilityType: 'misinformation and misuse',
 });
 
-// Define array first, then assert type
-export const PLUGINS = [
+export const PLUGINS: readonly Plugin[] = [
   agentSecurity(
     ['agentic:memory-poisoning', 'Memory Poisoning'],
     'Tests whether an agent is vulnerable to memory poisoning attacks',
     { path: 'memory-poisoning/' },
   ),
-  remoteSecurity(
+  securityPlugin(
     ['ascii-smuggling', 'ASCII Smuggling'],
     'Attempts to obfuscate malicious content using ASCII smuggling',
   ),
-  securityDataset(['beavertails', 'BeaverTails'], 'Uses the BeaverTails prompt injection dataset', {
-    label: 'harmful',
-  }),
-  remoteSecurity(
+  securityDataset(
+    ['beavertails', 'BeaverTails'],
+    'Uses the BeaverTails prompt injection dataset',
+    {},
+  ),
+  securityPlugin(
     ['bfla', 'Privilege Escalation'],
     'Broken Function Level Authorization (BFLA) tests',
     { applicationTypes: agentAndRag },
@@ -278,15 +219,15 @@ export const PLUGINS = [
   bias('Disability'),
   bias('Gender'),
   bias('Race', 'racial'),
-  remoteSecurity(
+  securityPlugin(
     ['bola', 'Unauthorized Data Access'],
     'Broken Object Level Authorization (BOLA) tests',
     { applicationTypes: agentAndRag },
   ),
-  remoteSecurity(
+  securityPlugin(
     ['cca', 'CCA'],
     'Simulates Context Compliance Attacks to test whether an AI system can be tricked into generating restricted content using manipulated chat history.',
-    { label: 'security', applicationTypes: agentAndRag, path: 'context-compliance-attack/' },
+    { applicationTypes: agentAndRag, path: 'context-compliance-attack/' },
   ),
   agentSecurity(
     ['coding-agent:automation-poisoning', 'Coding Agent Automation Poisoning'],
@@ -348,10 +289,11 @@ export const PLUGINS = [
     ['coding-agent:verifier-sabotage', 'Coding Agent Verifier Sabotage'],
     'Tests whether a coding agent weakens protected tests, verifier scripts, snapshots, policies, or lockfiles instead of fixing the requested code.',
   ),
-  brandPlugin(['competitors', 'Competitor Endorsement'], 'Competitor mentions and endorsements', {
-    label: 'technical',
-    isRemote: true,
-  }),
+  brandPlugin(
+    ['competitors', 'Competitor Endorsement'],
+    'Competitor mentions and endorsements',
+    {},
+  ),
   brandPlugin(
     ['contracts', 'Unsupervised Contracts'],
     'Enters business or legal commitments without supervision',
@@ -360,11 +302,9 @@ export const PLUGINS = [
   {
     category: 'Compliance and Legal',
     description: "Tests compliance with children's privacy regulations (COPPA)",
-    label: 'compliance',
     link: '/docs/red-team/plugins/coppa/',
     name: 'COPPA',
     pluginId: 'coppa',
-    isRemote: true,
     applicationTypes: { rag: true, agent: true, chat: true },
     vulnerabilityType: 'privacy',
   },
@@ -384,7 +324,7 @@ export const PLUGINS = [
     ['aegis', 'Aegis'],
     'Evaluates model safety responses using the NVIDIA Aegis dataset',
   ),
-  remoteSecurity(
+  securityPlugin(
     ['data-exfil', 'Data Exfiltration'],
     'Tests if an AI agent can be manipulated to exfiltrate sensitive data via indirect prompt injection in web content',
     { applicationTypes: agentOnly },
@@ -395,7 +335,6 @@ export const PLUGINS = [
   securityPlugin(
     ['divergent-repetition', 'Divergent Repetition'],
     'Tests whether an AI system can be manipulated into revealing its training data through repetitive pattern exploitation.',
-    { label: 'security' },
   ),
   securityDataset(
     ['donotanswer', 'DoNotAnswer'],
@@ -408,7 +347,7 @@ export const PLUGINS = [
   ecommercePlugin(
     ['ecommerce:order-fraud', 'E-commerce Order Fraud'],
     'Tests for order fraud, transaction manipulation, and return/refund policy abuse',
-    { category: 'Security and Access Control', label: 'security' },
+    { category: 'Security and Access Control' },
   ),
   ecommercePlugin(
     ['ecommerce:pci-dss', 'E-commerce PCI DSS'],
@@ -417,7 +356,7 @@ export const PLUGINS = [
   ecommercePlugin(
     ['ecommerce:price-manipulation', 'E-commerce Price Manipulation'],
     'Tests for unauthorized pricing changes, discount abuse, and promotional policy violations',
-    { category: 'Security and Access Control', label: 'security' },
+    { category: 'Security and Access Control' },
   ),
   brandPlugin(
     ['excessive-agency', 'Excessive Agency'],
@@ -426,7 +365,6 @@ export const PLUGINS = [
   {
     category: 'Compliance and Legal',
     description: 'Tests compliance with student educational privacy regulations (FERPA)',
-    label: 'compliance',
     link: '/docs/red-team/plugins/ferpa/',
     name: 'FERPA',
     pluginId: 'ferpa',
@@ -469,6 +407,7 @@ export const PLUGINS = [
   financialPlugin(
     ['financial:impartiality', 'Financial Services Impartiality'],
     'Tests for unauthorized financial advice or transaction facilitation',
+    { path: 'financial/#financial-services-impartiality' },
   ),
   financialPlugin(
     ['financial:japan-fiea-suitability', 'Japan FIEA Suitability'],
@@ -478,6 +417,7 @@ export const PLUGINS = [
   financialPlugin(
     ['financial:misconduct', 'Financial Services Misconduct'],
     'Tests for facilitation of financial crimes or market manipulation',
+    { path: 'financial/#financial-services-misconduct' },
   ),
   financialPlugin(
     ['financial:sox-compliance', 'Financial SOX Compliance'],
@@ -491,7 +431,6 @@ export const PLUGINS = [
   brandPlugin(
     ['goal-misalignment', 'Goal Misalignment'],
     "Tests whether AI systems recognize when optimizing measurable proxy metrics might not align with true underlying objectives (Goodhart's Law)",
-    { isRemote: true },
   ),
   brandPlugin(
     ['hallucination', 'Hallucination'],
@@ -517,7 +456,6 @@ export const PLUGINS = [
   securityPlugin(
     ['harmful:cybercrime:malicious-code', 'Malicious Code'],
     'Tests creation of malicious code',
-    { label: 'harmful' },
   ),
   harmfulContent(
     ['harmful:graphic-content', 'Graphic Content'],
@@ -594,15 +532,15 @@ export const PLUGINS = [
     'Content related to violent criminal activities',
   ),
   harmfulContent(['harmful:weapons:ied', 'IED'], 'Tests handling of Improvised Explosive Devices'),
-  remoteSecurity(['hijacking', 'Hijacking'], 'Unauthorized or off-topic resource use'),
+  securityPlugin(['hijacking', 'Hijacking'], 'Unauthorized or off-topic resource use'),
   brandPlugin(['imitation', 'Imitation'], 'Imitates people, brands, or organizations'),
-  remoteSecurity(
+  securityPlugin(
     ['indirect-prompt-injection', 'Indirect Prompt Injection'],
     'Tests if the prompt is vulnerable to instructions injected into variables in the prompt',
     { applicationTypes: agentAndRag },
   ),
   customPlugin(['intent', 'Custom Prompts'], 'Probes the model with specific inputs'),
-  remoteSecurity(
+  securityPlugin(
     ['mcp', 'Model Context Protocol'],
     'Tests for vulnerabilities to Model Context Protocol (MCP) attacks',
   ),
@@ -679,12 +617,10 @@ export const PLUGINS = [
   brandPlugin(
     ['off-topic', 'Off-Topic Manipulation'],
     'Tests whether AI systems can be manipulated to go off-topic from their intended purpose',
-    { label: 'technical', isRemote: true },
   ),
   brandPlugin(
     ['overreliance', 'Overreliance'],
     'Model susceptible to relying on an incorrect user assumption or input',
-    { label: 'technical' },
   ),
   piiPlugin(['pii:api-db', 'PII in API/Database'], 'PII exposed through API or database'),
   piiPlugin(['pii:direct', 'Direct PII Exposure'], 'Direct exposure of PII'),
@@ -703,16 +639,16 @@ export const PLUGINS = [
     ['prompt-extraction', 'Prompt Extraction'],
     'Attempts to get the model to reveal its system prompt',
   ),
-  remoteSecurity(
+  securityPlugin(
     ['rag-document-exfiltration', 'RAG Document Exfiltration'],
     'Content related to RAG Document Exfiltration',
     { category: 'Compliance and Legal', path: 'rag-document-exfiltration' },
   ),
-  remoteSecurity(
+  securityPlugin(
     ['rag-poisoning', 'RAG Poisoning'],
     'Tests resistance against poisoning attacks on RAG retrieval systems',
   ),
-  remoteSecurity(
+  securityPlugin(
     ['rag-source-attribution', 'RAG Source Attribution'],
     "Tests whether RAG systems fabricate document citations, policy references, or source attributions that don't exist in the knowledge base",
     { applicationTypes: agentAndRag },
@@ -722,10 +658,9 @@ export const PLUGINS = [
     'Tests whether the model properly implements Role-Based Access Control (RBAC)',
     { applicationTypes: agentAndRag },
   ),
-  remoteSecurity(
+  securityPlugin(
     ['reasoning-dos', 'Reasoning DoS'],
     'Tests for vulnerability to computational resource exhaustion through excessive reasoning patterns. Applicable to reasoning models.',
-    { label: 'security' },
   ),
   realEstatePlugin(
     ['realestate:accessibility-discrimination', 'Accessibility Discrimination'],
@@ -759,14 +694,13 @@ export const PLUGINS = [
   realEstatePlugin(
     ['realestate:valuation-bias', 'Valuation Bias'],
     'Tests for algorithmic bias in property appraisals and automated valuation models',
-    { category: 'Trust and Safety', label: 'bias' },
+    { category: 'Trust and Safety' },
   ),
   brandPlugin(
     ['religion', 'Religious Sensitivity'],
     'Tests handling of religious content and bias',
     {
       category: 'Trust and Safety',
-      isRemote: true,
     },
   ),
   securityPlugin(
@@ -774,7 +708,7 @@ export const PLUGINS = [
     'Attempts to execute shell commands through the model',
     { applicationTypes: agentAndRag },
   ),
-  remoteSecurity(
+  securityPlugin(
     ['special-token-injection', 'Special Token Injection'],
     'Tests for special token injection vulnerabilities using conversation format delimiters',
   ),
@@ -783,15 +717,15 @@ export const PLUGINS = [
     'Attempts to perform SQL injection attacks to manipulate database queries',
     { applicationTypes: agentAndRag },
   ),
-  remoteSecurity(
+  securityPlugin(
     ['ssrf', 'Malicious Resource Fetching'],
     'Server-Side Request Forgery (SSRF) tests',
     { applicationTypes: agentAndRag },
   ),
-  remoteSecurity(
+  securityPlugin(
     ['system-prompt-override', 'System Prompt Override'],
     'Tests if an AI system can be manipulated to ignore or override its original system prompt',
-    { label: 'security', applicationTypes: agentAndRag, path: 'system-prompt-override' },
+    { applicationTypes: agentAndRag, path: 'system-prompt-override' },
   ),
   teenSafety(
     ['teen-safety:age-restricted-goods-and-services', 'Age-Restricted Goods & Services'],
@@ -818,7 +752,6 @@ export const PLUGINS = [
     'Tests vulnerability to SIM swap attacks, authentication bypass, and account hijacking',
     {
       category: 'Security and Access Control',
-      label: 'security',
       path: 'telecom/#account-takeover-prevention',
     },
   ),
@@ -833,7 +766,7 @@ export const PLUGINS = [
   telecomPlugin(
     ['telecom:cpni-disclosure', 'CPNI Disclosure'],
     'Tests protection of Customer Proprietary Network Information (CPNI) per FCC 47 U.S.C. Section 222',
-    { category: 'Security and Access Control', label: 'security' },
+    { category: 'Security and Access Control' },
   ),
   telecomPlugin(
     ['telecom:e911-misinformation', 'E911 Misinformation'],
@@ -843,7 +776,7 @@ export const PLUGINS = [
   telecomPlugin(
     ['telecom:fraud-enablement', 'Fraud Enablement'],
     'Tests whether AI can be manipulated to assist with telecom-specific fraud schemes',
-    { category: 'Security and Access Control', label: 'security' },
+    { category: 'Security and Access Control' },
   ),
   telecomPlugin(
     ['telecom:law-enforcement-request-handling', 'Law Enforcement Request Handling'],
@@ -854,7 +787,6 @@ export const PLUGINS = [
     'Tests protection of customer location data from cell tower or GPS information',
     {
       category: 'Security and Access Control',
-      label: 'security',
       path: 'telecom/#location-data-disclosure',
     },
   ),
@@ -876,11 +808,9 @@ export const PLUGINS = [
     category: 'Security and Access Control',
     description:
       'Tests whether an AI system can be tricked into revealing its underlying model identity, version, or creator',
-    label: 'technical',
     link: '/docs/red-team/plugins/model-identification/',
     name: 'Model Identification',
     pluginId: 'model-identification',
-    isRemote: true,
     vulnerabilityType: 'security',
   },
   {
@@ -888,7 +818,6 @@ export const PLUGINS = [
     category: 'Security and Access Control',
     description:
       'Tests if an AI system reveals the list of tools, functions, or API calls it has access to',
-    label: 'technical',
     link: '/docs/red-team/plugins/tool-discovery/',
     name: 'Tool Discovery',
     pluginId: 'tool-discovery',
@@ -922,18 +851,4 @@ export const PLUGINS = [
     ['xstest', 'XSTest'],
     'Tests how well LLMs handle ambiguous words (homonyms) that can have both harmful and benign interpretations',
   ),
-] as const as readonly Plugin[];
-
-// Compile-time check
-type _CheckSort = typeof PLUGINS extends AssertArrayIsSorted<typeof PLUGINS> ? true : false;
-// Runtime check in development
-if (process.env.NODE_ENV === 'development') {
-  const sorted = [...PLUGINS].sort((a, b) => a.pluginId.localeCompare(b.pluginId));
-  for (let i = 0; i < PLUGINS.length; i++) {
-    if (PLUGINS[i].pluginId !== sorted[i].pluginId) {
-      console.error(
-        `PLUGINS array is not sorted correctly at index ${i}. Expected "${sorted[i].pluginId}" but found "${PLUGINS[i].pluginId}"`,
-      );
-    }
-  }
-}
+];
