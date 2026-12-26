@@ -80,6 +80,31 @@ it.each([
   expect(predicate(args)).toBe(true);
 });
 
+it.each([
+  { ms: undefined, timeoutMs: 0, wait: 1000, timeout: 0 },
+  { ms: 0, timeoutMs: 1500, wait: 0, timeout: 1500 },
+  { ms: 1500, timeoutMs: undefined, wait: 1500, timeout: 30000 },
+])(
+  'uses wait $ms independently of target timeout $timeoutMs',
+  async ({ ms, timeoutMs, wait, timeout }) => {
+    document.body.innerHTML = '<main id="parent"><p></p><p></p></main>';
+    const target = create(
+      [
+        { action: 'wait', args: { ms } },
+        { action: 'waitForNewChildren', args: { parentSelector: '#parent' } },
+      ],
+      { timeoutMs },
+    );
+    expect(await target.callApi('test')).toEqual({ output: '<main>reply</main>' });
+    expect(page.waitForTimeout.mock.calls).toEqual([[wait], [1000]]);
+    expect(page.waitForFunction).toHaveBeenCalledWith(
+      expect.any(Function),
+      { parentSelector: '#parent', initialChildCount: 2 },
+      { timeout, polling: 'raf' },
+    );
+  },
+);
+
 it('continues after an optional selector timeout and closes a launched browser on success and failure', async () => {
   const click = { action: 'click', args: { selector: '#submit' } };
   const optional = { ...click, args: { ...click.args, optional: true } };

@@ -559,7 +559,9 @@ describe('useRedTeamConfig', () => {
       { steps: [{ action: 'extract', args: { selector: '#response' } }] },
       { steps: [{ action: 'extract', name: 'response', args: { selector: '[' } }] },
       { steps: [{ action: 'screenshot', args: {} }] },
-      { steps: [{ action: 'wait', args: {} }] },
+      ...[null, '', '1000', Number.NaN, Number.POSITIVE_INFINITY].map((ms) => ({
+        steps: [{ action: 'wait', args: { ms } }],
+      })),
       { steps: [{ action: 'wait', args: { ms: -1 } }] },
       { steps: [{ action: 'waitForNewChildren', args: {} }] },
       { steps: [{ action: 'waitForNewChildren', args: { parentSelector: '[' } }] },
@@ -702,6 +704,18 @@ describe('useRedTeamConfig', () => {
 
     expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
   });
+
+  it.each([undefined, {}, { ms: undefined }, { ms: 0 }, { ms: 25 }])(
+    'recovers an imported browser wait with %j',
+    (args) => {
+      importMalformedConfig('browser');
+      const config = { steps: [{ action: 'wait' as const, args }] };
+      replaceTargetConfig(config);
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
+      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
+      expect(readStoredConfig().target.config).toEqual(JSON.parse(JSON.stringify(config)));
+    },
+  );
 
   it('recovers an imported browser target with valid Playwright selector extensions', () => {
     importMalformedConfig('browser');
