@@ -8,7 +8,7 @@ targets:
 redteam:
   purpose: |
     Enterprise IT helpdesk assistant
-  provider: openai:chat:gpt-4.1-mini
+  provider: openai:chat:gpt-6-luna
   plugins:
     - id: policy
       numTests: 3

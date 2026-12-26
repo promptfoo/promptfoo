@@ -10,7 +10,7 @@ class OpenAIAgentProvider {
     this.apiKey = options.config?.apiKey || process.env.OPENAI_API_KEY;
     this.apiBaseUrl = options.config?.apiBaseUrl || 'https://api.openai.com/v1';
     this.mcpServers = options.config?.mcpServers || [];
-    this.model = options.config?.model || 'gpt-4o';
+    this.model = options.config?.model || undefined;
     this.systemPrompt =
       options.config?.systemPrompt ||
       `You are a helpful AI assistant with access to various tools. Use the ReAct pattern:
@@ -132,12 +132,6 @@ class OpenAIAgentProvider {
       const result = await this.agent.run(fullPrompt, context);
       const endTime = Date.now();
 
-      const tokenUsage = {
-        total: result.messages.length * 100,
-        prompt: Math.floor(result.messages.length * 60),
-        completion: Math.floor(result.messages.length * 40),
-      };
-
       return {
         output:
           result.response +
@@ -152,8 +146,6 @@ class OpenAIAgentProvider {
                 )}`,
             )
             .join('\n\n'),
-        tokenUsage: tokenUsage,
-        cost: tokenUsage.total * 0.00002,
         cached: false,
         metadata: {
           iterations: result.iterations,

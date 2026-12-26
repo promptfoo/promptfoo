@@ -702,8 +702,9 @@ Example:
 
 ```yaml
 providers:
-  - id: openai:gpt-4.1
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - type: function
           function:

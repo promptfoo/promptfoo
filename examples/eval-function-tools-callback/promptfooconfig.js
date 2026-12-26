@@ -5,9 +5,9 @@ module.exports = /** @type {import('promptfoo').TestSuiteConfig} */ ({
   ],
   providers: [
     {
-      id: 'openai:gpt-4.1-mini',
+      id: 'openai:chat:gpt-6-luna',
       config: {
-        model: 'gpt-4.1-mini',
+        reasoning_effort: 'none',
         temperature: 0,
         tools: [
           {

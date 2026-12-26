@@ -1,6 +1,6 @@
 # config-external-provider-config (External Provider Config)
 
-`promptfooconfig.yaml` loads the model and its weather function definition from `file://gpt-4.1-mini.yaml`.
+`promptfooconfig.yaml` loads the model and its weather function definition from `file://gpt-6-luna.yaml`.
 
 ## Usage
 

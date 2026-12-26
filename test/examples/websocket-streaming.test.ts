@@ -8,7 +8,15 @@ import { listen, receiveHttp } from '../providers/http/receiver';
 it('serves local WebSocket clients but rejects browser upgrades before spending the API key', async () => {
   const model = await receiveHttp((_, res) => {
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ output: [{ content: [{ text: 'hello' }] }] }));
+    res.end(
+      JSON.stringify({
+        object: 'response',
+        output: [
+          { type: 'reasoning', summary: [] },
+          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hello' }] },
+        ],
+      }),
+    );
   });
   vi.stubEnv('OPENAI_API_KEY', 'test-key');
   vi.stubEnv('OPENAI_BASE_URL', model.origin);

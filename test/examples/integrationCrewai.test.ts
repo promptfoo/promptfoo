@@ -89,7 +89,7 @@ const cases = [
     credentials: { OPENAI_API_KEY: 'fixture-key' },
     response: { output: CANDIDATES },
     observed: {
-      model: 'openai/gpt-4.1',
+      model: 'openai/gpt-5.4-mini',
       api_key: 'fixture-key',
       inputs: { job_requirements: 'Find a Ruby engineer' },
     },

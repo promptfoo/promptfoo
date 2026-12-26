@@ -49,7 +49,7 @@ Reference it from your red team config:
 
 ```yaml title="promptfooconfig.yaml"
 targets:
-  - id: openai:gpt-4.1-mini
+  - id: openai:gpt-6-luna
 
 redteam:
   purpose: |

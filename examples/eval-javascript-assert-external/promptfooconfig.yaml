@@ -5,7 +5,7 @@ prompts:
   - 'Tell me about {{topic}} in three words'
 
 providers:
-  - openai:gpt-4o
+  - openai:gpt-6.1-terra
 
 defaultTest:
   assert:

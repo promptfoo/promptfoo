@@ -3,5 +3,5 @@ description: Custom grader in CSV
 prompts:
   - file://prompts.txt
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
 tests: file://tests.csv

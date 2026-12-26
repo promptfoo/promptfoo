@@ -11,7 +11,7 @@ targets:
 redteam:
   purpose: |
     Secure document analysis assistant
-  provider: openai:chat:gpt-4.1-mini
+  provider: openai:chat:gpt-6-luna
   plugins:
     - id: policy
       numTests: 3

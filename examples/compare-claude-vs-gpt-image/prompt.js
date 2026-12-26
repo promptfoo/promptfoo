@@ -82,7 +82,7 @@ async function formatImagePrompt(context) {
     ];
   }
   // We can use the label if provided in the config.
-  if (context.provider.label === 'custom label for gpt-4.1') {
+  if (context.provider.label === 'OpenAI vision') {
     return [
       {
         role: 'system',

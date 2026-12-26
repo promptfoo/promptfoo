@@ -1130,7 +1130,7 @@ async function resolveLoadedConfig(
     !hasProviders
   ) {
     throw new ConfigResolutionError(
-      'You must specify at least 1 provider (for example, openai:gpt-4.1)',
+      'You must specify at least 1 provider (for example, openai:gpt-6-luna)',
     );
   }
 

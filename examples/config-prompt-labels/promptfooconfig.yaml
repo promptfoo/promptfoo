@@ -8,12 +8,12 @@ prompts:
     label: knowledge_base_query
 
 providers:
-  - id: openai:gpt-4o
-    label: 4o
+  - id: openai:gpt-6.1-terra
+    label: GPT-6.1 Terra
     prompts:
       - content_generation
-  - id: openai:gpt-4.1-mini
-    label: '3.5'
+  - id: openai:gpt-6-luna
+    label: GPT-6 Luna
     prompts:
       - knowledge_base_query
 tests:

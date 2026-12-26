@@ -46,7 +46,7 @@ Both endpoints accept the same request payload (model is configured via env):
 { "input": "Hello there!" }
 ```
 
-Model is read from `CHATBOT_MODEL` env var and defaults to `gpt-4.1-mini`.
+Model is read from `CHATBOT_MODEL` env var and defaults to `gpt-6-luna`.
 
 ### Node.js client examples
 
@@ -90,5 +90,5 @@ ws.onerror = (err) => console.error('ws error', err);
 ## Notes
 
 - Configure port via `PORT` in `.env`.
-- Configure model via `CHATBOT_MODEL` in `.env` (default: `gpt-4.1-mini`).
+- Configure model via `CHATBOT_MODEL` in `.env` (default: `gpt-6-luna`).
 - Health route is `GET /health`. WebSocket upgrade paths are `/ws` and `/ws-stream`.

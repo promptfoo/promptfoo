@@ -28,9 +28,10 @@ prompts:
     - Travel insurance: $30 per passenger (enables full refund for health/weather cancellations)
 
 providers:
-  - id: openai:gpt-4.1-mini
+  - id: openai:chat:gpt-6-luna
     config:
-      max_tokens: 2000
+      reasoning_effort: none
+      max_completion_tokens: 2000
       temperature: 0.1
       tools:
         - file://functions/get_user_profile.json

@@ -5,8 +5,8 @@ prompts:
   - 'Summarize this article concisely: {{article}}'
 
 providers:
-  - openai:gpt-4.1-mini
-  - openai:gpt-4o
+  - openai:gpt-6-luna
+  - openai:gpt-6.1-terra
 
 tests:
   - vars:

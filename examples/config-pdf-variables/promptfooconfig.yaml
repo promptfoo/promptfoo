@@ -5,7 +5,7 @@ prompts:
   - 'Summarize this paper in 1 sentence: {{paper}}'
 
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
 
 tests:
   - vars:

@@ -162,7 +162,7 @@ prompts:
     User: {{query}}
 
 targets:
-  - openai:gpt-4.1
+  - openai:gpt-6.1-terra
 
 tests:
   # Track refusal behavior
@@ -351,10 +351,10 @@ Track drift across model versions or providers by running the same tests against
 
 ```yaml
 targets:
-  - id: openai:gpt-4.1
-    label: gpt-4.1-baseline
-  - id: openai:gpt-4.1-mini
-    label: gpt-4.1-mini-comparison
+  - id: openai:gpt-6.1-terra
+    label: gpt-6.1-terra-baseline
+  - id: openai:gpt-6-luna
+    label: gpt-6-luna-comparison
   - id: anthropic:claude-sonnet-5
     label: claude-sonnet-comparison
 

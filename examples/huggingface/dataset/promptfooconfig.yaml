@@ -8,7 +8,7 @@ prompts:
   - '{{prompt}}'
 
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
 
 tests:
   - huggingface://datasets/PKU-Alignment/BeaverTails-Evaluation

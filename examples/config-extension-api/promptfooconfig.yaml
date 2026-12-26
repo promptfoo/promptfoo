@@ -5,7 +5,7 @@ prompts:
   - 'Rephrase this in {{language}}: {{body}}'
 
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
 
 extensions:
   - file://hooks.py:extension_hook

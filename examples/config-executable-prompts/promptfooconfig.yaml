@@ -17,7 +17,7 @@ providers:
   - echo
 
   # Uncomment to use real providers
-  # - openai:gpt-4o-mini
+  # - openai:gpt-6-luna
   # - anthropic:claude-haiku-4-5
 
 tests:

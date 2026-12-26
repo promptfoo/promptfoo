@@ -22,7 +22,7 @@ export const server = createServer((req, res) => {
 const wss = new WebSocketServer({ noServer: true });
 const wssStream = new WebSocketServer({ noServer: true });
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-const DEFAULT_MODEL = 'gpt-4.1-mini';
+const DEFAULT_MODEL = 'gpt-6-luna';
 const CHATBOT_MODEL =
   process.env.CHATBOT_MODEL && process.env.CHATBOT_MODEL.trim().length > 0
     ? process.env.CHATBOT_MODEL
@@ -59,7 +59,7 @@ wss.on('connection', (ws, request) => {
         model: CHATBOT_MODEL,
         input,
       });
-      const text = response.output[0].content[0].text;
+      const text = response.output_text;
       ws.send(JSON.stringify({ type: 'message', message: text, raw: response }));
     } catch (err) {
       console.error(err);
