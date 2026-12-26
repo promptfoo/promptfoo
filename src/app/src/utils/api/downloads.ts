@@ -1,14 +1,8 @@
 import { callApi } from '../api';
 
-/**
- * Generic function to download results in a specified format
- * @param evalId Evaluation ID
- * @param format Export format (csv or json)
- * @returns Blob containing the file data
- * @throws {Error} When the server returns a non-OK response status
- * @throws {Error} When the response cannot be converted to a blob
- */
-export async function downloadResultsFile(evalId: string, format: 'csv' | 'json'): Promise<Blob> {
+export type DownloadFormat = 'csv' | 'json';
+
+export async function downloadResultsFile(evalId: string, format: DownloadFormat): Promise<Blob> {
   const response = await callApi(`/eval/${evalId}/table?format=${format}`, {
     method: 'GET',
   });
@@ -30,26 +24,8 @@ export async function downloadResultsFile(evalId: string, format: 'csv' | 'json'
       errorMessage = `HTTP ${response.status}: ${response.statusText || 'Request failed'}`;
     }
 
-    throw new Error(`Failed to download ${format.toUpperCase()}: ${errorMessage}`);
+    throw new Error(errorMessage);
   }
 
   return response.blob();
-}
-
-/**
- * Download results as CSV with full red team conversation history
- * @param evalId Evaluation ID
- * @returns Blob containing CSV data
- */
-export async function downloadResultsCsv(evalId: string): Promise<Blob> {
-  return downloadResultsFile(evalId, 'csv');
-}
-
-/**
- * Download results as JSON with full data
- * @param evalId Evaluation ID
- * @returns Blob containing JSON data
- */
-export async function downloadResultsJson(evalId: string): Promise<Blob> {
-  return downloadResultsFile(evalId, 'json');
 }

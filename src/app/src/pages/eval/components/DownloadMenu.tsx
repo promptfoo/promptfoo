@@ -8,8 +8,9 @@ import invariant from '@promptfoo/util/invariant';
 import { removeEmpty } from '@promptfoo/util/objectUtils';
 import * as yaml from 'js-yaml';
 import { CheckCircle, Copy, Download } from 'lucide-react';
-import { DownloadFormat, downloadBlob, useDownloadEval } from '../../../hooks/useDownloadEval';
+import { useDownloadEval } from '../../../hooks/useDownloadEval';
 import { useToast } from '../../../hooks/useToast';
+import { downloadBlob } from '../../../utils/downloadBlob';
 import { toPortableConfig } from '../../../utils/portableConfig';
 import { useTableStore as useResultsViewStore } from './store';
 import type { EvaluateTableRow, UnifiedConfig } from '@promptfoo/types';
@@ -88,11 +89,8 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
   const [downloadedFiles, setDownloadedFiles] = React.useState<Set<string>>(new Set());
   const { showToast } = useToast();
 
-  // Use the new hooks for CSV and JSON downloads
-  const { download: downloadCsvApi, isLoading: isLoadingCsv } = useDownloadEval(DownloadFormat.CSV);
-  const { download: downloadJsonApi, isLoading: isLoadingJson } = useDownloadEval(
-    DownloadFormat.JSON,
-  );
+  const csv = useDownloadEval('csv');
+  const json = useDownloadEval('json');
 
   const openDownloadDialog = (blob: Blob, downloadName: string) => {
     downloadBlob(blob, downloadName);
@@ -213,18 +211,6 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     const blob = new Blob([JSON.stringify(formattedData, null, 2)], { type: 'application/json' });
     openDownloadDialog(blob, getFilename('dpo.json'));
     handleClose();
-  };
-
-  const downloadResults = async (download: (evalId: string) => Promise<void>) => {
-    if (!evalId) {
-      showToast('No evaluation ID', 'error');
-      return;
-    }
-    try {
-      await download(evalId);
-    } catch {
-      // Error is already handled by the hook
-    }
   };
 
   const downloadHumanEvalTestCases = () => {
@@ -368,23 +354,23 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Button
-                  onClick={() => downloadResults(downloadCsvApi)}
+                  onClick={() => csv.download(evalId)}
                   variant="outline"
                   className="h-12"
-                  disabled={isLoadingCsv}
+                  disabled={csv.isLoading}
                 >
                   <Download className="size-4 mr-2" />
-                  {isLoadingCsv ? 'Downloading...' : 'Download Results CSV'}
+                  {csv.isLoading ? 'Downloading...' : 'Download Results CSV'}
                 </Button>
 
                 <Button
-                  onClick={() => downloadResults(downloadJsonApi)}
+                  onClick={() => json.download(evalId)}
                   variant="outline"
                   className="h-12"
-                  disabled={isLoadingJson}
+                  disabled={json.isLoading}
                 >
                   <Download className="size-4 mr-2" />
-                  {isLoadingJson ? 'Downloading...' : 'Download Results JSON'}
+                  {json.isLoading ? 'Downloading...' : 'Download Results JSON'}
                 </Button>
               </div>
             </CardContent>

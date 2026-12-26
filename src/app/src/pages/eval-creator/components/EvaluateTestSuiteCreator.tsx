@@ -25,7 +25,12 @@ import PromptsSection from './PromptsSection';
 import { ProvidersListSection } from './ProvidersListSection';
 import { RunOptionsSection } from './RunOptionsSection';
 import { StepSection } from './StepSection';
-import { countTests, normalizePrompts, normalizeProviders } from './setupReadiness';
+import {
+  countTests,
+  hasProviderAlias,
+  normalizePrompts,
+  normalizeProviders,
+} from './setupReadiness';
 import TestCasesSection from './TestCasesSection';
 import YamlEditor from './YamlEditor';
 import { validateYamlConfigDraft } from './yamlConfigValidation';
@@ -437,10 +442,21 @@ const EvaluateTestSuiteCreator = () => {
                         updateConfig({ providers: [] });
                       }}
                     >
-                      <ProvidersListSection
-                        providers={normalizedProviders}
-                        onChange={(p) => updateConfig({ providers: p })}
-                      />
+                      {(Array.isArray(providers) ? providers : [providers]).some(
+                        hasProviderAlias,
+                      ) ? (
+                        <InfoBox>
+                          <p>Edit providers in YAML to keep their routes and IDs separate.</p>
+                          <Button variant="outline" size="sm" onClick={() => setEditorTab('yaml')}>
+                            Edit YAML
+                          </Button>
+                        </InfoBox>
+                      ) : (
+                        <ProvidersListSection
+                          providers={normalizedProviders}
+                          onChange={(p) => updateConfig({ providers: p })}
+                        />
+                      )}
                     </ErrorBoundary>
                   </StepSection>
                 )}

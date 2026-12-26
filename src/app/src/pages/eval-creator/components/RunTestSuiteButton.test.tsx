@@ -2,6 +2,7 @@ import { useRedTeamConfig } from '@app/pages/redteam/setup/hooks/useRedTeamConfi
 import { generateOrderedYaml } from '@app/pages/redteam/setup/utils/yamlHelpers';
 import { useStore } from '@app/stores/evalConfig';
 import {
+  deferred,
   delayedJsonResponse,
   getCallApiMock,
   mockCallApiRoutes,
@@ -58,6 +59,7 @@ async function submit(config?: Partial<UnifiedConfig>) {
 it.each([
   ['prompts', { prompts: ['  '] }],
   ['scalar prompts', { prompts: '  ' }],
+  ['map without usable labels', { prompts: { hello: '  ' } }],
   ['missing prompts', { prompts: undefined }],
   ['tests', { tests: '' }],
   ['blank tests', { tests: '  ' }],
@@ -209,21 +211,13 @@ it('drops inline credentials on reload while retaining the endpoint and named ke
   expect((await submit()).providers).toEqual([inline, selected]);
 });
 
-function defer<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 const complete = (evalId: string) => ({ status: 'complete', evalId });
 const slowJob = () => getCallApiMock().mockResolvedValueOnce(Response.json({ id: 'slow-job' }));
 
 it.each(['request', 'body'])(
   'waits for the poll %s before requesting progress again',
   async (phase) => {
-    const pending = defer<unknown>();
+    const pending = deferred<unknown>();
     slowJob()
       .mockImplementationOnce(async () =>
         phase === 'body'
@@ -294,7 +288,7 @@ it.each(['submit', 'progress'])(
 );
 
 it('ignores job creation completing after unmount', async () => {
-  const pending = defer<Response>();
+  const pending = deferred<Response>();
   getCallApiMock().mockReturnValueOnce(pending.promise);
   const { unmount } = render(<RunTestSuiteButton />);
   await clickRun();
@@ -305,7 +299,7 @@ it('ignores job creation completing after unmount', async () => {
 });
 
 it('aborts the current poll, ignores a late body and stops polling on unmount', async () => {
-  const pending = defer<unknown>();
+  const pending = deferred<unknown>();
   slowJob().mockResolvedValueOnce(delayedJsonResponse(pending.promise));
   const { unmount } = render(<RunTestSuiteButton />);
   await clickRun();

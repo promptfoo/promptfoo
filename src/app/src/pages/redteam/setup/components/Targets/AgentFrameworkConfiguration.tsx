@@ -12,6 +12,7 @@ import {
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { useTelemetry } from '@app/hooks/useTelemetry';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { AlertTriangle, Code, Copy, Download, Info } from 'lucide-react';
 import { AGENT_TEMPLATE } from './consts';
 
@@ -102,15 +103,8 @@ export default function AgentFrameworkConfiguration({
 
   const handleDownloadTemplate = () => {
     const blob = new Blob([AGENT_TEMPLATE], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const filename = agentType === 'generic-agent' ? 'custom_agent.py' : `${agentType}_agent.py`;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, filename);
 
     // Track template download event
     recordEvent('feature_used', {

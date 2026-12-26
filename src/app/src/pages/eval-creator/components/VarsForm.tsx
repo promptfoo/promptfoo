@@ -1,31 +1,20 @@
-import React, { useEffect } from 'react';
-
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
+import type { Vars } from '@promptfoo/types';
 
 interface VarsFormProps {
-  onAdd: (vars: Record<string, string>) => void;
   varsList: string[];
-  initialValues?: Record<string, string>;
+  values?: Vars;
+  onChange: (vars: Vars) => void;
 }
 
-const VarsForm = ({ onAdd, varsList, initialValues }: VarsFormProps) => {
-  const [vars, setVars] = React.useState<Record<string, string>>(initialValues || {});
-
-  useEffect(() => {
-    const newVars: Record<string, string> = {};
-    varsList.forEach((v) => {
-      newVars[v] = initialValues?.[v] || '';
-    });
-    setVars(newVars);
-  }, [varsList, initialValues]);
-
+const VarsForm = ({ varsList, values, onChange }: VarsFormProps) => {
   return (
     <div className="space-y-4">
       <h3 className="text-lg font-semibold">Variables</h3>
       {varsList.length > 0 ? (
         <div className="space-y-3">
-          {Object.keys(vars).map((varName) => (
+          {varsList.map((varName) => (
             <div
               key={varName}
               className="grid gap-2 sm:grid-cols-[minmax(8rem,12.5rem)_1fr] sm:items-center sm:gap-4"
@@ -36,16 +25,8 @@ const VarsForm = ({ onAdd, varsList, initialValues }: VarsFormProps) => {
               <Input
                 id={`var-${varName}`}
                 placeholder={`Enter value for ${varName}`}
-                value={vars[varName] || ''}
-                onChange={(e) => {
-                  const newValue = e.target.value;
-                  const newVars = {
-                    ...vars,
-                    [varName]: newValue,
-                  };
-                  setVars(newVars);
-                  onAdd(newVars);
-                }}
+                value={String(values?.[varName] ?? '')}
+                onChange={(e) => onChange({ ...values, [varName]: e.target.value })}
               />
             </div>
           ))}

@@ -87,26 +87,17 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
     rawTests === undefined || (Array.isArray(rawTests) && rawTests.every(isInlineTestCase));
   const testCases = canEditInlineTests ? ((rawTests || []) as TestCase[]) : [];
   const setTestCases = (cases: TestCase[]) => updateConfig({ tests: cases });
-  const [editingTestCaseIndex, setEditingTestCaseIndex] = React.useState<number | null>(null);
-  const [testCaseDialogOpen, setTestCaseDialogOpen] = React.useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false);
+  const [editor, setEditor] = React.useState<number | 'new' | null>(null);
   const [testCaseToDelete, setTestCaseToDelete] = React.useState<number | null>(null);
   const { showToast } = useToast();
 
   const handleAddTestCase = (testCase: TestCase, shouldClose: boolean) => {
-    if (editingTestCaseIndex === null) {
-      setTestCases([...testCases, testCase]);
-    } else {
-      const updatedTestCases = testCases.map((tc, index) =>
-        index === editingTestCaseIndex ? testCase : tc,
-      );
-      setTestCases(updatedTestCases);
-      setEditingTestCaseIndex(null);
-    }
-
-    if (shouldClose) {
-      setTestCaseDialogOpen(false);
-    }
+    setTestCases(
+      typeof editor === 'number'
+        ? testCases.map((tc, index) => (index === editor ? testCase : tc))
+        : [...testCases, testCase],
+    );
+    setEditor(shouldClose ? null : 'new');
   };
 
   const handleAddTestCaseFromFile = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -225,7 +216,6 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
   const handleRemoveTestCase = (event: React.MouseEvent, index: number) => {
     event.stopPropagation();
     setTestCaseToDelete(index);
-    setDeleteDialogOpen(true);
   };
 
   const confirmDeleteTestCase = () => {
@@ -233,13 +223,9 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
       setTestCases(testCases.filter((_, i) => i !== testCaseToDelete));
       setTestCaseToDelete(null);
     }
-    setDeleteDialogOpen(false);
   };
 
-  const cancelDeleteTestCase = () => {
-    setTestCaseToDelete(null);
-    setDeleteDialogOpen(false);
-  };
+  const cancelDeleteTestCase = () => setTestCaseToDelete(null);
 
   const handleDuplicateTestCase = (event: React.MouseEvent, index: number) => {
     event.stopPropagation();
@@ -295,7 +281,7 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
               </Tooltip>
 
               <Button
-                onClick={() => setTestCaseDialogOpen(true)}
+                onClick={() => setEditor('new')}
                 className="dark:bg-blue-600 dark:hover:bg-blue-500"
               >
                 Add Test Case
@@ -360,14 +346,15 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
                   const testCaseVars = Object.keys(testCase.vars || {});
                   const missingVars = varsList.filter((v) => !testCaseVars.includes(v));
                   const hasMissingVars = varsList.length > 0 && missingVars.length > 0;
+                  const editFromButton = (event: React.MouseEvent) => {
+                    event.stopPropagation();
+                    setEditor(index);
+                  };
 
                   return (
                     <tr
                       key={index}
-                      onClick={() => {
-                        setEditingTestCaseIndex(index);
-                        setTestCaseDialogOpen(true);
-                      }}
+                      onClick={() => setEditor(index)}
                       className={cn(
                         'border-b border-border cursor-pointer',
                         'hover:bg-muted/50 transition-colors',
@@ -377,11 +364,7 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
                       <td className="px-4 py-3 text-sm">
                         <button
                           type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setEditingTestCaseIndex(index);
-                            setTestCaseDialogOpen(true);
-                          }}
+                          onClick={editFromButton}
                           aria-label={`Open test case ${index + 1} for editing`}
                           className="flex w-full items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
@@ -430,11 +413,7 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingTestCaseIndex(index);
-                                  setTestCaseDialogOpen(true);
-                                }}
+                                onClick={editFromButton}
                                 aria-label={`Edit test case ${index + 1}`}
                               >
                                 <EditIcon className="size-4" />
@@ -490,21 +469,19 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
       {/* Test Case Dialog */}
       {canEditInlineTests && (
         <TestCaseDialog
-          open={testCaseDialogOpen}
+          open={editor !== null}
           onAdd={handleAddTestCase}
           varsList={varsList}
-          initialValues={
-            editingTestCaseIndex === null ? undefined : testCases[editingTestCaseIndex]
-          }
-          onCancel={() => {
-            setEditingTestCaseIndex(null);
-            setTestCaseDialogOpen(false);
-          }}
+          initialValues={typeof editor === 'number' ? testCases[editor] : undefined}
+          onCancel={() => setEditor(null)}
         />
       )}
 
       {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onOpenChange={(open) => !open && cancelDeleteTestCase()}>
+      <Dialog
+        open={testCaseToDelete !== null}
+        onOpenChange={(open) => !open && cancelDeleteTestCase()}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete test case?</DialogTitle>
