@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { isCacheEnabled, withCacheEnabled } from '../../src/cache';
 import {
   generateOptimizedPromptCandidates,
   optimizePromptTestSuite,
@@ -145,6 +146,53 @@ it('limits concurrent provider calls and applies the configured delay during opt
   expect(vi.mocked(provider.callApi).mock.calls.map(([, ctx]) => ctx?.bustCache)).toEqual(
     Array(6).fill(true),
   );
+});
+
+it.each([undefined, 0.5])(
+  'bypasses caching for baseline and candidate evaluations with validationSplit=%s',
+  async (validationSplit) => {
+    const cacheStates: boolean[] = [];
+    const provider = createMockProvider({
+      callApi: async (prompt) => {
+        cacheStates.push(isCacheEnabled());
+        return { output: prompt };
+      },
+    });
+    suggestions.callApi.mockResolvedValue(candidates('better {{row}}'));
+    const input = suite({
+      providers: [provider],
+      prompts: [{ raw: 'start {{row}}', label: 'A' }],
+      tests: [{ vars: { row: 'first' } }, { vars: { row: 'second' } }],
+    });
+
+    await withCacheEnabled(true, async () => {
+      const result = await optimizePromptTestSuite({ evaluateOptions: { cache: true } }, input, {
+        validationSplit,
+      });
+      expect(result.validationTestCount).toBe(validationSplit ? 1 : 0);
+      expect(isCacheEnabled()).toBe(true);
+    });
+
+    const calls = provider.callApi.mock.calls;
+    expect(calls.map(([prompt]) => prompt).sort()).toEqual([
+      'better first',
+      'better second',
+      'start first',
+      'start first',
+      'start second',
+      'start second',
+    ]);
+    expect(cacheStates).toEqual(Array(6).fill(false));
+    expect(calls.map(([, ctx]) => ctx?.bustCache)).toEqual(Array(6).fill(true));
+  },
+);
+
+it('restores caller caching when an optimizer evaluation fails', async () => {
+  const input = suite({ extensions: beforeAllHook("throw new Error('fixture failure')") });
+  await withCacheEnabled(true, async () => {
+    await expect(optimizePromptTestSuite({}, input)).rejects.toThrow('fixture failure');
+    expect(isCacheEnabled()).toBe(true);
+  });
 });
 
 it('redacts and bounds a graded default test and keeps its prompt on a custom score tie', async () => {
