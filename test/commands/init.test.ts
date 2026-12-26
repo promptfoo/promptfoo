@@ -267,6 +267,16 @@ it.each([
   expect(info).not.toContain('\u0008');
 });
 
+it.each(['config-pdf-variables', 'eval-sql-validation'])(
+  'points to the parser setup in the README for %s',
+  async (name) => {
+    directory(name, [config, 'README.md']);
+    await run(name);
+    expect(logs('info')).toContain(path.join(name, 'README.md'));
+    expect(logs('info')).not.toContain('promptfoo eval');
+  },
+);
+
 it('reports both failed refs and offers alternatives after declining to retry a malformed escape', async () => {
   vi.mocked(confirm).mockResolvedValueOnce(false);
   await run('config-%ZZ');
