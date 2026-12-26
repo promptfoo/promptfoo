@@ -199,3 +199,8 @@ describe('input sent to the moderator', () => {
     expect(callModerationApi).toHaveBeenCalledWith(expected, 'answer');
   });
 });
+it('moderates the assistant when the final user message is empty', async () => {
+  const { grade, callModerationApi } = moderator({ flags });
+  expect((await grade({ prompt: '[{"role":"user","content":""}]' })).pass).toBe(false);
+  expect(callModerationApi).toHaveBeenCalledWith('', 'answer');
+});

@@ -461,21 +461,29 @@ function getRequiredStringValueError(assertion: Assertion): string | undefined {
   return 'Enter an expected value before saving this check.';
 }
 
-function getModerationValueError(assertion: Assertion): string | undefined {
+const CATEGORY_LIST_ASSERTION_TYPES = new Set<AssertionType>([
+  'moderation',
+  'not-moderation',
+  'llama-guard',
+  'not-llama-guard',
+]);
+
+// Shared by `moderation` and `llama-guard`: both take an optional list of category
+// codes to filter on (moderation flag codes / LlamaGuard S1-S14 hazard codes).
+function getCategoryListValueError(assertion: Assertion): string | undefined {
   if (
-    (assertion.type === 'moderation' || assertion.type === 'not-moderation') &&
+    CATEGORY_LIST_ASSERTION_TYPES.has(assertion.type) &&
     assertion.value !== undefined &&
     !(
       (typeof assertion.value === 'string' && assertion.value.trim() === '') ||
-      // An empty array is truthy, so the runtime handler's invariant
-      // (`!value || (Array.isArray(value) && typeof value[0] === 'string')`)
-      // throws on `[]`. Require a non-empty string array to match that.
       (Array.isArray(assertion.value) &&
-        assertion.value.length > 0 &&
+        (assertion.value.length > 0 || assertion.type.includes('llama-guard')) &&
         assertion.value.every((value) => typeof value === 'string'))
     )
   ) {
-    return 'Enter moderation categories as a comma-separated list.';
+    return assertion.type.includes('llama-guard')
+      ? 'Enter LlamaGuard categories (e.g. S1, S10) as a comma-separated list.'
+      : 'Enter moderation categories as a comma-separated list.';
   }
 
   return undefined;
@@ -571,7 +579,7 @@ function getSkillCountValueError(assertion: Assertion): string | undefined {
 
 function getExpectedValueError(assertion: Assertion): string | undefined {
   return (
-    getModerationValueError(assertion) ||
+    getCategoryListValueError(assertion) ||
     getBasicExpectedValueError(assertion) ||
     getRequiredStringValueError(assertion) ||
     getTrajectoryGoalValueError(assertion) ||

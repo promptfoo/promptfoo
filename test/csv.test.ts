@@ -1,7 +1,7 @@
 import { parse as parseBrowserCsv } from 'csv-parse/browser/esm/sync';
 import { parse as parseCsv } from 'csv-parse/sync';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { serializeObjectArrayAsCSV, testCaseFromCsvRow } from '../src/csv';
+import { assertionFromString, serializeObjectArrayAsCSV, testCaseFromCsvRow } from '../src/csv';
 import logger from '../src/logger';
 
 import type { CsvRow } from '../src/types/index';
@@ -96,6 +96,21 @@ describe('CSV expectation syntax', () => {
   function parseExpectation(__expected: string) {
     return testCaseFromCsvRow({ __expected }).assert?.[0];
   }
+
+  it('should parse a llama-guard category list into a string array', () => {
+    // The handler requires a string array, so the generic branch's raw "S1,S10"
+    // string would be rejected and category-filtered assertions could not load
+    // from CSV.
+    const result = assertionFromString('llama-guard:S1,S10');
+    expect(result.type).toBe('llama-guard');
+    expect(result.value).toEqual(['S1', 'S10']);
+  });
+
+  it('should parse a not-llama-guard category list into a string array', () => {
+    const result = assertionFromString('not-llama-guard:S1');
+    expect(result.type).toBe('not-llama-guard');
+    expect(result.value).toEqual(['S1']);
+  });
 
   it.each([
     ['plain: text', 'equals', 'plain: text'],
