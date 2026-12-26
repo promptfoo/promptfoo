@@ -150,7 +150,7 @@ async function matchSynonymEnums(
   const wordMatch: MatchPair[] = [];
   const referenceCopy = [...enumReferenceList];
 
-  for (let i = enumCandidateList.length - 1; i >= 0; i--) {
+  for (let i = enumCandidateList.length - 1; i >= 0 && referenceCopy.length > 0; i--) {
     const candidateWord = enumCandidateList[i][1];
 
     // Get all synsets and their synonyms
@@ -246,6 +246,16 @@ async function calculateSingleMeteorScore(
   return (1 - penalty) * fmean;
 }
 
+function tokenizeForMeteor(text: string): string[] {
+  return text.split(/\s+/).map((word) => {
+    let end = word.length;
+    while (end > 0 && word[end - 1] === '.') {
+      end--;
+    }
+    return word.slice(0, end);
+  });
+}
+
 async function calculateMeteorScore(
   candidate: string,
   references: string[],
@@ -257,19 +267,21 @@ async function calculateMeteorScore(
     throw new Error('Invalid inputs');
   }
 
-  const scores = await Promise.all(
-    references.map((reference) =>
-      calculateSingleMeteorScore(
-        reference.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
-        candidate.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
-        alpha,
-        beta,
-        gamma,
-      ),
-    ),
-  );
-
-  return Math.max(...scores);
+  const candidateWords = tokenizeForMeteor(candidate);
+  let bestScore = -Infinity;
+  // Each synonym lookup opens dictionary files. Bound in-flight work instead of
+  // opening files for every reference at once, and avoid argument-count limits.
+  for (const reference of references) {
+    const score = await calculateSingleMeteorScore(
+      tokenizeForMeteor(reference),
+      candidateWords,
+      alpha,
+      beta,
+      gamma,
+    );
+    bestScore = Math.max(bestScore, score);
+  }
+  return bestScore;
 }
 
 export async function handleMeteorAssertion({
@@ -281,7 +293,9 @@ export async function handleMeteorAssertion({
   // Validate inputs
   invariant(
     typeof renderedValue === 'string' ||
-      (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
+      (Array.isArray(renderedValue) &&
+        // Unlike every, findIndex visits empty slots in sparse reference lists.
+        renderedValue.findIndex((reference) => typeof reference !== 'string') === -1),
     '"meteor" assertion must have a string or array of strings value',
   );
 

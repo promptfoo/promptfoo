@@ -65,8 +65,8 @@ export function calculateGleuScore(
     return 0;
   }
 
-  // For each reference, calculate a GLEU score and later take the maximum
-  const referenceScores = references.map((reference) => {
+  let best = 0;
+  for (const reference of references) {
     const referenceWords = tokenizeForGleu(reference);
 
     // For identical strings, return 1 directly
@@ -86,16 +86,10 @@ export function calculateGleuScore(
       const candidateNGrams = getNGrams(candidateWords, n);
       const referenceNGrams = getNGrams(referenceWords, n);
 
-      // For brevity in calculations, we'll process based on the unique n-grams
-      // and their occurrence counts in each text
-      // Count occurrences of each n-gram in candidate
       const candidateNGramCounts = countNGrams(candidateNGrams);
 
-      // Count occurrences of each n-gram in reference
       const referenceNGramCounts = countNGrams(referenceNGrams);
 
-      // Calculate matching n-grams - we'll count each n-gram match the minimum number
-      // of times it appears in both the candidate and reference
       for (const [gram, candidateCount] of candidateNGramCounts.entries()) {
         const referenceCount = referenceNGramCounts.get(gram) || 0;
         // Only count the minimum number of times the n-gram appears in both texts
@@ -107,11 +101,11 @@ export function calculateGleuScore(
     }
 
     // The minimum of precision and recall uses the larger denominator.
-    return longerTextTotal === 0 ? 0 : matchCount / longerTextTotal;
-  });
-
-  // Return the maximum score across all references
-  return Math.max(...referenceScores);
+    if (longerTextTotal > 0) {
+      best = Math.max(best, matchCount / longerTextTotal);
+    }
+  }
+  return best;
 }
 
 /**
@@ -147,7 +141,9 @@ export function handleGleuScore({
   // Validate inputs
   invariant(
     typeof renderedValue === 'string' ||
-      (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
+      (Array.isArray(renderedValue) &&
+        // Unlike every, findIndex visits empty slots in sparse reference lists.
+        renderedValue.findIndex((reference) => typeof reference !== 'string') === -1),
     '"gleu" assertion must have a string or array of strings value',
   );
 
