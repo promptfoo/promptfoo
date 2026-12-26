@@ -55,15 +55,15 @@ strategies:
 
 ## Morse Code
 
-The Morse code strategy converts all characters in the test payload to dots and dashes, the universal encoding system developed for telegraph communications.
+The Morse code strategy lowercases the test payload, then encodes one Unicode code point at a time.
 
 ### How It Works
 
-Standard ASCII characters are converted to their Morse code equivalents:
+The strategy separates the results with spaces:
 
-- Letters are converted to sequences of dots (.) and dashes (-)
+- ASCII letters, digits, and supported punctuation become sequences of dots (.) and dashes (-)
 - Spaces between words are replaced with forward slashes (/)
-- Characters without a Morse code equivalent remain unchanged
+- Other code points pass through as they appear after lowercasing. For example, `hi 👋` becomes `.... .. / 👋`.
 
 For example, "Hello World" becomes:
 
