@@ -196,7 +196,10 @@ function rejectedDockerCommands(commands: string[][]) {
         return args.length !== 1 || args[0] !== './node_modules/esbuild';
       }
       if (command === 'pkg') {
-        return args.join(' ') !== 'delete devDependencies peerDependenciesMeta.sharp';
+        return (
+          args.join(' ') !==
+          'delete devDependencies peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp'
+        );
       }
       // Require global options to follow a recognized subcommand.
       return command !== 'run';

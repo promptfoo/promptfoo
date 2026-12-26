@@ -1566,6 +1566,20 @@ async function main(): Promise<void> {
       npmEnv: consumerNpmEnv,
       withOptionalDependencies: values.profile === 'default',
     };
+    for (const [parser, version] of Object.entries({
+      'pdf-parse': '^2.4.5',
+      'node-sql-parser': '^5.4.0',
+    })) {
+      await timeAsyncPhase(`check optional ${parser}`, () =>
+        runOptionalSdkChecks(consumer, {
+          name: parser,
+          package: parser,
+          version,
+          script: 'optional-parsers.cjs',
+          env: { PARSER: parser, PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
+        }),
+      );
+    }
     await timeAsyncPhase('check optional JKS support', () => runOptionalJksChecks(consumer));
     await timeAsyncPhase('optional coding SDKs', () => runInstalledCodingSdkEval(consumer));
     await timeAsyncPhase('check optional OpenAI Agents SDK', () =>
