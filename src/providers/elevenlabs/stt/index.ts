@@ -192,7 +192,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       };
 
       // Cache the response
-      if (cacheKey) {
+      if (cacheKey && isCacheEnabled()) {
         await this.cacheResponse(cacheKey, response);
       }
 
