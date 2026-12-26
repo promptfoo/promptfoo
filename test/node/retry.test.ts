@@ -96,7 +96,13 @@ async function seed(
     createEvaluateResult({
       provider: { id: 'echo' },
       prompt: record.prompts[promptIdx] ?? prompt,
-      testCase: input,
+      testCase: {
+        options:
+          typeof record.config.defaultTest === 'object'
+            ? record.config.defaultTest.options
+            : undefined,
+        ...input,
+      },
       testIdx,
       promptIdx,
       success: reason === NONE,
@@ -224,6 +230,7 @@ it.each([
   { options: { prefix: 'second' } },
   { provider: 'echo' },
   { threshold: 0.1 },
+  { options: { rubricPrompt: 'different' } },
   { providerOutput: 'second' },
   { assert: [{ type: 'equals', value: 'second' }] },
 ] satisfies Partial<AtomicTestCase>[])(
@@ -437,7 +444,7 @@ it.each([false, true])(
       ],
     });
     const id = await seed(record, ERROR, tests.length + 1, 0, {
-      metadata: { __promptfoo: { ...source, scenarioIndex: 1 } },
+      metadata: { conversationId: '__scenario_1__', __promptfoo: { ...source, scenarioIndex: 1 } },
       vars: { name: 'World', nonce: 'old' },
     });
     if (expanded) {
@@ -491,7 +498,10 @@ it.each([
     const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
     record.runtimeOptions = filters;
     await record.save();
-    await seed(record, ERROR, 2);
+    await seed(record, ERROR, 2, 0, {
+      ...last.tests[0],
+      metadata: { conversationId: '__scenario_1__' },
+    });
     const config = useConfig
       ? override({ providers: ['echo'], tests, scenarios: [{ config: [{}], tests }, last] })
       : undefined;
@@ -594,7 +604,7 @@ it('replays default, case and scenario prompt IDs in their saved columns', async
   );
   await seed(record, ERROR, 0, 0);
   await seed(record, ERROR, 1, 1);
-  await seed(record, ERROR, 2, 1);
+  await seed(record, ERROR, 2, 1, { ...testCase, metadata: { conversationId: '__scenario_0__' } });
   await retryCommand(record.id, flags);
   const saved = (await Eval.findById(record.id))!;
   expect(saved.prompts.map((p) => p.label)).toEqual(['Other', 'Selected']);

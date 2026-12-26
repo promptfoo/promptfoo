@@ -1721,18 +1721,13 @@ async function filterCompletedResumeSteps(
   const selected = errorRows.filter(
     (row) => !retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id)),
   );
-  const errors = new Set(selected.map(getResultIndexKey));
   invariant(
     !retryErrorResultIds.size || selected.length === retryErrorResultIds.size,
     'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
   );
   // A previous retry may have committed replacements before cleanup failed.
   const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
-  for (const key of errors) {
-    if (completedPairs.has(key)) {
-      errors.delete(key);
-    }
-  }
+  const errors = new Set(selected.map(getResultIndexKey).filter((key) => !completedPairs.has(key)));
   const pending = runEvalOptions.filter((step) => errors.delete(getResultIndexKey(step)));
   invariant(
     errors.size === 0,
@@ -1743,14 +1738,12 @@ async function filterCompletedResumeSteps(
   const byPair = await prepareRetrySteps(pending);
   // Match EvalResult persistence without changing what runs. Grading
   // overrides can compare the same candidate against multiple errors.
-  const projected = new Map<AtomicTestCase, AtomicTestCase>();
+  const projected = override ? new Map<AtomicTestCase, AtomicTestCase>() : undefined;
   const asSaved = (testCase: AtomicTestCase) => {
-    let test = projected.get(testCase);
+    let test = projected?.get(testCase);
     if (!test) {
       test = sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
-      if (override) {
-        projected.set(testCase, test);
-      }
+      projected?.set(testCase, test);
     }
     return test;
   };
@@ -1767,7 +1760,10 @@ async function filterCompletedResumeSteps(
     }
     const planned = asSaved(target.test);
     const saved = row.testCase;
-    invariant(saved, 'Cannot verify the recorded ERROR input. Existing errors were preserved.');
+    invariant(
+      saved && typeof saved === 'object' && typeof planned === 'object',
+      'Cannot verify the recorded ERROR input. Existing errors were preserved.',
+    );
     const source = saved.metadata?.__promptfoo;
     const current = planned.metadata?.__promptfoo;
     const memberKeys: string[] = [
@@ -1800,11 +1796,7 @@ async function filterCompletedResumeSteps(
       'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
     );
     // An override can change the grading criteria for an unambiguous input.
-    if (
-      saved.threshold !== planned.threshold ||
-      !isDeepStrictEqual(saved.options?.provider, planned.options?.provider) ||
-      !isDeepStrictEqual(saved.assert ?? [], planned.assert ?? [])
-    ) {
+    if (!isDeepStrictEqual(retryGrading(saved), retryGrading(planned))) {
       invariant(
         override &&
           !runEvalOptions.some(
@@ -1884,12 +1876,16 @@ function canEditSingleInput(
   );
 }
 
+function retryGrading({ assert = [], options = {}, threshold }: AtomicTestCase) {
+  return { assert, options, threshold };
+}
+
 function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase, dynamic = false) {
   return (
     saved.description === planned.description &&
-    (!saved.metadata?.conversationId ||
-      saved.metadata.conversationId === planned.metadata?.conversationId) &&
-    (!saved.metadata?.strategyId || saved.metadata.strategyId === planned.metadata?.strategyId) &&
+    saved.metadata?.conversationId === planned.metadata?.conversationId &&
+    saved.metadata?.strategyId === planned.metadata?.strategyId &&
+    saved.metadata?.pluginId === planned.metadata?.pluginId &&
     saved.options?.prefix === planned.options?.prefix &&
     saved.options?.suffix === planned.options?.suffix &&
     isDeepStrictEqual(saved.provider, planned.provider) &&
