@@ -1,0 +1,99 @@
+import base64
+import importlib.machinery
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+WRAPPER_DIR = Path(__file__).resolve().parent
+
+
+class TestFrozenModuleLoading(unittest.TestCase):
+    def check_frozen_module(self, module_name, check):
+        if importlib.machinery.FrozenImporter.find_spec(module_name) is None:
+            self.skipTest(f"{module_name} is not frozen in this Python build")
+
+        for mode in ("one-shot", "persistent"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                script = Path(directory, f"{module_name}.py")
+                script.write_text(
+                    f"""
+import importlib
+import {module_name}
+
+
+def call_api(prompt):
+    imported = importlib.import_module(__name__)
+    return {{
+        "output": prompt,
+        "frozen": {module_name}.__spec__.origin == "frozen",
+        "stdlib_works": {check},
+        "same_module": imported.call_api is call_api,
+    }}
+""",
+                    encoding="utf-8",
+                )
+                request = Path(directory, "request.json")
+                if mode == "one-shot":
+                    output = Path(directory, "output.json")
+                    request.write_text(json.dumps(["hello"]), encoding="utf-8")
+                    subprocess.run(
+                        [
+                            sys.executable,
+                            str(WRAPPER_DIR / "wrapper.py"),
+                            str(script),
+                            "call_api",
+                            str(request),
+                            str(output),
+                        ],
+                        check=True,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    response = json.loads(output.read_text(encoding="utf-8"))
+                    self.assertEqual(response["type"], "final_result")
+                else:
+                    request.write_text(
+                        json.dumps({"functionName": "call_api", "args": ["hello"]}),
+                        encoding="utf-8",
+                    )
+                    file_id = base64.b64encode(str(request).encode("utf-8")).decode(
+                        "ascii"
+                    )
+                    subprocess.run(
+                        [
+                            sys.executable,
+                            str(WRAPPER_DIR / "persistent_wrapper.py"),
+                            str(script),
+                            "call_api",
+                        ],
+                        input=f"CALL_FILE|{file_id}\nSHUTDOWN\n",
+                        text=True,
+                        check=True,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    response = json.loads(request.read_text(encoding="utf-8"))
+                    self.assertEqual(response["type"], "result", response)
+
+                self.assertEqual(
+                    response["data"],
+                    {
+                        "output": "hello",
+                        "frozen": True,
+                        "stdlib_works": True,
+                        "same_module": True,
+                    },
+                )
+
+    def test_ntpath(self):
+        self.check_frozen_module("ntpath", 'ntpath.basename("a/b") == "b"')
+
+    def test_runpy(self):
+        self.check_frozen_module("runpy", "callable(runpy.run_path)")
+
+
+if __name__ == "__main__":
+    unittest.main()

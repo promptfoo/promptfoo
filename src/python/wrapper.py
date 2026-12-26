@@ -1,4 +1,5 @@
 import asyncio
+import importlib.machinery
 import importlib.util
 import inspect
 import json
@@ -14,8 +15,12 @@ def call_method(script_path, method_name, *args):
 
     print(f"Importing module {module_name} from {script_dir} ...")
 
-    # Preserve imported modules and built-in modules that are not yet cached.
-    while module_name in sys.modules or module_name in sys.builtin_module_names:
+    # Preserve imported modules and uncached built-in or frozen modules.
+    while (
+        module_name in sys.modules
+        or module_name in sys.builtin_module_names
+        or importlib.machinery.FrozenImporter.find_spec(module_name) is not None
+    ):
         module_name = f"_promptfoo_{module_name}"
 
     spec = importlib.util.spec_from_file_location(module_name, script_path)

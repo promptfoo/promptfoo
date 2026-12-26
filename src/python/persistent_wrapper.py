@@ -24,6 +24,7 @@ would never match.
 
 import asyncio
 import base64
+import importlib.machinery
 import importlib.util
 import inspect
 import json
@@ -102,8 +103,12 @@ def load_user_module(script_path):
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
 
-    # Preserve imported modules and built-in modules that are not yet cached.
-    while module_name in sys.modules or module_name in sys.builtin_module_names:
+    # Preserve imported modules and uncached built-in or frozen modules.
+    while (
+        module_name in sys.modules
+        or module_name in sys.builtin_module_names
+        or importlib.machinery.FrozenImporter.find_spec(module_name) is not None
+    ):
         module_name = f"_promptfoo_{module_name}"
 
     spec = importlib.util.spec_from_file_location(module_name, script_path)
