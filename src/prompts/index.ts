@@ -69,7 +69,7 @@ async function processPromptFile(
   try {
     stats = await stat(filePath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') {
       throw error;
     }
     // A literal prompt may end in a version number, e.g. "What's new in 1.20".
