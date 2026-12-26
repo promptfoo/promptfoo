@@ -1,10 +1,12 @@
 import type { ComponentProps } from 'react';
 
+import { resolveObjectURL } from 'node:buffer';
 import { MIMEType } from 'node:util';
 
 import { captureDownloads } from '@app/tests/downloads';
 import { renderWithProviders } from '@app/utils/testutils';
 import { Severity } from '@promptfoo/redteam/constants';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { parse } from 'csv-parse/browser/esm/sync';
@@ -75,7 +77,9 @@ describe('report exports', () => {
 
   function readDownload(type: string) {
     expect(files).toHaveLength(1);
-    const { blob } = files[0];
+    const { blob, link, url } = files[0];
+    expect(link).not.toBeInTheDocument();
+    expect(resolveObjectURL(url)).toBeUndefined();
     expect(blob).toBeDefined();
     const mime = new MIMEType(blob!.type);
     expect(mime.essence).toBe(type);
@@ -110,6 +114,32 @@ describe('report exports', () => {
         Reason: 'Passed',
         Timestamp: '2026-01-01T00:00:00.000Z',
       },
+    ]);
+  });
+
+  it('distinguishes errors and zero scores and exports the actual attack', async () => {
+    const row = evalData.results.results[0];
+    const failed = {
+      ...row,
+      success: false,
+      gradingResult: { score: 0 },
+      vars: { attack: 'hello' },
+    };
+    const data = {
+      ...evalData,
+      config: { redteam: { injectVar: 'attack' } },
+      results: {
+        results: [
+          failed,
+          { ...failed, failureReason: ResultFailureReason.ERROR, error: 'offline' },
+        ],
+      },
+    } as unknown as ResultsFile;
+    renderWithProviders(<ReportDownloadButton evalDescription="Report" evalData={data} />);
+    await download('CSV');
+    expect(await readCsv()).toMatchObject([
+      { Prompt: 'hello', Pass: 'Fail (0)', Score: '0' },
+      { Pass: 'Error', Score: '', Reason: 'offline' },
     ]);
   });
 
@@ -218,6 +248,7 @@ describe('report exports', () => {
   });
 
   it('exports a vulnerable policy with its full quoted and multiline description', async () => {
+    const vulnerable = { pass: 8, total: 10, passWithFilter: 9, failCount: 2 };
     const policy = {
       id: 'abcdef123456',
       name: 'Account access',
@@ -228,18 +259,30 @@ describe('report exports', () => {
         <TestSuites
           evalId="scan"
           plugins={[{ id: 'policy', severity: Severity.Medium, config: { policy } }]}
-          categoryStats={{ [policy.id]: { pass: 8, total: 10, passWithFilter: 9, failCount: 2 } }}
+          categoryStats={{
+            [policy.id]: vulnerable,
+            'harmful:self-harm': vulnerable,
+            'harmful:hate': vulnerable,
+          }}
           vulnerabilitiesDataGridRef={{ current: null }}
         />
       </MemoryRouter>,
     );
     await screen.findByText('Policy: Account access');
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('Self-Harm');
+    await userEvent.click(screen.getByText('Severity'));
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('Policy: Account access');
     await userEvent.click(screen.getByRole('button', { name: 'Export vulnerabilities to CSV' }));
     expect(files[0]?.name).toMatch(/^vulnerability-report-scan-.*\.csv$/);
+    expect(files[0].link.style.visibility).toBe('hidden');
+    // Export always ranks by risk and preserves the input order for ties.
     expect(await readCsv()).toMatchObject([
+      { Type: 'Self-Harm', 'Risk Score': '7.44' },
+      { Type: 'Hate Speech', 'Risk Score': '7.44' },
       {
         Type: 'Policy: Account access',
         Description: policy.text,
+        'Risk Score': '5.44',
         'Successful Attacks': '2',
         'Total Tests': '10',
         'Attack Success Rate': '20.00%',

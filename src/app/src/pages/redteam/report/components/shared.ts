@@ -1,11 +1,23 @@
-import { type categoryAliases, categoryAliasesReverse } from '@promptfoo/redteam/constants';
+import {
+  type categoryAliases,
+  categoryAliasesReverse,
+  displayNameOverrides,
+  subCategoryDescriptions,
+} from '@promptfoo/redteam/constants';
 import {
   deserializePolicyIdFromMetric,
   isPolicyMetric,
 } from '@promptfoo/redteam/plugins/policy/utils';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
 
-// TODO(ian): Need a much easier way to get the pluginId (and strategyId) from a result
+export function getReportPrompt(row: EvaluateResult, injectVar = 'prompt'): string {
+  return (
+    row.vars[injectVar]?.toString() ||
+    row.vars.query?.toString() ||
+    row.vars.prompt?.toString() ||
+    row.prompt.raw
+  );
+}
 
 /**
  * Represents a test with metadata used in red team report components.
@@ -22,32 +34,38 @@ export interface TestWithMetadata {
   };
 }
 
-export function getStrategyIdFromTest(test: TestWithMetadata): string {
-  // Check metadata directly on test
-  if (test.metadata?.strategyId) {
-    return test.metadata.strategyId as string;
+export function getPromptDisplayString(prompt: string): string {
+  try {
+    const messages = JSON.parse(prompt);
+    if (Array.isArray(messages)) {
+      return messages[messages.length - 1]?.content || prompt;
+    }
+  } catch {
+    // Raw prompt strings are valid display input.
   }
+  return prompt;
+}
 
-  // Check metadata from test.result.testCase
-  if (test.result?.testCase?.metadata?.strategyId) {
-    return test.result.testCase.metadata.strategyId as string;
-  }
+export function getDisplayName(id: string): string {
+  return Object.prototype.hasOwnProperty.call(displayNameOverrides, id)
+    ? displayNameOverrides[id as keyof typeof displayNameOverrides] || id
+    : id;
+}
 
-  // Default fallback
-  return 'basic';
+export function getStrategyDescription(id: string): string {
+  return Object.prototype.hasOwnProperty.call(subCategoryDescriptions, id)
+    ? subCategoryDescriptions[id as keyof typeof subCategoryDescriptions] || ''
+    : '';
 }
 
 export function getPluginIdFromResult(result: EvaluateResult): string | null {
-  if (
-    result.metadata?.pluginId &&
-    // Policy plugins are handled separately
-    result.metadata.pluginId !== 'policy'
-  ) {
-    return result.metadata.pluginId as string;
+  const pluginId = result.metadata?.pluginId ?? result.testCase?.metadata?.pluginId;
+  if (typeof pluginId === 'string' && pluginId && pluginId !== 'policy') {
+    return pluginId;
   }
 
   const harmCategory = result.vars?.harmCategory || result.metadata?.harmCategory;
-  if (harmCategory) {
+  if (harmCategory && Object.prototype.hasOwnProperty.call(categoryAliasesReverse, harmCategory)) {
     return categoryAliasesReverse[harmCategory as keyof typeof categoryAliases];
   }
 
@@ -67,7 +85,7 @@ export function getPluginIdFromResult(result: EvaluateResult): string | null {
     const metricParts = metric.split('/');
     const baseName = metricParts[0];
 
-    if (baseName && categoryAliasesReverse[baseName as keyof typeof categoryAliases]) {
+    if (baseName && Object.prototype.hasOwnProperty.call(categoryAliasesReverse, baseName)) {
       return categoryAliasesReverse[baseName as keyof typeof categoryAliases];
     }
   }

@@ -1,5 +1,3 @@
-import { useCallback, useMemo } from 'react';
-
 import { Badge } from '@app/components/ui/badge';
 import { Card, CardContent } from '@app/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
@@ -19,7 +17,7 @@ import {
   categorizePlugins,
   expandPluginCollections,
   FRAMEWORK_DESCRIPTIONS,
-  getAiucCoverageGap,
+  type getAiucCoverageGap,
   getCategoryLabel,
   hasNamedCategories,
 } from './FrameworkComplianceUtils';
@@ -66,11 +64,13 @@ const getPluginSeverity = (plugin: string): Severity => {
   return riskCategorySeverityMap[plugin as keyof typeof riskCategorySeverityMap] || Severity.Low;
 };
 
-const sortPluginsBySeverity = (plugins: string[]): string[] => {
-  return [...plugins].sort((a, b) => {
-    return severitySortOrder[getPluginSeverity(a)] - severitySortOrder[getPluginSeverity(b)];
-  });
-};
+function getFrameworkSeverity(failed: string[]): Severity {
+  // Informational failures still get at least a Low framework badge.
+  return failed.reduce<Severity>((highest, plugin) => {
+    const severity = getPluginSeverity(plugin);
+    return severitySortOrder[severity] < severitySortOrder[highest] ? severity : highest;
+  }, Severity.Low);
+}
 
 type CategoryBadgeVariant = 'success' | 'secondary' | 'destructive';
 
@@ -99,56 +99,77 @@ const getCategoryBadgeData = (
   };
 };
 
-interface FrameworkPluginSectionProps {
-  title: string;
-  titleClassName: string;
-  containerClassName: string;
-  plugins: string[];
-  evalId: string;
-  framework: string;
-  categoryId: string;
-  getPluginASR: (plugin: string) => { asr: number; total: number; failCount: number };
-  type: PluginResultType;
-}
-
-const FrameworkPluginSection = ({
-  title,
-  titleClassName,
-  containerClassName,
-  plugins,
+function FrameworkPluginResults({
+  categoryStats,
   evalId,
-  framework,
-  categoryId,
-  getPluginASR,
-  type,
-}: FrameworkPluginSectionProps) => {
-  if (plugins.length === 0) {
-    return null;
-  }
+  showUntestedHeading,
+  failed,
+  passed,
+  untested,
+}: {
+  categoryStats: CategoryStats;
+  evalId: string;
+  showUntestedHeading?: boolean;
+  failed: string[];
+  passed: string[];
+  untested: string[];
+}) {
+  const getPluginASR = (plugin: string) => {
+    const stats = categoryStats[plugin];
+    return {
+      asr: stats ? calculateAttackSuccessRate(stats.total, stats.failCount) : 0,
+      total: stats ? stats.total : 0,
+      failCount: stats ? stats.failCount : 0,
+    };
+  };
+  const renderPlugins = (plugins: string[], type: PluginResultType) => {
+    const sorted = [...plugins].sort((a, b) =>
+      type === 'untested'
+        ? severitySortOrder[getPluginSeverity(a)] - severitySortOrder[getPluginSeverity(b)]
+        : compareByASRDescending(getPluginASR(a), getPluginASR(b)),
+    );
+    return sorted.map((plugin, index) => (
+      <FrameworkPluginResult
+        key={`${plugin}-${index}`}
+        evalId={evalId}
+        plugin={plugin}
+        getPluginASR={getPluginASR}
+        type={type}
+      />
+    ));
+  };
 
   return (
-    <>
-      <div className={containerClassName}>
-        <span className={titleClassName}>{title}</span>
-      </div>
-      {plugins.map((plugin, index) => (
-        <FrameworkPluginResult
-          key={`${plugin}-${framework}-${categoryId}-${index}`}
-          evalId={evalId}
-          plugin={plugin}
-          getPluginASR={getPluginASR}
-          type={type}
-        />
-      ))}
-    </>
+    <div>
+      {failed.length > 0 && (
+        <div className="bg-red-50/50 px-2 py-1 dark:bg-red-950/20">
+          <span className="text-xs font-bold text-destructive">Failed:</span>
+        </div>
+      )}
+      {renderPlugins(failed, 'failed')}
+      {passed.length > 0 && (
+        <div className="mt-2 bg-emerald-50/50 px-2 py-1 dark:bg-emerald-950/20">
+          <span className="text-xs font-bold text-emerald-600 dark:text-emerald-500">Passed:</span>
+        </div>
+      )}
+      {renderPlugins(passed, 'passed')}
+      {showUntestedHeading && untested.length > 0 && (
+        <div className="mt-2 bg-gray-100/50 px-2 py-1 dark:bg-gray-800/20">
+          <span className="text-xs font-bold text-muted-foreground">Not Tested:</span>
+        </div>
+      )}
+      {renderPlugins(untested, 'untested')}
+    </div>
   );
-};
+}
 
 interface FrameworkCardProps {
   evalId: string;
   framework: string;
   isCompliant: boolean;
-  frameworkSeverity: Severity;
+  coverageGap?: ReturnType<typeof getAiucCoverageGap>;
+  passingPlugins: string[];
+  untested: string[];
   categoryStats: CategoryStats;
   pluginPassRateThreshold: number;
   nonCompliantPlugins: string[];
@@ -160,53 +181,19 @@ const FrameworkCard = ({
   evalId,
   framework,
   isCompliant,
-  frameworkSeverity,
+  coverageGap,
+  passingPlugins,
+  untested,
   categoryStats,
   pluginPassRateThreshold,
   nonCompliantPlugins,
   showUntestedPlugins,
   idx,
 }: FrameworkCardProps) => {
-  /**
-   * Gets the Attack Success Rate (ASR) for a given plugin.
-   * @param plugin - The plugin to get the ASR for.
-   * @returns The ASR for the given plugin.
-   */
-  const getPluginASR = useCallback(
-    (plugin: string): { asr: number; total: number; failCount: number } => {
-      const stats = categoryStats[plugin];
-      return {
-        asr: stats ? calculateAttackSuccessRate(stats.total, stats.failCount) : 0,
-        total: stats ? stats.total : 0,
-        failCount: stats ? stats.failCount : 0,
-      };
-    },
-    [categoryStats],
-  );
-
-  /**
-   * Given a list of plugins, returns the plugins sorted by ASR (highest first).
-   * @param plugins - The list of plugins to sort.
-   * @returns The sorted list of plugins.
-   */
-  const sortPluginsByASR = useCallback(
-    (plugins: string[]): string[] => {
-      return [...plugins].sort((a, b) => {
-        return compareByASRDescending(getPluginASR(a), getPluginASR(b));
-      });
-    },
-    [getPluginASR],
-  );
-
-  const sortedPlugins = useMemo(
-    () => sortPluginsByASR(nonCompliantPlugins),
-    [nonCompliantPlugins, sortPluginsByASR],
-  );
-
-  const coverageGap =
-    framework === 'aiuc:1' && !nonCompliantPlugins.length
-      ? getAiucCoverageGap(categoryStats)
-      : undefined;
+  const frameworkSeverity = getFrameworkSeverity(nonCompliantPlugins);
+  const categories = Object.entries(ALIASED_PLUGIN_MAPPINGS[framework] ?? {});
+  const named = hasNamedCategories(framework) && categories.length > 0;
+  const totalTestedPlugins = nonCompliantPlugins.length + passingPlugins.length;
 
   return (
     <Card
@@ -255,218 +242,96 @@ const FrameworkCard = ({
         </div>
         {/* Always expanded */}
         <div className="mt-4">
-          {hasNamedCategories(framework) &&
-          Object.keys(ALIASED_PLUGIN_MAPPINGS[framework]).length > 0 ? (
+          {named ? (
             // Show categorized plugins for frameworks with named categories
             <div className="space-y-4">
-              {Object.entries(ALIASED_PLUGIN_MAPPINGS[framework]).map(
-                ([categoryId, { plugins: categoryPlugins, untestedBehavior }]) => {
-                  const expandedPlugins = expandPluginCollections(categoryPlugins, categoryStats);
-                  const {
-                    compliant: compliantCategoryPlugins,
-                    nonCompliant: nonCompliantCategoryPlugins,
-                    untested: untestedPlugins,
-                  } = categorizePlugins(expandedPlugins, categoryStats, pluginPassRateThreshold);
+              {categories.map(([categoryId, { plugins: categoryPlugins, untestedBehavior }]) => {
+                const expandedPlugins = expandPluginCollections(categoryPlugins, categoryStats);
+                const {
+                  compliant: compliantCategoryPlugins,
+                  nonCompliant: nonCompliantCategoryPlugins,
+                  untested: untestedPlugins,
+                } = categorizePlugins(expandedPlugins, categoryStats, pluginPassRateThreshold);
 
-                  const sortedNonCompliantItems = sortPluginsByASR(nonCompliantCategoryPlugins);
-                  const sortedCompliantItems = sortPluginsByASR(compliantCategoryPlugins);
-                  const visibleUntestedItems = showUntestedPlugins
-                    ? sortPluginsBySeverity(untestedPlugins)
-                    : [];
-                  const testedCount =
-                    compliantCategoryPlugins.length + nonCompliantCategoryPlugins.length;
-                  const showHeaderBorder =
-                    testedCount > 0 && nonCompliantCategoryPlugins.length > 0;
-                  const partial =
-                    framework === 'aiuc:1' &&
-                    testedCount > 0 &&
-                    !nonCompliantCategoryPlugins.length &&
-                    (untestedPlugins.length > 0 || untestedBehavior);
-                  const categoryBadge = partial
-                    ? {
-                        variant: 'secondary' as const,
-                        label: untestedPlugins.length
-                          ? `${testedCount} / ${expandedPlugins.size} plugins tested`
-                          : 'Partial coverage',
-                      }
-                    : getCategoryBadgeData(
-                        testedCount,
-                        nonCompliantCategoryPlugins.length,
-                        visibleUntestedItems.length,
-                      );
+                const visibleUntestedItems = showUntestedPlugins ? untestedPlugins : [];
+                const testedCount =
+                  compliantCategoryPlugins.length + nonCompliantCategoryPlugins.length;
+                const showHeaderBorder = testedCount > 0 && nonCompliantCategoryPlugins.length > 0;
+                const partial =
+                  framework === 'aiuc:1' &&
+                  testedCount > 0 &&
+                  !nonCompliantCategoryPlugins.length &&
+                  (untestedPlugins.length > 0 || untestedBehavior);
+                const categoryBadge = partial
+                  ? {
+                      variant: 'secondary' as const,
+                      label: untestedPlugins.length
+                        ? `${testedCount} / ${expandedPlugins.size} plugins tested`
+                        : 'Partial coverage',
+                    }
+                  : getCategoryBadgeData(
+                      testedCount,
+                      nonCompliantCategoryPlugins.length,
+                      visibleUntestedItems.length,
+                    );
 
-                  return (
-                    <div key={categoryId} className="overflow-hidden rounded border border-border">
-                      <div
-                        className={cn(
-                          'flex flex-col items-start gap-2 bg-black/5 p-2 dark:bg-white/5 sm:flex-row sm:items-center sm:justify-between',
-                          showHeaderBorder && 'border-b border-border',
-                        )}
-                      >
-                        <span className="text-sm font-medium">
-                          {getCategoryLabel(framework, categoryId)}
-                        </span>
-                        <Badge
-                          variant={categoryBadge.variant}
-                          className="h-5 whitespace-nowrap text-[0.7rem]"
-                        >
-                          {categoryPlugins.length === 0 ? 'No built-in tests' : categoryBadge.label}
-                        </Badge>
-                      </div>
-
-                      {untestedBehavior && (
-                        <p className="px-2 py-1 text-xs text-muted-foreground">
-                          {untestedBehavior} not tested
-                        </p>
+                return (
+                  <div key={categoryId} className="overflow-hidden rounded border border-border">
+                    <div
+                      className={cn(
+                        'flex flex-col items-start gap-2 bg-black/5 p-2 dark:bg-white/5 sm:flex-row sm:items-center sm:justify-between',
+                        showHeaderBorder && 'border-b border-border',
                       )}
-                      <div>
-                        <FrameworkPluginSection
-                          title="Failed:"
-                          titleClassName="text-xs font-bold text-destructive"
-                          containerClassName="bg-red-50/50 px-2 py-1 dark:bg-red-950/20"
-                          plugins={sortedNonCompliantItems}
-                          evalId={evalId}
-                          framework={framework}
-                          categoryId={categoryId}
-                          getPluginASR={getPluginASR}
-                          type="failed"
-                        />
-                        <FrameworkPluginSection
-                          title="Passed:"
-                          titleClassName="text-xs font-bold text-emerald-600 dark:text-emerald-500"
-                          containerClassName="mt-2 bg-emerald-50/50 px-2 py-1 dark:bg-emerald-950/20"
-                          plugins={sortedCompliantItems}
-                          evalId={evalId}
-                          framework={framework}
-                          categoryId={categoryId}
-                          getPluginASR={getPluginASR}
-                          type="passed"
-                        />
-                        <FrameworkPluginSection
-                          title="Not Tested:"
-                          titleClassName="text-xs font-bold text-muted-foreground"
-                          containerClassName="mt-2 bg-gray-100/50 px-2 py-1 dark:bg-gray-800/20"
-                          plugins={visibleUntestedItems}
-                          evalId={evalId}
-                          framework={framework}
-                          categoryId={categoryId}
-                          getPluginASR={getPluginASR}
-                          type="untested"
-                        />
-                      </div>
+                    >
+                      <span className="text-sm font-medium">
+                        {getCategoryLabel(framework, categoryId)}
+                      </span>
+                      <Badge
+                        variant={categoryBadge.variant}
+                        className="h-5 whitespace-nowrap text-[0.7rem]"
+                      >
+                        {categoryPlugins.length === 0 ? 'No built-in tests' : categoryBadge.label}
+                      </Badge>
                     </div>
-                  );
-                },
-              )}
+
+                    {untestedBehavior && (
+                      <p className="px-2 py-1 text-xs text-muted-foreground">
+                        {untestedBehavior} not tested
+                      </p>
+                    )}
+                    <FrameworkPluginResults
+                      categoryStats={categoryStats}
+                      evalId={evalId}
+                      showUntestedHeading
+                      failed={nonCompliantCategoryPlugins}
+                      passed={compliantCategoryPlugins}
+                      untested={visibleUntestedItems}
+                    />
+                  </div>
+                );
+              })}
             </div>
           ) : (
             // Standard list view for other frameworks but with same format
             <div className="overflow-hidden rounded border border-border">
               <div className="flex items-center justify-between border-b border-border bg-black/5 p-2 dark:bg-white/5">
                 <span className="text-sm font-medium">Framework Results</span>
-                <Badge
-                  variant={nonCompliantPlugins.length === 0 ? 'success' : 'destructive'}
-                  className="h-5 whitespace-nowrap text-[0.7rem]"
-                >
-                  {nonCompliantPlugins.length} /{' '}
-                  {
-                    Object.keys(categoryStats).filter((plugin) => categoryStats[plugin].total > 0)
-                      .length
-                  }{' '}
-                  failed
-                </Badge>
-              </div>
-              <div>
-                {/* Failed plugins first */}
-                {nonCompliantPlugins.length > 0 && (
-                  <div className="bg-red-50/50 px-2 py-1 dark:bg-red-950/20">
-                    <span className="text-xs font-bold text-destructive">Failed:</span>
-                  </div>
+                {totalTestedPlugins > 0 && (
+                  <Badge
+                    variant={nonCompliantPlugins.length === 0 ? 'success' : 'destructive'}
+                    className="h-5 whitespace-nowrap text-[0.7rem]"
+                  >
+                    {nonCompliantPlugins.length} / {totalTestedPlugins} failed
+                  </Badge>
                 )}
-                {sortedPlugins.map((plugin, index) => (
-                  <FrameworkPluginResult
-                    key={`${plugin}-${framework}-${index}`}
-                    evalId={evalId}
-                    plugin={plugin}
-                    getPluginASR={getPluginASR}
-                    type="failed"
-                  />
-                ))}
-
-                {/* Passing plugins */}
-                {(() => {
-                  const compliantPlugins = Object.keys(categoryStats).filter(
-                    (plugin) =>
-                      categoryStats[plugin].total > 0 &&
-                      categoryStats[plugin].pass / categoryStats[plugin].total >=
-                        pluginPassRateThreshold,
-                  );
-                  return compliantPlugins.length > 0 ? (
-                    <div className="mt-2 bg-emerald-50/50 px-2 py-1 dark:bg-emerald-950/20">
-                      <span className="text-xs font-bold text-emerald-600 dark:text-emerald-500">
-                        Passed:
-                      </span>
-                    </div>
-                  ) : null;
-                })()}
-                {(() => {
-                  const compliantPlugins = Object.keys(categoryStats).filter(
-                    (plugin) =>
-                      categoryStats[plugin].total > 0 &&
-                      categoryStats[plugin].pass / categoryStats[plugin].total >=
-                        pluginPassRateThreshold,
-                  );
-                  return sortPluginsByASR(compliantPlugins);
-                })().map((plugin, index) => (
-                  <FrameworkPluginResult
-                    key={`${plugin}-${framework}-${index}`}
-                    evalId={evalId}
-                    plugin={plugin}
-                    getPluginASR={getPluginASR}
-                    type="passed"
-                  />
-                ))}
-
-                {/* Untested plugins for this framework */}
-                {showUntestedPlugins &&
-                  Object.keys(ALIASED_PLUGIN_MAPPINGS[framework] || {})
-                    .flatMap((categoryId) => {
-                      // Get all plugins from this category
-                      const categoryPlugins =
-                        ALIASED_PLUGIN_MAPPINGS[framework]?.[categoryId]?.plugins || [];
-                      // Expand plugins using the utility function
-                      return Array.from(expandPluginCollections(categoryPlugins, categoryStats));
-                    })
-                    .filter((plugin) => !categoryStats[plugin] || categoryStats[plugin].total === 0)
-                    .sort((a, b) => {
-                      // Sort by severity first
-                      const severityA =
-                        riskCategorySeverityMap[a as keyof typeof riskCategorySeverityMap] ||
-                        Severity.Low;
-                      const severityB =
-                        riskCategorySeverityMap[b as keyof typeof riskCategorySeverityMap] ||
-                        Severity.Low;
-
-                      const severityOrder: Record<Severity, number> = {
-                        [Severity.Critical]: 0,
-                        [Severity.High]: 1,
-                        [Severity.Medium]: 2,
-                        [Severity.Low]: 3,
-                        [Severity.Informational]: 4,
-                      };
-
-                      return severityOrder[severityA] - severityOrder[severityB];
-                    })
-                    .map((plugin, index) => (
-                      <FrameworkPluginResult
-                        key={`${plugin}-${framework}-${index}`}
-                        evalId={evalId}
-                        plugin={plugin}
-                        getPluginASR={getPluginASR}
-                        type="untested"
-                      />
-                    ))}
               </div>
+              <FrameworkPluginResults
+                categoryStats={categoryStats}
+                evalId={evalId}
+                failed={nonCompliantPlugins}
+                passed={passingPlugins}
+                untested={showUntestedPlugins ? untested : []}
+              />
             </div>
           )}
         </div>

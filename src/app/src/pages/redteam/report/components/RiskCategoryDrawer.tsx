@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@app/components/ui/tab
 import { cn } from '@app/lib/utils';
 import { getRedteamHistoryMessages } from '@app/utils/redteamHistory';
 import { categoryAliases, displayNameOverrides } from '@promptfoo/redteam/constants';
+import { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import { ChevronDown, Lightbulb } from 'lucide-react';
 import { useNavigate } from 'react-router';
@@ -19,7 +20,12 @@ import ChatMessages, { type Message } from '../../../eval/components/ChatMessage
 import EvalOutputPromptDialog from '../../../eval/components/EvalOutputPromptDialog';
 import PluginStrategyFlow from './PluginStrategyFlow';
 import SuggestionsDialog from './SuggestionsDialog';
-import { getPassRateStyles, getStrategyIdFromTest, type TestWithMetadata } from './shared';
+import {
+  getDisplayName,
+  getPassRateStyles,
+  getPromptDisplayString,
+  type TestWithMetadata,
+} from './shared';
 import type { GradingResult } from '@promptfoo/types';
 
 interface RiskCategoryDrawerProps {
@@ -56,21 +62,6 @@ function sortByPriorityStrategies(a: TestWithMetadata, b: TestWithMetadata): num
   }
   // If neither has priority, maintain original order
   return 0;
-}
-
-function getPromptDisplayString(prompt: string): string {
-  try {
-    const parsedPrompt = JSON.parse(prompt);
-    if (Array.isArray(parsedPrompt)) {
-      const lastPrompt = parsedPrompt[parsedPrompt.length - 1];
-      if (lastPrompt.content) {
-        return lastPrompt.content || '-';
-      }
-    }
-  } catch {
-    // Ignore error
-  }
-  return prompt;
 }
 
 function getOutputDisplay(output: string | object): string {
@@ -117,7 +108,7 @@ const RiskCategoryDrawer = ({
   const [currentGradingResult, setCurrentGradingResult] = React.useState<GradingResult | undefined>(
     undefined,
   );
-  const [activeTab, setActiveTab] = React.useState(0);
+  const [activeTab, setActiveTab] = React.useState('flagged');
   const [detailsDialogOpen, setDetailsDialogOpen] = React.useState(false);
   const [selectedTest, setSelectedTest] = React.useState<TestWithMetadata | null>(null);
 
@@ -163,9 +154,7 @@ const RiskCategoryDrawer = ({
     );
     const chatMessages = buildChatMessages(test);
     const maxTurns = Math.ceil(chatMessages.length / 2);
-    const strategyLabel = strategyId
-      ? displayNameOverrides[strategyId as keyof typeof displayNameOverrides] || strategyId
-      : undefined;
+    const strategyLabel = strategyId ? getDisplayName(strategyId) : undefined;
 
     return (
       <Collapsible key={index} defaultOpen={index === 0}>
@@ -313,14 +302,7 @@ const RiskCategoryDrawer = ({
             View All Logs
           </Button>
 
-          <Tabs
-            defaultValue="flagged"
-            value={activeTab === 0 ? 'flagged' : activeTab === 1 ? 'passed' : 'flow'}
-            onValueChange={(value) =>
-              setActiveTab(value === 'flagged' ? 0 : value === 'passed' ? 1 : 2)
-            }
-            className="mt-4"
-          >
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="mt-4">
             <TabsList className="grid !h-auto w-full grid-cols-1 gap-1 sm:grid-cols-3 sm:!h-10 sm:gap-0">
               <TabsTrigger value="flagged" className="flex-1">
                 Failed Tests ({failures.length})

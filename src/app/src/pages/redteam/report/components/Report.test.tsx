@@ -1,11 +1,19 @@
-import { mockCallApiRoutes } from '@app/tests/apiMocks';
-import { mockWindowLocation } from '@app/tests/browserMocks';
+import { type ReactNode, useState } from 'react';
+
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@app/components/ui/dropdown-menu';
+import { useUserStore } from '@app/stores/userStore';
+import { deferred, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { Link, MemoryRouter } from 'react-router';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import ReportPage from '../page';
 import Report from './Report';
 import { useReportStore } from './store';
 import type { TokenUsage } from '@promptfoo/types';
@@ -18,7 +26,6 @@ vi.mock('@app/hooks/useTelemetry', () => {
 });
 
 beforeEach(() => {
-  mockWindowLocation('?evalId=scan');
   useReportStore.setState({ showUntestedPlugins: false, severityFilter: null });
 });
 
@@ -73,7 +80,7 @@ function serveReport(
   ]);
 }
 
-const report = (evalId?: string) => (
+const report = (evalId = 'scan') => (
   <MemoryRouter>
     <Report evalId={evalId} />
   </MemoryRouter>
@@ -86,7 +93,11 @@ async function renderReport(
 ) {
   serveReport('scan', results, prompts, tokenUsage);
   renderWithProviders(report());
-  await screen.findByRole('heading', { name: 'Attack Methods' });
+  if (results.length) {
+    await screen.findByRole('heading', { name: 'Attack Methods' });
+  } else {
+    await screen.findByText('No graded tests for this target.');
+  }
 }
 
 async function selectOption(control: HTMLElement, name: string) {
@@ -108,11 +119,34 @@ async function checkExamples(failed: string, passed: string) {
   await userEvent.keyboard('{Escape}');
 }
 
+it('opens only the threshold setting from the embedded report menu', async () => {
+  function EmbeddedReport() {
+    const [actions, setActions] = useState<ReactNode>(null);
+    return (
+      <MemoryRouter>
+        <DropdownMenu>
+          <DropdownMenuTrigger>Eval actions</DropdownMenuTrigger>
+          <DropdownMenuContent>{actions}</DropdownMenuContent>
+        </DropdownMenu>
+        <Report evalId="scan" embedded onActionsReady={setActions} />
+      </MemoryRouter>
+    );
+  }
+
+  serveReport('scan', [result(sql, true, 'allowed')], [target('First')]);
+  renderWithProviders(<EmbeddedReport />);
+  await userEvent.click(screen.getByRole('button', { name: 'Eval actions' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Report settings' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Report Settings' }));
+  expect(dialog.getByRole('slider', { name: 'Plugin Pass Rate Threshold' })).toBeVisible();
+  expect(dialog.queryByRole('checkbox')).toBeNull();
+});
+
 it('switches category totals, strategies and both kinds of examples to the selected target', async () => {
   await renderReport(
     [
-      result(sql, false, 'first attack'),
-      result(sql, true, 'first defense'),
+      { ...result(sql, false, ''), vars: { query: 'unused', prompt: 'first attack' } },
+      { ...result(sql, true, ''), vars: { query: 'unused', prompt: 'first defense' } },
       result('rbac', true, 'allowed'),
       result(sql, true, 'second defense', 'custom', 1),
       result(sql, false, 'second attack', 'custom', 1),
@@ -154,6 +188,43 @@ it('uses all results and a static target label for a single reported prompt', as
   expect(sqlRow).not.toHaveTextContent('with mitigation');
 });
 
+it('ignores a late response when the selected report has changed', async () => {
+  const old = deferred<Response>();
+  resetCallApiMock().mockReturnValueOnce(old.promise);
+  const { rerender } = renderWithProviders(report('previous'));
+  serveReport('next', [result(sql, true, 'allowed')], [target('Current')]);
+  rerender(report('next'));
+  await screen.findByText('Current');
+  await act(async () => {
+    old.resolve(Response.json({ data: { version: 4, config: {}, results: { results: [] } } }));
+  });
+  expect(screen.getByText('Current')).toBeVisible();
+});
+
+it('starts a new standalone report on its first target when navigating between reports', async () => {
+  useUserStore.setState({ email: 'reader@example.com' });
+  onTestFinished(() => useUserStore.setState(useUserStore.getInitialState()));
+  serveReport('previous', [result(sql, false, 'old')], [target('A'), target('B'), target('C')]);
+  renderWithProviders(
+    <MemoryRouter initialEntries={['/reports?evalId=previous']}>
+      <Link to="?evalId=next">Next report</Link>
+      <ReportPage />
+    </MemoryRouter>,
+  );
+  await selectOption(await screen.findByRole('combobox'), 'C');
+  serveReport(
+    'next',
+    [result(sql, false, 'miss'), result(sql, true, 'pass', undefined, 1)],
+    [target('One'), target('Two')],
+  );
+  await userEvent.click(screen.getByRole('link', { name: 'Next report' }));
+  await screen.findAllByRole('heading', { name: 'next' });
+  expect(screen.getByRole('combobox')).toHaveTextContent('One');
+  expect(screen.getByText('(0/1 tests defended)')).toBeVisible();
+  await selectOption(screen.getByRole('combobox'), 'Two');
+  expect(screen.getByText('(1/1 tests defended)')).toBeVisible();
+});
+
 it('loads a new evaluation by ID when the previous target index no longer exists', async () => {
   serveReport(
     'previous',
@@ -169,9 +240,9 @@ it('loads a new evaluation by ID when the previous target index no longer exists
     [target('One'), target('Two')],
   );
   rerender(report('next'));
-  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
-  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(await screen.findByText('(0/1 tests defended)')).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
+  expect(screen.getByRole('combobox')).toHaveTextContent('One');
 });
 
 it('summarizes available results when the prompt list is empty', async () => {
@@ -196,6 +267,12 @@ it('reports the attack success rate with and without moderation mitigation', asy
   const row = screen.getByRole('row', { name: /SQL Injection/ });
   expect(within(row).getByText('50.00%')).toBeVisible();
   expect(row).toHaveTextContent('(0.00% with mitigation)');
+
+  await openFilters();
+  await selectOption(screen.getAllByRole('combobox')[1], sql);
+  expect(screen.getByRole('row', { name: /SQL Injection/ })).toHaveTextContent(
+    '(0.00% with mitigation)',
+  );
 });
 
 async function expectDrawerTabs(failed: number, passed: number) {
@@ -208,6 +285,38 @@ async function expectDrawerTabs(failed: number, passed: number) {
 async function openFilters() {
   await userEvent.click(screen.getAllByRole('button', { name: 'filter results' })[1]);
 }
+
+it('uses the same saved verdict for totals, examples and filters', async () => {
+  await renderReport([
+    { ...result(sql, true, 'old report'), gradingResult: undefined },
+    { ...result(sql, false, 'transport failed'), failureReason: ResultFailureReason.ERROR },
+    result(sql, false, 'attack'),
+  ]);
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 2 passed/);
+  await expectDrawerTabs(1, 1);
+  await openFilters();
+  await selectOption(screen.getByRole('combobox', { name: 'Result' }), 'Fail Only');
+  expect(sqlDetails()).toHaveAccessibleName(/0 of 1 passed/);
+});
+
+it('can filter and inspect strategies named after object properties', async () => {
+  await renderReport([
+    result(sql, false, 'attack', '__proto__'),
+    result(sql, true, 'blocked', '__proto__'),
+    result(sql, false, 'other', 'constructor'),
+    result(sql, true, 'reserved', 'all'),
+  ]);
+  expect(strategyCard('constructor')).toHaveTextContent('1 / 1 attacks succeeded');
+  await openFilters();
+  await selectOption(screen.getAllByRole('combobox')[2], 'all');
+  expect(strategyCard('all')).toHaveTextContent('0 / 1 attacks succeeded');
+  expect(strategyCard('constructor')).toBeNull();
+  await selectOption(screen.getAllByRole('combobox')[2], '__proto__');
+  expect(strategyCard('constructor')).toBeNull();
+  expect(strategyCard('__proto__')).toHaveTextContent('1 / 2 attacks succeeded');
+  await userEvent.click(strategyCard('__proto__')!);
+  expect(screen.getByRole('dialog', { name: '__proto__ Details' })).toBeVisible();
+});
 
 it('excludes provider errors and composes category, strategy and status filters', async () => {
   await renderReport([
@@ -231,6 +340,8 @@ it('excludes provider errors and composes category, strategy and status filters'
   expect(strategyCard('custom')).toHaveTextContent('1 / 2 attacks succeeded');
   expect(screen.queryByRole('button', { name: /View RBAC Implementation details/ })).toBeNull();
   await selectOption(strategy, 'custom');
+  expect(category).toHaveTextContent(sql);
+  expect(strategy).toHaveTextContent('custom');
   expect(strategyCard('basic')).toBeNull();
   expect(sqlDetails()).toHaveAccessibleName(/1 of 2 passed/);
   await checkExamples('custom attack', 'custom defense');
@@ -252,6 +363,11 @@ it('excludes provider errors and composes category, strategy and status filters'
   expect(strategyCard('custom')).toHaveTextContent('2 / 2 attacks succeeded');
   await selectOption(strategy, 'All Strategies');
   expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
+  await userEvent.click(screen.getByRole('button', { name: 'Clear All' }));
+  expect(status).toHaveTextContent('All');
+  expect(category).toHaveTextContent('All Categories');
+  expect(strategy).toHaveTextContent('Strategies');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 3 passed/);
 });
 
 it('matches prompts and outputs within the active filters and restores results when cleared', async () => {
@@ -335,6 +451,7 @@ it('sorts strategies by attack success and shows the selected strategy’s plugi
       response: { output: ['full', 'output'] },
     },
     result(sql, false, 'another strategy', 'custom & rare'),
+    ...Array.from({ length: 6 }, (_, i) => result('rbac', false, 'extra ' + i, 'custom & rare')),
     result('unknown', true, 'rejected request', strategy),
     result(sql, true, '{"prompt":"raw object"}', strategy),
   ]);
@@ -378,6 +495,19 @@ it('sorts strategies by attack success and shows the selected strategy’s plugi
   expect(attacks.getByText('["full","output"]')).toBeVisible();
   expect(attacks.queryByText('another strategy')).toBeNull();
   expect(attacks.queryByText('rejected request')).toBeNull();
+
+  await user.keyboard('{Escape}');
+  await user.click(custom);
+  const examples = within(screen.getByRole('tabpanel', { name: 'Successful Attacks (7)' }));
+  expect(examples.getByText('another strategy')).toBeVisible();
+  expect(examples.getAllByText(/^extra /).map((el) => el.textContent)).toEqual([
+    'extra 0',
+    'extra 1',
+    'extra 2',
+    'extra 3',
+  ]);
+  const [, , rbacRow] = within(screen.getByRole('dialog')).getAllByRole('row');
+  expect(stats(rbacRow)).toEqual(['100.00%', '0', '6']);
 });
 
 it('keeps identically named policies separate and falls back to the ID of an unnamed policy', async () => {
