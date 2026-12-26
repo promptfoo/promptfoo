@@ -27,7 +27,7 @@ import { getPromptPassStats } from './utils';
 import type { EvaluateTable } from '@promptfoo/types';
 
 function isScore(value: unknown): value is number {
-  return typeof value === 'number' && !Number.isNaN(value);
+  return Number.isFinite(value);
 }
 
 export function getChartData(table: EvaluateTable) {
@@ -108,10 +108,15 @@ function HistogramChart({ table, minScore, maxScore }: ChartData) {
     );
 
     const datasets = table.head.prompts.map((prompt, promptIdx) => {
-      const promptScores = table.body.map((row) => row.outputs[promptIdx]?.score).filter(isScore);
-      const counts = bins.map(
-        (bin) => promptScores.filter((score) => score >= bin && score < bin + binSize).length,
-      );
+      const counts = bins.map(() => 0);
+      for (const row of table.body) {
+        const score = row.outputs[promptIdx]?.score;
+        if (isScore(score)) {
+          // Use the displayed boundaries. Adding binSize can overlap bins at e.g. 0.3.
+          const upper = bins.findIndex((bin) => score < bin);
+          counts[upper === -1 ? bins.length - 1 : upper - 1]++;
+        }
+      }
       return {
         label: prompt.provider,
         data: counts,
@@ -145,7 +150,7 @@ function HistogramChart({ table, minScore, maxScore }: ChartData) {
                 const labelIndex = context.dataIndex;
                 const lowerBound = bins[labelIndex];
                 const upperBound = bins[labelIndex + 1];
-                if (!upperBound) {
+                if (upperBound === undefined) {
                   return `${lowerBound} <= score`;
                 }
                 return `${lowerBound} <= score < ${upperBound}`;

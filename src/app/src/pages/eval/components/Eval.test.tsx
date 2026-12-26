@@ -419,6 +419,8 @@ it('hydrates filters without rewriting the details link during the initial reque
   expect(sent).toMatchObject(filter);
   expect(url()).toBe(source);
   await act(async () => finish('Filtered'));
+  act(() => state().addFilter({ ...filter, value: '' }));
+  expect(url()).toBe(source);
   await go('/eval/next');
   expect(state().filters.appliedCount).toBe(0);
   expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
@@ -465,7 +467,7 @@ it('keeps the initial details link for unapplied filters and drops its hints onc
   const [draft] = state().filters.values;
   act(() => state().updateFilter({ ...draft, value: 'weather' }));
   const params = new URLSearchParams(location.search);
-  expect(JSON.parse(params.get('filter')!)).toEqual([expect.objectContaining(filter)]);
+  expect(JSON.parse(params.get('filter')!)).toEqual([{ ...filter, logicOperator: 'and' }]);
   expect(params.has('rowId')).toBe(false);
   expect(location.hash).toBe('');
   expect(router.state.historyAction).toBe('REPLACE');

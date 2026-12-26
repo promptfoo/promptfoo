@@ -28,6 +28,11 @@ it.each([
   expect(values.filter((cell) => matches(cell, { operator, value: '2' }))).toEqual(accepted);
 });
 
+it('treats numeric zero as an applied threshold', () => {
+  expect(matches(1, { operator: 'gt', value: 0 })).toBe(true);
+  expect(matches(0, { operator: 'gt', value: 0 })).toBe(false);
+});
+
 it('leaves rows visible when no filter value has been set', () => {
   expect(matches('a', null)).toBe(true);
   expect(matches('a', undefined)).toBe(true);
