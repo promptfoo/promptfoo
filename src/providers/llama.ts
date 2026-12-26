@@ -51,21 +51,8 @@ const LLAMA_COMPLETION_OPTION_KEYS = [
   'logit_bias',
 ] as const satisfies readonly (keyof LlamaCompletionOptions)[];
 
-function buildLlamaCompletionBody(
-  prompt: string,
-  providerConfig?: LlamaCompletionOptions,
-  promptConfig?: LlamaCompletionOptions,
-): Record<string, unknown> {
-  return {
-    prompt,
-    n_predict: promptConfig?.n_predict ?? providerConfig?.n_predict ?? 512,
-    ...Object.fromEntries(
-      LLAMA_COMPLETION_OPTION_KEYS.flatMap((key) => {
-        const value = promptConfig?.[key] ?? providerConfig?.[key];
-        return value === undefined ? [] : [[key, value]];
-      }),
-    ),
-  };
+function isPromptConfig(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 export class LlamaProvider implements ApiProvider {
@@ -99,8 +86,17 @@ export class LlamaProvider implements ApiProvider {
   ): Promise<ProviderResponse> {
     const signal = options?.abortSignal;
     throwIfAborted(signal);
-    const promptConfig = context?.prompt?.config as LlamaCompletionOptions | undefined;
-    const body = buildLlamaCompletionBody(prompt, this.config, promptConfig);
+    // Prompt configs also carry framework options. Only forward native keys,
+    // in the same order used by existing request cache entries.
+    const config: unknown = context?.prompt?.config;
+    const overrides = isPromptConfig(config) ? config : undefined;
+    const body: Record<string, unknown> = {
+      prompt,
+      n_predict: overrides?.n_predict ?? this.config?.n_predict ?? 512,
+    };
+    for (const key of LLAMA_COMPLETION_OPTION_KEYS) {
+      body[key] = overrides?.[key] ?? this.config?.[key];
+    }
 
     const url = (
       resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'
