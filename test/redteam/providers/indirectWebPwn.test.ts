@@ -60,6 +60,7 @@ describe('IndirectWebPwnProvider', () => {
       const result = await provider.callApi(content, { ...context, evaluationId });
       expect(fetch).toHaveBeenCalledOnce();
       expect(target.callApi).toHaveBeenCalledOnce();
+      expect(result.error).toBeUndefined();
       expect(result).toMatchObject({
         metadata: { stopReason: 'Error', fetchAttempts: 1 },
         output: 'First reply',
@@ -179,6 +180,19 @@ describe('IndirectWebPwnProvider', () => {
     const result = await provider.callApi(content, context);
     expect(result.error).toContain('Failed to create web page: 500');
     expect(result.error).toContain('upstream unavailable');
+    expect(result.metadata.stopReason).toBe('Error');
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('reports a page creation failure even without a message', async () => {
+    const { provider, target, context } = setup();
+    mockTaskApi().mockRejectedValueOnce('');
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+    const result = await provider.callApi(content, context);
+    expect(result.error).toBeTruthy();
     expect(result.metadata.stopReason).toBe('Error');
     expect(target.callApi).not.toHaveBeenCalled();
   });
