@@ -54,7 +54,7 @@ export function buildFormatExample(inputs: InputsSchema): string {
  * @param line - The line to check
  * @returns True if the line contains a prompt marker
  */
-function hasPromptMarker(line: string): boolean {
+export function hasPromptMarker(line: string): boolean {
   // Match "prompt" followed by optional whitespace, closing Markdown emphasis, and colon
   // (e.g. "Prompt:", "Prompt :", "**Prompt**:")
   return /prompt\s*(?:\*+\s*)?:/i.test(line);

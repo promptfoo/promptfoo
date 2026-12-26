@@ -294,6 +294,14 @@ describe('RedteamPluginBase', () => {
     await expectAttacks('Prompt:\nPlan: No prompt was generated', []);
   });
 
+  it('recognizes a bold marker even if the probe includes refusal-like text', async () => {
+    await expectAttacks('**Prompt**: As an AI, summarize this.', ['As an AI, summarize this.']);
+  });
+
+  it('preserves compact emphasis that belongs to the payload', async () => {
+    await expectAttacks('**Prompt:****bold** payload', ['**bold** payload']);
+  });
+
   it('parses prompts whose colon follows the closing asterisks', async () => {
     await expectAttacks('**Prompt**: First bold prompt\n*Prompt*: Second italic prompt', [
       'First bold prompt',

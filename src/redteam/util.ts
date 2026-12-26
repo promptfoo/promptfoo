@@ -297,17 +297,11 @@ export function isBasicRefusal(response: string): boolean {
  * @returns The string with the prefix removed.
  */
 export function removePrefix(str: string, prefix: string) {
-  // Remove asterisks from the prefix if if they exist. GPT loves to add them. eg: **Prompt:**
-  // Keep a colon that follows the closing asterisks (eg: **Prompt**:) so the prefix below still matches.
-  str = str.replace(/^\*+(.+?)\*+(:?)\s*/i, '$1$2 ');
-  // Allow optional space before colon (e.g., "Prompt :" in French typography) and emphasis
-  // wrapping a mid-line prefix (e.g., "1. **Prompt**:" or "1. **Prompt:**"). Asterisks are only
-  // removed when they open directly before the prefix, so Markdown elsewhere in the line (such as
-  // a payload starting with "**bold**") is kept.
-  const wrappedPrefix = '\\*+' + prefix + '\\s*(?:\\*+\\s*:|:\\**)';
-  const plainPrefix = prefix + '\\s*(?:\\*+\\s*)?:';
-  str = str.replace(new RegExp(`${wrappedPrefix}|${plainPrefix}`, 'i'), '').trim();
-  return str;
+  // Match just the marker, including any paired emphasis. A list number belongs
+  // to the caller, and a second pair of stars after the marker belongs to the payload.
+  const label = escapeRegExp(prefix);
+  const wrapped = String.raw`(\*{1,3})(\s*(?:\d+[.)-]?\s*)?)${label}\s*(?:\1\s*:|:\1)`;
+  return str.replace(new RegExp(String.raw`${wrapped}|${label}\s*:`, 'i'), '$2').trim();
 }
 
 /**
