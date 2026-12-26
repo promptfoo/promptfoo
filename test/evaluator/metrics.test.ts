@@ -22,6 +22,31 @@ describe('evaluator metrics and scoring', () => {
     cliState.resume = false;
     vi.restoreAllMocks();
   });
+  it.each(['constructor', 'toString', '__proto__'])(
+    'stores and exposes derived metric %s as an own value',
+    async (metric) => {
+      const testSuite: TestSuite = {
+        providers: [createMockProvider()],
+        prompts: [toPrompt('Derived metric names')],
+        tests: [{ assert: [{ type: 'equals', value: 'Test output' }] }],
+        derivedMetrics: [
+          { name: metric, value: () => 0.75 },
+          {
+            name: 'copied',
+            value: (scores) => (Object.hasOwn(scores, metric) ? scores[metric] : -1),
+          },
+        ],
+      };
+      const evalRecord = await evaluateSuite(testSuite);
+      expect(evalRecord.prompts[0].metrics?.namedScores).toEqual(
+        Object.fromEntries([
+          [metric, 0.75],
+          ['copied', 0.75],
+        ]),
+      );
+    },
+  );
+
   it('rejects an unsupported formula before calling the provider, even in an unused branch', async () => {
     const provider = { id: () => 'echo', callApi: vi.fn(async () => ({ output: 'ok' })) };
     const suite: TestSuite = {
