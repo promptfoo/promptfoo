@@ -1,5 +1,6 @@
 import logger from '../logger';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
+import { HOSTED_ORIGIN } from './hosted';
 
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
@@ -175,6 +176,13 @@ export class CloudConfig {
     return this.config.authHeaderName || process.env.PROMPTFOO_CLOUD_AUTH_HEADER || 'Authorization';
   }
 
+  hasHostedLogin(): boolean {
+    return (
+      this.getApiHost() === HOSTED_ORIGIN &&
+      Boolean(this.getApiKey()?.startsWith('sk-promptfoo-cli-'))
+    );
+  }
+
   isEnabled(): boolean {
     return !!this.resolveApiKey();
   }
@@ -228,7 +236,7 @@ export class CloudConfig {
   }
 
   getAppUrl(): string {
-    return this.config.appUrl;
+    return this.hasHostedLogin() ? HOSTED_ORIGIN : this.config.appUrl;
   }
 
   getSharing(): boolean | undefined {
@@ -259,6 +267,25 @@ export class CloudConfig {
     this.config = this.readConfig();
   }
 
+  /** Keep the browser credential, its destination and its verified project in one file update. */
+  saveBrowserLogin(apiKey: string, email: string, organizationId: string, teamId: string): void {
+    const { account } = readGlobalConfig();
+    writeGlobalConfigPartial({
+      account: account?.email === email ? account : { email },
+      cloud: {
+        apiHost: HOSTED_ORIGIN,
+        appUrl: HOSTED_ORIGIN,
+        apiKey,
+        authHeaderName: 'Authorization',
+        // A single explicit share must not opt other projects into automatic uploads.
+        sharing: this.config.sharing ?? Boolean(this.config.apiKey),
+        currentOrganizationId: organizationId,
+        teams: { ...this.config.teams, [organizationId]: { currentTeamId: teamId } },
+      },
+    });
+    this.reload();
+  }
+
   saveValidatedApiToken(
     token: string,
     apiHost: string,
@@ -267,6 +294,7 @@ export class CloudConfig {
     hasActiveLicense?: boolean,
     authHeaderName?: string,
   ): void {
+    const hostedSharing = this.hasHostedLogin() && this.getSharing() === true;
     this.setApiKey(token);
     this.setApiHost(apiHost);
     this.setAppUrl(app.url);
@@ -279,7 +307,10 @@ export class CloudConfig {
     // or returns false because it has no licence-check logic. The validated app
     // URL keeps hosted Cloud behind an API proxy on the public-cloud license gate.
     const isPublicCloud = isPromptfooCloudHost(apiHost) || isPromptfooCloudHost(app.url);
-    if (!isPublicCloud) {
+    if (this.hasHostedLogin()) {
+      // Manual login to the hosted project should follow the same opt-in as browser login.
+      this.setSharing(hostedSharing);
+    } else if (!isPublicCloud) {
       this.setSharing(true);
     } else if (typeof hasActiveLicense === 'boolean') {
       const createdAt = user?.createdAt ? new Date(user.createdAt) : null;

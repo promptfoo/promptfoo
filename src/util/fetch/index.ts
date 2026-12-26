@@ -7,6 +7,7 @@ import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 import cliState from '../../cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
+import { isHostedOrigin } from '../../globalConfig/hosted';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
@@ -289,12 +290,14 @@ export async function fetchWithProxy(
     return fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
   }
 
+  // Hosted project verification and uploads must not inherit a target's insecure TLS settings.
+  const isHosted = isHostedOrigin(finalUrlString);
   const tlsOptions: ConnectionOptions = {
-    rejectUnauthorized: !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
+    rejectUnauthorized: isHosted || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
   };
 
   // Support custom CA certificates
-  const caCertPath = getEnvString('PROMPTFOO_CA_CERT_PATH');
+  const caCertPath = isHosted ? undefined : getEnvString('PROMPTFOO_CA_CERT_PATH');
   if (caCertPath) {
     try {
       const resolvedPath = path.resolve(cliState.basePath || '', caCertPath);

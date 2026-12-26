@@ -6,6 +6,7 @@ import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import Eval from '../models/eval';
 import ModelAudit from '../models/modelAudit';
+import { ensureShareLogin } from '../node/hostedShare';
 import { notCloudEnabledShareInstructions } from '../node/shareInstructions';
 import {
   createShareableModelAuditUrl,
@@ -22,6 +23,17 @@ import type { Command } from 'commander';
 
 // Preserve the established command-module import while the implementation lives in the node layer.
 export { notCloudEnabledShareInstructions };
+
+export async function prepareSavedShare(evaluation: Eval, allowBrowser = false) {
+  const { defaultConfig } = await loadDefaultConfig();
+  // Validate both destinations before replacing anything. A boolean is not a destination.
+  await ensureShareLogin(evaluation, defaultConfig, allowBrowser);
+  const { sharing } = defaultConfig;
+  if (sharing && typeof sharing === 'object') {
+    evaluation.config.sharing = sharing;
+  }
+  return isSharingEnabled(evaluation);
+}
 
 export async function createAndDisplayShareableUrl(
   evalRecord: Eval,
@@ -135,18 +147,6 @@ export function shareCommand(program: Command) {
 
         // Handle evaluation sharing (prioritized since evals are more important)
         if (isEval && eval_) {
-          try {
-            const { defaultConfig: currentConfig } = await loadDefaultConfig();
-            if (currentConfig && currentConfig.sharing) {
-              eval_.config.sharing = currentConfig.sharing;
-              logger.debug(
-                `Applied sharing config from promptfooconfig.yaml: ${JSON.stringify(currentConfig.sharing)}`,
-              );
-            }
-          } catch (err) {
-            logger.debug(`Could not load config: ${err}`);
-          }
-
           if (eval_.prompts.length === 0) {
             // FIXME(ian): Handle this on the server side.
             logger.error(
@@ -160,9 +160,14 @@ export function shareCommand(program: Command) {
             return;
           }
 
-          // Validate that the user has authenticated with Cloud.
-          if (!isSharingEnabled(eval_)) {
-            notCloudEnabledShareInstructions();
+          try {
+            if (!(await prepareSavedShare(eval_, true))) {
+              notCloudEnabledShareInstructions();
+              process.exitCode = 1;
+              return;
+            }
+          } catch (error) {
+            logger.error(error instanceof Error ? error.message : 'Promptfoo sign-in failed.');
             process.exitCode = 1;
             return;
           }

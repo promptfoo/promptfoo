@@ -427,6 +427,19 @@ it('auth logout clears the credentials and email, then reports an absent session
 });
 
 describe('auth whoami', () => {
+  it('recognizes a signed hosted user without an email', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'team');
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({
+        ...identity,
+        user: { ...identity.user, id: 'signed-user', email: '' },
+      }),
+    );
+    await auth('whoami');
+    expect(messages()).toContain('User: signed-user');
+    expect(messages()).not.toContain('Not logged in');
+  });
+
   it('displays the live user with the selected organization even if its team becomes unavailable', async () => {
     setUserEmail('stale@example.com');
     cloudConfig.setApiKey('key');
