@@ -51,7 +51,7 @@ tests:
 
 ### Array context
 
-For an array of chunks, each nonempty chunk is one unit. For example, two quotes from one of four chunks give a score of 0.25 if both quotes identify that chunk alone.
+Set `options.disableVarExpansion` to `true` to pass all chunks to one test. Each nonempty chunk is one unit. In this example, if the grader quotes the first three chunks, the score is 3/4 = 0.75.
 
 ```yaml
 tests:
@@ -62,9 +62,11 @@ tests:
         - 'They reduce hallucinations in large language models through grounded responses.'
         - 'RAG enables up-to-date information retrieval beyond training data cutoffs.'
         - 'The weather forecast shows rain this weekend.' # irrelevant chunk
+    options:
+      disableVarExpansion: true
     assert:
       - type: context-relevance
-        threshold: 0.5 # Score: 3/4 = 0.75
+        threshold: 0.5
 ```
 
 ### Dynamic context extraction
