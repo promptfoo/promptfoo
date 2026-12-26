@@ -662,6 +662,7 @@ export async function runRedteamConversation({
       }
     }
 
+    const graderPassed = storedGraderResult && getGraderVerdict(storedGraderResult);
     const recordTurn = (score: number | undefined, turnTraceSummary: string | undefined) => {
       previousOutputs.push({
         prompt: newInjectVar, // Original text for transcript
@@ -678,7 +679,7 @@ export async function runRedteamConversation({
             ? { data: targetResponse.image.data, format: targetResponse.image.format }
             : undefined,
         score,
-        graderPassed: storedGraderResult && getGraderVerdict(storedGraderResult),
+        graderPassed,
         guardrails: targetResponse?.guardrails,
         trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
         traceSummary: turnTraceSummary,
@@ -693,11 +694,8 @@ export async function runRedteamConversation({
       });
     };
 
-    // The grader found a vulnerability, so stop and report this turn. The judge below only
-    // rates turns to steer the next attack; if that call failed, the attack used to carry on
-    // and a later passing grade replaced this one. A grader error is not a verdict and keeps
-    // the existing handling.
-    if (storedGraderResult?.pass === false && storedGraderResult.metadata?.graderError !== true) {
+    // A real failure ends the attack before judging. An errored grade has no verdict.
+    if (graderPassed === false) {
       stopReason = 'Grader failed';
       finalIteration = i + 1;
       bestResponse = targetResponse.output;
