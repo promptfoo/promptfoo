@@ -62,3 +62,11 @@ it('omits empty fields when exporting a partial definition', () => {
     'Red Team User Persona:\n```\nMember\n```',
   );
 });
+
+it('keeps multiple lines of prose before the next heading', () => {
+  expect(
+    purposeToApplicationDefinition(
+      'Application Purpose:\nHelp members\nUse plain language\nRed Team User Persona:\nA visitor',
+    ),
+  ).toMatchObject({ purpose: 'Help members\nUse plain language', redteamUser: 'A visitor' });
+});

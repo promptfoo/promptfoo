@@ -87,7 +87,7 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
   const {
     data: { status: apiHealthStatus },
   } = useApiHealth();
-  const [isStatefulValue, setIsStatefulValue] = useState(config.target?.config?.stateful === true);
+  const isStatefulValue = config.target?.config?.stateful === true;
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
@@ -152,7 +152,6 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
   }
 
   function handleStatefulChange(stateful: boolean) {
-    setIsStatefulValue(stateful);
     updateConfig('target', {
       ...config.target,
       config: { ...config.target.config, stateful },
@@ -165,10 +164,21 @@ export default function Strategies({ onNext, onBack }: StrategiesProps) {
     );
   }
 
-  function updateStrategyConfig(id: string, patch: Partial<StrategyConfig>) {
+  function updateStrategyConfig(id: string, next: Partial<StrategyConfig>) {
     updateConfig(
       'strategies',
-      config.strategies.map((s) => (getStrategyId(s) === id ? withConfig(s, patch) : s)),
+      config.strategies.map((s) => {
+        if (s === editing) {
+          return { id, config: next };
+        }
+        if (getStrategyId(s) !== id || isStrategyConfigured(s)) {
+          return s;
+        }
+        return withConfig(
+          s,
+          id === 'layer' ? { steps: next.steps } : { strategyText: next.strategyText },
+        );
+      }),
     );
   }
 

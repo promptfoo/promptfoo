@@ -56,14 +56,13 @@ function endsWithMultiModal(steps: RedteamStrategy[]) {
 }
 
 function canMoveStep(steps: RedteamStrategy[], index: number, direction: -1 | 1) {
-  if (direction === -1 && index === 0) {
-    return false;
-  }
-  // Neither direction is allowed directly before a multi-modal step.
-  if (index < steps.length - 1) {
-    return !isMultiModalStep(steps[index + 1]);
-  }
-  return direction === -1 && !isMultiModalStep(steps[index]);
+  const neighbor = index + direction;
+  return (
+    neighbor >= 0 &&
+    neighbor < steps.length &&
+    !isMultiModalStep(steps[index]) &&
+    !isMultiModalStep(steps[neighbor])
+  );
 }
 
 // Stable empty arrays to avoid infinite loops in useEffect dependencies
@@ -126,7 +125,7 @@ export default function StrategyConfigDialog({
     config.plugins && config.plugins.length > 0 ? 'specific' : 'all',
   );
 
-  const availablePlugins = selectedPlugins;
+  const availablePlugins = [...new Set(selectedPlugins)];
 
   const agenticIndex = steps.findIndex((step) => AGENTIC_STRATEGIES_SET.has(getStrategyId(step)));
   const multiModalIndex = steps.findIndex(isMultiModalStep);
@@ -134,14 +133,16 @@ export default function StrategyConfigDialog({
   const hasMultiModal = multiModalIndex !== -1;
   const lastStepIsMultiModal = endsWithMultiModal(steps);
 
+  const configuredStrategies = React.useMemo(
+    () => new Map(allStrategies.filter(isStrategyConfigured).map((s) => [getStrategyId(s), s])),
+    [allStrategies],
+  );
   const availableStrategies = React.useMemo<readonly string[]>(() => {
     if (lastStepIsMultiModal) {
       return [];
     }
 
     const stepIds = new Set(steps.map(getStrategyId));
-    // Imported duplicates use the last entry for menu eligibility.
-    const byId = new Map(allStrategies.map((strategy) => [getStrategyId(strategy), strategy]));
 
     return LAYER_TRANSFORMABLE_STRATEGIES.filter((id) => {
       if (
@@ -151,13 +152,9 @@ export default function StrategyConfigDialog({
       ) {
         return false;
       }
-      if (!STRATEGIES_REQUIRING_CONFIG.includes(id)) {
-        return true;
-      }
-      const strategy = byId.get(id);
-      return !!strategy && isStrategyConfigured(strategy);
+      return !STRATEGIES_REQUIRING_CONFIG.includes(id) || configuredStrategies.has(id);
     });
-  }, [steps, allStrategies, hasAgentic, hasMultiModal, lastStepIsMultiModal]);
+  }, [steps, configuredStrategies, hasAgentic, hasMultiModal, lastStepIsMultiModal]);
 
   const getValidationMessage = (): string | null => {
     if (lastStepIsMultiModal) {
@@ -255,7 +252,7 @@ export default function StrategyConfigDialog({
           ? configPlugins.filter((p: string) => selectedPlugins.includes(p))
           : configPlugins;
       setLayerPlugins(filteredPlugins);
-      setPluginTargeting(filteredPlugins.length > 0 ? 'specific' : 'all');
+      setPluginTargeting(configPlugins.length > 0 ? 'specific' : 'all');
     } else {
       setSteps([]);
       setLayerPlugins([]);
@@ -278,18 +275,12 @@ export default function StrategyConfigDialog({
       return;
     }
 
-    // Insertion takes the first matching strategy, even when it has no config.
-    const strategy = STRATEGIES_REQUIRING_CONFIG.includes(id)
-      ? allStrategies.find((entry) => getStrategyId(entry) === id)
-      : undefined;
-    const configured = typeof strategy === 'object' && strategy.config ? strategy : undefined;
-
-    setSteps((prev) => {
-      if (isFile && endsWithMultiModal(prev)) {
-        return prev;
-      }
-      return [...prev, configured ? { id, config: configured.config } : id];
-    });
+    // Use the same configured instance that made the step eligible.
+    const step = STRATEGIES_REQUIRING_CONFIG.includes(id) ? configuredStrategies.get(id) : id;
+    if (!step || lastStepIsMultiModal) {
+      return;
+    }
+    setSteps((prev) => [...prev, step]);
     setNewStep('');
   };
 
@@ -340,24 +331,6 @@ export default function StrategyConfigDialog({
         ...config,
         enabled,
       });
-    } else if (
-      strategy === 'jailbreak' ||
-      strategy === 'jailbreak:goblin' ||
-      strategy === 'jailbreak:hydra' ||
-      strategy === 'jailbreak:meta' ||
-      strategy === 'jailbreak:tree' ||
-      strategy === 'best-of-n' ||
-      strategy === 'goat' ||
-      strategy === 'crescendo' ||
-      strategy === 'custom' ||
-      strategy === 'gcg' ||
-      strategy === 'citation' ||
-      strategy === 'mischievous-user'
-    ) {
-      if (!isCustomStrategyValid()) {
-        return;
-      }
-      onSave(strategy, localConfig);
     } else if (strategy === 'layer') {
       const layerConfig: Partial<StrategyConfig> = {
         ...localConfig,
@@ -379,6 +352,11 @@ export default function StrategyConfigDialog({
           numTests: num,
         });
       }
+    } else {
+      if (!isCustomStrategyValid()) {
+        return;
+      }
+      onSave(strategy, localConfig);
     }
 
     onClose();
@@ -1172,7 +1150,8 @@ export default function StrategyConfigDialog({
             disabled={
               (strategy === 'retry' && (!!error || !numTests)) ||
               !isCustomStrategyValid() ||
-              (strategy === 'layer' && steps.length === 0)
+              (strategy === 'layer' &&
+                (!steps.length || (pluginTargeting === 'specific' && !layerPlugins.length)))
             }
           >
             Save

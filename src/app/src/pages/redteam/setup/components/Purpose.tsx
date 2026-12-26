@@ -238,7 +238,6 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
   const [discoveryResult, setDiscoveryResult] = useState<TargetPurposeDiscoveryResult | null>(null);
   const [showSlowDiscoveryMessage, setShowSlowDiscoveryMessage] = useState(false);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleTargetPurposeDiscovery = React.useCallback(async () => {
     if (targetConfigError) {
       setDiscoveryError(targetConfigError);
@@ -246,15 +245,10 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
     }
 
     recordEvent('feature_used', { feature: 'redteam_config_target_test' });
+    setIsDiscovering(true);
+    setDiscoveryError(null);
+    const slowDiscoveryTimeout = setTimeout(() => setShowSlowDiscoveryMessage(true), 5000);
     try {
-      setIsDiscovering(true);
-      setShowSlowDiscoveryMessage(false);
-
-      // Show slow discovery message after a few seconds
-      const slowDiscoveryTimeout = setTimeout(() => {
-        setShowSlowDiscoveryMessage(true);
-      }, 5000);
-
       const response = await callApi('/providers/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -269,17 +263,15 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
 
       const data = (await response.json()) as TargetPurposeDiscoveryResult;
       setDiscoveryResult(data);
-
-      // Clear the timeout since discovery completed
-      clearTimeout(slowDiscoveryTimeout);
     } catch (error) {
       console.error('Error during target purpose discovery:', error);
       setDiscoveryError(error instanceof Error ? error.message : String(error));
     } finally {
+      clearTimeout(slowDiscoveryTimeout);
       setIsDiscovering(false);
       setShowSlowDiscoveryMessage(false);
     }
-  }, [config.target, targetConfigError]);
+  }, [config.target, targetConfigError, recordEvent]);
 
   const hasTargetConfigured = JSON.stringify(config.target) !== JSON.stringify(DEFAULT_HTTP_TARGET);
 
@@ -330,16 +322,11 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
   return (
     <PageWrapper
       title="Application Details"
-      description={(() => {
-        switch (testMode) {
-          case 'application':
-            return 'Describe your application so we can generate targeted security tests.';
-          case 'model':
-            return 'Describe the foundation model so we can generate targeted tests.';
-          default:
-            return '';
-        }
-      })()}
+      description={
+        testMode === 'model'
+          ? 'Describe the foundation model so we can generate targeted tests.'
+          : 'Describe your application so we can generate targeted security tests.'
+      }
       onNext={onNext}
       onBack={onBack}
       warningMessage={

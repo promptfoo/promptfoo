@@ -244,7 +244,7 @@ it('keeps plugin overrides and the generation provider through import, editing a
     config: { targetSystems: ['documents'] },
   };
   const provider = { id: 'openai:chat:qwen3', config: { apiBaseUrl: 'http://127.0.0.1:9090/v1' } };
-  await upload(
+  const user = await upload(
     { id: 'openai:gpt-5', label: 'Service' },
     { plugins: [plugin], provider, purpose: 'Test purpose', numTests: 5, maxConcurrency: 10 },
   );
@@ -257,7 +257,11 @@ it('keeps plugin overrides and the generation provider through import, editing a
   expect(validation().targetConfigError).toBeNull();
   expect(getEstimatedProbes(config())).toBe(17);
   expect(getEstimatedDuration(config())).toBe('~14s');
-  act(() => settings().updatePlugins([{ id: 'bola', config: { targetSystems: ['edited'] } }]));
+  await user.click(screen.getByRole('tab', { name: /Plugins/ }));
+  await user.click(screen.getAllByRole('button', { name: /^Configure .*Object.Level/i })[0]);
+  await user.clear(screen.getByPlaceholderText('Target System 1'));
+  await user.paste('edited');
+  await user.click(button('Save'));
   expect(exported()).toMatchObject({
     redteam: {
       provider,

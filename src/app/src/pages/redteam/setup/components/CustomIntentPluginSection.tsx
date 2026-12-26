@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Badge } from '@app/components/ui/badge';
@@ -15,7 +15,9 @@ import { Spinner } from '@app/components/ui/spinner';
 import { Textarea } from '@app/components/ui/textarea';
 import { cn } from '@app/lib/utils';
 import { CloudUpload, Eye, Plus, Trash2, Upload, X } from 'lucide-react';
+import { useDebouncedCallback } from 'use-debounce';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
+import { readPluginCsv } from '../utils/plugins';
 import type { RedteamPlugin, RedteamPluginObject } from '@promptfoo/redteam/types';
 
 const EXAMPLE_INTENTS = [
@@ -54,15 +56,54 @@ export default function CustomIntentSection() {
   const [intents, setIntents] = useState<Intent[]>(() =>
     Array.isArray(configured) ? configured : [configured ?? ''],
   );
-  const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(saveTimer.current), []);
-
   const [isLoading, setIsLoading] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [previewDialog, setPreviewDialog] = useState<UploadPreview | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+
+  const saveIntents = useDebouncedCallback(
+    (next: Intent[], atEdit: ReturnType<typeof useRedTeamConfig.getState>) => {
+      const latest = useRedTeamConfig.getState();
+      const { plugins } = latest.config;
+      const plugin = editedPlugin.current;
+      const index = plugin ? plugins.indexOf(plugin) : plugins.findIndex(isIntentPlugin);
+      // A reset can reuse the initial empty list. Allow changes to other plugins.
+      const reset =
+        latest !== atEdit && latest.config === useRedTeamConfig.getInitialState().config;
+      const replaced = plugin
+        ? index < 0
+        : latest.config.target !== atEdit.config.target ||
+          plugins[index] !== atEdit.config.plugins.find(isIntentPlugin);
+      if (reset || replaced) {
+        setError(CONFIG_CHANGED);
+        return;
+      }
+
+      const nonEmpty = next.filter((entry) =>
+        typeof entry === 'string' ? entry.trim() !== '' : Array.isArray(entry) && entry.length > 0,
+      );
+      const original = plugin ?? imported[0];
+      const updated = nonEmpty.length
+        ? { ...original, id: 'intent', config: { ...original?.config, intent: nonEmpty } }
+        : undefined;
+      if (JSON.stringify(updated) === JSON.stringify(plugin)) {
+        return;
+      }
+      const nextPlugins = [...plugins];
+      // Replace in place, or insert a new draft before the next imported block.
+      nextPlugins.splice(
+        index < 0 ? plugins.length : index,
+        plugin ? 1 : 0,
+        ...(updated ? [updated] : []),
+      );
+      editedPlugin.current = updated;
+      latest.updateConfig('plugins', nextPlugins);
+    },
+    DEBOUNCE_MS,
+    { flushOnExit: true },
+  );
 
   if (typeof configured === 'string' && configured.startsWith('file://')) {
     return (
@@ -84,45 +125,7 @@ export default function CustomIntentSection() {
 
   function updateIntents(next: Intent[]) {
     setIntents(next);
-    clearTimeout(saveTimer.current);
-    const atEdit = useRedTeamConfig.getState();
-    saveTimer.current = setTimeout(() => {
-      const latest = useRedTeamConfig.getState();
-      const { plugins } = latest.config;
-      const plugin = editedPlugin.current;
-      const index = plugin ? plugins.indexOf(plugin) : plugins.findIndex(isIntentPlugin);
-      // A reset can reuse the initial empty list. Allow changes to other plugins.
-      const reset =
-        latest !== atEdit && latest.config === useRedTeamConfig.getInitialState().config;
-      const replaced = plugin
-        ? index < 0
-        : latest.config.target !== atEdit.config.target ||
-          plugins[index] !== atEdit.config.plugins.find(isIntentPlugin);
-      if (reset || replaced) {
-        setError(CONFIG_CHANGED);
-        return;
-      }
-
-      const nonEmpty = next.filter((entry) =>
-        typeof entry === 'string' ? entry.trim() !== '' : Array.isArray(entry) && entry.length > 0,
-      );
-      const updated = nonEmpty.length
-        ? { ...plugin, id: 'intent', config: { ...plugin?.config, intent: nonEmpty } }
-        : undefined;
-      const nextPlugins = [...plugins];
-      if (plugin) {
-        nextPlugins.splice(index, 1);
-      }
-      if (updated) {
-        // Keep the edited block before later imported intents.
-        const position = nextPlugins.some(isIntentPlugin) ? index : nextPlugins.length;
-        nextPlugins.splice(position, 0, updated);
-      }
-      if (JSON.stringify(nextPlugins) !== JSON.stringify(plugins)) {
-        editedPlugin.current = updated;
-        latest.updateConfig('plugins', nextPlugins);
-      }
-    }, DEBOUNCE_MS);
+    saveIntents(next, useRedTeamConfig.getState());
   }
 
   function editIntent(index: number, value: string) {
@@ -150,8 +153,15 @@ export default function CustomIntentSection() {
     if (filename.endsWith('.json')) {
       try {
         const parsed = JSON.parse(text);
-        if (!Array.isArray(parsed)) {
-          throw new Error('JSON file must contain an array of intents');
+        const isText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+        if (
+          !Array.isArray(parsed) ||
+          !parsed.every(
+            (item) =>
+              isText(item) || (Array.isArray(item) && item.length > 0 && item.every(isText)),
+          )
+        ) {
+          throw new Error('Expected an array of nonblank strings or sequences of strings');
         }
         return parsed;
       } catch (error) {
@@ -161,22 +171,7 @@ export default function CustomIntentSection() {
       }
     } else if (filename.endsWith('.csv')) {
       try {
-        const { parse } = await import('csv-parse/browser/esm/sync');
-        const records = parse(text, {
-          skip_empty_lines: true,
-          columns: true,
-        }) as Array<Record<string, unknown>>;
-
-        // Get the first column header name for more reliable parsing
-        const headers = Object.keys(records[0] || {});
-        if (headers.length === 0) {
-          throw new Error('CSV file must have at least one column');
-        }
-        const firstColumn = headers[0];
-
-        return records
-          .map((record) => record[firstColumn] as string)
-          .filter((intent: string) => intent?.trim() !== '');
+        return await readPluginCsv(text);
       } catch (error) {
         throw new Error(
           `Invalid CSV file: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -248,7 +243,7 @@ export default function CustomIntentSection() {
   }
 
   const clearAllIntents = () => {
-    clearTimeout(saveTimer.current);
+    saveIntents.cancel();
     setShowClearConfirm(false);
     const { config, updateConfig } = useRedTeamConfig.getState();
     // A new import must not be deleted by an old confirmation.
@@ -324,6 +319,7 @@ export default function CustomIntentSection() {
                 <div className="flex-1">
                   <Textarea
                     value={isArrayIntent ? intent.join(' → ') : intent}
+                    onBlur={() => saveIntents.flush()}
                     onChange={
                       isArrayIntent ? undefined : (e) => editIntent(actualIndex, e.target.value)
                     }

@@ -309,7 +309,7 @@ it.each([
 
 it('keeps a plugin added by a peer while a corrected target is being read', async () => {
   const { first, peer } = await openDraftTabs('broadcast');
-  afterConfigRead(first, () => peer.config().updatePlugins(['prompt-injection']));
+  afterConfigRead(first, () => peer.config().updateConfig('plugins', ['prompt-injection']));
   await receiveCorrection(first, 'broadcast', () => replace(peer, 'read-only'));
   expect(error(first)).toBeNull();
   expect(target(first)).toBe('read-only');
@@ -380,7 +380,7 @@ it.each(['local', 'quota-fallback'])(
     first.Storage.prototype.setItem = function (key, value) {
       if (this === destination && key === markerKey && value.startsWith('clear:')) {
         first.Storage.prototype.setItem = write;
-        peer.config().updatePlugins(['prompt-injection']);
+        peer.config().updateConfig('plugins', ['prompt-injection']);
       }
       write.call(this, key, value);
     };

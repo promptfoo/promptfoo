@@ -15,18 +15,7 @@ export function needsPluginConfiguration(plugin: Plugin, configs: LocalPluginCon
   if (!requiresPluginConfig(plugin)) {
     return false;
   }
-  const config = configs[plugin];
-  if (!config || Object.keys(config).length === 0) {
-    return true;
-  }
-  for (const key in config) {
-    const value = config[key as keyof typeof config];
-    if (
-      (Array.isArray(value) && value.length === 0) ||
-      (typeof value === 'string' && !value.trim())
-    ) {
-      return true;
-    }
-  }
-  return false;
+  const field = plugin === 'prompt-extraction' ? 'systemPrompt' : 'indirectInjectionVar';
+  const value = configs[plugin]?.[field];
+  return typeof value !== 'string' || !value.trim();
 }

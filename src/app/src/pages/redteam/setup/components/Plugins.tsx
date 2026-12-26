@@ -105,7 +105,7 @@ const DESCRIPTIONS_BY_TAB: Record<string, React.ReactNode> = {
 };
 
 export default function Plugins({ onNext, onBack }: PluginsProps) {
-  const { config, updatePlugins } = useRedTeamConfig();
+  const { config, updateConfig } = useRedTeamConfig();
   const { plugins: recentlyUsedPlugins, addPlugin } = useRecentlyUsedPlugins();
   const { recordEvent } = useTelemetry();
   const {
@@ -117,7 +117,7 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const { selectedPlugins, pluginConfig } = useMemo(() => {
     const selectedPlugins = new Set<Plugin>();
-    const pluginConfig: LocalPluginConfig = {};
+    const pluginConfig: LocalPluginConfig = Object.create(null);
     // Show each plugin once in selection order, using its last supplied config.
     for (const entry of config.plugins) {
       const id = pluginId(entry);
@@ -155,9 +155,9 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
       const custom = ['policy', 'intent'].flatMap((id) =>
         included.has(id) ? [] : config.plugins.filter((p) => typeof p === 'object' && p.id === id),
       );
-      updatePlugins([...regular, ...custom]);
+      updateConfig('plugins', [...regular, ...custom]);
     },
-    [config.plugins, updatePlugins],
+    [config.plugins, updateConfig],
   );
 
   const handlePluginToggle = useCallback(
@@ -190,20 +190,26 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const updatePluginConfig = useCallback(
     (plugin: string, newConfig: Partial<LocalPluginConfig[string]>) => {
-      const newPlugins = config.plugins.map((p) => {
-        if (pluginId(p) === plugin) {
-          const existingConfig = typeof p === 'object' ? p.config || {} : {};
-          return {
-            id: plugin,
-            config: { ...existingConfig, ...newConfig },
-          };
-        }
-        return p;
-      });
-
-      updatePlugins(newPlugins);
+      // The dialog edits one complete config, even when an import repeats an ID.
+      const index = config.plugins.findIndex(
+        (entry) =>
+          pluginId(entry) === plugin &&
+          (typeof entry === 'object' ? entry.config : undefined) === pluginConfig[plugin],
+      );
+      const plugins = [...config.plugins];
+      if (index < 0) {
+        // Preview can open settings before the plugin is selected.
+        updateConfig('plugins', [...plugins, { id: plugin, config: newConfig }]);
+        return;
+      }
+      const entry = plugins[index];
+      plugins[index] = {
+        ...(typeof entry === 'object' ? entry : { id: plugin }),
+        config: newConfig,
+      };
+      updateConfig('plugins', plugins);
     },
-    [config.plugins, updatePlugins],
+    [config.plugins, pluginConfig, updateConfig],
   );
 
   const customIntentsCount = countSelectedCustomIntents(config);
