@@ -175,3 +175,12 @@ it('disables inferred reasoning on an Azure-compatible deployment', async () => 
   expect(body.reasoning).toBeUndefined();
   expect(body).toMatchObject({ temperature: 0.7, max_output_tokens: 256 });
 });
+
+it.each(['chat-latest', 'openai/chat-latest', 'vendor/chat-latest'])(
+  'sends %s without reasoning options',
+  async (model) => {
+    const body = await send(responses({ reasoning_effort: 'medium', temperature: 0.7 }, model));
+    expect(body).toMatchObject({ model, temperature: 0.7 });
+    expect(body).not.toHaveProperty('reasoning');
+  },
+);
