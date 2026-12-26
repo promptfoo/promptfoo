@@ -263,12 +263,12 @@ Variables are automatically mapped from column headers.
 
 ### CSV parsing options
 
-Two environment variables control how Promptfoo parses CSV test files:
+Use these environment variables for local CSV test files. Each row must have the same number of fields as the header, even when quote handling is relaxed.
 
-| Variable                  | Description                                                                                                                                                                                       | Default |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `PROMPTFOO_CSV_DELIMITER` | Field delimiter used when parsing CSV test files. Set it to a different character, such as `;`, when your data is not comma-separated.                                                            | `,`     |
-| `PROMPTFOO_CSV_STRICT`    | By default Promptfoo retries with relaxed quote handling when a strict parse fails, so slightly malformed quotes still load. Set it to `true` to parse strictly and surface those errors instead. | `false` |
+| Variable                  | Description                                                                                                                        | Default |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `PROMPTFOO_CSV_DELIMITER` | Set the field separator to match the file, for example `;` for semicolon-separated data.                                           | `,`     |
+| `PROMPTFOO_CSV_STRICT`    | Set to `true` to report quoting errors without retrying. By default, Promptfoo retries a failed parse with relaxed quote handling. | `false` |
 
 ### Excel (XLSX/XLS) Support
 
