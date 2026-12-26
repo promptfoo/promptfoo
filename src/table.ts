@@ -50,6 +50,7 @@ export function generateTable(
 export function wrapTable(
   rows: Record<string, string | number>[],
   columnWidths?: Record<string, number>,
+  minimumWidths?: Record<string, number>,
 ) {
   if (rows.length === 0) {
     return 'No data to display';
@@ -64,7 +65,9 @@ export function wrapTable(
   const share = flexible
     ? Math.max(3, Math.min(defaultWidth, Math.floor(remaining / flexible)))
     : 0;
-  const colWidths = widths.map((width) => width || share);
+  const colWidths = widths.map(
+    (width, index) => width || Math.max(share, minimumWidths?.[head[index]] ?? 0),
+  );
 
   const table = new Table({
     head,

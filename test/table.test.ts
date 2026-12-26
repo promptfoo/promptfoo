@@ -88,8 +88,12 @@ it.each([80, 100])('keeps a copyable eval ID within %i terminal columns', (colum
       'Pass count': '7',
       'Fail count': '0',
     };
-    const text = stripVTControlCharacters(wrapTable([row], { 'Eval ID': 33 }));
-    expect(text).toContain(id);
+    const text = stripVTControlCharacters(
+      wrapTable([row], { 'Eval ID': 33 }, { 'Prompt ID': 9, 'Pass rate': 9 }),
+    );
+    const line = text.split('\n').find((value) => value.includes(id));
+    expect(line).toContain(row['Prompt ID']);
+    expect(line).toContain(row['Pass rate']);
     for (const line of text.split('\n')) {
       expect(line.length).toBeLessThanOrEqual(columns);
     }

@@ -20,6 +20,13 @@ import { clearEvalTables } from '../util/evalDb';
 
 vi.mock('@inquirer/confirm', () => ({ default: vi.fn() }));
 vi.mock('../../src/telemetry');
+const terminal = vi.hoisted(() => ({ columns: 130 }));
+vi.mock(import('../../src/constants'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  get TERMINAL_MAX_WIDTH() {
+    return terminal.columns - 10;
+  },
+}));
 
 const id = (str: string) => createHash('sha256').update(str).digest('hex');
 const short = (str: string) => str.slice(0, 6);
@@ -280,11 +287,19 @@ it('reports a failed deletion and leaves the run readable', async () => {
 });
 
 it.each(['prompt', 'dataset'])('lists copyable eval IDs newest first for %s', async (kind) => {
+  terminal.columns = 80;
+  onTestFinished(() => {
+    terminal.columns = 130;
+  });
   const older = 'eval-zzzzzz-2026-01-01T00:00:00';
   const newer = 'eval-aaaaaa-2026-01-02T00:00:00';
   await save(older, 'Oslo', 1, kind === 'prompt' ? 'Better' : 'Earlier');
   await save(newer, 'Oslo', 2, 'Better');
   const output = (await ok('show', kind, kind === 'prompt' ? better : oslo)).stdout;
-  expect(output).toContain(newer);
+  const related = short(kind === 'prompt' ? oslo : better);
+  const row = output.split('\n').find((line) => line.includes(newer));
+  expect(row).toContain(related);
+  expect(row).toContain('25.00%');
+  expect(row?.length).toBeLessThanOrEqual(terminal.columns);
   expect(output.indexOf(older)).toBeGreaterThan(output.indexOf(newer));
 });
