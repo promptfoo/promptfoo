@@ -12,7 +12,7 @@ import {
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
 import { isBedrockErgoProfile } from './routing';
-import { getStandardRuntimeRates } from './runtimeTokenRates';
+import { STANDARD_RUNTIME_RATES } from './runtimeTokenRates';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -589,11 +589,11 @@ export function calculateBedrockCost(
   }
   // These rates apply only to direct Runtime calls. Keep the Mantle lookup
   // independent and never fall back to a legacy family or another region.
-  const regionalRates = getStandardRuntimeRates(normalizedModelId);
+  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
   if (regionalRates) {
+    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
     if (
-      !region ||
-      !Object.prototype.hasOwnProperty.call(regionalRates, region) ||
+      !rate ||
       (serviceTier && serviceTier.type !== 'default') ||
       cacheReadTokens !== 0 ||
       cacheWriteTokens !== 0 ||
@@ -602,7 +602,7 @@ export function calculateBedrockCost(
     ) {
       return undefined;
     }
-    const [input, output] = regionalRates[region];
+    const [, input, output] = rate;
     return (promptTokens * input + completionTokens * output) / 1_000_000;
   }
   const govCloudProfile =
@@ -773,7 +773,7 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
-    !getStandardRuntimeRates(normalizedModelId) &&
+    !STANDARD_RUNTIME_RATES.has(normalizedModelId) &&
     !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
     !isClaudeFableOrMythos5Model(normalizedModelId) &&

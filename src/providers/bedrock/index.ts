@@ -40,7 +40,7 @@ import {
   isBedrockErgoProfile,
   requiresBedrockAnthropicMessagesModel,
 } from './routing';
-import { getStandardRuntimeRates } from './runtimeTokenRates';
+import { STANDARD_RUNTIME_RATES } from './runtimeTokenRates';
 import {
   ERGO_EMPTY_LENGTH_ERROR,
   INFERENCE_PROFILE_PREFIX,
@@ -677,8 +677,12 @@ export function addConfigParam(
 function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): TokenUsage {
   const usage = responseJson?.usage;
   const reasoning = coerceStrToNum(usage?.completion_tokens_details?.reasoning_tokens);
-  const cacheReadInputTokens = coerceStrToNum(usage?.prompt_tokens_details?.cached_tokens);
-  const cacheCreationInputTokens = coerceStrToNum(usage?.prompt_tokens_details?.cache_write_tokens);
+  const cacheReadInputTokens = coerceStrToNum(
+    usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens,
+  );
+  const cacheCreationInputTokens = coerceStrToNum(
+    usage?.prompt_tokens_details?.cache_write_tokens ?? usage?.cache_write_input_tokens,
+  );
   const completionDetails: NonNullable<TokenUsage['completionDetails']> = {};
   if (reasoning !== undefined) {
     completionDetails.reasoning = reasoning;
@@ -728,43 +732,18 @@ const BEDROCK_MISTRAL_CHAT_MODEL = {
     }
     return undefined;
   },
-  tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
-    if (
-      responseJson?.prompt_tokens !== undefined &&
-      responseJson?.completion_tokens !== undefined
-    ) {
-      const promptTokens = coerceStrToNum(responseJson.prompt_tokens);
-      const completionTokens = coerceStrToNum(responseJson.completion_tokens);
-
-      return {
-        prompt: promptTokens,
-        completion: completionTokens,
-        total: (promptTokens ?? 0) + (completionTokens ?? 0),
-        numRequests: 1,
-      };
+  tokenUsage: (responseJson: any, promptText: string): TokenUsage => {
+    // Mistral uses both flat and nested OpenAI-compatible counters.
+    const usage =
+      responseJson?.prompt_tokens !== undefined && responseJson?.completion_tokens !== undefined
+        ? responseJson
+        : responseJson?.usage;
+    if (usage?.prompt_tokens === undefined || usage?.completion_tokens === undefined) {
+      return missingBedrockTokenUsage();
     }
-
-    if (
-      responseJson?.usage?.prompt_tokens !== undefined &&
-      responseJson?.usage?.completion_tokens !== undefined
-    ) {
-      const promptTokens = coerceStrToNum(responseJson.usage.prompt_tokens);
-      const completionTokens = coerceStrToNum(responseJson.usage.completion_tokens);
-      const totalTokens =
-        coerceStrToNum(responseJson.usage.total_tokens) ??
-        (promptTokens !== undefined && completionTokens !== undefined
-          ? promptTokens + completionTokens
-          : undefined);
-
-      return {
-        prompt: promptTokens,
-        completion: completionTokens,
-        total: totalTokens,
-        numRequests: 1,
-      };
-    }
-
-    return missingBedrockTokenUsage();
+    const tokens = getOpenAiCompatibleTokenUsage({ usage }, promptText);
+    tokens.total ??= (tokens.prompt ?? 0) + (tokens.completion ?? 0);
+    return tokens;
   },
 } satisfies IBedrockModel;
 
@@ -2665,10 +2644,10 @@ function getBillableInvokeTokens(
   const details = usage?.prompt_tokens_details;
   const cacheReadInputTokens =
     tokenUsage.completionDetails?.cacheReadInputTokens ??
-    coerceStrToNum(openAiCache ? details?.cached_tokens : usage?.cache_read_input_tokens);
+    coerceStrToNum(usage?.cache_read_input_tokens ?? details?.cached_tokens);
   const cacheWriteInputTokens =
     tokenUsage.completionDetails?.cacheCreationInputTokens ??
-    coerceStrToNum(openAiCache ? details?.cache_write_tokens : usage?.cache_creation_input_tokens);
+    coerceStrToNum(usage?.cache_creation_input_tokens ?? details?.cache_write_tokens);
   // Billing needs uncached input. OpenAI reports a total, while Claude reports it separately.
   let prompt = tokenUsage.prompt;
   if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
@@ -2842,25 +2821,28 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         tokenUsage.numRequests = 1;
       }
 
-      const billable = getBillableInvokeTokens(model, tokenUsage, output.usage, ergo || grok);
-      const serviceTier = ergo
-        ? (response.serviceTier ?? output.service_tier ?? ergoTier)
-        : grok47
-          ? (output.service_tier ?? grokTier)
-          : undefined;
-      // The new regional rates cover only Standard requests without cache usage.
-      const regional = getStandardRuntimeRates(this.modelName.toLowerCase());
-      const billedTier = regional ? (response.serviceTier ?? output.service_tier) : serviceTier;
-      const details = regional ? output.usage?.prompt_tokens_details : undefined;
+      const billable = getBillableInvokeTokens(
+        model,
+        tokenUsage,
+        output.usage ?? output,
+        ergo || grok,
+      );
+      const regional = STANDARD_RUNTIME_RATES.has(this.modelName.toLowerCase());
+      const serviceTier =
+        ergo || regional
+          ? (response.serviceTier ?? output.service_tier ?? ergoTier)
+          : grok47
+            ? (output.service_tier ?? grokTier)
+            : undefined;
       const cost = calculateBedrockInvokeModelCost(
         this.modelName,
         billable.prompt,
         tokenUsage.completion,
-        billable.cacheReadInputTokens ?? coerceStrToNum(details?.cached_tokens),
-        billable.cacheWriteInputTokens ?? coerceStrToNum(details?.cache_write_tokens),
+        billable.cacheReadInputTokens,
+        billable.cacheWriteInputTokens,
         getBedrockRuntimeBillingRegion(region, this.config.endpoint),
         coerceStrToNum(output.usage?.cache_creation?.ephemeral_1h_input_tokens),
-        billedTier ? { type: billedTier } : undefined,
+        serviceTier === undefined ? undefined : { type: serviceTier },
       );
 
       const result = {

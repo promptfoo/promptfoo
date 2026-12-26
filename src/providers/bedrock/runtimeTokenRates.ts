@@ -1,143 +1,86 @@
-// USD per million tokens. AmazonBedrock price list version 20261222014703.
-// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/20261222014703/index.csv
+// USD per million tokens. AmazonBedrock price list version 20261223182958.
+// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/20261223182958/index.csv
 // Pair only plain on-demand input-tokens and output-tokens meters within each region.
 // The Voxtral Small 24B Runtime meter is named Voxtral-Mini-24B-2507.
-type Rates = Record<string, readonly [input: number, output: number]>;
+type RegionalRate = readonly [regions: readonly string[], input: number, output: number];
 
-const standardRuntimeRates: Record<string, Rates> = {
-  'meta.llama3-70b-instruct-v1:0': {
-    'ap-south-1': [3.18, 4.2],
-    'ca-central-1': [3.05, 4.03],
-    'eu-west-2': [3.45, 4.55],
-    'sa-east-1': [4.45, 5.88],
-    'us-east-1': [2.65, 3.5],
-    'us-gov-west-1': [2.65, 3.5],
-    'us-west-2': [2.65, 3.5],
-  },
-  'meta.llama3-8b-instruct-v1:0': {
-    'ap-south-1': [0.36, 0.72],
-    'ca-central-1': [0.35, 0.69],
-    'eu-west-2': [0.39, 0.78],
-    'sa-east-1': [0.5, 1.01],
-    'us-east-1': [0.3, 0.6],
-    'us-gov-west-1': [0.3, 0.6],
-    'us-west-2': [0.3, 0.6],
-  },
-  'mistral.devstral-2-123b': {
-    'ap-northeast-1': [0.48, 2.4],
-    'ap-south-1': [0.48, 2.4],
-    'ap-southeast-2': [0.41, 2.06],
-    'ap-southeast-3': [0.48, 2.4],
-    'eu-central-1': [0.48, 2.4],
-    'eu-north-1': [0.48, 2.4],
-    'eu-south-1': [0.48, 2.4],
-    'eu-west-1': [0.48, 2.4],
-    'eu-west-2': [0.62, 3.1],
-    'sa-east-1': [0.48, 2.4],
-    'us-east-1': [0.4, 2],
-    'us-east-2': [0.4, 2],
-    'us-west-2': [0.4, 2],
-  },
-  'mistral.magistral-small-2509': {
-    'ap-northeast-1': [0.61, 1.82],
-    'ap-south-1': [0.59, 1.76],
-    'eu-south-1': [0.59, 1.76],
-    'eu-west-1': [0.59, 1.76],
-    'eu-west-2': [0.78, 2.33],
-    'sa-east-1': [0.61, 1.82],
-    'us-east-1': [0.5, 1.5],
-    'us-east-2': [0.5, 1.5],
-    'us-west-2': [0.5, 1.5],
-  },
-  'mistral.ministral-3-14b-instruct': {
-    'ap-northeast-1': [0.24, 0.24],
-    'ap-south-1': [0.24, 0.24],
-    'eu-south-1': [0.23, 0.23],
-    'eu-west-1': [0.23, 0.23],
-    'eu-west-2': [0.31, 0.31],
-    'sa-east-1': [0.24, 0.24],
-    'us-east-1': [0.2, 0.2],
-    'us-east-2': [0.2, 0.2],
-    'us-west-2': [0.2, 0.2],
-  },
-  'mistral.ministral-3-3b-instruct': {
-    'ap-northeast-1': [0.12, 0.12],
-    'ap-south-1': [0.12, 0.12],
-    'eu-south-1': [0.12, 0.12],
-    'eu-west-1': [0.12, 0.12],
-    'eu-west-2': [0.16, 0.16],
-    'sa-east-1': [0.12, 0.12],
-    'us-east-1': [0.1, 0.1],
-    'us-east-2': [0.1, 0.1],
-    'us-west-2': [0.1, 0.1],
-  },
-  'mistral.ministral-3-8b-instruct': {
-    'ap-northeast-1': [0.18, 0.18],
-    'ap-south-1': [0.18, 0.18],
-    'eu-south-1': [0.18, 0.18],
-    'eu-west-1': [0.18, 0.18],
-    'eu-west-2': [0.23, 0.23],
-    'sa-east-1': [0.18, 0.18],
-    'us-east-1': [0.15, 0.15],
-    'us-east-2': [0.15, 0.15],
-    'us-west-2': [0.15, 0.15],
-  },
-  'mistral.mistral-large-3-675b-instruct': {
-    'ap-northeast-1': [0.61, 1.82],
-    'ap-south-1': [0.59, 1.76],
-    'sa-east-1': [0.61, 1.82],
-    'us-east-1': [0.5, 1.5],
-    'us-east-2': [0.5, 1.5],
-    'us-west-2': [0.5, 1.5],
-  },
-  'mistral.voxtral-mini-3b-2507': {
-    'ap-northeast-1': [0.05, 0.05],
-    'ap-south-1': [0.05, 0.05],
-    'eu-south-1': [0.05, 0.05],
-    'eu-west-1': [0.05, 0.05],
-    'eu-west-2': [0.06, 0.06],
-    'sa-east-1': [0.05, 0.05],
-    'us-east-1': [0.04, 0.04],
-    'us-east-2': [0.04, 0.04],
-    'us-west-2': [0.04, 0.04],
-  },
-  'mistral.voxtral-small-24b-2507': {
-    'ap-northeast-1': [0.12, 0.36],
-    'ap-south-1': [0.12, 0.35],
-    'eu-south-1': [0.12, 0.35],
-    'eu-west-1': [0.12, 0.35],
-    'eu-west-2': [0.16, 0.47],
-    'sa-east-1': [0.12, 0.36],
-    'us-east-1': [0.1, 0.3],
-    'us-east-2': [0.1, 0.3],
-    'us-west-2': [0.1, 0.3],
-  },
-  'openai.gpt-oss-safeguard-120b': {
-    'ap-northeast-1': [0.18, 0.73],
-    'ap-south-1': [0.18, 0.71],
-    'eu-south-1': [0.18, 0.7],
-    'eu-west-1': [0.18, 0.7],
-    'eu-west-2': [0.23, 0.93],
-    'sa-east-1': [0.18, 0.73],
-    'us-east-1': [0.15, 0.6],
-    'us-east-2': [0.15, 0.6],
-    'us-west-2': [0.15, 0.6],
-  },
-  'openai.gpt-oss-safeguard-20b': {
-    'ap-northeast-1': [0.08, 0.24],
-    'ap-south-1': [0.08, 0.24],
-    'eu-south-1': [0.08, 0.23],
-    'eu-west-1': [0.08, 0.23],
-    'eu-west-2': [0.11, 0.31],
-    'sa-east-1': [0.08, 0.24],
-    'us-east-1': [0.07, 0.2],
-    'us-east-2': [0.07, 0.2],
-    'us-west-2': [0.07, 0.2],
-  },
-};
+const US = ['us-east-1', 'us-east-2', 'us-west-2'];
+const TOKYO_SAO_PAULO = ['ap-northeast-1', 'sa-east-1'];
+const MILAN_DUBLIN = ['eu-south-1', 'eu-west-1'];
+const OTHER_MARKETS = [...TOKYO_SAO_PAULO, ...MILAN_DUBLIN, 'ap-south-1'];
 
-export function getStandardRuntimeRates(modelId: string): Rates | undefined {
-  return Object.prototype.hasOwnProperty.call(standardRuntimeRates, modelId)
-    ? standardRuntimeRates[modelId]
-    : undefined;
-}
+export const STANDARD_RUNTIME_RATES = new Map(
+  Object.entries<RegionalRate[]>({
+    'meta.llama3-70b-instruct-v1:0': [
+      [['us-east-1', 'us-gov-west-1', 'us-west-2'], 2.65, 3.5],
+      [['ca-central-1'], 3.05, 4.03],
+      [['ap-south-1'], 3.18, 4.2],
+      [['eu-west-2'], 3.45, 4.55],
+      [['sa-east-1'], 4.45, 5.88],
+    ],
+    'meta.llama3-8b-instruct-v1:0': [
+      [['us-east-1', 'us-gov-west-1', 'us-west-2'], 0.3, 0.6],
+      [['ca-central-1'], 0.35, 0.69],
+      [['ap-south-1'], 0.36, 0.72],
+      [['eu-west-2'], 0.39, 0.78],
+      [['sa-east-1'], 0.5, 1.01],
+    ],
+    'mistral.devstral-2-123b': [
+      [US, 0.4, 2],
+      [['ap-southeast-2'], 0.41, 2.06],
+      [[...OTHER_MARKETS, 'ap-southeast-3', 'eu-central-1', 'eu-north-1'], 0.48, 2.4],
+      [['eu-west-2'], 0.62, 3.1],
+    ],
+    'mistral.magistral-small-2509': [
+      [US, 0.5, 1.5],
+      [[...MILAN_DUBLIN, 'ap-south-1'], 0.59, 1.76],
+      [TOKYO_SAO_PAULO, 0.61, 1.82],
+      [['eu-west-2'], 0.78, 2.33],
+    ],
+    'mistral.ministral-3-14b-instruct': [
+      [US, 0.2, 0.2],
+      [MILAN_DUBLIN, 0.23, 0.23],
+      [[...TOKYO_SAO_PAULO, 'ap-south-1'], 0.24, 0.24],
+      [['eu-west-2'], 0.31, 0.31],
+    ],
+    'mistral.ministral-3-3b-instruct': [
+      [US, 0.1, 0.1],
+      [OTHER_MARKETS, 0.12, 0.12],
+      [['eu-west-2'], 0.16, 0.16],
+    ],
+    'mistral.ministral-3-8b-instruct': [
+      [US, 0.15, 0.15],
+      [OTHER_MARKETS, 0.18, 0.18],
+      [['eu-west-2'], 0.23, 0.23],
+    ],
+    'mistral.mistral-large-3-675b-instruct': [
+      [US, 0.5, 1.5],
+      [['ap-south-1'], 0.59, 1.76],
+      [TOKYO_SAO_PAULO, 0.61, 1.82],
+    ],
+    'mistral.voxtral-mini-3b-2507': [
+      [US, 0.04, 0.04],
+      [OTHER_MARKETS, 0.05, 0.05],
+      [['eu-west-2'], 0.06, 0.06],
+    ],
+    'mistral.voxtral-small-24b-2507': [
+      [US, 0.1, 0.3],
+      [[...MILAN_DUBLIN, 'ap-south-1'], 0.12, 0.35],
+      [TOKYO_SAO_PAULO, 0.12, 0.36],
+      [['eu-west-2'], 0.16, 0.47],
+    ],
+    'openai.gpt-oss-safeguard-120b': [
+      [US, 0.15, 0.6],
+      [MILAN_DUBLIN, 0.18, 0.7],
+      [['ap-south-1'], 0.18, 0.71],
+      [TOKYO_SAO_PAULO, 0.18, 0.73],
+      [['eu-west-2'], 0.23, 0.93],
+    ],
+    'openai.gpt-oss-safeguard-20b': [
+      [US, 0.07, 0.2],
+      [MILAN_DUBLIN, 0.08, 0.23],
+      [[...TOKYO_SAO_PAULO, 'ap-south-1'], 0.08, 0.24],
+      [['eu-west-2'], 0.11, 0.31],
+    ],
+  }),
+);
