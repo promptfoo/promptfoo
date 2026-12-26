@@ -1,7 +1,7 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
-import { formatOutputText } from '../../presentation/evalTableCells';
+import { formatOutputText, sessionFromMetadata } from '../../presentation/evalTableCells';
 import { ResultFailureReason } from '../../types/index';
-import { buildTableRows, hasSessionMetadata } from '../exportToFile';
+import { buildTableRows } from '../exportToFile';
 
 import type Eval from '../../models/eval';
 import type {
@@ -602,7 +602,7 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
   for await (const batch of eval_.fetchResultsBatched()) {
     for (const result of batch) {
       hasDescriptions ||= Boolean(result.testCase?.description);
-      if (needsSessionColumn && hasSessionMetadata(result)) {
+      if (needsSessionColumn && sessionFromMetadata(result)) {
         varNames.push('sessionId');
         needsSessionColumn = false;
       }

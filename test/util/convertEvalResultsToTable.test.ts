@@ -93,3 +93,22 @@ it('displays provider-reported and legacy redteam prompts in the appropriate var
     ['', 'reported', '', ''],
   ]);
 });
+
+it('keeps skipped columns and uses the first usable session in prompt order without changing input', () => {
+  const vars = { question: 'original' };
+  const table = convert([
+    { testIdx: 0, promptIdx: 0, vars, response: { prompt: 'sent' } },
+    {
+      testIdx: 1,
+      promptIdx: 1,
+      metadata: { sessionId: 'later' },
+      response: { metadata: { transformDisplayVars: { injected: 'kept' } } },
+    },
+    { testIdx: 1, promptIdx: 0, metadata: { sessionIds: [''], sessionId: 0 } },
+  ]);
+  expect(vars.question).toBe('original');
+  expect(table.body[1].vars[table.head.vars.indexOf('injected')]).toBe('kept');
+  expect(table.body[0].outputs).toHaveLength(2);
+  expect(table.body[0].outputs[1]).toBeUndefined();
+  expect(table.body[1].vars[table.head.vars.indexOf('sessionId')]).toBe('0');
+});

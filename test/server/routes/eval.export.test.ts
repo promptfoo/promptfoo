@@ -564,3 +564,16 @@ it('keeps late session IDs and error status without exporting private transport 
   expect(cli[3].slice(2, 4)).toEqual(['partial output', 'ERROR']);
   expect(cli.flat()).not.toContain('private credential');
 });
+
+it('skips empty metadata and keeps numeric session zero in both exports', async () => {
+  const record = await save(
+    [first, second],
+    [
+      { promptIdx: 0, metadata: { sessionIds: [''] } },
+      { promptIdx: 1, metadata: { sessionId: 0 } },
+    ],
+  );
+  for (const [header, row] of await bothExports(record)) {
+    expect(row[header.indexOf('sessionId')]).toBe('0');
+  }
+});

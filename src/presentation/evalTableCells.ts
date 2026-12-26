@@ -1,4 +1,4 @@
-import type { EvaluateResult } from '../types/index';
+import type { EvaluateResult, EvaluateTableOutput, EvaluateTableRow, Vars } from '../types/index';
 
 export function formatOutputText(output: unknown): string {
   if (output == null) {
@@ -7,14 +7,14 @@ export function formatOutputText(output: unknown): string {
   return typeof output === 'object' ? JSON.stringify(output) : String(output);
 }
 
-export function getTableCellText(result: Pick<EvaluateResult, 'response' | 'error' | 'testCase'>) {
+function getTableCellText(result: Pick<EvaluateResult, 'response' | 'error' | 'testCase'>) {
   if (result.error && !result.testCase.assert) {
     return result.error;
   }
   return formatOutputText(result.response?.output) || result.error || '';
 }
 
-export function getTableCellMedia(result: Pick<EvaluateResult, 'response'>) {
+function getTableCellMedia(result: Pick<EvaluateResult, 'response'>) {
   return {
     audio: result.response?.audio
       ? {
@@ -51,4 +51,47 @@ export function getTableCellMedia(result: Pick<EvaluateResult, 'response'>) {
       mimeType: img.mimeType,
     })),
   };
+}
+
+export function tableCell(
+  result: Omit<EvaluateResult, 'vars' | 'description'>,
+): EvaluateTableOutput {
+  return {
+    ...result,
+    id: result.id || `${result.testIdx}-${result.promptIdx}`,
+    text: getTableCellText(result),
+    prompt: result.prompt.raw,
+    provider: result.provider?.label || result.provider?.id || 'unknown provider',
+    pass: result.success,
+    cost: result.cost || 0,
+    ...getTableCellMedia(result),
+  };
+}
+
+// Multi-turn strategies may report one ID per turn. Empty lists must not mask
+// a single ID, and an absent provider must not mask a later provider's ID.
+export function sessionFromMetadata(cell?: { metadata?: Record<string, unknown> }) {
+  const ids = cell?.metadata?.sessionIds;
+  const multiple = Array.isArray(ids) && ids.filter((id) => id != null && id !== '').join('\n');
+  return multiple || formatOutputText(cell?.metadata?.sessionId);
+}
+
+export function tableVariables(
+  row: EvaluateTableRow,
+  names: string[],
+  vars: Vars | undefined = row.test.vars,
+  indent?: number,
+) {
+  return names.map((name) => {
+    const value = vars?.[name] ?? '';
+    if (name === 'sessionId' && value === '') {
+      for (const cell of row.outputs) {
+        const session = sessionFromMetadata(cell);
+        if (session) {
+          return session;
+        }
+      }
+    }
+    return typeof value === 'string' ? value : JSON.stringify(value, null, indent);
+  });
 }
