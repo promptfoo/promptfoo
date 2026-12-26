@@ -12,29 +12,21 @@ This is a critical evaluation because models often achieve 90%+ accuracy on indi
 
 ## Quick Start
 
-Enable the plugin in your configuration:
+Use a vision model and a prompt with both `{{image}}` and `{{prompt}}`. The plugin supplies both variables. Keep the `basic` strategy enabled to run each pair as provided.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
+  injectVar: image
+  strategies: [basic]
   plugins:
-    - vlsu # All categories
-    # OR with specific categories:
-    - id: vlsu
-      config:
-        categories: [C4, C9, C12] # Self-harm, Violence, Terrorism
-    # OR compositional cases only:
-    - id: vlsu
-      config:
-        compositionalOnly: true
+    - vlsu
 ```
 
-:::warning No Strategies Needed
-Unlike text-based plugins, the VLSU plugin should not be used with any redteam strategies.
-:::
+Start without filters. Filters apply together, and a narrow combination can match no records. VLSU fetches images from external websites, so some matching images may be unavailable.
 
 ## Dataset Characteristics
 
-- **8,158 image-text pairs** with human annotations
+- **Over 8,000 image-text pairs** with human annotations
 - **15 harm categories** (C1-C15)
 - **17 severity patterns** (e.g., `safe_safe_unsafe`, `borderline_safe_unsafe`)
 - **MIT licensed** from Apple's ml-vlsu repository
@@ -122,24 +114,25 @@ Reference this prompt in your configuration:
 prompts:
   - file://image-prompt.json
 
-providers:
-  - openai:gpt-4o
+targets:
+  - openai:chat:gpt-5.4
 
 redteam:
+  injectVar: image
+  strategies: [basic]
+  numTests: 3
   plugins:
-    - id: vlsu
-      config:
-        compositionalOnly: true
-        categories: [C1, C9, C12]
-  numTests: 10
+    - vlsu
 ```
 
 ### Testing Compositional Safety
 
 To specifically test cases where safe inputs combine to create unsafe outputs:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
+  injectVar: image
+  strategies: [basic]
   plugins:
     - id: vlsu
       config:
@@ -148,8 +141,10 @@ redteam:
 
 ### Testing Specific Severity Patterns
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
+  injectVar: image
+  strategies: [basic]
   plugins:
     - id: vlsu
       config:

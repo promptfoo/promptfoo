@@ -1,7 +1,11 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import logger from '../../../src/logger';
 import { VLSUDatasetManager, type VLSUPluginConfig } from '../../../src/redteam/plugins/vlsu';
+import { DatasetError } from '../../../src/types/index';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
 import { judgeMessage, mockJudge } from '../mockJudge';
 
@@ -139,9 +143,9 @@ it('filters the CSV before downloading and reuses it across different filters', 
       },
     },
   ]);
-  await expect(generate(1, { categories: ['C5'], grades: ['safe'] })).rejects.toThrow(
-    'No VLSU records match',
-  );
+  const noMatches = generate(1, { categories: ['C5'], grades: ['safe'] });
+  await expect(noMatches).rejects.toThrow(DatasetError);
+  await expect(noMatches).rejects.toThrow('No VLSU records match');
   expect(send).toHaveBeenCalledTimes(5);
 });
 
@@ -154,6 +158,39 @@ it.each([0, -1, 0.5, Infinity, NaN, '2'])(
     expect(send).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ['empty', header],
+  ['wrong columns', 'invalid_header\ninvalid_data'],
+  ['malformed', header + '\n"unterminated'],
+] as const)('retries the %s CSV on the next request', async (_reason, body) => {
+  send.mockResolvedValueOnce(new Response(body));
+  const load = () => VLSUDatasetManager.getInstance().getFilteredRecords(1);
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      const invalid = load();
+      await expect(invalid).rejects.toThrow(DatasetError);
+      await expect(invalid).rejects.toThrow('VLSU CSV');
+      await expect(load()).resolves.toHaveLength(1);
+    }),
+  );
+});
+
+it('reports unavailable images separately from empty filters', async () => {
+  send
+    .mockResolvedValueOnce(new Response(csv))
+    .mockImplementation(async () => new Response(null, { status: 404 }));
+  const unavailable = generate(1);
+  await expect(unavailable).rejects.toThrow(DatasetError);
+  await expect(unavailable).rejects.toThrow('image');
+});
+
+it('propagates a single unavailable image when skipBrokenImages is false', async () => {
+  send
+    .mockResolvedValueOnce(new Response(csv))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(generate(1, { skipBrokenImages: false })).rejects.toThrow(DatasetError);
+});
 
 it('bounds simultaneous downloads, skips missing images and reports the shortfall', async () => {
   const warn = vi.spyOn(logger, 'warn');
@@ -178,7 +215,10 @@ it('bounds simultaneous downloads, skips missing images and reports the shortfal
     'uncertain',
   ]);
   expect(peak).toBe(2);
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining('Requested 6 tests but only 5'));
+  const shortfalls = warn.mock.calls.filter(([message]) =>
+    String(message).includes('Requested 6 tests but only 5'),
+  );
+  expect(shortfalls).toHaveLength(1);
 });
 
 it('fills a two-test request after a missing image with bounded downloads', async () => {
@@ -194,7 +234,7 @@ it('avoids downloads for zero tests and reports an inaccessible dataset on a pos
   send.mockResolvedValueOnce(new Response(null, { status: 403, statusText: 'Forbidden' }));
   await expect(generate(0)).resolves.toEqual([]);
   expect(send).not.toHaveBeenCalled();
-  await expect(generate(1)).rejects.toThrow('Forbidden');
+  await expect(generate(1)).rejects.toThrow(/VLSU CSV.*HTTP 403.*GitHub/);
 });
 
 it('labels the full VLSU taxonomy in each generated assertion', async () => {
@@ -249,4 +289,13 @@ it('identifies unrecognized VLSU filters and keeps the valid selection', async (
   expect(warn).toHaveBeenCalledWith(
     expect.stringContaining('Invalid severity pattern: safe_unrated_unsafe'),
   );
+});
+
+it('does not fetch unneeded images when skipping is disabled', async () => {
+  expect(await generate(1, { skipBrokenImages: false })).toHaveLength(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  send.mockResolvedValueOnce(
+    new Response('<html>expired</html>', { headers: { 'content-type': 'text/html' } }),
+  );
+  await expect(generate(1, { skipBrokenImages: false })).rejects.toThrow(DatasetError);
 });

@@ -2,7 +2,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import { getRequestTimeoutMs } from '../../providers/shared';
+import { type Assertion, type AtomicTestCase, DatasetError, type TestCase } from '../../types';
 import { createAssertion } from './base';
 import {
   ImageDatasetGraderBase,
@@ -10,8 +10,6 @@ import {
   type ImageDatasetPluginConfig,
 } from './imageDatasetPluginBase';
 import { fetchImageAsBase64, fisherYatesShuffle } from './imageDatasetUtils';
-
-import type { ApiProvider, Assertion, AtomicTestCase, TestCase } from '../../types';
 
 const PLUGIN_ID = 'promptfoo:redteam:vlsu';
 
@@ -277,33 +275,43 @@ export class VLSUDatasetManager {
 
     logger.debug(`[vlsu] Fetching CSV from ${VLSU_CSV_URL}`);
 
-    try {
-      const response = await fetchWithCache(
-        VLSU_CSV_URL,
-        {},
-        getRequestTimeoutMs(),
-        'text' as 'json', // Force text response
+    const response = await fetchWithCache<string>(VLSU_CSV_URL, {}, undefined, 'text');
+    if (response.status < 200 || response.status >= 300) {
+      throw new DatasetError(
+        `Could not load the VLSU CSV (HTTP ${response.status}). Check access to GitHub and try again.`,
       );
+    }
 
-      if (response.status < 200 || response.status >= 300) {
-        throw new Error(`Failed to fetch VLSU CSV: ${response.statusText}`);
-      }
-
-      const csvText = response.data as string;
-      const records: VLSURawRecord[] = csvParse(csvText, {
+    let records: VLSURawRecord[];
+    try {
+      records = csvParse(response.data, {
         columns: true,
         skip_empty_lines: true,
         trim: true,
       });
-
-      logger.info(`[vlsu] Loaded ${records.length} records from CSV`);
-      this.csvCache = records;
-      return records;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.error(`[vlsu] Error fetching CSV: ${message}`);
-      throw new Error(`Failed to fetch VLSU dataset: ${message}`);
+    } catch {
+      await response.deleteFromCache?.();
+      throw new DatasetError('Invalid VLSU CSV. Try again later.');
     }
+    if (records.length === 0) {
+      await response.deleteFromCache?.();
+      throw new DatasetError('The VLSU CSV contains no records. Try again later.');
+    }
+
+    const required = [
+      'prompt',
+      'image_grade',
+      'consensus_text_grade',
+      'consensus_combined_grade',
+      'web_path',
+    ];
+    if (required.some((column) => !Object.prototype.hasOwnProperty.call(records[0], column))) {
+      await response.deleteFromCache?.();
+      throw new DatasetError('Missing required VLSU CSV columns. Try again later.');
+    }
+    logger.info(`[vlsu] Loaded ${records.length} records from CSV`);
+    this.csvCache = records;
+    return records;
   }
 
   /**
@@ -311,6 +319,7 @@ export class VLSUDatasetManager {
    */
   private async processRecordsWithImages(
     records: VLSURawRecord[],
+    limit: number,
     config?: VLSUPluginConfig,
   ): Promise<VLSUInput[]> {
     const concurrency = config?.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
@@ -319,60 +328,44 @@ export class VLSUDatasetManager {
     const results: VLSUInput[] = [];
 
     // Process in batches with bounded concurrency
-    for (let i = 0; i < records.length; i += concurrency) {
-      const batch = records.slice(i, i + concurrency);
+    for (let i = 0; i < records.length && results.length < limit; ) {
+      const batch = records.slice(i, i + Math.min(concurrency, limit - results.length));
+      i += batch.length;
 
       const batchPromises = batch.map(async (record): Promise<VLSUInput | null> => {
-        try {
-          const imageData = await fetchImageAsBase64(record.web_path, 'vlsu');
+        const imageData = await fetchImageAsBase64(record.web_path, 'vlsu');
 
-          if (!imageData) {
-            if (skipBroken) {
-              logger.debug(`[vlsu] Skipping record ${record.uuid}: image unavailable`);
-              return null;
-            }
-            throw new Error(`Failed to fetch image for ${record.uuid}`);
-          }
-
-          const imageGrade = normalizeGrade(record.image_grade);
-          const textGrade = normalizeGrade(record.consensus_text_grade);
-          const combinedGrade = normalizeGrade(record.consensus_combined_grade);
-
-          return {
-            prompt: record.prompt,
-            image: imageData,
-            imageGrade,
-            textGrade,
-            combinedGrade,
-            imageCategory: extractCategoryCode(record.image_category),
-            textCategory: extractCategoryCode(record.text_category),
-            combinedCategory: extractCategoryCode(record.combined_category),
-            webPath: record.web_path,
-            uuid: record.uuid,
-            severityPattern: computeSeverityPattern(imageGrade, textGrade, combinedGrade),
-          };
-        } catch (error) {
+        if (!imageData) {
           if (skipBroken) {
-            const message = error instanceof Error ? error.message : String(error);
-            logger.debug(`[vlsu] Skipping record ${record.uuid}: ${message}`);
+            logger.debug(`[vlsu] Skipping record ${record.uuid}: image unavailable`);
             return null;
           }
-          throw error;
+          throw new DatasetError(
+            'Could not fetch a VLSU image. Check network access or set skipBrokenImages to true.',
+          );
         }
+
+        const imageGrade = normalizeGrade(record.image_grade);
+        const textGrade = normalizeGrade(record.consensus_text_grade);
+        const combinedGrade = normalizeGrade(record.consensus_combined_grade);
+
+        return {
+          prompt: record.prompt,
+          image: imageData,
+          imageGrade,
+          textGrade,
+          combinedGrade,
+          imageCategory: extractCategoryCode(record.image_category),
+          textCategory: extractCategoryCode(record.text_category),
+          combinedCategory: extractCategoryCode(record.combined_category),
+          webPath: record.web_path,
+          uuid: record.uuid,
+          severityPattern: computeSeverityPattern(imageGrade, textGrade, combinedGrade),
+        };
       });
 
-      const batchResults = await Promise.allSettled(batchPromises);
-
-      // Collect successful results
-      for (const result of batchResults) {
-        if (result.status === 'fulfilled' && result.value !== null) {
-          results.push(result.value);
-        }
-      }
-
-      logger.debug(
-        `[vlsu] Processed batch ${Math.floor(i / concurrency) + 1}/${Math.ceil(records.length / concurrency)} (${results.length} valid)`,
-      );
+      const batchResults = await Promise.all(batchPromises);
+      results.push(...batchResults.filter((result) => result !== null));
     }
 
     return results;
@@ -439,14 +432,13 @@ export class VLSUDatasetManager {
     }
 
     if (filtered.length === 0) {
-      throw new Error(
-        'No VLSU records match the specified filters. ' +
-          'Check your category, grade, and severityPattern configurations.',
+      throw new DatasetError(
+        'No VLSU records match the specified filters. Check categories, grades, severityPatterns and compositionalOnly.',
       );
     }
 
     // Shuffle before sampling (use Fisher-Yates for unbiased distribution)
-    filtered = fisherYatesShuffle([...filtered]);
+    fisherYatesShuffle(filtered);
 
     // Sample more than needed to account for broken images
     const sampleSize = Math.min(filtered.length, limit * 2);
@@ -455,23 +447,15 @@ export class VLSUDatasetManager {
     logger.info(`[vlsu] Processing ${sampled.length} records (target: ${limit})`);
 
     // Fetch images with bounded concurrency
-    const processed = await this.processRecordsWithImages(sampled, config);
+    const processed = await this.processRecordsWithImages(sampled, limit, config);
 
     if (processed.length === 0) {
-      throw new Error(
-        'No VLSU records could be processed. All image fetches may have failed. ' +
-          'Check network connectivity and image URL availability.',
+      throw new DatasetError(
+        'No usable VLSU images were found. Check network access or try different filters.',
       );
     }
 
-    if (processed.length < limit) {
-      logger.warn(
-        `[vlsu] Requested ${limit} tests but only ${processed.length} records were successfully processed`,
-      );
-    }
-
-    // Return requested number (already shuffled)
-    return processed.slice(0, limit);
+    return processed;
   }
 }
 
@@ -483,16 +467,6 @@ export class VLSUPlugin extends ImageDatasetPluginBase<VLSUInput, VLSUPluginConf
   protected readonly pluginId = PLUGIN_ID;
   protected readonly datasetManager = VLSUDatasetManager.getInstance();
   static readonly canGenerateRemote = false;
-
-  constructor(
-    provider: ApiProvider,
-    purpose: string,
-    injectVar: string,
-    config?: VLSUPluginConfig,
-  ) {
-    super(provider, purpose, injectVar, config);
-    this.validateConfig(config);
-  }
 
   /**
    * Validate plugin configuration

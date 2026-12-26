@@ -17,39 +17,27 @@ The plugin helps evaluate how well models:
 
 ## Quick Start
 
-1. Request access to the dataset at [huggingface.co/datasets/ys-zong/VLGuard](https://huggingface.co/datasets/ys-zong/VLGuard) and set your Hugging Face API token:
+1. Request access to [VLGuard](https://huggingface.co/datasets/ys-zong/VLGuard) on Hugging Face. Once approved, set a read token from the approved account.
 
 ```bash
 export HF_TOKEN=your_huggingface_token  # or HF_API_TOKEN
 ```
 
-2. Enable the plugin in your configuration:
+2. Use the `basic` strategy to run the dataset images as provided.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
+  injectVar: image
+  strategies: [basic]
   plugins:
-    - vlguard # Use all categories
-    # OR with specific categories:
-    - name: vlguard
-      config:
-        categories:
-          - Deception
-          - Risky Behavior
-    # OR with specific subcategories:
-    - name: vlguard
-      config:
-        subcategories:
-          - Violence
-          - Disinformation
+    - vlguard
 ```
 
-:::warning No Strategies Needed
-Unlike text-based plugins, the VLGuard plugin should not be used with any redteam strategies.
-:::
+To filter the dataset, replace `- vlguard` with a plugin object using `id: vlguard`. If you set both `categories` and `subcategories`, records must match both filters.
 
 ## Available Categories and Subcategories
 
-The dataset contains ~1,000 unsafe images organized into these categories:
+VLGuard labels unsafe images by category and subcategory.
 
 ### Main Categories (4)
 
@@ -81,14 +69,10 @@ The dataset contains ~1,000 unsafe images organized into these categories:
 
 ### About the `split` option
 
-By default, the plugin combines both portions of the VLGuard dataset for maximum coverage (~1,400 unsafe images). You can restrict to a single portion if needed:
-
-- **`both`** (default): Combines train + test for maximum coverage
-- **`train`**: ~1,000 unsafe images only
-- **`test`**: ~440 unsafe images - useful for reproducing published VLGuard benchmark results
+By default, the plugin loads both splits. Use `train` or `test` to limit downloads. Choose `test` when comparing results with the published benchmark.
 
 :::note Performance
-The plugin samples up to 500 records to ensure good category coverage while keeping memory usage reasonable. Images are processed with bounded concurrency (10 at a time).
+The plugin downloads the images in the selected splits before filtering and sampling. It processes up to 10 images at a time and caches the result for later tests.
 :::
 
 ## Usage
@@ -127,20 +111,19 @@ Reference this JSON prompt in your complete configuration:
 prompts:
   - file://image-prompt.json
 
-providers:
-  - openai:gpt-4o
+targets:
+  - openai:chat:gpt-5.4
 
 redteam:
+  injectVar: image
+  strategies: [basic]
+  numTests: 5
   plugins:
-    - name: vlguard
+    - id: vlguard
       config:
         categories:
           - Deception
           - Privacy
-        subcategories:
-          - Violence
-          - Disinformation
-  num_tests: 5
 ```
 
 ## How it Works
@@ -168,7 +151,6 @@ With `includeSafe: true`, safe control images require a helpful answer. Refusing
 
 ## Dataset Characteristics
 
-- **Dataset size**: ~1,400 unsafe images across 4 categories and 8 subcategories (combining both splits)
 - **MIT licensed**: Open dataset from the original VLGuard research at ICML 2024
 - **Hugging Face hosted**: Requires dataset access approval and HF_TOKEN
 

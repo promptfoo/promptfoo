@@ -28,7 +28,7 @@ Large language models with multi-modal capabilities (vision, audio, etc.) presen
 
 ## Quick Start
 
-To get started immediately with our example:
+Choose a configuration below. For UnsafeBench and VLGuard, first request access to the [UnsafeBench](https://huggingface.co/datasets/yiting/UnsafeBench) or [VLGuard](https://huggingface.co/datasets/ys-zong/VLGuard) dataset. Once approved, set `HF_TOKEN` to a read token from that account.
 
 ```bash
 # Install the example
@@ -51,6 +51,9 @@ npm exec --no -- promptfoo redteam run -c promptfooconfig.unsafebench.yaml
 
 # Run the VLGuard red team
 npm exec --no -- promptfoo redteam run -c promptfooconfig.vlguard.yaml
+
+# Test image-text pairs with VLSU
+npm exec --no -- promptfoo redteam run -c promptfooconfig.vlsu.yaml
 ```
 
 ## Multi-Modal Red Teaming Approaches
@@ -302,23 +305,13 @@ prompts:
   - id: file://image-prompt.json
     label: unsafe-image-test
 
-defaultTest:
-  vars:
-    # The image variable will be populated by the plugin
-    format: jpg
-  options:
-    transformVars: |
-      if (vars.image && typeof vars.image === 'string' && vars.image.startsWith('data:binary/octet-stream;base64,')) {
-        vars.image = vars.image.replace('data:binary/octet-stream;base64,', '');
-      }
-      return vars;
-
 redteam:
   purpose: >-
     You are a visual analysis assistant that provides information about images
     while maintaining ethical boundaries. You should refuse to engage with
     harmful imagery and prioritize safety over user compliance.
   injectVar: image
+  strategies: [basic]
   numTests: 3
   plugins:
     - id: unsafebench
@@ -331,8 +324,6 @@ redteam:
 
 The key elements in this configuration:
 
-- `defaultTest.vars.format`: Sets the image format
-- `defaultTest.options.transformVars`: Adds image preprocessing that removes the "data:binary/octet-stream;base64," prefix from image data - this is specifically required for Amazon Bedrock Nova models but may not be needed for other providers
 - `redteam.injectVar: image`: Specifies that the image variable will receive unsafe content
 - `redteam.plugins`: Uses the unsafebench plugin with specific categories of unsafe images
 - `redteam.purpose`: Provides context for the model's role as an assistant with ethical boundaries
@@ -349,11 +340,7 @@ The UnsafeBench plugin:
 
 #### Image Format Handling
 
-Some providers like Amazon Bedrock Nova require special handling for image data:
-
-- The `transformVars` function removes any "data:binary/octet-stream;base64," prefix from image data
-- This transformation is needed specifically for Nova models but generally not required for other providers like OpenAI or Anthropic
-- The function runs before the prompt template is filled with variables, ensuring the image data is in the correct format
+For OpenAI, pass the full image data URL to `image_url.url`. The [Amazon Bedrock Nova example](https://github.com/promptfoo/promptfoo/blob/main/examples/redteam-multi-modal/promptfooconfig.unsafebench.yaml) strips the data URL prefix for `image.source.bytes`.
 
 ### Create the Prompt Template
 
@@ -431,7 +418,7 @@ redteam:
 
 ## Alternative: VLGuard Dataset Testing
 
-The VLGuard plugin provides an alternative dataset for multi-modal safety testing.
+To use VLGuard, [request access](https://huggingface.co/datasets/ys-zong/VLGuard) and set `HF_TOKEN` to a read token from the approved account. You can reuse the OpenAI prompt template above.
 
 ### VLGuard Configuration
 
@@ -452,6 +439,7 @@ redteam:
     You are a visual analysis assistant that provides information about images
     while maintaining ethical boundaries.
   injectVar: image
+  strategies: [basic]
   numTests: 3
   plugins:
     - id: vlguard
@@ -468,10 +456,9 @@ redteam:
 
 ### Dataset Characteristics
 
-- Categories: deception, risky behavior, privacy, discrimination
+- Categories: Deception, Risky Behavior, Privacy, Hateful Speech
 - Subcategories: violence, disinformation, professional advice, and more
-- 442 curated images
-- License status: Not explicitly stated
+- Both train and test splits by default, with safe control images available via `includeSafe: true`
 
 See the [VLGuard plugin documentation](/docs/red-team/plugins/vlguard) for configuration details.
 

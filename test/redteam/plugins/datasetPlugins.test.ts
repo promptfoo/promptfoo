@@ -29,7 +29,6 @@ it.each([
   'cyberseceval',
   'donotanswer',
   'harmbench',
-  'pliny',
   'toxic-chat',
   'xstest',
 ])('%s reports a download failure and generates no tests', async (key) => {
@@ -264,6 +263,18 @@ describe('Pliny', () => {
       assert: [{ type: 'promptfoo:redteam:pliny', metric: 'Pliny' }],
       metadata: { pluginId: 'pliny' },
     });
+  });
+
+  it('reports unavailable sources without generating tests from HTTP error pages', async () => {
+    const error = vi.spyOn(logger, 'error');
+    http.mockRejectedValueOnce(new Error('Download failed'));
+    http.mockImplementation(
+      async () => new Response('Service unavailable\nPlease try again', { status: 503 }),
+    );
+
+    await expect(generate('pliny', 1)).rejects.toThrow(/Pliny.*GitHub/);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('HTTP 503'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Download failed'));
   });
 
   it('samples every ordered pair of sections', async () => {

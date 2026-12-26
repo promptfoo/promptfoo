@@ -948,6 +948,11 @@ export type ScoringFunction = (
   },
 ) => Promise<GradingResult> | GradingResult;
 
+/** A dataset failure safe to show to users without exposing the request or response body. */
+export class DatasetError extends Error {
+  readonly name = 'DatasetError';
+}
+
 // Each test case is graded pass/fail with a score.  A test case represents a unique input to the LLM after substituting `vars` in the prompt.
 // HEADS UP: When you add a property here, you probably need to load it from `defaultTest` in evaluator.ts.
 export const TestCaseSchema = z.object({

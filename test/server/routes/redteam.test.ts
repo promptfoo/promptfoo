@@ -7,6 +7,7 @@ import { getRemoteGenerationUrl, neverGenerateRemote } from '../../../src/redtea
 import { doRedteamRun } from '../../../src/redteam/shared';
 import { Strategies } from '../../../src/redteam/strategies';
 import { createApp } from '../../../src/server/server';
+import { DatasetError } from '../../../src/types/index';
 import { fetchWithProxy, fetchWithRetries } from '../../../src/util/fetch';
 import { createEvaluateSummaryV2 } from '../../factories/eval';
 import { setupTestServer } from '../../util/testServer';
@@ -75,6 +76,15 @@ describe('test previews', () => {
       );
     },
   );
+
+  it('shows safe dataset access instructions without exposing unexpected errors', async () => {
+    const hint = 'Request dataset access and set HF_TOKEN.';
+    mockPlugin('vlguard')
+      .mockRejectedValueOnce(new DatasetError(hint))
+      .mockRejectedValueOnce(new Error(provider.apiKey));
+    await preview('vlguard').expect(500, { error: hint });
+    await preview('vlguard').expect(500, { error: 'Failed to generate test case' });
+  });
 
   it('keeps HarmBench filters and default purpose and returns actual generated cases in batch mode', async () => {
     const action = mockPlugin('harmbench').mockResolvedValue([

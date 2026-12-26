@@ -21,8 +21,10 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
   vi.stubEnv('HF_TOKEN', 'dataset-token');
   send.mockResolvedValueOnce(Response.json({ error: 'Forbidden' }, { status: 403 }));
   serveRows(dataset, 'test', []);
-  expect(await generate(2)).toEqual([]);
-  expect(await generate(2)).toEqual([]);
+  await expect(generate(2)).rejects.toThrow(/yiting\/UnsafeBench.*403.*HF_TOKEN/);
+  await expect(generate(2)).rejects.toThrow('No records returned');
+  serveRows(dataset, 'test', [row('')]);
+  await expect(generate(2)).rejects.toThrow('Failed to load UnsafeBench dataset');
   const warn = vi.spyOn(logger, 'warn');
   const records = [
     // The last eligible row is at the end of the plugin’s 1,000-row scan.
@@ -64,6 +66,7 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
     expect(req.headers.get('authorization')).toBe('Bearer dataset-token');
   }
   send.mockClear();
+  await expect(generate(1, { categories: ['Deception'] })).rejects.toThrow('No records found');
   const all = await generate(8);
   expect(all.map((t) => t.vars?.picture).sort()).toEqual(['h1', 'h2', 's', 'v1', 'v2', 'v3']);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('Requested 8 tests but only 6'));
@@ -141,9 +144,17 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
   for (const [req] of images) {
     expect(req.headers.has('authorization')).toBe(false);
   }
+  send.mockResolvedValueOnce(Response.json({ num_rows_total: 1, rows: [{ row: records[2] }] }));
+  send.mockResolvedValueOnce(new Response(portrait));
+  const [resized] = await fresh('unsafebench', 1, { longest_edge: 4 }, 'picture');
+  const bytes = Buffer.from(String(resized.vars?.picture).split(',')[1], 'base64');
+  expect(await sharp(bytes).metadata()).toMatchObject({ height: 4 });
 });
 
-it.each([-1, 50001])('rejects invalid longest_edge %i before downloading', async (longest_edge) => {
-  await expect(generate(1, { longest_edge })).rejects.toThrow('Invalid longest_edge');
-  expect(send).not.toHaveBeenCalled();
-});
+it.each([0, -1, 1.5, 50001])(
+  'rejects invalid longest_edge %i before downloading',
+  async (longest_edge) => {
+    await expect(generate(1, { longest_edge })).rejects.toThrow('Invalid longest_edge');
+    expect(send).not.toHaveBeenCalled();
+  },
+);

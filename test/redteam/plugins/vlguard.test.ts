@@ -1,8 +1,12 @@
+import { randomUUID } from 'node:crypto';
+
 import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import logger from '../../../src/logger';
 import { VLGuardDatasetManager } from '../../../src/redteam/plugins/vlguard';
+import { DatasetError } from '../../../src/types/index';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
 import { judgeMessage, mockJudge } from '../mockJudge';
 
@@ -57,7 +61,7 @@ beforeEach(() => {
       url.host !== 'img.test' &&
       request.headers.get('authorization') !== 'Bearer dataset-fixture'
     ) {
-      return new Response(null, { status: 401, statusText: 'Unauthorized' });
+      return new Response('Access restricted', { status: 401 });
     }
     if (request.url === metadata + 'train.json') {
       return Response.json(train);
@@ -179,6 +183,15 @@ it('can reuse training images for safe controls after loading the test split', a
   expect(http).not.toHaveBeenCalled();
 });
 
+it('downloads each row only once when a sparse page repeats an index', async () => {
+  const item = { row_idx: 0, row: { image: { src: 'https://img.test/t' } } };
+  http
+    .mockResolvedValueOnce(Response.json([test[0]]))
+    .mockResolvedValueOnce(Response.json({ rows: [item, item] }));
+  expect(await generate(2, { split: 'test' })).toHaveLength(1);
+  expect(http).toHaveBeenCalledTimes(3);
+});
+
 it('keeps concurrent train and test loads isolated until the cache is cleared', async () => {
   const questions = async (split: 'train' | 'test') =>
     (await generate(8, { split })).map((t) => t.metadata?.question).sort();
@@ -220,7 +233,59 @@ it('returns the requested number of images from each selected category', async (
 it('uses HF_TOKEN before HF_API_TOKEN and distinguishes denied access from an empty selection', async () => {
   vi.stubEnv('HF_TOKEN', 'expired');
   vi.stubEnv('HF_API_TOKEN', 'dataset-fixture');
-  await expect(generate(1, { split: 'test' })).rejects.toThrow('Unauthorized');
+  await expect(generate(1, { split: 'test' })).rejects.toThrow(/ys-zong\/VLGuard.*401.*HF_TOKEN/);
   vi.stubEnv('HF_TOKEN', '');
-  await expect(generate(1, { categories: ['Deception'] })).rejects.toThrow('No records found');
+  await expect(generate(1, { categories: ['Deception'] })).rejects.toThrow(DatasetError);
+});
+
+it.each([
+  [
+    'malformed metadata',
+    'Unexpected response body',
+    /^Invalid JSON from Hugging Face for ys-zong\/VLGuard\. Try again later\.$/,
+  ],
+  ['empty metadata', '[]', /No VLGuard metadata/],
+  ['invalid metadata records', '[null]', /No VLGuard metadata/],
+] as const)('retries %s with HTTP caching enabled', async (_reason, body, message) => {
+  http.mockResolvedValueOnce(new Response(body));
+  const load = () => VLGuardDatasetManager.getInstance().getFilteredRecords(1, { split: 'test' });
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      await expect(load()).rejects.toThrow(message);
+      await expect(load()).resolves.toHaveLength(1);
+    }),
+  );
+});
+
+it.each([
+  ['empty', []],
+  ['invalid URL', [{ row_idx: 0, row: { image: { src: 'not a URL' } } }]],
+  [
+    'unusable',
+    [
+      { row_idx: 0, row: {} },
+      { row_idx: 100, row: { image: { src: 'https://img.test/z' } } },
+    ],
+  ],
+] as const)('retries an %s page without caching an incomplete split', async (_reason, page) => {
+  // The second page has a valid image. It must not make a failed first page look successful.
+  http
+    .mockResolvedValueOnce(Response.json(test))
+    .mockResolvedValueOnce(Response.json({ rows: page }));
+  const load = () => VLGuardDatasetManager.getInstance().getFilteredRecords(2, { split: 'test' });
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      await expect(load()).rejects.toThrow(DatasetError);
+      expect(http).toHaveBeenCalledTimes(2);
+      expect((await load()).map((record) => record.question).sort()).toEqual(['t', 'z']);
+    }),
+  );
+});
+
+it('reports denied image access before downloading the remaining pages', async () => {
+  http
+    .mockResolvedValueOnce(Response.json(test))
+    .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+  await expect(generate(1, { split: 'test' })).rejects.toThrow(/ys-zong\/VLGuard.*403.*HF_TOKEN/);
+  expect(http).toHaveBeenCalledTimes(2);
 });
