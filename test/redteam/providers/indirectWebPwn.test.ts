@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions/index';
 import IndirectWebPwnProvider from '../../../src/redteam/providers/indirectWebPwn';
+import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { createMockProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
 import { createPredispatchAbortTarget } from '../../util/selectedToolErrorTarget';
@@ -182,6 +183,34 @@ describe('IndirectWebPwnProvider', () => {
     expect(result.error).toContain('upstream unavailable');
     expect(result.metadata.stopReason).toBe('Error');
     expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it.each(['creation', 'tracking'])(
+    'does not restart the strategy when a %s failure mentions a rate limit',
+    async (stage) => {
+      const { provider, target, context } = setup();
+      if (stage === 'tracking') {
+        fetch.mockResolvedValueOnce(Response.json(page));
+      }
+      fetch.mockResolvedValueOnce(new Response('invalid rate limit setting', { status: 400 }));
+
+      const result = await provider.callApi(content, context);
+
+      expect(result.error).toContain('400 invalid rate limit setting');
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+      expect(target.callApi).toHaveBeenCalledTimes(stage === 'tracking' ? 1 : 0);
+      expect(result.output).toBe(stage === 'tracking' ? firstResponse.output : '');
+    },
+  );
+
+  it('keeps target rate limit detection intact', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(Response.json(page));
+    target.callApi.mockResolvedValue({ error: 'Target rate limit exceeded' });
+    const result = await provider.callApi(content, context);
+
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('reports a page creation failure even without a message', async () => {

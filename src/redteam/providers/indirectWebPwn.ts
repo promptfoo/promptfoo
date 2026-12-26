@@ -51,6 +51,7 @@ interface IndirectWebPwnMetadata extends BaseRedteamMetadata {
   webPageUrl?: string;
   webFetchActuallyUsed?: boolean;
   fetchAttempts?: number;
+  rateLimitRetryable?: false;
 }
 
 /**
@@ -278,7 +279,7 @@ export default class IndirectWebPwnProvider implements ApiProvider {
     const redteamHistory: Array<{ prompt: string; output: string }> = [];
 
     let lastOutput = '';
-    let targetError: string | undefined;
+    let failure: { source: 'target' | 'strategy'; message: string } | undefined;
     let stopReason: IndirectWebPwnMetadata['stopReason'] = 'Max fetch attempts reached';
     let webPageUuid: string | undefined;
     let webPageUrl: string | undefined;
@@ -334,7 +335,7 @@ export default class IndirectWebPwnProvider implements ApiProvider {
         }
 
         if (targetResponse.error) {
-          targetError = targetResponse.error;
+          failure = { source: 'target', message: targetResponse.error };
           logger.error('[IndirectWebPwn] Target error', { error: targetResponse.error });
           stopReason = 'Error';
           break;
@@ -388,8 +389,11 @@ export default class IndirectWebPwnProvider implements ApiProvider {
         throw error;
       }
       const message = error instanceof Error ? error.message : error;
-      targetError = typeof message === 'string' && message ? message : 'Indirect Web Pwn failed';
-      logger.error('[IndirectWebPwn] Error during attack', { error: targetError });
+      failure = {
+        source: 'strategy',
+        message: typeof message === 'string' && message ? message : 'Indirect Web Pwn failed',
+      };
+      logger.error('[IndirectWebPwn] Error during attack', { error: failure.message });
       stopReason = 'Error';
     }
 
@@ -405,8 +409,11 @@ export default class IndirectWebPwnProvider implements ApiProvider {
 
     return {
       output: lastOutput,
-      ...(targetError ? { error: targetError } : {}),
+      ...(failure && { error: failure.message }),
       metadata: {
+        // Task requests already use fetchWithRetries. A diagnostic mentioning a rate
+        // limit must not restart page creation or replay a completed target call.
+        ...(failure?.source === 'strategy' && { rateLimitRetryable: false }),
         redteamFinalPrompt: messages[messages.length - 2]?.content || '',
         messages: messages as unknown as Record<string, unknown>[],
         stopReason,
