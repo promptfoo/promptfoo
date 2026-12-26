@@ -2,6 +2,9 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 export default class Genie {
+  // Replaying callApi after a transient error could start another paid job.
+  handlesOwnRetries = true;
+
   id() {
     return 'genie-4';
   }
@@ -53,7 +56,9 @@ export async function capture(interactions, prompt, abortSignal) {
         if (e.event_type !== 'step.delta' || e.delta?.type !== 'video') continue;
         frames++;
         if (frames !== 1 && frames !== 72) continue;
-        samples.push(Buffer.from(e.delta.data, 'base64'));
+        const image = Buffer.from(e.delta.data, 'base64');
+        if (image[0] !== 0xff || image[1] !== 0xd8) throw new Error('Expected a JPEG frame');
+        samples.push(image);
         if (frames === 1) {
           await session.send({ event_type: 'user_action', action: 'key_down', input: 'key_w' });
         } else {
@@ -65,18 +70,13 @@ export async function capture(interactions, prompt, abortSignal) {
     if (!completed || samples.length !== 2) throw new Error('Incomplete Genie session');
   } finally {
     if (!completed) {
-      try {
-        if (session) await session.cancel();
-      } finally {
-        await interactions.cancel(id, {}, options).catch(() => {
-          throw new Error(`Check Genie session ${id}. Cancellation was not confirmed.`);
-        });
-      }
+      // Confirm over HTTP even if the socket has already disconnected.
+      await session?.cancel().catch(() => session.detach());
+      await interactions.cancel(id, {}, options).catch(() => {
+        throw new Error(`Check Genie session ${id}. Cancellation was not confirmed.`);
+      });
     }
   }
 
-  if (!samples.every((image) => image[0] === 0xff && image[1] === 0xd8)) {
-    throw new Error('Expected two JPEG frames');
-  }
   return { id, samples };
 }

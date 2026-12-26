@@ -25,7 +25,9 @@ describe('custom video examples', () => {
       vi.stubEnv('GEMINI_API_KEY', 'test');
       vi.stubEnv('OPENROUTER_API_KEY', 'test');
       const { default: Provider } = await load(file);
-      expect((await new Provider().callApi('pond')).error).toContain('ALLOW_VIDEO_CHARGES');
+      const target = new Provider();
+      expect(target.handlesOwnRetries).toBe(true);
+      expect((await target.callApi('pond')).error).toContain('ALLOW_VIDEO_CHARGES');
     },
   );
 
@@ -54,7 +56,7 @@ describe('custom video examples', () => {
     );
   });
 
-  it('saves the first Muse clip and reports the billed amount', async () => {
+  it.each([200, 429])('retains the charge after a %i Muse download response', async (status) => {
     vi.stubEnv('OPENROUTER_API_KEY', 'test');
     vi.stubEnv('ALLOW_VIDEO_CHARGES', 'yes');
     const url = 'https://openrouter.ai/api/v1/videos/job';
@@ -70,10 +72,14 @@ describe('custom video examples', () => {
           usage: { cost: 0.32 },
         }),
       )
-      .mockResolvedValueOnce(new Response('0000ftyp'));
+      .mockResolvedValueOnce(new Response('0000ftyp', { status }));
     vi.stubGlobal('fetch', fetch);
     const { default: Muse } = await load('muse-video.mjs');
     const result = await new Muse().callApi('pond');
+    if (status === 429) {
+      expect(result).toMatchObject({ cost: 0.32, error: expect.stringContaining('HTTP 429') });
+      return;
+    }
     expect(result.output).toMatch(/[.]mp4$/);
     try {
       expect(await readFile(result.output, 'utf8')).toBe('0000ftyp');
@@ -86,11 +92,31 @@ describe('custom video examples', () => {
       await unlink(result.output);
     }
   });
+  it('cancels immediately if the first Genie sample is unusable', async () => {
+    const session = {
+      send: vi.fn(),
+      cancel: vi.fn().mockRejectedValue(new Error('Socket closed')),
+      detach: vi.fn(),
+      async *receive() {
+        yield { event_type: 'step.delta', delta: { type: 'video', data: 'AAAA' } };
+      },
+    };
+    const interactions = {
+      create: async () => ({ id: 'demo' }),
+      connect: async () => session,
+      cancel: vi.fn().mockResolvedValue(undefined),
+    };
+    const { capture } = await load('genie.mjs');
+    await expect(capture(interactions, 'pond')).rejects.toThrow('Expected a JPEG');
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(interactions.cancel).toHaveBeenCalledOnce();
+  });
+
   it.each([true, false])('stops Genie when completion is acknowledged: %s', async (acknowledge) => {
     const session = {
       send: vi.fn(),
       complete: vi.fn(),
-      cancel: vi.fn(),
+      cancel: vi.fn().mockResolvedValue(undefined),
       async *receive() {
         for (let i = 0; i < 72; i++) {
           yield { event_type: 'step.delta', delta: { type: 'video', data: '/9j/2Q==' } };

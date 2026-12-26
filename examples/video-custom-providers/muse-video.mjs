@@ -7,6 +7,9 @@ const endpoint = 'https://openrouter.ai/api/v1/videos';
 const model = 'meta/muse-video-2';
 
 export default class MuseVideo {
+  // Replaying callApi after a transient error could start another paid job.
+  handlesOwnRetries = true;
+
   id() {
     return model;
   }
@@ -29,7 +32,7 @@ export default class MuseVideo {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response;
     }
-    let id;
+    let id, cost;
     try {
       const args = { model, prompt, duration: 4, resolution: '720p' };
       let job = await (await request(endpoint, args)).json();
@@ -45,6 +48,8 @@ export default class MuseVideo {
         if (job.id !== id) throw new Error('Unexpected job ID');
       }
       if (job.status !== 'completed') throw new Error(`Video job status: ${job.status}`);
+      const usage = job.usage;
+      if (!usage?.is_byok && Number.isFinite(usage?.cost) && usage.cost >= 0) cost = usage.cost;
       const content = job.unsigned_urls?.[0];
       if (content !== `${url}/content?index=0`) throw new Error('Unexpected content URL');
       const chunks = [];
@@ -60,9 +65,10 @@ export default class MuseVideo {
       }
       const path = resolve(`muse-${randomUUID()}.mp4`);
       await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
-      return { output: path, cost: job.usage?.cost, metadata: { jobId: id } };
+      return { output: path, cost, metadata: { jobId: id } };
     } catch (error) {
       return {
+        cost,
         error: `${error.message}. Check OpenRouter job ${id ?? 'history'} before resubmitting.`,
       };
     }

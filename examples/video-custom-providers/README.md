@@ -1,13 +1,13 @@
 # video-custom-providers (Muse Video 2 and Genie 4)
 
-These [custom providers](https://www.promptfoo.dev/docs/providers/custom-api/) test two ways to generate video. Each config runs one prompt. The assertions check for a saved file or directory. Inspect the media yourself to judge quality.
+These [custom providers](https://www.promptfoo.dev/docs/providers/custom-api/) test two ways to generate video. Each config runs one prompt. The assertions check the returned paths. Inspect the media yourself to judge quality.
 
 ```sh
 npx promptfoo@latest init --example video-custom-providers
 cd video-custom-providers
 ```
 
-**Each run can incur charges.** Set the required API key in your shell. The examples also require `ALLOW_VIDEO_CHARGES=yes`. Set a spending limit in your account. If a request is interrupted or times out, check the provider's dashboard before retrying. Local cancellation does not guarantee that billing stops. Generated files remain in your working directory.
+**Each run can incur charges.** Set the required API key in your shell. The examples also require `ALLOW_VIDEO_CHARGES=yes`. Set a spending limit in your account. Automatic retries are disabled to avoid starting a second paid job. If a request is interrupted or times out, check the provider's dashboard before retrying. Local cancellation does not guarantee that billing stops. Generated files remain in your working directory.
 
 ## Download a Muse Video 2 clip
 
@@ -17,7 +17,7 @@ Set `OPENROUTER_API_KEY` and run the default config.
 ALLOW_VIDEO_CHARGES=yes npx promptfoo@latest eval --no-cache
 ```
 
-The provider submits a four-second 720p [OpenRouter video job](https://openrouter.ai/docs/guides/overview/multimodal/video-generation), polls every 30 seconds and downloads the first MP4. It accepts only the default OpenRouter host and the job's own URLs. It returns the filename, job ID and reported cost. The ten-minute timeout stops polling. The job can continue on OpenRouter.
+The provider submits a four-second 720p [OpenRouter video job](https://openrouter.ai/docs/guides/overview/multimodal/video-generation), polls every 30 seconds and downloads the first MP4. It accepts only the default OpenRouter host and the job's own URLs. It returns the filename, job ID and reported cost. Cost is omitted for bring-your-own-key requests, which may incur separate upstream charges. The ten-minute timeout stops polling. The job can continue on OpenRouter.
 
 ## Sample a Genie 4 session
 
