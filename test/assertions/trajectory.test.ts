@@ -68,6 +68,18 @@ describe('trajectory:tool-used', () => {
     });
   });
 
+  it('does not satisfy a required tool with a matching code location', async () => {
+    const value = 'shop.find_order';
+    const assertion: Assertion = { type, value };
+    const method = createTrace([{ name: 'lookup', attributes: { 'code.function.name': value } }]);
+    const tool = createTrace([{ name: 'lookup', attributes: { 'function.name': value } }]);
+
+    expect(await runTraceAssertion(assertion, method)).toMatchObject(
+      verdict(false, `Missing required tool(s): ${value}`),
+    );
+    expect(await runTraceAssertion(assertion, tool)).toMatchObject({ pass: true, score: 1 });
+  });
+
   it('counts only matching tool calls and includes both bounds', async () => {
     const pattern = 'search*';
     const result = await runTraceAssertion({ type, value: { pattern, min: 2, max: 2 } }, trace);
@@ -129,6 +141,28 @@ describe('trajectory:tool-sequence', () => {
       { name: 'invoke', attributes: { 'app.tool': 'lookup_customer' } },
     ]);
     const value = { mode: 'exact', steps: ['order_rows', 'lookup_customer'] };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('keeps instrumented application methods out of the exact tool sequence', async () => {
+    const calls = createTrace([
+      toolSpan('search_orders'),
+      {
+        name: 'OrderRepository.findById',
+        attributes: { 'code.function.name': 'shop.OrderRepository.findById' },
+      },
+      toolSpan('compose_reply'),
+    ]);
+    const value = { mode: 'exact', steps };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('uses the MCP tool name even when its handler has a code.function.name', async () => {
+    const calls = createTrace([
+      { name: 'mcp shop/search_orders', attributes: { 'code.function.name': 'shop.handle' } },
+      { name: 'reply', attributes: { 'function.name': 'compose_reply' } },
+    ]);
+    const value = { mode: 'exact', steps };
     expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
   });
 
