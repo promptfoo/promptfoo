@@ -27,11 +27,11 @@ npx promptfoo@latest eval -c promptfooconfig.yaml -o output.json --no-cache
 
 When testing LLM agents and workflows that generate invoices, financial quotes, or time-sensitive agreements, standard string matching or fuzzy LLM rubrics can produce false passes and flaky evaluations:
 
-1. **Floating-point inaccuracies**: Standard floating-point arithmetic (e.g. `0.1 + 0.2 === 0.30000000000000004`) causes naive calculators to fail or accept incorrect rounded results. Using integer cents arithmetic guarantees exact comparison.
+1. **Floating-point inaccuracies**: Standard floating-point arithmetic (e.g. `0.1 + 0.2 === 0.30000000000000004`) causes naive calculators to fail or accept incorrect rounded results. The example sums safe integer cents. Use quoted decimal strings for exact inputs because JSON numbers can lose precision before validation.
 2. **Currency code confusion**: A model might return the correct numeric amount (e.g. `150.00`) but with the wrong currency code (`USD` instead of `EUR`). Comparing the supplied currency code with the expected code rejects cross-currency false positives.
 3. **Temporal UTC boundaries**: The example accepts a quote if its validity ends on or before the latest permitted timestamp, `cutoffUtc`. A later expiry fails.
 
-The expiry fixtures exercise the cutoff exactly and one millisecond on either side. The wrong-currency and late-expiry fixtures use `not-javascript` so the evaluation passes when the validators reject those outputs.
+The expiry fixtures exercise the cutoff exactly and one millisecond on either side. The wrong-currency and late-expiry cases use the `javascript` assertion with `rejectCurrencyCode` and `rejectTemporalBoundary`. These wrappers return a passing result when the underlying validator rejects the output.
 
 ## Configuration
 
@@ -60,4 +60,4 @@ tests:
 
 ## Running Offline
 
-All tests in this example execute locally with zero external network requests using the built-in `echo` provider, ensuring fast, deterministic, and free CI validation.
+Download Promptfoo and the example first. The evaluation uses the built-in `echo` provider and local JavaScript assertions. It needs no model credentials or external inference service.
