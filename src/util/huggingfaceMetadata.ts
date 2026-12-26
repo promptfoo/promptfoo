@@ -88,6 +88,8 @@ export async function fetchHuggingFaceMetadata(modelId: string): Promise<Hugging
       },
       10000, // 10 second timeout
       'json',
+      // Revision checks must observe the Hub now, including changes during a scan.
+      { bust: true },
     );
 
     if (response.status !== 200) {
