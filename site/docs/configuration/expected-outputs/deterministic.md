@@ -1276,7 +1276,7 @@ Error detection methods:
 
 - **Status codes**: HTTP status codes of 400 or higher. For span attributes, `http.response.status_code` takes precedence over the legacy `http.status_code`.
 - **Error attributes**: Checks for `error`, `exception`, `failed`, `failure` attributes
-- **OpenTelemetry standards**: `otel.status_code: ERROR`, `status.code: ERROR`
+- **OpenTelemetry standards**: `otel.status_code: ERROR`, `status.code: ERROR`, or any nonempty `error.type`
 - **Status messages**: Messages containing "error", "failed", "exception", "timeout", "abort"
 
 Configuration options:

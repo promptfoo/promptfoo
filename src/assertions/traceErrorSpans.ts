@@ -41,8 +41,9 @@ function isErrorSpan(span: TraceSpan): boolean {
       return true;
     }
 
-    // Check for OTEL standard error attributes
+    // Check for OTEL standard error attributes. Successful operations omit `error.type`.
     if (
+      span.attributes['error.type'] ||
       span.attributes['otel.status_code'] === 'ERROR' ||
       span.attributes['status.code'] === 'ERROR'
     ) {

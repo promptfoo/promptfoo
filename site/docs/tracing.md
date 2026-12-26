@@ -268,7 +268,7 @@ The three raw-span assertions accept `value.attributes` to select spans by exact
 
 Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.
 
-For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`.
+For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`. On any span, a nonempty `error.type` attribute also counts as an error.
 
 ### Turn marker spans {#per-llm-turn-spans}
 
