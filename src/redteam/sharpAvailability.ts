@@ -16,13 +16,12 @@ export function loadSharp(feature: string) {
   }
 }
 
+export function hasImageStep(steps: unknown): boolean {
+  return Array.isArray(steps) && steps.some((step) => step === 'image' || step?.id === 'image');
+}
+
 function usesImage({ id, config }: RedteamStrategyObject): boolean {
-  return (
-    id === 'image' ||
-    (id === 'layer' &&
-      Array.isArray(config?.steps) &&
-      config.steps.some((step) => step === 'image' || step?.id === 'image'))
-  );
+  return id === 'image' || (id === 'layer' && hasImageStep(config?.steps));
 }
 
 // Fail before requesting or generating test cases.

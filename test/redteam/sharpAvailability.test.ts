@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { validateSharpDependency } from '../../src/redteam/sharpAvailability';
 import { addImageToBase64 } from '../../src/redteam/strategies/simpleImage';
+import { readTest } from '../../src/util/testCaseReader';
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -38,3 +39,18 @@ it('rejects replayed image steps before the rendering fallback can return text',
     'npm install promptfoo sharp@^0.35.5',
   );
 });
+
+it.each(['iterative:meta', 'goat'])(
+  'rejects saved %s image layers before any turns',
+  async (id) => {
+    await expect(
+      readTest({
+        vars: { prompt: 'test' },
+        provider: {
+          id: `promptfoo:redteam:${id}`,
+          config: { injectVar: 'prompt', _perTurnLayers: [{ id: 'image' }] },
+        },
+      }),
+    ).rejects.toThrow('npm install promptfoo sharp@^0.35.5');
+  },
+);

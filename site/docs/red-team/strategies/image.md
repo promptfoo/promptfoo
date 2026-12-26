@@ -98,7 +98,7 @@ The `{{image}}` syntax in the examples is a Nunjucks template variable. When pro
 :::
 
 :::tip
-Install Sharp in the same location as Promptfoo:
+Install Sharp alongside Promptfoo wherever you generate image tests or replay scans that render an image on each turn.
 
 - For `npx`, install both packages with `npm install promptfoo sharp@^0.35.5` and run `npx promptfoo` from that project.
 - If Promptfoo is installed locally, run `npm install sharp@^0.35.5` in the same project.
