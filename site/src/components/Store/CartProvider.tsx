@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 
 import { storage, useCart } from './useFourthwall';
 
-import type { FourthwallCatalogItem } from './types';
+import type { FourthwallCart, FourthwallCatalogItem } from './types';
 
 const COUPON_STORAGE_KEY = 'promptfoo_coupon_code';
 
@@ -26,46 +26,36 @@ const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const cart = useCart();
-  const { addToCart: addToCartApi, addBundleToCart: addBundleToCartApi } = cart;
 
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<FourthwallCatalogItem | null>(null);
   const [couponCode, setCouponCode] = useState<string | null>(null);
 
   useEffect(() => {
+    const { pushState: originalPushState, replaceState: originalReplaceState } = window.history;
+
     function ingestCouponFromUrl() {
-      const params = new URLSearchParams(window.location.search);
-      const coupon = params.get('coupon');
-      if (!coupon) {
-        return false;
+      const url = new URL(window.location.href);
+      if (!url.searchParams.has('coupon')) {
+        return;
       }
-      const code = coupon.trim().toUpperCase();
-      setCouponCode(code);
-      storage.setItem(COUPON_STORAGE_KEY, code);
-      params.delete('coupon');
-      const query = params.toString();
-      const { pathname, hash } = window.location;
-      window.history.replaceState(
-        window.history.state,
-        '',
-        `${pathname}${query ? '?' + query : ''}${hash}`,
-      );
-      return true;
+      const code = url.searchParams.get('coupon')?.trim().toUpperCase();
+      if (code) {
+        setCouponCode(code);
+        storage.setItem(COUPON_STORAGE_KEY, code);
+      }
+      url.searchParams.delete('coupon');
+      originalReplaceState.call(window.history, window.history.state, '', url);
     }
 
-    if (!ingestCouponFromUrl()) {
-      const stored = storage.getItem(COUPON_STORAGE_KEY);
-      if (stored) {
-        setCouponCode(stored);
-      }
+    const stored = storage.getItem(COUPON_STORAGE_KEY);
+    if (stored) {
+      setCouponCode(stored);
     }
-
-    // Docusaurus uses pushState/replaceState for navigation
+    ingestCouponFromUrl();
     window.addEventListener('popstate', ingestCouponFromUrl);
 
-    // Patch pushState/replaceState to detect Docusaurus client-side navigation
-    const originalPushState = window.history.pushState;
-    const originalReplaceState = window.history.replaceState;
+    // Docusaurus also navigates via pushState and replaceState.
     window.history.pushState = function (...args) {
       originalPushState.apply(this, args);
       ingestCouponFromUrl();
@@ -98,33 +88,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     setSelectedProduct(null);
   }, []);
 
-  // Wrap addToCart to automatically open cart drawer on success
-  const addToCart = useCallback(
-    async (variantId: string, quantity: number = 1) => {
-      const result = await addToCartApi(variantId, quantity);
-      if (result) {
-        setIsCartOpen(true);
-      }
-      return result;
-    },
-    [addToCartApi],
-  );
-
-  const addBundleToCart = useCallback(
-    async (bundleId: string, variantIds: string[]) => {
-      const result = await addBundleToCartApi(bundleId, variantIds);
-      if (result) {
-        setIsCartOpen(true);
-      }
-      return result;
-    },
-    [addBundleToCartApi],
-  );
+  function showCart(updated: FourthwallCart) {
+    openCart();
+    return updated;
+  }
 
   const value: CartContextValue = {
     ...cart,
-    addToCart,
-    addBundleToCart,
+    addToCart: (...args) => cart.addToCart(...args).then(showCart),
+    addBundleToCart: (...args) => cart.addBundleToCart(...args).then(showCart),
     isCartOpen,
     openCart,
     closeCart,

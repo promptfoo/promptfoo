@@ -74,15 +74,26 @@ it('changes and removes an individual item without replacing the cart', async ()
     products,
     cart: standalone,
     replies: [
+      failure(),
       { ...standalone, items: [{ ...independent, quantity: 2 }] },
       { ...standalone, items: [] },
     ],
   });
   await userEvent.click(await cartButton(1));
   await userEvent.click(button('Increase quantity'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
+  expect(button('Decrease quantity')).toBeDisabled();
+  await userEvent.click(button('Increase quantity'));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(button('Decrease quantity')).toBeEnabled();
   await userEvent.click(button('Remove item'));
+  const change = [
+    '/v1/carts/existing-cart/change',
+    { items: [{ variantId: 'shirt-small', quantity: 2 }] },
+  ];
   expect(post.mock.calls).toEqual([
-    ['/v1/carts/existing-cart/change', { items: [{ variantId: 'shirt-small', quantity: 2 }] }],
+    change,
+    change,
     ['/v1/carts/existing-cart/remove', { items: [{ variantId: 'shirt-small' }] }],
   ]);
   expect(screen.getByText('Your cart is empty')).toBeVisible();

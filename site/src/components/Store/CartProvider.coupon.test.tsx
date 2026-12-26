@@ -32,7 +32,9 @@ it.each([
 it('replaces the coupon after navigation, restores it on return and lets the buyer copy or dismiss it', async () => {
   const user = userEvent.setup();
   localStorage.setItem(key, 'SAVE10');
+  history.replaceState(null, '', '/store?coupon=%20');
   const view = await shop();
+  expect(route()).toBe('/store');
   expect(screen.getByText('SAVE10')).toBeVisible();
   act(() => {
     history.pushState(

@@ -254,13 +254,14 @@ export function useCart() {
       const variantId = item.variant.id;
       if (!cart) return;
 
-      validateVariantId(variantId);
       const remove = quantity === 'remove';
-      if (!remove) validateQuantity(quantity);
-
       setIsLoading(true);
       setError(null);
       try {
+        validateVariantId(variantId);
+        if (!remove) {
+          validateQuantity(quantity);
+        }
         if (item.groupedBy) {
           return await replaceBundle(item.groupedBy.groupedId, remove ? 0 : quantity);
         }
@@ -275,7 +276,6 @@ export function useCart() {
       } catch (err) {
         const fallback = remove ? 'Failed to remove from cart' : 'Failed to update quantity';
         setError(err instanceof Error ? err.message : fallback);
-        throw err;
       } finally {
         setIsLoading(false);
       }

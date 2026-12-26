@@ -212,11 +212,7 @@ export function CartDrawer() {
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
                       <IconButton
                         size="small"
-                        onClick={() => {
-                          if (item.quantity > 1) {
-                            void updateCartItem(item, item.quantity - 1).catch(() => {});
-                          }
-                        }}
+                        onClick={() => void updateCartItem(item, item.quantity - 1)}
                         disabled={isLoading || item.quantity <= 1}
                         sx={{
                           border: '1px solid var(--ifm-color-emphasis-300)',
@@ -237,7 +233,7 @@ export function CartDrawer() {
 
                       <IconButton
                         size="small"
-                        onClick={() => void updateCartItem(item, item.quantity + 1).catch(() => {})}
+                        onClick={() => void updateCartItem(item, item.quantity + 1)}
                         disabled={isLoading || item.quantity >= 99}
                         sx={{
                           border: '1px solid var(--ifm-color-emphasis-300)',
@@ -254,7 +250,7 @@ export function CartDrawer() {
 
                       <IconButton
                         size="small"
-                        onClick={() => void updateCartItem(item, 'remove').catch(() => {})}
+                        onClick={() => void updateCartItem(item, 'remove')}
                         disabled={isLoading}
                         sx={{
                           ml: 'auto',
