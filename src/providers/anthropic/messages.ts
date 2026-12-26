@@ -86,10 +86,12 @@ type AnthropicMessageStream = {
 
 async function finalMessageWithStreamedStopDetails(
   stream: AnthropicMessageStream,
+  onStreamEvent?: () => void,
 ): Promise<Anthropic.Messages.Message> {
   let streamedStopDetails: Anthropic.Messages.RefusalStopDetails | null | undefined;
 
   stream.on?.('streamEvent', (event) => {
+    onStreamEvent?.();
     if (event.type === 'message_delta' && event.delta.stop_details != null) {
       streamedStopDetails = event.delta.stop_details;
     }
@@ -434,6 +436,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     requestOptions: Anthropic.RequestOptions,
     shouldStream: boolean,
     responses: Anthropic.Messages.Message[],
+    onStreamEvent?: () => void,
   ): Promise<Anthropic.Messages.Message> {
     const { signal } = requestOptions;
     const send = async (requestParams: Anthropic.Messages.MessageCreateParams) => {
@@ -442,6 +445,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const message = shouldStream
         ? await finalMessageWithStreamedStopDetails(
             await this.anthropic.messages.stream(requestParams, requestOptions),
+            onStreamEvent,
           )
         : await this.anthropic.messages.create({ ...requestParams, stream: false }, requestOptions);
       logger.debug('Anthropic Messages API response', {
@@ -1209,6 +1213,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
     const responses: Anthropic.Messages.Message[] = [];
     let accepted = false;
+    let streamStarted = false;
     const preventResend: Middleware = async (request, next) => {
       const response = await next(request);
       if (!response.ok) {
@@ -1238,6 +1243,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         requestOptions,
         shouldStream,
         responses,
+        () => {
+          streamStarted = true;
+        },
       );
       signal?.throwIfAborted();
 
@@ -1318,11 +1326,23 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
       );
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
-      if (err instanceof APIError && err.error) {
-        const errorDetails = err.error as { error: { message: string; type: string } };
-        error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
+      if (err instanceof APIError && err.apiMessage && err.type) {
+        const status = err.status ? `, status ${err.status}` : '';
+        error = `API call error: ${err.apiMessage}${status}, type ${err.type}`;
       }
       const lastResponse = responses[responses.length - 1];
+      // HTTP 200 opens an SSE stream. An explicit throttle before message_start
+      // rejects the first turn, whereas a broken stream leaves billing unknown.
+      if (
+        shouldStream &&
+        !streamStarted &&
+        !lastResponse &&
+        err instanceof APIError &&
+        err.type === 'rate_limit_error' &&
+        err.headers?.get('x-should-retry') !== 'false'
+      ) {
+        accepted = false;
+      }
       if (accepted) {
         error += ' An accepted Messages request may already have been billed.';
       }

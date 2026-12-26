@@ -234,10 +234,11 @@ prompts:
 
 ### Messages retries
 
-If a Messages response fails or times out after HTTP 2xx, Promptfoo won't replay the call.
-This applies to both streaming and non-streaming responses, since the request may already
-have been billed. The SDK can still retry connection failures before response headers arrive
-and transient HTTP errors.
+If a Messages response is interrupted or times out after HTTP 2xx, Promptfoo won't replay
+the call because it may already have been billed. This applies to streaming and non-streaming
+responses. The scheduler can still retry an explicit rate-limit refusal before the first
+streamed message starts. The SDK can retry connection failures before headers arrive and
+transient HTTP errors.
 
 For older Promptfoo builds without this protection, gateways can prevent the SDK from resending
 accepted requests by returning `x-should-retry: false` on successful Messages responses.

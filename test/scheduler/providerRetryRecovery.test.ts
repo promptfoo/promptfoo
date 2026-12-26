@@ -258,6 +258,28 @@ describe('scheduler recovery outside provider transport retries', () => {
     },
   );
 
+  it('does not replay a rate-limited Anthropic stream once the message starts', async () => {
+    const partial = (await streamed(textResponse('partial')).text()).split(
+      'event: message_delta',
+    )[0];
+    const throttle = event('error', {
+      error: { type: 'rate_limit_error', message: 'Rate limit exceeded' },
+    });
+    reply(new Response(partial + (await throttle.text()), throttle));
+    const result = await call('anthropic:messages:claude-sonnet-4-6', { stream: true });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(result.error).toContain('Rate limit exceeded');
+    expect(result.error).toContain('may already have been billed');
+  });
+
+  it('preserves malformed Anthropic stream errors without replay', async () => {
+    reply(event('error', { message: 'Rate limit exceeded' }));
+    const result = await call('anthropic:messages:claude-sonnet-4-6', { stream: true });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(result.error).toContain('Rate limit exceeded');
+    expect(result.metadata?.rateLimitRetryable).toBe(false);
+  });
+
   it('returns the reply from a new Assistant run after polling reports a throttle', async () => {
     const first = { id: 'run-1', thread_id: 'thread-1' };
     const second = { id: 'run-2', thread_id: 'thread-2' };
