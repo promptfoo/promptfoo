@@ -67,13 +67,13 @@ promptfoo generate dataset
 
 This will output the `tests` YAML to your terminal.
 
-If you want to write the new dataset to a YAML:
+To save a YAML list of test cases for use with `tests: file://tests.yaml`, run the following command.
 
 ```sh
 promptfoo generate dataset -o tests.yaml
 ```
 
-a CSV:
+To save the same variables as CSV, run the following command.
 
 ```sh
 promptfoo generate dataset -o tests.csv

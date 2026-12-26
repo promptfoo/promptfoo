@@ -67,14 +67,13 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     numTestCasesPerPersona: Number.parseInt(options.numTestCasesPerPersona, 10),
     provider: options.provider,
   });
-  const configAddition = { tests: results.map((result) => ({ vars: result })) };
-  const yamlString = yaml.dump(configAddition);
+  const tests = results.map((vars) => ({ vars }));
   if (options.output) {
     // Should the output be written as a YAML or CSV?
     if (options.output.endsWith('.csv')) {
       await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
     } else if (options.output.endsWith('.yaml')) {
-      await fs.writeFile(options.output, yamlString);
+      await fs.writeFile(options.output, yaml.dump(tests));
     } else {
       throw new Error(`Unsupported output file type: ${options.output}`);
     }
@@ -85,7 +84,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     printBorder();
     logger.info('New test Cases');
     printBorder();
-    logger.info(yamlString);
+    logger.info(yaml.dump({ tests }));
   }
 
   printBorder();
@@ -95,13 +94,12 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     ) as Partial<UnifiedConfig>;
     // Handle the union type for tests (string | TestGeneratorConfig | Array<...>)
     const existingTests = existingConfig.tests;
-    let testsArray: any[] = [];
-    if (Array.isArray(existingTests)) {
-      testsArray = existingTests;
-    } else if (existingTests) {
-      testsArray = [existingTests];
-    }
-    existingConfig.tests = [...testsArray, ...configAddition.tests];
+    const testsArray = Array.isArray(existingTests)
+      ? existingTests
+      : existingTests
+        ? [existingTests]
+        : [];
+    existingConfig.tests = [...testsArray, ...tests];
     await fs.writeFile(configPath, yaml.dump(existingConfig));
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');
