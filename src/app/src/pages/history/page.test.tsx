@@ -1,4 +1,7 @@
+import { captureDownloads } from '@app/tests/downloads';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { parse } from 'csv-parse/browser/esm/sync';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import HistoryPage from './page';
@@ -76,4 +79,18 @@ it('reports a failed history fetch', async () => {
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
   openHistory();
   expect(await screen.findByText(/Failed to load history/)).toBeVisible();
+});
+
+it('quotes provider formulas and preserves signed scores in history CSV', async () => {
+  const user = userEvent.setup();
+  const downloads = captureDownloads();
+  const data = [{ ...record, provider: '=1+2', metrics: { ...record.metrics, score: -2.5 } }];
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data }));
+  openHistory();
+  await screen.findByText('=1+2');
+  await user.click(screen.getByRole('button', { name: 'Export' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Export CSV' }));
+  expect(parse(await downloads[0].blob!.text(), { columns: true })).toMatchObject([
+    { provider: "'=1+2", score: '-2.50' },
+  ]);
 });

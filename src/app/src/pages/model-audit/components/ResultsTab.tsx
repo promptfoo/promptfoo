@@ -22,6 +22,7 @@ import {
 import { Separator } from '@app/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { cn } from '@app/lib/utils';
+import { stringifyCsv } from '@app/utils/csv';
 import { getCheckSummary, getIssueFilePath, getSeverityLabel, isCriticalSeverity } from '../utils';
 import ChecksSection from './ChecksSection';
 
@@ -190,19 +191,15 @@ export default function ResultsTab({
   }, [stringifiedScanResults]);
 
   const handleDownloadCSV = () => {
-    const csvHeaders = ['Severity', 'Message', 'Why', 'Location'];
-    const csvRows = scanResults.issues.map((issue) => {
-      const location = getIssueFilePath(issue);
-      const why = issue.why ? issue.why.replace(/"/g, '""') : '';
-      return [
+    const csvContent = stringifyCsv([
+      ['Severity', 'Message', 'Why', 'Location'],
+      ...scanResults.issues.map((issue) => [
         getSeverityLabel(issue.severity),
-        `"${issue.message.replace(/"/g, '""')}"`,
-        `"${why}"`,
-        `"${location.replace(/"/g, '""')}"`,
-      ].join(',');
-    });
-
-    const csvContent = [csvHeaders.join(','), ...csvRows].join('\n');
+        issue.message,
+        issue.why ?? '',
+        getIssueFilePath(issue),
+      ]),
+    ]);
     const dataUri = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvContent);
     const exportFileDefaultName = `model-audit-${new Date().toISOString().split('T')[0]}.csv`;
 

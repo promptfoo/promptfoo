@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '@app/components/ui/dialog';
 import { EVAL_ROUTES, ROUTES } from '@app/constants/routes';
+import { stringifyCsv } from '@app/utils/csv';
 import { Link } from 'react-router';
 import type { StandaloneEval } from '@promptfoo/types/standaloneEval';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -93,17 +94,12 @@ export default function History({
         `[${row.promptId?.slice(0, 6)}]: ${row.raw}`,
         calculatePassRate(row),
         testPassCount,
-        (testFailCount ?? 0) + (row.metrics?.testErrorCount ?? 0),
+        testFailCount + (row.metrics?.testErrorCount ?? 0),
         row.metrics?.score?.toFixed(2) ?? '-',
       ];
     });
 
-    const csvContent =
-      headers.join(',') +
-      '\n' +
-      rows
-        .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-        .join('\n');
+    const csvContent = stringifyCsv([headers, ...rows]);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

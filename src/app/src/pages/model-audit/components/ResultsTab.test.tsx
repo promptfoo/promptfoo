@@ -132,7 +132,7 @@ it.each([
 it('exports all findings with normalized paths and quoted multiline fields, including hidden rows', async () => {
   const message = 'Calls "eval",\nthen exits';
   const why = 'Reads "secrets"';
-  const location = '/dir/λ"x (pos 3).pkl';
+  const location = '=dir/λ"x (pos 3).pkl';
   const files = ['', '  ', '/first.npz(pos 0)', '/second.npz'];
   const details = { path: ' details.pkl (POS  5)  ', files };
   const malformed = JSON.parse(
@@ -159,7 +159,7 @@ it('exports all findings with normalized paths and quoted multiline fields, incl
     ? await blob!.text()
     : decodeURIComponent(url.slice(url.indexOf(',') + 1));
   expect(parse(text, { columns: true })).toEqual([
-    { Severity: 'critical', Message: message, Why: why, Location: location },
+    { Severity: 'critical', Message: message, Why: why, Location: "'" + location },
     { Severity: 'warning', Message: 'Warning', Why: '', Location: 'details.pkl' },
     { Severity: 'info', Message: 'Metadata', Why: '', Location: '/first.npz' },
     { Severity: 'debug', Message: 'Recovered', Why: '', Location: 'found.pkl' },
