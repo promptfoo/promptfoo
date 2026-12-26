@@ -8,7 +8,6 @@ import {
 import { getEnvFloat, getEnvString, getEvalTimeoutMs } from '../../envars';
 import logger from '../../logger';
 import { sha256 } from '../../util/createHash';
-import { createDeferred } from '../../util/deferred';
 import {
   formatRateLimitErrorMessage,
   getAbortError,
@@ -1572,8 +1571,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         let streamTimedOut = false;
         let streamCreationGraceHandle: ReturnType<typeof setTimeout> | undefined;
         const controller = new AbortController();
-        const { promise: pendingCreationCancellation, reject: rejectPendingCreation } =
-          createDeferred<never>();
+        let rejectPendingCreation!: (reason: Error) => void;
+        const pendingCreationCancellation = new Promise<never>((_resolve, reject) => {
+          rejectPendingCreation = reject;
+        });
         const startStreamCreationGrace = () => {
           if (streamCreationGraceHandle) {
             return;

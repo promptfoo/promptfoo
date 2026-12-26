@@ -1,7 +1,12 @@
 import { fetchWithCache } from '../cache';
 import { getEnvFloat, parseEnvFloat } from '../envars';
 import { resolveProviderEnv } from './env';
-import { getRequestTimeoutMs, parseChatPrompt } from './shared';
+import {
+  getRequestTimeoutMs,
+  parseChatPrompt,
+  shouldBustProviderCache,
+  withResponseCacheMetadata,
+} from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -79,9 +84,8 @@ async function generate(
       0.7,
   };
 
-  let data;
   try {
-    ({ data } = await fetchWithCache<{ choices: LocalAiChoice[] }>(
+    const { data, cached } = await fetchWithCache<{ choices: LocalAiChoice[] }>(
       `${provider.apiBaseUrl}/${endpoint}`,
       {
         method: 'POST',
@@ -90,21 +94,16 @@ async function generate(
       },
       getRequestTimeoutMs(),
       'json',
-      context?.bustCache ?? context?.debug,
-    ));
+      shouldBustProviderCache(context),
+    );
+    const choice = data?.choices?.[0];
+    const output = chat ? choice?.message?.content : choice?.text;
+    if (output === undefined || output === null) {
+      return { error: `Malformed response data: ${JSON.stringify(data)}` };
+    }
+    return withResponseCacheMetadata({ output }, cached);
   } catch (err) {
     return { error: `API call error: ${String(err)}` };
-  }
-
-  if (chat ? !data?.choices?.[0]?.message : !data?.choices?.[0]) {
-    return { error: `Malformed response data: ${JSON.stringify(data)}` };
-  }
-
-  try {
-    const choice = data.choices[0];
-    return { output: chat ? choice.message!.content : choice.text };
-  } catch (err) {
-    return { error: `API response error: ${String(err)}: ${JSON.stringify(data)}` };
   }
 }
 

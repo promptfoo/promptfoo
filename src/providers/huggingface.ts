@@ -8,7 +8,7 @@ import {
 } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, withResponseCacheMetadata } from './shared';
+import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -171,13 +171,16 @@ abstract class HuggingfaceInferenceProvider<Config extends HuggingfaceProviderOp
   }
 
   protected post<T = unknown>(
-    url: string,
     params: object,
-    { accept, signal }: { accept?: string; signal?: AbortSignal } = {},
+    {
+      accept,
+      signal,
+      context,
+    }: { accept?: string; signal?: AbortSignal; context?: CallApiContextParams } = {},
   ) {
     const apiKey = this.getApiKey();
     return fetchWithCache<T>(
-      url,
+      this.inferenceUrl,
       {
         method: 'POST',
         headers: {
@@ -189,6 +192,8 @@ abstract class HuggingfaceInferenceProvider<Config extends HuggingfaceProviderOp
         ...(signal && { signal }),
       },
       getRequestTimeoutMs(),
+      'json',
+      shouldBustProviderCache(context),
     );
   }
 }
@@ -273,14 +278,21 @@ export class HuggingfaceTextGenerationProvider
       return {};
     };
 
-    return withGenAISpan(spanContext, () => this.callInferenceApi(prompt), resultExtractor);
+    return withGenAISpan(
+      spanContext,
+      () => this.callInferenceApi(prompt, context),
+      resultExtractor,
+    );
   }
 
   async cleanup(): Promise<void> {
     await this.chatProvider?.cleanup();
   }
 
-  private async callInferenceApi(prompt: string): Promise<ProviderResponse> {
+  private async callInferenceApi(
+    prompt: string,
+    context?: CallApiContextParams,
+  ): Promise<ProviderResponse> {
     const url = this.inferenceUrl;
 
     // The Inference API reads use_cache and wait_for_model from `options`, not `parameters`.
@@ -309,9 +321,7 @@ export class HuggingfaceTextGenerationProvider
 
     let response: FetchWithCacheResult<HuggingfaceTextGenerationResponse> | undefined;
     try {
-      response = await this.post(url, params, {
-        accept: 'application/json',
-      });
+      response = await this.post(params, { context, accept: 'application/json' });
 
       logger.debug('Huggingface Inference API response', { data: response.data });
 
@@ -328,7 +338,7 @@ export class HuggingfaceTextGenerationProvider
         };
       }
 
-      return { output };
+      return withResponseCacheMetadata({ output }, response.cached);
     } catch (err) {
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
@@ -357,7 +367,7 @@ export class HuggingfaceTextClassificationProvider
 
     let response: FetchWithCacheResult<unknown> | undefined;
     try {
-      response = await this.post(this.inferenceUrl, params);
+      response = await this.post(params);
 
       if (response.data && typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -422,7 +432,7 @@ export class HuggingfaceFeatureExtractionProvider
 
   async callEmbeddingApi(
     text: string,
-    _context?: CallApiContextParams,
+    context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
     // https://huggingface.co/docs/api-inference/detailed_parameters#feature-extraction-task
@@ -438,7 +448,7 @@ export class HuggingfaceFeatureExtractionProvider
     try {
       const url = this.inferenceUrl;
       logger.debug('Huggingface API request', { url, params });
-      response = await this.post(url, params, { signal: options?.abortSignal });
+      response = await this.post(params, { context, signal: options?.abortSignal });
 
       if (response.data && typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -504,7 +514,7 @@ export class HuggingfaceSentenceSimilarityProvider
       | FetchWithCacheResult<HuggingfaceSentenceSimilarityResponse | number[]>
       | undefined;
     try {
-      response = await this.post(this.inferenceUrl, params);
+      response = await this.post(params);
 
       if (typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -559,7 +569,7 @@ export class HuggingfaceTokenExtractionProvider
       | Array<{ entity_group?: string | null; entity?: string | null; score: number }>;
     let response: FetchWithCacheResult<TokenClassificationData> | undefined;
     try {
-      response = await this.post(this.inferenceUrl, params);
+      response = await this.post(params);
 
       if (response.data !== null && typeof response.data === 'object' && 'error' in response.data) {
         return {

@@ -595,11 +595,10 @@ abstract class OllamaGenerationProvider implements ApiProvider {
         .map((line) => JSON.parse(line));
 
       // Join every text frame but use only the first terminal frame for accounting.
-      let finalChunk: OllamaGenerationFrame | undefined;
+      const finalChunk = frames.find((frame) => frame.done);
       let output: unknown;
       let thinking: string;
       if (chat) {
-        finalChunk = frames.find((frame) => frame.done);
         const content = joinText(frames.map((frame) => frame.message?.content));
         thinking = joinText(frames.map((frame) => frame.message?.thinking));
         const tool_calls = collectOllamaToolCalls(frames);
@@ -614,7 +613,6 @@ abstract class OllamaGenerationProvider implements ApiProvider {
       } else {
         output = joinText(frames.map((frame) => frame.response));
         thinking = joinText(frames.map((frame) => frame.thinking));
-        finalChunk = frames.find((frame) => frame.done);
       }
 
       output = applyOllamaThinking(output, thinking, this.config.showThinking);

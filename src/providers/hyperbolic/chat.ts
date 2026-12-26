@@ -6,9 +6,11 @@ import { serializeProvider } from '../serialization';
 import type { ApiProvider, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions } from '../openai/types';
 
+type HyperbolicConfig = OpenAiCompletionOptions;
+
 type HyperbolicProviderOptions = Omit<ProviderOptions, 'config'> & {
   config?: {
-    config?: OpenAiCompletionOptions;
+    config?: HyperbolicConfig;
   };
 };
 
@@ -210,6 +212,8 @@ export function calculateHyperbolicCost(
 }
 
 export class HyperbolicProvider extends OpenAiChatCompletionProvider {
+  private originalConfig?: HyperbolicConfig;
+
   protected get apiKey(): string | undefined {
     return this.config?.apiKey;
   }
@@ -232,6 +236,9 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
         apiBaseUrl: 'https://api.hyperbolic.xyz/v1',
       },
     });
+
+    // Store the original config for later use
+    this.originalConfig = providerOptions.config?.config;
   }
 
   id(): string {

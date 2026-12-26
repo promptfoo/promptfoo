@@ -164,7 +164,11 @@ describe('Hugging Face text generation', () => {
       options: { config: { ...config, max_new_tokens: 20 } },
     });
     reply(response);
-    expect((await provider.callApi('hi')).output).toBe('Native response');
+    expect(await provider.callApi('hi')).toMatchObject({
+      output: 'Native response',
+      cached: false,
+    });
+    expect(await provider.callApi('hi')).toMatchObject({ output: 'Native response', cached: true });
     expect(request().headers.get('accept')).toBe('application/json');
     expect(request().url).toBe(
       config.apiEndpoint ?? 'https://router.huggingface.co/hf-inference/models/gpt2',
