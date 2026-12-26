@@ -367,6 +367,8 @@ it.each([
 
 it.each([
   new RangeError('Invalid string length'),
+  new Error('ERR_STRING_TOO_LONG: result was too large'),
+  new RangeError('Cannot create a string longer than 0x1fffffe8 characters'),
   Object.assign(new Error('too large'), { code: 'ERR_STRING_TOO_LONG' }),
 ])('guides oversized exports to JSONL: %s', async (error) => {
   const record = await Eval.create({}, []);
