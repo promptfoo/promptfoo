@@ -3211,6 +3211,7 @@ describe('ClaudeCodeSDKProvider', () => {
       const tracing = { enabled: true, otlp: { http: { enabled: true, ...createOtlpOptions() } } };
       const evaluatorParent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
       type ExportScenario = {
+        streamError?: boolean;
         useEvaluator?: boolean;
         missingResult?: boolean;
         incompleteTool?: boolean;
@@ -3223,6 +3224,12 @@ describe('ClaudeCodeSDKProvider', () => {
 
       it.each<[string, ExportScenario, string[]]>([
         ['with a native child at the active receiver', {}, []],
+        ['with a native child before a stream error', { streamError: true }, []],
+        [
+          'with a native sibling before a stream error',
+          { streamError: true, sibling: true },
+          synthetic,
+        ],
         ['with a valid evaluator parent behind an invalid active span', { useEvaluator: true }, []],
         ['with native spans and a missing result', { missingResult: true }, []],
         [
@@ -3273,6 +3280,7 @@ describe('ClaudeCodeSDKProvider', () => {
           useEvaluator,
           missingResult,
           incompleteTool,
+          streamError,
           absent,
         }, expected) => {
           const spans = installTracerSpy();
@@ -3303,6 +3311,9 @@ describe('ClaudeCodeSDKProvider', () => {
             if (!incompleteTool) {
               yield createReadToolResultMessage();
             }
+            if (streamError) {
+              throw new Error('stream disconnected');
+            }
             if (!missingResult) {
               yield success('ok');
             }
@@ -3332,7 +3343,9 @@ describe('ClaudeCodeSDKProvider', () => {
           if (useEvaluator) {
             expect(mockQuery.mock.lastCall![0].options.env.TRACEPARENT).toBe(evaluatorParent);
           }
-          if (missingResult) {
+          if (streamError) {
+            expect(result.error).toContain('stream disconnected');
+          } else if (missingResult) {
             expect(result.error).toBe("Claude Agent SDK call didn't return a result");
             expect(lookup).toHaveBeenCalled();
             if (absent) {
@@ -3345,7 +3358,7 @@ describe('ClaudeCodeSDKProvider', () => {
             ]);
           }
           expect(spans.map((s) => s.name)).toEqual([...expected, 'invoke_agent Claude Code']);
-          if (sibling) {
+          if (sibling && !streamError) {
             expect(warn).toHaveBeenCalledWith(
               expect.stringContaining('Native trace spans did not reach the receiver'),
             );
@@ -3519,7 +3532,7 @@ describe('ClaudeCodeSDKProvider', () => {
         );
 
         expect(result.error).toBe('Claude Agent SDK call aborted');
-        expect(lookup).not.toHaveBeenCalled();
+        expect(lookup).toHaveBeenCalledTimes(1);
         expect(spans.map((s) => s.name)).toEqual([
           'gen_ai.turn 1',
           'tool Read',
@@ -3570,7 +3583,7 @@ describe('ClaudeCodeSDKProvider', () => {
         );
 
         expect(result.error).toContain('stream disconnected');
-        expect(lookup).not.toHaveBeenCalled();
+        expect(lookup).toHaveBeenCalledTimes(1);
         expect(spans.map((s) => s.name)).toEqual([
           'gen_ai.turn 1',
           'tool Glob',
