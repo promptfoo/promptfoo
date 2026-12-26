@@ -20,6 +20,8 @@ import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
   getFoundationOpenAiTokenLimitField,
+  getVertexEndpointField,
+  getVertexHostFromBaseUrl,
   getVertexTokenLimit,
   getVertexTokenRoute,
   isBedrockAgentProviderId,
@@ -236,6 +238,19 @@ function ProviderConfigEditor({
 
     if (field === 'id') {
       updatedTarget.id = value as string;
+      const { apiBaseUrl, apiHost } = updatedTarget.config;
+      if (
+        apiBaseUrl &&
+        !apiHost &&
+        getVertexEndpointField(updatedTarget.id, updatedTarget.config) === 'host' &&
+        getVertexTokenRoute(updatedTarget.id, updatedTarget.config) !== 'other'
+      ) {
+        const host = getVertexHostFromBaseUrl(apiBaseUrl);
+        if (host) {
+          updatedTarget.config.apiHost = host;
+          delete updatedTarget.config.apiBaseUrl;
+        }
+      }
       if (providerType === 'codex-security') {
         delete updatedTarget.config.model;
       }
@@ -462,6 +477,17 @@ function ProviderConfigEditor({
         (provider.config.temperature < 0 || provider.config.temperature > 2)
       ) {
         errors.push('Temperature must be between 0 and 2');
+      }
+      const endpointField = getVertexEndpointField(provider.id, structuredProvider.config);
+      const { apiHost, apiBaseUrl } = structuredProvider.config;
+      if (endpointField === 'fixed' && (apiHost || apiBaseUrl)) {
+        errors.push(
+          'This Vertex model does not support custom endpoints. Remove the endpoint under Advanced Configuration or choose a different model.',
+        );
+      } else if (endpointField === 'host' && apiBaseUrl) {
+        errors.push(
+          'This Vertex model requires an API Host. Set the destination under Advanced Configuration before continuing.',
+        );
       }
       const responsesLimit = usesResponsesTokenLimit(provider.id);
       const tokenRoute = getVertexTokenRoute(provider.id, structuredProvider.config);
