@@ -201,6 +201,7 @@ it('shows and deletes an eval by full ID after 100 newer runs', async () => {
     })),
   );
 
+  expect((await run('delete', 'eval-ol')).stderr).toContain('No resource found');
   expect((await ok('show', 'eval-old')).stdout).toContain('Rome reply');
   expect((await ok('delete', 'eval-old')).stdout).toContain('eval-old');
   expect(await Eval.findById('eval-old')).toBeUndefined();
