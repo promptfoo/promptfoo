@@ -459,7 +459,9 @@ function looksLikeJsonContainer(value: string): boolean {
     return false;
   }
 
-  if (opening === undefined || closing === undefined) {
+  // A closing delimiter alone is common in prose. Keep the conservative
+  // fallback for a padded tail (including cells made entirely of whitespace).
+  if (closing === undefined) {
     return true;
   }
 

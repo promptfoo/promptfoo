@@ -1529,6 +1529,7 @@ describe('ResultsTable Variable JSON Formatting', () => {
   });
 
   it.each([
+    ['long leading', `${'\n'.repeat(80)}**ordinary-markdown**${'x'.repeat(530)}}`],
     ['leading', `${'\n'.repeat(64)}**ordinary-markdown**`],
     ['trailing', `**ordinary-markdown**${' '.repeat(64)}`],
   ])('does not classify ordinary Markdown with %s whitespace as JSON', (_position, markdown) => {
@@ -1539,7 +1540,7 @@ describe('ResultsTable Variable JSON Formatting', () => {
       prettifyJson: true,
     });
 
-    const { container } = renderWithProviders(ui(defaultProps));
+    const { container } = renderWithProviders(ui({ ...defaultProps, maxTextLength: 1_000 }));
 
     expect(container.querySelector('[data-testid="literal-json-variable"]')).toBeNull();
     expect(
