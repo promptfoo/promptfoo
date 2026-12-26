@@ -218,6 +218,32 @@ defaultTest:
       ]
 ```
 
+### Revealing Unicode whitespace and format characters
+
+When a rubric depends on exact characters, use the built-in `characterFacts` filter to show the judge where invisible characters occur. For example, a function may need to accept ordinary spaces but reject nonbreaking spaces.
+
+For text answers, the grader can parse JSON before it renders the prompt. That can turn a literal `\u00a0` in a quoted answer into one nonbreaking space. Wrap the answer in an array so both the prompt and the filter read the original string at `output[0]`. Use this inline transform only in a trusted config. Safe mode blocks inline transforms.
+
+```yaml
+defaultTest:
+  assert:
+    - type: llm-rubric
+      value: The function accepts 42 padded with ordinary spaces but rejects other whitespace.
+      transform: '[output]'
+      rubricPrompt: |
+        Evaluate the output against the rubric. Character facts identify characters.
+        Their presence alone does not imply that the output is incorrect.
+        Rubric: {{ rubric }}
+        <output>{{ output[0] }}</output>
+        {{ output[0] | characterFacts }}
+        Return JSON with a boolean "pass", a numeric "score" from 0 to 1,
+        and a string "reason".
+```
+
+The filter reports non-ASCII Unicode whitespace and format characters, including U+00A0 (NO-BREAK SPACE), U+200B (ZERO WIDTH SPACE), and bidirectional formatting controls. It returns an empty string when none are present. It does not normalize or replace the output, detect every look-alike character, or decide whether a character is allowed by the rubric. Use executable tests when they can directly check the required behavior.
+
+By default, the metadata includes at most 20 occurrences, with up to 20 code points of escaped context on either side. Use `{{ output[0] | characterFacts(10, 12) }}` to change those limits. Omitted occurrences are counted. Positions are one-based Unicode code points in the string passed to the filter, with lines separated by LF. For a structured value, use `{{ value | dump | characterFacts }}` instead. The positions then refer to the serialization, which can differ from the original model response. This filter cannot recover characters removed by an earlier transform.
+
 ## Non-English Evaluation
 
 To get evaluation output in languages other than English, you can use different approaches:
