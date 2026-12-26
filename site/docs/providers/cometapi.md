@@ -1,12 +1,12 @@
 ---
 title: CometAPI
-description: Use 500+ AI models from multiple providers through CometAPI's unified OpenAI-compatible interface
+description: Select CometAPI's chat, Responses, completion, embedding or image endpoint and configure credentials in Promptfoo.
 sidebar_label: CometAPI
 ---
 
 # CometAPI
 
-The `cometapi` provider lets you use [CometAPI](https://www.cometapi.com/?utm_source=promptfoo&utm_campaign=integration&utm_medium=integration&utm_content=integration) via OpenAI-compatible endpoints. It supports hundreds of models across vendors.
+The `cometapi` provider lets you use [CometAPI](https://www.cometapi.com/?utm_source=promptfoo&utm_campaign=integration&utm_medium=integration&utm_content=integration) via OpenAI-compatible endpoints.
 
 ## Setup
 
@@ -32,13 +32,25 @@ providers:
 Where `<type>` can be:
 
 - `chat` - `/v1/chat/completions`, with text or image input supported by the selected model
+- `responses` - `/v1/responses`
 - `completion` - `/v1/completions`
 - `embedding` - `/v1/embeddings`
 - `image` - `/v1/images/generations`, returning a completed Images API response
 
 You can also use `cometapi:<model>` which defaults to chat mode.
 
-Choose a model that supports the selected endpoint. CometAPI's [GPT-6 Astra tool-calling guidance](https://apidoc.cometapi.com/api/text/chat) uses the [OpenAI Responses API](https://apidoc.cometapi.com/api/text/responses) at `/v1/responses`, and its [FLUX.2 Pro quickstart](https://apidoc.cometapi.com/quickstarts/image/flux-api) requires task submission and polling. The `cometapi:` modes above do not implement those flows. A [custom provider](/docs/providers/custom-api/) can use their required endpoints and handle polling.
+Check the [CometAPI catalog](https://api.cometapi.com/api/models) for each model's endpoint. Use [Responses](https://apidoc.cometapi.com/api/text/responses) for models that require it, including GPT-6.3 Astra.
+
+```yaml
+providers:
+  - id: cometapi:responses:gpt-6.3-astra
+    config:
+      reasoning: { effort: low }
+      max_output_tokens: 4096
+      store: false
+```
+
+For an asynchronous job such as [FLUX.2 Pro](https://apidoc.cometapi.com/quickstarts/image/flux-api), use a [custom provider](./custom-api.md) to submit and poll the job.
 
 ### Examples
 
@@ -46,21 +58,20 @@ Choose a model that supports the selected endpoint. CometAPI's [GPT-6 Astra tool
 
 ```yaml
 providers:
-  - cometapi:chat:gpt-5-mini
+  - cometapi:chat:gpt-6.1-terra
   - id: cometapi:chat:claude-sonnet-5
     config:
       omitDefaults: true # Omit Promptfoo's default temperature for Claude 5
   - cometapi:chat:your-chat-model
   # Or use default chat mode
-  - cometapi:gpt-5-mini
+  - cometapi:gpt-6.1-terra
 ```
 
 **Image Generation Models:**
 
 ```yaml
 providers:
-  - cometapi:image:dall-e-3
-  - cometapi:image:flux-schnell
+  - cometapi:image:gpt-image-2.6-sunburst
   - cometapi:image:your-image-model
 ```
 
@@ -68,7 +79,6 @@ providers:
 
 ```yaml
 providers:
-  - cometapi:completion:deepseek-chat
   - cometapi:completion:your-completion-model
 ```
 
@@ -84,14 +94,15 @@ Each mode accepts its corresponding OpenAI-compatible configuration options. Par
 
 ```yaml
 providers:
-  - id: cometapi:chat:gpt-5-mini
+  - id: cometapi:chat:gpt-6.1-terra
     config:
+      reasoning_effort: none
       max_completion_tokens: 512
-  - id: cometapi:image:dall-e-3
+  - id: cometapi:image:gpt-image-2.6-sunburst
     config:
       n: 1
       size: '1024x1024'
-      quality: 'standard'
+      quality: 'medium'
 ```
 
 ## Examples
@@ -107,13 +118,13 @@ npx promptfoo@latest init --example provider-cometapi
 **Text Generation:**
 
 ```bash
-npx promptfoo@latest eval --prompts "Write a haiku about AI" -r cometapi:chat:gpt-5-mini
+npx promptfoo@latest eval --prompts "Write a haiku about AI" -r cometapi:chat:gpt-6.1-terra
 ```
 
 **Image Generation:**
 
 ```bash
-npx promptfoo@latest eval --prompts "A futuristic robot in a garden" -r cometapi:image:dall-e-3
+npx promptfoo@latest eval --prompts "A futuristic robot in a garden" -r cometapi:image:gpt-image-2.6-sunburst
 ```
 
 For image input, use a message with an `image_url` content part, as shown in the vision configuration below. A URL in a plain text prompt is sent as text.
@@ -125,11 +136,10 @@ For image input, use a message with an `image_url` content part, as shown in the
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: cometapi:image:dall-e-3
+  - id: cometapi:image:gpt-image-2.6-sunburst
     config:
-      size: '1792x1024'
-      quality: 'hd'
-      style: 'vivid'
+      size: '1536x1024'
+      quality: 'high'
       n: 1
 
 prompts:
@@ -153,9 +163,10 @@ prompts:
     ]}]
 
 providers:
-  - id: cometapi:chat:gpt-4o
+  - id: cometapi:chat:gpt-6.1-terra
     config:
-      max_tokens: 1000
+      reasoning_effort: none
+      max_completion_tokens: 1000
       temperature: 0.3
 
 tests:
@@ -166,7 +177,7 @@ tests:
 
 ## Available Models
 
-CometAPI supports 500+ models from multiple providers. You can view available models using:
+List the IDs available to your account.
 
 ```bash
 curl -H "Authorization: Bearer $COMETAPI_KEY" https://api.cometapi.com/v1/models

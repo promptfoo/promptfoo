@@ -37,9 +37,9 @@ npx promptfoo eval -c examples/provider-cloudflare/gateway/promptfooconfig.yaml
 
 The configuration compares responses from three different providers, all routed through Cloudflare AI Gateway:
 
-- **OpenAI** (gpt-4o-mini)
+- **OpenAI** (gpt-6-luna)
 - **Anthropic** (claude-haiku-4-5-20251001)
-- **Groq** (llama-3.1-8b-instant)
+- **Groq** (openai/gpt-oss-20b)
 
 Each provider answers questions about technical topics, and the assertions verify that responses contain relevant keywords.
 

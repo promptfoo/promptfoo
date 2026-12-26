@@ -6,7 +6,9 @@ prompts:
   - What is the capital of {{country}}?
 
 providers:
-  - cometapi:chat:gpt-5-mini
+  - id: cometapi:responses:gpt-6-luna
+    config:
+      store: false
 
 tests:
   - vars:

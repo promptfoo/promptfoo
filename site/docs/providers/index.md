@@ -46,7 +46,7 @@ providers:
 | [Open Interpreter](./openinterpreter.md)                | Open Interpreter coding agent with sandbox and approval controls | `openinterpreter:gpt-5.4`                                                                                             |
 | [Abliteration](./abliteration.md)                       | OpenAI-compatible chat and multimodal models                     | `abliteration:abliterated-model-large-v2`                                                                             |
 | [AI21 Labs](./ai21.md)                                  | Jamba models                                                     | `ai21:jamba-mini`                                                                                                     |
-| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek-r1`                                                                                            |
+| [AI/ML API](./aimlapi.md)                               | Access models through the AI/ML API                              | `aimlapi:chat:deepseek/deepseek-v4-pro`                                                                               |
 | [Alibaba Cloud (Qwen)](./alibaba.md)                    | Alibaba Cloud's Qwen models                                      | `alibaba:qwen-max` or `qwen-plus`                                                                                     |
 | [Atlas Cloud](./atlascloud.md)                          | OpenAI-compatible AI model aggregation platform                  | `atlascloud:deepseek-v3`                                                                                              |
 | [AWS Bedrock](./aws-bedrock.md)                         | AWS-hosted models from various providers                         | `bedrock:us.anthropic.claude-opus-5`                                                                                  |
@@ -57,7 +57,7 @@ providers:
 | [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b`                                                          |
 | [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:gpt-5.2`                                                                                   |
 | [Cloudera](./cloudera.md)                               | Cloudera AI Inference Service                                    | `cloudera:llama-2-13b-chat`                                                                                           |
-| [CometAPI](./cometapi.md)                               | 500+ AI models from multiple providers via unified API           | `cometapi:chat:gpt-5-mini` or `cometapi:image:dall-e-3`                                                               |
+| [CometAPI](./cometapi.md)                               | OpenAI-compatible text and image models                          | `cometapi:responses:gpt-6.3-astra` or `cometapi:image:gpt-image-2.6-sunburst`                                         |
 | [Cohere](./cohere.md)                                   | Cohere chat, embeddings, and audio transcription                 | `cohere:command-a-03-2025`, `cohere:transcription`                                                                    |
 | [Databricks](./databricks.md)                           | Databricks Foundation Model APIs                                 | `databricks:databricks-meta-llama-3-3-70b-instruct`                                                                   |
 | [DeepSeek](./deepseek.md)                               | DeepSeek's language models                                       | `deepseek:deepseek-flash`                                                                                             |
@@ -100,9 +100,9 @@ providers:
 | [Slack](./slack.md)                                     | Human feedback via Slack channels/DMs                            | `slack:C0123ABCDEF` or `slack:channel:C0123ABCDEF`                                                                    |
 | [Snowflake Cortex](./snowflake.md)                      | Snowflake's AI platform with Claude, GPT, and Llama models       | `snowflake:mistral-large2`                                                                                            |
 | [Together AI](./togetherai.md)                          | Various hosted models                                            | Compatible with OpenAI syntax                                                                                         |
-| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:openai-main/gpt-5`, `truefoundry:anthropic-main/claude-sonnet-5`                                         |
+| [TrueFoundry](./truefoundry.md)                         | Enterprise AI Gateway (LLM, MCP, and Agent Gateway)              | `truefoundry:openai-main/gpt-6.1-terra`, `truefoundry:anthropic-main/claude-sonnet-5`                                 |
 | [TypeSafe](./typesafe.md)                               | Jev System One model for fast grading and classification         | `typesafe:jev-latest`, `typesafe:jev-1.13.0`                                                                          |
-| [Vercel AI Gateway](./vercel.md)                        | Unified AI Gateway with 0% markup and built-in failover          | `vercel:openai/gpt-4o-mini`, `vercel:anthropic/claude-sonnet-5`                                                       |
+| [Vercel AI Gateway](./vercel.md)                        | Unified AI Gateway with 0% markup and built-in failover          | `vercel:openai/gpt-6-luna`, `vercel:anthropic/claude-sonnet-5`                                                        |
 | [Voyage AI](./voyage.md)                                | Specialized embedding models                                     | `voyage:voyage-3`                                                                                                     |
 | [vLLM](./vllm.md)                                       | Local OpenAI-compatible serving and self-hosted judges           | `openai:chat:<served-model-name>` with `apiBaseUrl`                                                                   |
 | [Ollama](./ollama.md)                                   | Local                                                            | `ollama:chat:llama3.3`                                                                                                |
@@ -126,7 +126,11 @@ providers:
 
 ## Provider Syntax
 
-Providers are specified using various syntax options:
+Pick an ID from your endpoint's model list. Check the region, supported inputs and API before using an example. A router may require a publisher prefix, while a private endpoint may require a deployment name.
+
+For a new OpenAI-compatible model, select [Chat Completions or Responses](./openai.md). Use `omitDefaults: true` if the endpoint rejects default sampling or token limits. Set a supported output limit explicitly and run a small eval before changing a saved comparison.
+
+Common formats include the following.
 
 1. Simple string format:
 

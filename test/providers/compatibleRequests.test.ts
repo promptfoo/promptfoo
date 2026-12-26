@@ -60,6 +60,17 @@ const image = {
   reply: { data: [{ url: imageUrl }] },
   result: { output: `![hello](${imageUrl})` },
 };
+const responses = {
+  endpoint: 'responses',
+  input: { store: false },
+  reply: {
+    status: 'completed',
+    output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
+    ],
+  },
+  result: { output: 'ok' },
+};
 const textRoutes = [
   ['chat', chat],
   ['completion', completion],
@@ -69,12 +80,17 @@ const aliases = [...textRoutes, ['embeddings', embedding], ['default', chat]] as
 const imageRoutes = [...aliases, ['image', image]] as const;
 const imageVendors = [
   ['nscale', 'NSCALE_SERVICE_TOKEN', 'https://inference.api.nscale.com/v1', imageRoutes],
-  ['cometapi', 'COMETAPI_KEY', 'https://api.cometapi.com/v1', imageRoutes],
+  [
+    'cometapi',
+    'COMETAPI_KEY',
+    'https://api.cometapi.com/v1',
+    [...imageRoutes, ['responses', responses]],
+  ],
 ] as const;
 const vendors = [
   ...imageVendors,
   ['togetherai', 'TOGETHER_API_KEY', 'https://api.together.xyz/v1', aliases],
-  ['aimlapi', 'AIML_API_KEY', 'https://api.aimlapi.com/v1', aliases],
+  ['aimlapi', 'AIML_API_KEY', 'https://api.aimlapi.com/v1', [...aliases, ['responses', responses]]],
 ] as const;
 
 function route(vendor: string, mode: string) {
@@ -106,7 +122,11 @@ describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
     const options = ProviderOptionsSchema.parse({
       id: mode === 'default' ? undefined : 'custom-id',
       env: { [providerKey]: 'provider-secret' },
-      config: { useDefaultApiKey: false, ...(mode === 'image' && { response_format: 'url' }) },
+      config: {
+        useDefaultApiKey: false,
+        ...(mode === 'responses' && { store: false }),
+        ...(mode === 'image' && { response_format: 'url' }),
+      },
     });
     const provider = await cliState.withEnv({ [vendorKey]: 'suite-vendor-secret' }, () =>
       loadApiProvider(route(family, mode), { options }),
@@ -119,6 +139,20 @@ describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
     expect(body).toMatchObject({ model, ...operation.input });
   });
 });
+
+it.each(['aimlapi', 'cometapi'])(
+  '%s Responses requires a model and the selected key',
+  async (gateway) => {
+    const path = route(gateway, 'responses');
+    const provider = await loadApiProvider(path, {
+      options: { config: { apiKeyEnvar: 'MISSING_VENDOR_KEY' } },
+    });
+    expect(provider.id()).toBe(path);
+    await expect(provider.callApi('hello')).rejects.toThrow('MISSING_VENDOR_KEY');
+    expect(send).not.toHaveBeenCalled();
+    await expect(loadApiProvider(`${gateway}:responses:  `)).rejects.toThrow('model ID');
+  },
+);
 
 describe.each(imageVendors)('%s credential selection', (family, vendorKey) => {
   it.each([...textRoutes, ['image', image]] as const)(

@@ -16,31 +16,18 @@ OrcaRouter follows the OpenAI API format — see the [OpenAI provider documentat
 1. Get your API key from [OrcaRouter](https://www.orcarouter.ai/).
 2. Set the `ORCAROUTER_API_KEY` environment variable, or specify `apiKey` in your config.
 
-## Popular models
-
-OrcaRouter's full live catalog is at [orcarouter.ai/models](https://www.orcarouter.ai/models). A few common IDs:
-
-| Model ID                      | Notes                                                                      |
-| ----------------------------- | -------------------------------------------------------------------------- |
-| `orcarouter/auto`             | Adaptive router — picks an upstream per request based on workspace policy. |
-| `openai/gpt-4o`               | OpenAI general-purpose chat.                                               |
-| `openai/gpt-4o-mini`          | Cheaper / faster OpenAI option.                                            |
-| `anthropic/claude-opus-5`     | Anthropic reasoning model.                                                 |
-| `anthropic/claude-haiku-4.5`  | Anthropic small / fast option.                                             |
-| `google/gemini-2.5-pro`       | Google general-purpose.                                                    |
-| `google/gemini-3-pro-preview` | Google reasoning preview.                                                  |
-| `deepseek/deepseek-reasoner`  | DeepSeek reasoning model (`temperature` is stripped — see note below).     |
-| `grok/grok-4-fast-reasoning`  | xAI reasoning model.                                                       |
+Choose a model ID from the [live catalog](https://www.orcarouter.ai/models) or use `orcarouter/auto` for adaptive routing.
 
 ## Basic Configuration
 
 ```yaml
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: orcarouter:openai/gpt-4o-mini
+  - id: orcarouter:openai/gpt-6-luna
     config:
+      reasoning_effort: none
       temperature: 0.7
-      max_tokens: 1000
+      max_completion_tokens: 1000
 
   - id: orcarouter:anthropic/claude-opus-5
     config:
@@ -57,7 +44,7 @@ The same pattern applies to `apiKeyEnvar` — set it to read your API key from a
 
 ```yaml
 providers:
-  - id: orcarouter:openai/gpt-4o-mini
+  - id: orcarouter:openai/gpt-6-luna
     config:
       apiBaseUrl: https://proxy.example.com/orcarouter/v1
       apiKeyEnvar: MY_PROXY_KEY # optional: read the Bearer token from $MY_PROXY_KEY
@@ -71,13 +58,13 @@ You can also pass a `models` fallback list and a `route` mode for hard-failover 
 
 ```yaml
 providers:
-  - id: orcarouter:openai/gpt-4o
+  - id: orcarouter:openai/gpt-6.1-terra
     config:
       route: fallback
       models:
-        - openai/gpt-4o
+        - openai/gpt-6.1-terra
         - anthropic/claude-haiku-4.5
-        - google/gemini-2.5-flash
+        - google/gemini-3.5-flash-lite
 ```
 
 When `route: fallback` and the primary upstream errors out, OrcaRouter walks the `models` list in order.

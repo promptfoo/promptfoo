@@ -1,6 +1,6 @@
 ---
 sidebar_label: AI/ML API
-description: 'Configure AI/ML API chat, completion, and embedding models in Promptfoo using model IDs from the provider catalog.'
+description: 'Configure AI/ML API chat, Responses, completion, and embedding models in Promptfoo using model IDs from the provider catalog.'
 ---
 
 # AI/ML API
@@ -13,7 +13,7 @@ Promptfoo uses the [OpenAI provider](/docs/providers/openai/) request format. Su
 
 ## Setup
 
-To use AI/ML API, you need to set the `AIML_API_KEY` environment variable or specify the `apiKey` in the provider configuration.
+To use AI/ML API, you need to set the `AIML_API_KEY` environment variable or specify `config.apiKey`. To use a different environment variable, set `config.apiKeyEnvar` to its name.
 
 Example of setting the environment variable:
 
@@ -30,6 +30,10 @@ Get your API key at [aimlapi.com](https://aimlapi.com/app/?utm_source=promptfoo&
 ```
 aimlapi:chat:<model_name>
 ```
+
+### Responses
+
+For a model listed as `openai/responses/submit` in the [catalog](https://api.aimlapi.com/v1/models), use `aimlapi:responses:<model_name>`. For example, `aimlapi:responses:openai/gpt-6.3-astra` sends a request to `/v1/responses` with `AIML_API_KEY`. See [endpoint support](https://docs.aimlapi.com/capabilities/messages-and-responses) and [Responses options](./openai.md#responses-api).
 
 ### Completion Models
 
@@ -60,9 +64,9 @@ Configure the provider in your promptfoo configuration file:
 
 ```yaml
 providers:
-  - id: aimlapi:chat:google/gemini-3-5-flash
+  - id: aimlapi:chat:google/gemini-3-8-flash
     config:
-      temperature: 0.7
+      omitDefaults: true
       max_tokens: 2000
 ```
 
@@ -81,27 +85,6 @@ Common OpenAI parameters include:
 | `stop`              | Sequences where the API will stop generating |
 
 Promptfoo requests complete responses; this provider does not support streaming.
-
-## Popular Models
-
-Use the model ID shown in the [AI/ML API catalog](https://aimlapi.com/models), including its publisher prefix. Examples:
-
-### Reasoning Models
-
-- [GPT-5.6 Luna](https://aimlapi.com/models/gpt-5-6-luna): `openai/gpt-5.6-luna`
-
-### Advanced Language Models
-
-- [Claude Sonnet 5](https://aimlapi.com/models/claude-sonnet-5): `anthropic/claude-sonnet-5`
-- [Gemini 3.5 Flash](https://aimlapi.com/models/gemini-3-5-flash): `google/gemini-3-5-flash`
-
-### Open Source Models
-
-- [DeepSeek V4 Pro](https://aimlapi.com/models/deepseek-v4-pro): `deepseek/deepseek-v4-pro`
-
-### Embedding Models
-
-- [Text Embedding 3 Large](https://aimlapi.com/models/text-embedding-3-large): `openai/text-embedding-3-large`
 
 ## Example Configurations
 
@@ -140,10 +123,10 @@ providers:
   - id: aimlapi:chat:openai/gpt-5.6-luna
     label: 'GPT-5.6 Luna'
 
-  - id: aimlapi:chat:google/gemini-3-5-flash
-    label: 'Gemini 3.5 Flash'
+  - id: aimlapi:chat:google/gemini-3-8-flash
+    label: 'Gemini 3.8 Flash'
     config:
-      temperature: 0.5
+      omitDefaults: true
 
 prompts:
   - 'Write Python code to {{task}}. Return only the code, without Markdown fences.'

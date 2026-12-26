@@ -8,10 +8,11 @@ prompts:
     {{question}}
 
 providers:
-  # Basic GPT-5 configuration through TrueFoundry
-  - id: truefoundry:openai-main/gpt-5
-    label: 'GPT-5 via TrueFoundry'
+  # Basic GPT-6.1 Terra configuration through TrueFoundry
+  - id: truefoundry:openai-main/gpt-6.1-terra
+    label: 'GPT-6.1 Terra via TrueFoundry'
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 500
       metadata:

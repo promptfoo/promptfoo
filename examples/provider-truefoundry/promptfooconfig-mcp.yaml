@@ -9,9 +9,10 @@ prompts:
     {{question}}
 
 providers:
-  - id: truefoundry:openai-main/gpt-5
-    label: 'GPT-5 with MCP Tools'
+  - id: truefoundry:openai-main/gpt-6-luna
+    label: 'GPT-6 Luna with MCP Tools'
     config:
+      reasoning_effort: none
       temperature: 0.7
       max_completion_tokens: 1000
       # MCP Server configuration for enhanced capabilities
