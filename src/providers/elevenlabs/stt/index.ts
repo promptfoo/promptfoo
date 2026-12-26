@@ -14,9 +14,10 @@ import path from 'path';
 
 import { getCache, isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
+import { shouldBustProviderCache } from '../../shared';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
-import { CostTracker } from '../cost-tracker';
+import { transcriptionCost } from '../pricing';
 import { calculateWER } from './wer';
 
 import type { EnvOverrides } from '../../../types/env';
@@ -38,7 +39,6 @@ interface STTCallContext {
  */
 export class ElevenLabsSTTProvider implements ApiProvider {
   private client: ElevenLabsClient;
-  private costTracker: CostTracker;
   private env?: EnvOverrides;
   config: ElevenLabsSTTConfig;
 
@@ -60,7 +60,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       calculateWER: config?.calculateWER || false,
       cache: config?.cache,
       cacheTTL: config?.cacheTTL,
-      baseUrl: config?.baseUrl || 'https://api.elevenlabs.io/v1',
+      baseUrl: config?.baseUrl,
       timeout: config?.timeout || 120000,
       retries: config?.retries ?? 3,
       label: options.label || config?.label,
@@ -75,8 +75,6 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       timeout: this.config.timeout,
       retries: this.config.retries,
     });
-
-    this.costTracker = new CostTracker();
   }
 
   id(): string {
@@ -123,12 +121,17 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         );
       }
 
-      // Check cache first
-      if (this.config.cache !== false && isCacheEnabled()) {
+      // Like TTS, bypass the shared cache for custom gateways.
+      const useCache =
+        !this.config.baseUrl &&
+        this.config.cache !== false &&
+        !shouldBustProviderCache(context) &&
+        isCacheEnabled();
+      if (useCache) {
         const cached = await this.getCachedResponse(audioFilePath);
         if (cached) {
           logger.debug('[ElevenLabs STT] Cache hit', { audioFilePath });
-          return cached;
+          return this.priceResponse(cached);
         }
       }
 
@@ -161,18 +164,6 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         });
       }
 
-      // Scribe reports seconds. Some compatible services report milliseconds.
-      const duration =
-        sttResponse.audio_duration_secs ??
-        (typeof sttResponse.duration_ms === 'number' ? sttResponse.duration_ms / 1000 : undefined);
-      const cost =
-        typeof duration === 'number' && Number.isFinite(duration) && duration >= 0
-          ? this.costTracker.trackSTT(duration, {
-              modelId: this.config.modelId,
-              diarization: this.config.diarization,
-            })
-          : undefined;
-
       const response: ProviderResponse = {
         output: sttResponse.text,
         metadata: {
@@ -182,16 +173,15 @@ export class ElevenLabsSTTProvider implements ApiProvider {
           latency: Date.now() - startTime,
           model: this.config.modelId,
         },
-        ...(cost === undefined ? {} : { cost }),
         cached: false,
       };
 
       // Cache the response
-      if (this.config.cache !== false && isCacheEnabled()) {
+      if (useCache) {
         await this.cacheResponse(audioFilePath, response);
       }
 
-      return response;
+      return this.priceResponse(response);
     } catch (error) {
       logger.error('[ElevenLabs STT] Transcription failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -205,6 +195,12 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         },
       };
     }
+  }
+
+  // Price the transcript at read time so a rate change also applies to cache hits.
+  private priceResponse(response: ProviderResponse): ProviderResponse {
+    const cost = transcriptionCost(this.config.modelId, response.metadata!.transcription);
+    return cost === undefined ? response : { ...response, cost };
   }
 
   /**
@@ -301,8 +297,8 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       .createHash('sha256')
       .update(
         JSON.stringify({
-          // Invalidate full responses cached with stale WER or unknown duration costs.
-          requestVersion: 3,
+          // Older entries included prices and could come from a custom gateway.
+          requestVersion: 4,
           modelId: this.config.modelId,
           language: this.config.language,
           diarization: this.config.diarization,

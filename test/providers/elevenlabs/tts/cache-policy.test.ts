@@ -15,10 +15,10 @@ import { context } from '../fixtures';
 
 import type { ElevenLabsTTSConfig } from '../../../../src/providers/elevenlabs/tts/types';
 
-function synthesize(config: Partial<ElevenLabsTTSConfig> = {}) {
+function synthesize(config: Partial<ElevenLabsTTSConfig> = {}, prompt = 'Hello') {
   return new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
     config: { apiKey: 'secret', ...config },
-  }).callApi('Hello');
+  }).callApi(prompt);
 }
 
 describe('ElevenLabs synthesis cache', () => {
@@ -42,9 +42,15 @@ describe('ElevenLabs synthesis cache', () => {
     ['eleven_flash_v2_5', 0.04],
     ['eleven_turbo_v2_5', 0.04],
   ] as const)('sends and prices %s', async (modelId, rate) => {
-    const result = await synthesize({ modelId });
+    const result = await synthesize({ modelId }, 'Hello🐟');
     expect(await send.mock.lastCall![0].json()).toMatchObject({ model_id: modelId });
-    expect(result.cost).toBeCloseTo((5 * rate) / 1000, 10);
+    expect(result.cost).toBeCloseTo((6 * rate) / 1000, 10);
+  });
+
+  it('omits estimates for legacy synthesis models', async () => {
+    const result = await synthesize({ modelId: 'eleven_monolingual_v1' });
+    expect(result.audio).toBeDefined();
+    expect(result).not.toHaveProperty('cost');
   });
 
   it('sends dictionary locators and separates cached versions', async () => {
@@ -96,9 +102,9 @@ describe('ElevenLabs synthesis cache', () => {
     expect(second).toMatchObject({
       audio: first.audio,
       cached: true,
-      tokenUsage: { total: 5, cached: 5 },
+      tokenUsage: { total: 5, cached: 5, numRequests: 0 },
     });
-    expect(second.cost).toBeUndefined();
+    expect(second.cost).toBe(first.cost);
     expect(send).toHaveBeenCalledOnce();
   });
 

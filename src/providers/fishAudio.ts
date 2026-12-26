@@ -77,7 +77,7 @@ export class FishAudioTtsProvider implements ApiProvider {
     const price = TTS_PRICES.get(modelName);
     if (price === undefined) {
       throw new Error(
-        'Invalid Fish Audio provider. Use fish-audio:tts:s3-pro, fish-audio:tts:s3-pro-free or fish-audio:tts:drama-3.',
+        `Invalid Fish Audio provider. Use ${Array.from(TTS_PRICES.keys(), (id) => `fish-audio:tts:${id}`).join(', ')}.`,
       );
     }
     this.modelName = modelName;
