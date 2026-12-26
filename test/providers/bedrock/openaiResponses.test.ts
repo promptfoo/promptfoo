@@ -102,6 +102,9 @@ describe('Bedrock Responses routing', () => {
     [astra, 'us-west-2'],
     ['openai.gpt-6.1-sol', 'us-east-1'],
     ['openai.gpt-6.1-terra', 'us-east-1'],
+    ['openai.gpt-6.2-sol', 'us-east-1'],
+    ['openai.gpt-6.2-astra', 'us-east-1'],
+    ['openai.gpt-6.3-astra', 'us-east-1'],
     ['openai.gpt-5.6-cyber', 'us-east-2'],
     ['openai.gpt-6-sol', 'us-east-1'],
     ['openai.gpt-6-luna', 'us-east-1'],
@@ -253,6 +256,7 @@ describe('Mantle region hints', () => {
   it.each([
     [astra, 'us-east-2', 'us-west-2, us-east-1'],
     ['openai.gpt-6.1-sol', 'us-east-2', 'us-east-1'],
+    ['openai.gpt-6.3-astra', 'us-east-2', 'us-east-1'],
     ['openai.gpt-5.6-cyber', 'us-gov-west-1', 'us-east-2, us-gov-east-1'],
     ['openai.gpt-6-sol', 'us-east-2', 'us-east-1'],
     [sol, 'us-west-2', 'us-east-1, us-east-2'],
@@ -752,12 +756,12 @@ it('prices GPT OSS Standard using the region of the actual AWS endpoint', async 
 
 it('sends Ultrafast for GPT-6.2 Astra and rejects it for GPT-6.2 Sol on Mantle', async () => {
   const options = {
-    config: { apiKey: 'test', region: 'us-west-2', service_tier: 'ultrafast' as const },
+    config: { apiKey: 'test', region: 'us-east-1', service_tier: 'ultrafast' as const },
   };
   const astra = createProvider('openai.gpt-6.2-astra', options);
   expect((await astra.callApi('hello')).output).toBe('Paris');
   const { url } = sent();
-  expect(url).toBe('https://bedrock-mantle.us-west-2.api.aws/openai/v1/responses');
+  expect(url).toBe('https://bedrock-mantle.us-east-1.api.aws/openai/v1/responses');
   expect(await sentBody()).toMatchObject({
     model: 'openai.gpt-6.2-astra',
     service_tier: 'ultrafast',
@@ -765,6 +769,10 @@ it('sends Ultrafast for GPT-6.2 Astra and rejects it for GPT-6.2 Sol on Mantle',
 
   const sol = createProvider('openai.gpt-6.2-sol', options);
   await expect(sol.callApi('hello')).rejects.toThrow(/does not support the requested service tier/);
+  const west = createProvider('openai.gpt-6.2-astra', {
+    config: { ...options.config, region: 'us-west-2' },
+  });
+  await expect(west.callApi('hello')).rejects.toThrow(/Ultrafast in us-east-1/);
   expect(send).toHaveBeenCalledTimes(1);
 });
 

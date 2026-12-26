@@ -185,13 +185,7 @@ export function isBedrockOpenAiResponsesModel(modelName: string): boolean {
 }
 
 export function isBedrockOpenAiChatModel(modelName: string): boolean {
-  // Models without a default Mantle Region can still use a configured Region.
-  return (
-    modelName === 'openai.gpt-6.3-astra' ||
-    modelName === 'openai.gpt-6.2-astra' ||
-    modelName === 'openai.gpt-6.2-sol' ||
-    BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName)
-  );
+  return BEDROCK_OPENAI_MANTLE_REGIONS.has(modelName);
 }
 
 export function isBedrockGptOssResponsesModel(modelName: string): boolean {

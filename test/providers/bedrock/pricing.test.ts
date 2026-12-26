@@ -8,6 +8,8 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
   it.each([
     ['us.openai.gpt-6-luna', 0.11, 0.011, 0.1375, 0.55],
     ['global.openai.gpt-6-luna', 0.1, 0.01, 0.125, 0.5],
+    ['us.openai.gpt-6.3-astra', 8.8, 0.44, 11, 44],
+    ['global.openai.gpt-6.3-astra', 8, 0.4, 10, 40],
     ['us.openai.gpt-6.2-astra', 8.8, 0.44, 11, 44],
     ['global.openai.gpt-6.2-sol', 2, 0.1, 2.5, 10],
     ['us.openai.gpt-6.1-sol', 2.2, 0.11, 2.75, 11],
@@ -67,6 +69,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     [globalLuna, 'cn-north-1'],
     [globalLuna, 'us-gov-east-1'],
     [globalLuna, 'invalid-region'],
+    ['global.openai.gpt-6.3-astra', 'me-south-1'],
   ] as const)('leaves an incompatible billing route unpriced: %s / %s', (model, region) => {
     expect(calculateBedrockCost(model, 1000, 100, 0, 0, region)).toBeUndefined();
   });

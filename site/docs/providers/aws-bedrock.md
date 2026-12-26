@@ -1197,7 +1197,9 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 | Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, use the inference profile ID from the model card.
+Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra, GPT-6.2 Astra and Sol, and GPT-6.3 Astra default to `us-east-1`. GPT-6.2 Astra Ultrafast also requires this Region on Mantle. For Runtime, use the inference profile ID from the model card.
+
+Promptfoo estimates [GPT-6.3 Astra Standard costs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html#model-card-openai-gpt-6-3-astra-pricing) for Mantle and US or global Runtime profiles. Above 272,000 input tokens, including cached tokens, long-context rates apply to the entire request.
 
 To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
 

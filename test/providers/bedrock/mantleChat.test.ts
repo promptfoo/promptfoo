@@ -309,10 +309,10 @@ it('sends inference to the highest scope with an unmasked region alias', async (
 });
 
 it.each(['openai.gpt-6.3-astra', 'openai.gpt-6.2-astra', 'openai.gpt-6.2-sol'])(
-  'sends %s to the configured Mantle Chat endpoint with GPT-6 reasoning parameters',
+  'sends %s to its default Mantle Chat endpoint with GPT-6 reasoning parameters',
   async (model) => {
     const provider = create(model, {
-      config: { apiKey: 'test', region: 'us-east-1', reasoning_effort: 'max', temperature: 1 },
+      config: { apiKey: 'test', reasoning_effort: 'max', temperature: 1 },
     });
     expect((await provider.callApi('hello')).output).toBe('Mantle answer');
     expectEndpoint('https://bedrock-mantle.us-east-1.api.aws/openai/v1');
