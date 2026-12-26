@@ -516,6 +516,8 @@ describe('xAI chat catalog and cost estimates', () => {
     ['grok-4.7', { ...us, apiBaseUrl: 'https://us.api.x.ai.example.com/v1' }, regular, 0.0038],
     ['grok-4.6', us, regular, 0.00418],
     ['grok-4.6-latest', us, regular, 0.00418],
+    ['grok-4.6-latest', { apiBaseUrl: 'https://us.api.grok.com/v1' }, regular, 0.00418],
+    ['grok-4.6-latest', { apiBaseUrl: 'https://us.api.grok.com.example.org/v1' }, regular, 0.0038],
     ['grok-4.7-latest', us, tokens(200_000, 1000, 100_000), 0.5632],
     ['grok-4.7', us, tokens(200_000, 1000, 100_000), 0.5632],
     ['grok-4.7', { ...us, ...custom }, regular, 1.6],

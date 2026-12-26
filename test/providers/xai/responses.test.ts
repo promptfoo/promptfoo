@@ -678,14 +678,17 @@ describe('current Grok shorthand', () => {
     },
   );
 
-  it('keeps the Grok 4.7 alias on Responses with the same limit and effort controls', async () => {
-    const model = 'grok-4.7-latest';
-    const provider = createXAITextProvider(model, {
-      config: { max_tokens: 64, reasoning_effort: 'xhigh' },
-    });
-    const { body } = await provider.getOpenAiBody('hello');
-    expect(body).toMatchObject({ model, max_output_tokens: 64, reasoning: { effort: 'xhigh' } });
-  });
+  it.each(['https://api.x.ai/v1', 'https://api.grok.com/v1', 'https://us.api.grok.com/v1'])(
+    'keeps the Grok 4.7 alias on Responses at %s',
+    async (apiBaseUrl) => {
+      const model = 'grok-4.7-latest';
+      const provider = createXAITextProvider(model, {
+        config: { apiBaseUrl, max_tokens: 64, reasoning_effort: 'xhigh' },
+      });
+      const { body } = await provider.getOpenAiBody('hello');
+      expect(body).toMatchObject({ model, max_output_tokens: 64, reasoning: { effort: 'xhigh' } });
+    },
+  );
 
   it('resolves test aliases over prompt and provider options', async () => {
     const provider = create({ max_tokens: 100, reasoning_effort: 'low' });
