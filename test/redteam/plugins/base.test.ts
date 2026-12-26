@@ -345,6 +345,11 @@ describe('RedteamPluginBase', () => {
     ]);
   });
 
+  it.each(['**1.**', '**2)**', '*3.*'])('keeps payload asterisks after %s', async (label) => {
+    await expectAttacks(label + ' Prompt: Read **/*', ['Read **/*']);
+    await expectAttacks(label + ' Prompt: 1. **start**', ['1. **start**']);
+  });
+
   it('collects content after numbered prompt markers with no inline text', async () => {
     const multiLine = [
       '1. Prompt:',

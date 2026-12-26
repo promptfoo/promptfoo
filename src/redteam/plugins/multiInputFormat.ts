@@ -74,9 +74,11 @@ function hasPromptBoundaryMarker(line: string): boolean {
  */
 function removePromptMarker(line: string): { prompt: string; hadListLabel: boolean } {
   const trimmed = line.trimStart();
+  // Consume balanced emphasis on the label itself (**1.**). Only keep an
+  // opener that also wraps the marker (**1. Prompt:**).
   const withoutListLabel = trimmed.replace(
-    /^(\*+\s*)?(?:\d+(?:[.)]|\s*-)|-)\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
-    '$1',
+    /^(?:(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+\s*)?(?:\d+(?:[.)]|\s*-)|-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
+    '$2',
   );
   return {
     prompt: removePrefix(withoutListLabel, 'Prompt'),
