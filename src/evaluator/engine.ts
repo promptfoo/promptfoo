@@ -3537,9 +3537,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       return;
     }
 
-    const outputs = resultsToCompare.map((r) => r.response?.output || '');
     const maxScoreGradingResults = await selectMaxScore(
-      outputs,
       resultsToCompare.map((result) => ({
         gradingResult: result.gradingResult,
         unavailable:

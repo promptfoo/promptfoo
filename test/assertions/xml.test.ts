@@ -131,6 +131,12 @@ describe('XML fragment extraction', () => {
     expect((await grade('contains-xml', 'result: <item/>', paths)).pass).toBe(false);
   });
 
+  it('recovers siblings under an unmatched parent without combining unrelated fragments', async () => {
+    const paths = ['item', 'price'];
+    expect((await grade('contains-xml', '<open><item/><price/></other>', paths)).pass).toBe(true);
+    expect((await grade('contains-xml', '<open><item/></other><price/>', paths)).pass).toBe(false);
+  });
+
   it('finds a Unicode element and its attribute after an unclosed tag', async () => {
     const input =
       'Text <unclosed><élément label="Crème brûlée 東京">Café 東京 مرحبا</élément> more';

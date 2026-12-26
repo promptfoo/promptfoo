@@ -30,9 +30,10 @@ export interface TrajectoryStep {
 const GENERIC_QUERY_ATTRIBUTE_KEYS = ['query'] as const;
 const DEFAULT_COMMAND_TOOL_NAMES = ['exec_command', 'local_shell', 'shell'] as const;
 
-function resolveCommandToolNames(extra: readonly string[] | null | undefined): ReadonlySet<string> {
+function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
+  const extra = trace.metadata?.commandToolNames;
   const merged = new Set<string>(DEFAULT_COMMAND_TOOL_NAMES);
-  for (const name of extra ?? []) {
+  for (const name of Array.isArray(extra) ? extra : []) {
     if (typeof name === 'string' && name.trim()) {
       merged.add(name.trim().toLowerCase());
     }
@@ -42,9 +43,9 @@ function resolveCommandToolNames(extra: readonly string[] | null | undefined): R
 
 const SEARCH_SPAN_NAME_PATTERN = /(^|[\s._:/-])(search|find|lookup|retriev(?:e|al))($|[\s._:/-])/i;
 
-const MAX_JUDGE_SUMMARY_STEPS = 24;
 const JUDGE_SUMMARY_HEAD_STEPS = 12;
 const JUDGE_SUMMARY_TAIL_STEPS = 12;
+const MAX_JUDGE_SUMMARY_STEPS = JUDGE_SUMMARY_HEAD_STEPS + JUDGE_SUMMARY_TAIL_STEPS;
 
 interface TrajectoryStepStatus {
   code: number;
@@ -118,22 +119,6 @@ function getTrajectoryStepStatus(step: Pick<TrajectoryStep, 'statusCode' | 'stat
 function getCommandExecutable(command: string): string | undefined {
   const executable = command.trim().split(/\s+/)[0];
   return executable || undefined;
-}
-
-function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
-  const configured = Array.isArray(trace.metadata?.commandToolNames)
-    ? trace.metadata.commandToolNames.filter(
-        (name: unknown): name is string => typeof name === 'string',
-      )
-    : undefined;
-  return resolveCommandToolNames(configured);
-}
-
-function isCommandToolName(
-  toolName: string | undefined,
-  commandToolNames: ReadonlySet<string>,
-): boolean {
-  return !!toolName && commandToolNames.has(toolName.trim().toLowerCase());
 }
 
 function extractToolName(span: TraceSpan): string | undefined {
@@ -213,12 +198,7 @@ function extractToolArgs(span: TraceSpan): unknown {
   return undefined;
 }
 
-function extractCommand(
-  span: TraceSpan,
-  toolName = extractToolName(span),
-  getToolArgs = () => extractToolArgs(span),
-  commandToolNames = resolveCommandToolNames(undefined),
-): string | undefined {
+function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined {
   const attributes = span.attributes || {};
 
   const directMatch = getFirstStringAttribute(attributes, COMMAND_ATTRIBUTE_KEYS);
@@ -236,8 +216,7 @@ function extractCommand(
     }
   }
 
-  const toolArgs = getToolArgs();
-  if (isCommandToolName(toolName, commandToolNames) && toolArgs && typeof toolArgs === 'object') {
+  if (toolArgs && typeof toolArgs === 'object') {
     const args = toolArgs as Record<string, unknown>;
     const commandSource =
       args.cmd === undefined
@@ -311,45 +290,31 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
   const commandToolNames = getTraceCommandToolNames(trace);
 
   return [...(trace.spans || [])]
-    .map((span, index) => ({ span, index }))
     .sort((left, right) => {
-      const timeDiff = left.span.startTime - right.span.startTime;
-      if (timeDiff !== 0) {
-        return timeDiff;
-      }
-
-      const endDiff =
-        (left.span.endTime ?? left.span.startTime) - (right.span.endTime ?? right.span.startTime);
-      if (endDiff !== 0) {
-        return endDiff;
-      }
-
-      return left.index - right.index;
+      // Stable sort preserves input order when both timestamps tie.
+      const timeDiff = left.startTime - right.startTime;
+      return timeDiff === 0
+        ? (left.endTime ?? left.startTime) - (right.endTime ?? right.startTime)
+        : timeDiff;
     })
-    .map(({ span }) => {
+    .map((span) => {
       const toolName = extractToolName(span);
-      let toolArgs: unknown;
-      let hasExtractedToolArgs = false;
-      const getToolArgs = () => {
-        if (!hasExtractedToolArgs) {
-          toolArgs = extractToolArgs(span);
-          hasExtractedToolArgs = true;
-        }
-        return toolArgs;
-      };
-      const command = extractCommand(span, toolName, getToolArgs, commandToolNames);
+      const args = toolName ? extractToolArgs(span) : undefined;
+      // A named tool takes precedence over a command unless it is a command tool.
+      const command =
+        !toolName || commandToolNames.has(toolName.trim().toLowerCase())
+          ? extractCommand(span, args)
+          : undefined;
       const searchQuery = extractSearchQuery(span);
 
       let type: TrajectoryStepType = 'span';
       let name = span.name;
       const aliases = new Set<string>([span.name]);
-      let args: unknown;
 
-      if (command && isCommandToolName(toolName, commandToolNames)) {
+      if (command) {
         type = 'command';
         name = command;
         aliases.add(command);
-        args = getToolArgs();
         if (toolName) {
           aliases.add(toolName);
         }
@@ -361,15 +326,6 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
         type = 'tool';
         name = toolName;
         aliases.add(toolName);
-        args = getToolArgs();
-      } else if (command) {
-        type = 'command';
-        name = command;
-        aliases.add(command);
-        const executable = getCommandExecutable(command);
-        if (executable) {
-          aliases.add(executable);
-        }
       } else if (searchQuery) {
         type = 'search';
         name = searchQuery;

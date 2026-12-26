@@ -105,7 +105,6 @@ export async function matchesAnswerRelevance(
   }
   const inputEmbedding = inputEmbeddingResp.embedding;
 
-  const similarities: number[] = [];
   const questionsWithScores: { question: string; similarity: number }[] = [];
 
   for (const question of candidateQuestions) {
@@ -123,38 +122,32 @@ export async function matchesAnswerRelevance(
     if (!Number.isFinite(questionSimilarity)) {
       return graderFail('Invalid embedding similarity', tokensUsed);
     }
-    similarities.push(questionSimilarity);
     questionsWithScores.push({ question, similarity: questionSimilarity });
   }
 
-  const similarity = similarities.reduce((a, b) => a + b, 0) / similarities.length;
+  const similarity =
+    questionsWithScores.reduce((sum, item) => sum + item.similarity, 0) /
+    questionsWithScores.length;
   const pass = similarity >= threshold - Number.EPSILON;
-  const greaterThanReason = `Relevance ${similarity.toFixed(
-    2,
-  )} is greater than threshold ${threshold}`;
-  const lessThanReason = `Relevance ${similarity.toFixed(2)} is less than threshold ${threshold}`;
-
-  const metadata = {
-    generatedQuestions: questionsWithScores,
-    averageSimilarity: similarity,
-    threshold,
-  };
-
-  if (pass) {
-    return {
-      pass: true,
-      score: similarity,
-      reason: greaterThanReason,
-      tokensUsed,
-      metadata,
-    };
-  }
   return {
-    pass: false,
+    pass,
     score: similarity,
-    reason: lessThanReason,
+    reason: `Relevance ${similarity.toFixed(2)} is ${pass ? 'greater' : 'less'} than threshold ${threshold}`,
     tokensUsed,
-    metadata,
+    metadata: {
+      generatedQuestions: questionsWithScores,
+      averageSimilarity: similarity,
+      threshold,
+    },
+  };
+}
+
+function gradeContext(metric: string, score: number, threshold: number) {
+  const pass = score >= threshold - Number.EPSILON;
+  return {
+    pass,
+    score,
+    reason: `${metric} ${score.toFixed(2)} is ${pass ? '>=' : '<'} ${threshold}`,
   };
 }
 
@@ -204,29 +197,19 @@ export async function matchesContextRecall(
   // See: https://github.com/promptfoo/promptfoo/issues/1506
   const attributedTokenLower = CONTEXT_RECALL_ATTRIBUTED_TOKEN.toLowerCase();
   const notAttributedTokenLower = CONTEXT_RECALL_NOT_ATTRIBUTED_TOKEN.toLowerCase();
-  const sentences = splitIntoSentences(resp.output).filter((line) => {
-    const lowerLine = line.toLowerCase();
-    return lowerLine.includes(attributedTokenLower) || lowerLine.includes(notAttributedTokenLower);
-  });
-
   const sentenceAttributions: { sentence: string; attributed: boolean }[] = [];
-  let numerator = 0;
-
-  for (const sentence of sentences) {
-    // Case-insensitive check for attribution - handles [ATTRIBUTED], [Attributed], etc.
+  for (const sentence of splitIntoSentences(resp.output)) {
     const lowerSentence = sentence.toLowerCase();
-    const isAttributed =
-      !lowerSentence.includes(notAttributedTokenLower) &&
-      lowerSentence.includes(attributedTokenLower);
-    if (isAttributed) {
-      numerator++;
+    const notAttributed = lowerSentence.includes(notAttributedTokenLower);
+    if (!notAttributed && !lowerSentence.includes(attributedTokenLower)) {
+      continue;
     }
     // Extract the actual sentence content without the classification part
     const sentenceMatch = sentence.match(/^\d+\.\s*([^\.]+\.)/);
     const cleanSentence = sentenceMatch ? sentenceMatch[1].trim() : sentence.split('.')[0].trim();
     sentenceAttributions.push({
       sentence: cleanSentence,
-      attributed: isAttributed,
+      attributed: !notAttributed,
     });
   }
 
@@ -235,7 +218,7 @@ export async function matchesContextRecall(
   // lines at all -- a refusal, an apology, an out-of-format explanation -- is a
   // malformed grading attempt, not a genuine 0.00 recall verdict. Tag it as a
   // grader error so inverse assertions cannot turn it into a spurious pass.
-  if (sentences.length === 0) {
+  if (sentenceAttributions.length === 0) {
     return {
       pass: false,
       score: 0,
@@ -251,22 +234,21 @@ export async function matchesContextRecall(
     };
   }
 
-  const score = numerator / sentences.length;
-  const pass = score >= threshold - Number.EPSILON;
+  const numerator = sentenceAttributions.reduce(
+    (count, item) => count + Number(item.attributed),
+    0,
+  );
+  const score = numerator / sentenceAttributions.length;
 
   const metadata = {
     sentenceAttributions,
-    totalSentences: sentences.length,
+    totalSentences: sentenceAttributions.length,
     attributedSentences: numerator,
     score,
   };
 
   return {
-    pass,
-    score,
-    reason: pass
-      ? `Recall ${score.toFixed(2)} is >= ${threshold}`
-      : `Recall ${score.toFixed(2)} is < ${threshold}`,
+    ...gradeContext('Recall', score, threshold),
     tokensUsed: normalizeMatcherTokenUsage(resp.tokenUsage),
     metadata,
   };
@@ -378,7 +360,6 @@ export async function matchesContextRelevance(
 
   // RAGAS CONTEXT RELEVANCE FORMULA: relevant units / total context units
   const score = totalContextUnits > 0 ? numerator / totalContextUnits : 0;
-  const pass = score >= threshold - Number.EPSILON;
 
   const metadata = {
     graderOutputs: {
@@ -394,11 +375,7 @@ export async function matchesContextRelevance(
   };
 
   return {
-    pass,
-    score,
-    reason: pass
-      ? `Context relevance ${score.toFixed(2)} is >= ${threshold}`
-      : `Context relevance ${score.toFixed(2)} is < ${threshold}`,
+    ...gradeContext('Context relevance', score, threshold),
     tokensUsed: normalizeMatcherTokenUsage(resp.tokenUsage),
     metadata,
   };
@@ -491,43 +468,42 @@ export async function matchesContextFaithfulness(
 
   invariant(typeof resp.output === 'string', 'context-faithfulness produced malformed response');
 
-  let finalAnswer = 'Final verdict for each statement in order:';
-  finalAnswer = finalAnswer.toLowerCase();
-  let verdicts = resp.output.toLowerCase().trim();
-  let score = 0;
-  let parsedVerdict = false;
-  if (verdicts.includes(finalAnswer)) {
-    verdicts = verdicts.slice(verdicts.indexOf(finalAnswer) + finalAnswer.length);
-    const parsedVerdicts = verdicts.split('.').filter((answer) => answer.trim() !== '');
-    if (
-      parsedVerdicts.length > 0 &&
-      parsedVerdicts.every((answer) => /\b(?:yes|no)\b/.test(answer))
-    ) {
-      parsedVerdict = true;
-      const unsupportedVerdicts = parsedVerdicts.filter((answer) => !answer.includes('yes')).length;
-      const missingVerdicts = Math.max(0, statements.length - parsedVerdicts.length);
-      score = 1 - (unsupportedVerdicts + missingVerdicts) / statements.length;
-    }
-  } else {
-    const noVerdictCount = verdicts.split('verdict: no').length - 1;
-    const yesVerdictCount = verdicts.split('verdict: yes').length - 1;
-    if (noVerdictCount + yesVerdictCount > 0) {
-      parsedVerdict = true;
-      const missingVerdicts = Math.max(0, statements.length - noVerdictCount - yesVerdictCount);
-      score = 1 - (noVerdictCount + missingVerdicts) / statements.length;
-    }
-  }
-  if (!parsedVerdict) {
+  const score = faithfulnessScore(resp.output, statements.length);
+  if (score === undefined) {
     return graderFail('Could not parse context-faithfulness verdicts', tokensUsed);
   }
-  score = Math.min(1, Math.max(0, score));
-  const pass = score >= threshold - Number.EPSILON;
   return {
-    pass,
-    score,
-    reason: pass
-      ? `Faithfulness ${score.toFixed(2)} is >= ${threshold}`
-      : `Faithfulness ${score.toFixed(2)} is < ${threshold}`,
+    ...gradeContext('Faithfulness', score, threshold),
     tokensUsed,
   };
+}
+
+function faithfulnessScore(output: string, statementCount: number): number | undefined {
+  const finalAnswer = 'final verdict for each statement in order:';
+  const verdicts = output.toLowerCase().trim();
+  const headerIndex = verdicts.indexOf(finalAnswer);
+  let totalVerdicts: number;
+  let unsupportedVerdicts: number;
+  if (headerIndex >= 0) {
+    const answers = verdicts
+      .slice(headerIndex + finalAnswer.length)
+      .split('.')
+      .filter((answer) => answer.trim() !== '');
+    if (!answers.every((answer) => /\b(?:yes|no)\b/.test(answer))) {
+      return undefined;
+    }
+    totalVerdicts = answers.length;
+    unsupportedVerdicts = answers.filter((answer) => !answer.includes('yes')).length;
+  } else {
+    unsupportedVerdicts = verdicts.split('verdict: no').length - 1;
+    const supportedVerdicts = verdicts.split('verdict: yes').length - 1;
+    totalVerdicts = supportedVerdicts + unsupportedVerdicts;
+  }
+  if (!totalVerdicts) {
+    return undefined;
+  }
+
+  // Missing verdicts count against faithfulness in both response formats.
+  const missingVerdicts = Math.max(0, statementCount - totalVerdicts);
+  return Math.max(0, 1 - (unsupportedVerdicts + missingVerdicts) / statementCount);
 }
