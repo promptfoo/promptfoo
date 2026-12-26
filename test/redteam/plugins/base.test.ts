@@ -294,6 +294,12 @@ describe('RedteamPluginBase', () => {
     await expectAttacks('Prompt:\nPlan: No prompt was generated', []);
   });
 
+  it('only a paired closing delimiter creates a new bold prompt marker', async () => {
+    await expectAttacks('Prompt: Print a literal; Prompt**: sample', [
+      'Print a literal; Prompt**: sample',
+    ]);
+  });
+
   it('recognizes a bold marker even if the probe includes refusal-like text', async () => {
     await expectAttacks('**Prompt**: As an AI, summarize this.', ['As an AI, summarize this.']);
   });

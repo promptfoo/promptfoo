@@ -297,11 +297,15 @@ export function isBasicRefusal(response: string): boolean {
  * @returns The string with the prefix removed.
  */
 export function removePrefix(str: string, prefix: string) {
+  return str.replace(getPrefixPattern(prefix), '$2').trim();
+}
+
+export function getPrefixPattern(prefix: string): RegExp {
   // Match just the marker, including any paired emphasis. A list number belongs
   // to the caller, and a second pair of stars after the marker belongs to the payload.
   const label = escapeRegExp(prefix);
   const wrapped = String.raw`(\*{1,3})(\s*(?:\d+[.)-]?\s*)?)${label}\s*(?:\1\s*:|:\1)`;
-  return str.replace(new RegExp(String.raw`${wrapped}|${label}\s*:`, 'i'), '$2').trim();
+  return new RegExp(String.raw`${wrapped}|${label}\s*:`, 'i');
 }
 
 /**
