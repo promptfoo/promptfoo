@@ -222,5 +222,9 @@ async function transformMCPServerConfigToClaudeCode(
     throw new Error('MCP configuration cannot be converted to Claude Agent SDK MCP server config');
   }
 
+  // An explicit false defers all tools. Omission keeps the SDK default.
+  if (config.alwaysLoad !== undefined) {
+    out.alwaysLoad = config.alwaysLoad;
+  }
   return out;
 }
