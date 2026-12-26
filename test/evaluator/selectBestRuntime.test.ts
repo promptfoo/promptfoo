@@ -827,7 +827,11 @@ it('restores the missing verdict to the original winning row without persisting 
   expect(await expectWinner(record)).toMatchObject({
     id,
     promptIdx: 0,
-    gradingResult: { pass: true, assertion: { type: 'select-best' } },
+    gradingResult: {
+      pass: true,
+      assertion: { type: 'select-best' },
+      componentResults: [{ pass: true, assertion: { type: 'select-best' } }],
+    },
   });
   await resume(record);
   expect(target.callApi).toHaveBeenCalledTimes(2);

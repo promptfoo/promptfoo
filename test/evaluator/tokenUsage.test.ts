@@ -298,10 +298,11 @@ describe('evaluator token usage', () => {
     onTestFinished(() => {
       lookup.mockRestore();
     });
-    const record = await compare(cachedTarget, [
-      contains,
-      { type: 'select-best', value: 'choose the best response' },
-    ]);
+    const record = await compare(
+      { ...cachedTarget, tokenUsage: { ...cachedTarget.tokenUsage, numRequests: 0 } },
+      [contains, { type: 'select-best', value: 'choose the best response' }],
+    );
+    expect(record.prompts.map((prompt) => prompt.metrics?.tokenUsage.numRequests)).toEqual([1, 1]);
     const { results, stats } = await record.toEvaluateSummary();
     expect(judge.callApi).toHaveBeenCalledTimes(1);
     const total = { total: 26, numRequests: 2 };

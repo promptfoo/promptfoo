@@ -12,7 +12,13 @@ export function getWilsonScoreInterval(
   passed: number,
   total: number,
 ): RepeatStabilityConfidenceInterval | undefined {
-  if (total <= 0 || passed < 0 || passed > total) {
+  if (
+    !Number.isSafeInteger(total) ||
+    !Number.isSafeInteger(passed) ||
+    total <= 0 ||
+    passed < 0 ||
+    passed > total
+  ) {
     return undefined;
   }
 
@@ -26,8 +32,8 @@ export function getWilsonScoreInterval(
 
   return {
     confidenceLevel: 0.95,
-    lower: Math.max(0, center - margin),
-    upper: Math.min(1, center + margin),
+    lower: passed === 0 ? 0 : Math.max(0, center - margin),
+    upper: passed === total ? 1 : Math.min(1, center + margin),
   };
 }
 
@@ -83,7 +89,12 @@ function isCachedResult(result: RepeatStabilityResult): boolean {
 }
 
 function getGroupKey(result: RepeatStabilityResult): string {
-  return `${result.repeatGroupId}\u0000${result.promptIdx}\u0000${result.provider.id}\u0000${result.provider.label}`;
+  return JSON.stringify([
+    result.repeatGroupId,
+    result.promptIdx,
+    result.provider.id,
+    result.provider.label,
+  ]);
 }
 
 export class RepeatStabilityCalculator {

@@ -100,9 +100,7 @@ import {
 import { sleep } from '../util/time';
 import {
   accumulateComparisonTokenUsage,
-  accumulateGradingRequest,
   accumulateResponseTokenUsage,
-  createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../util/transform';
@@ -435,6 +433,7 @@ function mergeSelectBestGradingResult(result: EvaluationStoreResult, gradingResu
   result.gradingResult = {
     ...gradingResult,
     pass: newPass,
+    componentResults: [gradingResult],
   };
   result.success = newPass;
   if (!gradingResult.pass) {
@@ -1885,41 +1884,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     redteamProviderManager.setRateLimitRegistry(this.rateLimitRegistry);
   }
 
-  /**
-   * Updates metrics and stats after a comparison assertion (select-best or max-score).
-   */
-  private updateComparisonStats(
-    result: TResult,
-    gradingResult: GradingResult,
-    wasSuccess: boolean,
-    wasScore: number,
-    metrics: CompletedPrompt['metrics'] | undefined,
-  ): void {
-    const { pass: passed, tokensUsed, metadata } = gradingResult;
-    if (metrics) {
-      metrics.assertPassCount += passed ? 1 : 0;
-      metrics.assertFailCount += passed ? 0 : 1;
-      if (metrics.tokenUsage && tokensUsed) {
-        accumulateComparisonTokenUsage(metrics.tokenUsage, tokensUsed, metadata?.cachedResponse);
-      }
-      if (!passed && result.score !== wasScore) {
-        metrics.score += result.score - wasScore;
-      }
-    }
-    if (wasSuccess && !result.success) {
-      result.failureReason = ResultFailureReason.ASSERT;
-      result.error = gradingResult.reason || '';
-      if (metrics) {
-        metrics.testPassCount -= 1;
-        metrics.testFailCount += 1;
-      }
-      if (this.currentResultKeys.has(getResultIndexKey(result))) {
-        this.stats.successes -= 1;
-        this.stats.failures += 1;
-      }
-    }
-  }
-
   private updateComparisonResultCounts(
     result: TResult,
     previous: Pick<TResult, 'success' | 'score' | 'failureReason'>,
@@ -2766,36 +2730,25 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (!this.restoreComparisonResult(result, metrics)) {
       return;
     }
-    const { success: wasSuccess, score: wasScore } = result;
+    const { success, score, failureReason } = result;
     if (type === 'select-best') {
       mergeSelectBestGradingResult(result, gradingResult);
     } else {
       mergeMaxScoreGradingResult(result, gradingResult);
     }
-    this.updateComparisonStats(result, gradingResult, wasSuccess, wasScore, metrics);
-    if (
-      result.response?.cached &&
-      result.response.tokenUsage &&
-      (result.response.tokenUsage.numRequests ?? 0) === 0 &&
-      gradingResult.tokensUsed
-    ) {
-      const comparisonUsage = createEmptyAssertions();
-      accumulateGradingRequest(comparisonUsage, gradingResult.tokensUsed, {
-        cached: gradingResult.metadata?.cachedResponse,
-      });
-      if ((comparisonUsage.numRequests ?? 0) > 0) {
-        result.response.tokenUsage.numRequests = 1;
-        const evaluatedResult = this.store.toEvaluateResult(result);
-        if (evaluatedResult.tokenUsage) {
-          evaluatedResult.tokenUsage.numRequests = Math.max(
-            evaluatedResult.tokenUsage.numRequests ?? 0,
-            1,
-          );
-        }
-        this.stats.tokenUsage.numRequests = (this.stats.tokenUsage.numRequests ?? 0) + 1;
-        if (metrics) {
-          metrics.tokenUsage.numRequests = (metrics.tokenUsage.numRequests ?? 0) + 1;
-        }
+    if (success && !result.success) {
+      result.failureReason = ResultFailureReason.ASSERT;
+      result.error = gradingResult.reason || '';
+    }
+    this.updateComparisonResultCounts(result, { success, score, failureReason }, metrics);
+    if (metrics) {
+      metrics[gradingResult.pass ? 'assertPassCount' : 'assertFailCount']++;
+      if (metrics.tokenUsage && gradingResult.tokensUsed) {
+        accumulateComparisonTokenUsage(
+          metrics.tokenUsage,
+          gradingResult.tokensUsed,
+          gradingResult.metadata?.cachedResponse,
+        );
       }
     }
     await this.saveComparisonResult(result);
