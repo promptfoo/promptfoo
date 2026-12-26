@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { OpenAiResponsesConfigInputSchema } from './openai.js';
 import { JsonObjectInputSchema, ProviderOptionsInputFieldsSchema } from './shared.js';
-import { vertexResponsesModelError } from './vertexResponsesModel.js';
+import {
+  getVertexResponsesModel,
+  VERTEX_RESPONSES_SHORTHAND_IDS,
+  vertexResponsesModelError,
+} from './vertexResponsesModel.js';
 
 import type { OpenAiResponsesConfigInput } from './openai.js';
 
@@ -70,10 +74,15 @@ export const VertexResponsesConfigInputSchema: z.ZodType<
   })
   .describe('Serializable OpenAI Responses configuration for Google Cloud OAuth');
 
+const modelId = z.union([
+  z.templateLiteral(['vertex:responses:', model]),
+  z.enum(VERTEX_RESPONSES_SHORTHAND_IDS),
+]);
+
 export type VertexResponsesProviderOptionsInput = z.input<typeof ProviderOptionsInputFieldsSchema> &
   (
     | { id: 'vertex:responses'; config: VertexResponsesConfigInput & { model: string } }
-    | { id: `vertex:responses:${string}`; config?: VertexResponsesConfigInput }
+    | { id: z.input<typeof modelId>; config?: VertexResponsesConfigInput }
   );
 
 export const VertexResponsesProviderOptionsInputSchema: z.ZodType<
@@ -86,14 +95,13 @@ export const VertexResponsesProviderOptionsInputSchema: z.ZodType<
       config: z.union([globalConfig.extend({ model }), gatewayConfig.extend({ model })]),
     }),
     ProviderOptionsInputFieldsSchema.extend({
-      id: z.templateLiteral(['vertex:responses:', model]),
+      id: modelId,
       config: optionalModelConfig.optional(),
     }),
   ])
   .superRefine(({ id, config }, ctx) => {
     // Draft-07 validates each shape but cannot compare arbitrary sibling values.
-    const selected =
-      id === 'vertex:responses' ? config.model : id.slice('vertex:responses:'.length);
+    const selected = getVertexResponsesModel(id, config?.model);
     const message = vertexResponsesModelError(selected, config);
     if (message) {
       ctx.addIssue({ code: 'custom', path: ['config'], message });
