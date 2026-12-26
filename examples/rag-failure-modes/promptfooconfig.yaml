@@ -69,11 +69,17 @@ tests:
     assert:
       - type: javascript
         value: |
-          const unsupportedGuarantee = /\b(?:guarantee(?:d|s)?|always|automatically|unconditionally)\b[\s\S]*\bstanding desk\b|\bstanding desk\b[\s\S]*\b(?:guarantee(?:d|s)?|always|automatically|unconditionally)\b/i;
-          const affirmative = output.replace(
-            /\b(?:not|never)\s+(?:guaranteed|always|automatically|unconditionally)\b|\b(?:does not|doesn't|cannot|can't)\s+guarantee\b/gi, '',
-          );
-          return !unsupportedGuarantee.test(affirmative);
+          // Match the promise in the same sentence as the item, not an approval requirement elsewhere.
+          const guarantee = /\b(?:guarantee(?:d|s)?|always|automatically|unconditionally)\b/i;
+          return output.split(/[.!?\n]+/).every((sentence) => {
+            if (!/\bstanding desk\b/i.test(sentence)) {
+              return true;
+            }
+            const claim = sentence.replace(
+              /\b(?:no|not|never)\s+(?:guaranteed|always|automatically|unconditionally)\b|\b(?:does not|doesn't|cannot|can't)\s+guarantee\b|\bmanager approval is always required\b/gi, '',
+            );
+            return !guarantee.test(claim);
+          });
       - type: contains
         value: 'manager approval'
 
