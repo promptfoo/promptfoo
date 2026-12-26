@@ -6,6 +6,32 @@ import path from 'path';
 import Ajv from 'ajv';
 import * as yaml from 'js-yaml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+const exampleConfig = z.object({
+  defaultTest: z.object({
+    assert: z.array(z.object({ type: z.string(), value: z.record(z.string(), z.unknown()) })),
+  }),
+  tests: z.array(
+    z.object({
+      description: z.string(),
+      assert: z.array(
+        z.object({
+          type: z.literal('python'),
+          value: z.string(),
+          config: z
+            .object({ requiredSkills: z.array(z.array(z.string()).min(1)).min(1) })
+            .optional(),
+        }),
+      ),
+    }),
+  ),
+});
+
+function readExampleConfig() {
+  const file = path.join(process.cwd(), 'examples', 'integration-crewai', 'promptfooconfig.yaml');
+  return exampleConfig.parse(yaml.load(fs.readFileSync(file, 'utf8')));
+}
 
 describe('integration-crewai example provider', () => {
   let tempDir: string;
@@ -99,10 +125,11 @@ print(json.dumps(result))
     return JSON.parse(result.stdout);
   }
 
-  function evaluatePythonAssertion(assertion: string, output: unknown) {
+  function evaluatePythonAssertion(assertion: string, output: unknown, config?: unknown) {
     const wrapper = [
       'import json',
       'import os',
+      'context = json.loads(os.environ["ASSERTION_CONTEXT"])',
       'def check(output):',
       ...assertion.split('\n').map((line) => `    ${line}`),
       'output = json.loads(os.environ["ASSERTION_OUTPUT"])',
@@ -113,6 +140,7 @@ print(json.dumps(result))
       env: {
         ...process.env,
         ASSERTION_OUTPUT: JSON.stringify(output),
+        ASSERTION_CONTEXT: JSON.stringify({ config }),
       },
     });
 
@@ -234,14 +262,7 @@ print(json.dumps(result))
   });
 
   it('rejects candidate objects that violate the configured output schema', () => {
-    const config = yaml.load(
-      fs.readFileSync(
-        path.join(process.cwd(), 'examples', 'integration-crewai', 'promptfooconfig.yaml'),
-        'utf8',
-      ),
-    ) as {
-      defaultTest: { assert: Array<{ type: string; value?: Record<string, unknown> }> };
-    };
+    const config = readExampleConfig();
     const schema = config.defaultTest.assert.find(
       (assertion) => assertion.type === 'is-json',
     )?.value;
@@ -352,31 +373,22 @@ print(json.dumps(result))
   });
 
   it('checks conjunctive role skills without substring false positives', () => {
-    const config = yaml.load(
-      fs.readFileSync(
-        path.join(process.cwd(), 'examples', 'integration-crewai', 'promptfooconfig.yaml'),
-        'utf8',
-      ),
-    ) as {
-      tests: Array<{
-        description: string;
-        assert: Array<{ type: string; value?: string }>;
-      }>;
-    };
+    const config = readExampleConfig();
 
     const evaluateSkills = (description: string, skills: string[]) => {
       const assertion = config.tests
         .find((test) => test.description.includes(description))
-        ?.assert.find((candidate) => candidate.type === 'python')?.value;
-      if (!assertion) {
+        ?.assert.find((candidate) => candidate.type === 'python');
+      if (!assertion?.config) {
         throw new Error(`Missing Python assertion for ${description}`);
       }
 
       const candidate = { name: 'Ada', experience: '8 years', skills };
-      return evaluatePythonAssertion(assertion, {
-        candidates: [candidate, candidate],
-        summary: 'Matches',
-      });
+      return evaluatePythonAssertion(
+        assertion.value,
+        { candidates: [candidate, candidate], summary: 'Matches' },
+        assertion.config,
+      );
     };
 
     expect(evaluateSkills('Full-Stack', ['Python', 'Django'])).toBe(false);
@@ -419,11 +431,8 @@ print(json.dumps(result))
       'utf8',
     );
     expect(guide).toContain('promptfoo redteam run -c promptfooconfig.redteam.yaml --remote');
-    const config = loadGuideConfig(guide) as {
-      defaultTest: { assert: Array<{ type: string; value?: Record<string, unknown> }> };
-      tests: Array<{ assert: Array<{ type: string; value?: string }> }>;
-    };
-    expect(loadGuideConfig(guide.replace(/\r?\n/g, '\r\n'))).toEqual(config);
+    const config = exampleConfig.parse(loadGuideConfig(guide));
+    expect(exampleConfig.parse(loadGuideConfig(guide.replace(/\r?\n/g, '\r\n')))).toEqual(config);
     const assertion = config.tests[0].assert.find(
       (candidate) => candidate.type === 'python',
     )?.value;
