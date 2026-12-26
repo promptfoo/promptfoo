@@ -100,17 +100,62 @@ it.each([
   expect(result.cost).toBeUndefined();
 });
 
-it('retries missing or malformed metadata without losing the paid output', async () => {
+it.each([
+  { resources: {} },
+  { resources: [{}] },
+  { resources: [null] },
+  { resources: [{ model_id: '' }] },
+])('retries malformed metadata without losing the paid output: %j', async (invalid) => {
   const instance = provider();
-  api.prices
-    .mockReturnValueOnce({ resources: {} })
-    .mockReturnValueOnce(metadata('class_1', 'class_1', 'other'));
-  for (const prompt of ['invalid list', 'wrong model']) {
-    const result = await instance.callApi(prompt);
-    expect(result.output).toBe('answer');
-    expect(result.cost).toBeUndefined();
-  }
+  api.prices.mockReturnValueOnce(invalid);
+  const result = await instance.callApi('invalid list');
+  expect(result.output).toBe('answer');
+  expect(result.cost).toBeUndefined();
   expect((await instance.callApi('recovered')).cost).toBeCloseTo(standard, 12);
+  expect(api.prices).toHaveBeenCalledTimes(2);
+});
+
+describe.each(variants)('$name catalog cache', ({ Provider, generate, output }) => {
+  it.each([{ resources: [] }, metadata('class_1', 'class_1', 'other')])(
+    'caches a missing model for five minutes: %j',
+    async (missing) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const instance = provider(Provider);
+      api.prices.mockReturnValueOnce(missing);
+      const results = await Promise.all(['a', 'b', 'c'].map((prompt) => instance.callApi(prompt)));
+      for (const result of results) {
+        expect(result.output).toBe(output);
+        expect(result.error).toBeUndefined();
+        expect(result.cost).toBeUndefined();
+      }
+
+      vi.setSystemTime(Date.now() + 299999);
+      expect((await instance.callApi('still missing')).cost).toBeUndefined();
+      expect(api.prices).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 1);
+      expect((await instance.callApi('refreshed')).cost).toBeCloseTo(standard, 12);
+      expect(api.prices).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it('retries failed metadata requests with response caching enabled', async () => {
+    enableCache();
+    api.prices.mockReturnValueOnce(new Error('offline'));
+    const instance = provider(Provider);
+    const first = await instance.callApi('during failure');
+    expect(first.output).toBe(output);
+    expect(first.cost).toBeUndefined();
+    const recovered = await instance.callApi('after recovery');
+    expect(recovered.cost).toBeCloseTo(standard, 12);
+    expect(await instance.callApi('after recovery')).toMatchObject({
+      cached: true,
+      cost: recovered.cost,
+      output,
+    });
+    expect(api.prices).toHaveBeenCalledTimes(2);
+    expect(generate).toHaveBeenCalledTimes(2);
+  });
 });
 
 // Captured from pre-#10802 with this exact config and prompt.
