@@ -328,7 +328,7 @@ describe('Slack thread and history boundaries', () => {
   it('keeps timely replies and stops pagination when the next page arrives at the deadline', async () => {
     reply(posted, { messages: [first], response_metadata: { next_cursor: 'next' } });
     transport.mockImplementationOnce(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      vi.setSystemTime(Date.now() + 2000);
       return Response.json({
         ok: true,
         messages: [second],
@@ -343,7 +343,7 @@ describe('Slack thread and history boundaries', () => {
   it('does not return a thread answer received after the deadline', async () => {
     reply(posted);
     transport.mockImplementationOnce(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2001));
+      vi.setSystemTime(Date.now() + 2001);
       return Response.json({ ok: true, messages: [first] });
     });
     expect(await ask({ threadTs })).toEqual({
