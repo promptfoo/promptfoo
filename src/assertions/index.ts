@@ -39,7 +39,6 @@ import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
-import { handleAgentRubric } from './agentRubric';
 import { handleAnswerRelevance } from './answerRelevance';
 import { AssertionsResult } from './assertionsResult';
 import { handleBleuScore } from './bleu';
@@ -57,7 +56,6 @@ import { handleContextRecall } from './contextRecall';
 import { handleContextRelevance } from './contextRelevance';
 import { handleCost } from './cost';
 import { handleEquals } from './equals';
-import { handleFactuality } from './factuality';
 import { handleFinishReason } from './finishReason';
 import { handleIsValidFunctionCall } from './functionToolCall';
 import { handleGEval } from './geval';
@@ -68,18 +66,16 @@ import { handleJavascript } from './javascript';
 import { handleContainsJson, handleIsJson } from './json';
 import { handleLatency } from './latency';
 import { handleLevenshtein } from './levenshtein';
-import { handleLlmRubric } from './llmRubric';
-import { handleModelGradedClosedQa } from './modelGradedClosedQa';
+import { handleFactualityOrClosedQa, handleRubric } from './modelGraded';
 import { handleModeration } from './moderation';
 import { handleIsValidOpenAiToolsCall } from './openai';
 import { handlePerplexity, handlePerplexityScore } from './perplexity';
 import { handlePiScorer } from './pi';
-import { handlePython } from './python';
 import { handleRedteam } from './redteam';
 import { handleIsRefusal } from './refusal';
 import { handleRegex } from './regex';
 import { handleRougeScore } from './rouge';
-import { handleRuby } from './ruby';
+import { handleScript } from './script';
 import { handleSearchRubric } from './searchRubric';
 import { handleSimilar } from './similar';
 import { handleSkillUsed } from './skill';
@@ -232,7 +228,7 @@ const ASSERTION_HANDLERS: Record<
   BaseAssertionTypes,
   (params: AssertionParams) => GradingResult | Promise<GradingResult>
 > = {
-  'agent-rubric': handleAgentRubric,
+  'agent-rubric': handleRubric,
   'answer-relevance': handleAnswerRelevance,
   bleu: handleBleuScore,
   classifier: handleClassifier,
@@ -249,7 +245,7 @@ const ASSERTION_HANDLERS: Record<
   'conversation-relevance': handleConversationRelevance,
   cost: handleCost,
   equals: handleEquals,
-  factuality: handleFactuality,
+  factuality: handleFactualityOrClosedQa,
   'finish-reason': handleFinishReason,
   'g-eval': handleGEval,
   gleu: handleGleuScore,
@@ -268,7 +264,7 @@ const ASSERTION_HANDLERS: Record<
   javascript: handleJavascript,
   latency: handleLatency,
   levenshtein: handleLevenshtein,
-  'llm-rubric': handleLlmRubric,
+  'llm-rubric': handleRubric,
   meteor: async (params: AssertionParams) => {
     try {
       const { handleMeteorAssertion } = await import('./meteor.js');
@@ -291,15 +287,15 @@ const ASSERTION_HANDLERS: Record<
       throw error;
     }
   },
-  'model-graded-closedqa': handleModelGradedClosedQa,
-  'model-graded-factuality': handleFactuality,
+  'model-graded-closedqa': handleFactualityOrClosedQa,
+  'model-graded-factuality': handleFactualityOrClosedQa,
   moderation: handleModeration,
   perplexity: handlePerplexity,
   'perplexity-score': handlePerplexityScore,
   pi: handlePiScorer,
-  python: handlePython,
+  python: handleScript,
   regex: handleRegex,
-  ruby: handleRuby,
+  ruby: handleScript,
   'rouge-l': handleRougeScore,
   'rouge-n': handleRougeScore,
   'rouge-s': handleRougeScore,

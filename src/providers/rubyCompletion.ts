@@ -10,9 +10,10 @@ import { safeJsonStringify } from '../util/json';
 import { parseProviderScript } from './scriptBasedProvider';
 import { sanitizeScriptContext } from './scriptContext';
 import {
-  applyCachedCallApiMetadata,
+  applyFreshCallApiMetadata,
   buildScriptArgs,
   hasScriptResultError,
+  parseCachedScriptResult,
   validateScriptResult,
 } from './scriptResult';
 
@@ -29,18 +30,6 @@ import type { ScriptApiType } from './scriptResult';
 
 interface RubyProviderConfig {
   rubyExecutable?: string;
-}
-
-function applyFreshRubyCallApiMetadata(apiType: ScriptApiType, result: any) {
-  if (apiType !== 'call_api' || typeof result !== 'object' || result === null) {
-    return result;
-  }
-
-  logger.debug(`RubyProvider explicitly setting cached=false for fresh result`);
-  result.cached = false;
-
-  // Ruby leaves fresh tokenUsage.numRequests unchanged for compatibility.
-  return result;
 }
 
 /**
@@ -162,49 +151,25 @@ export class RubyProvider implements ApiProvider {
 
     abortSignal?.throwIfAborted();
     if (cachedResult) {
-      logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
-      const parsedResult = JSON.parse(cachedResult as string);
-
-      logger.debug(
-        `RubyProvider parsed cached result type: ${typeof parsedResult}, keys: ${Object.keys(parsedResult).join(',')}`,
-      );
-
-      return applyCachedCallApiMetadata(apiType, parsedResult, 'Ruby');
-    } else {
-      // Create a new options object with processed file references included in the config
-      // This ensures any file:// references are replaced with their actual content
-      const optionsWithProcessedConfig = {
-        ...this.options,
-        config: {
-          ...this.options?.config,
-          ...this.config, // Merge in the processed config containing resolved file references
-        },
-      };
-
-      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, scriptContext);
-
-      logger.debug(`Running ruby script ${absPath} with scriptPath ${this.scriptPath}`);
-
-      const functionName = this.functionName || apiType;
-      const result = await runRuby(absPath, functionName, args, {
-        rubyExecutable: this.config.rubyExecutable,
-        ...(abortSignal ? { abortSignal } : {}),
-      });
-
-      abortSignal?.throwIfAborted();
-      validateScriptResult(apiType, functionName, result, 'Ruby');
-
-      // Store result in cache if enabled and no errors
-      const hasError = hasScriptResultError(result);
-
-      if (cacheKey !== undefined && isCacheEnabled() && !hasError) {
-        logger.debug('RubyProvider caching result');
-        await cache.set(cacheKey, JSON.stringify(result));
-      }
-
-      // Set cached=false on fresh results
-      return applyFreshRubyCallApiMetadata(apiType, result);
+      return parseCachedScriptResult(apiType, cachedResult, absPath, 'Ruby');
     }
+
+    const args = buildScriptArgs(apiType, prompt, this.options, scriptContext, this.config);
+
+    logger.debug(`Running ruby script ${absPath} with scriptPath ${this.scriptPath}`);
+
+    const functionName = this.functionName || apiType;
+    const result = await runRuby(absPath, functionName, args, {
+      rubyExecutable: this.config.rubyExecutable,
+      ...(abortSignal ? { abortSignal } : {}),
+    });
+
+    abortSignal?.throwIfAborted();
+    validateScriptResult(apiType, functionName, result, 'Ruby');
+    if (cacheKey !== undefined && isCacheEnabled() && !hasScriptResultError(result)) {
+      await cache.set(cacheKey, JSON.stringify(result));
+    }
+    return applyFreshCallApiMetadata(apiType, result, 'Ruby');
   }
 
   /**

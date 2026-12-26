@@ -1,5 +1,5 @@
 import invariant from '../util/invariant';
-import { countNGrams, getNGrams } from './ngrams';
+import { countNGrams, countOverlap } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -82,28 +82,10 @@ export function calculateGleuScore(
 
     // Consider all n-gram orders from minN to maxN
     for (let n = minN; n <= maxN; n++) {
-      // Get n-grams from both texts
-      const candidateNGrams = getNGrams(candidateWords, n);
-      const referenceNGrams = getNGrams(referenceWords, n);
-
-      // For brevity in calculations, we'll process based on the unique n-grams
-      // and their occurrence counts in each text
-      // Count occurrences of each n-gram in candidate
-      const candidateNGramCounts = countNGrams(candidateNGrams);
-
-      // Count occurrences of each n-gram in reference
-      const referenceNGramCounts = countNGrams(referenceNGrams);
-
-      // Calculate matching n-grams - we'll count each n-gram match the minimum number
-      // of times it appears in both the candidate and reference
-      for (const [gram, candidateCount] of candidateNGramCounts.entries()) {
-        const referenceCount = referenceNGramCounts.get(gram) || 0;
-        // Only count the minimum number of times the n-gram appears in both texts
-        matchCount += Math.min(candidateCount, referenceCount);
-      }
-
-      // The longer text has at least as many n-grams at every order.
-      longerTextTotal += Math.max(candidateNGrams.length, referenceNGrams.length);
+      const output = countNGrams(candidateWords, n);
+      const target = countNGrams(referenceWords, n);
+      matchCount += countOverlap(output.counts, target.counts);
+      longerTextTotal += Math.max(output.total, target.total);
     }
 
     // The minimum of precision and recall uses the larger denominator.

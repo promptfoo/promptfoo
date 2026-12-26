@@ -9,14 +9,22 @@ const RESULT_FIELDS = {
 } as const;
 
 export type ScriptApiType = keyof typeof RESULT_FIELDS;
+type ScriptLanguage = 'Python' | 'Ruby';
 
 export function buildScriptArgs(
   apiType: ScriptApiType,
   prompt: string,
   options: ProviderOptions | undefined,
   sanitizedContext: unknown,
+  resolvedConfig?: object,
 ) {
-  return apiType === 'call_api' ? [prompt, options, sanitizedContext] : [prompt, options];
+  // Resolved file references take precedence over the original provider options.
+  const scriptOptions = resolvedConfig
+    ? { ...options, config: { ...options?.config, ...resolvedConfig } }
+    : options;
+  return apiType === 'call_api'
+    ? [prompt, scriptOptions, sanitizedContext]
+    : [prompt, scriptOptions];
 }
 
 function hasScriptResultProperty(
@@ -41,11 +49,14 @@ export function hasScriptResultError(result: any): boolean {
   );
 }
 
-export function applyCachedCallApiMetadata(
+export function parseCachedScriptResult(
   apiType: ScriptApiType,
-  parsedResult: any,
-  language: 'Python' | 'Ruby',
+  cachedResult: unknown,
+  absPath: string,
+  language: ScriptLanguage,
 ) {
+  logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
+  const parsedResult = JSON.parse(cachedResult as string);
   if (apiType !== 'call_api' || typeof parsedResult !== 'object' || parsedResult === null) {
     return parsedResult;
   }
@@ -68,11 +79,33 @@ export function applyCachedCallApiMetadata(
   return parsedResult;
 }
 
+/** Annotate validated responses after any cache write to keep the stored script result intact. */
+export function applyFreshCallApiMetadata(
+  apiType: ScriptApiType,
+  result: any,
+  language: ScriptLanguage,
+) {
+  if (apiType !== 'call_api') {
+    return result;
+  }
+
+  logger.debug(`${language}Provider explicitly setting cached=false for fresh result`);
+  result.cached = false;
+  // Ruby preserves the request count supplied by the script, including missing counts.
+  if (language === 'Python' && result.tokenUsage && !result.tokenUsage.numRequests) {
+    result.tokenUsage.numRequests = 1;
+    logger.debug(
+      `Added numRequests to fresh result token usage: ${JSON.stringify(result.tokenUsage)}`,
+    );
+  }
+  return result;
+}
+
 export function validateScriptResult(
   apiType: ScriptApiType,
   functionName: string,
   result: any,
-  language: 'Python' | 'Ruby',
+  language: ScriptLanguage,
 ): void {
   const propertyName = RESULT_FIELDS[apiType];
   if (!propertyName) {

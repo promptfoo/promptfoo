@@ -10,7 +10,7 @@
  */
 
 import invariant from '../util/invariant';
-import { countNGrams, getNGrams } from './ngrams';
+import { countNGrams, countOverlap } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -106,8 +106,7 @@ export function calculateBleuScore(
   const usableOrders: { precision: number; weight: number }[] = [];
 
   for (let n = 1; n <= maxN; n++) {
-    const candidateNGrams = getNGrams(candidateWords, n);
-    const totalCount = candidateNGrams.length;
+    const { counts, total } = countNGrams(candidateWords, n);
 
     // If the candidate is shorter than n tokens, no n-grams of this order can
     // exist. Skip the order and renormalize the weights over the remaining
@@ -119,30 +118,24 @@ export function calculateBleuScore(
     // is the more useful behavior for a thresholded assertion.) A genuine
     // zero-overlap precision (n-grams exist but none match) is still kept and
     // smoothed below.
-    if (totalCount === 0) {
+    if (total === 0) {
       continue;
     }
-
-    const candidateNGramCounts = countNGrams(candidateNGrams);
 
     // BLEU modified precision caps each candidate n-gram count at the largest count
     // found in any single reference, allowing different references to supply matches.
     const maxReferenceNGramCounts = new Map<string, number>();
     for (const referenceWords of referenceWordsList) {
-      const referenceNGramCounts = countNGrams(getNGrams(referenceWords, n));
+      const { counts: referenceNGramCounts } = countNGrams(referenceWords, n);
       for (const [gram, count] of referenceNGramCounts) {
-        if (candidateNGramCounts.has(gram) && count > (maxReferenceNGramCounts.get(gram) ?? 0)) {
+        if (counts.has(gram) && count > (maxReferenceNGramCounts.get(gram) ?? 0)) {
           maxReferenceNGramCounts.set(gram, count);
         }
       }
     }
 
-    let clippedCount = 0;
-    for (const [gram, count] of candidateNGramCounts) {
-      clippedCount += Math.min(count, maxReferenceNGramCounts.get(gram) ?? 0);
-    }
-
-    usableOrders.push({ precision: clippedCount / totalCount, weight: weights[n - 1] });
+    const clippedCount = countOverlap(counts, maxReferenceNGramCounts);
+    usableOrders.push({ precision: clippedCount / total, weight: weights[n - 1] });
   }
 
   const bp = calculateBrevityPenalty(candidateWords.length, closestRefLength);
