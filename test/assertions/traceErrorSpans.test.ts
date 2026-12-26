@@ -27,6 +27,17 @@ describe('trace-error-spans', () => {
       expect(result.pass).toBe(Number(status) < 400);
     },
   );
+  it.each([
+    ['timeout', false],
+    ['_OTHER', false],
+    ['', true],
+    [undefined, true],
+  ])('grades a span with error.type %j', async (errorType, pass) => {
+    const attributes = { 'error.type': errorType };
+    const result = await runTraceAssertion({ type }, createTrace([{ name: 'pay', attributes }]));
+    expect(result.pass).toBe(pass);
+  });
+
   it('counts independent error signals and reports the first three with details', async () => {
     const assertion = { type, value: { max_count: 7 } } as const;
     const result = await runTraceAssertion(assertion, trace);
