@@ -664,6 +664,24 @@ export async function loadTestsFromGlob(
   );
 }
 
+function matchLocalTestFiles(
+  resolvedPath: string,
+  basePath: string,
+  preferLiteral: boolean,
+): string[] {
+  if (preferLiteral && fs.existsSync(resolvedPath)) {
+    return [resolvedPath];
+  }
+  const root = path.resolve(basePath);
+  return globSync(
+    path.resolve(
+      escapeGlob(root, { windowsPathsNoEscape: true }),
+      path.relative(root, resolvedPath),
+    ),
+    { windowsPathsNoEscape: true },
+  );
+}
+
 async function loadTestsFromGlobWithEnv(
   loadTestsGlob: string,
   basePath: string,
@@ -683,17 +701,7 @@ async function loadTestsFromGlobWithEnv(
   }
   const resolvedPath = path.resolve(basePath, loadTestsGlob);
 
-  const testFiles: string[] = fs.existsSync(resolvedPath)
-    ? [resolvedPath]
-    : globSync(
-        path.resolve(
-          escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-          path.relative(path.resolve(basePath), resolvedPath),
-        ),
-        {
-          windowsPathsNoEscape: true,
-        },
-      );
+  const testFiles = matchLocalTestFiles(resolvedPath, basePath, true);
 
   const script = getTestGeneratorPath(resolvedPath);
   if (script && !testFiles.some((file) => file === resolvedPath || file === script)) {
@@ -803,6 +811,23 @@ function resolveStandaloneWorkbook(source: string, basePath: string): string | u
     : workbook;
 }
 
+function usesStandaloneTestsLoader(source: string, basePath: string, scalar: boolean): boolean {
+  const local = source.replace(/^file:\/\//, '');
+  // A workbook's sheet name may itself end in .yaml or contain glob characters.
+  if (source.startsWith('az://') || resolveStandaloneWorkbook(local, basePath)) {
+    return true;
+  }
+  if (scalar && (source.endsWith('yaml') || source.endsWith('yml'))) {
+    return false;
+  }
+  return (
+    isRemoteTestsReference(source) ||
+    (scalar && (!hasGlobMagic(local) || fs.existsSync(path.resolve(basePath, local)))) ||
+    stripFunctionSuffix(local) !== local ||
+    getTestGeneratorPath(local) !== undefined
+  );
+}
+
 async function readTestsWithEnv(
   tests: TestSuiteConfig['tests'],
   basePath: string,
@@ -823,21 +848,14 @@ async function readTestsWithEnv(
 
   if (typeof tests === 'string') {
     const source = renderEnvOnlyInObject(tests);
-    const withoutScheme = source.replace(/^file:\/\//, '');
-    if (source.startsWith('az://') || resolveStandaloneWorkbook(withoutScheme, basePath)) {
+    if (usesStandaloneTestsLoader(source, basePath, true)) {
       return loadStandalone(source);
     }
-    // Points to a tests file with multiple test cases
-    if (source.endsWith('yaml') || source.endsWith('yml')) {
-      return loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
-    }
-    if (!hasGlobMagic(withoutScheme) || fs.existsSync(path.resolve(basePath, withoutScheme))) {
-      // Preserve standalone parsing for literal files, including names with glob characters.
-      return loadStandalone(source);
-    }
-    // Use the original reference so the array loader renders env templates consistently.
-    tests = [tests];
-  } else if (
+    const rows = await loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
+    warnOnMisplacedAssert(rows);
+    return rows;
+  }
+  if (
     typeof tests === 'object' &&
     tests !== null &&
     !Array.isArray(tests) &&
@@ -863,14 +881,7 @@ async function readTestsWithEnv(
   for (const entry of tests) {
     const globOrTest = typeof entry === 'string' ? renderEnvOnlyInObject(entry) : entry;
     if (typeof globOrTest === 'string') {
-      const pathWithoutScheme = globOrTest.replace(/^file:\/\//, '');
-      // Read standalone sources, then resolve provider and vars references for local rows.
-      if (
-        isRemoteTestsReference(globOrTest) ||
-        stripFunctionSuffix(pathWithoutScheme) !== pathWithoutScheme ||
-        getTestGeneratorPath(pathWithoutScheme) ||
-        resolveStandaloneWorkbook(pathWithoutScheme, basePath)
-      ) {
+      if (usesStandaloneTestsLoader(globOrTest, basePath, false)) {
         ret.push(...(await loadStandalone(globOrTest)));
       } else {
         // Resolve globs for other file types
@@ -894,8 +905,13 @@ async function readTestsWithEnv(
     }
   }
 
+  warnOnMisplacedAssert(ret);
+  return ret;
+}
+
+function warnOnMisplacedAssert(rows: TestCase[]): void {
   if (
-    ret.some((testCase) => testCase.vars?.assert) &&
+    rows.some((testCase) => testCase.vars?.assert) &&
     !getEnvBool('PROMPTFOO_NO_TESTCASE_ASSERT_WARNING')
   ) {
     logger.warn(dedent`
@@ -913,8 +929,6 @@ async function readTestsWithEnv(
       To disable this message, set the environment variable PROMPTFOO_NO_TESTCASE_ASSERT_WARNING=1.
     `);
   }
-
-  return ret;
 }
 
 /**
@@ -947,7 +961,11 @@ function hasGlobMagic(reference: string): boolean {
  * watching a pattern's parent directory instead would rerun the evaluation on every
  * unrelated edit beneath it, including the run's own output file.
  */
-function resolveTestsFileReference(reference: string, basePath: string): string[] {
+function resolveTestsFileReference(
+  reference: string,
+  basePath: string,
+  kind: 'standalone' | 'tests' | 'vars' | 'config' = 'config',
+): string[] {
   reference = renderEnvOnlyInObject(reference);
   const withoutScheme = reference.replace(/^file:\/\//, '');
   if (isRemoteTestsReference(withoutScheme)) {
@@ -955,20 +973,21 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
+  // Raw vars are YAML paths, not test generators or workbook selectors.
+  if (kind === 'vars') {
+    const matches = globSync(resolved, { windowsPathsNoEscape: true });
+    return matches.length ? matches : [resolved];
+  }
+
   const workbook = resolveStandaloneWorkbook(withoutScheme, basePath);
   const script = getTestGeneratorPath(resolved);
   const candidate = getExcelWorkbookPath(resolved);
-  if (candidate && (workbook || script || fs.existsSync(resolved))) {
+  if (kind === 'standalone' || (candidate && (workbook || script || fs.existsSync(resolved)))) {
     return [workbook ?? script ?? resolved];
   }
-  if (candidate || hasGlobMagic(withoutScheme)) {
-    const matches = globSync(
-      path.resolve(
-        escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-        path.relative(path.resolve(basePath), resolved),
-      ),
-      { windowsPathsNoEscape: true },
-    );
+  // A singleton class like [1] can expand even when hasGlobMagic returns false.
+  if (kind === 'tests' || candidate || hasGlobMagic(withoutScheme)) {
+    const matches = matchLocalTestFiles(resolved, basePath, kind === 'tests');
     if (matches.length > 0) {
       return matches.map((match) => getLocalTestWorkbookPath(match) ?? match);
     }
@@ -1085,19 +1104,18 @@ export function resolveTestsWatchPaths(
       // A tests file may itself point at more files, e.g. a case with
       // `vars: {data: file://vars.yaml}`. The loader reads those before the resolved
       // config is built, so collect them here as well.
-      const source = renderEnvOnlyInObject(entry).replace(/^file:\/\//, '');
-      const useSourceDirectory =
-        Array.isArray(tests) ||
-        source.endsWith('yaml') ||
-        source.endsWith('yml') ||
-        (hasGlobMagic(source) && !fs.existsSync(path.resolve(basePath, source)));
-      return resolveTestsFileReference(entry, basePath).flatMap((file) => [
+      const standalone = usesStandaloneTestsLoader(
+        renderEnvOnlyInObject(entry),
+        basePath,
+        !Array.isArray(tests),
+      );
+      return resolveTestsFileReference(
+        entry,
+        basePath,
+        standalone ? 'standalone' : 'tests',
+      ).flatMap((file) => [
         file,
-        ...collectNestedFileReferences(
-          file,
-          basePath,
-          useSourceDirectory ? path.dirname(file) : basePath,
-        ),
+        ...collectNestedFileReferences(file, basePath, standalone ? basePath : path.dirname(file)),
       ]);
     }
     if (!entry || typeof entry !== 'object') {
@@ -1105,7 +1123,7 @@ export function resolveTestsWatchPaths(
     }
     if ('path' in entry && typeof entry.path === 'string') {
       return [
-        ...resolveTestsFileReference(entry.path, basePath),
+        ...resolveTestsFileReference(entry.path, basePath, 'standalone'),
         ...collectConfigFileReferences((entry as { config?: unknown }).config, basePath),
       ];
     }
@@ -1116,7 +1134,7 @@ export function resolveTestsWatchPaths(
       if (typeof entry.vars === 'string' || Array.isArray(entry.vars)) {
         const references = Array.isArray(entry.vars) ? entry.vars : [entry.vars];
         return references.flatMap((value) =>
-          typeof value === 'string' ? resolveTestsFileReference(value, basePath) : [],
+          typeof value === 'string' ? resolveTestsFileReference(value, basePath, 'vars') : [],
         );
       }
       // A mapping: only file:// values are file references, the rest are literal vars.
