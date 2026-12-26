@@ -262,7 +262,7 @@ For a viewer on your own machine, run `PROMPTFOO_VIEWER_LOOPBACK=true PROMPTFOO_
 
 Strict mode checks the Origin header on HTTP reads, preflights, writes, Socket.IO polling, and WebSocket upgrades. It accepts HTTP requests between known localhost aliases on the viewer's listening port. For other hostnames, HTTPS, remapped ports, or a separate frontend, set `PROMPTFOO_CSRF_ALLOWED_ORIGINS` to the exact browser origin, such as `https://viewer.example.com`, before enabling strict mode. Use comma-separated origins without paths or trailing slashes.
 
-Requests without an Origin header still work for scripts and SDKs. Keep authentication and host validation at the proxy for shared deployments.
+For requests without an Origin header, strict mode requires a local Host on the listening port or the host and port of a listed origin. If a proxy rewrites Host, preserve the public Host or include the internal origin. When either viewer setting is enabled, setup and report commands only reuse a viewer with matching settings. Restart it or select another port if the settings differ. Keep authentication and host validation at the proxy for shared deployments.
 
 ## `promptfoo share [id]` {#promptfoo-share-evalid}
 
