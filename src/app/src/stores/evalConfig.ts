@@ -77,9 +77,11 @@ const NON_SECRET_CREDENTIAL_NAME_PATTERNS = [
   /(?:^|_)api_key_envar$/,
   /(?:^|_)api_key_required$/,
   /(?:^|_)azure_token_scope$/,
+  /^(?:budget|min_new|truncate_input)_tokens$/,
   /(?:^|_)langfuse_public_key$/,
   /(?:^|_)key_alias$/,
   /(?:^|_)key_filename$/,
+  /(?:^|_)key_input_type$/,
   /(?:^|_)key_name$/,
   /(?:^|_)key_path$/,
   /(?:^|_)max(?:_[a-z0-9]+)*_tokens?(?:_[a-z0-9]+)*$/,
@@ -549,7 +551,11 @@ const walkValue = (
       parentKey === undefined ? undefined : normalizeCredentialName(parentKey);
     const isHttpBody = inHttpBody || normalizedParent === 'body';
 
-    if (normalizedParent !== undefined && OPAQUE_PROVIDER_CONFIG_KEYS.has(normalizedParent)) {
+    if (
+      !isHttpBody &&
+      normalizedParent !== undefined &&
+      OPAQUE_PROVIDER_CONFIG_KEYS.has(normalizedParent)
+    ) {
       if (normalizedParent === 'tools') {
         return Array.isArray(value)
           ? value.map((tool) => omitOpaqueToolCredentials(tool, templatePaths))
@@ -1303,7 +1309,9 @@ const buildSanitizedConfig = (config: Partial<UnifiedConfig>): Partial<UnifiedCo
 // Fail closed: if redaction throws (e.g. on a pathological config) we must
 // never let zustand persist the raw state instead. Returning the defaults
 // loses unsaved UI work but never leaks credentials.
-const omitPersistedSensitiveValues = (config: Partial<UnifiedConfig>): Partial<UnifiedConfig> => {
+export const omitPersistedSensitiveValues = (
+  config: Partial<UnifiedConfig>,
+): Partial<UnifiedConfig> => {
   try {
     return buildSanitizedConfig(config);
   } catch (err) {

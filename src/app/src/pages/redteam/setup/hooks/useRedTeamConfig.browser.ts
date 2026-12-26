@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import configUrl from './useRedTeamConfig.ts?url';
 import validationUrl from './useRedTeamTargetConfigValidation.ts?url';
 
@@ -121,6 +122,153 @@ async function receiveCorrection(tab: Tab, delivery: Delivery, update: () => str
   }
 }
 
+it('requires each missing override even when the provider also has its own key or template', async () => {
+  const tab = await openTab();
+  const target = {
+    id: 'openai:chat:gateway',
+    config: { apiBaseUrl: 'https://gateway.example.test/v1', apiKey: '{{ env.OPTIONAL }}' },
+    env: { OPENAI_API_KEY: 'target-secret' },
+  };
+  const provider = {
+    id: 'portkey:example',
+    config: {
+      apiKey: '{{ env.UPSTREAM }}',
+      headers: { 'X-Api-Key': 'Bearer {{ env["CUSTOM"] | trim }}' },
+      apiKeyEnvar: 'OVERRIDE',
+    },
+    env: {
+      PORTKEY_API_KEY: 'gateway-secret',
+      OVERRIDE: 'provider-secret',
+      CUSTOM: 'header-secret',
+    },
+  };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(tab.config().config).toMatchObject({ target, provider });
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('-secret');
+
+  await reload(tab);
+  const marker = '[Re-enter credential]';
+  const saved = structuredClone(tab.config().config);
+  expect(saved).toMatchObject({
+    target: { ...target, env: { OPENAI_API_KEY: marker } },
+    provider: { ...provider, env: { PORTKEY_API_KEY: marker, OVERRIDE: marker, CUSTOM: marker } },
+  });
+  expect(getDraftCredentialError({ ...saved, provider })).toMatch(/Load Config/);
+  expect(getDraftCredentialError({ ...saved, target })).toMatch(/Load Config/);
+  expect(getDraftCredentialError({ ...saved, target, provider })).toBeNull();
+});
+
+it('migrates HTTP bodies and prompt overrides without losing the credential requirement', async () => {
+  const tab = await openTab();
+  const config = {
+    ...tab.config().config,
+    target: { id: 'http', config: { body: { tools: [{ apiKey: 'body-secret' }] } } },
+    prompts: [
+      { raw: '{{prompt}}', label: 'Chat', config: { headers: { Authorization: 'prompt-secret' } } },
+    ],
+  };
+  localStorage.setItem('redTeamConfig', JSON.stringify({ state: { config }, version: 1 }));
+  await reload(tab);
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('-secret');
+  const saved = tab.config().config;
+  expect(getDraftCredentialError(saved)).toMatch(/target credential/);
+  expect(getDraftCredentialError({ prompts: saved.prompts })).toMatch(/Load Config/);
+  expect(saved.prompts).toEqual([
+    {
+      raw: '{{prompt}}',
+      label: 'Chat',
+      config: { headers: { Authorization: '[Re-enter credential]' } },
+    },
+  ]);
+});
+
+it('blocks a restored grading provider until a fresh configuration is loaded', async () => {
+  const tab = await openTab();
+  const grader = (apiKey: string) => ({
+    id: 'openai:chat:grader',
+    config: { apiBaseUrl: 'https://gateway.example.test/v1', apiKey },
+  });
+  const loadGrader = (apiKey: string) =>
+    tab.config().setFullConfig(
+      tab.structuredClone({
+        ...tab.config().config,
+        defaultTest: { options: { provider: grader(apiKey) } },
+      }),
+    );
+  loadGrader('grading-secret');
+  expect(getDraftCredentialError(tab.config().config)).toBeNull();
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('grading-secret');
+  await reload(tab);
+  expect(getDraftCredentialError(tab.config().config)).toMatch(/Load Config/);
+  expect(tab.config().config.defaultTest?.options?.provider).toEqual(
+    grader('[Re-enter credential]'),
+  );
+
+  loadGrader('{{ env.GRADING_KEY }}');
+  await reload(tab);
+  expect(tab.config().config.defaultTest?.options?.provider).toEqual(
+    grader('{{ env.GRADING_KEY }}'),
+  );
+  expect(getDraftCredentialError(tab.config().config)).toBeNull();
+});
+
+it('protects credentials for nested Codex endpoints on reload', async () => {
+  const tab = await openTab();
+  const id = 'openai:codex-sdk';
+  const cli_config = { openai_base_url: 'https://gateway.example.test/v1' };
+  const target = { id, config: { cli_config, apiKey: 'target-secret' } };
+  const provider = {
+    id,
+    config: { cli_config, cli_env: { OPENAI_API_KEY: 'generator-secret' } },
+  };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+  await reload(tab);
+  const marker = '[Re-enter credential]';
+  const restored = structuredClone(tab.config().config);
+  expect(restored).toMatchObject({
+    target: { config: { cli_config, apiKey: marker } },
+    provider: { config: { cli_config, cli_env: { OPENAI_API_KEY: marker } } },
+  });
+  expect(getDraftCredentialError({ ...restored, target })).toMatch(/test generation credential/);
+});
+
+it('requires a Portkey gateway key after reload even with an upstream key', async () => {
+  const tab = await openTab();
+  const id = 'portkey:example';
+  const portkeyApiBaseUrl = 'https://gateway.example.test/v1';
+  const apiKey = '{{ env.UPSTREAM_KEY }}';
+  const target = { id, config: { portkeyApiBaseUrl, apiKey, portkeyApiKey: 'target-secret' } };
+  const provider = {
+    id,
+    config: { apiKey, headers: { 'x-portkey-api-key': 'generator-secret' } },
+    env: { PORTKEY_API_BASE_URL: portkeyApiBaseUrl },
+  };
+  tab.config().setFullConfig(tab.structuredClone({ ...tab.config().config, target, provider }));
+  expect(tab.config().config).toMatchObject({ target, provider });
+  expect(localStorage.getItem('redTeamConfig')).not.toMatch(/target-secret|generator-secret/);
+
+  await reload(tab);
+  const restored = structuredClone(tab.config().config);
+  expect(restored).toMatchObject({
+    target: { config: { apiKey, portkeyApiKey: '[Re-enter credential]' } },
+    provider: { config: { apiKey, headers: { 'x-portkey-api-key': '[Re-enter credential]' } } },
+  });
+  expect(getDraftCredentialError(restored)).toMatch(/target credential/);
+  const reference = {
+    id,
+    config: { portkeyApiBaseUrl, apiKey, portkeyApiKey: '{{ env.GATEWAY_KEY }}' },
+  };
+  tab.config().updateConfig('target', tab.structuredClone(reference));
+  expect(getDraftCredentialError(structuredClone(tab.config().config))).toMatch(
+    /test generation credential/,
+  );
+  tab.config().updateConfig('provider', tab.structuredClone(reference));
+  await reload(tab);
+  expect(tab.config().config).toMatchObject({ target: reference, provider: reference });
+  expect(getDraftCredentialError(structuredClone(tab.config().config))).toBeNull();
+});
+
 it('reconciles a corrected target by broadcast under storage pressure without sharing its credentials', async () => {
   const first = await openTab('broadcast');
   replace(first, 'danger-full-access');
@@ -141,8 +289,10 @@ it('reconciles a corrected target by broadcast under storage pressure without sh
   expect(error(first)).toBeNull();
   expect(first.config().config).toMatchObject({
     description: 'read-only target',
-    target: { config: { sandbox_mode: 'read-only', apiKey: 'read-only-secret' } },
+    target: { config: { sandbox_mode: 'read-only' } },
   });
+  expect(first.config().config.target.config.apiKey).toBe('[Re-enter credential]');
+  expect(localStorage.getItem('redTeamConfig')).not.toContain('read-only-secret');
 });
 
 it.each(['storage', 'broadcast'] as const)(

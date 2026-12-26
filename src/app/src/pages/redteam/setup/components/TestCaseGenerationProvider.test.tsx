@@ -135,6 +135,16 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it.each(['target', 'provider'])(
+    'blocks a preview with a redacted %s credential',
+    async (field) => {
+      const restored = { id: 'cloudera:example', config: { apiKey: '[Re-enter credential]' } };
+      await preview({ target, [field]: restored }, { strategy });
+      expect(screen.getByText(/Re-enter .* credential/)).toBeVisible();
+      expect(getCallApiMock()).not.toHaveBeenCalled();
+    },
+  );
+
   it('sends the plugin overrides and cancels generation on unmount', async () => {
     const pluginConfig = {
       policy: 'Do not disclose account balances',

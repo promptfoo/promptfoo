@@ -19,6 +19,7 @@ import {
 } from '@promptfoo/redteam/constants';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
 import { type Config } from '../types';
+import { getDraftCredentialError } from '../utils/wizardDraft';
 import { normalizeLocalProviders } from './Targets/helpers';
 import { TestCaseDialog } from './TestCaseDialog';
 import type { ConversationMessage } from '@promptfoo/redteam/types';
@@ -205,7 +206,11 @@ export const TestCaseGenerationProvider: React.FC<{
 
   const { recordEvent } = useTelemetry();
   const toast = useToast();
-  const { targetConfigError } = useRedTeamTargetConfigValidation();
+  const credentialError = getDraftCredentialError(redTeamConfig);
+  const getPreviewError = useCallback(
+    () => useRedTeamTargetConfigValidation.getState().targetConfigError ?? credentialError,
+    [credentialError],
+  );
 
   // ===================================================================
   // State
@@ -273,8 +278,7 @@ export const TestCaseGenerationProvider: React.FC<{
         return;
       }
 
-      const currentTargetConfigError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError;
+      const currentTargetConfigError = getPreviewError();
       if (currentTargetConfigError) {
         toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
         setIsGenerating(false);
@@ -351,6 +355,7 @@ export const TestCaseGenerationProvider: React.FC<{
       plugin,
       strategy,
       redTeamConfig,
+      getPreviewError,
       recordEvent,
       toast,
       generatedTestCases,
@@ -372,8 +377,7 @@ export const TestCaseGenerationProvider: React.FC<{
         return;
       }
 
-      const currentTargetConfigError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError;
+      const currentTargetConfigError = getPreviewError();
       if (currentTargetConfigError) {
         toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
         setIsGenerating(false);
@@ -428,7 +432,7 @@ export const TestCaseGenerationProvider: React.FC<{
         setIsRunningTest(false);
       }
     },
-    [generatedTestCases, redTeamConfig, toast],
+    [generatedTestCases, redTeamConfig, getPreviewError, toast],
   );
 
   const resetState = useCallback(() => {
@@ -461,6 +465,10 @@ export const TestCaseGenerationProvider: React.FC<{
       abortController: AbortController,
       count: number = BATCH_SIZE,
     ): Promise<GeneratedTestCase[] | null> => {
+      const error = getPreviewError();
+      if (error) {
+        throw new Error(error);
+      }
       try {
         recordEvent('feature_used', {
           feature: 'redteam_generate_test_case_batch',
@@ -512,6 +520,7 @@ export const TestCaseGenerationProvider: React.FC<{
       redTeamConfig.applicationDefinition?.purpose,
       redTeamConfig.language,
       redTeamConfig.provider,
+      getPreviewError,
       recordEvent,
     ],
   );
@@ -566,6 +575,7 @@ export const TestCaseGenerationProvider: React.FC<{
       testExecutionAbortController.current?.abort();
       resetState();
 
+      const targetConfigError = getPreviewError();
       if (targetConfigError) {
         toast.showToast(targetConfigError, 'error', ERROR_MSG_DURATION);
         onError?.(new Error(targetConfigError));
@@ -605,7 +615,7 @@ export const TestCaseGenerationProvider: React.FC<{
       // Open dialog to show test case generation results
       setIsDialogOpen(true);
     },
-    [shouldEvaluateAgainstTarget, resetState, targetConfigError, toast],
+    [shouldEvaluateAgainstTarget, resetState, getPreviewError, toast],
   );
 
   const handleCloseDialog = useCallback(() => {
@@ -682,8 +692,7 @@ export const TestCaseGenerationProvider: React.FC<{
 
   const handleContinue = useCallback(
     (additionalTurns: number) => {
-      const currentTargetConfigError =
-        useRedTeamTargetConfigValidation.getState().targetConfigError;
+      const currentTargetConfigError = getPreviewError();
       if (currentTargetConfigError) {
         toast.showToast(currentTargetConfigError, 'error', ERROR_MSG_DURATION);
         onErrorRef.current?.(new Error(currentTargetConfigError));
@@ -694,7 +703,7 @@ export const TestCaseGenerationProvider: React.FC<{
       setCurrentTurn((prev) => prev + 1);
       setIsGenerating(true);
     },
-    [toast],
+    [getPreviewError, toast],
   );
 
   // ===================================================================
