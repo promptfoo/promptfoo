@@ -1,5 +1,6 @@
 import { MockAgent } from 'undici';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cloudConfig } from '../../../src/globalConfig/cloud';
 import { XAIVideoProvider } from '../../../src/providers/xai/video';
 import { resetMediaStorage } from '../../../src/storage';
 import * as config from '../../../src/util/config/manage';
@@ -71,6 +72,9 @@ function reply(origin: string, step: number, location?: string, status = locatio
 it.each([api, cdn])(
   'keeps credentials off external hops and any return from %s',
   async (origin) => {
+    // A download URL can point at a host with saved Promptfoo Cloud credentials.
+    vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue(cdn);
+    vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('test-cloud-key');
     reply(origin, 0, cdn + '/1');
     reply(cdn, 1, api + '/2');
     reply(api, 2);

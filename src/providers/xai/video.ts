@@ -660,6 +660,7 @@ export class XAIVideoProvider implements ApiProvider {
       authenticated &&= current.origin === apiOrigin;
       const controller = new AbortController();
       const response = await fetchWithProxy(current.href, {
+        skipCloudAuthInjection: true,
         signal: controller.signal,
         method: 'GET',
         ...(authenticated ? { headers: this.getAuthHeaders() } : {}),
