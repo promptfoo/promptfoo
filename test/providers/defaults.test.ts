@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ import { AzureResponsesProvider } from '../../src/providers/azure/responses';
 import {
   getDefaultProviders,
   getDefaultWebSearchProvider,
+  inspectDefaultProviders,
   setDefaultCompletionProviders,
   setDefaultEmbeddingProviders,
 } from '../../src/providers/defaults';
@@ -19,6 +21,7 @@ import { hasGoogleDefaultCredentials } from '../../src/providers/google/util';
 import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import {
   clearCodexDefaultProvidersForTesting,
+  getCodexDefaultProviders,
   hasCodexDefaultCredentials,
 } from '../../src/providers/openai/codexDefaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
@@ -286,6 +289,36 @@ it.each(['process', 'scoped'] as const)(
     ).toBe(moderation);
   },
 );
+
+it('inspects Codex assignments without creating a workspace or registering SDK clients', async () => {
+  codex.mockReturnValue(true);
+  const mkdir = vi.spyOn(fs, 'mkdtempSync');
+  try {
+    const p = await inspectDefaultProviders();
+    for (const role of [...roles, 'llmRubricProvider', 'webSearchProvider'] as const) {
+      expect(p[role]?.id()).toBe('openai:codex-sdk');
+    }
+    expect(p.embeddingProvider.id()).toBe(embedding);
+    expect(getCodexDefaultProviders).not.toHaveBeenCalled();
+    expect(mkdir).not.toHaveBeenCalled();
+  } finally {
+    mkdir.mockRestore();
+  }
+});
+
+it('inspects the effective search and embedding defaults with a single ADC lookup', async () => {
+  const p = await inspectDefaultProviders({ MISTRAL_API_KEY: 'text', XAI_API_KEY: 'search' });
+  expect(p.gradingProvider.id()).toMatch(/^mistral:/);
+  expect(p.embeddingProvider.id()).toBe('mistral:embedding:mistral-embed');
+  expect(p.webSearchProvider?.id()).toBe('xai:responses:grok-4.3');
+  expect(adc).toHaveBeenCalledTimes(1);
+});
+
+it('omits the unconfigured search slot even when grading falls back to OpenAI', async () => {
+  const p = await inspectDefaultProviders();
+  expect(p.gradingProvider.id()).toMatch(/^openai:/);
+  expect(p.webSearchProvider).toBeUndefined();
+});
 
 it('selects Codex with live search when other API credentials are missing or masked', async () => {
   const masks = {
