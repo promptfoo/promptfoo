@@ -7,11 +7,16 @@ This example demonstrates how to use ElevenLabs STT provider for audio transcrip
 ```bash
 npx promptfoo@latest init --example provider-elevenlabs/stt
 cd provider-elevenlabs/stt
+```
+
+Check the recordings in `audio/` before running the eval. If your CLI downloaded them as text, replace them with the [original recordings](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-elevenlabs/stt/audio).
+
+```bash
 export ELEVENLABS_API_KEY=your_api_key_here
 npx promptfoo@latest eval
 ```
 
-The bundled `audio-path.mjs` variable transform resolves relative `vars.audioFile` paths from this example directory before prompt rendering, so the config also works when invoked from the repository root. Absolute paths remain unchanged. Config-level `audioFile` paths resolve relative to the config directory when available, and otherwise to the working directory.
+The bundled `audio-path.mjs` variable transform resolves relative `vars.audioFile` paths from this example directory before prompt rendering, so the config also works when invoked from the repository root. Omit the transform when using paths that traverse symbolic links. Config-level `audioFile` paths resolve relative to the config directory when available, and otherwise to the working directory.
 
 ## Features
 
@@ -349,7 +354,7 @@ ELEVENLABS_API_KEY=your_key promptfoo eval
 Error: Failed to read audio file: ENOENT: no such file or directory
 ```
 
-**Solution**: Use an absolute path or a path relative to the directory where you run promptfoo:
+Use an absolute path or a path relative to the directory containing the config file.
 
 ```yaml
 providers:
