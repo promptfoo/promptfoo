@@ -516,6 +516,14 @@ describe('Bedrock Responses billing', () => {
     },
   );
 
+  it('requires an explicit price outside the published Mantle regions', async () => {
+    const provider = createProvider('xai.grok-4.6', {
+      config: { ...proxy, region: 'us-gov-west-1' },
+    });
+    expect((await provider.callApi('hello')).cost).toBeUndefined();
+    expect((await provider.callApi('hello', prompt({ cost: 0 }))).cost).toBe(0);
+  });
+
   it.each(['batch', 'fast', 'reserved'])(
     'leaves Grok cost unset for an unpriced %s tier',
     async (service_tier) => {

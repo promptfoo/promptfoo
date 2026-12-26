@@ -641,7 +641,7 @@ export function calculateBedrockCost(
     }
     return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
   }
-  function grokProfileCost(): number | undefined {
+  if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
     // Grok 4.6 has verified non-default tiers on its HTTP APIs only.
     if (
       cacheWriteTokens > 0 ||
@@ -675,9 +675,6 @@ export function calculateBedrockCost(
   }
   if (/(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.test(normalizedModelId)) {
     return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });
-  }
-  if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
-    return grokProfileCost();
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {
