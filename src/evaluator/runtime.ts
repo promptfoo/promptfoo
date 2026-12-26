@@ -58,8 +58,10 @@ export interface EvaluationStore<
   readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>>;
   /** Persisted stores can avoid reading full outputs to identify retry candidates. */
   readErrorIndexRows?(): Promise<
-    (Pick<EvaluateResult, 'id' | 'testIdx' | 'promptIdx'> &
-      Partial<Pick<EvaluateResult, 'testCase'>>)[]
+    (Pick<EvaluateResult, 'id' | 'testIdx' | 'promptIdx'> & {
+      testCase?: EvaluateResult['testCase'];
+      error?: string | null;
+    })[]
   >;
   readFailedResultsByTestIdx(testIdx: number): Promise<TResult[]>;
   readResults(): Promise<Array<TResult | EvaluateResult>>;

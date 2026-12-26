@@ -92,6 +92,7 @@ async function seed(
   testIdx = 0,
   promptIdx = 0,
   input: AtomicTestCase = testCase,
+  error?: string,
 ) {
   const row = await EvalResult.createFromEvaluateResult(
     record.id,
@@ -111,6 +112,7 @@ async function seed(
       cost: 0.25,
       score: reason === NONE ? 1 : 0,
       failureReason: reason,
+      error,
       response: { output: 'old output' },
     }),
   );
@@ -491,6 +493,41 @@ it.each(['llm-rubric', 'agent-rubric'] as const)(
     expect(target).toHaveBeenCalledOnce();
   },
 );
+
+const legacyTimeout = 'Evaluation timed out after 20ms: aborted';
+
+it.each([{ defaultTest: { provider: 'echo' } }, { tests: [{ ...testCase, provider: 'echo' }] }])(
+  'restores a provider omitted by an old evaluator timeout (%j)',
+  async (config) => {
+    const record = await create(config);
+    await seed(record, ERROR, 0, 0, testCase, legacyTimeout);
+    await retryCommand(record.id, flags);
+    expect(await record.getResults()).toMatchObject([
+      { success: true, testCase: { provider: { id: 'echo' } } },
+    ]);
+  },
+);
+
+it.each([
+  [legacyTimeout, { vars: { name: 'Changed' } }],
+  [legacyTimeout, { ...testCase, provider: 'other' }],
+  ['Provider request timed out', testCase],
+] as const)('preserves a mismatched timeout row (%s, %j)', async (error, input) => {
+  const record = await create({ defaultTest: { provider: 'echo' } });
+  const id = await seed(record, ERROR, 0, 0, input, error);
+  await expect(retryCommand(record.id, flags)).rejects.toThrow('differs from the recorded ERROR');
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('rejects a provider introduced by an override after a timeout', async () => {
+  const record = await create();
+  const id = await seed(record, ERROR, 0, 0, testCase, legacyTimeout);
+  const config = override({ providers: ['echo'], defaultTest: { provider: 'echo' } });
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+    'differs from the recorded ERROR',
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
 
 it('retains the per-test provider on a timed-out retry so it can be retried again', async () => {
   const record = await create({ basePath: directory, tests: [{ ...testCase, provider: 'echo' }] });

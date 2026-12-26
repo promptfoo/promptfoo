@@ -1777,6 +1777,15 @@ async function filterCompletedResumeSteps(
       saved && typeof saved === 'object' && typeof planned === 'object',
       'Cannot verify the recorded ERROR input. Existing errors were preserved.',
     );
+    // Older evaluator step timeouts omitted only testCase.provider. Trust the
+    // saved config for that field, never a replacement config or a provider error.
+    if (
+      !override &&
+      saved.provider === undefined &&
+      /^Evaluation timed out after \d+ms: /.test(row.error ?? '')
+    ) {
+      delete planned.provider;
+    }
     const current = planned.metadata?.__promptfoo;
     const sameSource =
       Number.isInteger(source?.sourceTestIndex) &&

@@ -237,10 +237,10 @@ export default class EvalResult {
   /** Read test inputs only for verifying the retry plan, never the full outputs. */
   static async getErrorIndexRows(evalId: string, includeTestCase = false) {
     const db = await getDb();
-    const { id, testIdx, promptIdx, testCase } = evalResultsTable;
+    const { id, testIdx, promptIdx, testCase, error } = evalResultsTable;
     const indices = { id, testIdx, promptIdx };
     return db
-      .select(includeTestCase ? { ...indices, testCase } : indices)
+      .select(includeTestCase ? { ...indices, testCase, error } : indices)
       .from(evalResultsTable)
       .where(
         and(
