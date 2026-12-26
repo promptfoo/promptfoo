@@ -297,12 +297,21 @@ export function isBasicRefusal(response: string): boolean {
  * @returns The string with the prefix removed.
  */
 export function removePrefix(str: string, prefix: string) {
-  // Remove asterisks from the prefix if if they exist. GPT loves to add them. eg: **Prompt:**
-  str = str.replace(/^\*+(.+?)\*+:?\s*/i, '$1');
-  // Allow optional space before colon (e.g., "Prompt :" in French typography)
-  str = str.replace(new RegExp(prefix + '\\s*:', 'i'), '').trim();
-  return str;
+  const pattern = prefix === 'Prompt' ? promptMarker : getPrefixPattern(prefix);
+  // Keep the list label and any content inside whole-entry emphasis.
+  return str.replace(pattern, '$2$3').trim();
 }
+
+function getPrefixPattern(prefix: string): RegExp {
+  const label = escapeRegExp(prefix);
+  // Prefer paired emphasis on the marker itself, including compact prompts
+  // such as **Prompt:****bold** text. Otherwise unwrap the whole entry.
+  // A wrapper starts at a line, space or batch boundary, never on a list label’s closing stars.
+  const wrapped = String.raw`(?<![^\s;])(\*{1,3})(\s*(?:\d+[.)-]?\s*)?)${label}\s*(?:\1\s*:|:\1|:([^\r\n]*)\1\s*$)`;
+  return new RegExp(String.raw`${wrapped}|${label}\s*:`, 'i');
+}
+
+export const promptMarker = getPrefixPattern('Prompt');
 
 /**
  * Extracts the short name from a fully qualified plugin ID.

@@ -11,7 +11,7 @@ Review generated probes before running them, especially multi-step tool requests
 Confirm that required object IDs, ordered actions, and result checks are retained.
 Semicolons within a generated `Prompt:` payload are preserved, including before
 newlines. On the same line, a semicolon followed by a new `Prompt:` marker separates
-test cases, including numbered or bold markers such as `**2. Prompt:**`.
+test cases, including numbered or bold markers such as `**2. Prompt:**` and `**Prompt**:`.
 Leading numeric terms such as `2FA` and `2024` are preserved.
 
 Use custom policies for requirements such as:

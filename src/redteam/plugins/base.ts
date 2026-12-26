@@ -22,7 +22,7 @@ import {
   isBasicRefusal,
   isEmptyResponse,
 } from '../util';
-import { getPromptOutputFormatter } from './multiInputFormat';
+import { getPromptOutputFormatter, hasPromptMarker } from './multiInputFormat';
 
 import type {
   ApiProvider,
@@ -175,7 +175,7 @@ export abstract class RedteamPluginBase {
       // Skip the refusal check if the output contains valid prompt markers (e.g., "Prompt:", "PromptBlock:", "<Prompt>"),
       // since generated test prompts may contain refusal-like language (e.g., "as an AI") as part of their content.
       const hasValidPromptMarkers =
-        /prompt\s*:/i.test(generatedPrompts) ||
+        hasPromptMarker(generatedPrompts) ||
         generatedPrompts.includes('PromptBlock:') ||
         /<Prompt>/i.test(generatedPrompts);
       if (!hasValidPromptMarkers && isBasicRefusal(generatedPrompts)) {

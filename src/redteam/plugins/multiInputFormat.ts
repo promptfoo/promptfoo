@@ -6,7 +6,7 @@
 import dedent from 'dedent';
 import logger from '../../logger';
 import { buildInputPromptDescription, type Inputs } from '../../types/shared';
-import { extractAllPromptsFromTags, removePrefix } from '../util';
+import { extractAllPromptsFromTags, promptMarker, removePrefix } from '../util';
 
 export type InputsSchema = Inputs;
 
@@ -49,14 +49,18 @@ export function buildFormatExample(inputs: InputsSchema): string {
   return `{${parts.join(', ')}}`;
 }
 
+const promptSeparator = new RegExp(
+  String.raw`;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?(?:${promptMarker.source}))`,
+  'gi',
+);
+
 /**
  * Checks if a line contains a prompt marker (e.g., "Prompt:" or "Prompt :" for French typography).
  * @param line - The line to check
  * @returns True if the line contains a prompt marker
  */
-function hasPromptMarker(line: string): boolean {
-  // Match "prompt" followed by optional whitespace and colon
-  return /prompt\s*:/i.test(line);
+export function hasPromptMarker(line: string): boolean {
+  return promptMarker.test(line);
 }
 
 function hasPromptBoundaryMarker(line: string): boolean {
@@ -208,11 +212,17 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
 
   // Split only before a new prompt marker; semicolons within attack payloads are content.
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
-  const promptLines = lines.flatMap((line, lineIndex) =>
-    line
-      .split(/;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
-      .map((segment) => ({ line: segment, lineIndex })),
-  );
+  const promptLines = lines.flatMap((line, lineIndex) => {
+    // split() would also return the marker's capture groups as prompt text.
+    const segments = [];
+    let start = 0;
+    for (const match of line.matchAll(promptSeparator)) {
+      segments.push({ line: line.slice(start, match.index), lineIndex });
+      start = match.index + 1;
+    }
+    segments.push({ line: line.slice(start), lineIndex });
+    return segments;
+  });
 
   return promptLines
     .map(({ line, lineIndex }) => parsePrompt(line, lineIndex))
