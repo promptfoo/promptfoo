@@ -12,7 +12,7 @@ import {
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
-import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
+import { getEnvBool, getEvalTimeoutMs, getMaxErrors, getMaxEvalTimeMs, isCI } from '../envars';
 import { runExtensionHook } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
@@ -243,12 +243,14 @@ function shouldDeferGradingForTest(test: AtomicTestCase): boolean {
 function logGroupedGradingStatus({
   concurrency,
   hasEvalStepTimeout,
+  hasMaxErrorsLimit,
   runEvalOptions,
   shouldGroupGradingByProvider,
   usesConversationVar,
 }: {
   concurrency: number;
   hasEvalStepTimeout: boolean;
+  hasMaxErrorsLimit: boolean;
   runEvalOptions: RunEvalOptions[];
   shouldGroupGradingByProvider: boolean;
   usesConversationVar: boolean;
@@ -274,6 +276,9 @@ function logGroupedGradingStatus({
   }
   if (usesConversationVar) {
     reasons.push('conversation variables require per-row ordering');
+  }
+  if (hasMaxErrorsLimit) {
+    reasons.push('max-errors requires row-by-row error accounting');
   }
   if (reasons.length > 0) {
     logger.info(
@@ -1909,11 +1914,22 @@ interface GroupedRows {
   rows: EvaluateResult[];
 }
 
+function rowOutcome(row: Pick<EvaluateResult, 'success' | 'failureReason'>) {
+  return row.success
+    ? 'successes'
+    : row.failureReason === ResultFailureReason.ERROR
+      ? 'errors'
+      : 'failures';
+}
+
 interface EvalProcessingContext {
   assertionTypes: Set<string>;
   concurrency: number;
   deferredGradingAbortSignal?: AbortSignal;
   derivedMetrics: PreparedDerivedMetrics;
+  consecutiveErrors: number;
+  maxErrors: number;
+  maxErrorsAbortController?: AbortController;
   numComplete: number;
   options: InternalEvaluateOptions;
   promptEvalCounts: number[];
@@ -2281,14 +2297,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     previous: Pick<TResult, 'success' | 'score' | 'failureReason'>,
     metrics: CompletedPrompt['metrics'] | undefined,
   ) {
-    const outcome = (row: typeof previous) =>
-      row.success
-        ? 'successes'
-        : row.failureReason === ResultFailureReason.ERROR
-          ? 'errors'
-          : 'failures';
-    const before = outcome(previous);
-    const after = outcome(result);
+    const before = rowOutcome(previous);
+    const after = rowOutcome(result);
     if (before !== after) {
       if (this.currentResultKeys.has(getResultIndexKey(result))) {
         this.stats[before]--;
@@ -2309,13 +2319,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
   }
 
-  private trackRowStats(row: EvaluateResult): void {
-    if (row.success) {
-      this.stats.successes++;
-    } else if (row.failureReason === ResultFailureReason.ERROR) {
-      this.stats.errors++;
-    } else {
-      this.stats.failures++;
+  private trackRowStats(row: EvaluateResult, context: EvalProcessingContext): void {
+    const outcome = rowOutcome(row);
+    this.stats[outcome]++;
+
+    // Record only the first streak that stops this evaluation.
+    const controller = context.maxErrorsAbortController;
+    if (controller && !controller.signal.aborted) {
+      context.consecutiveErrors = outcome === 'errors' ? context.consecutiveErrors + 1 : 0;
+      if (context.consecutiveErrors >= context.maxErrors) {
+        logger.error(
+          `Evaluation aborted: ${context.consecutiveErrors} consecutive error(s) reached the --max-errors threshold of ${context.maxErrors}`,
+        );
+        controller.abort();
+      }
     }
 
     if (row.tokenUsage) {
@@ -2516,7 +2533,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     context: EvalProcessingContext,
   ) {
     for (const row of rows) {
-      if (shouldSkipStaleRows?.()) {
+      if (shouldSkipStaleRows?.() || context.maxErrorsAbortController?.signal.aborted) {
         return;
       }
 
@@ -2602,7 +2619,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     for (const varName of Object.keys(row.vars)) {
       context.vars.add(varName);
     }
-    this.trackRowStats(row);
+    this.trackRowStats(row, context);
     trackComparisonRowsForEvalStep(
       evalStep,
       row,
@@ -2692,6 +2709,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       if (!completedWork.deadlineReached) {
         throw error;
       }
+      if (context.maxErrorsAbortController?.signal.aborted) {
+        return;
+      }
       await this.addEvalStepTimeoutResult(
         evalStepWithSignal,
         index,
@@ -2738,7 +2758,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     retainTimedOutWork(timeoutResult, completedWork, preservePayload);
     this.trackFinalJsonlResult(timeoutResult);
     await this.store.appendResult(timeoutResult);
-    this.trackRowStats(timeoutResult);
+    this.trackRowStats(timeoutResult, context);
 
     const { metrics } = context.prompts[evalStep.promptIdx];
     if (metrics) {
@@ -2833,7 +2853,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         throw err;
       }
 
-      if (isEvalTimedOut()) {
+      if (processingContext.maxErrorsAbortController?.signal.aborted) {
+        logger.warn(
+          `Evaluation stopped after ${processingContext.consecutiveErrors} consecutive error(s) (max-errors: ${processingContext.maxErrors})`,
+        );
+      } else if (isEvalTimedOut()) {
         logger.warn(`Evaluation stopped after reaching max duration (${maxEvalTimeMs}ms)`);
       } else if (!processingContext.targetUnavailable) {
         return this.saveInterruptedEval({
@@ -3045,8 +3069,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     prompts: CompletedPrompt[];
   }) {
     let lastPromptsFlush = 0;
+    // Throwing from a new iteration ends forEachOfLimit before active rows
+    // finish persisting. Exhaust the iterator instead and drain those writes.
+    const limitSignal = processingContext.maxErrorsAbortController?.signal;
+    function* pendingSteps() {
+      for (const step of concurrentRunEvalOptions) {
+        if (limitSignal?.aborted) {
+          return;
+        }
+        yield step;
+      }
+    }
     await async.forEachOfLimit(
-      concurrentRunEvalOptions,
+      limitSignal ? pendingSteps() : concurrentRunEvalOptions,
       processingContext.concurrency,
       async (evalStep) => {
         checkAbort();
@@ -3124,6 +3159,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     rowsWithMaxScoreAssertion,
     rowsWithSelectBestAssertion,
     runEvalOptions,
+    skipBecauseMaxErrors,
   }: {
     ciProgressReporter: CIProgressReporter | null;
     isEvalTimedOut: () => boolean;
@@ -3135,7 +3171,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     rowsWithMaxScoreAssertion: Set<number>;
     rowsWithSelectBestAssertion: Set<number>;
     runEvalOptions: RunEvalOptions[];
+    skipBecauseMaxErrors: boolean;
   }) {
+    if (skipBecauseMaxErrors) {
+      return true;
+    }
+
     const compareRowsCount = rowsWithSelectBestAssertion.size + rowsWithMaxScoreAssertion.size;
     updateComparisonReporterTotals({
       ciProgressReporter,
@@ -3896,6 +3937,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const { options } = this;
     let { testSuite } = this;
 
+    const maxErrors = options.maxErrors ?? getMaxErrors();
+    const maxErrorsAbortController = maxErrors > 0 ? new AbortController() : undefined;
+    if (maxErrorsAbortController) {
+      providerAbortSignal = providerAbortSignal
+        ? AbortSignal.any([providerAbortSignal, maxErrorsAbortController.signal])
+        : maxErrorsAbortController.signal;
+    }
+
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
     const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
@@ -3916,7 +3965,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     let ciProgressReporter: CIProgressReporter | null = null;
     let progressBarManager: ProgressBarManager | null = null;
 
-    // Target errors stop the evaluator loop; only caller cancellation and the timeout reach providers.
+    // Target errors stop the evaluator loop; caller cancellation, timeouts and max-errors also reach providers.
     const combinedAbortSignal = providerAbortSignal
       ? AbortSignal.any([providerAbortSignal, targetErrorAbortController.signal])
       : targetErrorAbortController.signal;
@@ -4038,6 +4087,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       concurrency,
       deferredGradingAbortSignal,
       derivedMetrics,
+      consecutiveErrors: 0,
+      maxErrors,
+      maxErrorsAbortController,
       numComplete: 0,
       options,
       promptEvalCounts: createPromptEvalCounts(prompts),
@@ -4111,8 +4163,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
     }
     const hasEvalStepTimeout = (options.timeoutMs || getEvalTimeoutMs()) > 0;
+    const hasMaxErrorsLimit = maxErrors > 0;
     const shouldGroupGradingByProvider =
-      concurrency === 1 && !hasEvalStepTimeout && !usesConversationVar;
+      !hasMaxErrorsLimit && concurrency === 1 && !hasEvalStepTimeout && !usesConversationVar;
 
     // Print info messages before starting progress bar
     if (!this.options.silent) {
@@ -4128,6 +4181,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       logGroupedGradingStatus({
         concurrency,
         hasEvalStepTimeout,
+        hasMaxErrorsLimit,
         runEvalOptions,
         shouldGroupGradingByProvider,
         usesConversationVar,
@@ -4174,6 +4228,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         rowsWithMaxScoreAssertion,
         rowsWithSelectBestAssertion,
         runEvalOptions,
+        skipBecauseMaxErrors: maxErrorsAbortController?.signal.aborted ?? false,
       }))
     ) {
       return this.saveInterruptedEval({
