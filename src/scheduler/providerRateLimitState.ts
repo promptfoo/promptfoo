@@ -422,7 +422,11 @@ export class ProviderRateLimitState extends EventEmitter {
     }
 
     // Update slot queue with new state (remaining counts, limits, reset times)
-    this.slotQueue.updateRateLimitState(parsed, isRateLimited || selectedResetAt !== undefined);
+    this.slotQueue.updateRateLimitState(
+      parsed,
+      isRateLimited || selectedResetAt !== undefined,
+      receivedAt ?? now,
+    );
 
     // Only apply retry-after as a rate limit enforcement when the response is actually
     // rate-limited. This prevents incorrectly blocking the queue if a provider or proxy

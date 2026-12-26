@@ -19,6 +19,7 @@ const DEFAULT_QUEUE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 interface Quota {
+  receivedAt?: number;
   remaining: number | null;
   limit: number | null;
   resetAt: number | null;
@@ -29,9 +30,24 @@ function updateQuota(
   remaining: number | undefined,
   limit: number | undefined,
   resetAt: number | undefined,
-  genericReset: number | undefined,
-  isRateLimited: boolean,
+  {
+    genericReset,
+    isRateLimited,
+    receivedAt,
+  }: {
+    genericReset?: number;
+    isRateLimited: boolean;
+    receivedAt: number;
+  },
 ) {
+  // A slow response may finish after a newer response for this budget.
+  // An observation about the other budget does not supersede this one.
+  if (quota.receivedAt !== undefined && receivedAt < quota.receivedAt) {
+    return;
+  }
+  if (remaining !== undefined || resetAt !== undefined) {
+    quota.receivedAt = receivedAt;
+  }
   // A generic clock attached to a balance belongs to that budget.
   const deadline = resetAt ?? (remaining === undefined ? undefined : genericReset);
   if (deadline !== undefined) {
@@ -78,6 +94,7 @@ export class SlotQueue {
 
   // Rate limit state
   private resetAt: number | null = null;
+  private resetReceivedAt?: number;
   private rateLimitedUntil: number | null = null;
   private readonly requests: Quota = { remaining: null, limit: null, resetAt: null };
   private readonly tokens: Quota = { remaining: null, limit: null, resetAt: null };
@@ -171,30 +188,37 @@ export class SlotQueue {
   /**
    * Update rate limit state from parsed headers.
    */
-  updateRateLimitState(parsed: ParsedRateLimitHeaders, isRateLimited = false): void {
+  updateRateLimitState(
+    parsed: ParsedRateLimitHeaders,
+    isRateLimited = false,
+    receivedAt = Date.now(),
+  ): void {
     const genericReset =
       parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined
         ? parsed.resetAt
         : undefined;
+    const observation = { genericReset, isRateLimited, receivedAt };
     updateQuota(
       this.requests,
       parsed.remainingRequests,
       parsed.limitRequests,
       parsed.resetAtRequests,
-      genericReset,
-      isRateLimited,
+      observation,
     );
     updateQuota(
       this.tokens,
       parsed.remainingTokens,
       parsed.limitTokens,
       parsed.resetAtTokens,
-      genericReset,
-      isRateLimited,
+      observation,
     );
     // A reset already assigned to a balance must expire with that budget.
     // Only a standalone reset can back a later, otherwise unqualified 429.
-    if (parsed.resetAt !== undefined) {
+    if (
+      parsed.resetAt !== undefined &&
+      (this.resetReceivedAt === undefined || receivedAt >= this.resetReceivedAt)
+    ) {
+      this.resetReceivedAt = receivedAt;
       this.resetAt =
         parsed.remainingRequests === undefined && parsed.remainingTokens === undefined
           ? (genericReset ?? null)
