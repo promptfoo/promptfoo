@@ -1,4 +1,6 @@
+import { Command } from 'commander';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { feedbackCommand } from '../src/commands/feedback';
 import { gatherFeedback } from '../src/feedback';
 import { setUserEmail } from '../src/globalConfig/accounts';
 import { writeGlobalConfig } from '../src/globalConfig/globalConfig';
@@ -70,4 +72,14 @@ it('reports rejected and unreachable submissions without a success notice', asyn
   await gatherFeedback('second');
   expect(messages.join()).toContain('Network error');
   expect(messages.join()).not.toContain('Feedback sent');
+});
+
+it('reports prompt failure before the feedback command finishes without sending', async () => {
+  const program = new Command();
+  feedbackCommand(program);
+  program.hook('postAction', () => {
+    expect(messages.join()).toContain('Error gathering feedback');
+  });
+  await program.parseAsync(['feedback'], { from: 'user' });
+  expect(sent()).toEqual([]);
 });
