@@ -247,6 +247,17 @@ describe('Azure realtime connections', () => {
     expect(rotated.readyState).not.toBe(Socket.OPEN);
   });
 
+  it('clears prior tool settings on the same connection', async () => {
+    const p = provider();
+    const tools = [{ type: 'function', name: 'lookup' }];
+    const { ws } = await turn(p, context('one', 'chat', { tools, tool_choice: 'required' }));
+    expect((await turn(p, session)).ws).toBe(ws);
+    expect(ws.events('session.update')).toMatchObject([
+      { session: { tools, tool_choice: 'required' } },
+      { session: { tools: [], tool_choice: 'auto' } },
+    ]);
+  });
+
   it('waits for an active turn before changing its instructions or credentials', async () => {
     const p = provider();
     const submit = (instructions: string, apiKey?: string) =>

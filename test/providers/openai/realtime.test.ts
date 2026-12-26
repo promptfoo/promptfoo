@@ -327,6 +327,7 @@ describe('Realtime session and response payloads', () => {
     ['direct', 'failed', { error: { message: 'The model failed.' } }, 'The model failed.'],
     ['client-secret', 'cancelled', { reason: 'client_cancelled' }, 'client_cancelled'],
     ['persistent', 'incomplete', { reason: 'max_output_tokens' }, 'max_output_tokens'],
+    ['persistent', 'in_progress', { reason: 'unfinished' }, 'unfinished'],
   ] as const)(
     'reports %s turn status %s and its charges before invoking a tool',
     async (mode, status, details, reason) => {
@@ -378,6 +379,7 @@ describe('Realtime session and response payloads', () => {
       'session.update',
       'conversation.item.create',
     ]);
+    await acknowledge(ws);
     done(ws);
     await pending;
   });
@@ -470,6 +472,7 @@ describe('Realtime session and response payloads', () => {
     done(ws);
     expect((await pending).output).toBe('private-final');
     expect(JSON.stringify(debug.mock.calls)).not.toContain('private-');
+    expect(() => ws.emit('error', new Error('late socket error'))).not.toThrow();
   });
 
   it('keeps 403 details in the returned error and logs only the guidance', async () => {
@@ -580,6 +583,32 @@ describe('persistent turns', () => {
       expect((await next).output).toBe('ok');
     });
     expect(sockets.every((ws) => ws.readyState !== Socket.OPEN)).toBe(true);
+  });
+
+  it('ignores early or unrelated response events on a reused socket', async () => {
+    const handler = vi.fn().mockResolvedValue('unexpected');
+    const p = provider({ functionCallHandler: handler });
+    const { ws, pending: first } = await startResponse(p, 'persistent');
+    ws.receive('response.created', { response: { id: 'old' } });
+    finish(ws);
+    await first;
+    const pending = p.callApi('next', conversation);
+    await vi.advanceTimersByTimeAsync(0);
+    const stale = {
+      response: { id: 'old', output: [{ type: 'function_call', name: 'lookup', call_id: 'old' }] },
+    };
+    ws.receive('response.done', stale);
+    expect(handler).not.toHaveBeenCalled();
+    await acknowledge(ws);
+    ws.receive('response.done', stale);
+    ws.receive('response.created', { response: { id: 'new' } });
+    ws.receive('response.output_text.delta', { response_id: 'old', delta: 'wrong' });
+    ws.receive('response.done', stale);
+    ws.receive('response.output_text.delta', { response_id: 'new', delta: 'current' });
+    done(ws);
+    expect(handler).not.toHaveBeenCalled();
+    expect(await pending).toMatchObject({ output: 'current', metadata: { responseId: 'new' } });
+    p.cleanup();
   });
 
   it('uses all completed content even if only part of it streamed', async () => {
@@ -889,6 +918,7 @@ describe('tool rounds', () => {
     ]);
     first.ws.disconnect(1006, 'interrupted');
     expect((await first.pending).error).toContain('1006');
+    expect(vi.getTimerCount()).toBe(0);
 
     const next = await startResponse(p, 'persistent');
     held.resolve('previous result');

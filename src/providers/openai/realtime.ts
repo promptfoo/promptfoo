@@ -32,11 +32,7 @@ import type {
 import type { OpenAiCompletionOptions } from './types';
 
 function getRealtimeResponseError(response?: OpenAI.Realtime.RealtimeResponse) {
-  if (
-    response?.status === 'failed' ||
-    response?.status === 'cancelled' ||
-    response?.status === 'incomplete'
-  ) {
+  if (response?.status !== undefined && response.status !== 'completed') {
     const error = response.status_details?.error;
     const detail =
       error && 'message' in error && typeof error.message === 'string'
@@ -92,6 +88,8 @@ function logRealtimeClose(code: number, reason: Buffer) {
 const MAX_RESPONSE_OUTPUT_TOKENS_MAX = 4096;
 
 const DEFAULT_TOOL_CALL_TIMEOUT_MS = 30_000;
+// A duplicate terminal event can arrive before the next response.created.
+const completedResponseIds = new WeakMap<WebSocket, string>();
 // Generic, redacted error string sent back to the model when functionCallHandler
 // throws. We do NOT use String(err) — Node Error objects often contain absolute
 // paths, connection strings, and stack snippets that would otherwise be fed back
@@ -269,68 +267,27 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
   private readonly turns = new AgenticRunQueue('Realtime turn cancelled');
 
-  private hasConfiguredTools(): boolean {
-    return Array.isArray(this.config.tools)
-      ? this.config.tools.length > 0
-      : Boolean(this.config.tools);
-  }
-
-  private normalizeRealtimeTools(tools: unknown): unknown {
-    if (!Array.isArray(tools)) {
-      return tools;
-    }
-
-    return tools.map((tool) => {
-      if (
-        tool &&
-        typeof tool === 'object' &&
-        (tool as Record<string, unknown>).type === 'function' &&
-        typeof (tool as Record<string, unknown>).function === 'object' &&
-        (tool as Record<string, unknown>).function !== null
-      ) {
-        const { function: functionDefinition, ...rest } = tool as Record<string, any>;
-        return {
-          ...rest,
-          ...functionDefinition,
-        };
-      }
-
-      return tool;
-    });
-  }
-
-  private normalizeRealtimeToolChoice(): unknown {
-    const toolChoice = this.config.tool_choice;
-
-    if (
-      toolChoice &&
-      typeof toolChoice === 'object' &&
-      toolChoice.type === 'function' &&
-      'function' in toolChoice &&
-      toolChoice.function?.name
-    ) {
-      return {
-        type: 'function',
-        name: toolChoice.function.name,
-      };
-    }
-
-    return toolChoice;
-  }
-
   private async getRealtimeToolConfig(): Promise<Record<string, unknown>> {
-    if (!this.hasConfiguredTools()) {
+    const { tools, tool_choice: choice } = this.config;
+    if (!tools || (Array.isArray(tools) && !tools.length)) {
       return {};
     }
-
-    const loadedTools = await maybeLoadToolsFromExternalFile(this.config.tools);
-    const normalizedTools = this.normalizeRealtimeTools(loadedTools);
-
-    const toolChoice = this.normalizeRealtimeToolChoice() ?? 'auto';
-
+    const loaded = await maybeLoadToolsFromExternalFile(tools);
+    // Realtime flattens the function definition and selection used by Chat Completions.
     return {
-      ...(normalizedTools === undefined ? {} : { tools: normalizedTools }),
-      tool_choice: toolChoice,
+      tools: Array.isArray(loaded)
+        ? loaded.map((tool) => {
+            if (tool?.type !== 'function' || !tool.function || typeof tool.function !== 'object') {
+              return tool;
+            }
+            const { function: definition, ...rest } = tool;
+            return { ...rest, ...definition };
+          })
+        : loaded,
+      tool_choice:
+        choice && typeof choice === 'object' && 'function' in choice && choice.function?.name
+          ? { type: 'function', name: choice.function.name }
+          : (choice ?? 'auto'),
     };
   }
 
@@ -529,70 +486,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       return explicit;
     }
     return this.config.websocketTimeout || DEFAULT_TOOL_CALL_TIMEOUT_MS;
-  }
-
-  // Return a redacted tool result for handler failures. Socket errors must stop the round.
-  private async runToolCallRound(
-    pendingFunctionCalls: RealtimeToolCall[],
-    sendEvent: (event: Record<string, unknown>) => void,
-    handler: NonNullable<OpenAiRealtimeOptions['functionCallHandler']>,
-  ): Promise<string[]> {
-    const results: string[] = [];
-    for (const call of pendingFunctionCalls) {
-      let output: string;
-      try {
-        output = await this.runFunctionCallHandlerWithTimeout(
-          handler,
-          call.name,
-          call.arguments || '{}',
-        );
-      } catch {
-        logger.error('Realtime functionCallHandler failed');
-        output = REDACTED_TOOL_ERROR_OUTPUT;
-      }
-      sendEvent({
-        type: 'conversation.item.create',
-        item: { type: 'function_call_output', call_id: call.call_id, output },
-      });
-      results.push(output);
-    }
-    return results;
-  }
-
-  /**
-   * Run the user's functionCallHandler with a per-call timeout and return-type
-   * validation. Throws on timeout, on non-string return, or on user errors —
-   * letting the calling site translate the failure into a redacted
-   * function_call_output without leaking host-side error details to the model.
-   */
-  private async runFunctionCallHandlerWithTimeout(
-    handler: NonNullable<OpenAiRealtimeOptions['functionCallHandler']>,
-    name: string,
-    args: string,
-  ): Promise<string> {
-    const timeoutMs = this.getToolCallTimeoutMs();
-    let to: NodeJS.Timeout | undefined;
-    try {
-      const result = await Promise.race<string>([
-        handler(name, args),
-        new Promise<string>((_, reject) => {
-          to = setTimeout(
-            () => reject(new Error(`functionCallHandler "${name}" timed out after ${timeoutMs}ms`)),
-            timeoutMs,
-          );
-          // A disconnected turn must not keep the process alive for a stalled handler.
-          to.unref();
-        }),
-      ]);
-      if (typeof result !== 'string') {
-        throw new Error(`functionCallHandler "${name}" must return a string, got ${typeof result}`);
-      }
-      return result;
-    } finally {
-      if (to) {
-        clearTimeout(to);
-      }
-    }
   }
 
   // Build base WebSocket URL from configured API base URL
@@ -814,19 +707,22 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       const persistent = mode === 'persistent';
       const timeoutMs = this.config.websocketTimeout || 30000;
       let timeout: NodeJS.Timeout | undefined;
+      let cancelTool: (() => void) | undefined;
       const resetTimeout = (message = 'WebSocket response timed out') => {
         clearTimeout(timeout);
         timeout = setTimeout(() => fail(new Error(message)), timeoutMs);
       };
       const detach = (reuse: boolean) => {
         active = false;
+        cancelTool?.();
         signal?.removeEventListener('abort', onAbort);
         clearTimeout(timeout);
         ws.off('message', onMessage);
         ws.off('open', onOpen);
         ws.off('close', onClose);
-        // Closing a CONNECTING socket emits an error before close.
-        if (ws.readyState !== WebSocket.CONNECTING) {
+        // One-shot sockets can still emit errors while closing. Persistent
+        // sockets already have an idle error listener owned by the session.
+        if (persistent) {
           ws.off('error', fail);
         }
         if (!reuse) {
@@ -920,7 +816,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       };
 
       let sessionConfig: ReturnType<OpenAiRealtimeProvider['getRealtimeSessionConfig']> | undefined;
-      let runningTools = false;
+      let expectingResponse = false;
       const onOpen = async () => {
         try {
           sessionConfig = this.getRealtimeSessionConfig();
@@ -934,7 +830,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           }
           resetTimeout();
           if (mode !== 'client-secret') {
-            sendEvent({ type: 'session.update', session });
+            // session.update is a patch. Clear prior tool settings when the next
+            // prompt no longer supplies them (e.g. a reused Azure deployment).
+            sendEvent({
+              type: 'session.update',
+              session: persistent ? { tools: [], tool_choice: 'auto', ...session } : session,
+            });
             sendInitialPrompt();
           }
         } catch (err) {
@@ -944,10 +845,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
       const collectOutput = (message: WebSocketMessage) => {
         switch (message.type) {
-          case 'response.created':
-            responseId = message.response.id;
-            break;
-
           case 'response.text.delta':
           case 'response.output_text.delta':
           case 'response.audio_transcript.delta':
@@ -992,12 +889,38 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         }
       };
 
+      // Share the turn's timer so disconnects release it even if the handler never settles.
+      const runTool = async (call: RealtimeToolCall, run: NonNullable<typeof handler>) => {
+        const deadline = new Promise<undefined>((resolve) => {
+          cancelTool = () => resolve(undefined);
+          timeout = setTimeout(cancelTool, this.getToolCallTimeoutMs());
+        });
+        try {
+          const output = await Promise.race([run(call.name, call.arguments || '{}'), deadline]);
+          if (typeof output === 'string') {
+            return output;
+          }
+        } catch {
+          // A handler can throw host details that must never reach the model.
+        } finally {
+          clearTimeout(timeout);
+          cancelTool = undefined;
+        }
+        if (active) {
+          logger.error('Realtime functionCallHandler failed');
+        }
+        return REDACTED_TOOL_ERROR_OUTPUT;
+      };
+
       const completeRound = async (message: WebSocketMessage) => {
         // The terminal event contains the complete output (except raw audio).
         // Prefer its calls to possibly incomplete streamed items.
         const output = message.response?.output;
         if (Array.isArray(output)) {
           pendingFunctionCalls = output.filter((item) => item.type === 'function_call');
+        }
+        if (responseId) {
+          completedResponseIds.set(ws, responseId);
         }
         const responseError = getRealtimeResponseError(message.response);
         const usage = message.response?.usage ?? message.usage;
@@ -1015,22 +938,27 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             return;
           }
           toolIterations++;
-          runningTools = true;
+          expectingResponse = false;
           clearTimeout(timeout);
-          const roundResults = await this.runToolCallRound(
-            pendingFunctionCalls,
-            sendEvent,
-            handler,
-          );
-          functionCallResults.push(...roundResults);
-          runningTools = false;
-          sendEvent({ type: 'response.create' });
-          resetTimeout();
+          for (const call of pendingFunctionCalls) {
+            const output = await runTool(call, handler);
+            if (!active) {
+              return;
+            }
+            sendEvent({
+              type: 'conversation.item.create',
+              item: { type: 'function_call_output', call_id: call.call_id, output },
+            });
+            functionCallResults.push(output);
+          }
 
-          // Start a fresh turn for the model's follow-up response.
           responseText = '';
+          responseId = '';
           audioContent.length = 0;
           pendingFunctionCalls = [];
+          expectingResponse = true;
+          sendEvent({ type: 'response.create' });
+          resetTimeout();
           return;
         }
 
@@ -1040,14 +968,24 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         finishResponse(content, responseError, usage);
       };
 
+      const acceptResponse = (message: WebSocketMessage) => {
+        const id = message.response_id ?? message.response?.id;
+        if (!expectingResponse || (id && id === completedResponseIds.get(ws))) {
+          return false;
+        }
+        if (id && responseId && id !== responseId) {
+          return false;
+        }
+        responseId = id || responseId;
+        resetTimeout();
+        return true;
+      };
+
       const onMessage = async (data: Buffer) => {
         try {
           const message = JSON.parse(data.toString()) as WebSocketMessage;
-          if (runningTools && message.type !== 'error') {
+          if (message.type?.startsWith('response.') && !acceptResponse(message)) {
             return;
-          }
-          if (initialPromptSent) {
-            resetTimeout();
           }
           logger.debug('Received WebSocket event', {
             type: typeof message.type === 'string' ? message.type : undefined,
@@ -1073,10 +1011,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
               ) {
                 messageId = message.item.id;
                 const { type: _type, model: _model, audio, ...common } = await sessionConfig;
+                expectingResponse = true;
                 sendEvent({
                   type: 'response.create',
                   response: { ...common, audio: { output: audio.output } },
                 });
+                resetTimeout();
               }
               break;
 
