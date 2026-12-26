@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { getProcessEnv } from '../../envars';
+import { applyApiKeyToCliEnv, type CodexApiKeyGatingConfig } from './codexApiKeyGating';
 
 const MINIMAL_CLI_ENV_KEYS = [
   'PATH',
@@ -22,7 +23,7 @@ const MINIMAL_CLI_ENV_KEYS = [
   'TERM',
 ] as const;
 
-export const COMMON_OPTIONAL_PROCESS_ENV_KEYS = [
+const COMMON_OPTIONAL_PROCESS_ENV_KEYS = [
   'CODEX_HOME',
   'HTTP_PROXY',
   'HTTPS_PROXY',
@@ -36,7 +37,7 @@ export const COMMON_OPTIONAL_PROCESS_ENV_KEYS = [
   'GIT_SSH_COMMAND',
 ] as const;
 
-export function getMinimalProcessEnv(): Record<string, string> {
+function getMinimalProcessEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   const processEnv = getProcessEnv();
   for (const key of MINIMAL_CLI_ENV_KEYS) {
@@ -46,6 +47,69 @@ export function getMinimalProcessEnv(): Record<string, string> {
     }
   }
   return env;
+}
+
+// Resolve and gate credentials on every invocation, including reused providers.
+export function buildCodexCliEnv(
+  config: CodexApiKeyGatingConfig & { inherit_process_env?: boolean },
+  apiKey: string | undefined,
+): Record<string, string> {
+  const inheritProcessEnv = config.inherit_process_env === true;
+  const cliEnv = Object.fromEntries(
+    Object.entries(config.cli_env ?? {}).map(([key, value]) => [key, String(value)]),
+  );
+  const env = {
+    ...(inheritProcessEnv ? getProcessEnv() : getMinimalProcessEnv()),
+    ...cliEnv,
+  };
+
+  // Sort keys for stable cache key generation
+  const sortedEnv: Record<string, string> = {};
+  for (const key of Object.keys(env).sort()) {
+    const value = env[key];
+    if (value !== undefined) {
+      sortedEnv[key] = value;
+    }
+  }
+
+  applyApiKeyToCliEnv(sortedEnv, config, apiKey);
+  return sortedEnv;
+}
+
+export function getIgnoredProviderEnvKeys(
+  providerEnv: Record<string, unknown> | undefined,
+  cliEnv: Record<string, unknown> = {},
+): string[] {
+  return Object.keys(providerEnv ?? {})
+    .filter((key) => key !== 'OPENAI_API_KEY' && key !== 'CODEX_API_KEY' && !(key in cliEnv))
+    .sort();
+}
+
+export function getOmittedOptionalProcessEnvKeys(
+  env: Record<string, string>,
+  shouldWarnForSshEnv: boolean,
+): string[] {
+  return COMMON_OPTIONAL_PROCESS_ENV_KEYS.filter(
+    (key) =>
+      typeof process.env[key] === 'string' &&
+      !(key in env) &&
+      (shouldWarnForSshEnv || (key !== 'SSH_AUTH_SOCK' && key !== 'GIT_SSH_COMMAND')),
+  );
+}
+
+export function assertCodexWorkingDirectory(workingDir: string): void {
+  let stats: fs.Stats;
+  try {
+    stats = fs.statSync(workingDir);
+  } catch (err) {
+    throw new Error(
+      `Working directory ${workingDir} does not exist or isn't accessible: ${(err as Error).message}`,
+    );
+  }
+
+  if (!stats.isDirectory()) {
+    throw new Error(`Working directory ${workingDir} is not a directory`);
+  }
 }
 
 export function findGitRepositoryRoot(workingDir: string): string | undefined {

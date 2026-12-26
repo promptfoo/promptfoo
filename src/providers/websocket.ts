@@ -101,19 +101,19 @@ function getSafeWebSocketError(event: WebSocket.ErrorEvent): Error {
   return error;
 }
 
+type StreamResponse = (
+  accumulator: ProviderResponse,
+  data: any,
+  context: CallApiContextParams | undefined,
+) => [ProviderResponse, boolean];
+
 interface WebSocketProviderConfig
   extends Omit<
     WebSocketProviderConfigInput,
     'transformResponse' | 'streamResponse' | 'responseParser'
   > {
   transformResponse?: string | Function;
-  streamResponse?:
-    | string
-    | ((
-        accumulator: ProviderResponse,
-        data: any,
-        context: CallApiContextParams | undefined,
-      ) => [ProviderResponse, boolean]);
+  streamResponse?: string | StreamResponse;
   /** @deprecated Use transformResponse instead. */
   responseParser?: string | Function;
 }
@@ -135,109 +135,53 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
 
 export async function createStreamResponse(
   transform: string | Function | undefined,
-): Promise<
-  (
-    accumulator: ProviderResponse,
-    data: any,
-    context: CallApiContextParams | undefined,
-  ) => [ProviderResponse, boolean]
-> {
+): Promise<StreamResponse> {
   if (!transform) {
     return (_accumulator, data) => [processResult(data), true];
   }
 
+  let callback: Function;
+  let errorPrefix = 'Error in stream response function';
   if (typeof transform === 'function') {
-    return (accumulator, data, context) => {
-      try {
-        // Pass accumulator, data, and context to user-provided function (extra args are safe)
-        return (transform as any)(accumulator, data, context);
-      } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : String(err);
-        const wrappedError = new Error(`Error in stream response function: ${errorMessage}`);
-        logger.error(wrappedError.message);
-        throw wrappedError;
-      }
-    };
-  }
-
-  if (typeof transform === 'string' && transform.startsWith('file://')) {
+    callback = transform;
+  } else if (typeof transform === 'string' && transform.startsWith('file://')) {
     const { filename, functionName } = parseFileTransformReference(transform);
-    const requiredModule = await importModule(
-      path.resolve(cliState.basePath || '', filename),
-      functionName,
-    );
-    if (typeof requiredModule === 'function') {
-      return (accumulator, data, context) => {
-        try {
-          return requiredModule(accumulator, data, context);
-        } catch (err) {
-          const errorMessage = err instanceof Error ? err.message : String(err);
-          const wrappedError = new Error(
-            `Error in stream response function from ${filename}: ${errorMessage}`,
-          );
-          logger.error(wrappedError.message);
-          throw wrappedError;
-        }
-      };
-    }
-    throw new Error(
-      `stream response malformed: ${filename} must export a function or have a default export as a function`,
-    );
-  } else if (typeof transform === 'string') {
-    return (accumulator, data, context) => {
-      const trimmedTransform = transform.trim();
-      // Check if it's a function expression (either arrow or regular)
-      const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(trimmedTransform);
-
-      let transformFn: Function;
-      // Add process parameter for ESM compatibility - allows process.mainModule.require to work
-      if (isFunctionExpression) {
-        // For function expressions, call them with the arguments
-        transformFn = new Function(
-          'accumulator',
-          'data',
-          'context',
-          'process',
-          `try { return (${trimmedTransform})(accumulator, data, context); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message) }`,
-        );
-      } else {
-        // Check if it contains a return statement
-        const hasReturn = /\breturn\b/.test(trimmedTransform);
-
-        if (hasReturn) {
-          // Use as function body if it has return statements
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { ${trimmedTransform} } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
-        } else {
-          // Wrap simple expressions with return
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { return (${trimmedTransform}); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
-        }
-      }
-
-      const result: [ProviderResponse, boolean] = transformFn(
-        accumulator,
-        data,
-        context,
-        getProcessShim(),
+    const fn = await importModule(path.resolve(cliState.basePath || '', filename), functionName);
+    if (typeof fn !== 'function') {
+      throw new Error(
+        `stream response malformed: ${filename} must export a function or have a default export as a function`,
       );
-      return result;
+    }
+    callback = fn;
+    errorPrefix += ` from ${filename}`;
+  } else if (typeof transform === 'string') {
+    const code = transform.trim();
+    const body = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(code)
+      ? `return (${code})(accumulator, data, context)`
+      : /\breturn\b/.test(code)
+        ? code
+        : `return (${code})`;
+    // Compile once, inside the request so malformed code rejects that request.
+    let run: Function | undefined;
+    return (accumulator, data, context) => {
+      run ??= new Function('accumulator', 'data', 'context', 'process', body);
+      return run(accumulator, data, context, getProcessShim());
     };
+  } else {
+    throw new Error(
+      `Unsupported request transform type: ${typeof transform}. Expected a function, a string starting with 'file://' pointing to a JavaScript file, or a string containing a JavaScript expression.`,
+    );
   }
 
-  throw new Error(
-    `Unsupported request transform type: ${typeof transform}. Expected a function, a string starting with 'file://' pointing to a JavaScript file, or a string containing a JavaScript expression.`,
-  );
+  return (accumulator, data, context) => {
+    try {
+      return callback(accumulator, data, context);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const wrappedError = new Error(`${errorPrefix}: ${message}`);
+      throw wrappedError;
+    }
+  };
 }
 
 // Close codes that mean the transport died rather than the peer rejecting the
@@ -258,13 +202,7 @@ export class WebSocketProvider implements ApiProvider {
   config: WebSocketProviderConfig;
   timeoutMs: number;
   transformResponse: (data: any) => ProviderResponse;
-  streamResponse?: Promise<
-    (
-      accumulator: ProviderResponse,
-      data: any,
-      context: CallApiContextParams | undefined,
-    ) => [ProviderResponse, boolean]
-  >;
+  streamResponse?: Promise<StreamResponse>;
 
   constructor(url: string, options: ProviderOptions) {
     this.config = options.config as WebSocketProviderConfig;
@@ -311,7 +249,6 @@ export class WebSocketProvider implements ApiProvider {
     const message = nunjucks.renderString(this.config.messageTemplate, vars);
     const streamResponse = this.streamResponse == null ? undefined : await this.streamResponse;
 
-    logger.debug(`Sending WebSocket message: ${message}`);
     let accumulator: ProviderResponse = { error: 'unknown error occurred' };
     return new Promise<ProviderResponse>((resolve, reject) => {
       if (signal?.aborted) {
@@ -345,6 +282,8 @@ export class WebSocketProvider implements ApiProvider {
         ws.close();
         if (result instanceof Error) {
           reject(result);
+        } else if (result.error || result.output === undefined) {
+          reject(new Error(result.error || 'No output from provider'));
         } else {
           resolve(result);
         }
@@ -366,19 +305,13 @@ export class WebSocketProvider implements ApiProvider {
         if (streamResponse) {
           resetTimeout();
           try {
-            logger.debug(`[WebSocket Provider] Data Received: ${JSON.stringify(event.data)}`);
-          } catch {
-            // Logging must not interrupt the stream.
-          }
-          try {
             const [newAccumulator, isComplete] = streamResponse(accumulator, event, context);
             accumulator = newAccumulator;
             if (isComplete) {
               settle(processResult(accumulator));
             }
           } catch (err) {
-            logger.debug(`[WebSocket Provider]: ${(err as Error).message}`);
-            settle(new Error(`Error executing streamResponse function: ${(err as Error).message}`));
+            settle(new Error(`Error executing streamResponse function: ${String(err)}`));
           }
           return;
         }
@@ -391,21 +324,10 @@ export class WebSocketProvider implements ApiProvider {
             } catch {
               // Plain text responses are valid.
             }
-            logger.debug(`[WebSocket Provider] Data Received: ${safeJsonStringify(data)}`);
           }
-          const result = processResult(this.transformResponse(data));
-          if (result.error) {
-            settle(new Error(result.error));
-          } else if (result.output === undefined) {
-            settle(new Error('No output from provider'));
-          } else {
-            settle(result);
-          }
+          settle(processResult(this.transformResponse(data)));
         } catch (err) {
-          logger.debug(
-            `[WebSocket Provider]: Error processing response: ${(err as Error).message}`,
-          );
-          settle(new Error(`Failed to process response: ${(err as Error).message}`));
+          settle(new Error(`Failed to process response: ${String(err)}`));
         }
       };
 
@@ -448,7 +370,6 @@ export class WebSocketProvider implements ApiProvider {
         if (streamResponse) {
           resetTimeout();
         }
-        logger.debug(`[WebSocket Provider] Message sent: ${safeJsonStringify(message)}`);
         ws.send(message);
       };
       signal?.addEventListener('abort', onAbort, { once: true });

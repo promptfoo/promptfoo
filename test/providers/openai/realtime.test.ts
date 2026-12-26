@@ -2,6 +2,7 @@ import { once } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiRealtimeProvider } from '../../../src/providers/openai/realtime';
 import * as util from '../../../src/util/index';
@@ -442,6 +443,48 @@ describe('Realtime session and response payloads', () => {
     },
   );
 
+  it('uses fallback text without logging prompts, response content or socket credentials', async () => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const pending = provider().webSocketRequest('private-secret', 'private-prompt');
+    const ws = await connect();
+    ws.receive('session.created');
+    await acknowledge(ws);
+    ws.receive('response.output_audio.delta', { delta: '!' });
+    ws.receive('response.done', {
+      response: { content: [{ type: 'text', text: 'private-answer' }] },
+    });
+    const result = await pending;
+    expect(result.output).toBe('private-answer');
+    expect(result.metadata).not.toHaveProperty('audio');
+    const logs = JSON.stringify(debug.mock.calls);
+    expect(logs).toContain('response.done');
+    expect(logs).not.toContain('private-');
+  });
+
+  it.each(modes)('uses the final %s transcript without logging it', async (mode) => {
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const { pending, ws } = await startResponse(provider(), mode);
+    ws.receive('response.audio_transcript.delta', { delta: 'private-partial' });
+    ws.receive('response.output_audio_transcript.done', { transcript: 'private-final' });
+    done(ws);
+    expect((await pending).output).toBe('private-final');
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('private-');
+  });
+
+  it('keeps 403 details in the returned error and logs only the guidance', async () => {
+    const error = vi.spyOn(logger, 'error').mockImplementation(() => logger);
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
+    const { pending, ws } = await startResponse(provider(), 'direct');
+    ws.receive('response.audio_transcript.delta', { delta: 'private-transcript' });
+    ws.disconnect(1000, '403 private-reason');
+    expect((await pending).error).toContain('403 private-reason');
+    expect(JSON.stringify(error.mock.calls)).toContain('403 Forbidden');
+    expect(JSON.stringify([error.mock.calls, debug.mock.calls])).not.toContain('private-');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe.each(modes)('%s audio', (mode) => {
   it.each([
     ['pcm16', 'wav'],
     ['g711_ulaw', 'g711_ulaw'],
@@ -449,16 +492,19 @@ describe('Realtime session and response payloads', () => {
   ] as const)(
     'returns %s samples as %s with their transcript',
     async (output_audio_format, format) => {
-      const { pending, ws } = await startResponse(provider({ output_audio_format }), 'persistent');
+      const { pending, ws } = await startResponse(provider({ output_audio_format }), mode);
       ws.receive('response.audio.delta', { item_id: 'audio', audio: 'AQI=' });
       ws.receive('response.audio.delta', { item_id: 'audio', audio: 'AwQ=' });
-      ws.receive('response.audio.done', { item_id: 'audio' });
+      ws.receive('response.audio.done', { item_id: 'audio', format: 'other' });
       ws.receive('response.text.done', { text: 'Hello' });
       ws.receive('response.done', { response: { status: 'completed' } });
       const result = await pending;
       const audio = result.metadata?.audio;
       expect(audio).toMatchObject({ format, transcript: 'Hello' });
-      expect(result).toMatchObject({ output: 'Hello', audio });
+      expect(result.output).toBe('Hello');
+      if (mode !== 'client-secret') {
+        expect(result.audio).toEqual(audio);
+      }
       const data = Buffer.from(audio.data, 'base64');
       if (format === 'wav') {
         expect(data.subarray(0, 4).toString()).toBe('RIFF');
@@ -515,6 +561,27 @@ describe('persistent turns', () => {
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);
+  });
+
+  it('keeps stateless calls separate and reconnects when the conversation changes', async () => {
+    const p = provider();
+    await turn(p);
+    const first = await turn(p, context(0));
+    expect(await turn(p, context(0))).toBe(first);
+    const second = await turn(p, context('0'));
+    expect(second).not.toBe(first);
+    expect(second.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+    p.cleanup();
+  });
+
+  it('uses the completed output when no deltas or separate done events arrive', async () => {
+    const p = provider();
+    const { pending, ws } = await startResponse(p, 'persistent');
+    ws.receive('response.done', {
+      response: { output: [{ type: 'message', content: [{ type: 'text', text: 'final' }] }] },
+    });
+    expect((await pending).output).toBe('final');
+    p.cleanup();
   });
 
   it('handles an idle socket error and reconnects', async () => {
@@ -727,8 +794,8 @@ describe('tool rounds', () => {
       const billed = { ...usage, input_token_details: { text_tokens: 7, cached_tokens: 2 } };
       done(ws, billed);
       const result = await pending;
+      expect(result.tokenUsage).toMatchObject({ cached: 2, total: 19, numRequests: 2 });
       if (mode !== 'client-secret') {
-        expect(result.tokenUsage?.cached).toBe(2);
         // Ten fresh text inputs, two cached at $0.40/M and seven text outputs.
         expect(result.cost).toBeCloseTo(0.0001528, 10);
       }
@@ -741,6 +808,46 @@ describe('tool rounds', () => {
       });
     },
   );
+
+  it('does not send a pending tool result to a replacement connection', async () => {
+    const held = createDeferred<string>();
+    const handler = vi.fn(() => held.promise);
+    const p = provider({ functionCallHandler: handler });
+    const first = await startResponse(p, 'persistent');
+    callLookup(first.ws, [
+      ['call-1', 'A'],
+      ['call-2', 'B'],
+    ]);
+    first.ws.disconnect(1006, 'interrupted');
+    expect((await first.pending).error).toContain('1006');
+
+    const next = await startResponse(p, 'persistent');
+    held.resolve('previous result');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolOutputs(next.ws)).toEqual([]);
+    expect(handler).toHaveBeenCalledOnce();
+    finish(next.ws);
+    expect((await next.pending).output).toBe('ok');
+    p.cleanup();
+  });
+
+  it('scopes a prompt handler to its own concurrent turn', async () => {
+    const p = provider({ functionCallHandler: async () => 'default' });
+    const override = p.callApi(
+      'first',
+      context(undefined, { functionCallHandler: async () => 'first' }),
+    );
+    const ordinary = p.callApi('second');
+    for (const [index, ws] of sockets.entries()) {
+      await connect(ws);
+      await acknowledge(ws);
+      callLookup(ws);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(toolOutputs(ws)).toMatchObject([{ output: index === 0 ? 'first' : 'default' }]);
+      finish(ws);
+    }
+    await Promise.all([override, ordinary]);
+  });
 
   it('fails a direct turn if the connection closes during the follow-up', async () => {
     const { pending, ws } = await startResponse(
