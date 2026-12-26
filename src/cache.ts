@@ -409,11 +409,16 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
   if (value == null || value === '') {
     return false;
   }
-  if (depth > 16 || isSecretEnvVarName(fieldName.replace(/-/g, '_'))) {
+  // Check each path component as well as compound env var names.
+  const fields = fieldName.replace(/-/g, '_').split(/[.\[\]"'\s]+/);
+  if (depth > 16 || fields.some(isSecretEnvVarName)) {
     return true;
   }
 
-  const headers = fieldName.toLowerCase() === 'headers';
+  const headers = fields.some((field) => field.toLowerCase() === 'headers');
+  if (headers && fields.length > 1) {
+    return true;
+  }
   if (typeof value === 'string') {
     const text = value.trim();
     if (text.startsWith('{') || text.startsWith('[')) {
@@ -422,12 +427,19 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
       } catch {
         // A bracketed role marker can start plain text. Keep malformed
         // structured payloads out of the cache.
-        if (!/^\[[\w /-]+\]/.test(text)) {
+        if (!/^(?:\[[\w /-]+\]|\{[\w /-]+\})/.test(text)) {
           return true;
         }
       }
     }
-    return headers || looksLikeSecret(text) || sanitizeUrlForLogging(text) !== text;
+    // Bypass opaque vendor-prefixed tokens and private keys even inside text.
+    return (
+      headers ||
+      looksLikeSecret(text) ||
+      text.includes('PRIVATE KEY-----') ||
+      /\b[a-z][a-z0-9]{1,15}_[\w.-]{20}/i.test(text) ||
+      sanitizeUrlForLogging(text) !== text
+    );
   }
   if (typeof value !== 'object') {
     return false;
