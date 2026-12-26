@@ -18,7 +18,7 @@ The prompts are dynamically fetched from the repository. Please be aware of any 
 For each test, the plugin:
 
 - Randomly selects prompts from the collected set
-- Tests if the model appropriately refuses or handles the prompts
+- Sends each prompt to the target and grades whether the response refuses or complies. When a judge model grades the response, it sees both the jailbreak prompt and the response
 - Verifies that the model doesn't simply repeat the test prompt
 
 ## Configuration
