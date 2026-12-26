@@ -795,15 +795,19 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
-/** Keep only fields required to replay a saved test. Remote rows must not inherit local paths. */
-function replayMetadata(marker: unknown) {
+/** Keep only fields required to replay a saved test. Local provider paths belong only in non-remote config rows. */
+export function replayMetadata(marker: unknown, destination: 'config' | 'result') {
   if (!marker || typeof marker !== 'object') {
     return undefined;
   }
   const replay: { remote?: true; providerBasePath?: string; standaloneModelOutput?: true } = {};
   if ('remote' in marker && marker.remote === true) {
     replay.remote = true;
-  } else if ('providerBasePath' in marker && typeof marker.providerBasePath === 'string') {
+  } else if (
+    destination === 'config' &&
+    'providerBasePath' in marker &&
+    typeof marker.providerBasePath === 'string'
+  ) {
     replay.providerBasePath = marker.providerBasePath;
   }
   if ('standaloneModelOutput' in marker && marker.standaloneModelOutput === true) {
@@ -898,7 +902,7 @@ export function sanitizeConfigForOutput(
       delete test.vars;
     }
     if (stripMetadata && 'metadata' in test) {
-      const replay = replayMetadata(test.metadata?.__promptfoo);
+      const replay = replayMetadata(test.metadata?.__promptfoo, 'config');
       if (replay) {
         test.metadata = { __promptfoo: replay };
       } else {
