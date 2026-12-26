@@ -33,7 +33,13 @@ interface MeteorAssertion {
 }
 
 function tokenize(text: string): WordPair[] {
-  return text.split(/\s+/).map((word, idx) => [idx, word.replace(/\.+$/, '').toLowerCase()]);
+  return text.split(/\s+/).map((word, idx) => {
+    let end = word.length;
+    while (word[end - 1] === '.') {
+      end--;
+    }
+    return [idx, word.slice(0, end).toLowerCase()];
+  });
 }
 
 function matchExactEnums(

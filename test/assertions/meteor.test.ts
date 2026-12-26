@@ -55,6 +55,12 @@ describe('METEOR matching', () => {
   beforeEach(() => loadDatabase.mockReset());
   afterEach(() => loadDatabase.mockReset());
 
+  it('trims trailing periods but preserves long runs inside words', async () => {
+    const word = `a${'.'.repeat(100_000)}b`;
+    expect((await score(`${word}...`, word)).pass).toBe(true);
+    expect((await score(word, 'ab')).pass).toBe(false);
+  });
+
   it('preserves the missing WordNet data error when Natural is installed', async () => {
     const failure = new Error("Cannot find module 'wordnet-db'");
     loadDatabase.mockImplementationOnce(() => {
