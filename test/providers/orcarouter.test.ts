@@ -182,3 +182,32 @@ describe('OrcaRouter requests', () => {
     expect((await request().json()).temperature).toBe(0.7);
   });
 });
+
+it('does not re-add reasoning_effort after an explicit false override', async () => {
+  const p = new OrcaRouterProvider('openai/gpt-5.5', {
+    config: {
+      isReasoningModel: false,
+      reasoning_effort: 'high',
+      max_tokens: 33,
+      temperature: 0.5,
+    },
+  });
+
+  const { body } = await p.getOpenAiBody('Hi');
+
+  expect(body).toMatchObject({ max_tokens: 33, temperature: 0.5 });
+  expect(body.reasoning_effort).toBeUndefined();
+});
+
+it('keeps rendered effort ahead of passthrough without an override', async () => {
+  await provider(
+    { reasoning_effort: '{{ effort }}', passthrough: { reasoning_effort: 'none' } },
+    'meta/llama',
+  ).callApi('Hi', { vars, prompt: { raw: 'Hi', label: 'Hi' } });
+  expect(await request().json()).toMatchObject({ reasoning_effort: 'high' });
+});
+
+it('preserves explicit null effort on a forced alias', async () => {
+  await provider({ isReasoningModel: true, reasoning_effort: null }, 'meta/llama').callApi('Hi');
+  expect(await request().json()).toHaveProperty('reasoning_effort', null);
+});

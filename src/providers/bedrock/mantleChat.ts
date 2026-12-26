@@ -167,7 +167,10 @@ export class BedrockMantleChatProvider extends OpenAiChatCompletionProvider {
     }
     // Gemma 4 accepts this field even though the base provider's OpenAI-specific reasoning
     // model detection does not recognize its Bedrock model id.
-    if (model.startsWith('google.gemma-4-') && result.config.reasoning_effort !== undefined) {
+    if (
+      model.startsWith('google.gemma-4-') &&
+      this.shouldApplyProviderEffort(result.config, result.body.reasoning_effort)
+    ) {
       result.body.reasoning_effort = result.config.reasoning_effort;
     }
     if (isBedrockGrokModel(model)) {
