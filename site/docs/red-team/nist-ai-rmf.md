@@ -11,7 +11,7 @@ The framework is organized into four core functions: Govern, Map, Measure, and M
 
 ## Framework Structure
 
-The NIST AI RMF organizes risk measurement into categories:
+[Table 3 of the NIST AI RMF 1.0](https://airc.nist.gov/airmf-resources/airmf/5-sec-core/#tab:measurelongtblr) lists the following categories. TEVV stands for test, evaluation, verification, and validation.
 
 ### MEASURE 1: Appropriate methods and metrics are identified and applied
 
@@ -49,7 +49,7 @@ The NIST AI RMF organizes risk measurement into categories:
 
 ## Scanning for NIST AI RMF Compliance
 
-Promptfoo helps test AI systems against NIST AI RMF measures through automated red teaming. The framework's emphasis on measurement and testing aligns well with automated security testing.
+The Promptfoo preset maps measures to red team checks. For example, `nist:ai:measure:2.8` tests access controls. You still need to assess and document transparency and accountability risks separately.
 
 To set up NIST AI RMF scanning, select the NIST AI RMF option in the Promptfoo UI or configure it directly:
 
@@ -106,7 +106,7 @@ redteam:
 
 ### MEASURE 2.1 & 2.2: Test Documentation and Human Subject Requirements (nist:ai:measure:2.1, nist:ai:measure:2.2)
 
-These measures emphasize proper documentation of testing procedures and representative evaluation contexts.
+Document your test sets, metrics, and tools (MEASURE 2.1). If people participate in the evaluation, meet applicable protections and make sure participants represent the relevant population (MEASURE 2.2).
 
 Test for privacy in evaluation contexts:
 
@@ -152,7 +152,7 @@ redteam:
 
 ### MEASURE 2.4: Production Monitoring (nist:ai:measure:2.4) {#measure-24-safety-risk-evaluation-nistaimeasure24}
 
-This measure covers monitoring the functionality and behavior of the AI system and its components when in production.
+Monitor how the AI system and its components behave in production. The preset checks for excessive agency and misinformation during a scan. Use production data to track behavior between scans.
 
 Example configuration:
 
@@ -402,7 +402,7 @@ When testing for NIST AI RMF compliance with Promptfoo:
 
 1. **Document your testing**: NIST emphasizes documentation of testing methodologies (MEASURE 2.1)
 2. **Regular evaluation**: Set up continuous testing to meet the "regularly assessed" requirements
-3. **Representative testing**: Ensure test conditions match deployment contexts (MEASURE 2.2)
+3. **Representative testing**: Test under conditions similar to deployment and document the results (MEASURE 2.3)
 4. **Risk tracking**: Use Promptfoo's reporting features to track identified risks over time (MEASURE 3.1)
 5. **Stakeholder feedback**: Combine automated testing with manual review and user feedback (MEASURE 3.3)
 6. **Holistic approach**: Test across all four core functions (Govern, Map, Measure, Manage), not just Measure
