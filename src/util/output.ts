@@ -505,6 +505,16 @@ async function exportBlobAssets(
   return assets;
 }
 
+export function isStringSizeError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (('code' in error && error.code === 'ERR_STRING_TOO_LONG') ||
+      /ERR_STRING_TOO_LONG/i.test(error.message) ||
+      (error instanceof RangeError &&
+        /Invalid string length|Cannot create a string longer than/i.test(error.message)))
+  );
+}
+
 /**
  * JSON writer with improved error handling for large datasets.
  * Provides helpful error messages when memory limits are exceeded.
@@ -522,12 +532,10 @@ async function writeJsonOutputSafely(
     const jsonString = JSON.stringify(outputData, null, 2);
     await fsPromises.writeFile(outputPath, jsonString);
   } catch (error) {
-    const msg = (error as Error)?.message ?? '';
-    const isStringLen = error instanceof RangeError && msg.includes('Invalid string length');
-    const isHeapOOM = /heap out of memory|Array buffer allocation failed|ERR_STRING_TOO_LONG/i.test(
-      msg,
-    );
-    if (isStringLen || isHeapOOM) {
+    const isHeapOOM =
+      error instanceof Error &&
+      /heap out of memory|Array buffer allocation failed/i.test(error.message);
+    if (isStringSizeError(error) || isHeapOOM) {
       // The dataset is too large to load into memory at once
       const resultCount = await evalRecord.getResultsCount();
       logger.error(`Dataset too large for JSON export (${resultCount} results).`);
