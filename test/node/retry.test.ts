@@ -370,6 +370,34 @@ it.each(['PROMPTFOO_EVAL_TIMEOUT_MS', 'PROMPTFOO_MAX_EVAL_TIME_MS'])(
   },
 );
 
+it('shares the retry timeout between beforeEach and the target, then closes the session once', async () => {
+  const hook = path.join(directory, 'timed.cjs');
+  writeFileSync(hook, 'module.exports = (event) => globalThis.retryHook(event)');
+  const record = await create({ extensions: ['file://' + hook] });
+  await seed(record);
+  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '100');
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  const closed = vi.fn();
+  vi.stubGlobal('retryHook', (event: string) => {
+    if (event === 'beforeEach') {
+      vi.advanceTimersByTime(60);
+    } else if (event === 'afterEach') {
+      closed();
+    }
+  });
+  onTestFinished(() => vi.unstubAllGlobals());
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+    vi.advanceTimersByTime(60);
+    return { output: 'late' };
+  });
+
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    { failureReason: ERROR, error: expect.stringContaining('Evaluation timed out after 100ms') },
+  ]);
+  expect(closed).toHaveBeenCalledOnce();
+});
+
 it.each([true, false])(
   'isolates hooks when retrying serial columns (second pending: %s)',
   async (pending) => {

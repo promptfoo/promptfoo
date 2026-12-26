@@ -1934,6 +1934,9 @@ async function cleanupRetryStep(step: RunEvalOptions) {
   }
 }
 
+// Charge each step only for its own hook, excluding time spent preparing other steps.
+const retryHookMs = new WeakMap<RunEvalOptions, number>();
+
 // Persisted results already include beforeEach mutations. Apply hooks once
 // to every pending step before comparing inputs or calling any providers.
 async function prepareRetrySteps(steps: RunEvalOptions[], prepared: Map<string, RunEvalOptions>) {
@@ -1942,6 +1945,7 @@ async function prepareRetrySteps(steps: RunEvalOptions[], prepared: Map<string, 
   for (const step of steps) {
     step.abortSignal?.throwIfAborted();
     if (step.testSuite?.extensions?.length) {
+      const start = performance.now();
       const hook = withCacheNamespace(
         getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions),
         () => applyBeforeEach(step),
@@ -1959,6 +1963,13 @@ async function prepareRetrySteps(steps: RunEvalOptions[], prepared: Map<string, 
           () => {},
         );
         throw error;
+      }
+      const timeoutMs = step.evaluateOptions?.timeoutMs || getEvalTimeoutMs();
+      if (timeoutMs > 0) {
+        const elapsed = performance.now() - start;
+        // Synchronous hooks can finish after the deadline before the timer fires.
+        invariant(elapsed < timeoutMs, `Evaluation timed out after ${timeoutMs}ms`);
+        retryHookMs.set(step, elapsed);
       }
     }
     byPair.set(getResultIndexKey(step), step);
@@ -2822,11 +2833,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           context,
         ),
         new Promise<void>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            completedWork.deadlineReached = true;
-            abortController.abort();
-            reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
+          timeoutId = setTimeout(
+            () => {
+              completedWork.deadlineReached = true;
+              abortController.abort();
+              reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
+            },
+            timeoutMs - (retryHookMs.get(evalStep) ?? 0),
+          );
         }),
       ]);
     } catch (error) {
