@@ -33,6 +33,7 @@ import { EMAIL_OK_STATUS } from '../types/email';
 import { isCliEventSource } from '../types/eventSource';
 import { CommandLineOptionsSchema, MAX_SUGGESTIONS_COUNT, TestSuiteSchema } from '../types/index';
 import { checkCloudPermissions, getEvalConfigFromCloud, getOrgContext } from '../util/cloud';
+import { extractRuntimeVars } from '../util/comparison';
 import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
 import {
@@ -46,7 +47,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { restoreTestSelection, selectTests } from '../util/eval/filterTests';
+import { filterTests, restoreTestSelection } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -96,6 +97,40 @@ export type EvalCommandOptions = z.infer<typeof EvalCommandSchema>;
 export function getFailedTestExitCode(): number {
   const code = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
   return Number.isSafeInteger(code) ? code : 100;
+}
+
+// Keep the final order when replaying pattern, range and first-N alone would
+// lose the selection. Never persist report-only session data or live providers.
+async function selectTests(
+  testSuite: TestSuite,
+  options: FilterOptions,
+  implicit: boolean,
+  overrides?: CommandLineOptions['var'],
+) {
+  const byReport = options.failing || options.failingOnly || options.errorsOnly;
+  const source = testSuite.tests;
+  // --var is applied after filtering. Account for runtime overrides when
+  // deciding which report values the saved defaults can reproduce.
+  const runtimeOverrides = byReport ? extractRuntimeVars(overrides) : undefined;
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
+  const tests = await filterTests(
+    runtimeOverrides
+      ? {
+          ...testSuite,
+          defaultTest: { ...defaults, vars: { ...defaults?.vars, ...runtimeOverrides } },
+        }
+      : testSuite,
+    options,
+  );
+  if (!byReport && !options.metadata && options.sample === undefined) {
+    return { tests, indices: null };
+  }
+  if (implicit && tests.length === 1 && tests[0] === source?.[0]) {
+    // The evaluator synthesizes this test again. It has no config index.
+    return { tests, indices: null };
+  }
+  const indices = new Map(source?.map((test, index) => [test, index]));
+  return { tests, indices: tests.map((test) => indices.get(test) ?? null) };
 }
 
 function runtimeTagsForEval(
