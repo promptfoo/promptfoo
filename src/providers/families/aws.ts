@@ -87,6 +87,10 @@ export const awsProviderFactories: ProviderFactory[] = [
       const httpOptions = { ...providerOptions, id: providerOptions.id ?? providerPath };
 
       if (modelType === 'rerank') {
+        // AWS owns the catalog. Restrict the ARN resource to one foundation model ID.
+        if (!/^[a-z0-9][a-z0-9.:-]*$/.test(modelName)) {
+          throw new Error('Use bedrock:rerank:<foundation-model-id>.');
+        }
         const { AwsBedrockRerankProvider } = await import('../bedrock/rerank');
         return new AwsBedrockRerankProvider(modelName, httpOptions);
       }

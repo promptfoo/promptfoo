@@ -13,7 +13,8 @@ import type {
   SessionState,
 } from '@aws-sdk/client-bedrock-agent-runtime';
 
-import type { ApiProvider, ProviderOptions, ProviderResponse } from '../../types/providers';
+import type { EnvOverrides } from '../../types/env';
+import type { ApiProvider, ProviderResponse } from '../../types/providers';
 
 /**
  * Configuration options for AWS Bedrock Agents provider
@@ -182,7 +183,7 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
 
   constructor(
     agentId: string,
-    options: Pick<ProviderOptions<BedrockAgentsOptions>, 'config' | 'id' | 'env'> = {},
+    options: { config?: BedrockAgentsOptions; id?: string; env?: EnvOverrides } = {},
   ) {
     super(agentId, options);
 

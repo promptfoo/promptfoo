@@ -16,8 +16,9 @@ const input = z.strictObject({
   documents: z.array(text).min(1).max(1000),
   numberOfResults: z.int().positive().optional(),
 });
+const ranking = z.object({ index: z.int().nonnegative(), relevanceScore: z.number() });
 const page = z.object({
-  results: z.array(z.object({ index: z.int().nonnegative(), relevanceScore: z.number() })).min(1),
+  results: z.array(ranking).min(1),
   nextToken: z.string().min(1).optional(),
 });
 
@@ -38,11 +39,6 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
     );
     if (guardrailIdentifier || guardrailVersion) {
       return { error: 'Bedrock Rerank does not support guardrails.' };
-    }
-    if (this.modelName !== 'amazon.rerank-v1:0' && this.modelName !== 'cohere.rerank-v3-5:0') {
-      return {
-        error: 'Use bedrock:rerank:amazon.rerank-v1:0 or bedrock:rerank:cohere.rerank-v3-5:0.',
-      };
     }
     let parsed: z.infer<typeof input>;
     try {
@@ -73,8 +69,7 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
     try {
       client = await this.createAgentRuntimeClient('rerank');
       const { RerankCommand } = await import('@aws-sdk/client-bedrock-agent-runtime');
-      const results: z.infer<typeof page>['results'] = [];
-      const seen = new Set<number>();
+      const results = new Map<number, z.infer<typeof ranking>>();
       const tokens = new Set<string>();
       let nextToken: string | undefined;
       do {
@@ -88,24 +83,24 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
           return { error: 'Invalid Bedrock Rerank results.' };
         }
         for (const result of batch.data.results) {
-          if (result.index >= documents.length || seen.has(result.index)) {
+          if (result.index >= documents.length || results.has(result.index)) {
             return { error: 'Bedrock Rerank returned an invalid or duplicate document index.' };
           }
-          seen.add(result.index);
-          results.push(result);
+          results.set(result.index, result);
         }
         nextToken = batch.data.nextToken;
-        if (nextToken) {
-          if (tokens.has(nextToken)) {
-            return { error: 'Bedrock Rerank returned a repeated pagination token.' };
-          }
-          tokens.add(nextToken);
+        if (!nextToken) {
+          break;
         }
-      } while (nextToken && results.length < numberOfResults);
-      if (nextToken || results.length !== numberOfResults) {
+        if (tokens.has(nextToken)) {
+          return { error: 'Bedrock Rerank returned a repeated pagination token.' };
+        }
+        tokens.add(nextToken);
+      } while (results.size < numberOfResults);
+      if (nextToken || results.size !== numberOfResults) {
         return { error: 'Bedrock Rerank returned an unexpected number of results.' };
       }
-      return { output: { results } };
+      return { output: { results: [...results.values()] } };
     } catch (err) {
       signal?.throwIfAborted();
       return { error: `Bedrock Rerank failed: ${String(err)}` };
