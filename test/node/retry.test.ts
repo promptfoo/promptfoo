@@ -38,6 +38,7 @@ const prompt = { raw: 'Hello {{name}}', label: 'Greeting' };
 const testCase = { vars: { name: 'World' } };
 const flags = { verbose: true, share: false };
 let directory: string;
+const oldUuid = 'c971cae8-d04f-4e99-b64c-b2d59083e4b0';
 const originalExitCode = process.exitCode;
 beforeAll(() => runDbMigrations());
 beforeEach(async () => {
@@ -229,6 +230,7 @@ it('allows an explicit edit of one test across multiple prompt columns', async (
 
 it.each([
   { options: { prefix: 'second' } },
+  { metadata: { tenant: 'second' } },
   { provider: 'echo' },
   { threshold: 0.1 },
   { options: { rubricPrompt: 'different' } },
@@ -260,11 +262,39 @@ it('checks nested grading criteria even when the expected value matches', async 
   expect(await getErrorResultIds(record.id)).toEqual([id]);
 });
 
+it.each([
+  { name: 'Other', nonce: oldUuid },
+  { name: 'World', nonce: 'fixed' },
+  { name: 'World', nonce: oldUuid, _tenant: 'other' },
+])('does not let a generated UUID mask changed inputs (%j)', async (vars) => {
+  const record = await create({
+    defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
+  });
+  const id = await seed(record, ERROR, 0, 0, { vars });
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('preserves tenant identity even for a single explicit replacement', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const config = override({
+    providers: ['echo'],
+    tests: [{ ...testCase, metadata: { tenant: 'other' } }],
+  });
+  await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(
+    /planned test differs/,
+  );
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
 it('checks expanded members produced by transformVars before retrying any row', async () => {
   const record = await create({
     defaultTest: { options: { transformVars: '({ name: ["B", "A"], nonce: context.uuid })' } },
   });
-  const vars = { name: 'B', nonce: 'old' };
+  const vars = { name: 'B', nonce: oldUuid };
   const metadata = {
     __promptfoo: { sourceTestIndex: 0, expansionId: expansionId({ name: ['A', 'B'] }, vars) },
   };
@@ -503,7 +533,7 @@ it.each([false, true])(
     });
     await seed(record, ERROR, 0, 0, {
       metadata,
-      vars: { ...testCase.vars, conversationId: 'old' },
+      vars: { ...testCase.vars, conversationId: oldUuid },
     });
     await retryCommand(record.id, flags);
     expect(await record.getResults()).toMatchObject([
@@ -523,7 +553,7 @@ it.each([
       tests: [input],
       defaultTest: { options: { disableVarExpansion, transformVars: '({ nonce: context.uuid })' } },
     });
-    await seed(record, ERROR, 0, 0, { vars: { ...input.vars, nonce: 'old' } });
+    await seed(record, ERROR, 0, 0, { vars: { ...input.vars, nonce: oldUuid } });
     await retryCommand(record.id, flags);
     expect(await record.getResults()).toMatchObject([{ success: true, testCase: input }]);
   },
@@ -535,7 +565,7 @@ it('does not retry a scalar result as a list when expansion is disabled later', 
     defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
   });
   const id = await seed(record, ERROR, 0, 0, {
-    vars: { name: 'World', nonce: 'old' },
+    vars: { name: 'World', nonce: oldUuid },
     metadata: { __promptfoo: { sourceTestIndex: 0 } },
   });
   vi.stubEnv('PROMPTFOO_DISABLE_VAR_EXPANSION', 'true');
@@ -563,7 +593,7 @@ it.each([false, true])(
     });
     const id = await seed(record, ERROR, tests.length + 1, 0, {
       metadata: { conversationId: '__scenario_1__', __promptfoo: { ...source, scenarioIndex: 1 } },
-      vars: { name: 'World', nonce: 'old' },
+      vars: { name: 'World', nonce: oldUuid },
     });
     if (expanded) {
       await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);

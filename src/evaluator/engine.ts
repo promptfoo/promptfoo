@@ -16,7 +16,6 @@ import {
   applyInputTransform,
   buildScenarioTests,
   getTestVarCombinations,
-  isVarExpansionDisabled,
   runExtensionHook,
 } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
@@ -106,6 +105,7 @@ import {
   sanitizeUrl,
 } from '../util/sanitizer';
 import { sleep } from '../util/time';
+import { isUuid } from '../util/uuid';
 import {
   accumulateAssertionTokenUsage,
   accumulateGradingRequest,
@@ -136,12 +136,7 @@ import {
   retainTimedOutWork,
   runEvalInternal,
 } from './runEval';
-import {
-  canExpandVariable,
-  filterRuntimeVars,
-  identifyExpansions,
-  snapshotHookValue,
-} from './runtime';
+import { canExpandVariable, identifyExpansions, snapshotHookValue } from './runtime';
 
 import type {
   EvalConversations,
@@ -1016,10 +1011,8 @@ function getInitialTests(testSuite: TestSuite): AtomicTestCase[] {
   return testSuite.scenarios ? [] : [{} as AtomicTestCase];
 }
 
-async function prepareTestVariables(
-  tests: AtomicTestCase[],
-  testSuite: TestSuite,
-): Promise<Set<string>> {
+async function prepareTestVariables(tests: AtomicTestCase[], testSuite: TestSuite) {
+  const generated = new Map<string, string[]>();
   const varNames = new Set<string>();
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
@@ -1028,17 +1021,23 @@ async function prepareTestVariables(
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
     };
-    if (!testCase.vars) {
-      continue;
+    const authored = testCase.vars;
+    const uuid = await applyInputTransform(testCase, inputTransformDefault);
+    if (uuid && cliState.retryMode) {
+      // Only new fields set to this transform's context.uuid may change on replay.
+      generated.set(
+        uuid,
+        Object.keys(testCase.vars).filter(
+          (key) => !Object.hasOwn(authored, key) && testCase.vars?.[key] === uuid,
+        ),
+      );
     }
-
-    await applyInputTransform(testCase, inputTransformDefault);
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
     }
   }
 
-  return varNames;
+  return { varNames, generated };
 }
 
 async function buildRunEvalOptions({
@@ -1712,6 +1711,7 @@ async function filterCompletedResumeSteps(
   retryErrorResultIds: ReadonlySet<string>,
   prepared: Map<string, RunEvalOptions>,
   override: boolean,
+  generated: Map<string, string[]>,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1759,6 +1759,7 @@ async function filterCompletedResumeSteps(
     Array.isArray(config.tests) &&
     config.tests.length === 1 &&
     runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
+  const edit = override && single && !completedPairs.size && canEditSingleInput(config);
   const byPair = await prepareRetrySteps(pending, prepared);
   for (const [index, row] of selected.entries()) {
     if (index % 256 === 0 && pending[0]?.abortSignal) {
@@ -1777,28 +1778,15 @@ async function filterCompletedResumeSteps(
       'Cannot verify the recorded ERROR input. Existing errors were preserved.',
     );
     const current = planned.metadata?.__promptfoo;
-    const sameMembers = sameRetryExpansion(saved, planned);
-    if (
-      override &&
-      single &&
-      !completedPairs.size &&
-      sameMembers &&
-      canEditSingleInput(config, saved, planned)
-    ) {
-      continue;
-    }
-    // Only the saved config can use a source index to recognize regenerated variables.
     const sameSource =
       Number.isInteger(source?.sourceTestIndex) &&
       source.sourceTestIndex === current?.sourceTestIndex &&
       source.scenarioIndex === current?.scenarioIndex;
-    const dynamic =
-      !override &&
-      (single || sameSource) &&
-      (!current?.expansionId || source?.expansionId === current.expansionId) &&
-      Boolean(config.extensions?.length || planned.options?.transformVars);
+    const sameTuple = (source?.expansionId ?? '') === (current?.expansionId ?? '');
+    const regenerate = !override && (single || sameSource) && sameTuple;
     invariant(
-      sameMembers && isDeepStrictEqual(retryInput(saved, dynamic), retryInput(planned, dynamic)),
+      (source?.expansionId === undefined || sameTuple) &&
+        matchesRetryInput(saved, planned, edit, regenerate ? generated : undefined),
       'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
     );
     // An override can change the grading criteria for an unambiguous input.
@@ -1812,19 +1800,34 @@ async function filterCompletedResumeSteps(
   return pending;
 }
 
-// Check the tuple saved before hooks, even if a hook rewrote its variables.
-// Older rows lack tuple IDs. Never mistake a scalar for an unexpanded list.
-function sameRetryExpansion(saved: AtomicTestCase, planned: AtomicTestCase) {
-  const id = saved.metadata?.__promptfoo?.expansionId;
-  if (id !== undefined && id !== (planned.metadata?.__promptfoo?.expansionId ?? '')) {
-    return false;
+function matchesRetryInput(
+  saved: AtomicTestCase,
+  planned: AtomicTestCase,
+  edit: boolean,
+  generated?: Map<string, string[]>,
+) {
+  const previous = retryInput(saved);
+  const next = retryInput(planned);
+  if (edit || generated?.size) {
+    for (const [key, value] of Object.entries(next.vars)) {
+      const prior = previous.vars[key];
+      if (
+        edit &&
+        typeof value === typeof prior &&
+        ['string', 'number', 'boolean'].includes(typeof value)
+      ) {
+        next.vars[key] = prior;
+      } else if (
+        typeof value === 'string' &&
+        generated?.get(value)?.includes(key) &&
+        typeof prior === 'string' &&
+        isUuid(prior)
+      ) {
+        next.vars[key] = prior;
+      }
+    }
   }
-  return Object.entries(planned.vars ?? {}).every(
-    ([key, value]) =>
-      !Array.isArray(value) ||
-      !canExpandVariable(value) ||
-      isDeepStrictEqual(saved.vars?.[key], value),
-  );
+  return isDeepStrictEqual(previous, next);
 }
 
 // The evaluator initializes target delays at runtime. A shared grader may have
@@ -1970,22 +1973,16 @@ async function applyBeforeEach(step: RunEvalOptions) {
 }
 
 // A replacement config can turn an expanded original suite into one scalar test.
-function canEditSingleInput(
-  { tests, defaultTest }: EvaluationStore['config'],
-  saved: AtomicTestCase,
-  planned: AtomicTestCase,
-) {
+function canEditSingleInput({ tests, defaultTest, extensions }: EvaluationStore['config']) {
   const test = Array.isArray(tests) && tests[0];
   if (!test || typeof test === 'string' || 'path' in test || typeof defaultTest === 'string') {
     return false;
   }
   return (
-    Object.entries({ ...defaultTest?.vars, ...test.vars }).every(
-      ([key, value]) =>
-        !canExpandVariable(value) ||
-        (isVarExpansionDisabled(planned) &&
-          isDeepStrictEqual(saved.vars?.[key], planned.vars?.[key])),
-    ) && isDeepStrictEqual(saved.provider, planned.provider)
+    !extensions?.length &&
+    !test.options?.transformVars &&
+    !defaultTest?.options?.transformVars &&
+    !Object.values({ ...defaultTest?.vars, ...test.vars }).some(canExpandVariable)
   );
 }
 
@@ -2006,17 +2003,16 @@ function retryGrading({ assert = [], options = {}, threshold }: AtomicTestCase) 
   return { assert: assert.map(displayed), options, threshold };
 }
 
-function retryInput(test: AtomicTestCase, dynamic = false) {
+function retryInput(test: AtomicTestCase) {
+  const { _conversation, sessionId: _session, ...vars } = test.vars ?? {};
   return {
     description: test.description,
-    conversation: test.metadata?.conversationId,
-    strategy: test.metadata?.strategyId,
-    plugin: test.metadata?.pluginId,
+    metadata: { ...test.metadata, __promptfoo: undefined },
     prefix: test.options?.prefix,
     suffix: test.options?.suffix,
     provider: test.provider,
     output: test.providerOutput,
-    vars: dynamic ? undefined : (filterRuntimeVars(test.vars) ?? {}),
+    vars,
   };
 }
 
@@ -4121,7 +4117,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
-    const varNames = await prepareTestVariables(tests, testSuite);
+    const { varNames, generated } = await prepareTestVariables(tests, testSuite);
     // Preserve configured/transformed variable order before concurrent rows finish.
     // Result-only variables discovered at runtime are appended as they appear.
     for (const varName of varNames) {
@@ -4160,6 +4156,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       this.retryErrorResultIds,
       this.preparedRetrySteps,
       options.restorePromptColumns === false,
+      generated,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({

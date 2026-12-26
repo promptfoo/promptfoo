@@ -1139,13 +1139,11 @@ export async function applyInputTransform(
     return;
   }
 
+  const uuid = crypto.randomUUID();
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
-    {
-      prompt: {},
-      uuid: crypto.randomUUID(),
-    },
+    { prompt: {}, uuid },
     true,
     TransformInputType.VARS,
   );
@@ -1154,4 +1152,5 @@ export async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  return uuid;
 }
