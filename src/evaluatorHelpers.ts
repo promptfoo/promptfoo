@@ -122,6 +122,16 @@ export function resolveVariables(
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
 ): Record<string, VarValue> {
+  resolveVariableReferences(variables, skipResolveVars, varsResolvedFromSkipped);
+  return variables;
+}
+
+// The text renderer must also leave cycles and aliases leading to them literal.
+function resolveVariableReferences(
+  variables: Record<string, VarValue>,
+  skipResolveVars?: string[],
+  varsResolvedFromSkipped?: Set<string>,
+): ReadonlySet<string> {
   const regex = /\{\{\s*(\w+)\s*\}\}/g; // Matches {{variableName}}, {{ variableName }}, etc.
   const skippedVars = new Set(skipResolveVars);
   const resolvedFromSkipped = varsResolvedFromSkipped ?? new Set<string>();
@@ -201,7 +211,7 @@ export function resolveVariables(
     } while (!resolved && iterations < 5);
   }
 
-  return variables;
+  return cyclicVars;
 }
 
 // Utility: Detect partial/unclosed Nunjucks tags and wrap in {% raw %} if needed
@@ -552,7 +562,7 @@ export async function renderPrompt(
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  const cyclicVars = resolveVariableReferences(vars, skipRenderVars, varsResolvedFromSkipped);
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -650,7 +660,8 @@ export async function renderPrompt(
         if (
           typeof value !== 'string' ||
           skipRenderVars?.includes(key) ||
-          varsResolvedFromSkipped.has(key)
+          varsResolvedFromSkipped.has(key) ||
+          cyclicVars.has(key)
         ) {
           return [key, value];
         }

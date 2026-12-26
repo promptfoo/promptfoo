@@ -241,6 +241,16 @@ describe('literal red-team inputs', () => {
 });
 
 describe('resolveVariables', () => {
+  it('keeps a newly formed cycle literal when rendering text', async () => {
+    const vars = { a: '{{open}}{{name}}{{close}}'.repeat(16), open: '{{', name: 'a', close: '}}' };
+    expect(await render('{{a}}', vars)).toBe('{{a}}'.repeat(16));
+  });
+
+  it('preserves aliases leading to a cycle while evaluating independent template expressions', async () => {
+    const vars = { a: '{{b}}', b: '{{a}}', alias: '{{a}}', sum: '{{ 2 + 3 }}' };
+    expect(await render('{{alias}} {{sum}}', vars)).toBe('{{a}} 5');
+  });
+
   it('should resolve a defined placeholder that follows an unresolved one', () => {
     const variables = {
       message: 'Hello {{ undefined_var }} and {{ name }}',
