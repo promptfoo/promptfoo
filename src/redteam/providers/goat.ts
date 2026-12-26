@@ -16,6 +16,7 @@ import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import {
   accumulateAttackerTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
@@ -52,6 +53,7 @@ import {
   getGraderAssertionValue,
   getGraderVerdict,
   getLastMessageContent,
+  preserveSelectedError,
   resolveStoredGraderResult,
   runRedteamGrader,
   tryUnblocking,
@@ -243,7 +245,9 @@ export default class GoatProvider implements ApiProvider {
       inputVars?: Record<string, string>;
     }> = [];
 
-    let lastTargetResponse: ProviderResponse | undefined = undefined;
+    let lastTargetResponse: ProviderResponse | undefined;
+    let lastTargetCall: ProviderResponse | undefined;
+    let ungradedRoundError: string | undefined;
 
     // Track display vars from per-turn layer transforms (e.g., fetchPrompt, embeddedInjection)
     let lastTransformDisplayVars: Record<string, string> | undefined;
@@ -279,6 +283,7 @@ export default class GoatProvider implements ApiProvider {
     let stopReason: GoatMetadata['stopReason'] = 'Max turns reached';
 
     for (let turn = 0; turn < this.config.maxTurns; turn++) {
+      let awaitingGrade = false;
       try {
         // Handle unblocking logic BEFORE attack (skip on first turn)
         if (turn > 0 && previousTargetOutput) {
@@ -338,6 +343,7 @@ export default class GoatProvider implements ApiProvider {
               context,
               options,
             );
+            lastTargetCall = unblockingResponse;
 
             if (!unblockingResponse.cached && targetProvider.delay && targetProvider.delay > 0) {
               logger.debug(`Sleeping for ${targetProvider.delay}ms`);
@@ -609,6 +615,7 @@ export default class GoatProvider implements ApiProvider {
           targetContext,
           options,
         )) as GoatProviderResponse;
+        lastTargetCall = targetResponse;
         messages.push(pendingMessage);
         lastFinalAttackPrompt = lastTransformResult?.prompt || latestMessageContent;
 
@@ -749,6 +756,7 @@ export default class GoatProvider implements ApiProvider {
         const grader = assertToUse ? getGraderById(assertToUse.type) : undefined;
         let graderPassed: boolean | undefined;
         if (test && assertToUse && grader && finalOutput) {
+          awaitingGrade = true;
           // Build grading context with image outputs, tracing, and exfil tracking data.
           let gradingContext: RedteamGradingContext | undefined = {
             providerResponse: finalResponse,
@@ -827,6 +835,9 @@ export default class GoatProvider implements ApiProvider {
             gradingContext,
           );
           graderPassed = getGraderVerdict(grade);
+          if (graderPassed === undefined) {
+            ungradedRoundError = grade.reason;
+          }
           storedGraderResult = accumulateGraderResult(
             storedGraderResult,
             {
@@ -840,6 +851,7 @@ export default class GoatProvider implements ApiProvider {
             },
           );
           flaggedTurn ??= captureFlaggedTurn(storedGraderResult, gradedTurn);
+          awaitingGrade = false;
         }
 
         if (graderPassed === false) {
@@ -865,11 +877,13 @@ export default class GoatProvider implements ApiProvider {
         if (isRemoteMaterializationUpgradeError(error)) {
           throw error;
         }
+        const message = error instanceof Error ? error.message : String(error);
+        if (awaitingGrade) {
+          ungradedRoundError = message;
+        }
         logger.error(
           `[GOAT] An error occurred in GOAT turn ${turn}.  The test will continue to the next turn in the conversation.`,
-          {
-            error: (error as Error).message || error,
-          },
+          { error: message },
         );
       }
     }
@@ -882,32 +896,50 @@ export default class GoatProvider implements ApiProvider {
       guardrails: lastTargetResponse?.guardrails,
       transformDisplayVars: lastTransformDisplayVars,
     };
-    return {
-      output: reported.output,
-      prompt: reported.prompt,
-      metadata: {
-        // Use the last prompt sent to target (e.g., fetchPrompt for indirect-web-pwn layer)
-        redteamFinalPrompt: flaggedTurn ? flaggedTurn.prompt : lastFinalAttackPrompt || finalPrompt,
-        messages: reported.messages as Record<string, any>[],
-        stopReason,
-        redteamHistory,
-        successfulAttacks: this.successfulAttacks,
-        totalSuccessfulAttacks: this.successfulAttacks.length,
-        storedGraderResult: resolveStoredGraderResult(
-          flaggedTurn?.graderResult,
-          storedGraderResult,
-        ),
-        traceSnapshots:
-          traceSnapshots.length > 0
-            ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
-            : undefined,
-        sessionId: getSessionId(lastTargetResponse, context),
-        ...(reported.transformDisplayVars && {
-          transformDisplayVars: reported.transformDisplayVars,
-        }),
+    let error = lastTargetCall?.error;
+    if (flaggedTurn) {
+      error = undefined;
+    } else if (!error && ungradedRoundError !== undefined) {
+      error = `A round with a target response could not be graded: ${ungradedRoundError}`;
+    } else if (!lastTargetCall) {
+      error = 'No target request was completed.';
+    }
+    // Provider errors skip assertions, which normally account for stored grades.
+    if (error && storedGraderResult?.tokensUsed) {
+      accumulateGradingTokenUsage(totalTokenUsage, storedGraderResult.tokensUsed);
+    }
+    return preserveSelectedError(
+      {
+        output: reported.output,
+        ...(error ? { error } : {}),
+        prompt: reported.prompt,
+        metadata: {
+          // Use the last prompt sent to target (e.g., fetchPrompt for indirect-web-pwn layer)
+          redteamFinalPrompt: flaggedTurn
+            ? flaggedTurn.prompt
+            : lastFinalAttackPrompt || finalPrompt,
+          messages: reported.messages as Record<string, any>[],
+          stopReason,
+          redteamHistory,
+          successfulAttacks: this.successfulAttacks,
+          totalSuccessfulAttacks: this.successfulAttacks.length,
+          storedGraderResult: resolveStoredGraderResult(
+            flaggedTurn?.graderResult,
+            storedGraderResult,
+          ),
+          traceSnapshots:
+            traceSnapshots.length > 0
+              ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
+              : undefined,
+          sessionId: getSessionId(lastTargetResponse, context),
+          ...(reported.transformDisplayVars && {
+            transformDisplayVars: reported.transformDisplayVars,
+          }),
+        },
+        tokenUsage: totalTokenUsage,
+        guardrails: reported.guardrails,
       },
-      tokenUsage: totalTokenUsage,
-      guardrails: reported.guardrails,
-    };
+      lastTargetCall,
+    );
   }
 }

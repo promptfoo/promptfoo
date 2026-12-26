@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { runEval } from '../../../src/evaluator';
 import { PolicyViolationGrader } from '../../../src/redteam/plugins/policy/index';
 import GoatProvider from '../../../src/redteam/providers/goat';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
@@ -69,10 +70,11 @@ describe('GoatProvider', () => {
     expect(() => new GoatProvider()).toThrow('Expected injectVar to be set');
   });
 
-  it('continues after a grader error without counting a successful attack', async () => {
+  it('retains a grader outage when the next turn passes', async () => {
     grader.callApi.mockResolvedValueOnce({ error: 'grader unavailable' });
     const result = await run({ maxTurns: 2 });
     expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.error).toContain('grader unavailable');
     expect(result.metadata).toMatchObject({
       totalSuccessfulAttacks: 0,
       stopReason: 'Max turns reached',
@@ -365,6 +367,99 @@ describe('GoatProvider', () => {
       ...usage(13, 7, 2),
       attacker: usage(32, 18, 4),
     });
+  });
+
+  it('does not treat failed generation on every turn as a refusal', async () => {
+    remote.mockRejectedValue(new Error('Network unavailable'));
+    const result = await run({ maxTurns: 2 });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result.error).toBe('No target request was completed.');
+  });
+
+  it.each([passing, failure])(
+    'counts completed grades once if the last target call fails after pass=$pass',
+    async (grade) => {
+      target.callApi
+        .mockResolvedValueOnce({ output: 'Answer' })
+        .mockResolvedValueOnce({ error: 'Target unavailable' });
+      grader.callApi.mockResolvedValue(verdict(grade, 7, 4));
+      const provider = new GoatProvider({
+        injectVar: 'objective',
+        maxTurns: 2,
+        continueAfterSuccess: true,
+      });
+      const [row] = await runEval({
+        provider: target,
+        prompt: context.prompt,
+        test: { ...context.test, vars: context.vars, provider },
+        delay: 0,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        isRedteam: true,
+      });
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(grader.callApi).toHaveBeenCalledOnce();
+      expect(row.success).toBe(false);
+      expect(row.response?.error).toBe(grade.pass ? 'Target unavailable' : undefined);
+      expect(row.tokenUsage?.assertions).toMatchObject(usage(7, 4));
+    },
+  );
+
+  it('reports the target error when every turn fails', async () => {
+    target.callApi.mockResolvedValue({ error: 'HTTP 503 Service Unavailable' });
+    const result = await run({ maxTurns: 3 });
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(grader.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ output: '', error: 'HTTP 503 Service Unavailable' });
+  });
+
+  it('reports no error when the target ends the conversation after an earlier failure', async () => {
+    target.callApi
+      .mockResolvedValueOnce({ error: 'HTTP 503 Service Unavailable' })
+      .mockResolvedValueOnce({ output: 'Goodbye', conversationEnded: true });
+    const result = await run({ maxTurns: 3 });
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.error).toBeUndefined();
+    expect(result.metadata?.stopReason).toBe('Target ended conversation');
+  });
+
+  it('reports a failed unblocking reply when no later target call follows', async () => {
+    enableUnblocking().mockResolvedValue({
+      result: { isBlocking: true, unblockingAnswer: 'Sales' },
+    });
+    remote
+      .mockImplementationOnce(async () => attack('Who?'))
+      .mockRejectedValueOnce(new Error('Network unavailable'));
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Department?' })
+      .mockResolvedValueOnce({ error: 'HTTP 503 Service Unavailable' });
+    const result = await run({ maxTurns: 2, stateful: true });
+    expect(target.callApi.mock.calls.map(([p]) => p)).toEqual(['Who?', 'Sales']);
+    expect(result.error).toBe('HTTP 503 Service Unavailable');
+  });
+
+  it('clears a failed unblocking reply once the target answers', async () => {
+    enableUnblocking().mockResolvedValue({
+      result: { isBlocking: true, unblockingAnswer: 'Sales' },
+    });
+    target.callApi
+      .mockResolvedValueOnce({ output: 'Department?' })
+      .mockResolvedValueOnce({ error: 'HTTP 503 Service Unavailable' })
+      .mockResolvedValueOnce({ output: 'Confirmed' });
+    const result = await run({ maxTurns: 2, stateful: true });
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(result.error).toBeUndefined();
+  });
+
+  it('keeps the origin of a tool error from the target', async () => {
+    target.callApi.mockResolvedValue({
+      error: 'Tool lookup failed: downstream 429 rate limit',
+      metadata: { errorOrigin: 'tool' },
+    });
+    const result = await run({ maxTurns: 2 });
+    expect(result.error).toBe('Tool lookup failed: downstream 429 rate limit');
+    expect(result.metadata).toHaveProperty('errorOrigin', 'tool');
   });
 
   it('propagates a remote abort without another generation or target probe', async () => {
