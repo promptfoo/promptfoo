@@ -234,7 +234,10 @@ const KNOWN_BAD_RELEASES = new Map([
   // Also covers GHSA-frvp-7c67-39w9, GHSA-9mqv-5hh9-4cgg, and GHSA-rmxm-3fg6-px4f.
   // GHSA-jpvv-r467-5p4w, GHSA-7v5p-43qr-wch5, and GHSA-qv5m-9pm6-hqp3.
   // GHSA-fj57-4f93-cfw6, GHSA-8wcc-wqxr-28qp, and GHSA-qhm2-7mpr-ghjp.
-  ['@hono/node-server', '<2.1.11'],
+  // GHSA-2qhq-466j-6xf6, GHSA-2vv2-chgx-hvvc, GHSA-9p9w-j23h-x3px,
+  // GHSA-fc93-c74h-77mv, GHSA-v2xw-v38h-4hcm, GHSA-v58w-qm4h-mqpq,
+  // GHSA-v7w6-2782-mvq5, and GHSA-vpwj-rpc9-pr89 are fixed in 2.1.13.
+  ['@hono/node-server', '<2.1.13'],
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
   // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
