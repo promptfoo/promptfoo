@@ -1,4 +1,4 @@
-import { APIError } from '@anthropic-ai/sdk';
+import { APIError, type Middleware } from '@anthropic-ai/sdk';
 import {
   getCache,
   getCacheClearGeneration,
@@ -443,10 +443,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? await finalMessageWithStreamedStopDetails(
             await this.anthropic.messages.stream(requestParams, requestOptions),
           )
-        : ((await this.anthropic.messages.create(
-            requestParams,
-            requestOptions,
-          )) as Anthropic.Messages.Message);
+        : await this.anthropic.messages.create({ ...requestParams, stream: false }, requestOptions);
       logger.debug('Anthropic Messages API response', {
         response: getMessagesResponseMetadata(message),
       });
@@ -1211,6 +1208,19 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
 
     const responses: Anthropic.Messages.Message[] = [];
+    let accepted = false;
+    const preventResend: Middleware = async (request, next) => {
+      const response = await next(request);
+      if (!response.ok) {
+        return response;
+      }
+      accepted = true;
+      // Fetch headers are immutable. Pass the same unread body to the SDK with a
+      // retry veto so a broken connection or body timeout can't replay a paid turn.
+      const guarded = new Response(response.body, response);
+      guarded.headers.set('x-should-retry', 'false');
+      return guarded;
+    };
     try {
       const signal = options?.abortSignal;
       const requestOptions = {
@@ -1218,6 +1228,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ...(signal && { signal }),
         ...this.traceRequestOptions(span, !!context?.traceparent),
       };
+      if (!shouldStream) {
+        requestOptions.middleware = [...(requestOptions.middleware ?? []), preventResend];
+      }
       const initialMessage = await this.sendMessage(
         params,
         requestOptions,
@@ -1308,8 +1321,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
       }
       const lastResponse = responses[responses.length - 1];
+      if (accepted) {
+        error += ' An accepted Messages request may already have been billed.';
+      }
       return {
         error,
+        // A scheduler retry would repeat all completed turns and tool calls too.
+        ...((accepted || lastResponse) && { metadata: { rateLimitRetryable: false } }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),

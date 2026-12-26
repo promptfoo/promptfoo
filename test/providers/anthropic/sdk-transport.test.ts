@@ -462,15 +462,15 @@ describe('Anthropic Messages SDK transport', () => {
   });
 
   it.each([true, false])(
-    'honors the response retry policy when a non-streaming body times out (retry=%s)',
-    async (retry) => {
+    'never resends a non-streaming message after a body timeout (gateway retry veto=%s)',
+    async (gatewayVeto) => {
       const reading = createDeferred<void>();
       const body = new ReadableStream<Uint8Array>(
         { pull: () => reading.resolve() },
         { highWaterMark: 0 },
       );
       const headers = new Headers({ 'content-type': 'application/json' });
-      if (!retry) {
+      if (gatewayVeto) {
         headers.set('x-should-retry', 'false');
       }
       const fetchSpy = vi
@@ -491,13 +491,10 @@ describe('Anthropic Messages SDK transport', () => {
         await vi.advanceTimersByTimeAsync(600_000);
         expect(options?.signal?.aborted).toBe(true);
         await vi.runOnlyPendingTimersAsync();
-        if (retry) {
-          expect((await pending).output).toBe('pong');
-          expect(fetchSpy).toHaveBeenCalledTimes(2);
-        } else {
-          expect((await pending).error).toContain('Timed out reading the response body');
-          expect(fetchSpy).toHaveBeenCalledOnce();
-        }
+        const result = await pending;
+        expect(result.error).toContain('Timed out reading the response body');
+        expect(result.metadata?.rateLimitRetryable).toBe(false);
+        expect(fetchSpy).toHaveBeenCalledOnce();
       } finally {
         await vi.runOnlyPendingTimersAsync();
         vi.useRealTimers();
@@ -1045,6 +1042,59 @@ describe('Anthropic Messages SDK transport', () => {
       );
     },
   );
+
+  it('does not resend an accepted message when reading the response fails', async () => {
+    const interrupted = new ReadableStream({
+      start(controller) {
+        controller.error(new TypeError('terminated'));
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(interrupted, {
+          headers: {
+            'content-type': 'application/json',
+            'request-id': 'req_interrupted',
+            'x-should-retry': 'true',
+          },
+        }),
+      )
+      .mockResolvedValue(Response.json(messagePayload('end_turn')));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key', openTelemetry: true },
+    });
+
+    const result = await provider.callApi('ping', tracedCall);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(result.error).toContain('may already have been billed');
+    expect(result.output).toBeUndefined();
+    expect(result.metadata?.rateLimitRetryable).toBe(false);
+    await tracerProvider.forceFlush();
+    const spans = exporter.getFinishedSpans();
+    expect(sdkSpanOf(spans)?.status.code).toBe(SpanStatusCode.ERROR);
+    expect(spans.find((span) => span.name === 'chat claude-sonnet-4-6')).toMatchObject({
+      attributes: { 'anthropic.request.id': 'req_interrupted' },
+      status: { code: SpanStatusCode.ERROR },
+    });
+  });
+
+  it('still retries connection failures before headers and transient HTTP failures', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 503, headers: { 'retry-after-ms': '1' } }),
+      )
+      .mockResolvedValue(Response.json(messagePayload('end_turn')));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key' },
+    });
+
+    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
 
   it('keeps trace context out of the response cache key and records cached responses', async () => {
     enableCache();

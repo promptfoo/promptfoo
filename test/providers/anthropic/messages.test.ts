@@ -1149,6 +1149,25 @@ describe('AnthropicMessagesProvider', () => {
       ]);
     });
 
+    it('does not replay a paid tool turn if the continuation is rate limited', async () => {
+      const provider = mcpProvider();
+      const rateLimited = Response.json(
+        { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down' } },
+        { status: 429, headers: { 'x-should-retry': 'false' } },
+      );
+      reply(searchTurn('toolu_first', 'solar'), rateLimited.clone(), rateLimited);
+
+      const result = await provider.callApi('Find companies');
+      expect(searchCompanies).toHaveBeenCalledOnce();
+      expect(result.error).toContain('429');
+      expect(result.tokenUsage?.total).toBe(15);
+      expect(result.metadata?.rateLimitRetryable).toBe(false);
+      // A separate request that fails before any accepted turn can still be retried.
+      expect(
+        (await provider.callApi('Find companies')).metadata?.rateLimitRetryable,
+      ).toBeUndefined();
+    });
+
     it.each([false, true])(
       'stops at the tool cap and reports executed calls, usage and cost (stream: %s)',
       async (stream) => {
