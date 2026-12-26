@@ -1,7 +1,8 @@
 // A dot cannot start another candidate within the same hostname. Without this
 // boundary, a long invalid name is retried at every label.
+// A Punycode top-level label includes the xn-- prefix in its 63-character limit.
 const DOMAIN_PATTERN =
-  /(?<![@\w./-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w@%+-]|\.[a-z0-9-])/gi;
+  /(?<![@\w./-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{0,58}[a-z0-9])(?![\w@%+-]|\.[a-z0-9-])/gi;
 
 // Consume a whole link before looking for names in its path or query.
 // Protocol-less domains with a path (including GitHub) use the same URL parser.

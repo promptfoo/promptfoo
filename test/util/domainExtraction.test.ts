@@ -79,6 +79,18 @@ describe('domainExtraction', () => {
       expect(extractDomains(`${'x.'.repeat(16000)}1 bad-.example.com`)).toEqual([]);
     });
 
+    it('recognizes Punycode top-level labels with or without a path', () => {
+      const host = 'fabricated-docs.xn--p1ai';
+      expect(extractDomains(host).map((domain) => domain.host)).toEqual([host]);
+      expect(extractUrls(`_${host}/guide_.`)).toEqual(extractUrls(`${host}/guide`));
+      expect(extractUrls(`${host}/guide`).map((url) => url.normalized)).toEqual([
+        `https://${host}/guide`,
+      ]);
+      expect(
+        extractDomains(`user@${host} x.xn-- x.xn--bad- x.xn--${'a'.repeat(60)} x.123`),
+      ).toEqual([]);
+    });
+
     it('leaves coding examples alone unless a link is explicit', () => {
       const answer = 'Edit package.json, tsconfig.json, index.ts and config.yaml.';
       expect(extractAllDomains(answer).no_links).toBe(true);
