@@ -76,7 +76,7 @@ export const googleProviderFactories: ProviderFactory[] = [
       const [, service, ...rest] = providerPath.split(':');
       if (service === 'decisions' && rest.join(':') !== modelName) {
         throw new Error(
-          'Use vertex:decisions:gemini-decision-2 or google:decisions:gemini-decision-1.',
+          `This endpoint requires model "${modelName}". Use vertex:decisions:gemini-decision-2 or google:decisions:gemini-decision-1.`,
         );
       }
       const { GoogleDecisionsProvider } = await import('../google/decisions');
