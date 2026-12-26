@@ -1,0 +1,14 @@
+{
+  "name": "eval-tool-order",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "agent-vcr": "0.4.0"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}
