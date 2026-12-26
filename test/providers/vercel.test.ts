@@ -21,6 +21,7 @@ import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../src/envO
 import { loadApiProvider } from '../../src/providers/index';
 import { VercelAiEmbeddingProvider, VercelAiProvider } from '../../src/providers/vercel';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
+import * as peers from '../../src/util/optionalPackage';
 import { scheduledCalls } from '../scheduler/scheduledCalls';
 import { createDeferred } from '../util/utils';
 import { mockHttp } from './mockHttp';
@@ -125,12 +126,11 @@ afterEach(() => {
 
 describe('Vercel requests', () => {
   it('returns the gateway initialization diagnostic', async () => {
-    vi.doMock('ai', () => ({
+    vi.spyOn(peers, 'loadOptionalPackage').mockReturnValueOnce({
       createGateway() {
         throw new Error('Invalid gateway configuration');
       },
-    }));
-    onTestFinished(() => vi.doUnmock('ai'));
+    });
     expect(await provider().callApi(prompt)).toEqual({
       error: 'API call error: Invalid gateway configuration',
     });
