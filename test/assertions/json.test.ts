@@ -39,20 +39,38 @@ describe.each([
     });
   });
 
+  it('applies boolean schemas and validates unsupported values even for non-JSON output', async () => {
+    for (const value of [false, 'false']) {
+      expect((await grade(valid, value)).pass).toBe(false);
+      expect((await grade(valid, value, true)).pass).toBe(true);
+    }
+    expect((await grade(valid, true)).pass).toBe(true);
+    expect((await grade(valid, '')).pass).toBe(true);
+    await expect(grade('plain text', 0)).rejects.toThrow('boolean value');
+  });
+
+  it('reuses equivalent named schemas but rejects conflicting definitions', async () => {
+    const named = { ...schema, $id: 'https://example.test/' + type };
+    expect((await grade(valid, named)).pass).toBe(true);
+    expect((await grade(valid, structuredClone(named))).pass).toBe(true);
+    await expect(grade(valid, { ...named, required: ['other'] })).rejects.toThrow('already exists');
+  });
+
   it('rejects a number in place of a schema', async () => {
-    await expect(grade(valid, 42)).rejects.toThrow('must have a string or object value');
+    await expect(grade(valid, 42)).rejects.toThrow('must have a string, object, or boolean value');
   });
 
   it('enforces the schema returned by a file function and reports a missing return', async () => {
-    const fromScript = (output: string, reference?: typeof schema) =>
+    const fromScript = (output: string, reference?: typeof schema | boolean) =>
       cliState.withBasePath(path.resolve(__dirname, '../fixtures/file-script-assertions'), () =>
         runAssertion({
           assertion: { type, value: 'file://rubric-generator.cjs:reference' },
-          test: { vars: reference ? { reference } : {} },
+          test: { vars: reference === undefined ? {} : { reference } },
           providerResponse: { output },
         }),
       );
     await expect(fromScript(valid)).rejects.toThrow('does not export a JSON schema');
+    expect((await fromScript(valid, false)).pass).toBe(false);
     expect((await fromScript(valid, schema)).pass).toBe(true);
     expect(await fromScript(invalid, schema)).toMatchObject({
       pass: false,
@@ -132,4 +150,41 @@ it('isolates strict keywords across concurrent evaluations and enforces email fo
     }),
   ]);
   await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
+});
+
+describe('contains-json counts only JSON', () => {
+  function grade(output: string, value?: AssertionValue, inverse = false) {
+    return runAssertion({
+      assertion: { type: inverse ? 'not-contains-json' : 'contains-json', value },
+      test: {},
+      providerResponse: { output },
+    });
+  }
+
+  it.each([
+    'Dear {name}, your order has shipped.',
+    'function add(a, b) { return a + b; }',
+    'The probability is \\frac{3}{8}.',
+    'body { color: red; }',
+  ])('finds no JSON in %j', async (output) => {
+    expect(await grade(output)).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Expected output to contain valid JSON',
+    });
+    expect(await grade(output, undefined, true)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('finds the JSON after a template placeholder', async () => {
+    const output = 'Hi {name}, here it is: {"name": "Ana"}';
+    expect((await grade(output, schema)).pass).toBe(true);
+    expect((await grade(output, undefined, true)).pass).toBe(false);
+  });
+
+  it('does not read a JavaScript object literal as JSON for the schema', async () => {
+    expect(await grade("const user = { name: 'Ana' };", schema)).toMatchObject({
+      pass: false,
+      reason: 'Expected output to contain valid JSON',
+    });
+  });
 });
