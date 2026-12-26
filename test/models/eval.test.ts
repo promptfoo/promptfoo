@@ -670,6 +670,28 @@ describe('evaluator', () => {
       expect(copy.oldResults?.results[0]).not.toHaveProperty('traceId');
     });
 
+    it('preserves deep provider data and numeric tokens when removing trace links', async () => {
+      const source = await EvalFactory.createOldResult();
+      const db = await getDb();
+      const nested = '['.repeat(3000) + '9007199254740993' + ']'.repeat(3000);
+      const note = JSON.stringify('escaped "7021" \\{[]}-3.2e+7');
+      const output = `{"traceId":"old","metadata":{"__promptfoo":{"traceLinkage":{},"note":${note}}},"response":{"output":${nested}}}`;
+      const payload = `{"table":{"body":[{"outputs":[${output}]}]},"results":[${output}]}`;
+      await db.run(sql`UPDATE evals SET results = ${payload} WHERE id = ${source.id}`);
+
+      const copy = await (await Eval.findById(source.id))!.copy();
+      const row = await db
+        .select({ results: sql<string>`${evalsTable.results}` })
+        .from(evalsTable)
+        .where(eq(evalsTable.id, copy.id))
+        .get();
+
+      expect(row?.results.split(nested)).toHaveLength(3);
+      expect(row?.results.split(note)).toHaveLength(3);
+      expect(row?.results).not.toContain('traceId');
+      expect(row?.results).not.toContain('traceLinkage');
+    });
+
     it('copies the latest persisted legacy summary after another writer updates it', async () => {
       const stored = await EvalFactory.createOldResult();
       const stale = (await Eval.findById(stored.id))!;
