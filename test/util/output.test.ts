@@ -1078,6 +1078,8 @@ it('keeps the print overrides that stop PDF exports from clipping rows, columns 
   expect(print).toMatch(/\.table-shell\s*\{[^}]*max-height:\s*none;/);
   expect(print).toMatch(/\.table-shell\s*\{[^}]*overflow:\s*visible;/);
   expect(print).toMatch(/table\s*\{[^}]*table-layout:\s*fixed;/);
+  expect(print).toMatch(/\.page\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+  expect(print).toMatch(/tr\s*\{[^}]*break-inside:\s*avoid;/);
 
   // Both rules match on both classes so the later `.output-section` rule cannot reveal the
   // error copy on screen, where the detail drawer already shows it.

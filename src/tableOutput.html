@@ -652,9 +652,10 @@
       /* Keep this print block last in the stylesheet: the overrides rely on source order
          to win over the base rules at equal specificity. */
       @media print {
-        /* The PDF already has page margins. */
+        /* The PDF already has margins. Wrap long titles before they push metrics off the page. */
         .page {
           width: 100%;
+          overflow-wrap: anywhere;
         }
 
         .table-shell {
@@ -686,7 +687,6 @@
         th,
         td {
           min-width: 0;
-          overflow-wrap: anywhere;
         }
 
         tr {
