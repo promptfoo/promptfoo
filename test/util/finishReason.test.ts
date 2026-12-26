@@ -17,8 +17,8 @@ it('preserves standard and unfamiliar reasons after trimming and case normalizat
 });
 
 it.each([
-  ['eos_token', 'stop'],
-  ['token_limit', 'length'],
+  ['eos_token', 'eos_token'],
+  ['token_limit', 'token_limit'],
   ['cancelled', 'cancelled'],
   ['time_limit', 'time_limit'],
   ['function_call', 'tool_calls'],

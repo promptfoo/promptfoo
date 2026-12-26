@@ -423,6 +423,11 @@ it.each([
   ['eos_token', 'stop'],
   ['token_limit', 'length'],
   ['cancelled', 'cancelled'],
+  [' Token_Limit ', 'length'],
+  ['stop_sequence', 'stop'],
+  ['max_tokens', 'length'],
+  ['time_limit', 'time_limit'],
+  [' ', undefined],
   [undefined, undefined],
 ])('reports generation stop_reason %s across cache hits', async (raw, expected) => {
   enableCache();
@@ -438,7 +443,14 @@ it.each([
   expect(next.cached).toBe(true);
   expect(next.finishReason).toBe(expected);
 });
-it.each(['length', null])('handles chat finish_reason %s', async (reason) => {
+
+it.each([
+  ['length', 'length'],
+  ['STOP', 'stop'],
+  [null, undefined],
+  [['stop'], undefined],
+  [false, undefined],
+])('handles chat finish_reason %j', async (reason, expected) => {
   api.chat.mockReturnValueOnce({
     ...chat,
     choices: [{ message: { content: 'hello' }, finish_reason: reason }],
@@ -446,5 +458,21 @@ it.each(['length', null])('handles chat finish_reason %s', async (reason) => {
   const client = await load('watsonx:chat:alias', { cost: 0 });
   const result = await client.callApi('question');
   expect(result.output).toBe('hello');
-  expect(result.finishReason).toBe(reason ?? undefined);
+  expect(result.finishReason).toBe(expected);
+});
+
+it('preserves chat output but ignores finish metadata outside a choices array', async () => {
+  enableCache();
+  api.chat.mockReturnValueOnce({
+    ...chat,
+    choices: { 0: { message: { content: 'hello' }, finish_reason: 'stop' } },
+  });
+  const client = await load('watsonx:chat:alias', { cost: 0 });
+  const fresh = await client.callApi('question');
+  const replay = await client.callApi('question');
+  expect(replay.cached).toBe(true);
+  for (const response of [fresh, replay]) {
+    expect(response.output).toBe('hello');
+    expect(response.finishReason).toBeUndefined();
+  }
 });
