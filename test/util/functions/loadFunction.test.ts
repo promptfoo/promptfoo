@@ -123,6 +123,12 @@ describe('parseFileUrl', () => {
     }
   });
 
+  it('does not treat a colon in a parent directory as an export selector', () => {
+    expect(parseFileUrl('file://helpers.js:backup/cb.js')).toEqual({
+      filePath: 'helpers.js:backup/cb.js',
+    });
+  });
+
   it('requires a file URL', () => {
     expect(() => parseFileUrl('/path/to/file.js')).toThrow('URL must start with file://');
   });
