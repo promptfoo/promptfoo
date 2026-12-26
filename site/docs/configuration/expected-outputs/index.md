@@ -146,7 +146,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [ruby](/docs/configuration/expected-outputs/ruby)                                                                  | provided Ruby function validates the output                                     |
 | [webhook](/docs/configuration/expected-outputs/deterministic/#webhook)                                             | Webhook returns a boolean pass and optional score (0–1) within each timeout     |
 | [rouge-l](/docs/configuration/expected-outputs/deterministic/#rouge-l)                                             | Rouge-L (LCS) score is at least the threshold (default 0.75)                    |
-| [rouge-n](/docs/configuration/expected-outputs/deterministic/#rouge-n)                                             | Rouge-N score is above a given threshold (default 0.75)                         |
+| [rouge-n](/docs/configuration/expected-outputs/deterministic/#rouge-n)                                             | Rouge-N score is at least the threshold (default 0.75)                          |
 | [rouge-s](/docs/configuration/expected-outputs/deterministic/#rouge-s)                                             | Rouge-S (skip-bigram) score is at least the threshold (default 0.75)            |
 | [bleu](/docs/configuration/expected-outputs/deterministic/#bleu)                                                   | BLEU >= threshold (default 0.5); blank references are ignored                   |
 | [gleu](/docs/configuration/expected-outputs/deterministic/#gleu)                                                   | GLEU >= threshold (default 0.5); trims trailing full stops                      |
@@ -173,6 +173,8 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 Trace span-name and trajectory command patterns support `*` (any characters) and `?` (one character), including line breaks. Matching is case-insensitive and covers the whole name.
 
 `trace-error-spans` counts HTTP responses with status codes of 400 or higher. It checks `http.response.status_code` first, then `http.status_code` if the newer attribute is absent.
+
+Passing ROUGE assertions report `Assertion passed` in the result's `reason` field.
 
 Single-line [JavaScript assertions](/docs/configuration/expected-outputs/javascript) return the final expression after variable declarations and ignore semicolons inside comments. The final expression can use optional chaining and division, call an async function, consume a generator's yielded result, or return a grading result object. Multiline JavaScript assertions require an explicit `return`.
 

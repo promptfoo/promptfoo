@@ -203,13 +203,13 @@ describe('runAssertion', () => {
   });
 
   describe('similarity scoring', () => {
-    it('reports the raw ROUGE-N comparison alongside the inverted score', async () => {
+    it('reports the raw ROUGE-N comparison only when the inverted check fails', async () => {
       const assertion = { type: 'not-rouge-n', value: 'red blue', threshold: 0.6 } as const;
       // One matching token out of two in the reference and six in the output.
       await expect(grade(assertion, 'red green orange pink black white')).resolves.toMatchObject({
         pass: true,
         score: 0.75,
-        reason: 'ROUGE-N score 0.25 is less than threshold 0.6',
+        reason: 'Assertion passed',
       });
       await expect(grade(assertion, 'red blue')).resolves.toMatchObject({
         pass: false,
@@ -222,11 +222,13 @@ describe('runAssertion', () => {
       const value = 'the cat sat. a dog ran.';
       const output = 'a dog ran. the cat sat.';
       await expect(grade({ type: 'rouge-l', value }, output)).resolves.toMatchObject({
+        reason: 'Assertion passed',
         pass: true,
         score: 1,
       });
       const skip = await grade({ type: 'not-rouge-s', value }, output);
       expect(skip.pass).toBe(true);
+      expect(skip.reason).toBe('Assertion passed');
       expect(skip.score).toBeCloseTo(15 / 28, 6);
     });
   });
