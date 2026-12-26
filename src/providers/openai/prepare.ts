@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
 import { parseResponsesPrompt } from '../responses/input';
-import { resolveResponseSchemaStrict } from '../responses/strict';
 import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
@@ -151,21 +150,26 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
 export function getResponsesTextFormat(
   format: PreparedOpenAiResponseFormat | undefined,
   fromChat = false,
-  renderEnv?: (value: string) => string,
+  renderStrict = false,
 ) {
   if (format?.type !== 'json_schema') {
     return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
   }
   const nested = format.json_schema;
+  // Direct Azure and xAI calls can omit vars. Render the authored flag only in that
+  // case, so template syntax supplied by a variable is never evaluated a second time.
+  const authored: unknown = nested?.strict ?? format.strict;
+  const strict = RenderedStrictFlag.safeParse(
+    renderStrict && typeof authored === 'string' ? renderVarsInObject(authored, {}) : authored,
+  );
+  if (!strict.success) {
+    throw new Error('Responses JSON schema strict must be a boolean');
+  }
   return {
     type: 'json_schema',
     name: nested?.name || format.name || 'response_schema',
     schema: format.schema || nested?.schema,
-    strict: resolveResponseSchemaStrict(
-      nested?.strict,
-      format.strict ?? !(fromChat && nested),
-      renderEnv,
-    ),
+    strict: strict.data ?? !(fromChat && nested),
     ...(fromChat && nested?.description !== undefined && { description: nested.description }),
   };
 }

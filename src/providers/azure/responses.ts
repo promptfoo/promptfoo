@@ -4,7 +4,6 @@ import logger from '../../logger';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
-  renderEnvOnlyInObject,
   renderVarsInObject,
 } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -262,7 +261,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         format: getResponsesTextFormat(
           responseFormat,
           this.isDefaultTextProvider,
-          context?.vars === undefined ? renderEnvOnlyInObject : undefined,
+          context?.vars === undefined,
         ),
         ...(isReasoningModel && config.verbosity ? { verbosity: config.verbosity } : {}),
       },

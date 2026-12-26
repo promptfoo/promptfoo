@@ -58,6 +58,33 @@ describe.each([
     }
   });
 
+  it('evaluates a comparison with an unset environment variable on a direct call', async () => {
+    vi.stubEnv('PROMPTFOO_SCHEMA_STRICT_TEST', undefined);
+    const api = new Provider('fixture', {
+      config: {
+        apiBaseUrl: 'https://example.test',
+        apiKey: 'fixture',
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: 'fixture',
+            strict: '{{ env.PROMPTFOO_SCHEMA_STRICT_TEST == "true" }}',
+            schema: { type: 'object' },
+          },
+        },
+      },
+    });
+    vi.mocked(fetchWithCache).mockResolvedValue(
+      createMockFetchResponse({
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '{}' }] }],
+      }),
+    );
+    await api.callApi('test');
+    expect(
+      JSON.parse(String(vi.mocked(fetchWithCache).mock.calls[0][1]?.body)).text.format.strict,
+    ).toBe(false);
+  });
+
   it('does not render template syntax introduced by a test variable', async () => {
     vi.stubEnv('PROMPTFOO_SCHEMA_STRICT_TEST', 'false');
     const api = new Provider('fixture', {
