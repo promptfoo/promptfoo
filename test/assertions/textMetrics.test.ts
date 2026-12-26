@@ -290,7 +290,7 @@ describe('ROUGE', () => {
     expect(result.score).toBe(expected);
   });
 
-  it('rejects non-string references', async () => {
+  it('rejects a non-finite reference', async () => {
     await expect(grade({ type: 'rouge-n', value: Infinity }, '123')).rejects.toThrow(
       'Each rouge reference must be a string or finite number',
     );
@@ -401,12 +401,30 @@ describe('word count', () => {
   });
 });
 
-it.each(['rouge-n', 'gleu', 'bleu'] as const)(
+it.each(['rouge-n', 'gleu', 'bleu', 'meteor'] as const)(
   'compares a numeric %s reference as text',
   async (type) => {
-    await expect(grade({ type, value: 42 }, '42')).resolves.toMatchObject({ pass: true, score: 1 });
+    const literal = await grade({ type, value: '42' }, '42');
+    await expect(grade({ type, value: 42 }, '42')).resolves.toMatchObject({
+      pass: true,
+      score: literal.score,
+      reason: literal.reason,
+    });
   },
 );
+
+it('accepts mixed GLEU references and checks mismatched BLEU references', async () => {
+  await expectPerfect({ type: 'gleu', value: ['1999', 2024] }, '2024');
+  await expect(grade({ type: 'bleu', value: 2024 }, '1999')).resolves.toMatchObject({
+    pass: false,
+  });
+});
+
+it.each(['bleu', 'gleu'] as const)('%s rejects non-finite references', async (type) => {
+  await expect(grade({ type, value: Infinity }, 'x')).rejects.toThrow(
+    `Each ${type} reference must be a string or finite number`,
+  );
+});
 
 it.each(['。', '．', '.。．'])('normalizes trailing full stops %s in either text', (suffix) => {
   const sentence = '北京今天下雨';
