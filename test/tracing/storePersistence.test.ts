@@ -26,6 +26,41 @@ describe('TraceStore span persistence', () => {
     );
   const targetOnly = { includeInternalSpans: false };
 
+  it('keeps valid spans when depth filtering encounters parent cycles', async () => {
+    await create('cycles');
+    await store.addSpans('cycles', [
+      { spanId: 'root', name: 'root', startTime: 0 },
+      { spanId: 'child', parentSpanId: 'root', name: 'child', startTime: 1 },
+      { spanId: 'self', parentSpanId: 'self', name: 'cycle', startTime: 2 },
+      { spanId: 'a', parentSpanId: 'b', name: 'cycle', startTime: 3 },
+      { spanId: 'b', parentSpanId: 'a', name: 'cycle', startTime: 4 },
+      { spanId: 'descendant', parentSpanId: 'a', name: 'cycle', startTime: 5 },
+      { spanId: 'orphan', parentSpanId: 'missing', name: 'orphan', startTime: 6 },
+    ]);
+    expect((await store.getSpans('cycles', { maxDepth: 2 })).map((span) => span.spanId)).toEqual([
+      'root',
+      'child',
+      'orphan',
+    ]);
+    expect(await store.getSpans('cycles')).toHaveLength(7);
+  });
+
+  it('depth-filters deep chains whose children precede their parents', async () => {
+    await create('deep-chain');
+    const spans = Array.from({ length: 12_000 }, (_, i) => ({
+      spanId: String(i),
+      parentSpanId: i === 11_999 ? undefined : String(i + 1),
+      name: 'operation',
+      startTime: i,
+    }));
+    for (let start = 0; start < spans.length; start += 500) {
+      await store.addSpans('deep-chain', spans.slice(start, start + 500));
+    }
+    expect(
+      (await store.getSpans('deep-chain', { maxDepth: 2 })).map((span) => span.spanId),
+    ).toEqual(['11998', '11999']);
+  });
+
   beforeAll(async () => {
     await runDbMigrations();
     evaluationId = (await Eval.create({}, [])).id;
@@ -36,6 +71,29 @@ describe('TraceStore span persistence', () => {
     await db.delete(spansTable).run();
     await db.delete(tracesTable).run();
     await create(traceId);
+  });
+
+  function makeSpans(length: number) {
+    return Array.from({ length }, (_, i) => ({
+      spanId: String(i),
+      name: 'operation',
+      startTime: i,
+    }));
+  }
+
+  it('persists large span exports without exceeding SQLite parameter limits', async () => {
+    await create('large-export');
+    const spans = makeSpans(12_000);
+    await store.addSpans('large-export', [...spans, spans[0]]);
+    expect(await store.getSpans('large-export')).toHaveLength(12_000);
+  });
+
+  it('rolls back the entire export if a later batch fails', async () => {
+    await create('failed-export');
+    const spans = makeSpans(200);
+    spans.push({ spanId: 'invalid', name: 'operation', startTime: Number.NaN });
+    await expect(store.addSpans('failed-export', spans)).rejects.toThrow();
+    expect(await store.getSpans('failed-export')).toHaveLength(0);
   });
 
   it('keeps the first occurrence of a duplicate ID within one insertion', async () => {

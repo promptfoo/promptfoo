@@ -311,3 +311,54 @@ it('bounds repeated rate limits with exponential delays and reports the last req
   expect(attempts).toEqual([0, 1000, 3000, 7000]);
   expect((await pending).error).toBe('throttled [rate_limit_exceeded] (request_id: job-4)');
 });
+
+it.each([generate, batch])('propagates cancellation to the active request', async (provider) => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  fetch.mockImplementationOnce(async (input, init) => {
+    controller.abort(reason);
+    expect(init?.signal ?? (input as Request).signal).toMatchObject({ aborted: true });
+    throw reason;
+  });
+  await expect(
+    provider.callApi('paint', undefined, { abortSignal: controller.signal }),
+  ).rejects.toBe(reason);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+it.each([429, 503])('cancels %i backoff without retrying', async (status) => {
+  vi.useFakeTimers();
+  fetch.mockResolvedValueOnce(
+    new Response('busy', {
+      status,
+      statusText: 'Service Unavailable',
+      headers: { 'retry-after': '1' },
+    }),
+  );
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  const pending = generate.callApi('paint', undefined, { abortSignal: controller.signal });
+  const rejected = expect(pending).rejects.toBe(reason);
+  await vi.advanceTimersByTimeAsync(1);
+  controller.abort(reason);
+  await vi.advanceTimersByTimeAsync(1000);
+  await rejected;
+  expect(fetch).toHaveBeenCalledOnce();
+});
+it('rejects a cancellation that arrives while reading a streaming error body', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  fetch.mockImplementationOnce(async (input, init) => {
+    const signal = init?.signal ?? (input as Request).signal;
+    const body = new ReadableStream({
+      start(c) {
+        signal.addEventListener('abort', () => c.error(signal.reason), { once: true });
+      },
+    });
+    return new Response(body, { status: 400 });
+  });
+  const pending = generate.callApi('paint', undefined, { abortSignal: controller.signal });
+  const rejected = expect(pending).rejects.toBe(reason);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  controller.abort(reason);
+  await rejected;
+});
