@@ -56,6 +56,10 @@ function run(command: 'assertions' | 'dataset', ...args: string[]) {
   for (const output of outputs[command]) {
     model.callApi.mockResolvedValueOnce({ output });
   }
+  return parseCommand(command, ...args);
+}
+
+function parseCommand(command: 'assertions' | 'dataset', ...args: string[]) {
   const program = new Command();
   generateDatasetCommand(program, {}, undefined);
   generateAssertionsCommand(program, {}, undefined);
@@ -81,6 +85,27 @@ it('appends generated assertions to defaultTest with --write', async () => {
   expect(readYaml(configPath)).toEqual({
     ...config,
     defaultTest: { description: 'Travel', assert: [existingAssertion, newAssertion] },
+  });
+});
+
+it('reuses an assertion preview until the defaults change without sending them to the model', async () => {
+  const generated = new Map<string, string>();
+  model.callApi.mockImplementation(async (prompt, context) => {
+    if (context) {
+      return { output: 'None' };
+    }
+    expect(prompt).not.toContain('Paris');
+    expect(prompt).not.toContain('Check 1');
+    const key = cache.getScopedCacheKey(prompt);
+    const question = generated.get(key) ?? `Check ${generated.size + 1}`;
+    generated.set(key, question);
+    return { output: { questions: [{ label: question, question }] } };
+  });
+  await parseCommand('assertions', '-c', configPath, '-o', outputPath);
+  await parseCommand('assertions', '-c', configPath, '--write');
+  await parseCommand('assertions', '-c', configPath, '--write');
+  expect(readYaml(configPath)).toMatchObject({
+    defaultTest: { assert: [existingAssertion, { value: 'Check 1' }, { value: 'Check 2' }] },
   });
 });
 
