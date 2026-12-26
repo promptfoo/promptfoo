@@ -65,3 +65,14 @@ export function isAudioFile(filePath: string): boolean {
   const fileExtension = filePath.split('.').pop()?.toLowerCase() || '';
   return audioExtensions.includes(fileExtension);
 }
+
+/**
+ * Split the path and hook name for validation. Preserve a drive prefix in both
+ * file://C:/ and file:///C:/ references. Keep extra selectors so callers can reject them.
+ */
+export function splitExtensionReference(value: string): string[] {
+  const path = value.replace(/^file:\/\//, '');
+  const drive = /^\/?[a-zA-Z]:(?=[\\/])/.exec(path)?.[0] ?? '';
+  const [file, ...selectors] = path.slice(drive.length).split(':');
+  return [drive + file, ...selectors];
+}
