@@ -148,6 +148,17 @@ it('reports a missing pinned evaluation', async () => {
   expect(screen.getByText('404 Eval not found')).toBeVisible();
 });
 
+it('retries an unavailable pinned evaluation without treating it as missing', async () => {
+  const user = userEvent.setup();
+  table.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await visit();
+  expect(screen.getByText('Unable to load evaluation. Please try again.')).toBeVisible();
+  expect(screen.queryByText('404 Eval not found')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expectResults('first'));
+  expect(url()).toBe('/eval/first');
+});
+
 it('uses the last requested evaluation when both responses arrive after navigation', async () => {
   const first = deferTable();
   const next = deferTable();

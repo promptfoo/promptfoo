@@ -215,6 +215,28 @@ describe('documented server routes', { concurrent: false }, () => {
     await keep.delete();
   });
 
+  it('rejects comparison exports across datasets', async () => {
+    const base = await Eval.create({}, []);
+    const comparison = await Eval.create({ tests: [{ vars: { input: 'another dataset' } }] }, []);
+    try {
+      const response = await api
+        .get('/api/eval/' + base.id + '/table')
+        .query({ comparisonEvalIds: comparison.id, format: 'csv' })
+        .expect(400)
+        .expect('Content-Type', /application\/json/);
+      expect(response.body).toEqual({ error: 'Comparison evals must use the same dataset' });
+      const doc = document.paths?.['/api/eval/{id}/table']?.get?.responses?.[400];
+      const schema = doc && 'content' in doc && doc.content?.['application/json']?.schema;
+      if (!schema) {
+        throw new Error('Missing documented response for incompatible datasets');
+      }
+      expect(ajv.validate(schema, response.body), ajv.errorsText()).toBe(true);
+    } finally {
+      await comparison.delete();
+      await base.delete();
+    }
+  });
+
   it('handles malformed JSON before route dispatch and keeps the app healthy', async () => {
     const canary = 'malformed-request-body-canary';
     const environment = app.get('env');
