@@ -1247,7 +1247,7 @@ Key features:
 - `max`: Maximum allowed duration in milliseconds
 - `percentile` (optional): Check percentile instead of all spans (e.g., 50 for median, 95 for 95th percentile). Must be a number from 0 to 100 inclusive; out-of-range values cause an assertion error. Use the 0-100 scale, not 0-1 — `0.95` is accepted as the 0.95th percentile (effectively the fastest span), not p95
 
-The assertion will show the slowest spans when a threshold is exceeded, making it easy to identify performance bottlenecks.
+Percentiles use the nearest rank among completed matching spans. For example, p99.9 of 1,000 spans checks the 999th shortest duration. A single slower span is allowed. When a threshold is exceeded, the assertion reports the slowest spans.
 
 ### Trace-Error-Spans
 

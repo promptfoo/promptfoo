@@ -268,6 +268,8 @@ The three raw-span assertions accept `value.attributes` to select spans by exact
 
 Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.
 
+For `trace-span-duration`, a percentile limit is inclusive. A p95 limit of 500 ms passes when exactly 95 of 100 matching completed spans take 500 ms or less.
+
 For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`.
 
 ### Turn marker spans {#per-llm-turn-spans}

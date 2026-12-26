@@ -52,6 +52,27 @@ describe('trace-span-duration', () => {
     }
   });
 
+  it.each([
+    { percentile: 99.9, total: 1000, fast: 999, pass: true },
+    { percentile: 99.9001, total: 1000, fast: 999, pass: false },
+    { percentile: 55, total: 100, fast: 55, pass: true },
+    { percentile: 90.4, total: 1375, fast: 1243, pass: true },
+  ])(
+    'uses nearest rank for p$percentile when $fast of $total spans meet the limit',
+    async ({ percentile, total, fast, pass }) => {
+      const spans = Array.from({ length: total }, (_, index) => ({
+        name: 'llm.chat',
+        endTime: index < fast ? 10 : 900,
+      }));
+      const result = await runTraceAssertion(
+        { type, value: { max: 10, percentile } },
+        createTrace(spans),
+      );
+      expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+      expect(result.reason).toContain(`duration (${pass ? 10 : 900}ms)`);
+    },
+  );
+
   it('accepts percentile 100 on a single span', async () => {
     const result = await runTraceAssertion(
       { type, value: { max: 500, percentile: 100, pattern: 'llm.chat' } },
