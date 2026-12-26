@@ -541,7 +541,27 @@ export type EvalTableDTO = {
   version: number;
   id: string;
   stats?: EvaluateStats;
+  /** Present only when the table was requested with `groupBy`. */
+  grouping?: EvalTableGrouping;
 };
+
+/** One value of the `groupBy` metadata key, summarised over the whole filtered result set. */
+export interface EvalTableGroup {
+  /** Metadata value as text; null for tests without a value ("Ungrouped"). */
+  value: string | null;
+  testCount: number;
+  /** Result counts per prompt of the requested eval, indexed like `table.head.prompts`. */
+  prompts: { pass: number; fail: number; error: number }[];
+}
+
+export interface EvalTableGrouping {
+  /** The metadata key the rows are grouped by. */
+  key: string;
+  /** Groups in display order: values ascending, null (ungrouped) last. */
+  groups: EvalTableGroup[];
+  /** Group value of each row in `table.body`, in the same order. */
+  rowGroups: (string | null)[];
+}
 
 export interface ResultSuggestion {
   type: string;

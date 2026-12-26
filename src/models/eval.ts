@@ -55,12 +55,14 @@ import {
   accumulateTokenUsage,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
+import { queryGroupedTestIndices, queryGroupSummaries } from './evalGrouping';
 import {
   invalidateEvaluationCache,
   notifyEvaluationChanged,
   notifyEvaluationsDeleted,
 } from './evalMutation';
 import {
+  buildOptimizedWhereClause,
   getCachedResultsCount,
   getCachedResultsCounts,
   getTotalResultRowCount,
@@ -79,7 +81,7 @@ import EvalResult, {
 } from './evalResult';
 import { generateIdFromPrompt } from './prompt';
 
-import type { EvalResultsFilterMode, TraceData } from '../types/index';
+import type { EvalResultsFilterMode, EvalTableGrouping, TraceData } from '../types/index';
 
 /**
  * Database query result type interfaces
@@ -1316,12 +1318,15 @@ export default class Eval {
     testIndices?: number[];
     searchQuery?: string;
     filters?: string[];
+    /** Metadata key to order rows by, keeping each value's rows together across pages. */
+    groupBy?: string;
   }): Promise<{
     head: { prompts: Prompt[]; vars: string[] };
     body: EvaluateTableRow[];
     totalCount: number;
     filteredCount: number;
     id: string;
+    grouping?: EvalTableGrouping;
   }> {
     // Get total count of tests for this eval
     const totalCount = await this.getResultsCount();
@@ -1329,11 +1334,33 @@ export default class Eval {
     // Determine test indices to use
     let testIndices: number[];
     let filteredCount: number;
+    let grouping: EvalTableGrouping | undefined;
+    let groupByTestIdx: Map<number, string | null> | undefined;
 
     if (opts.testIndices && opts.testIndices.length > 0) {
       // Use the provided test indices directly
       testIndices = opts.testIndices;
       filteredCount = testIndices.length;
+    } else if (opts.groupBy) {
+      // Select the same rows as the ungrouped paths below, ordered by group.
+      const whereSql =
+        opts.filters && opts.filters.length > 0
+          ? this.buildFilterWhereSql(opts)
+          : buildOptimizedWhereClause(this.id, opts);
+      const { groupBy } = opts;
+      const [page, groups] = await Promise.all([
+        queryGroupedTestIndices({
+          whereSql,
+          groupBy,
+          offset: opts.offset ?? 0,
+          limit: opts.limit ?? 50,
+        }),
+        queryGroupSummaries({ whereSql, groupBy, numPrompts: this.prompts.length }),
+      ]);
+      testIndices = page.testIndices;
+      filteredCount = page.filteredCount;
+      groupByTestIdx = new Map(testIndices.map((testIdx, i) => [testIdx, page.rowGroups[i]]));
+      grouping = { key: opts.groupBy, groups, rowGroups: [] };
     } else {
       // Use optimized query for simple cases, fall back to original for complex filters
       const hasComplexFilters = opts.filters && opts.filters.length > 0;
@@ -1385,6 +1412,7 @@ export default class Eval {
         totalCount,
         filteredCount,
         id: this.id,
+        ...(grouping && { grouping }),
       };
     }
 
@@ -1421,13 +1449,21 @@ export default class Eval {
       const results = resultsByTestIdx.get(testIdx) || [];
       if (results.length > 0) {
         body.push(convertTestResultsToTableRow(results, vars));
+        grouping?.rowGroups.push(groupByTestIdx?.get(testIdx) ?? null);
       }
     }
 
     const bodyEnd = Date.now();
     logger.debug(`Body query took ${bodyEnd - bodyStart}ms`);
 
-    return { head: { prompts: this.prompts, vars }, body, totalCount, filteredCount, id: this.id };
+    return {
+      head: { prompts: this.prompts, vars },
+      body,
+      totalCount,
+      filteredCount,
+      id: this.id,
+      ...(grouping && { grouping }),
+    };
   }
 
   async addPrompts(prompts: CompletedPrompt[]) {

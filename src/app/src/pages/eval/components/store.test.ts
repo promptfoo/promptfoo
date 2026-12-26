@@ -143,6 +143,26 @@ describe('fetchEvalData', () => {
     expect(state().filterMode).toBe('all');
   });
 
+  it('requests grouped rows only when a groupBy key is set and stores the grouping', async () => {
+    const grouping = {
+      key: 'topic & "area"',
+      groups: [{ value: 'cars', testCount: 1, prompts: [{ pass: 1, fail: 0, error: 0 }] }],
+      rowGroups: ['cars'],
+    };
+    respondWithTable({ grouping });
+    await state().fetchEvalData('eval', { groupBy: 'topic & "area"' });
+    const grouped = new URL(String(send.mock.calls[0][0]), window.location.origin);
+    expect(grouped.searchParams.get('groupBy')).toBe('topic & "area"');
+    expect(state().grouping).toEqual(grouping);
+    expect(state().activeEvalQuery?.options.groupBy).toBe('topic & "area"');
+
+    respondWithTable();
+    await state().fetchEvalData('eval', { groupBy: null });
+    const ungrouped = new URL(String(send.mock.calls[1][0]), window.location.origin);
+    expect(ungrouped.searchParams.has('groupBy')).toBe(false);
+    expect(state().grouping).toBeNull();
+  });
+
   it('hides previous highlights during a new search and when clearing it', async () => {
     respondWithTable();
     await state().fetchEvalData('eval', { searchText: 'previous' });

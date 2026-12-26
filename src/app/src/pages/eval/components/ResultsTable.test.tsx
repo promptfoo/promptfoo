@@ -1042,3 +1042,71 @@ it.each([
   expect(screen.getByText(description)).toBeInTheDocument();
   expect(screen.queryByRole('img', { name: 'Base64 encoded image' })).toBeNull();
 });
+
+describe('grouped rows', () => {
+  const answer = (id: string, text: string) => ({ ...output, id, text });
+  const groupedTable: EvaluateTable = {
+    head,
+    body: [
+      { ...row, testIdx: 1, outputs: [answer('a', 'Car answer')] },
+      { ...row, testIdx: 3, outputs: [answer('b', 'Second car answer')] },
+      { ...row, testIdx: 0, outputs: [answer('c', 'Loose answer')] },
+    ],
+  };
+  const grouping = {
+    key: 'category',
+    groups: [
+      { value: 'cars', testCount: 2, prompts: [{ pass: 1, fail: 1, error: 0 }] },
+      { value: null, testCount: 1, prompts: [{ pass: 1, fail: 0, error: 0 }] },
+    ],
+    rowGroups: ['cars', 'cars', null],
+  };
+  const describeBodyRows = () =>
+    Array.from(document.querySelectorAll('#results-table-container tbody tr')).map((tr) => {
+      const text = tr.textContent ?? '';
+      if (tr.matches('[data-testid="results-table-group-header"]')) {
+        return `[${text.split(/\d+ tests?/)[0]}]`;
+      }
+      return text.match(/(Second car|Car|Loose) answer/)?.[0] ?? '?';
+    });
+
+  it('renders a header before each group and collapses its rows', async () => {
+    window.history.replaceState({}, '', '/eval/sample?groupBy=category');
+    store.setState({ grouping, filteredResultsCount: 3, totalResultsCount: 3 });
+    renderTable(groupedTable);
+
+    expect(describeBodyRows()).toEqual([
+      '[cars]',
+      'Car answer',
+      'Second car answer',
+      '[Ungrouped]',
+      'Loose answer',
+    ]);
+    const cars = button('Collapse category group cars');
+    expect(cars).toHaveTextContent('2 tests');
+    expect(cars).toHaveTextContent('Prompt 1: 50.0% (1/2)');
+
+    await userEvent.click(cars);
+    expect(describeBodyRows()).toEqual(['[cars]', '[Ungrouped]', 'Loose answer']);
+    expect(button('Expand category group cars')).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.click(button('Expand category group cars'));
+    expect(describeBodyRows()).toHaveLength(5);
+  });
+
+  it('renders plain rows when the grouping does not match the URL key', () => {
+    window.history.replaceState({}, '', '/eval/sample');
+    store.setState({ grouping, filteredResultsCount: 3, totalResultsCount: 3 });
+    renderTable(groupedTable);
+    expect(screen.queryByTestId('results-table-group-header')).not.toBeInTheDocument();
+    expect(describeBodyRows()).toEqual(['Car answer', 'Second car answer', 'Loose answer']);
+  });
+
+  it('sends the groupBy key from the URL with page requests', async () => {
+    window.history.replaceState({}, '', '/eval/sample?groupBy=category');
+    renderTable();
+    await next();
+    await waitFor(() => expect(pages()[pages().length - 1]?.get('groupBy')).toBe('category'));
+    expect(offsets()[offsets().length - 1]).toBe('50');
+  });
+});

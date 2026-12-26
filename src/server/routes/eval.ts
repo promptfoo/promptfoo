@@ -328,6 +328,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     search: searchText,
     filter: filters,
     comparisonEvalIds,
+    groupBy,
   } = queryResult.data;
 
   // Apply UNLIMITED_RESULTS when format is specified
@@ -369,6 +370,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     filterMode,
     searchQuery: searchText,
     filters,
+    groupBy,
   });
 
   const indices = table.body.map((row) => row.testIdx);
@@ -470,6 +472,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     version: eval_.version(),
     id,
     stats: eval_.getStats(),
+    ...(table.grouping && { grouping: table.grouping }),
   } as EvalTableDTO;
 
   sendEvalTableResponse(res, id, responsePayload);
