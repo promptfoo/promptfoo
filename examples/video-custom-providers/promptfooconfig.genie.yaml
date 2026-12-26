@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Capture two frames while moving forward in a Genie world.
+prompts:
+  - First-person view on a quiet footpath through an orange grove.
+providers:
+  - file://genie.mjs
+tests:
+  - assert:
+      - type: contains
+        value: genie-
