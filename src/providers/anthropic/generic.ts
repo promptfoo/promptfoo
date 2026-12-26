@@ -17,6 +17,7 @@ import {
 } from './claudeCodeAuth';
 import type { ClientOptions, OpenTelemetryOptions } from '@anthropic-ai/sdk';
 import type { Cache } from 'cache-manager';
+import type { Dispatcher } from 'undici';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -400,9 +401,11 @@ export class AnthropicGenericProvider implements ApiProvider {
         openTelemetry: telemetry.client,
         middleware: [
           async (request, next) => {
-            const dispatcher = restrictAuthRedirects(request.url, 'provider');
+            const scoped: typeof request & { dispatcher?: Pick<Dispatcher, 'dispatch'> } = {
+              ...request,
+            };
+            scoped.dispatcher = restrictAuthRedirects(scoped.url, 'provider', scoped.dispatcher);
             try {
-              const scoped = { ...request, dispatcher };
               return await next(scoped);
             } catch (error) {
               // Surface the policy error outside fetch so the SDK doesn't retry it.

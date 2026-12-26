@@ -813,6 +813,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
           body: JSON.stringify(body),
           signal: options?.abortSignal,
           skipCloudAuthInjection: cloudAuthHeaderName !== undefined,
+          restrictAuthRedirects: cloudAuthHeaderName ? 'cloud' : 'provider',
         },
         getRequestTimeoutMs(),
         'json',

@@ -13,6 +13,7 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
+import { Agent } from 'undici';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../../src/cache';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
@@ -757,6 +758,20 @@ describe('Anthropic Messages SDK transport', () => {
       }
     },
   );
+
+  it('keeps the SDK dispatcher when enforcing the redirect policy', async ({ onTestFinished }) => {
+    const { baseUrl } = await createMessagesServer({});
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-key', apiBaseUrl: baseUrl },
+    });
+    const dispatcher = new Agent();
+    onTestFinished(() => dispatcher.close());
+    const dispatch = vi.spyOn(dispatcher, 'dispatch');
+    provider.anthropic.fetchOptions = { dispatcher };
+
+    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
 
   it('preserves application baggage for MCP callbacks between SDK requests', async () => {
     const { baseUrl, requests } = await createMessagesServer({

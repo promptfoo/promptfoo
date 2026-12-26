@@ -905,7 +905,7 @@ describe('OpenAiDecisionsProvider', () => {
       },
     );
 
-    it('follows a gateway redirect but blocks a cross-origin redirect carrying the Cloud session', async () => {
+    it('blocks cross-origin redirects for both Cloud and gateway credentials', async () => {
       const destination = await receiveHttp((_, res) => res.end(JSON.stringify(response())));
       const redirect = () =>
         receiveHttp((_, res) => {
@@ -923,15 +923,10 @@ describe('OpenAiDecisionsProvider', () => {
       );
 
       const grader = await load(gateway.origin, { 'X-Session': 'Bearer gateway-credential' });
-      const allowed = await grader.callApi('gateway fixture');
-      expect(allowed.raw).toEqual(response());
-      expect(destination.requests).toMatchObject([
-        {
-          url: '/decisions',
-          method: 'POST',
-          headers: { 'x-session': 'Bearer gateway-credential' },
-        },
-      ]);
+      const result = await grader.callApi('gateway fixture');
+      expect(gateway.requests[0].headers['x-session']).toBe('Bearer gateway-credential');
+      expect(destination.requests).toHaveLength(0);
+      expect(result.error).toContain('Configure the final API URL');
     });
   });
 
