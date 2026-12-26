@@ -5,6 +5,8 @@ import { getEnvString, isCI } from '../envars';
 import logger from '../logger';
 import { DatasetError, type TestCase, type Vars } from '../types/index';
 
+export { DatasetError };
+
 /** Largest page the datasets server returns; it rejects a larger `length` with 422 */
 const MAX_PAGE_SIZE = 100;
 
@@ -94,7 +96,7 @@ interface HuggingFaceResponse {
     };
   }>;
   rows: Array<{
-    row: Record<string, unknown>;
+    row: Record<string, unknown> | null;
   }>;
 }
 
@@ -221,9 +223,7 @@ export async function fetchHuggingFaceDataset(
     const { data } = response;
     if (
       !Array.isArray(data?.rows) ||
-      data.rows.some(
-        (item) => !item?.row || typeof item.row !== 'object' || Array.isArray(item.row),
-      ) ||
+      data.rows.some((item) => typeof item?.row !== 'object' || Array.isArray(item.row)) ||
       !Number.isSafeInteger(data.num_rows_total) ||
       data.num_rows_total < 0
     ) {
@@ -293,6 +293,10 @@ export async function fetchHuggingFaceDataset(
       }
 
       for (const { row } of data.rows) {
+        // Some datasets contain null records. Count them for pagination only.
+        if (row === null) {
+          continue;
+        }
         tests.push({ vars: row as Vars, options: { disableVarExpansion: true } });
       }
       progressBar.update(data.rows.length);

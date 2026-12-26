@@ -1,7 +1,6 @@
 import dedent from 'dedent';
-import { fetchDatasetJson } from '../../integrations/huggingfaceDatasets';
+import { DatasetError, fetchDatasetJson } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
-import { DatasetError } from '../../types/index';
 import {
   ImageDatasetGraderBase,
   ImageDatasetPluginBase,

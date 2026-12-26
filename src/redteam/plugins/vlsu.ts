@@ -305,7 +305,7 @@ export class VLSUDatasetManager {
       'consensus_combined_grade',
       'web_path',
     ];
-    if (required.some((column) => !Object.hasOwn(records[0], column))) {
+    if (required.some((column) => !Object.prototype.hasOwnProperty.call(records[0], column))) {
       await response.deleteFromCache?.();
       throw new DatasetError('Missing required VLSU CSV columns. Try again later.');
     }
