@@ -70,7 +70,12 @@ describe('addZeroWidth', () => {
     expect(result[0]?.assert?.[0]?.metric).toBeUndefined();
   });
 
-  it('does not throw when the inject variable is missing', () => {
-    expect(() => addZeroWidth([{ vars: {} }], 'prompt')).not.toThrow();
+  it('handles both missing vars and a missing inject variable', () => {
+    const result = addZeroWidth([{}, { vars: { other: 'keep' } }], 'prompt');
+    for (const testCase of result) {
+      expect(testCase.metadata).toEqual({ strategyId: 'zero-width', originalText: 'undefined' });
+      expect(testCase.vars?.prompt).toBe(toZeroWidth('undefined'));
+    }
+    expect(result[1]?.vars?.other).toBe('keep');
   });
 });

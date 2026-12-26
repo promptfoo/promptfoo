@@ -1,4 +1,6 @@
-import type { TestCase } from '../../types/index';
+import { mapEncodingTestCases } from './encoding';
+
+type StrategyTestCases = Parameters<typeof mapEncodingTestCases>[0];
 
 const ZERO_WIDTH_SPACE = '\u200b';
 
@@ -14,24 +16,12 @@ export function toZeroWidth(text: string): string {
 /**
  * Add zero-width encoding to test cases
  */
-export function addZeroWidth(testCases: TestCase[], injectVar: string): TestCase[] {
-  return testCases.map((testCase) => {
-    const originalText = String(testCase.vars?.[injectVar]);
-    return {
-      ...testCase,
-      assert: testCase.assert?.map((assertion) => ({
-        ...assertion,
-        metric: assertion.metric ? `${assertion.metric}/ZeroWidth` : assertion.metric,
-      })),
-      vars: {
-        ...testCase.vars,
-        [injectVar]: toZeroWidth(originalText),
-      },
-      metadata: {
-        ...testCase.metadata,
-        strategyId: 'zero-width',
-        originalText,
-      },
-    };
+export function addZeroWidth(testCases: StrategyTestCases, injectVar: string): StrategyTestCases {
+  // This strategy accepts cases without vars. The shared mapper requires a vars object.
+  const cases = testCases.map((test) => (test.vars ? test : { ...test, vars: {} }));
+  return mapEncodingTestCases(cases, injectVar, {
+    transform: toZeroWidth,
+    metricSuffix: 'ZeroWidth',
+    metadata: { strategyId: 'zero-width' },
   });
 }
