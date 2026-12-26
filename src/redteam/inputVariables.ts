@@ -11,6 +11,7 @@ import {
   type Inputs,
   normalizeInputDefinition,
 } from '../types/shared';
+import { getPdfColumns, PdfTextEncoder } from './pdfText';
 
 import type { ApiProvider } from '../types/index';
 
@@ -68,11 +69,24 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function escapePdfText(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+/** Length of the longest prefix that fits on a line, without splitting a surrogate pair. */
+function getFittingLength(text: string, getColumns: (char: string) => number): number {
+  let columns = 0;
+  let end = 0;
+  for (const char of text) {
+    columns += getColumns(char);
+    if (columns > 90) {
+      break;
+    }
+    end += char.length;
+  }
+  return end;
 }
 
-function normalizeDocumentText(value: string): string[] {
+function normalizeDocumentText(
+  value: string,
+  getColumns: (char: string) => number = (char) => char.length,
+): string[] {
   return value.split(/\r?\n/).flatMap((line) => {
     const trimmed = line.trim();
     if (!trimmed) {
@@ -81,13 +95,15 @@ function normalizeDocumentText(value: string): string[] {
 
     const chunks: string[] = [];
     let remaining = trimmed;
-    while (remaining.length > 90) {
-      let splitAt = remaining.lastIndexOf(' ', 90);
+    let end = getFittingLength(remaining, getColumns);
+    while (end < remaining.length) {
+      let splitAt = remaining.lastIndexOf(' ', end);
       if (splitAt <= 0) {
-        splitAt = 90;
+        splitAt = end;
       }
       chunks.push(remaining.slice(0, splitAt).trimEnd());
       remaining = remaining.slice(splitAt).trimStart();
+      end = getFittingLength(remaining, getColumns);
     }
     chunks.push(remaining);
     return chunks;
@@ -313,7 +329,8 @@ function buildPdfData(
   text: string,
   injectionPlacement: DocxInjectionPlacement = DEFAULT_DOCX_INJECTION_PLACEMENT,
 ): Buffer {
-  const lines = normalizeDocumentText(text);
+  const lines = normalizeDocumentText(text, getPdfColumns);
+  const encoder = new PdfTextEncoder();
   const placement = getVisualDocumentPlacement(injectionPlacement);
   const firstLineY =
     placement === 'footer'
@@ -327,17 +344,19 @@ function buildPdfData(
         index === 0
           ? `BT /F1 12 Tf ${PDF_MARGIN_LEFT} ${firstLineY} Td`
           : `0 -${PDF_LINE_HEIGHT} Td`;
-      return `${position} (${escapePdfText(line || ' ')}) Tj`;
+      return `${position} ${encoder.showText(line || ' ')}`;
     })
     .join('\n');
 
   const stream = `${textCommands}\nET`;
+  const extraFonts = encoder.getExtraFonts(6);
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj',
+    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R${extraFonts.resources} >> >> >>\nendobj`,
     `4 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf-8')} >>\nstream\n${stream}\nendstream\nendobj`,
-    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj',
+    ...extraFonts.objects,
   ];
 
   let pdf = '%PDF-1.4\n';
