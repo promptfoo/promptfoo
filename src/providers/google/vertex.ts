@@ -155,13 +155,19 @@ function getVertexLlamaRegionError(modelName: string, region: string): string | 
 
 function getVertexLlamaSafetyRequestConfig(
   modelName: string,
-  llamaConfig: GoogleProviderConfig['llamaConfig'],
+  providerConfig: GoogleProviderConfig['llamaConfig'],
+  promptConfig?: GoogleProviderConfig['llamaConfig'],
 ): VertexLlamaSafetyRequestConfig {
+  const provider = providerConfig?.safetySettings;
+  const prompt = promptConfig?.safetySettings;
+  // Only missing fields inherit. An explicit null guard must reach validation.
+  const enabled = prompt?.enabled === undefined ? provider?.enabled : prompt.enabled;
+  const llamaGuardSettings =
+    prompt?.llama_guard_settings === undefined
+      ? provider?.llama_guard_settings
+      : prompt.llama_guard_settings;
   if (isVertexLlama4Model(modelName)) {
-    if (
-      llamaConfig?.safetySettings?.enabled === true ||
-      llamaConfig?.safetySettings?.llama_guard_settings !== undefined
-    ) {
+    if (enabled === true || llamaGuardSettings !== undefined) {
       return {
         error: `Llama model ${modelName} does not support Llama Guard safety settings. Remove llamaConfig.safetySettings or set enabled: false without llama_guard_settings.`,
       };
@@ -169,19 +175,20 @@ function getVertexLlamaSafetyRequestConfig(
     return { bodyFields: {}, enabled: false, settingCount: 0 };
   }
 
-  const llamaGuardSettings = llamaConfig?.safetySettings?.llama_guard_settings;
   if (
     llamaGuardSettings !== undefined &&
-    (typeof llamaGuardSettings !== 'object' || llamaGuardSettings === null)
+    (typeof llamaGuardSettings !== 'object' ||
+      llamaGuardSettings === null ||
+      Array.isArray(llamaGuardSettings))
   ) {
     return {
-      error: `Invalid llama_guard_settings: must be an object, received ${typeof llamaGuardSettings}`,
+      error: `Invalid llama_guard_settings: must be an object, received ${Array.isArray(llamaGuardSettings) ? 'array' : typeof llamaGuardSettings}`,
     };
   }
 
   const modelSafetySettings: VertexLlamaModelSafetySettings = {
-    enabled: llamaConfig?.safetySettings?.enabled !== false,
-    llama_guard_settings: llamaGuardSettings || {},
+    enabled: enabled !== false,
+    llama_guard_settings: llamaGuardSettings ?? {},
   };
   return {
     bodyFields: {
@@ -265,6 +272,17 @@ function getClaudeScopeSampling(config?: Partial<GoogleProviderConfig>) {
     top_k: generationConfig?.topK ?? config?.top_k ?? config?.topK,
     stop_sequences:
       generationConfig?.stopSequences ?? config?.stop_sequences ?? config?.stopSequences,
+  };
+}
+
+/** Llama sampling for one config scope; nested `generationConfig` wins over top-level fields. */
+function getLlamaScopeSampling(config?: Partial<GoogleProviderConfig>) {
+  const generationConfig = config?.generationConfig;
+  return {
+    max_tokens: generationConfig?.maxOutputTokens ?? config?.maxOutputTokens,
+    temperature: generationConfig?.temperature ?? config?.temperature,
+    top_p: generationConfig?.topP ?? config?.topP,
+    top_k: generationConfig?.topK ?? config?.topK,
   };
 }
 
@@ -459,13 +477,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
           ? 'vertex:llama'
           : 'vertex:palm2';
 
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const requestedSampling =
       system === 'vertex:llama'
-        ? this.getLlamaSamplingOptions()
+        ? this.getLlamaSamplingOptions(promptConfig)
         : system === 'vertex:anthropic'
-          ? this.getClaudeSamplingOptions(
-              context?.prompt?.config as Partial<GoogleProviderConfig> | undefined,
-            )
+          ? this.getClaudeSamplingOptions(promptConfig)
           : undefined;
     const spanContext: GenAISpanContext = {
       system,
@@ -1469,13 +1486,15 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
   }
 
-  private getLlamaSamplingOptions() {
-    const generationConfig = this.config.generationConfig;
+  /** Resolves nested and top-level options within each scope, then lets the prompt override per field. */
+  private getLlamaSamplingOptions(promptConfig?: Partial<GoogleProviderConfig>) {
+    const provider = getLlamaScopeSampling(this.config);
+    const prompt = getLlamaScopeSampling(promptConfig);
     return {
-      max_tokens: generationConfig?.maxOutputTokens ?? this.config.maxOutputTokens ?? 1024,
-      temperature: generationConfig?.temperature ?? this.config.temperature,
-      top_p: generationConfig?.topP ?? this.config.topP,
-      top_k: generationConfig?.topK ?? this.config.topK,
+      max_tokens: prompt.max_tokens ?? provider.max_tokens ?? 1024,
+      temperature: prompt.temperature ?? provider.temperature,
+      top_p: prompt.top_p ?? provider.top_p,
+      top_k: prompt.top_k ?? provider.top_k,
     };
   }
 
@@ -1494,9 +1513,11 @@ export class VertexChatProvider extends GoogleGenericProvider {
       },
     ]);
 
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const safetyRequestConfig = getVertexLlamaSafetyRequestConfig(
       this.modelName,
       this.config.llamaConfig,
+      promptConfig?.llamaConfig,
     );
     if ('error' in safetyRequestConfig) {
       return { error: safetyRequestConfig.error };
@@ -1506,7 +1527,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       model: getVertexLlamaWireId(this.modelName),
       messages,
       stream: false,
-      ...this.getLlamaSamplingOptions(),
+      ...this.getLlamaSamplingOptions(promptConfig),
       ...safetyRequestConfig.bodyFields,
     };
 
