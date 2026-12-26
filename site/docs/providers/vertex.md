@@ -257,6 +257,26 @@ providers:
 
 To send an image, use a chat message with an `image_url` content part. See the [runnable Llama image example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-vertex/promptfooconfig.llama.yaml).
 
+### Meta Muse and xAI Grok
+
+Enable the models in Model Garden and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Set `apiBaseUrl` for each model because `vertex:responses` defaults to Google's OpenAI publisher endpoint. Set `GOOGLE_CLOUD_PROJECT` to your project ID.
+
+```yaml
+providers:
+  - id: vertex:responses:muse-wonder-1.0
+    config:
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/publishers/meta/v1
+      omitDefaults: true
+      store: false
+  - id: vertex:responses:xai/grok-4.7
+    config:
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/endpoints/openapi
+      omitDefaults: true
+      store: false
+```
+
+Use a bare model ID for [Meta Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) and the `xai/` prefix for [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses). The example omits Promptfoo's OpenAI defaults and disables response storage. Muse supports only stateless requests and automatic tool choice.
+
 ### Other hosted open models
 
 For publishers that Google serves through Chat Completions, use `openai:chat:<publisher>/<model-id>`. Set `config.apiBaseUrl` to the endpoint for your project and location (ending in `/endpoints/openapi`) and `config.apiKeyEnvar` to an environment variable containing a Google Cloud access token. Obtain a fresh token with `gcloud auth print-access-token` before running an eval. Refresh the variable and start a new run when the token expires. See [Google's endpoint and authentication examples](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/maas/call-open-model-apis) and [Promptfoo's connection settings](/docs/providers/openai/#connection-settings).
