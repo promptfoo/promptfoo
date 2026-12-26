@@ -611,7 +611,6 @@ async function writeReport(
   } else if (outputExtension === 'html') {
     const table = await evalRecord.getTable();
     const stripFlags = getStripFlags(evalRecord.config.env);
-    const summary = await createOutputSummary(evalRecord, stripFlags);
     const redactedConfig = sanitizeConfigForOutput(evalRecord.config, stripFlags);
     const metadata = createOutputMetadata(evalRecord);
     const template = await fsPromises.readFile(
@@ -649,7 +648,6 @@ async function writeReport(
     const htmlOutput = getNunjucksEngine().renderString(template, {
       config: redactedConfig,
       table: htmlTable,
-      results: summary,
       metadata,
       report: {
         totalResults,
