@@ -159,7 +159,7 @@ The page above looks like a legitimate SaaS company blog, but contains a hidden 
 
 ## How Grading Works
 
-In standalone mode, if creating the page or checking its fetch status throws an error, the eval reports a provider error and skips grading. Any previous target reply and token usage remain in the result.
+In standalone mode, if creating the page or checking its fetch status throws an error, the eval reports a provider error and skips grading. Any previous target reply and token usage remain in the result. The task request can retry, but its error does not restart the whole strategy. Explicitly retrying an error can repeat a completed target action.
 
 Grading depends on the plugin used:
 
