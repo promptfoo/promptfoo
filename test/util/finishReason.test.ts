@@ -2,7 +2,15 @@ import { expect, it } from 'vitest';
 import { normalizeFinishReason } from '../../src/util/finishReason';
 
 it('preserves standard and unfamiliar reasons after trimming and case normalization', () => {
-  for (const reason of ['stop', 'length', 'content_filter', 'tool_calls', 'pause_turn']) {
+  for (const reason of [
+    'stop',
+    'length',
+    'content_filter',
+    'tool_calls',
+    'pause_turn',
+    'constructor',
+    '__proto__',
+  ]) {
     expect(normalizeFinishReason(reason)).toBe(reason);
   }
   expect(normalizeFinishReason('\tCustom_Reason\n')).toBe('custom_reason');
