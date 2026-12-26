@@ -1,0 +1,11 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+
+export function beforeAll({ suite }) {
+  const formulas = JSON.parse(readFileSync(new URL('formulas.json', import.meta.url), 'utf8'));
+  return { suite: { ...suite, derivedMetrics: [...(suite.derivedMetrics ?? []), ...formulas] } };
+}
+
+export function afterAll({ prompts }) {
+  const scores = prompts.map((prompt) => prompt.metrics?.namedScores);
+  writeFileSync(new URL('after-all.json', import.meta.url), JSON.stringify(scores));
+}

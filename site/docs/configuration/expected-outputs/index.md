@@ -606,6 +606,10 @@ export default {
 };
 ```
 
+During a retry, the [`afterAll` extension hook](../reference.md#afterall) sees the metrics updated as rows are evaluated, including JavaScript function metrics supplied through `retry -c`. The hook omits missing function metrics and any string formulas that depend on them.
+
+After the hook, Promptfoo rebuilds the saved metrics and calculates string formulas once per column in declaration order, using the rebuilt named scores and `__count`. A formula that fails uses the rebuilt score or defaults to zero. The rebuilt metrics omit JavaScript function metrics and any string formulas that depend on them.
+
 ### Example: F1 score
 
 ```yaml
