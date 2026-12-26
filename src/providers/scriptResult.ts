@@ -123,9 +123,8 @@ export async function flushPendingScriptProviderCacheWrites(): Promise<void> {
  * shutdown and SIGTERM) can flush them before exit, without putting the wait back
  * on each provider call.
  */
-
 export function publishScriptProviderCacheWrite(
-  cache: { set: (key: string, value: string) => Promise<unknown> | unknown },
+  cache: { set: (key: string, value: string) => unknown },
   cacheKey: string,
   value: string,
   providerLabel: string,

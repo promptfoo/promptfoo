@@ -422,7 +422,10 @@ it('returns before the write settles and handles failures without logging cache 
     const provider = new PythonProvider(script);
     const warn = vi.spyOn(logger, 'warn');
     const write = createDeferred<void>();
-    const set = vi.spyOn(cache, 'set').mockReturnValueOnce(write.promise as never);
+    const set = vi.spyOn(cache, 'set').mockImplementationOnce(async (_key, value) => {
+      await write.promise;
+      return value;
+    });
     try {
       expect(await provider.callApi('slow')).toMatchObject({ output: 'ok' });
       expect(set).toHaveBeenCalledOnce();
@@ -434,7 +437,7 @@ it('returns before the write settles and handles failures without logging cache 
       throw new Error('private cache key');
     });
     expect(await provider.callApi('sync')).toMatchObject({ output: 'ok' });
-    set.mockImplementationOnce(() => Promise.reject(new Error('private cache key')) as never);
+    set.mockRejectedValueOnce(new Error('private cache key'));
     expect(await provider.callApi('async')).toMatchObject({ output: 'ok' });
     await flushPendingScriptProviderCacheWrites();
     expect(
