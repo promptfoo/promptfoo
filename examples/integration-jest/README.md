@@ -1,42 +1,15 @@
 # integration-jest (Prompt Testing with Jest and Vitest)
 
-You can run this example with:
+`matchers.ts` extends `expect` with similarity and rubric checks using the public Promptfoo package. The default suite supplies a local grader to exercise both matchers, including a zero similarity score and provider errors under `.not`. It requires no credentials.
+
+## Run the tests
+
+From this directory with a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support), run:
 
 ```bash
-npx promptfoo@latest init --example integration-jest
-cd integration-jest
+npm install
+npm test
+npm run test:vitest
 ```
 
-This folder contains a small example of how to test LLM prompts using Jest, Vitest, and `promptfoo`.
-
-## Getting Started
-
-Use a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support) for Promptfoo and Vitest 5.
-
-To get started, follow these steps:
-
-1. **Install the dependencies**:
-
-   ```sh
-   npm install
-   ```
-
-2. **Run the tests**:
-
-   To run the tests with Jest:
-
-   ```sh
-   npx jest
-   ```
-
-   Or, to run the tests with Vitest:
-
-   ```sh
-   npx vitest
-   ```
-
-## Additional Information
-
-For more details on integrating prompt testing with Jest and Vitest, see the [documentation](https://promptfoo.dev/docs/integrations/jest).
-
-![Testing prompts with Jest](https://github.com/promptfoo/promptfoo/assets/310310/a9c5b96c-d4ea-42fd-8ce9-704098195e33)
+The Jest script enables Node.js VM modules for Promptfoo's ES module dependencies. To also run the hosted test, set `OPENAI_API_KEY` and `PROMPTFOO_RUN_LIVE_EXAMPLE_TESTS=1`. That test sends the sample texts to OpenAI for embeddings and rubric grading and may incur charges.

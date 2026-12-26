@@ -33,7 +33,7 @@ To get started:
 
 1. Run `ingest.py` to create the vector database: `python ingest.py`
 
-PDF downloads use a 10-second connection timeout and a 60-second read-inactivity timeout. Ingestion logs failed downloads and continues with the remaining files.
+PDF downloads use a 10-second connection timeout and a 60-second read-inactivity timeout. The loader rejects redirects and limits each PDF to 20 MiB. If a file fails to download or yields no text, ingestion stops before embedding or writing to the vector store. The embedding and answer requests use your OpenAI account.
 
 Now we're ready to go.
 

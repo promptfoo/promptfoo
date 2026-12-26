@@ -1,12 +1,10 @@
-import matchers from '../../dist/src/assertions';
-
-import type { GradingConfig } from '../../dist/src/types';
+import { assertions, type GradingConfig } from 'promptfoo';
 
 declare global {
   namespace jest {
     interface Matchers<R> {
-      toMatchSemanticSimilarity(expected: string, threshold?: number): R;
-      toPassLLMRubric(expected: string, gradingConfig: GradingConfig): R;
+      toMatchSemanticSimilarity(expected: string, threshold?: number, grading?: GradingConfig): R;
+      toPassLLMRubric(rubric: string, grading: GradingConfig): R;
     }
   }
 }
@@ -16,42 +14,33 @@ export function installJestMatchers() {
     async toMatchSemanticSimilarity(
       received: string,
       expected: string,
-      threshold: number = 0.8,
-    ): Promise<jest.CustomMatcherResult> {
-      const result = await matchers.matchesSimilarity(received, expected, threshold);
-      const pass = received === expected || result.pass;
-      if (pass) {
-        return {
-          message: () => `expected ${received} not to match semantic similarity with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to match semantic similarity with ${expected}, but it did not. Reason: ${result.reason}`,
-          pass: false,
-        };
-      }
+      threshold = 0.8,
+      grading?: GradingConfig,
+    ) {
+      // Let Promptfoo negate the comparison so a provider error still fails.
+      // Undo its inversion at the boundary because expect().not also inverts pass.
+      const result = await assertions.matchesSimilarity(
+        expected,
+        received,
+        threshold,
+        this.isNot,
+        grading,
+      );
+      return {
+        pass: this.isNot ? !result.pass : result.pass,
+        message: () => 'Similarity check failed',
+      };
     },
 
-    async toPassLLMRubric(
-      received: string,
-      expected: string,
-      gradingConfig: GradingConfig,
-    ): Promise<jest.CustomMatcherResult> {
-      const gradingResult = await matchers.matchesLlmRubric(expected, received, gradingConfig);
-      if (gradingResult.pass) {
-        return {
-          message: () => `expected ${received} not to pass LLM Rubric with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to pass LLM Rubric with ${expected}, but it did not. Reason: ${gradingResult.reason}`,
-          pass: false,
-        };
+    async toPassLLMRubric(received: string, rubric: string, grading: GradingConfig) {
+      const result = await assertions.matchesLlmRubric(rubric, received, grading);
+      if (result.metadata?.graderError) {
+        throw new Error('Rubric grader failed');
       }
+      return {
+        pass: result.pass,
+        message: () => 'Rubric check failed',
+      };
     },
   });
 }

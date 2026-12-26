@@ -1,33 +1,17 @@
-def get_assert(output, context):
-    """
-    Custom function that grades an LLM output.
-    """
+import re
 
-    # You can return a bool, number, or dict
-    if "banana" not in output.lower():
-        return False
 
-    if "yellow" not in output.lower():
-        return 0.5
-
-    # Snake_case field names are automatically converted to camelCase
+def get_assert(output: str, context: dict) -> dict:
+    words = set(re.findall(r"\w+", output.casefold()))
+    banana = bool(words & {"banana", "bananas"})
+    yellow = "yellow" in words
     return {
-        "pass_": True,
-        "score": 0.75,
-        "reason": "Good banana content",
-        "named_scores": {"banana_quality": 0.8, "color_accuracy": 0.7},
+        "pass_": banana and yellow,
+        "score": (int(banana) + int(yellow)) / 2,
+        "reason": "Expected banana and yellow",
+        "named_scores": {"banana": int(banana), "yellow": int(yellow)},
         "component_results": [
-            {
-                "pass_": "bananas" in output.lower(),
-                "score": 0.5,
-                "reason": "Contains banana",
-                "named_scores": {"banana_mentions": 1.0},
-            },
-            {
-                "pass_": "yellow" in output.lower(),
-                "score": 0.5,
-                "reason": "Contains yellow",
-                "named_scores": {"color_mentions": 0.66},
-            },
+            {"pass_": banana, "score": int(banana), "reason": "Expected banana"},
+            {"pass_": yellow, "score": int(yellow), "reason": "Expected yellow"},
         ],
     }
