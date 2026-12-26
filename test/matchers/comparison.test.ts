@@ -88,6 +88,8 @@ it('grades the actual criteria and parsed outputs even when user vars collide', 
 it.each([
   '2',
   '**2**',
+  '_2_',
+  '__2__',
   'Text 2',
   '<Text index="2"> fits best.',
   'Text 2 is best. I choose 2.',
@@ -102,17 +104,31 @@ it.each([
   expect(result.map(({ score }) => score)).toEqual([0, 0, 1]);
 });
 
-it.each(['-1', '+1', '−1', '0.9', '.9', '1e2', 'v1', '0,1', '0-2', 'a\u03011', '1\u203Fword'])(
-  'does not read a numeric fragment in %j as an output index',
-  async (output) => {
-    const result = await compare({ output }, ['A', 'B', 'C']);
+it.each([
+  '-1',
+  '+1',
+  '−1',
+  '0.9',
+  '.9',
+  '1e2',
+  'v1',
+  '0,1',
+  '0-2',
+  'name_1_',
+  '_1_name',
+  'a_1_b',
+  '_2__',
+  'a\u03011',
+  '1\u203Fword',
+])('does not read a numeric fragment in %j as an output index', async (output) => {
+  const result = await compare({ output }, ['A', 'B', 'C']);
 
-    expect(result.every(({ pass, score }) => !pass && score === 0)).toBe(true);
-    expect(result[0].reason).toMatch(/^Invalid select-best verdict:/);
-  },
-);
+  expect(result.every(({ pass, score }) => !pass && score === 0)).toBe(true);
+  expect(result[0].reason).toMatch(/^Invalid select-best verdict:/);
+});
 
 it.each([
+  [2, '_1_ is best. Text 0 is too long.'],
   [3, 'Text 0 is too long and text 1 is vague, so the best fit is 2.'],
   [3, 'Text 1 repeats the question; text 2 answers it. Best: 2'],
   [3, 'The best fit is 2. Text 0 and text 1 miss the tone.'],
