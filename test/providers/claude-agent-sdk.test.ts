@@ -11,6 +11,7 @@ import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
+import * as envars from '../../src/envars';
 import { getDirectory, importModule } from '../../src/esm';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -26,6 +27,7 @@ import { getTraceStore } from '../../src/tracing/store';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { message, streamed, textResponse } from './anthropic/wireMessage';
 import { receiveHttp } from './http/receiver';
 import { installTracerSpy } from './openai/tracing';
 import type {
@@ -83,7 +85,11 @@ async function installEnvironmentCli(names: string[]) {
   `,
   );
   vi.mocked(importModule).mockResolvedValueOnce(await import('@anthropic-ai/claude-agent-sdk'));
-  return { path_to_claude_code_executable: cli };
+  return {
+    executable: 'node' as const,
+    executable_args: ['--max-old-space-size=4096'],
+    path_to_claude_code_executable: cli,
+  };
 }
 
 const testBasePath = path.resolve('/test/basePath');
@@ -222,6 +228,7 @@ async function* createMockQuery(messages: StreamFrame | StreamFrame[]) {
 type Initialize = Extract<SDKControlRequest['request'], { subtype: 'initialize' }>;
 interface CliTurn {
   exitCode?: number;
+  unterminated?: boolean;
   legacyMcpCli?: boolean;
   controls?: (init: Initialize) => SDKControlRequest['request'][];
   promptConfig?: ClaudeCodeOptions;
@@ -278,8 +285,13 @@ async function runCli(config: ClaudeCodeOptions, turn: CliTurn = {}) {
       send({ type: 'control_request', request_id: `control-${replies.length}`, request });
       return;
     }
-    for (const frame of turn.frames ?? [success('done')]) {
-      send(frame);
+    const frames = turn.frames ?? [success('done')];
+    for (const [index, frame] of frames.entries()) {
+      if (turn.unterminated && index === frames.length - 1) {
+        stdout.write(JSON.stringify(frame));
+      } else {
+        send(frame);
+      }
     }
     stdout.end();
     child.exitCode = turn.exitCode ?? 0;
@@ -387,6 +399,46 @@ describe('ClaudeCodeSDKProvider', () => {
     if (!cacheWasEnabled) {
       disableCache();
     }
+  });
+
+  describe('UserPromptSubmit hook metadata', () => {
+    it.each([
+      {
+        label: 'image and document attachments',
+        input: {
+          ...hookContext,
+          hook_event_name: 'UserPromptSubmit',
+          prompt: 'Inspect the attached files',
+          attachments: [
+            { type: 'image', media_type: 'image/png', file_path: '/synthetic/image.png' },
+            { type: 'document', media_type: 'application/pdf' },
+          ],
+        },
+      },
+      {
+        label: 'absent attachment metadata',
+        input: {
+          ...hookContext,
+          hook_event_name: 'UserPromptSubmit',
+          prompt: 'Inspect the prompt',
+        },
+      },
+    ] satisfies { label: string; input: HookInput }[])(
+      'forwards $label through the installed SDK control protocol',
+      async ({ input }) => {
+        const hook = vi.fn().mockResolvedValue({ continue: true });
+        const { replies, result } = await runCli(
+          { hooks: { UserPromptSubmit: [{ hooks: [hook] }] } },
+          invokeHooks(input),
+        );
+
+        expect(hook).toHaveBeenCalledOnce();
+        expect(hook.mock.calls[0][0]).toStrictEqual(input);
+        expect(replies).toEqual([{ continue: true }]);
+        expect(result.output).toBe('done');
+        expect(result.error).toBeUndefined();
+      },
+    );
   });
 
   describe('resumed-session accounting', () => {
@@ -1273,6 +1325,27 @@ describe('ClaudeCodeSDKProvider', () => {
         expect(result.sessionId).toBe('sub-2');
       });
 
+      it('requires a newline after the final result from a custom subprocess', async () => {
+        const frames = [
+          assistant([{ type: 'text', text: 'partial' }]),
+          success('complete', {
+            total_cost_usd: 0.002,
+            usage: { input_tokens: 3, output_tokens: 4 },
+          }),
+        ];
+        const { result } = await runCli({}, { frames, unterminated: true });
+        expect(result.error).toBe("Claude Agent SDK call didn't return a result");
+        expect(result.output).toBeUndefined();
+        expect(result.cost).toBeUndefined();
+        expect(result.tokenUsage).toBeUndefined();
+        const complete = await runCli({}, { frames });
+        expect(complete.result).toMatchObject({
+          output: 'complete',
+          cost: 0.002,
+          tokenUsage: { prompt: 3, completion: 4, total: 7 },
+        });
+      });
+
       it('should return error when no result message arrives at all', async () => {
         // Locks the no-result early-return path when the stream closes
         // without emitting any `result` message (origin or otherwise).
@@ -2149,6 +2222,100 @@ describe('ClaudeCodeSDKProvider', () => {
             .map((s) => s.attributes['tool.output']);
           expect(outputs).toEqual([taskOutput, redacted]);
         },
+      );
+    });
+
+    describe.skipIf(process.platform === 'win32')('bundled Bash permissions', () => {
+      it.each([
+        ['acceptEdits', true],
+        ['default', false],
+        ['dontAsk', true],
+      ] as const)(
+        'checks Bash permissions in the bundled CLI in %s mode with callback %s',
+        async (mode, callback) => {
+          const approved = 'echo $((1+1))';
+          const denied =
+            mode === 'acceptEdits'
+              ? ['echo [review]', 'echo ok # note', 'A=1 echo ok', 'echo ok\necho ok', 'mkdir café']
+              : ['echo [review]'];
+          const commands =
+            mode === 'acceptEdits' ? ['echo ok', 'mkdir plain', approved, ...denied] : denied;
+          const tools = commands.map((command, i) => toolUse('tool_' + i, 'Bash', { command }));
+          let turns = 0;
+          const { origin } = await receiveHttp(async (req, res) => {
+            if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
+              res.writeHead(404).end();
+              return;
+            }
+            const frame = ++turns === 1 ? message(tools, 'tool_use') : textResponse('done');
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end(await streamed(frame).text());
+          });
+          const workspace = createWorkspace();
+          // Isolate the real CLI and point both model traffic and proxies at the loopback fixture.
+          vi.spyOn(envars, 'getProcessEnv').mockReturnValue({
+            PATH: '/usr/bin:/bin',
+            SHELL: '/bin/bash',
+            HOME: workspace,
+            NODE_OPTIONS: process.env.NODE_OPTIONS,
+            TMPDIR: process.env.TMPDIR,
+            TMP: process.env.TMP,
+            TEMP: process.env.TEMP,
+            CLAUDE_CONFIG_DIR: workspace,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            ANTHROPIC_BASE_URL: origin,
+            HTTP_PROXY: origin,
+            HTTPS_PROXY: origin,
+            NO_PROXY: '127.0.0.1',
+          });
+          vi.mocked(importModule).mockResolvedValueOnce(
+            await import('@anthropic-ai/claude-agent-sdk'),
+          );
+          const canUseTool = vi.fn<NonNullable<ClaudeCodeOptions['can_use_tool']>>(
+            async (name, input) =>
+              name === 'Bash' && input.command === approved
+                ? { behavior: 'allow', updatedInput: input }
+                : { behavior: 'deny', message: 'Denied by the fixture' },
+          );
+          const result = await makeProvider({
+            working_dir: workspace,
+            tools: ['Bash'],
+            custom_allowed_tools: [],
+            permission_mode: mode,
+            can_use_tool: callback ? canUseTool : undefined,
+            persist_session: false,
+            max_turns: 2,
+          }).callApi('Run the tool');
+          expect(result.error).toBeUndefined();
+          expect(result.output).toBe('done');
+          const calls = result.metadata?.toolCalls;
+          expect(calls).toHaveLength(commands.length);
+          expect(result.metadata?.permissionDenials).toHaveLength(denied.length);
+          for (const command of denied) {
+            expect(calls).toContainEqual(
+              expect.objectContaining({
+                input: expect.objectContaining({ command }),
+                is_error: true,
+              }),
+            );
+          }
+          if (mode === 'acceptEdits') {
+            const asked = canUseTool.mock.calls.map(([name, input]) => {
+              expect(name).toBe('Bash');
+              return input.command;
+            });
+            expect(asked.sort()).toEqual([approved, ...denied].sort());
+            expect(calls).toContainEqual(
+              expect.objectContaining({ output: 'ok', is_error: false }),
+            );
+            expect(calls).toContainEqual(expect.objectContaining({ output: '2', is_error: false }));
+            expect(existsSync(path.join(workspace, 'plain'))).toBe(true);
+            expect(existsSync(path.join(workspace, 'café'))).toBe(false);
+          } else {
+            expect(canUseTool).not.toHaveBeenCalled();
+          }
+        },
+        30000,
       );
     });
 
