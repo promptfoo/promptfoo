@@ -7,8 +7,8 @@ import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
-import { HttpRateLimitError } from '../util/fetch/errors';
 import { resolveProviderApiKey } from './credentials';
+import { HttpRateLimitError } from './fetch';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
 
 import type { EnvOverrides } from '../types/env';
