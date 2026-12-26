@@ -27,6 +27,8 @@ When no final strategy prompt is available, a provider-reported chat array witho
 
 For [data-exfil red team assertions](/docs/red-team/plugins/data-exfil#grading), valid page tracking can supply deterministic evidence of exfiltration. Missing or malformed tracking identifiers leave model grading in place and do not automatically pass the test.
 
+The [financial calculation assertion](/docs/red-team/plugins/financial#check-a-known-result-locally) can compare numeric fields in raw JSON against inline references during direct evaluations.
+
 In machine learning, "Accuracy" is a metric that measures the proportion of correct predictions made by a model out of the total number of predictions. With `promptfoo`, accuracy is defined as the proportion of prompts that produce the expected or desired output.
 
 ## Using assertions

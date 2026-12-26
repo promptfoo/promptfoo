@@ -75,7 +75,7 @@ import { handleIsValidOpenAiToolsCall } from './openai';
 import { handlePerplexity, handlePerplexityScore } from './perplexity';
 import { handlePiScorer } from './pi';
 import { handlePython } from './python';
-import { handleRedteam } from './redteam';
+import { gradeFinancialAssertion, handleRedteam, validateFinancialAssertion } from './redteam';
 import { handleIsRefusal } from './refusal';
 import { handleRegex } from './regex';
 import { handleRougeScore } from './rouge';
@@ -180,6 +180,18 @@ function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
 
 export function hasTraceAwareAssertions(assertions?: AssertionOrSet[]): boolean {
   return Boolean(assertions?.some(assertionMayNeedTraceContext));
+}
+
+export function validateFinancialAssertions(test: AtomicTestCase, provider: ApiProvider): void {
+  for (const assertion of test.assert ?? []) {
+    if (assertion.type === 'assert-set') {
+      for (const child of assertion.assert) {
+        validateFinancialAssertion(child, test, provider);
+      }
+    } else {
+      validateFinancialAssertion(assertion, test, provider);
+    }
+  }
 }
 
 async function loadTraceData(traceId: string): Promise<TraceData | null> {
@@ -447,6 +459,11 @@ async function runAssertionInternal({
   let output = originalOutput;
 
   invariant(assertion.type, 'Assertion must have a type');
+
+  const financialReference = validateFinancialAssertion(assertion, test, provider);
+  if (financialReference) {
+    return gradeFinancialAssertion(assertion, test, providerResponse, financialReference);
+  }
 
   if (assertion.transform) {
     output = await transform(assertion.transform, output, {
