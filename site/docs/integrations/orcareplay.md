@@ -1,6 +1,7 @@
 ---
 title: OrcaReplay record and replay
 sidebar_label: OrcaReplay
+sidebar_position: 101
 description: Record OpenAI-compatible Promptfoo provider requests with OrcaReplay, replay saved responses, and verify capture while avoiding cache and endpoint conflicts.
 ---
 
