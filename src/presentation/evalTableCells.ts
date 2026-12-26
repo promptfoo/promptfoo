@@ -1,31 +1,17 @@
 import type { EvaluateResult } from '../types/index';
 
-export function getTableCellText(
-  result: Pick<EvaluateResult, 'response' | 'error' | 'testCase' | 'success'>,
-) {
-  let resultText: string | undefined;
-  const rawOutput = result.response?.output;
-  let outputTextDisplay: string;
-  if (rawOutput !== null && typeof rawOutput === 'object') {
-    outputTextDisplay = JSON.stringify(rawOutput);
-  } else if (rawOutput == null || rawOutput === '') {
-    outputTextDisplay = result.error || '';
-  } else {
-    outputTextDisplay = String(rawOutput);
+export function formatOutputText(output: unknown): string {
+  if (output == null) {
+    return '';
   }
-  if (result.testCase.assert) {
-    if (result.success) {
-      resultText = `${outputTextDisplay || result.error || ''}`;
-    } else {
-      resultText = `${outputTextDisplay}`;
-    }
-  } else if (result.error) {
-    resultText = `${result.error}`;
-  } else {
-    resultText = outputTextDisplay;
-  }
+  return typeof output === 'object' ? JSON.stringify(output) : String(output);
+}
 
-  return resultText;
+export function getTableCellText(result: Pick<EvaluateResult, 'response' | 'error' | 'testCase'>) {
+  if (result.error && !result.testCase.assert) {
+    return result.error;
+  }
+  return formatOutputText(result.response?.output) || result.error || '';
 }
 
 export function getTableCellMedia(result: Pick<EvaluateResult, 'response'>) {

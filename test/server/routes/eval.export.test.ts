@@ -543,16 +543,24 @@ it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
   }
 });
 
-it('keeps provider errors and session IDs that first appear in a later batch', async () => {
+it('keeps late session IDs and error status without exporting private transport errors', async () => {
   const record = await save(
     [first, second],
     [
       { testCase: { description: 'first' } },
-      { testIdx: 250, success: false, response: {}, error: 'Timed out' },
+      { testIdx: 250, success: false, response: {}, error: 'private credential' },
+      {
+        testIdx: 251,
+        success: false,
+        response: { output: 'partial output' },
+        error: 'private credential',
+      },
       { testIdx: 250, promptIdx: 1, metadata: { sessionId: 'visit' } },
     ],
   );
   const [web, cli] = await bothExports(record);
   expect(web).toEqual(cli);
-  expect(cli[2].slice(0, 3)).toEqual(['', 'visit', 'Timed out']);
+  expect(cli[2].slice(0, 4)).toEqual(['', 'visit', '', 'ERROR']);
+  expect(cli[3].slice(2, 4)).toEqual(['partial output', 'ERROR']);
+  expect(cli.flat()).not.toContain('private credential');
 });

@@ -1,4 +1,5 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
+import { formatOutputText } from '../../presentation/evalTableCells';
 import { ResultFailureReason } from '../../types/index';
 import { buildTableRows, hasSessionMetadata } from '../exportToFile';
 
@@ -231,7 +232,9 @@ export function tableRowToCsvValues(
       );
 
       return [
-        output.text || '',
+        // The UI may display raw transport errors here. CSV should export only
+        // the provider output and report failures in the status column.
+        output.error ? formatOutputText(output.response?.output) : output.text || '',
         status,
         score,
         namedScores,
