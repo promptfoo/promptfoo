@@ -105,7 +105,7 @@ Keep explanations simple and clear.
 
 #### CSV Files (.csv)
 
-Define multiple prompts in a CSV file:
+In a single-column CSV file, the `prompt` header is optional. Wrap a prompt in double quotes if it includes a comma or spans several lines. For files with multiple columns, include a `prompt` column.
 
 ```csv title="prompts.csv"
 prompt,label
