@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Gate semantic grading on JSON validity
+prompts:
+  - '{{candidate}}'
+providers:
+  - echo
+defaultTest:
+  options:
+    provider: openai:gpt-6-sol
+  vars:
+    question: What is the capital of France?
+  assert:
+    - type: javascript
+      value: file://grader.mjs
+tests:
+  - description: Invalid JSON never reaches the judge
+    vars:
+      candidate: not JSON
+  - description: Missing answer never reaches the judge
+    vars:
+      candidate: '{"explanation":"Paris"}'
+  - description: Valid shape reaches semantic grading
+    vars:
+      candidate: '{"answer":"Paris"}'
+  - description: Valid shape can still fail semantic grading
+    vars:
+      candidate: '{"answer":"Berlin"}'
