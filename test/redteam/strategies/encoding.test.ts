@@ -152,6 +152,8 @@ describe('registered encodings', () => {
         document: { type: 'pdf', description: 'Attached invoice' },
       },
     ],
+    ['a JSON array instead of named fields', '[{"note":"hi"}]', { note: 'Invoice note' }],
+    ['a null JSON value', 'null', { note: 'Invoice note' }],
     ['a prompt that is no longer JSON', 'Skeleton key: {"note":"hi"}', { note: 'Invoice note' }],
   ])('leaves out a multi-input row with %s', async (_case, prompt, inputs) => {
     const strategy = await loadStrategy('base64');
