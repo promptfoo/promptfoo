@@ -9,6 +9,7 @@ import { ProviderOptionsSchema } from '../validators/providers';
 import { fetchWithProxy } from './fetch/index';
 import invariant from './invariant';
 import { normalizeProviderRef } from './providerRef';
+import { sanitizeUrl } from './sanitizer';
 import { checkServerFeatureSupport } from './server';
 import { isUuid } from './uuid';
 
@@ -687,15 +688,24 @@ function hostedPermissionConfig({ providers, metadata, redteam }: Partial<Unifie
   return {
     providers: (Array.isArray(providers) ? providers : [providers]).map((entry) => {
       const ref = normalizeProviderRef(entry);
-      if (ref.kind !== 'options' && ref.kind !== 'map') {
-        return ref.id;
+      const id = 'loadProviderPath' in ref ? ref.loadProviderPath : ref.id;
+      const linked = 'loadOptions' in ref && ref.loadOptions.config?.linkedTargetId;
+      const linkedTargetId = typeof linked === 'string' ? linked : undefined;
+      // Cloud checks a local target by link or label before falling back to its ID.
+      // Never send its underlying URL or command when it isn't needed.
+      const cloud = isCloudProvider(id);
+      const label = !linkedTargetId && !cloud ? ref.label : undefined;
+      const targetId = !cloud && (label || linkedTargetId) ? 'local' : id;
+      for (const value of [targetId, label, linkedTargetId]) {
+        if (value?.includes('://') && sanitizeUrl(value) !== value) {
+          throw new ConfigPermissionError(
+            'Use a credential-free provider label or ID for hosted permission checks.',
+          );
+        }
       }
-      const linkedTargetId = ref.loadOptions.config?.linkedTargetId;
-      return {
-        id: ref.loadProviderPath,
-        label: ref.label,
-        config: typeof linkedTargetId === 'string' ? { linkedTargetId } : undefined,
-      };
+      return label || linkedTargetId
+        ? { id: targetId, label, config: linkedTargetId ? { linkedTargetId } : undefined }
+        : targetId;
     }),
     prompts: [], // Required by the server's UnifiedConfig schema.
     metadata: metadata && { configId: metadata.configId, teamId: metadata.teamId },

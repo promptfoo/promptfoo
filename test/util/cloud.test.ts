@@ -708,7 +708,12 @@ describe('config permissions', () => {
     const metadata = { configId: 'cfg', teamId: 'tenant' };
     const options = { label: 'alias', config: { linkedTargetId: providerUrl, apiKey: 'private' } };
     const config = {
-      providers: ['p', { id: 'http', ...options }, { custom: { id: 'nested', ...options } }],
+      providers: [
+        'p',
+        { id: 'https://user:private@internal.example', label: 'alias' },
+        { custom: { id: 'nested', ...options } },
+        { [providerUrl]: { id: 'nested' } },
+      ],
       prompts: ['private'],
       env: { OPENAI_API_KEY: 'private' },
       metadata: { ...metadata, extra: 'private' },
@@ -724,11 +729,9 @@ describe('config permissions', () => {
     expect(payload.config).toEqual({
       providers: [
         'p',
-        ...['http', 'custom'].map((id) => ({
-          id,
-          label: 'alias',
-          config: { linkedTargetId: providerUrl },
-        })),
+        { id: 'local', label: 'alias' },
+        { id: 'local', config: { linkedTargetId: providerUrl } },
+        providerUrl,
       ],
       prompts: [],
       metadata,
@@ -736,6 +739,14 @@ describe('config permissions', () => {
     });
     expect(UnifiedConfigSchema.safeParse(payload.config).success).toBe(true);
     expect(config.redteam.purpose).toBe('private');
+  });
+  it('refuses to send URL credentials as a hosted target identifier', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
+    permission({ errors: [] });
+    await expect(
+      checkCloudPermissions({ providers: ['https://internal.example/chat?api_key=private'] }),
+    ).rejects.toThrow(ConfigPermissionError);
+    expect(http).toHaveBeenCalledOnce(); // version check only
   });
   it('sends provider and team details while excluding heavy and private test data', async () => {
     const visible = {

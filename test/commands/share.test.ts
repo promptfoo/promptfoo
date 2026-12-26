@@ -320,6 +320,9 @@ describe('interactive hosted share', () => {
     expect(
       send.mock.calls.every(([req]) => req.headers.get('authorization') === 'Bearer ' + token),
     ).toBe(true);
+    expect(
+      send.mock.calls.filter(([req]) => req.method === 'POST').map(([req]) => req.redirect),
+    ).toEqual(['error', 'error']);
     expect(messages()).not.toContain(token);
     await share('eval-local');
     expect(confirm).toHaveBeenCalledOnce();
@@ -412,6 +415,25 @@ describe('interactive hosted share', () => {
     expect(await uploads()).toEqual([]);
   });
 
+  it('verifies the project for equivalent hosted URLs in headless environments', async () => {
+    const evaluation = (await Eval.findById('eval-local'))!;
+    evaluation.config.metadata = { configId: 'config', teamId: 'other' };
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', 'https://PROMPTFOO.openai.com:443/');
+    vi.stubEnv('PROMPTFOO_API_KEY', token);
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    expect(await createShareableUrl(evaluation, { silent: true })).toBeNull();
+    expect(messages('error')).toContain('differs from the selected project');
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('does not upload an explicitly hosted eval to a different saved cloud', async () => {
+    useCloud();
+    const evaluation = (await Eval.findById('eval-local'))!;
+    evaluation.config.sharing = { apiBaseUrl: host };
+    expect(await createShareableUrl(evaluation, { silent: true })).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('honors an explicit environment key without prompting or persisting it', async () => {
     const evaluation = (await Eval.findById('eval-local'))!;
     evaluation.config.metadata = { configId: 'config', teamId: 'project' };
@@ -480,6 +502,7 @@ describe('sharing saved evaluations over MCP', () => {
 
 describe('sharing an existing cloud eval', () => {
   beforeEach(async () => {
+    vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
     await saveEval('eval-shared', 1000);
     useCloud();
     send.mockImplementation(async (req) =>
@@ -493,7 +516,7 @@ describe('sharing an existing cloud eval', () => {
     const session = mcpSession();
     it('reuses a team share without credentials or writes unless explicitly asked to overwrite', async () => {
       const evalId = 'eval-shared';
-      const existing = await session.call(tool, { evalId });
+      const existing = await session.call(tool);
       expect(existing).toMatchObject({ evalId, url: app + '/eval/' + evalId, isExisting: true });
       expect(JSON.stringify(existing)).not.toContain('canary');
       const unmasked = await session.call(tool, { evalId, showAuth: true });
@@ -503,6 +526,23 @@ describe('sharing an existing cloud eval', () => {
       expect(updated.shareUrl).toBe(withCredentials + '/eval/remote-eval');
       await expectEvalUpload(evalId, api + '/api/v1/results');
     });
+  });
+
+  it.each(['eval-shared', 'scan-local'])('does not overwrite %s on a failed lookup', async (id) => {
+    await saveScan('scan-local', 1000);
+    send.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await share(id);
+    expect(process.exitCode).toBe(1);
+    expect(messages('error')).toContain('existing share (HTTP 503)');
+    expect(await uploads()).toEqual([]);
+  });
+
+  it('returns an existing link without prompting or overwriting in a headless terminal', async () => {
+    vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+    await share();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(messages()).toContain(app + '/eval/eval-shared');
+    expect(await uploads()).toEqual([]);
   });
 
   it.each([200, 404])(
@@ -555,6 +595,7 @@ describe('sharing an existing cloud eval', () => {
 it('confirms the selected team’s existing audit and reuses the scan ID for a legacy response', async () => {
   await saveScan('scan-local', 1000);
   useCloud();
+  vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
   const audits = api + '/api/v1/model-audits';
   send.mockImplementation(async (req) => {
     if (

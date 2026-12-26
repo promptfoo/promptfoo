@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getEnvBool, getEnvString, isNonInteractive, parseEnvBool } from '../envars';
 import { cloudConfig } from '../globalConfig/cloud';
 import { readGlobalConfig } from '../globalConfig/globalConfig';
-import { HOSTED_ORIGIN } from '../globalConfig/hosted';
+import { HOSTED_ORIGIN, isHostedOrigin } from '../globalConfig/hosted';
 import logger from '../logger';
 import { fetchWithProxy } from '../util/fetch/index';
 
@@ -18,26 +18,20 @@ export function boundShareTeam(evaluation?: Eval) {
 }
 
 // Neither a saved eval nor the current directory may silently redirect a hosted upload.
-function hasCustomDestination(config?: Eval['config']): boolean {
-  const sharing = config?.sharing;
+function shareRoutes(config?: Eval['config']) {
+  const sharing = typeof config?.sharing === 'object' ? config.sharing : undefined;
   const env: Record<string, string | undefined> | undefined = config?.env;
-  const destinations = [
-    env?.PROMPTFOO_REMOTE_API_BASE_URL,
-    env?.PROMPTFOO_REMOTE_APP_BASE_URL,
-    env?.PROMPTFOO_SHARING_APP_BASE_URL,
-    env?.PROMPTFOO_CLOUD_API_URL,
-    getEnvString('PROMPTFOO_REMOTE_API_BASE_URL'),
-    getEnvString('PROMPTFOO_REMOTE_APP_BASE_URL'),
-    getEnvString('PROMPTFOO_SHARING_APP_BASE_URL'),
-    process.env.PROMPTFOO_CLOUD_API_URL,
-    typeof sharing === 'object' && sharing?.apiBaseUrl,
-    typeof sharing === 'object' && sharing?.appBaseUrl,
-  ];
-  return (
-    getEnvBool('PROMPTFOO_SELF_HOSTED') ||
-    parseEnvBool(env?.PROMPTFOO_SELF_HOSTED) ||
-    destinations.some((url) => url && url.replace(/\/+$/, '') !== HOSTED_ORIGIN)
-  );
+  return {
+    selfHosted: parseEnvBool(env?.PROMPTFOO_SELF_HOSTED),
+    urls: [
+      env?.PROMPTFOO_REMOTE_API_BASE_URL,
+      env?.PROMPTFOO_REMOTE_APP_BASE_URL,
+      env?.PROMPTFOO_SHARING_APP_BASE_URL,
+      env?.PROMPTFOO_CLOUD_API_URL,
+      sharing?.apiBaseUrl,
+      sharing?.appBaseUrl,
+    ],
+  };
 }
 
 const hostedIdentity = z.object({
@@ -114,7 +108,26 @@ export async function ensureShareLogin(
     !isNonInteractive() &&
     !process.env.PROMPTFOO_API_KEY &&
     cloudConfig.getAuthHeaderName().toLowerCase() === 'authorization';
-  if ((existing && !cloudConfig.hasHostedLogin()) || (!existing && !canPrompt)) {
+  const routes = [evaluation?.config, currentConfig].map(shareRoutes);
+  const destinations = [
+    ...routes.flatMap((route) => route.urls),
+    getEnvString('PROMPTFOO_REMOTE_API_BASE_URL'),
+    getEnvString('PROMPTFOO_REMOTE_APP_BASE_URL'),
+    getEnvString('PROMPTFOO_SHARING_APP_BASE_URL'),
+    process.env.PROMPTFOO_CLOUD_API_URL,
+  ];
+  const conflict =
+    'The configured sharing destination conflicts with the saved Promptfoo login. Check your sharing settings or run promptfoo auth logout.';
+  if (existing && !cloudConfig.hasHostedLogin()) {
+    if (
+      !isHostedOrigin(cloudConfig.getApiHost()) &&
+      destinations.some((url) => url && isHostedOrigin(url))
+    ) {
+      throw new Error(conflict);
+    }
+    return;
+  }
+  if (!existing && !canPrompt) {
     return;
   }
 
@@ -124,16 +137,14 @@ export async function ensureShareLogin(
     );
   }
   const { cloud: saved, account } = readGlobalConfig();
+  destinations.push(saved?.apiHost, saved?.appUrl);
   if (
-    hasCustomDestination(evaluation?.config) ||
-    (currentConfig && hasCustomDestination(currentConfig)) ||
-    (saved?.apiHost && cloudConfig.getApiHost() !== HOSTED_ORIGIN) ||
-    (saved?.appUrl && saved.appUrl.replace(/\/+$/, '') !== HOSTED_ORIGIN)
+    getEnvBool('PROMPTFOO_SELF_HOSTED') ||
+    routes.some((route) => route.selfHosted) ||
+    destinations.some((url) => url && URL.parse(url)?.href.replace(/\/+$/, '') !== HOSTED_ORIGIN)
   ) {
     if (existing) {
-      throw new Error(
-        'The configured sharing destination conflicts with the saved Promptfoo login. Check your sharing settings or run promptfoo auth logout.',
-      );
+      throw new Error(conflict);
     }
     return;
   }

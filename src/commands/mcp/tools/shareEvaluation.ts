@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { cloudConfig } from '../../../globalConfig/cloud';
 import logger from '../../../logger';
 import Eval from '../../../models/eval';
-import { createShareableUrl, getShareableUrl, hasEvalBeenShared } from '../../../share';
-import { prepareSavedShare } from '../../share';
+import { createShareableUrl } from '../../../share';
+import { getExistingShareUrl, prepareSavedShare } from '../../share';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -132,23 +132,16 @@ export function registerShareEvaluationTool(server: McpServer) {
         }
 
         // Check if evaluation has already been shared (only for cloud)
-        let existingUrl: string | null = null;
-        if (cloudConfig.isEnabled() && !overwrite) {
-          const alreadyShared = await hasEvalBeenShared(evalRecord);
-          if (alreadyShared && evalId) {
-            existingUrl = await getShareableUrl(evalRecord, evalId, showAuth);
-            if (existingUrl) {
-              const shareData = {
-                url: existingUrl,
-                evalId,
-                createdAt: evalRecord.createdAt,
-                description: evalRecord.description,
-                isExisting: true,
-                message: 'Evaluation already shared',
-              };
-              return createToolResponse('share_evaluation', true, shareData);
-            }
-          }
+        const existing = !overwrite && (await getExistingShareUrl(evalRecord, showAuth));
+        if (existing) {
+          return createToolResponse('share_evaluation', true, {
+            url: existing,
+            evalId: evalRecord.id,
+            createdAt: evalRecord.createdAt,
+            description: evalRecord.description,
+            isExisting: true,
+            message: 'Evaluation already shared',
+          });
         }
 
         // Create new shareable URL

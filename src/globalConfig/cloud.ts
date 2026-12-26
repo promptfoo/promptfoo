@@ -1,6 +1,6 @@
 import logger from '../logger';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
-import { HOSTED_ORIGIN } from './hosted';
+import { HOSTED_ORIGIN, isHostedOrigin } from './hosted';
 
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
@@ -178,8 +178,8 @@ export class CloudConfig {
 
   hasHostedLogin(): boolean {
     return (
-      this.getApiHost() === HOSTED_ORIGIN &&
-      Boolean(this.getApiKey()?.startsWith('sk-promptfoo-cli-'))
+      Boolean(this.getApiKey()?.startsWith('sk-promptfoo-cli-')) &&
+      isHostedOrigin(this.getApiHost())
     );
   }
 

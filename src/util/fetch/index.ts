@@ -292,27 +292,18 @@ export async function fetchWithProxy(
 
   // Hosted project verification and uploads must not inherit a target's insecure TLS settings.
   const isHosted = isHostedOrigin(finalUrlString);
+  // A 307/308 would forward a private upload body even if fetch stripped Authorization.
+  if (isHosted && finalOptions.body) {
+    finalOptions.redirect ??= 'error';
+  }
   const tlsOptions: ConnectionOptions = {
     rejectUnauthorized: isHosted || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
   };
-
-  // Support custom CA certificates
-  const caCertPath = isHosted ? undefined : getEnvString('PROMPTFOO_CA_CERT_PATH');
+  const caCertPath = !isHosted && getEnvString('PROMPTFOO_CA_CERT_PATH');
   if (caCertPath) {
-    try {
-      const resolvedPath = path.resolve(cliState.basePath || '', caCertPath);
-      const ca = await fsPromises.readFile(resolvedPath, 'utf8');
-      tlsOptions.ca = ca;
-      if (logEnabled) {
-        logger.debug(`Using custom CA certificate from ${resolvedPath}`);
-      }
-    } catch (e) {
-      if (logEnabled) {
-        logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
-      }
-    }
+    tlsOptions.ca = await readCustomCa(caCertPath, logEnabled);
   }
-  const proxyUrl = finalUrlString ? getProxyForUrl(finalUrlString) : '';
+  const proxyUrl = getProxyForUrl(finalUrlString);
 
   if (proxyUrl && logEnabled) {
     logger.debug(`Using proxy: ${sanitizeUrl(proxyUrl)}`);
@@ -324,6 +315,21 @@ export async function fetchWithProxy(
     return await fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
   } finally {
     releaseAgent(agent);
+  }
+}
+
+async function readCustomCa(caCertPath: string, logEnabled: boolean) {
+  try {
+    const resolvedPath = path.resolve(cliState.basePath || '', caCertPath);
+    const ca = await fsPromises.readFile(resolvedPath, 'utf8');
+    if (logEnabled) {
+      logger.debug(`Using custom CA certificate from ${resolvedPath}`);
+    }
+    return ca;
+  } catch (e) {
+    if (logEnabled) {
+      logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
+    }
   }
 }
 

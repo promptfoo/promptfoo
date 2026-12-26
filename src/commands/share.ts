@@ -1,7 +1,7 @@
 import confirm from '@inquirer/confirm';
 import { AbortPromptError, ExitPromptError } from '@inquirer/core';
 import chalk from 'chalk';
-import dedent from 'dedent';
+import { isNonInteractive } from '../envars';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import Eval from '../models/eval';
@@ -65,6 +65,56 @@ export async function createAndDisplayShareableModelAuditUrl(
   return url;
 }
 
+// Cloud preserves local IDs. Self-hosted shares receive a fresh server ID.
+export async function getExistingShareUrl(record: Eval | ModelAudit, showAuth: boolean) {
+  if (!cloudConfig.isEnabled()) {
+    return;
+  }
+  if (record instanceof Eval) {
+    if (await hasEvalBeenShared(record)) {
+      return getShareableUrl(record, record.id, showAuth);
+    }
+  } else {
+    await ensureShareLogin();
+    if (await hasModelAuditBeenShared(record)) {
+      return getShareableModelAuditUrl(record, record.id, showAuth);
+    }
+  }
+}
+
+async function confirmOverwrite(url: string) {
+  const existing = `Already shared at ${chalk.cyan(url)}`;
+  if (isNonInteractive()) {
+    logger.info(existing);
+    return false;
+  }
+  return confirm({
+    message: `${existing}\nRe-share and overwrite existing data?`,
+    default: false,
+  });
+}
+
+async function findShareRecord(id?: string) {
+  if (id) {
+    const scan = id.startsWith('scan-');
+    const record = scan ? await ModelAudit.findById(id) : await Eval.findById(id);
+    if (!record) {
+      throw new Error(`Could not find ${scan ? 'model audit' : 'eval'} with ID ${chalk.bold(id)}.`);
+    }
+    return record;
+  }
+  const [evaluation, audit] = await Promise.all([Eval.latest(), ModelAudit.latest()]);
+  if (evaluation && (!audit || evaluation.createdAt > audit.createdAt)) {
+    return evaluation;
+  }
+  if (audit) {
+    return audit;
+  }
+  throw new Error(
+    'Could not load results. Do you need to run `promptfoo eval` or `promptfoo scan-model` first?',
+  );
+}
+
 export function shareCommand(program: Command) {
   program
     .command('share [id]')
@@ -82,175 +132,39 @@ export function shareCommand(program: Command) {
       'Flag does nothing (maintained for backwards compatibility only - shares are now private by default)',
       false,
     )
-    .action(
-      async (
-        id: string | undefined,
-        cmdObj: {
-          yes: boolean;
-          envPath?: string;
-          showAuth: boolean;
-        } & Command,
-      ) => {
-        let isEval = false;
-        let eval_: Eval | undefined | null = null;
-        let audit: ModelAudit | undefined | null = null;
-
-        if (id) {
-          // Determine type based on ID format (keep original simple logic for compatibility)
-          if (id.startsWith('scan-')) {
-            audit = await ModelAudit.findById(id);
-            if (!audit) {
-              logger.error(`Could not find model audit with ID ${chalk.bold(id)}.`);
-              process.exitCode = 1;
-              return;
-            }
-          } else {
-            // Assume it's an eval ID (could be eval- prefix or other format)
-            isEval = true;
-            eval_ = await Eval.findById(id);
-            if (!eval_) {
-              logger.error(`Could not find eval with ID ${chalk.bold(id)}.`);
-              process.exitCode = 1;
-              return;
-            }
-          }
-        } else {
-          // No ID provided, find the most recent of either type
-          const [latestEval, latestAudit] = await Promise.all([Eval.latest(), ModelAudit.latest()]);
-
-          if (!latestEval && !latestAudit) {
-            logger.error(
-              'Could not load results. Do you need to run `promptfoo eval` or `promptfoo scan-model` first?',
-            );
-            process.exitCode = 1;
-            return;
-          }
-
-          // Choose the most recent based on creation time
-          const evalTime = latestEval?.createdAt || 0;
-          const auditTime = latestAudit?.createdAt || 0;
-
-          if (evalTime > auditTime) {
-            isEval = true;
-            eval_ = latestEval;
-          } else {
-            audit = latestAudit;
-          }
+    .action(async (id: string | undefined, { showAuth }: { showAuth: boolean }) => {
+      try {
+        const record = await findShareRecord(id);
+        const isEval = record instanceof Eval;
+        logger.info(`Sharing ${isEval ? 'eval' : 'model audit'} ${record.id}`);
+        if (isEval && !record.prompts.length) {
+          throw new Error(
+            `Eval ${chalk.bold(record.id)} cannot be shared. Check that it completed successfully and try again.`,
+          );
         }
-
-        // Now show what we're sharing
-        if (isEval && eval_) {
-          logger.info(`Sharing eval ${eval_!.id}`);
-        } else if (audit) {
-          logger.info(`Sharing model audit ${audit!.id}`);
-        }
-
-        // Handle evaluation sharing (prioritized since evals are more important)
-        if (isEval && eval_) {
-          if (eval_.prompts.length === 0) {
-            // FIXME(ian): Handle this on the server side.
-            logger.error(
-              dedent`
-                Eval ${chalk.bold(eval_.id)} cannot be shared.
-                This may be because the eval is still running or because it did not complete successfully.
-                If your eval is still running, wait for it to complete and try again.
-              `,
-            );
-            process.exitCode = 1;
-            return;
-          }
-
-          try {
-            if (!(await prepareSavedShare(eval_, true))) {
-              notCloudEnabledShareInstructions();
-              process.exitCode = 1;
-              return;
-            }
-          } catch (error) {
-            logger.error(error instanceof Error ? error.message : 'Promptfoo sign-in failed.');
-            process.exitCode = 1;
-            return;
-          }
-
-          if (
-            // Idempotency is not implemented in self-hosted mode.
-            cloudConfig.isEnabled() &&
-            (await hasEvalBeenShared(eval_))
-          ) {
-            const url = await getShareableUrl(
-              eval_,
-              // `remoteEvalId` is always the Eval ID when sharing to Cloud.
-              eval_.id,
-              cmdObj.showAuth,
-            );
-
-            let shouldContinue = false;
-            try {
-              shouldContinue = await confirm({
-                message: dedent`
-                  Already shared at:
-                    ${chalk.cyan(url)}
-
-                  Re-share (will overwrite existing data)?
-                `,
-              });
-            } catch (error) {
-              if (error instanceof AbortPromptError || error instanceof ExitPromptError) {
-                process.exitCode = 0;
-              } else {
-                logger.error(
-                  `Failed to confirm re-sharing: ${error instanceof Error ? error.message : String(error)}`,
-                );
-                process.exitCode = 1;
-              }
-              return;
-            }
-
-            if (!shouldContinue) {
-              process.exitCode = 0;
-              return;
-            }
-          }
-
-          await createAndDisplayShareableUrl(eval_, cmdObj.showAuth);
-          return;
-        }
-
-        // Handle model audit sharing
-        if (!audit) {
-          logger.error('Unexpected error: no eval or audit to share');
-          process.exitCode = 1;
-          return;
-        }
-
-        // Validate that the user has authenticated with Cloud for model audit sharing.
-        if (!isModelAuditSharingEnabled()) {
+        const enabled = isEval
+          ? await prepareSavedShare(record, true)
+          : isModelAuditSharingEnabled();
+        if (!enabled) {
           notCloudEnabledShareInstructions();
           process.exitCode = 1;
           return;
         }
-
-        if (
-          // Idempotency is not implemented in self-hosted mode.
-          cloudConfig.isEnabled() &&
-          (await hasModelAuditBeenShared(audit))
-        ) {
-          const url = getShareableModelAuditUrl(
-            audit,
-            // `remoteAuditId` is always the Audit ID when sharing to Cloud.
-            audit.id,
-            cmdObj.showAuth,
-          );
-          const shouldContinue = await confirm({
-            message: `This model audit is already shared at ${url}. Sharing it again will overwrite the existing data. Continue?`,
-          });
-          if (!shouldContinue) {
-            process.exitCode = 0;
-            return;
-          }
+        const existing = await getExistingShareUrl(record, showAuth);
+        if (existing && !(await confirmOverwrite(existing))) {
+          return;
         }
-
-        await createAndDisplayShareableModelAuditUrl(audit, cmdObj.showAuth);
-      },
-    );
+        if (isEval) {
+          await createAndDisplayShareableUrl(record, showAuth);
+        } else {
+          await createAndDisplayShareableModelAuditUrl(record, showAuth);
+        }
+      } catch (error) {
+        if (error instanceof AbortPromptError || error instanceof ExitPromptError) {
+          return;
+        }
+        logger.error(error instanceof Error ? error.message : 'Sharing failed.');
+        process.exitCode = 1;
+      }
+    });
 }
