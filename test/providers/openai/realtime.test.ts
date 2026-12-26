@@ -461,11 +461,11 @@ describe('Realtime session and response payloads', () => {
     expect(logs).not.toContain('private-');
   });
 
-  it('replaces partial text with the final transcript without logging either', async () => {
+  it.each(modes)('uses the final %s transcript without logging it', async (mode) => {
     const debug = vi.spyOn(logger, 'debug').mockImplementation(() => logger);
-    const { pending, ws } = await startResponse(provider(), 'direct');
+    const { pending, ws } = await startResponse(provider(), mode);
     ws.receive('response.audio_transcript.delta', { delta: 'private-partial' });
-    ws.receive('response.output_audio_transcript.done', { text: 'private-final' });
+    ws.receive('response.output_audio_transcript.done', { transcript: 'private-final' });
     done(ws);
     expect((await pending).output).toBe('private-final');
     expect(JSON.stringify(debug.mock.calls)).not.toContain('private-');
@@ -561,6 +561,27 @@ describe('persistent turns', () => {
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);
+  });
+
+  it('keeps stateless calls separate and reconnects when the conversation changes', async () => {
+    const p = provider();
+    await turn(p);
+    const first = await turn(p, context(0));
+    expect(await turn(p, context(0))).toBe(first);
+    const second = await turn(p, context('0'));
+    expect(second).not.toBe(first);
+    expect(second.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+    p.cleanup();
+  });
+
+  it('uses the completed output when no deltas or separate done events arrive', async () => {
+    const p = provider();
+    const { pending, ws } = await startResponse(p, 'persistent');
+    ws.receive('response.done', {
+      response: { output: [{ type: 'message', content: [{ type: 'text', text: 'final' }] }] },
+    });
+    expect((await pending).output).toBe('final');
+    p.cleanup();
   });
 
   it('handles an idle socket error and reconnects', async () => {
@@ -773,8 +794,8 @@ describe('tool rounds', () => {
       const billed = { ...usage, input_token_details: { text_tokens: 7, cached_tokens: 2 } };
       done(ws, billed);
       const result = await pending;
+      expect(result.tokenUsage).toMatchObject({ cached: 2, total: 19, numRequests: 2 });
       if (mode !== 'client-secret') {
-        expect(result.tokenUsage?.cached).toBe(2);
         // Ten fresh text inputs, two cached at $0.40/M and seven text outputs.
         expect(result.cost).toBeCloseTo(0.0001528, 10);
       }
@@ -787,6 +808,46 @@ describe('tool rounds', () => {
       });
     },
   );
+
+  it('does not send a pending tool result to a replacement connection', async () => {
+    const held = createDeferred<string>();
+    const handler = vi.fn(() => held.promise);
+    const p = provider({ functionCallHandler: handler });
+    const first = await startResponse(p, 'persistent');
+    callLookup(first.ws, [
+      ['call-1', 'A'],
+      ['call-2', 'B'],
+    ]);
+    first.ws.disconnect(1006, 'interrupted');
+    expect((await first.pending).error).toContain('1006');
+
+    const next = await startResponse(p, 'persistent');
+    held.resolve('previous result');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolOutputs(next.ws)).toEqual([]);
+    expect(handler).toHaveBeenCalledOnce();
+    finish(next.ws);
+    expect((await next.pending).output).toBe('ok');
+    p.cleanup();
+  });
+
+  it('scopes a prompt handler to its own concurrent turn', async () => {
+    const p = provider({ functionCallHandler: async () => 'default' });
+    const override = p.callApi(
+      'first',
+      context(undefined, { functionCallHandler: async () => 'first' }),
+    );
+    const ordinary = p.callApi('second');
+    for (const [index, ws] of sockets.entries()) {
+      await connect(ws);
+      await acknowledge(ws);
+      callLookup(ws);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(toolOutputs(ws)).toMatchObject([{ output: index === 0 ? 'first' : 'default' }]);
+      finish(ws);
+    }
+    await Promise.all([override, ordinary]);
+  });
 
   it('fails a direct turn if the connection closes during the follow-up', async () => {
     const { pending, ws } = await startResponse(

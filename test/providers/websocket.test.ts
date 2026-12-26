@@ -179,11 +179,14 @@ it.each([
   expect(await fromPeer({ streamResponse }, 'answer')).toEqual({ output: 'answer' });
 });
 
-it('rejects a failure returned by a frame parser', async () => {
-  await expect(
-    fromPeer({ transformResponse: 'data' }, '{"error":"session expired"}'),
-  ).rejects.toThrow('session expired');
-});
+it.each([{ transformResponse: 'data' }, { streamResponse: '[JSON.parse(data.data), true]' }])(
+  'rejects a failure returned by a frame parser',
+  async (config) => {
+    await expect(fromPeer(config, '{"error":"session expired"}')).rejects.toThrow(
+      'session expired',
+    );
+  },
+);
 
 function scheduler(queueTimeoutMs: number) {
   const registry = new RateLimitRegistry({ maxConcurrency: 1, queueTimeoutMs });

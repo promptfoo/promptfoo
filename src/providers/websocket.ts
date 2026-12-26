@@ -155,17 +155,16 @@ export async function createStreamResponse(
     callback = fn;
     errorPrefix += ` from ${filename}`;
   } else if (typeof transform === 'string') {
+    const code = transform.trim();
+    const body = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(code)
+      ? `return (${code})(accumulator, data, context)`
+      : /\breturn\b/.test(code)
+        ? code
+        : `return (${code})`;
+    // Compile once, inside the request so malformed code rejects that request.
+    let run: Function | undefined;
     return (accumulator, data, context) => {
-      const code = transform.trim();
-      const failure = "throw new Error('Error executing streamResponse function: ' + e.message)";
-      let body: string;
-      if (/^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(code)) {
-        body = `try { return (${code})(accumulator, data, context); } catch(e) { ${failure} }`;
-      } else {
-        const statements = /\breturn\b/.test(code) ? code : `return (${code});`;
-        body = `try { ${statements} } catch(e) { ${failure}; }`;
-      }
-      const run = new Function('accumulator', 'data', 'context', 'process', body);
+      run ??= new Function('accumulator', 'data', 'context', 'process', body);
       return run(accumulator, data, context, getProcessShim());
     };
   } else {
@@ -180,7 +179,6 @@ export async function createStreamResponse(
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const wrappedError = new Error(`${errorPrefix}: ${message}`);
-      logger.error(wrappedError.message);
       throw wrappedError;
     }
   };
@@ -251,7 +249,6 @@ export class WebSocketProvider implements ApiProvider {
     const message = nunjucks.renderString(this.config.messageTemplate, vars);
     const streamResponse = this.streamResponse == null ? undefined : await this.streamResponse;
 
-    logger.debug(`Sending WebSocket message: ${message}`);
     let accumulator: ProviderResponse = { error: 'unknown error occurred' };
     return new Promise<ProviderResponse>((resolve, reject) => {
       if (signal?.aborted) {
@@ -285,6 +282,8 @@ export class WebSocketProvider implements ApiProvider {
         ws.close();
         if (result instanceof Error) {
           reject(result);
+        } else if (result.error || result.output === undefined) {
+          reject(new Error(result.error || 'No output from provider'));
         } else {
           resolve(result);
         }
@@ -306,19 +305,13 @@ export class WebSocketProvider implements ApiProvider {
         if (streamResponse) {
           resetTimeout();
           try {
-            logger.debug(`[WebSocket Provider] Data Received: ${JSON.stringify(event.data)}`);
-          } catch {
-            // Logging must not interrupt the stream.
-          }
-          try {
             const [newAccumulator, isComplete] = streamResponse(accumulator, event, context);
             accumulator = newAccumulator;
             if (isComplete) {
               settle(processResult(accumulator));
             }
           } catch (err) {
-            logger.debug(`[WebSocket Provider]: ${(err as Error).message}`);
-            settle(new Error(`Error executing streamResponse function: ${(err as Error).message}`));
+            settle(new Error(`Error executing streamResponse function: ${String(err)}`));
           }
           return;
         }
@@ -331,21 +324,10 @@ export class WebSocketProvider implements ApiProvider {
             } catch {
               // Plain text responses are valid.
             }
-            logger.debug(`[WebSocket Provider] Data Received: ${safeJsonStringify(data)}`);
           }
-          const result = processResult(this.transformResponse(data));
-          if (result.error) {
-            settle(new Error(result.error));
-          } else if (result.output === undefined) {
-            settle(new Error('No output from provider'));
-          } else {
-            settle(result);
-          }
+          settle(processResult(this.transformResponse(data)));
         } catch (err) {
-          logger.debug(
-            `[WebSocket Provider]: Error processing response: ${(err as Error).message}`,
-          );
-          settle(new Error(`Failed to process response: ${(err as Error).message}`));
+          settle(new Error(`Failed to process response: ${String(err)}`));
         }
       };
 
@@ -388,7 +370,6 @@ export class WebSocketProvider implements ApiProvider {
         if (streamResponse) {
           resetTimeout();
         }
-        logger.debug(`[WebSocket Provider] Message sent: ${safeJsonStringify(message)}`);
         ws.send(message);
       };
       signal?.addEventListener('abort', onAbort, { once: true });

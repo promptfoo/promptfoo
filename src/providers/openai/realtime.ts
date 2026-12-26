@@ -10,6 +10,7 @@ import { calculateOpenAIUsageCost } from './billing';
 import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
+  getOpenAICacheReadInputTokens,
   isOpenAiFirstPartyApiUrl,
   NON_CONVERSATIONAL_REALTIME_MODELS,
   OPENAI_REALTIME_MODELS,
@@ -42,9 +43,26 @@ function getRealtimeResponseError(response?: OpenAI.Realtime.RealtimeResponse) {
   return '';
 }
 
-function logRealtimeClose(code: number, reason: Buffer, timeout: NodeJS.Timeout) {
+type RealtimeUsage = OpenAI.Realtime.RealtimeResponseUsage & {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+};
+
+function sumRealtimeUsage(events: RealtimeUsage[]): TokenUsage {
+  const usage = { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: events.length || 1 };
+  for (const event of events) {
+    const input = event.input_tokens ?? event.prompt_tokens ?? 0;
+    const output = event.output_tokens ?? event.completion_tokens ?? 0;
+    usage.total += event.total_tokens ?? input + output;
+    usage.prompt += input;
+    usage.completion += output;
+    usage.cached += getOpenAICacheReadInputTokens(event) ?? 0;
+  }
+  return usage;
+}
+
+function logRealtimeClose(code: number, reason: Buffer) {
   logger.debug('WebSocket closed', { code });
-  clearTimeout(timeout);
 
   // Provide more detailed error messages for common WebSocket close codes
   if (code === 1006) {
@@ -177,24 +195,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
   persistentConnection: WebSocket | null = null;
   previousItemId: string | null = null;
-  assistantMessageIds: string[] = []; // Track assistant message IDs
 
-  // Resolves when persistentConnection reaches readyState OPEN. Concurrent
-  // callers wait on this promise rather than racing each other to send on a
-  // socket whose state is still CONNECTING.
-  private connectionReady: Promise<void> | null = null;
-  private connectionConfig: { url: string; headers: Record<string, string> } | undefined;
-  private persistentConnectionLifecycleCleanup: (() => void) | null = null;
-  // Per-provider serialization queue. Concurrent calls on the same provider
-  // instance share one socket; the OpenAI Realtime wire shape is not designed
-  // to multiplex unrelated turns over a single connection (events for one
-  // turn would interleave with another's). Chain turns through this promise.
-  private inflightTurn: Promise<unknown> = Promise.resolve();
-
-  // Persistent turns track the current audio item across deltas.
-  private lastAudioItemId: string | null = null;
-  private currentAudioBuffer: Buffer[] = [];
-  private isProcessingAudio: boolean = false;
+  private connectionConfig:
+    | { conversationId?: string | number; url: string; headers: Record<string, string> }
+    | undefined;
+  // The Realtime protocol cannot multiplex unrelated turns on the same socket.
+  private inflightTurn: Promise<void> = Promise.resolve();
 
   private hasConfiguredTools(): boolean {
     return Array.isArray(this.config.tools)
@@ -259,30 +265,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       ...(normalizedTools === undefined ? {} : { tools: normalizedTools }),
       tool_choice: toolChoice,
     };
-  }
-
-  private async getRealtimeToolConfigWithTimeout(): Promise<Record<string, unknown>> {
-    if (!this.hasConfiguredTools()) {
-      return {};
-    }
-
-    const timeoutMs = this.config.websocketTimeout || 30000;
-    let timeout: NodeJS.Timeout | undefined;
-
-    try {
-      return await Promise.race([
-        this.getRealtimeToolConfig(),
-        new Promise<Record<string, unknown>>((_, reject) => {
-          timeout = setTimeout(() => {
-            reject(new Error(`Realtime tool configuration timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-    }
   }
 
   private getRealtimeOutputModalities(): Array<'text' | 'audio'> {
@@ -409,10 +391,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     return typeof prompt === 'string' ? this.getRealtimeUserContent(prompt) : prompt;
   }
 
-  private async getRealtimeSessionConfig(
-    realtimeToolConfig?: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const toolConfig = realtimeToolConfig ?? (await this.getRealtimeToolConfig());
+  private async getRealtimeSessionConfig() {
+    const toolConfig = await this.getRealtimeToolConfig();
 
     return {
       type: 'realtime',
@@ -420,28 +400,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       output_modalities: this.getRealtimeOutputModalities(),
       instructions: this.config.instructions || 'You are a helpful assistant.',
       audio: this.getRealtimeAudioConfig(),
-      max_output_tokens: this.getMaxResponseOutputTokens(),
-      ...(this.config.parallel_tool_calls !== undefined && {
-        parallel_tool_calls: this.config.parallel_tool_calls,
-      }),
-      ...(this.config.reasoning !== undefined && {
-        reasoning: this.config.reasoning,
-      }),
-      ...toolConfig,
-    };
-  }
-
-  private async getRealtimeResponseConfig(
-    realtimeToolConfig?: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const toolConfig = realtimeToolConfig ?? (await this.getRealtimeToolConfig());
-
-    return {
-      output_modalities: this.getRealtimeOutputModalities(),
-      instructions: this.config.instructions || 'You are a helpful assistant.',
-      audio: {
-        output: this.getRealtimeAudioConfig().output,
-      },
       max_output_tokens: this.getMaxResponseOutputTokens(),
       ...(this.config.parallel_tool_calls !== undefined && {
         parallel_tool_calls: this.config.parallel_tool_calls,
@@ -494,11 +452,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       logger.debug(`Using unknown OpenAI realtime model: ${modelName}`);
     }
     assertOpenAiApiModel(modelName, apiUrl);
-
-    // Enable maintainContext by default
-    if (this.config.maintainContext === undefined) {
-      this.config.maintainContext = true;
-    }
   }
 
   // Resolve a tool-iteration cap with a sane default and clamp on absurd values.
@@ -513,21 +466,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       return explicit;
     }
     return this.config.websocketTimeout || DEFAULT_TOOL_CALL_TIMEOUT_MS;
-  }
-
-  // Lazily resolve the tool config (which may load external files) at most
-  // once per request, reused across session.update + every response.create.
-  // Filled on first await so the WebSocket constructor + handler registration
-  // stays synchronous (preserves the unit-test contract that relies on
-  // `mockHandlers.open` being attached before the test fires `open`).
-  private makeRequestToolConfigCache(): () => Promise<Record<string, unknown>> {
-    let cached: Record<string, unknown> | null = null;
-    return async () => {
-      if (cached === null) {
-        cached = await this.getRealtimeToolConfig();
-      }
-      return cached;
-    };
   }
 
   // The error thrown when a tool→follow-up loop exceeds the configured cap.
@@ -562,38 +500,26 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
    * callApi() must not mistake them for "no functionCallHandler configured"
    * when surfacing an empty model response.
    *
-   * The iteration cap and per-path cleanup (clearTimeout, ws.close,
-   * resetRequestTimeout) stay at the call sites because their wiring differs.
    */
   private async runToolCallRound(
     pendingFunctionCalls: ReadonlyArray<{ id: string; name: string; arguments: string }>,
     sendEvent: (event: Record<string, unknown>) => void,
+    handler: NonNullable<OpenAiRealtimeOptions['functionCallHandler']>,
   ): Promise<string[]> {
     const results: string[] = [];
     for (const call of pendingFunctionCalls) {
+      let output: string;
       try {
-        const result = await this.runFunctionCallHandlerWithTimeout(call.name, call.arguments);
-        results.push(result);
-        sendEvent({
-          type: 'conversation.item.create',
-          item: {
-            type: 'function_call_output',
-            call_id: call.id,
-            output: result,
-          },
-        });
+        output = await this.runFunctionCallHandlerWithTimeout(handler, call.name, call.arguments);
       } catch {
         logger.error('Realtime functionCallHandler failed');
-        results.push(REDACTED_TOOL_ERROR_OUTPUT);
-        sendEvent({
-          type: 'conversation.item.create',
-          item: {
-            type: 'function_call_output',
-            call_id: call.id,
-            output: REDACTED_TOOL_ERROR_OUTPUT,
-          },
-        });
+        output = REDACTED_TOOL_ERROR_OUTPUT;
       }
+      sendEvent({
+        type: 'conversation.item.create',
+        item: { type: 'function_call_output', call_id: call.id, output },
+      });
+      results.push(output);
     }
     return results;
   }
@@ -604,16 +530,16 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
    * letting the calling site translate the failure into a redacted
    * function_call_output without leaking host-side error details to the model.
    */
-  private async runFunctionCallHandlerWithTimeout(name: string, args: string): Promise<string> {
-    const handler = this.config.functionCallHandler;
-    if (!handler) {
-      throw new Error('functionCallHandler is not configured');
-    }
+  private async runFunctionCallHandlerWithTimeout(
+    handler: NonNullable<OpenAiRealtimeOptions['functionCallHandler']>,
+    name: string,
+    args: string,
+  ): Promise<string> {
     const timeoutMs = this.getToolCallTimeoutMs();
     let to: NodeJS.Timeout | undefined;
     try {
       const result = await Promise.race<string>([
-        Promise.resolve(handler(name, args)) as Promise<string>,
+        handler(name, args),
         new Promise<string>((_, reject) => {
           to = setTimeout(
             () => reject(new Error(`functionCallHandler "${name}" timed out after ${timeoutMs}ms`)),
@@ -721,12 +647,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     return `${scheme}//${u.host}`;
   }
 
-  private resetAudioState(): void {
-    this.lastAudioItemId = null;
-    this.currentAudioBuffer = [];
-    this.isProcessingAudio = false;
-  }
-
   async getRealtimeSessionBody() {
     return this.getRealtimeSessionConfig();
   }
@@ -746,7 +666,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       Origin: this.getWebSocketOrigin(),
       ...this.getRealtimeRequestHeaders(),
     };
-    return this.requestSingleTurn(promptContent, wsUrl, headers, 'client-secret');
+    return this.requestTurn(promptContent, this.createSocket(wsUrl, headers), 'client-secret');
   }
 
   async callApi(
@@ -758,48 +678,44 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
 
-    // Apply function handler if provided in context
-    if (
-      context?.prompt?.config?.functionCallHandler &&
-      typeof context.prompt.config.functionCallHandler === 'function'
-    ) {
-      this.config.functionCallHandler = context.prompt.config.functionCallHandler;
-    }
-
-    // If no conversationId is provided in the metadata, set maintainContext to false
-    const conversationId =
-      context?.test && 'metadata' in context.test
-        ? (context.test.metadata as Record<string, any>)?.conversationId
-        : undefined;
-
-    if (
-      conversationId === '' ||
-      (typeof conversationId !== 'string' && typeof conversationId !== 'number')
-    ) {
-      this.config.maintainContext = false;
-    }
+    const promptHandler = context?.prompt?.config?.functionCallHandler;
+    const handler =
+      typeof promptHandler === 'function' ? promptHandler : this.config.functionCallHandler;
+    const conversationId = context?.test?.metadata?.conversationId;
+    const persistent =
+      this.config.maintainContext !== false &&
+      (typeof conversationId === 'number' ||
+        (typeof conversationId === 'string' && conversationId !== ''));
 
     try {
       const promptContent = this.getRealtimeUserContent(prompt);
       const requestHeaders = this.getRealtimeRequestHeaders(context?.prompt?.config);
+      const result = persistent
+        ? await this.persistentWebSocketRequest(
+            promptContent,
+            requestHeaders,
+            handler,
+            conversationId,
+          )
+        : await this.directWebSocketRequest(promptContent, requestHeaders, handler);
 
-      // Use a persistent connection if we should maintain conversation context
-      let result;
-      if (this.config.maintainContext === true) {
-        result = await this.persistentWebSocketRequest(promptContent, requestHeaders);
-      } else {
-        // Connect directly to the WebSocket API using API key
-        logger.debug(`Connecting directly to OpenAI Realtime API WebSocket with API key`);
-        result = await this.directWebSocketRequest(promptContent, requestHeaders);
+      const { tokenUsage, cached, functionCallOccurred, functionCallResults } = result;
+      const metadata = { ...result.metadata, functionCallOccurred, functionCallResults };
+      const usageEvents: RealtimeUsage[] = metadata.usageEvents;
+      let cost: number | undefined = usageEvents.length ? 0 : undefined;
+      for (const usage of usageEvents) {
+        const billed = calculateOpenAIUsageCost(this.modelName, this.config, usage, {
+          cachedResponse: cached,
+        });
+        if (billed === undefined || cost === undefined) {
+          cost = undefined;
+          break;
+        }
+        cost += billed;
       }
-
       let finalOutput = result.output;
       const hasAudio = Boolean(result.metadata?.audio);
-      const hasFunctionResults = Boolean(
-        result.functionCallOccurred &&
-          result.functionCallResults &&
-          result.functionCallResults.length > 0,
-      );
+      const hasFunctionResults = Boolean(functionCallResults?.length);
 
       logger.debug('Realtime output', { textLength: finalOutput.length, hasAudio });
 
@@ -824,13 +740,14 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         return {
           error: `OpenAI Realtime returned an empty response. ${hint}`,
           metadata: {
-            ...(result.metadata ?? {}),
-            functionCallOccurred: result.functionCallOccurred,
+            ...metadata,
             ...(result.attemptedFunctionCalls && {
               attemptedFunctionCalls: result.attemptedFunctionCalls,
             }),
           },
-          tokenUsage: result.tokenUsage,
+          tokenUsage,
+          cost,
+          cached,
         };
       }
 
@@ -842,78 +759,13 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         finalOutput += '\n\n[Function calls were made during processing]';
       }
 
-      // Construct the metadata with audio if available
-      const metadata = {
-        ...result.metadata,
-        functionCallOccurred: result.functionCallOccurred,
-        functionCallResults: result.functionCallResults,
-      };
-
-      if (result.metadata?.audio) {
-        const { data, format } = result.metadata.audio;
-        metadata.audio = { data, format, transcript: result.output };
-      }
-
-      const usageEvents: any[] = Array.isArray(result.metadata?.usageEvents)
-        ? result.metadata.usageEvents
-        : [];
-      const tokenUsage =
-        usageEvents.length > 0
-          ? {
-              ...result.tokenUsage,
-              total: usageEvents.reduce(
-                (total, usage) =>
-                  total +
-                  (usage?.total_tokens ??
-                    (usage?.input_tokens ?? usage?.prompt_tokens ?? 0) +
-                      (usage?.output_tokens ?? usage?.completion_tokens ?? 0)),
-                0,
-              ),
-              prompt: usageEvents.reduce(
-                (total, usage) => total + (usage?.input_tokens ?? usage?.prompt_tokens ?? 0),
-                0,
-              ),
-              completion: usageEvents.reduce(
-                (total, usage) => total + (usage?.output_tokens ?? usage?.completion_tokens ?? 0),
-                0,
-              ),
-              cached: usageEvents.reduce(
-                (total, usage) =>
-                  total +
-                  (usage?.input_tokens_details?.cached_tokens ??
-                    usage?.input_token_details?.cached_tokens ??
-                    usage?.prompt_tokens_details?.cached_tokens ??
-                    0),
-                0,
-              ),
-              numRequests: usageEvents.length,
-            }
-          : result.tokenUsage;
-      const billingUsages: any[] =
-        usageEvents.length > 0
-          ? usageEvents
-          : [
-              result.metadata?.usage ?? {
-                prompt_tokens: tokenUsage?.prompt,
-                completion_tokens: tokenUsage?.completion,
-                total_tokens: tokenUsage?.total,
-              },
-            ];
-      const cost = billingUsages.reduce<number | undefined>((total, usage) => {
-        const usageCost = calculateOpenAIUsageCost(this.modelName, this.config, usage, {
-          cachedResponse: result.cached,
-        });
-        return typeof total === 'number' && typeof usageCost === 'number'
-          ? total + usageCost
-          : undefined;
-      }, 0);
       if (result.error) {
-        return { error: result.error, tokenUsage, cached: result.cached, cost, metadata };
+        return { error: result.error, tokenUsage, cached, cost, metadata };
       }
       return {
         output: finalOutput,
         tokenUsage,
-        cached: result.cached,
+        cached,
         cost,
         metadata,
         ...(metadata.audio && { audio: { ...metadata.audio } }),
@@ -955,44 +807,68 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   async directWebSocketRequest(
     prompt: string | RealtimeUserContent[],
     requestHeaders = this.getRealtimeRequestHeaders(),
+    handler = this.config.functionCallHandler,
   ): Promise<RealtimeResponse> {
     const promptContent = this.normalizeRealtimePromptContent(prompt);
     const wsUrl = this.getWebSocketUrl(this.modelName);
     const headers = this.buildRealtimeWsHeaders(wsUrl, requestHeaders);
-    return this.requestSingleTurn(promptContent, wsUrl, headers, 'direct');
+    return this.requestTurn(promptContent, this.createSocket(wsUrl, headers), 'direct', handler);
   }
 
-  private requestSingleTurn(
+  private createSocket(url: string, headers: Record<string, string>): WebSocket {
+    logger.debug('Connecting to WebSocket', { url: sanitizeUrlForLogging(url) });
+    return new WebSocket(url, { headers, handshakeTimeout: 10000, perMessageDeflate: false });
+  }
+
+  private requestTurn(
     promptContent: RealtimeUserContent[],
-    wsUrl: string,
-    headers: Record<string, string>,
-    mode: 'direct' | 'client-secret',
+    ws: WebSocket,
+    mode: 'persistent' | 'direct' | 'client-secret',
+    handler = this.config.functionCallHandler,
   ): Promise<RealtimeResponse> {
     return new Promise((resolve, reject) => {
-      const getCachedToolConfig = this.makeRequestToolConfigCache();
-      logger.debug('Connecting to WebSocket', { url: sanitizeUrlForLogging(wsUrl) });
-      const ws = new WebSocket(wsUrl, {
-        headers,
-        handshakeTimeout: 10000,
-        perMessageDeflate: false,
-      });
+      // Each turn owns its socket and asynchronous work, even if another socket
+      // replaces it before a tool or configuration loader finishes.
+      let active = true;
+      const persistent = mode === 'persistent';
+      const timeoutMs = this.config.websocketTimeout || 30000;
+      let timeout: NodeJS.Timeout | undefined;
+      const resetTimeout = (message = 'WebSocket response timed out') => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => fail(new Error(message)), timeoutMs);
+      };
+      const detach = (reuse: boolean) => {
+        active = false;
+        clearTimeout(timeout);
+        ws.off('message', onMessage);
+        ws.off('open', onOpen);
+        ws.off('close', onClose);
+        // Closing a CONNECTING socket emits an error before close.
+        if (ws.readyState !== WebSocket.CONNECTING) {
+          ws.off('error', fail);
+        }
+        if (!reuse) {
+          if (this.persistentConnection === ws) {
+            this.cleanup();
+          } else {
+            ws.close();
+          }
+        }
+      };
+      const fail = (error: unknown) => {
+        if (active) {
+          detach(false);
+          reject(error);
+        }
+      };
+      const onClose = (code: number, reason: Buffer) => {
+        logRealtimeClose(code, reason);
+        const stage = sessionConfig ? 'mid-turn' : 'before OPEN';
+        fail(new Error(formatCloseMessage(`WebSocket closed ${stage}`, code, reason)));
+      };
 
-      // Inactivity-based request timeout. Held in a closure variable so the
-      // tool-round site can pause it (clearTimeout) before awaiting user code
-      // and restart it afterwards — without that, a slow functionCallHandler
-      // can be killed by the outer timeout before we get to send the redacted
-      // function_call_output and request the follow-up response.
-      const startRequestTimeout = () =>
-        setTimeout(() => {
-          logger.error('WebSocket connection timed out');
-          ws.close();
-          reject(new Error('WebSocket connection timed out'));
-        }, this.config.websocketTimeout || 30000);
-      let timeout = startRequestTimeout();
-
-      let awaitingResponse = true;
       let responseText = '';
-      const usageEvents: any[] = [];
+      const usageEvents: RealtimeUsage[] = [];
       const audioContent: Buffer[] = [];
 
       // Track message IDs and function call state
@@ -1004,6 +880,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       let toolIterations = 0;
       const maxToolIterations = this.getMaxToolIterations();
       const sendEvent = (event: Record<string, unknown>) => {
+        if (!active || ws.readyState !== WebSocket.OPEN) {
+          throw new Error('Realtime WebSocket is no longer open');
+        }
         if (!event.event_id) {
           event.event_id = this.generateEventId();
         }
@@ -1013,13 +892,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
       let initialPromptSent = false;
       const sendInitialPrompt = () => {
-        if (initialPromptSent) {
-          return;
-        }
         initialPromptSent = true;
         sendEvent({
           type: 'conversation.item.create',
-          previous_item_id: null,
+          previous_item_id: persistent ? this.previousItemId : null,
           item: {
             type: 'message',
             role: 'user',
@@ -1033,38 +909,19 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         responseError: string,
         usage: OpenAI.Realtime.RealtimeResponse['usage'],
       ) => {
-        clearTimeout(timeout);
         if (responseText.length === 0 && Array.isArray(content)) {
-          const fallback = content.find((item) => item.type === 'text' && item.text?.length > 0);
-          responseText = fallback?.text ?? '';
+          responseText = content.map((item) => item?.text ?? item?.transcript ?? '').join('');
         }
 
-        ws.close();
-
-        // Only decoded bytes produce audio. Usage and audio.done can arrive without any.
-        let audio;
-        if (audioContent.length > 0) {
-          try {
-            audio = this.encodeAudioOutput(Buffer.concat(audioContent));
-          } catch {
-            logger.error('Error encoding Realtime audio output');
-          }
-        }
-        const audioTokens = usage?.output_token_details?.audio_tokens;
-        if (typeof audioTokens === 'number' && audioTokens > 0) {
-          logger.debug('Realtime audio usage', { audioTokens });
-        }
-
+        const audio = audioContent.length
+          ? this.encodeAudioOutput(Buffer.concat(audioContent))
+          : undefined;
+        // An unanswered function call would contaminate the next turn.
+        detach(persistent && pendingFunctionCalls.length === 0);
         resolve({
           ...(responseError && { error: responseError }),
           output: responseText,
-          tokenUsage: {
-            total: usage?.total_tokens || 0,
-            prompt: usage?.input_tokens || 0,
-            completion: usage?.output_tokens || 0,
-            cached: 0,
-            numRequests: 1,
-          },
+          tokenUsage: sumRealtimeUsage(usageEvents),
           cached: false,
           metadata: {
             responseId,
@@ -1083,27 +940,38 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         });
       };
 
-      ws.on('open', async () => {
+      let sessionConfig: ReturnType<OpenAiRealtimeProvider['getRealtimeSessionConfig']> | undefined;
+      let runningTools = false;
+      const onOpen = async () => {
         try {
-          logger.debug('WebSocket connection established successfully');
-          // Client-secret sessions are already configured. Wait for the server's readiness event.
-          if (mode === 'direct') {
-            sendEvent({
-              type: 'session.update',
-              session: await this.getRealtimeSessionConfig(await getCachedToolConfig()),
-            });
+          sessionConfig = this.getRealtimeSessionConfig();
+          if (mode === 'client-secret') {
             sendInitialPrompt();
           }
-        } catch (error) {
-          clearTimeout(timeout);
-          ws.close();
-          reject(error);
+          resetTimeout(`Realtime tool configuration timed out after ${timeoutMs}ms`);
+          const session = await sessionConfig;
+          if (!active) {
+            return;
+          }
+          resetTimeout();
+          if (mode !== 'client-secret') {
+            sendEvent({ type: 'session.update', session });
+            sendInitialPrompt();
+          }
+        } catch (err) {
+          fail(err);
         }
-      });
+      };
 
-      ws.on('message', async (data: Buffer) => {
+      const onMessage = async (data: Buffer) => {
         try {
           const message = JSON.parse(data.toString()) as WebSocketMessage;
+          if (runningTools && message.type !== 'error') {
+            return;
+          }
+          if (initialPromptSent) {
+            resetTimeout();
+          }
           logger.debug('Received WebSocket event', {
             type: typeof message.type === 'string' ? message.type : undefined,
             bytes: data.length,
@@ -1112,20 +980,26 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           switch (message.type) {
             case 'session.ready':
             case 'session.created':
-              if (mode === 'client-secret') {
-                sendInitialPrompt();
+              if (mode === 'client-secret' && !sessionConfig) {
+                await onOpen();
               }
               break;
 
             case 'conversation.item.created':
             case 'conversation.item.added':
             case 'conversation.item.done':
-              if (message.item.role === 'user' && message.item.id !== messageId) {
+              if (sessionConfig && message.item.role === 'user' && message.item.id !== messageId) {
                 messageId = message.item.id;
+                if (persistent) {
+                  this.previousItemId = messageId;
+                }
+                const { type: _type, model: _model, audio, ...common } = await sessionConfig;
                 sendEvent({
                   type: 'response.create',
-                  response: await this.getRealtimeResponseConfig(await getCachedToolConfig()),
+                  response: { ...common, audio: { output: audio.output } },
                 });
+              } else if (persistent && message.item.role === 'assistant') {
+                this.previousItemId = message.item.id;
               }
               break;
 
@@ -1144,9 +1018,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             case 'response.output_text.done':
             case 'response.audio_transcript.done':
             case 'response.output_audio_transcript.done':
-              if (message.text?.length > 0) {
-                responseText = message.text;
-              }
+              responseText = message.transcript || message.text || responseText;
               break;
 
             case 'response.audio.delta':
@@ -1187,741 +1059,133 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             }
 
             case 'response.done': {
-              awaitingResponse = false;
               const responseError = getRealtimeResponseError(message.response);
               const usage = message.response?.usage ?? message.usage;
               if (usage) {
                 usageEvents.push(usage);
               }
 
-              if (
-                !responseError &&
-                pendingFunctionCalls.length > 0 &&
-                this.config.functionCallHandler
-              ) {
+              if (!responseError && pendingFunctionCalls.length > 0 && handler) {
                 if (toolIterations >= maxToolIterations) {
-                  clearTimeout(timeout);
-                  ws.close();
-                  reject(
-                    this.toolIterationCapError(maxToolIterations, {
-                      functionCallOccurred,
-                      functionCallResults: [...functionCallResults],
-                    }),
-                  );
-                  return;
+                  throw this.toolIterationCapError(maxToolIterations, {
+                    functionCallOccurred,
+                    functionCallResults,
+                  });
                 }
                 toolIterations++;
-                // Time spent in the handler does not count as WebSocket inactivity.
+                runningTools = true;
                 clearTimeout(timeout);
-                const roundResults = await this.runToolCallRound(pendingFunctionCalls, sendEvent);
+                const roundResults = await this.runToolCallRound(
+                  pendingFunctionCalls,
+                  sendEvent,
+                  handler,
+                );
                 functionCallResults.push(...roundResults);
-
+                runningTools = false;
                 sendEvent({ type: 'response.create' });
-                timeout = startRequestTimeout();
+                resetTimeout();
 
                 // Start a fresh turn for the model's follow-up response.
                 responseText = '';
                 audioContent.length = 0;
                 pendingFunctionCalls = [];
-                awaitingResponse = true;
                 return;
               }
 
-              finishResponse(message.response?.content, responseError, usage);
+              // Realtime response.done is terminal, even without separate text or
+              // audio completion events. Some gateways only include the final content.
+              const content =
+                message.response?.output?.flatMap(
+                  (item: { content?: unknown[] }) => item.content ?? [],
+                ) ?? message.response?.content;
+              finishResponse(content, responseError, usage);
               break;
             }
 
-            case 'error': {
-              const error = new Error(`Error: ${message.error.message}`);
-              awaitingResponse = false;
-              logger.error('Realtime server returned a WebSocket error');
-              clearTimeout(timeout);
-              ws.close();
-              reject(error);
+            case 'error':
+              fail(new Error(message.error?.message || message.message || 'Realtime API error'));
               break;
-            }
           }
         } catch (err) {
-          logger.error('Error processing Realtime WebSocket message');
-          clearTimeout(timeout);
-          ws.close();
-          reject(err);
+          fail(err);
         }
-      });
+      };
 
-      ws.on('error', (err) => {
-        logger.error('Realtime WebSocket connection failed');
-        clearTimeout(timeout);
-        reject(err);
-      });
-
-      ws.on('close', (code, reason) => {
-        logRealtimeClose(code, reason, timeout);
-
-        if (awaitingResponse) {
-          reject(
-            new Error(
-              `WebSocket closed unexpectedly with code ${code}: ${reason}. This may indicate a networking issue, firewall restriction, or API access limitation.`,
-            ),
-          );
-        }
-      });
+      ws.on('message', onMessage);
+      ws.on('error', fail);
+      ws.once('close', onClose);
+      resetTimeout();
+      if (ws.readyState === WebSocket.OPEN && persistent) {
+        void onOpen();
+      } else if (mode !== 'client-secret') {
+        ws.once('open', onOpen);
+      }
     });
   }
 
-  /**
-   * Tear down all cached persistent-connection state so the next call to
-   * openPersistentConnection() creates a fresh socket. Centralizing this is
-   * load-bearing: leaving connectionReady resolved after the underlying socket
-   * has died makes openPersistentConnection() return immediately, after which
-   * setupMessageHandlers finds persistentConnection === null and the turn
-   * fails with "persistent WebSocket is not set" instead of reconnecting.
-   *
-   * We deliberately do NOT reset `inflightTurn` here. `persistentWebSocketRequest`
-   * always re-anchors `inflightTurn` to a `.catch(() => undefined)` wrapper, so
-   * the queue never holds a rejecting promise — already-queued turns will
-   * naturally proceed once the failed turn settles. Resetting `inflightTurn`
-   * to `Promise.resolve()` here would let a brand-new turn arriving after
-   * teardown bypass turns still awaiting the failed one, which reintroduces
-   * the same handler-interleaving race this PR aims to prevent.
-   */
-  private tearDownPersistentConnection(reason: string): void {
-    if (this.persistentConnection != null) {
-      logger.debug(`Tearing down persistent connection: ${reason}`);
-    }
-    this.persistentConnectionLifecycleCleanup?.();
-    this.persistentConnectionLifecycleCleanup = null;
-    this.persistentConnection = null;
-    this.connectionReady = null;
-    this.connectionConfig = undefined;
-    // Realtime item IDs are scoped to the socket session. Reusing them after a
-    // reconnect makes conversation.item.create point at a missing item.
-    this.previousItemId = null;
-    this.assistantMessageIds = [];
-  }
-
-  // Treat CONNECTING/OPEN as live; CLOSING/CLOSED (or undefined readyState on
-  // a mock that's been "closed" without setting one) as dead. We avoid the
-  // wsState constants so this works for both real ws sockets and the
-  // lightweight mocks in unit tests.
-  private isPersistentConnectionLive(): boolean {
-    const ws = this.persistentConnection;
-    if (ws == null) {
-      return false;
-    }
-    if (typeof ws.readyState !== 'number') {
-      return true;
-    }
-    return ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN;
-  }
-
-  /**
-   * Keep lifecycle listeners attached while the shared socket is idle between
-   * turns. Turn-specific listeners are intentionally removed after each
-   * response, but Node treats an unhandled EventEmitter `error` as a process
-   * exception.
-   */
-  private installPersistentConnectionLifecycleHandlers(ws: WebSocket): void {
-    this.persistentConnectionLifecycleCleanup?.();
-
-    const onIdleError = (error: Error) => {
-      logger.error(`Persistent WebSocket error while idle: ${error}`);
-      if (this.persistentConnection === ws) {
-        this.tearDownPersistentConnection(`idle socket error: ${error.message}`);
-      }
-    };
-    const onIdleClose = (code: number, reason: Buffer) => {
-      const message = formatCloseMessage('Persistent WebSocket closed while idle', code, reason);
-      logger.debug(message);
-      if (this.persistentConnection === ws) {
-        this.tearDownPersistentConnection(`idle socket close: code=${code}`);
-      }
-    };
-
-    ws.on('error', onIdleError);
-    ws.on('close', onIdleClose);
-    this.persistentConnectionLifecycleCleanup = () => {
-      ws.removeListener('error', onIdleError);
-      ws.removeListener('close', onIdleClose);
-    };
-  }
-
-  /**
-   * Open the persistent socket and resolve only once it has reached readyState OPEN.
-   * Concurrent callers share the same Promise so they all wait for the same socket
-   * to be ready before any of them send events.
-   *
-   * On error/close before OPEN, both the socket and the cached promise are torn
-   * down so the next request creates a fresh connection.
-   */
-  private openPersistentConnection(
-    requestHeaders = this.getRealtimeRequestHeaders(),
-  ): Promise<void> {
+  private getPersistentSocket(
+    requestHeaders: Record<string, string>,
+    conversationId?: string | number,
+  ): WebSocket {
     const wsUrl = this.getWebSocketUrl(this.modelName);
     const headers = this.buildRealtimeWsHeaders(wsUrl, requestHeaders);
     const connectionConfig = {
+      conversationId,
       url: wsUrl,
       headers: Object.fromEntries(
         Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
       ),
     };
-    if (this.connectionConfig && !isDeepStrictEqual(this.connectionConfig, connectionConfig)) {
-      this.cleanup();
-    }
-    // Reuse the cached promise only if the underlying socket is still live.
-    // After a disconnect, connectionReady can remain resolved while the
-    // socket has been nulled — returning it would skip reconnection and the
-    // next turn would fail in sendEvent.
-    if (this.connectionReady != null && this.isPersistentConnectionLive()) {
-      return this.connectionReady;
-    }
-    // Cache is stale; clear it so we create a fresh socket below.
-    if (this.connectionReady != null) {
-      this.tearDownPersistentConnection('cached connectionReady is stale');
+    if (
+      this.persistentConnection?.readyState === WebSocket.OPEN &&
+      isDeepStrictEqual(this.connectionConfig, connectionConfig)
+    ) {
+      return this.persistentConnection;
     }
 
-    // A pre-existing connection (e.g., one already opened by an earlier
-    // request, or a mock injected by a unit test) is treated as ready. The
-    // sendEvent guard inside setupMessageHandlers is the runtime safety net.
-    if (this.persistentConnection != null) {
-      this.installPersistentConnectionLifecycleHandlers(this.persistentConnection);
-      this.connectionReady = Promise.resolve();
-      return this.connectionReady;
-    }
-
-    logger.debug(`Opening persistent WebSocket: ${sanitizeUrlForLogging(wsUrl)}`);
-
-    const wsOptions = {
-      headers,
-      handshakeTimeout: 10000,
-      perMessageDeflate: false,
-    };
-
-    const ws = new WebSocket(wsUrl, wsOptions);
+    this.cleanup();
+    const ws = this.createSocket(wsUrl, headers);
     this.persistentConnection = ws;
     this.connectionConfig = connectionConfig;
-
-    this.connectionReady = new Promise<void>((resolve, reject) => {
-      const removeBeforeOpenListeners = () => {
-        ws.removeListener('error', onErrorBeforeOpen);
-        ws.removeListener('close', onCloseBeforeOpen);
-      };
-      const onOpen = () => {
-        removeBeforeOpenListeners();
-        this.installPersistentConnectionLifecycleHandlers(ws);
-        logger.debug('Persistent WebSocket reached OPEN');
-        resolve();
-      };
-      const onErrorBeforeOpen = (err: Error) => {
-        ws.removeListener('open', onOpen);
-        ws.removeListener('close', onCloseBeforeOpen);
-        logger.error(`Persistent WebSocket failed before OPEN: ${err}`);
-        if (this.persistentConnection === ws) {
-          this.tearDownPersistentConnection(`error before OPEN: ${err.message}`);
-        }
-        reject(err);
-      };
-      // A handshake rejection can fire 'close' without a preceding 'error'
-      // (e.g., server returns an HTTP error response). Without this listener
-      // connectionReady would dangle forever.
-      const onCloseBeforeOpen = (code: number, reason: Buffer) => {
-        ws.removeListener('open', onOpen);
-        ws.removeListener('error', onErrorBeforeOpen);
-        const message = formatCloseMessage('Persistent WebSocket closed before OPEN', code, reason);
-        logger.error(message);
-        if (this.persistentConnection === ws) {
-          this.tearDownPersistentConnection(`close before OPEN: code=${code}`);
-        }
-        reject(new Error(message));
-      };
-      ws.once('open', onOpen);
-      ws.once('error', onErrorBeforeOpen);
-      ws.once('close', onCloseBeforeOpen);
-    });
-
-    return this.connectionReady;
+    // Keep an error listener while idle. Late events from a retired socket
+    // must not clear the next conversation's state.
+    const forget = () => {
+      if (this.persistentConnection === ws) {
+        this.cleanup();
+      }
+    };
+    ws.on('error', forget);
+    ws.once('close', forget);
+    return ws;
   }
 
-  /**
-   * Persistent-connection turn entry point.
-   *
-   * Two correctness guarantees that the previous implementation lacked:
-   *  1. Wait for the shared socket to reach readyState OPEN before sending —
-   *     concurrent callers no longer race past a CONNECTING socket and trigger
-   *     "WebSocket is not open: readyState 0".
-   *  2. Serialize turns through `inflightTurn` so unrelated tests sharing one
-   *     provider instance don't interleave their session.update / response.create
-   *     events on the same wire. Failed turns don't block the queue.
-   */
   async persistentWebSocketRequest(
     prompt: string | RealtimeUserContent[],
     requestHeaders = this.getRealtimeRequestHeaders(),
+    handler = this.config.functionCallHandler,
+    conversationId?: string | number,
   ): Promise<RealtimeResponse> {
-    const promptContent = this.normalizeRealtimePromptContent(prompt);
-    const previous = this.inflightTurn;
-    const turn = (async () => {
-      try {
-        await previous;
-      } catch {
-        // Prior turn errors don't poison the queue.
-      }
-      await this.openPersistentConnection(requestHeaders);
-      return new Promise<RealtimeResponse>((resolve, reject) => {
-        void this.setupMessageHandlers(promptContent, resolve, reject).catch(reject);
-      });
-    })();
-    this.inflightTurn = turn.catch(() => undefined);
+    const turn = this.inflightTurn.then(() =>
+      this.requestTurn(
+        this.normalizeRealtimePromptContent(prompt),
+        this.getPersistentSocket(requestHeaders, conversationId),
+        'persistent',
+        handler,
+      ),
+    );
+    // Keep the queue usable after failures and avoid retaining audio between turns.
+    this.inflightTurn = turn.then(
+      () => {},
+      () => {},
+    );
     return turn;
   }
 
-  // Helper method to set up message handlers for persistent WebSocket
-  private async setupMessageHandlers(
-    prompt: string | RealtimeUserContent[],
-    resolve: (value: RealtimeResponse) => void,
-    reject: (reason: Error) => void,
-  ): Promise<void> {
-    // Reset audio state at the start of each request
-    this.resetAudioState();
-    const promptContent = this.normalizeRealtimePromptContent(prompt);
-    // Snapshot before the await so a concurrent turn cannot mutate it under us.
-    const previousItemIdAtTurnStart = this.previousItemId;
-    const realtimeToolConfig = await this.getRealtimeToolConfigWithTimeout();
-
-    const startRequestTimeout = () =>
-      setTimeout(() => {
-        logger.error('WebSocket response timed out');
-        this.resetAudioState();
-        // Detach our listeners and drop the socket. A timed-out turn leaves an
-        // unanswered response on the shared connection; without teardown the
-        // stale handler keeps firing for every later turn's events, recreating
-        // the event-interleaving bug this provider was hardened against.
-        if (cleanupMessageHandler) {
-          cleanupMessageHandler();
-        }
-        const conn = this.persistentConnection;
-        this.tearDownPersistentConnection('response timeout');
-        conn?.close();
-        reject(new Error('WebSocket response timed out'));
-      }, this.config.websocketTimeout || 30000);
-
-    // Treat the timeout as inactivity-based so follow-up tool turns get a fresh window.
-    let requestTimeout = startRequestTimeout();
-
-    const resetRequestTimeout = () => {
-      clearTimeout(requestTimeout);
-      requestTimeout = startRequestTimeout();
-    };
-
-    const clearRequestTimeout = () => {
-      clearTimeout(requestTimeout);
-    };
-
-    /*
-     * Keep a request-level timeout instead of per-message timers so cleanup remains simple while
-     * still allowing a tool call plus its follow-up response to take a full timeout window. Pause
-     * it while local handlers run because that time is not WebSocket inactivity.
-     */
-
-    // Accumulators for response text and errors
-    let responseText = '';
-    let responseError = '';
-    let textDone = false;
-    let audioDone = true; // Default to true, set to false when audio processing starts
-    let responseDone = false;
-    let _usage: {
-      total_tokens?: number;
-      prompt_tokens?: number;
-      completion_tokens?: number;
-      input_tokens?: number;
-      output_tokens?: number;
-    } | null = null;
-    const usageEvents: any[] = [];
-
-    // Track message IDs and function call state
-    let _messageId = '';
-    let _responseId = '';
-    let functionCallOccurred = false;
-    const functionCallResults: string[] = [];
-    let pendingFunctionCalls: { id: string; name: string; arguments: string }[] = [];
-    let toolIterations = 0;
-    const maxToolIterations = this.getMaxToolIterations();
-
-    const sendEvent = (event: any) => {
-      if (!event.event_id) {
-        event.event_id = this.generateEventId();
-      }
-
-      const connection = this.persistentConnection;
-      if (!connection) {
-        throw new Error(
-          `Cannot send Realtime event ${event.type}: persistent WebSocket is not set.`,
-        );
-      }
-      // Defense-in-depth against the concurrency race: real ws sockets expose
-      // readyState; the production code path goes through openPersistentConnection
-      // which only resolves on OPEN, but if anything sneaks past (or the socket
-      // closed after open), surface a clear error rather than letting the ws
-      // module emit "WebSocket is not open: readyState 0". Mocked sockets in
-      // unit tests omit readyState, so skip the check there.
-      if (typeof connection.readyState === 'number' && connection.readyState !== WebSocket.OPEN) {
-        throw new Error(
-          `Cannot send Realtime event ${event.type}: WebSocket not OPEN ` +
-            `(readyState=${connection.readyState}).`,
-        );
-      }
-      connection.send(JSON.stringify(event));
-    };
-
-    // Store cleanup function for message handler
-    let cleanupMessageHandler: (() => void) | null = null;
-
-    const resolveResponse = () => {
-      // Clean up message handler if it exists
-      if (cleanupMessageHandler) {
-        cleanupMessageHandler();
-      }
-
-      clearRequestTimeout();
-
-      // Leave responseText empty when no text and no audio. callApi() converts
-      // the empty result into a ProviderResponse error rather than letting a
-      // placeholder string pass for a successful turn.
-      if (responseText.length === 0) {
-        logger.debug('Empty Realtime response text — letting callApi() surface as error');
-      }
-
-      // Prepare final response with audio if available
-      const encodedAudio =
-        this.currentAudioBuffer.length > 0
-          ? this.encodeAudioOutput(Buffer.concat(this.currentAudioBuffer))
-          : null;
-
-      this.resetAudioState();
-
-      resolve({
-        ...(responseError && { error: responseError }),
-        output: responseText,
-        tokenUsage: {
-          total: _usage?.total_tokens || 0,
-          prompt: _usage?.input_tokens ?? _usage?.prompt_tokens ?? 0,
-          completion: _usage?.output_tokens ?? _usage?.completion_tokens ?? 0,
-          cached: 0,
-          numRequests: 1,
-        },
-        cached: false,
-        metadata: {
-          responseId: _responseId,
-          messageId: _messageId,
-          usage: _usage,
-          usageEvents,
-          ...(encodedAudio && { audio: encodedAudio }),
-        },
-        ...(encodedAudio && {
-          audio: {
-            ...encodedAudio,
-            transcript: responseText,
-          },
-        }),
-        functionCallOccurred,
-        functionCallResults,
-        // When the model emitted function_calls but no handler ran (no
-        // functionCallHandler configured), surface the names so the
-        // empty-response error in callApi() tells the user *which* tools the
-        // model tried to invoke.
-        attemptedFunctionCalls:
-          functionCallOccurred && functionCallResults.length === 0
-            ? pendingFunctionCalls.map((c) => ({ name: c.name }))
-            : undefined,
-      });
-    };
-
-    const checkAndResolve = () => {
-      // Only resolve after the server confirms the response is complete.
-      if (responseDone && textDone && audioDone) {
-        resolveResponse();
-      } else {
-        logger.info(
-          `Waiting for completion - Response done: ${responseDone}, Text done: ${textDone}, Audio done: ${audioDone}`,
-        );
-      }
-    };
-
-    const messageHandler = async (data: Buffer) => {
-      try {
-        const message = JSON.parse(data.toString()) as WebSocketMessage;
-        resetRequestTimeout();
-
-        switch (message.type) {
-          case 'conversation.item.created':
-          case 'conversation.item.added':
-          case 'conversation.item.done':
-            if (message.item.role === 'user' && message.item.id !== _messageId) {
-              _messageId = message.item.id;
-              this.previousItemId = _messageId;
-
-              // Send response creation event immediately after user message
-              sendEvent({
-                type: 'response.create',
-                response: await this.getRealtimeResponseConfig(realtimeToolConfig),
-              });
-            } else if (message.item.role === 'assistant') {
-              this.assistantMessageIds.push(message.item.id);
-              this.previousItemId = message.item.id;
-            }
-            break;
-
-          case 'response.created':
-            _responseId = message.response.id;
-            break;
-
-          case 'response.text.delta':
-          case 'response.output_text.delta':
-          case 'response.audio_transcript.delta':
-          case 'response.output_audio_transcript.delta':
-            responseText += message.delta;
-            break;
-
-          case 'response.text.done':
-          case 'response.output_text.done':
-          case 'response.audio_transcript.done':
-          case 'response.output_audio_transcript.done':
-            textDone = true;
-            if (message.text && message.text.length > 0) {
-              responseText = message.text;
-            }
-            checkAndResolve();
-            break;
-
-          case 'response.audio.delta':
-          case 'response.output_audio.delta':
-            if (!this.isProcessingAudio) {
-              this.isProcessingAudio = true;
-              audioDone = false;
-            }
-
-            if (message.item_id !== this.lastAudioItemId) {
-              this.lastAudioItemId = message.item_id;
-              this.currentAudioBuffer = [];
-            }
-
-            const audioData = message.audio || message.delta;
-            if (audioData && audioData.length > 0) {
-              try {
-                const audioBuffer = Buffer.from(audioData, 'base64');
-                this.currentAudioBuffer.push(audioBuffer);
-              } catch (error) {
-                logger.error(`Error processing audio data: ${error}`);
-              }
-            }
-            break;
-
-          case 'response.audio.done':
-          case 'response.output_audio.done':
-            this.isProcessingAudio = false;
-            audioDone = true;
-            checkAndResolve();
-            break;
-
-          case 'response.output_item.added':
-            if (message.item.type === 'function_call') {
-              functionCallOccurred = true;
-              pendingFunctionCalls.push({
-                id: message.item.call_id,
-                name: message.item.name,
-                arguments: message.item.arguments || '{}',
-              });
-            }
-            break;
-
-          case 'response.function_call_arguments.done': {
-            const callIndex = pendingFunctionCalls.findIndex((call) => call.id === message.call_id);
-            if (callIndex !== -1) {
-              pendingFunctionCalls[callIndex].arguments = message.arguments;
-            }
-            break;
-          }
-
-          case 'response.done':
-            responseDone = true;
-            responseError = getRealtimeResponseError(message.response);
-            if (message.response?.usage || message.usage) {
-              _usage = message.response?.usage ?? message.usage;
-              usageEvents.push(_usage);
-            }
-
-            if (responseError) {
-              resolveResponse();
-              if (pendingFunctionCalls.length > 0) {
-                // The session still contains an unanswered, interrupted function call.
-                this.cleanup();
-              }
-              return;
-            }
-
-            if (pendingFunctionCalls.length > 0 && this.config.functionCallHandler) {
-              if (toolIterations >= maxToolIterations) {
-                clearRequestTimeout();
-                // Detach our message/error/close listeners — without this, the
-                // shared persistent socket keeps invoking this stale handler
-                // for every event on every subsequent turn, recreating the
-                // event-interleaving bug this PR was meant to fix.
-                if (cleanupMessageHandler) {
-                  cleanupMessageHandler();
-                }
-                // The session still contains an unresolved function_call. Do
-                // not reuse that contaminated socket for later maintainContext
-                // turns; close it and force the next request to reconnect.
-                const conn = this.persistentConnection;
-                this.tearDownPersistentConnection('tool iteration cap reached');
-                conn?.close();
-                reject(
-                  this.toolIterationCapError(maxToolIterations, {
-                    functionCallOccurred,
-                    functionCallResults: [...functionCallResults],
-                  }),
-                );
-                return;
-              }
-              toolIterations++;
-              // Pause the inactivity timeout while user code runs — handler
-              // execution time is not WebSocket inactivity.
-              clearRequestTimeout();
-              const roundResults = await this.runToolCallRound(pendingFunctionCalls, sendEvent);
-              functionCallResults.push(...roundResults);
-
-              sendEvent({
-                type: 'response.create',
-              });
-              resetRequestTimeout();
-              responseText = '';
-              responseError = '';
-              textDone = false;
-              audioDone = true;
-              this.resetAudioState();
-              pendingFunctionCalls = [];
-              responseDone = false;
-              return;
-            }
-
-            // If response.done arrives with no audio in flight, finish the turn.
-            // Only force-mark textDone when no deltas were ever observed — when
-            // we did see deltas, the explicit *.done event will (or already did)
-            // arrive separately and chopping mid-stream would silently truncate
-            // the transcript.
-            if (!this.isProcessingAudio) {
-              audioDone = true;
-              if (!textDone && responseText.length === 0) {
-                textDone = true;
-              }
-            }
-            checkAndResolve();
-            break;
-
-          case 'error':
-            responseError = message.error?.message || message.message || 'Unknown WebSocket error';
-            logger.error(`WebSocket error: ${responseError}`);
-            clearRequestTimeout();
-            this.resetAudioState();
-            // Detach our listeners on the shared socket; otherwise this stale
-            // handler keeps firing for events from later turns.
-            if (cleanupMessageHandler) {
-              cleanupMessageHandler();
-            }
-            reject(new Error(responseError));
-            break;
-        }
-      } catch (error) {
-        logger.error(`Error processing WebSocket message: ${error}`);
-        clearRequestTimeout();
-        this.resetAudioState();
-        // Detach our message/error/close listeners — the turn is failing and
-        // we don't want a subsequent socket event to fire stale handlers
-        // against an already-rejected promise (no harm functionally, but it
-        // would re-trigger tearDown logic and produce confusing logs).
-        if (cleanupMessageHandler) {
-          cleanupMessageHandler();
-        }
-        reject(new Error(`Error processing WebSocket message: ${error}`));
-      }
-    };
-
-    // Add message handler for this request
-    if (this.persistentConnection) {
-      const conn = this.persistentConnection;
-      conn.on('message', messageHandler);
-      const onSocketError = (error: Error) => {
-        logger.error(`WebSocket error: ${error}`);
-        clearTimeout(requestTimeout);
-        this.resetAudioState();
-        if (this.persistentConnection === conn) {
-          this.tearDownPersistentConnection(`socket error: ${error.message}`);
-        }
-        reject(error);
-      };
-      // Without a 'close' listener here, an unexpected disconnect mid-turn
-      // would leave the caller's promise pending until the request timeout
-      // fires; worse, connectionReady stays cached and subsequent turns
-      // would skip reconnection.
-      const onSocketClose = (code: number, reason: Buffer) => {
-        const message = formatCloseMessage('Persistent WebSocket closed mid-turn', code, reason);
-        logger.debug(message);
-        clearTimeout(requestTimeout);
-        this.resetAudioState();
-        if (this.persistentConnection === conn) {
-          this.tearDownPersistentConnection(`socket close mid-turn: code=${code}`);
-        }
-        reject(new Error(message));
-      };
-      conn.once('error', onSocketError);
-      conn.once('close', onSocketClose);
-
-      cleanupMessageHandler = () => {
-        conn.removeListener('message', messageHandler);
-        conn.removeListener('error', onSocketError);
-        conn.removeListener('close', onSocketClose);
-      };
-    }
-
-    try {
-      sendEvent({
-        type: 'session.update',
-        session: await this.getRealtimeSessionConfig(realtimeToolConfig),
-      });
-
-      // Create a conversation item with the user's prompt. Use the snapshot
-      // taken before any await so a concurrent turn cannot mutate the anchor.
-      sendEvent({
-        type: 'conversation.item.create',
-        previous_item_id: previousItemIdAtTurnStart,
-        item: {
-          type: 'message',
-          role: 'user',
-          content: promptContent,
-        },
-      });
-    } catch (error) {
-      // Setup can fail after the request timeout starts but before any turn
-      // listener clears it. Do not let that stale timeout tear down a later
-      // persistent socket after the failed call has already returned.
-      clearRequestTimeout();
-      if (cleanupMessageHandler) {
-        cleanupMessageHandler();
-      }
-      throw error;
-    }
-  }
-
-  // Add cleanup method to close WebSocket connections
   cleanup(): void {
-    if (this.persistentConnection) {
-      logger.info('Cleaning up persistent WebSocket connection');
-      // Reset audio state
-      this.resetAudioState();
-
-      // Close connection and reset all cached lifecycle state in one place so
-      // a re-used provider instance can open a fresh socket on the next turn.
-      this.persistentConnection.close();
-      this.tearDownPersistentConnection('cleanup() called');
-    }
+    const ws = this.persistentConnection;
+    this.persistentConnection = null;
+    this.connectionConfig = undefined;
+    this.previousItemId = null;
+    ws?.close();
   }
 }
