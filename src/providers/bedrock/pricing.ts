@@ -587,24 +587,6 @@ export function calculateBedrockCost(
       },
     );
   }
-  // These rates apply only to direct Runtime calls. Keep the Mantle lookup
-  // independent and never fall back to a legacy family or another region.
-  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
-  if (regionalRates) {
-    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
-    if (
-      !rate ||
-      (serviceTier && serviceTier.type !== 'default') ||
-      cacheReadTokens !== 0 ||
-      cacheWriteTokens !== 0 ||
-      cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens].some((tokens) => !Number.isSafeInteger(tokens) || tokens < 0)
-    ) {
-      return undefined;
-    }
-    const [, input, output] = rate;
-    return (promptTokens * input + completionTokens * output) / 1_000_000;
-  }
   const govCloudProfile =
     /^(?:arn:aws-us-gov:bedrock:us-gov-(?:east|west)-1:\d{12}:inference-profile\/)?us-gov\.openai\.(gpt-5\.6-(?:terra|luna))$/.exec(
       normalizedModelId,
@@ -701,6 +683,24 @@ export function calculateBedrockCost(
     return (
       (promptTokens * input + cacheReadTokens * cachedInput + completionTokens * output) / 1_000_000
     );
+  }
+  // These rates apply only to direct Runtime calls. Keep the Mantle lookup
+  // independent and never fall back to a legacy family or another region.
+  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
+  if (regionalRates) {
+    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
+    if (
+      !rate ||
+      (serviceTier && serviceTier.type !== 'default') ||
+      cacheReadTokens !== 0 ||
+      cacheWriteTokens !== 0 ||
+      cacheWrite1hTokens !== 0 ||
+      [promptTokens, completionTokens].some((tokens) => !Number.isSafeInteger(tokens) || tokens < 0)
+    ) {
+      return undefined;
+    }
+    const [, input, output] = rate;
+    return (promptTokens * input + completionTokens * output) / 1_000_000;
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {
