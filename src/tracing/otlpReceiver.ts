@@ -7,9 +7,6 @@ import {
   bytesToHex,
   type DecodedAttribute,
   type DecodedExportTraceServiceRequest,
-  type DecodedResourceSpans,
-  type DecodedScopeSpans,
-  type DecodedSpan,
   decodeExportTraceServiceRequest,
 } from './protobuf';
 import {
@@ -543,7 +540,7 @@ export class OTLPReceiver {
   private async parseIncomingRequest(format: OTLPFormat, body: unknown): Promise<ParsedTrace[]> {
     if (format === 'json') {
       logger.debug('[OtlpReceiver] Parsing OTLP JSON request');
-      return this.parseOTLPJSONRequest(body as OTLPTraceRequest);
+      return this.parseTraceRequest(body as OTLPTraceRequest, format);
     }
 
     logger.debug('[OtlpReceiver] Parsing OTLP protobuf request');
@@ -551,6 +548,13 @@ export class OTLPReceiver {
       `[OtlpReceiver] Request body size: ${(body as Buffer | undefined)?.length || 0} bytes`,
     );
     return this.parseOTLPProtobufRequest(body as Buffer);
+  }
+
+  // Keep decoding in its own async step. Overlapping batches can otherwise
+  // look up redaction metadata before a linked batch creates the trace.
+  private async parseOTLPProtobufRequest(body: Buffer): Promise<ParsedTrace[]> {
+    const decoded = await decodeExportTraceServiceRequest(body);
+    return this.parseTraceRequest(decoded, 'protobuf');
   }
 
   private groupTraces(traces: ParsedTrace[]): GroupedTraces {
@@ -663,34 +667,41 @@ export class OTLPReceiver {
     res.status(500).json({ error: 'Internal server error' });
   }
 
-  private parseOTLPJSONRequest(body: OTLPTraceRequest): ParsedTrace[] {
+  private parseTraceRequest(
+    body: OTLPTraceRequest | DecodedExportTraceServiceRequest,
+    format: OTLPFormat,
+  ): ParsedTrace[] {
+    // Protobuf decoding supplies repeated fields and scalar defaults (including
+    // zero end time and kind). JSON may omit those fields.
+    const protobuf = format === 'protobuf';
     const traces: ParsedTrace[] = [];
     logger.debug(
-      `[OtlpReceiver] Parsing request with ${body.resourceSpans?.length || 0} resource spans`,
+      `[OtlpReceiver] Parsing ${protobuf ? 'protobuf ' : ''}request with ${body.resourceSpans?.length || 0} resource spans`,
     );
 
     for (const resourceSpan of body.resourceSpans) {
-      // Extract resource attributes if needed
-      const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes);
+      const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes, format);
       logger.debug(
-        `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes`,
+        `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes${protobuf ? ' from protobuf' : ''}`,
       );
 
       for (const scopeSpan of resourceSpan.scopeSpans) {
         for (const span of scopeSpan.spans) {
-          // Convert IDs - handle both hex strings and base64 encoded binary
           const traceId = this.convertId(span.traceId, 32); // 32 hex chars = 16 bytes
           const spanId = this.convertId(span.spanId, 16); // 16 hex chars = 8 bytes
-          const parentSpanId = span.parentSpanId
-            ? this.convertId(span.parentSpanId, 16)
-            : undefined;
-          logger.debug(`[OtlpReceiver] Processing span ${spanId} in trace ${traceId}`);
+          const parentSpanId =
+            span.parentSpanId && (!protobuf || span.parentSpanId.length)
+              ? this.convertId(span.parentSpanId, 16)
+              : undefined;
+          logger.debug(
+            `[OtlpReceiver] Processing ${protobuf ? 'protobuf ' : ''}span ${spanId} in trace ${traceId}`,
+          );
 
           // Parse attributes
-          const spanKindName = SPAN_KIND_MAP[span.kind] ?? 'unspecified';
+          const spanKindName = SPAN_KIND_MAP[span.kind ?? 0] ?? 'unspecified';
           const attributes: Record<string, any> = {
             ...resourceAttributes,
-            ...this.parseAttributes(span.attributes),
+            ...this.parseAttributes(span.attributes, format),
             'otel.scope.name': scopeSpan.scope?.name,
             'otel.scope.version': scopeSpan.scope?.version,
             'otel.span.kind': spanKindName,
@@ -704,7 +715,10 @@ export class OTLPReceiver {
               parentSpanId,
               name: span.name,
               startTime: Number(span.startTimeUnixNano) / 1_000_000, // Convert to ms
-              endTime: span.endTimeUnixNano ? Number(span.endTimeUnixNano) / 1_000_000 : undefined,
+              endTime:
+                protobuf || span.endTimeUnixNano
+                  ? Number(span.endTimeUnixNano) / 1_000_000
+                  : undefined,
               attributes,
               statusCode: span.status?.code,
               statusMessage: span.status?.message,
@@ -828,67 +842,6 @@ export class OTLPReceiver {
     };
   }
 
-  private async parseOTLPProtobufRequest(body: Buffer): Promise<ParsedTrace[]> {
-    const decoded: DecodedExportTraceServiceRequest = await decodeExportTraceServiceRequest(body);
-
-    logger.debug(
-      `[OtlpReceiver] Parsing protobuf request with ${decoded.resourceSpans?.length || 0} resource spans`,
-    );
-
-    return (decoded.resourceSpans || []).flatMap((resourceSpan) =>
-      this.parseDecodedResourceSpan(resourceSpan),
-    );
-  }
-
-  private parseDecodedResourceSpan(resourceSpan: DecodedResourceSpans): ParsedTrace[] {
-    const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes, 'protobuf');
-    logger.debug(
-      `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes from protobuf`,
-    );
-
-    return (resourceSpan.scopeSpans || []).flatMap((scopeSpan) =>
-      (scopeSpan.spans || []).map((span) =>
-        this.createDecodedParsedTrace(resourceAttributes, scopeSpan, span),
-      ),
-    );
-  }
-
-  private createDecodedParsedTrace(
-    resourceAttributes: Record<string, any>,
-    scopeSpan: DecodedScopeSpans,
-    span: DecodedSpan,
-  ): ParsedTrace {
-    const traceId = bytesToHex(span.traceId, 32);
-    const spanId = bytesToHex(span.spanId, 16);
-    const parentSpanId = span.parentSpanId?.length ? bytesToHex(span.parentSpanId, 16) : undefined;
-
-    logger.debug(`[OtlpReceiver] Processing protobuf span ${spanId} in trace ${traceId}`);
-
-    const spanKindCode = span.kind ?? 0;
-    const spanKindName = SPAN_KIND_MAP[spanKindCode] ?? 'unspecified';
-
-    return {
-      traceId,
-      span: {
-        spanId,
-        parentSpanId,
-        name: span.name,
-        startTime: this.toMilliseconds(span.startTimeUnixNano) ?? 0,
-        endTime: this.toMilliseconds(span.endTimeUnixNano),
-        attributes: {
-          ...resourceAttributes,
-          ...this.parseAttributes(span.attributes, 'protobuf'),
-          'otel.scope.name': scopeSpan.scope?.name,
-          'otel.scope.version': scopeSpan.scope?.version,
-          'otel.span.kind': spanKindName,
-          'otel.span.kind_code': spanKindCode,
-        },
-        statusCode: span.status?.code,
-        statusMessage: span.status?.message,
-      },
-    };
-  }
-
   private parseAttributes(
     attributes: TraceAttribute[] | undefined,
     format: OTLPFormat = 'json',
@@ -948,7 +901,11 @@ export class OTLPReceiver {
     return Object.keys(value).length === 0 ? null : undefined;
   }
 
-  private convertId(id: string, expectedHexLength: number): string {
+  private convertId(id: string | Uint8Array, expectedHexLength: number): string {
+    if (id instanceof Uint8Array) {
+      return bytesToHex(id, expectedHexLength);
+    }
+
     logger.debug(
       `[OtlpReceiver] Converting ID: ${id} (length: ${id.length}, expected hex length: ${expectedHexLength})`,
     );
@@ -1023,15 +980,6 @@ export class OTLPReceiver {
 
   getApp(): express.Application {
     return this.app;
-  }
-
-  private toMilliseconds(
-    value: DecodedSpan['startTimeUnixNano'] | DecodedSpan['endTimeUnixNano'],
-  ): number | undefined {
-    if (value === undefined) {
-      return undefined;
-    }
-    return Number(value) / 1_000_000;
   }
 }
 

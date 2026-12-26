@@ -105,6 +105,14 @@ it('discards cycles and their descendants before storing valid sibling observati
   expect(await persisted()).toMatchObject([{ name: 'valid' }]);
 });
 
+it('reports zero depth for an unfiltered local span with a cyclic parent', async () => {
+  await store.addSpans(traceId, [
+    { spanId: 'local', parentSpanId: 'local', name: 'request', startTime: 1 },
+  ]);
+  const context = await fetchTraceContext(traceId, { maxRetries: 0 });
+  expect(context?.spans).toMatchObject([{ spanId: 'local', depth: 0 }]);
+});
+
 it('redacts configured nested and numeric attributes and their echoes before writing to SQLite', async () => {
   network([
     observation('lookup', 1, {
