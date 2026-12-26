@@ -1,6 +1,6 @@
 import { toUSVString } from 'node:util';
 
-import { and, desc, eq, lt, or, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT, HUMAN_ASSERTION_TYPE } from '../constants';
 import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
@@ -525,18 +525,17 @@ export default class Eval {
         prompts: evalsTable.prompts,
       })
       .from(evalsTable)
+      // A row-value comparison lets SQLite seek into the timestamp index;
+      // the equivalent OR can repeatedly scan/sort the remaining history.
       .where(
         before
-          ? or(
-              lt(rawCreatedAt, before.createdAt),
-              and(eq(rawCreatedAt, before.createdAt), lt(evalsTable.id, before.id)),
-            )
+          ? sql`(${rawCreatedAt}, ${evalsTable.id}) < (${before.createdAt}, ${before.id})`
           : undefined,
       )
       .limit(limit)
       .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
       .all();
-    const last = evals.at(-1);
+    const last = evals[evals.length - 1];
     return {
       nextCursor: last ? { id: last.id, createdAt: last.createdAt } : undefined,
       evals: evals.map(

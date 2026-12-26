@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 
 import confirm from '@inquirer/confirm';
+import { createClient } from '@libsql/client/node';
 import { Command } from 'commander';
 import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -352,6 +353,60 @@ it('finds resources past a legacy text timestamp cursor and into integer timesta
           .toContain((kind === 'prompt' ? 'Prompt ' : 'Dataset ') + args.at(-1));
       }
     }
+  }
+});
+
+it('uses an ordered range seek for historical evaluation pages', async () => {
+  const db = await getDb();
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
+    id: 'seek-' + String(index).padStart(3, '0'),
+    createdAt: 1000 + index,
+    results: {},
+    config: {},
+    prompts: [],
+  }));
+  for (let offset = 0; offset < rows.length; offset += 50) {
+    await db
+      .insert(evalsTable)
+      .values(rows.slice(offset, offset + 50))
+      .run();
+  }
+
+  const firstPage = await Eval.getManyPage(DEFAULT_QUERY_LIMIT);
+  expect(firstPage.nextCursor?.id).toBe('seek-101');
+
+  // Inspect the query actually issued by the page method, not a duplicate SQL
+  // statement or a wall-clock threshold that would be flaky in CI.
+  const execute = vi.spyOn(db.$client, 'execute');
+  const secondPage = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, firstPage.nextCursor);
+  expect(secondPage.evals.map(({ id }) => id)).toEqual(
+    rows
+      .slice(1, DEFAULT_QUERY_LIMIT + 1)
+      .map(({ id }) => id)
+      .reverse(),
+  );
+  const [statement, args] = execute.mock.calls[0];
+  execute.mockRestore();
+  const query = typeof statement === 'string' ? { sql: statement, args } : statement;
+  // EXPLAIN can retain a schema lock in the shared in-memory test database.
+  // Use a private connection with the real migrated table/index definitions.
+  const schema = await db.$client.execute(
+    "SELECT sql FROM sqlite_master WHERE tbl_name = 'evals' AND type IN ('table', 'index') AND sql IS NOT NULL ORDER BY type DESC",
+  );
+  const planner = createClient({ url: ':memory:' });
+  try {
+    for (const row of schema.rows) {
+      await planner.execute(String(row.sql));
+    }
+    const plan = await planner.execute({
+      sql: 'EXPLAIN QUERY PLAN ' + query.sql,
+      args: query.args,
+    });
+    const details = plan.rows.map(({ detail }) => String(detail)).join('\n');
+    expect(details).toMatch(/SEARCH .*created_at/i);
+    expect(details).not.toMatch(/MULTI-INDEX OR|USE TEMP B-TREE FOR ORDER BY/i);
+  } finally {
+    planner.close();
   }
 });
 
