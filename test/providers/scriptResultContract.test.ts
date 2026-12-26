@@ -112,6 +112,22 @@ describe.each([
     expect(args).toStrictEqual(['hello', { config: { workers: 1 } }, undefined]);
   });
 
+  it.each([undefined, { total: 9, numRequests: 2 }])(
+    'charges only the fresh script call with usage %j',
+    async (tokenUsage) => {
+      const result = { output: 'answer', cost: 1.25, incurredCost: 0.4, tokenUsage };
+      execute.mockResolvedValue({ ...result });
+
+      const fresh = await provider.callApi('hello');
+      const replay = await provider.callApi('hello');
+
+      expect(fresh).toMatchObject({ cached: false, cost: 1.25, incurredCost: 0.4 });
+      expect(replay).toMatchObject({ cached: true, cost: 1.25, incurredCost: 0 });
+      expect(JSON.parse(Array.from(mocks.cache.values())[0])).toEqual(result);
+      expect(execute).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('retains detailed reported usage when replaying a cached result', async () => {
     const tokenUsage = {
       prompt: 10,

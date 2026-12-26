@@ -1,7 +1,7 @@
 import logger from '../logger';
 import { withResponseCacheMetadata } from './shared';
 
-import type { ProviderOptions } from '../types/providers';
+import type { ProviderOptions, ProviderResponse } from '../types/providers';
 
 const RESULT_FIELDS = {
   call_api: 'output',
@@ -44,7 +44,7 @@ export function hasScriptResultError(result: any): boolean {
 
 export function applyCachedCallApiMetadata(
   apiType: ScriptApiType,
-  parsedResult: any,
+  parsedResult: unknown,
   language: 'Python' | 'Ruby',
 ) {
   if (apiType !== 'call_api' || typeof parsedResult !== 'object' || parsedResult === null) {
@@ -52,11 +52,23 @@ export function applyCachedCallApiMetadata(
   }
 
   logger.debug(`${language}Provider setting cached=true for cached ${apiType} result`);
-  const cachedResult = withResponseCacheMetadata(parsedResult, true);
-  if (cachedResult.tokenUsage && parsedResult.tokenUsage?.numRequests !== undefined) {
-    // A script can represent multiple logical model calls. Cache replay clears
-    // incurred usage, but aggregation still needs the original logical count.
-    cachedResult.tokenUsage.numRequests = parsedResult.tokenUsage.numRequests;
+  const cachedResult = withResponseCacheMetadata<ProviderResponse>(parsedResult, true);
+  // A full replay did no work. An explicit incurred cost overrides the evaluator's
+  // cached-response default, so reset it without changing the reported cost.
+  if (cachedResult.incurredCost !== undefined) {
+    cachedResult.incurredCost = 0;
+  }
+
+  // Keep a script's logical call count separate from its incurred usage.
+  const usage = 'tokenUsage' in parsedResult ? parsedResult.tokenUsage : undefined;
+  if (
+    cachedResult.tokenUsage &&
+    usage &&
+    typeof usage === 'object' &&
+    'numRequests' in usage &&
+    typeof usage.numRequests === 'number'
+  ) {
+    cachedResult.tokenUsage.numRequests = usage.numRequests;
   }
   return cachedResult;
 }
