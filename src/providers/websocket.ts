@@ -1,5 +1,7 @@
 import path from 'path';
+import { isPromise } from 'util/types';
 
+import { parseExpressionAt } from 'acorn';
 import WebSocket, { type ClientOptions } from 'ws';
 import cliState from '../cliState';
 import { importModule } from '../esm';
@@ -133,6 +135,40 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
   return (data) => ({ output: data });
 }
 
+function compileStreamResponse(source: string) {
+  const params = ['accumulator', 'data', 'context', 'process'];
+  // Inspect only the outer expression. Nested callbacks belong to the tuple
+  // or statement body and returning an existing function must not invoke it.
+  const expression = `(${source}\n)`;
+  try {
+    // Parse in the same function context as new Function (including new.target).
+    const fn = parseExpressionAt(`function(){ return ${expression}; }`, 0, {
+      ecmaVersion: 'latest',
+    });
+    const first = fn.type === 'FunctionExpression' && fn.body.body[0];
+    const type = first && first.type === 'ReturnStatement' && first.argument?.type;
+    const invoke = type === 'ArrowFunctionExpression' || type === 'FunctionExpression';
+    return new Function(
+      ...params,
+      `return ${expression}${invoke ? '(accumulator, data, context)' : ''};`,
+    );
+  } catch (error) {
+    if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
+      throw error;
+    }
+    // Keep local declarations in a separate scope from the injected parameters.
+    return new Function(...params, `{\n${source}\n}`);
+  }
+}
+
+function requireSynchronousFrame(frame: unknown): void {
+  if (isPromise(frame)) {
+    // Consume any rejection before closing the socket.
+    void frame.catch(() => undefined);
+    throw new TypeError('streamResponse must return [result, complete] synchronously');
+  }
+}
+
 export async function createStreamResponse(
   transform: string | Function | undefined,
 ): Promise<
@@ -185,27 +221,12 @@ export async function createStreamResponse(
     );
   } else if (typeof transform === 'string') {
     const source = transform.trim();
-    const compile = () => {
-      const params = ['accumulator', 'data', 'context', 'process'];
-      // Let the parser distinguish expressions from statement bodies. A nested
-      // arrow or return statement says nothing about the outer expression.
-      try {
-        return new Function(...params, `return (${source}\n);`);
-      } catch (error) {
-        if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
-          throw error;
-        }
-        // Keep local declarations in a separate scope from the injected parameters.
-        return new Function(...params, `{\n${source}\n}`);
-      }
-    };
     let compiled: Function | undefined;
     return (accumulator, data, context) => {
       // Compile lazily so malformed handlers still surface through the frame error path.
-      compiled ??= compile();
+      compiled ??= compileStreamResponse(source);
       try {
-        const result = compiled(accumulator, data, context, getProcessShim());
-        return typeof result === 'function' ? result(accumulator, data, context) : result;
+        return compiled(accumulator, data, context, getProcessShim());
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(`Error executing streamResponse function: ${message}`);
@@ -349,7 +370,9 @@ export class WebSocketProvider implements ApiProvider {
             // Logging must not interrupt the stream.
           }
           try {
-            const [newAccumulator, isComplete] = streamResponse(accumulator, event, context);
+            const frame = streamResponse(accumulator, event, context);
+            requireSynchronousFrame(frame);
+            const [newAccumulator, isComplete] = frame;
             accumulator = newAccumulator;
             if (isComplete) {
               settle(processResult(accumulator));
