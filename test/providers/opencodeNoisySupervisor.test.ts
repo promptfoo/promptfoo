@@ -478,6 +478,57 @@ it('keeps a terminal supplemental timeout informational after all success oracle
   });
 });
 
+it.each([true, false])(
+  'disposes cancelled pipes and requires child close (emitted: %s)',
+  async (emitsClose) => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const query = child(ROOT_PID + 19);
+    query.kill.mockImplementation(() => {
+      query.signalCode = 'SIGKILL';
+      query.emit('exit', null, 'SIGKILL');
+      return true;
+    });
+    const closedPipes = new Set<string>();
+    for (const name of ['stdout', 'stderr'] as const) {
+      query[name].once('close', () => {
+        closedPipes.add(name);
+        if (emitsClose && closedPipes.size === 2 && query.signalCode === 'SIGKILL') {
+          query.emit('close', null, 'SIGKILL');
+        }
+      });
+    }
+    spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
+    const report = vi.fn(async (_summary: string) => {});
+    const result = expect(startScenario(report));
+    const checked = emitsClose
+      ? result.resolves.toBeUndefined()
+      : result.rejects.toThrow('cleanup=false');
+    records();
+    alive.clear();
+    end(root);
+    await vi.advanceTimersByTimeAsync(2251);
+    await checked;
+    expect(query.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    expect(query.stdout.destroyed).toBe(true);
+    expect(query.stderr.destroyed).toBe(true);
+    expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+      selectedPassed: true,
+      cleanupConfirmed: emitsClose,
+      windowsSnapshot: {
+        status: 'timeout',
+        utilityTerminal: emitsClose,
+        signalCode: 'SIGKILL',
+        stopAccepted: true,
+        exitAtMs: expect.any(Number),
+        closeAtMs: emitsClose ? expect.any(Number) : null,
+        stdoutClosed: true,
+        stderrClosed: true,
+      },
+      remaining: emitsClose ? [] : [query.pid],
+    });
+  },
+);
+
 it('retains worker progress while the actual HTTP response is pending', async () => {
   const report = vi.fn(async (_summary: string) => {});
   const pending = startScenario(report);

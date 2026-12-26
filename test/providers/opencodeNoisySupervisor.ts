@@ -244,15 +244,37 @@ type WindowsSnapshotStatus =
   | 'observed-processes'
   | 'observed-absence';
 
+function stopWindowsSnapshot(utility: ChildProcess): boolean | null {
+  try {
+    return utility.kill('SIGKILL');
+  } catch {
+    return null;
+  } finally {
+    // Cancelled output is discarded. Release our pipe handles so they cannot
+    // delay child close after exit; pipe disposal alone never proves exit.
+    utility.stdout?.destroy();
+    utility.stderr?.destroy();
+  }
+}
+
 async function reconcileWindowsTree(owned: number[]) {
   const started = Date.now();
   let utility: ChildProcess | undefined;
   let closed: Promise<void> | undefined;
   let utilityTerminal = true;
+  let stopAccepted: boolean | null = null;
+  let exitAtMs: number | null = null;
+  let closeAtMs: number | null = null;
   const outcome = (status: WindowsSnapshotStatus, remaining: number[] = []) => ({
     status,
     elapsedMs: Date.now() - started,
     exitCode: utility?.exitCode ?? null,
+    signalCode: utility?.signalCode ?? null,
+    stopAccepted,
+    exitAtMs,
+    closeAtMs,
+    stdoutClosed: utility?.stdout?.closed ?? null,
+    stderrClosed: utility?.stderr?.closed ?? null,
     utilityPid: utility?.pid,
     utilityTerminal,
     remaining: [...remaining, ...(!utilityTerminal && utility?.pid ? [utility.pid] : [])],
@@ -277,6 +299,12 @@ async function reconcileWindowsTree(owned: number[]) {
     );
     utilityTerminal = false;
     closed = terminal(utility);
+    utility.once('exit', () => {
+      exitAtMs = Date.now() - started;
+    });
+    utility.once('close', () => {
+      closeAtMs = Date.now() - started;
+    });
     let spawnFailed = false;
     utility.on('error', () => {
       spawnFailed = true;
@@ -292,14 +320,9 @@ async function reconcileWindowsTree(owned: number[]) {
     utility.stderr?.resume();
     utilityTerminal = await bounded(closed, 2000);
     if (!utilityTerminal) {
-      let stopFailed = false;
-      try {
-        utility.kill('SIGKILL');
-      } catch {
-        stopFailed = true;
-      }
+      stopAccepted = stopWindowsSnapshot(utility);
       utilityTerminal = await bounded(closed, 250);
-      return outcome(stopFailed ? 'stop-error' : 'timeout');
+      return outcome(stopAccepted === null ? 'stop-error' : 'timeout');
     }
     if (spawnFailed) {
       return outcome('spawn-error');
@@ -337,11 +360,7 @@ async function reconcileWindowsTree(owned: number[]) {
     return outcome(remaining.length ? 'observed-processes' : 'observed-absence', remaining);
   } catch {
     if (utility && !utilityTerminal) {
-      try {
-        utility.kill('SIGKILL');
-      } catch {
-        /* Retain terminal uncertainty. */
-      }
+      stopAccepted = stopWindowsSnapshot(utility);
       utilityTerminal = closed ? await bounded(closed, 250) : false;
     }
     return outcome('operation-error');
@@ -527,13 +546,8 @@ export async function superviseNoisyOpenCode(
   await report(
     JSON.stringify({
       ...summary,
-      windowsSnapshot: ancestry && {
-        status: ancestry.status,
-        elapsedMs: ancestry.elapsedMs,
-        exitCode: ancestry.exitCode,
-        utilityPid: ancestry.utilityPid,
-        utilityTerminal: ancestry.utilityTerminal,
-      },
+      // Keep diagnostics in sync with supervisor.json but bound the reported PID list.
+      windowsSnapshot: ancestry && { ...ancestry, remaining: undefined },
       remaining: remaining.slice(0, 16),
       remainingCount: remaining.length,
     }),
