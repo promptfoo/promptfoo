@@ -71,8 +71,9 @@ const even = `floor(n*${pages}/${frames})`;
 // Reserve one frame per middle page where possible, holding each end for up to a second.
 const middlePages = `(${pages}-2)`;
 const middleFrames = `clip(${middlePages},${frames - 2 * fps},${frames - 2})`;
-const firstHold = `floor((${frames}-${middleFrames})/2)`;
-const middle = `1+floor((n-${firstHold})*${middlePages}/${middleFrames})`;
+// Center the page sequence on the middle frame. This also distributes skipped
+// pages evenly when the text spans more pages than there are frames.
+const middle = `floor(${pages}/2+(n-${(frames - 1) / 2})*${middlePages}/${middleFrames})`;
 const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
 const x = pagePosition('w', columns, `mod(${page},${columns})`);
 const y = pagePosition('h', rows, `floor(${page}/${columns})`);

@@ -48,10 +48,11 @@ testVideo('shows each corner of oversized text at one frame per second', async (
 });
 
 testVideo.each([
-  { pages: 7, hold: 25 },
-  { pages: 77, hold: 25 },
-  { pages: 81, hold: 23 },
-])('shows $pages pages in order with $hold-frame holds', async ({ pages, hold }) => {
+  [7, 25, 25],
+  [77, 25, 25],
+  [78, 24, 25],
+  [81, 23, 23],
+])('shows %i pages with %i first and %i last frames', async (pages, first, last) => {
   // Each em dash advances 24 pixels. Space the D markers a little farther apart
   // than the page offsets, so the first ink above the dashes moves right on each page.
   const prompt = '——' + Array(pages).fill('D').join('—'.repeat(24)) + '——';
@@ -69,6 +70,6 @@ testVideo.each([
     }
   }
   expect(starts).toHaveLength(pages);
-  expect(starts[1]).toBe(hold);
-  expect(starts.at(-1)).toBe(125 - hold);
+  expect(starts[1]).toBe(first);
+  expect(starts.at(-1)).toBe(125 - last);
 });
