@@ -44,6 +44,30 @@ describe('Perplexity search requests', () => {
     search_recency_filter: null,
   };
 
+  it.each([
+    [{}, {}, 'promptfoo'],
+    [{}, { 'X-Trace': 'abc' }, 'promptfoo'],
+    [{ 'x-pplx-integration': 'custom-app' }, {}, 'custom-app'],
+    [{}, { 'X-PPLX-Integration': 'custom-prompt' }, 'custom-prompt'],
+  ] as const)(
+    'sends one attribution header with provider %j and prompt %j',
+    async (providerHeaders, promptHeaders, expected) => {
+      const provider = await load('sonar', { headers: Object.freeze(providerHeaders) });
+      const config = Object.keys(promptHeaders).length
+        ? { headers: Object.freeze(promptHeaders) }
+        : {};
+      send.mockResolvedValueOnce(Response.json({ choices, usage: counts }));
+      await withCacheEnabled(false, () =>
+        provider.callApi('prompt', {
+          prompt: { raw: 'prompt', label: 'p', config },
+          vars: {},
+        }),
+      );
+      expect(request().headers.get('x-pplx-integration')).toBe(expected);
+      expect(request().headers.get('x-trace')).toBe('X-Trace' in promptHeaders ? 'abc' : null);
+    },
+  );
+
   it('defaults to sonar and sends search options to the authenticated endpoint', async () => {
     send.mockResolvedValueOnce(Response.json({ choices }));
     const config = { temperature: 0.7, max_tokens: 1000, ...inherited };
