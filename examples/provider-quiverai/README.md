@@ -1,6 +1,6 @@
 # provider-quiverai (QuiverAI SVG Generation, Vectorization & Pipelines)
 
-Compare QuiverAI's Arrow models — including [Arrow 2.5](https://docs.quiver.ai) and Arrow 2.5 Telos — across three workflows: text-to-SVG generation, image-to-SVG vectorization, and a chained `GPT Image 2.6 Flare → QuiverAI vectorize` pipeline. Every workflow is scored with an LLM-as-judge rubric so you can compare quality side-by-side.
+Compare QuiverAI models on text prompts or shared reference images. A separate example generates a raster with GPT Image and vectorizes it with QuiverAI. All three use an LLM rubric to score the SVGs.
 
 ## Setup
 
@@ -36,7 +36,7 @@ npx promptfoo@latest eval -c promptfooconfig.pipeline.yaml
 
 Chains OpenAI `gpt-image-2.6-flare` (high-quality raster) with the QuiverAI vectorize endpoint to produce a coherent red-panda icon set. The pipeline is a custom JS provider in [`pipeline-provider.cjs`](pipeline-provider.cjs); each call hits both APIs serially, so expect longer wall-clock times than a single-provider eval.
 
-Both APIs charge for their respective steps. Before starting, confirm that your QuiverAI project key allows the selected models using `GET /v1/models`. See [QuiverAI pricing](https://docs.quiver.ai/developers/pricing) for token rates. The pipeline reports usage for the SVG step in `metadata.vectorizeUsage`.
+Each pipeline call generates and pays for a new raster. Override `imageModel` and `vectorizeModel` in the provider config to change models. To compare vectorizers on the same input, use the vectorize suite. Before starting, confirm that your QuiverAI project key allows the selected models using `GET /v1/models`. See [QuiverAI pricing](https://docs.quiver.ai/developers/pricing) for token rates. The pipeline reports usage for the SVG step in `metadata.vectorizeUsage`.
 
 Omit `temperature`, `top_p` and `presence_penalty` for Telos.
 

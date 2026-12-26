@@ -1,34 +1,23 @@
-// GPT Image 2.6 Flare → QuiverAI vectorize pipeline.
-//
-// Generates a raster image with OpenAI's gpt-image-2.6-flare model, then vectorizes it
-// to SVG with QuiverAI Arrow. The whole chain is exposed as a single
-// promptfoo provider so it composes with assertions, rubrics, and other
-// providers in the same eval.
-//
-// Required env: OPENAI_API_KEY, QUIVERAI_API_KEY.
-// Optional config (set via the provider's config: block in promptfooconfig.yaml):
-//   - imageModel:        OpenAI image model id (default: 'gpt-image-2.6-flare')
-//   - imageSize:         Image API size string (default: '1024x1024').
-//                        gpt-image-2.6-flare also supports 'auto' and custom sizes
-//                        allowed by the API.
-//   - imageQuality:      'low' | 'medium' | 'high' | 'auto' (default: 'high')
-//   - imageBackground:   'transparent' | 'opaque' | 'auto' (default: 'auto').
-//   - vectorizeModel:    QuiverAI model id (default: 'arrow-2.5')
-//   - autoCrop:          boolean — passes auto_crop to the vectorize call
-//   - targetSize:        integer pixels — passes target_size to the vectorize call
-//   - imageInstructions: optional suffix appended to the user prompt
-//
-// Returns:
-//   output:   the SVG markup
-//   metadata: { rasterB64Length, rasterModel, svgModel, vectorizeUsage, responseId }
-//   raw:      { rasterB64, svg } for downstream artifact handling
-
+// Generate a raster with OpenAI and vectorize it with QuiverAI.
+// Both services bill separately. See promptfooconfig.pipeline.yaml for options.
 const QUIVERAI_BASE_URL = process.env.QUIVERAI_API_BASE_URL || 'https://api.quiver.ai/v1';
 const OPENAI_BASE_URL = process.env.OPENAI_API_BASE_URL || 'https://api.openai.com/v1';
 
+async function post(url, key, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  }
+  return res.json();
+}
+
 class GptImageToQuiverPipeline {
   constructor(options = {}) {
-    this.providerId = options.id || 'pipeline:gpt-image-2.6-flare->quiverai-vectorize';
+    this.providerId = options.id || 'pipeline:gpt-image->quiverai-vectorize';
     this.config = options.config || {};
     this.imageModel = this.config.imageModel || 'gpt-image-2.6-flare';
     this.vectorizeModel = this.config.vectorizeModel || 'arrow-2.5';
@@ -48,12 +37,8 @@ class GptImageToQuiverPipeline {
       return { error: 'QUIVERAI_API_KEY is not set; required for the vectorize step.' };
     }
 
-    if (
-      ['arrow-preview', 'arrow-1', 'arrow-1.0', 'arrow-1.1', 'arrow-1.1-max'].includes(
-        this.vectorizeModel,
-      )
-    ) {
-      return { error: 'Arrow 1.x retired. Choose a current vectorizeModel such as arrow-2.5.' };
+    if (/^arrow-(?:preview$|1(?:[.-]|$))/.test(this.vectorizeModel)) {
+      return { error: 'Arrow 1.x retired. Choose a supported vectorizeModel.' };
     }
 
     const fullPrompt = this.config.imageInstructions
@@ -100,19 +85,7 @@ class GptImageToQuiverPipeline {
       background: this.config.imageBackground || 'auto',
       n: 1,
     };
-    const res = await fetch(`${OPENAI_BASE_URL}/images/generations`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.openaiKey}`,
-      },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`HTTP ${res.status}: ${text}`);
-    }
-    const json = await res.json();
+    const json = await post(`${OPENAI_BASE_URL}/images/generations`, this.openaiKey, body);
     const b64 = json?.data?.[0]?.b64_json;
     if (!b64) {
       throw new Error('OpenAI response missing b64_json');
@@ -128,19 +101,7 @@ class GptImageToQuiverPipeline {
       ...(this.config.autoCrop !== undefined && { auto_crop: this.config.autoCrop }),
       ...(this.config.targetSize && { target_size: this.config.targetSize }),
     };
-    const res = await fetch(`${QUIVERAI_BASE_URL}/svgs/vectorizations`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.quiverKey}`,
-      },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`HTTP ${res.status}: ${text}`);
-    }
-    const json = await res.json();
+    const json = await post(`${QUIVERAI_BASE_URL}/svgs/vectorizations`, this.quiverKey, body);
     const svg = json?.data?.[0]?.svg;
     if (!svg) {
       throw new Error('QuiverAI response missing data[0].svg');
