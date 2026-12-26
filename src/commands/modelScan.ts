@@ -15,9 +15,12 @@ import ModelAudit from '../models/modelAudit';
 import { createShareableModelAuditUrl, isModelAuditSharingEnabled } from '../share';
 import { checkModelAuditUpdates } from '../updates';
 import { getHuggingFaceMetadata, isHuggingFaceModel } from '../util/huggingfaceMetadata';
-import { parseModelAuditArgs } from '../util/modelAuditCliParser';
+import {
+  type ModelAuditExit,
+  parseModelAuditArgs,
+  startModelAudit,
+} from '../util/modelAuditCliParser';
 import { checkModelAuditInstalled } from '../util/modelAuditInstall';
-import { type ModelAuditExit, startModelAudit } from '../util/modelAuditProcess';
 import { getModelAuditVerdict, parseCompleteModelAuditResults } from '../util/modelAuditResults';
 import type { Command } from 'commander';
 
