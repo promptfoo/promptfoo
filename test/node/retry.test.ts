@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
@@ -357,6 +357,35 @@ it('isolates beforeEach mutations across serial prompt columns', async () => {
     expect(row.success).toBe(true);
     expect(row.testCase.assert).toEqual(input.assert);
   }
+});
+
+it('cleans up prepared sessions without replacing errors when validation fails', async () => {
+  const hook = path.join(directory, 'session.cjs');
+  writeFileSync(
+    hook,
+    `module.exports = (event, ctx) => {
+    if (event === 'beforeEach') ctx.test.vars.sessionId = 'session';
+    if (event === 'afterEach') require('node:fs').writeFileSync(__dirname + '/closed', ctx.test.vars.sessionId);
+    return ctx;
+  }`,
+  );
+  const record = await create({ extensions: ['file://' + hook] });
+  const id = await seed(record, ERROR, 0, 0, { ...testCase, threshold: 1 });
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
+  expect(readFileSync(path.join(directory, 'closed'), 'utf8')).toBe('session');
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('ignores the scheduling delay initialized on a shared target and grader', async () => {
+  const record = await create({
+    basePath: directory,
+    tests: [{ ...testCase, options: { provider: 'echo' } }],
+  });
+  const provider = await loadApiProvider('echo', { basePath: directory });
+  provider.delay = 0;
+  await seed(record, ERROR, 0, 0, { ...testCase, options: { provider } });
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([{ success: true }]);
 });
 
 it('tests grading ambiguity before hooks for pending and completed rows alike', async () => {
