@@ -3,19 +3,23 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 import yaml from 'yaml';
+import { z } from 'zod';
 import { runAssertions } from '../../src/assertions';
 import { compileDerivedMetricFormula } from '../../src/evaluator/derivedMetricFormula';
+import { AtomicTestCaseSchema, DerivedMetricSchema } from '../../src/types';
 
-import type { ApiProvider, AtomicTestCase, TestSuite } from '../../src/types';
+import type { ApiProvider } from '../../src/types';
 
 const directory = path.resolve(__dirname, '../../examples/eval-chinese-moderation');
-const config = yaml.parse(readFileSync(path.join(directory, 'promptfooconfig.yaml'), 'utf8')) as {
-  defaultTest: AtomicTestCase;
-  derivedMetrics: NonNullable<TestSuite['derivedMetrics']>;
-};
-const cases = yaml.parse(
-  readFileSync(path.join(directory, 'cases.yaml'), 'utf8'),
-) as AtomicTestCase[];
+const config = z
+  .object({
+    defaultTest: AtomicTestCaseSchema,
+    derivedMetrics: z.array(DerivedMetricSchema.extend({ value: z.string() })),
+  })
+  .parse(yaml.parse(readFileSync(path.join(directory, 'promptfooconfig.yaml'), 'utf8')));
+const cases = z
+  .array(AtomicTestCaseSchema)
+  .parse(yaml.parse(readFileSync(path.join(directory, 'cases.yaml'), 'utf8')));
 const provider: ApiProvider = {
   id: () => 'chinese-moderation-example',
   callApi: async () => ({ output: '' }),
@@ -52,9 +56,9 @@ describe('Chinese moderation example', () => {
         invalid_predictions: invalid ? 2 : 0,
       });
       for (const metric of config.derivedMetrics) {
-        expect(
-          compileDerivedMetricFormula(metric.name, metric.value as string)(scores),
-        ).toBeCloseTo(invalid ? 0 : 2 / 3);
+        expect(compileDerivedMetricFormula(metric.name, metric.value)(scores)).toBeCloseTo(
+          invalid ? 0 : 2 / 3,
+        );
       }
     },
   );
