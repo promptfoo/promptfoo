@@ -8,6 +8,16 @@ describe('MCP createTransformResponse', () => {
     originalPayload: { tool: 'lookup_user', args: { id: '123' } },
   };
 
+  it.each([null, false, 0, 'invalid', []].map((structuredContent) => ({ structuredContent })))(
+    'keeps the fallback for malformed structured content %j',
+    async ({ structuredContent }) => {
+      const transform = createTransformResponse(undefined);
+      await expect(transform({ content: [], structuredContent }, '[]', context)).resolves.toEqual({
+        output: '[]',
+      });
+    },
+  );
+
   it.each([
     '(\n result,\n content,\n context\n) => `${result.structuredContent.name}:${content}:${context.toolName}`',
     'function extract(result, content, context) { return `${result.structuredContent.name}:${content}:${context.toolName}`; }',
