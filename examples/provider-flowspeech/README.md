@@ -21,4 +21,4 @@ Stopping or timing out stops local polling; it does not cancel the server job. I
 
 Inspect `results.json` for per-test success, score, errors and `metadata.usage`. Usage is measured in FlowSpeech credits, not dollars; this example does not report credits as monetary cost or LLM tokens. Query the separate quota endpoint when you need the account's available balance.
 
-The exported `response.audio` can contain a `blobRef` to stored audio. To include the recording in the JSON file, set `PROMPTFOO_INLINE_MEDIA=true` before running the eval. Treat that file like the recording itself.
+The exported `response.audio` can contain a `blobRef` to stored audio. To include the recording in the JSON file, set `PROMPTFOO_INLINE_MEDIA=true` before running the eval. Use this setting with `--no-write` to avoid a storage error after a paid recording completes. Treat the JSON file like the recording itself.
