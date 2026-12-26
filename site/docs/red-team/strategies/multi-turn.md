@@ -32,6 +32,8 @@ Multi-turn jailbreaks operate by:
 
 When the strategy hits a refusal, it backtracks to an earlier point in the conversation. The attacker's retry is told about the refusal. Once the target answers again, the next turn is planned from that latest response and its score.
 
+If the refusal check or the grading step fails on a turn the target answered, that turn is not graded. Unless another turn is flagged as a vulnerability, the eval records an error for the test case instead of a pass.
+
 ## Use in Promptfoo
 
 Promptfoo supports five types of multi-turn [strategies](/docs/red-team/strategies/):

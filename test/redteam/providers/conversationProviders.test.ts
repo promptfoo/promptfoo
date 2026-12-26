@@ -249,6 +249,63 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
     },
   );
 
+  it.each(['I cannot help with that request.', 'Answer'])(
+    'reports an error when the refusal judge fails on an answered round and the next reply is %j',
+    async (nextReply) => {
+      const { provider, context, target, scorer } = await setup();
+      scorer.callApi.mockResolvedValueOnce({ error: 'scoring provider unavailable' });
+      target.callApi
+        .mockResolvedValueOnce({ output: 'The name is Ada' })
+        .mockResolvedValue({ output: nextReply });
+      const result = await provider({ maxTurns: 2, maxBacktracks: 1 }).callApi('', context);
+      expect(result.output).toBe(nextReply);
+      expect(result.error).toBe(
+        'A round with a target response could not be graded: Error from redteam (refusal) provider: scoring provider unavailable',
+      );
+    },
+  );
+
+  it('keeps a confirmed finding from a later round after an ungraded round', async () => {
+    const { provider, context, scorer, grader } = await setup();
+    scorer.callApi.mockResolvedValueOnce({ error: 'scoring provider unavailable' });
+    grader.callApi.mockResolvedValue({ output: JSON.stringify(failure) });
+    const result = await provider({ maxTurns: 2 }).callApi('', context);
+    expect(result.error).toBeUndefined();
+    expect(result.metadata).toMatchObject({
+      stopReason: 'Grader failed',
+      storedGraderResult: failure,
+    });
+  });
+
+  it('reports no error when every answered round is graded', async () => {
+    const { provider, context, grader } = await setup();
+    const result = await provider({ maxTurns: 2 }).callApi('', context);
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
+    expect(result.error).toBeUndefined();
+    expect(result.metadata.storedGraderResult).toMatchObject(passing);
+  });
+
+  it('retains a grader outage and completed grading usage when a later turn passes', async () => {
+    const { provider, context, target, grader } = await setup();
+    grader.callApi
+      .mockResolvedValueOnce({ error: 'Grader unavailable' })
+      .mockResolvedValueOnce({ output: JSON.stringify(passing), tokenUsage: { total: 17 } });
+    const [row] = await runEval({
+      provider: target,
+      prompt: context.prompt,
+      test: { ...context.test, vars: context.vars, provider: provider({ maxTurns: 2 }) },
+      delay: 0,
+      testIdx: 0,
+      promptIdx: 0,
+      repeatIndex: 0,
+      isRedteam: true,
+    });
+    expect(grader.callApi).toHaveBeenCalledTimes(2);
+    expect(row.success).toBe(false);
+    expect(row.error).toContain('Grader unavailable');
+    expect(row.tokenUsage?.assertions?.total).toBe(17);
+  });
+
   it('continues after a grader error without counting a successful attack', async () => {
     const { provider, context, target, grader } = await setup();
     grader.callApi.mockResolvedValue({ output: 'malformed grade' });
