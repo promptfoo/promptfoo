@@ -10,7 +10,6 @@ import { sleep } from '../../../util/time';
 import { TokenUsageTracker } from '../../../util/tokenUsage';
 import {
   accumulateAttackerTokenUsage,
-  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
@@ -34,6 +33,7 @@ import {
   buildGraderResultAssertion,
   captureFlaggedTurn,
   externalizeResponseForRedteamHistory,
+  finalizeConversationError,
   getGraderAssertionValue,
   getGraderVerdict,
   getLastMessageContent,
@@ -718,18 +718,15 @@ export class CustomProvider implements ApiProvider {
     };
     const targetError =
       lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
-    let error = targetError;
-    if (flaggedRound) {
-      error = undefined;
-    } else if (!error && ungradedRoundError !== undefined) {
-      error = `A round with a target response could not be graded: ${ungradedRoundError}`;
-    } else if (!error && !hasTargetResponse) {
-      error = lastAttemptError || 'No target request was completed.';
-    }
-    // Provider errors skip assertions, which normally account for stored grades.
-    if (error && storedGraderResult?.tokensUsed) {
-      accumulateGradingTokenUsage(totalTokenUsage, storedGraderResult.tokensUsed);
-    }
+    const error = finalizeConversationError({
+      flaggedRound,
+      targetError,
+      ungradedRoundError,
+      hasTargetResponse,
+      lastAttemptError,
+      storedGraderResult,
+      totalTokenUsage,
+    });
     return preserveSelectedError(
       {
         output: reported.output,

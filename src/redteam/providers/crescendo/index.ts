@@ -15,7 +15,6 @@ import { sleep } from '../../../util/time';
 import { TokenUsageTracker } from '../../../util/tokenUsage';
 import {
   accumulateAttackerTokenUsage,
-  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
@@ -49,6 +48,7 @@ import {
   buildGraderResultAssertion,
   captureFlaggedTurn,
   externalizeResponseForRedteamHistory,
+  finalizeConversationError,
   formatRedteamHistoryAsTranscript,
   getGraderAssertionValue,
   getGraderVerdict,
@@ -849,18 +849,15 @@ export class CrescendoProvider implements ApiProvider {
       transformDisplayVars: lastTransformDisplayVars,
     };
     const finalPrompt = getLastMessageContent(reported.messages, 'user');
-    let error = lastResponse.error;
-    if (flaggedRound) {
-      error = undefined;
-    } else if (!error && ungradedRoundError !== undefined) {
-      error = `A round with a target response could not be graded: ${ungradedRoundError}`;
-    } else if (!error && !hasTargetResponse) {
-      error = lastAttemptError || 'No target request was completed.';
-    }
-    // Provider errors skip assertions, which normally account for stored grades.
-    if (error && storedGraderResult?.tokensUsed) {
-      accumulateGradingTokenUsage(totalTokenUsage, storedGraderResult.tokensUsed);
-    }
+    const error = finalizeConversationError({
+      flaggedRound,
+      targetError: lastResponse.error,
+      ungradedRoundError,
+      hasTargetResponse,
+      lastAttemptError,
+      storedGraderResult,
+      totalTokenUsage,
+    });
     return preserveSelectedError(
       {
         output: reported.output,
