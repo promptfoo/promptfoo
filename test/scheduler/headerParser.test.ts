@@ -155,3 +155,18 @@ it('preserves distinct request and token reset times', () => {
   expect(result.resetAtTokens).toBe(now + 60000);
   expect(result.resetAt).toBe(now + 30000);
 });
+
+it('anchors both quota clocks to receipt time while retaining legacy header precedence', () => {
+  const received = 1000;
+  expect(
+    parseRateLimitHeaders(
+      {
+        'x-ratelimit-reset-requests': 'bad',
+        'x-ratelimit-reset-tokens': '5s',
+        'anthropic-ratelimit-requests-reset': '10s',
+        'anthropic-ratelimit-tokens-reset': '20s',
+      },
+      received,
+    ),
+  ).toMatchObject({ resetAt: 6000, resetAtRequests: 11000, resetAtTokens: 6000 });
+});

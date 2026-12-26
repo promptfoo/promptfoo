@@ -151,27 +151,24 @@ export class SlotQueue {
     if (parsed.limitTokens !== undefined) {
       this.tokenLimit = parsed.limitTokens;
     }
-    if (parsed.resetAt !== undefined) {
-      this.resetAt = parsed.resetAt;
-    }
+    // A generic clock attached to a balance belongs to that budget. Keep the
+    // other budget's deadline when responses arrive in a different order.
+    const genericReset =
+      parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined
+        ? parsed.resetAt
+        : undefined;
     if (parsed.resetAtRequests !== undefined) {
       this.resetAtRequests = parsed.resetAtRequests;
-    } else if (
-      parsed.remainingRequests !== undefined &&
-      parsed.resetAt !== undefined &&
-      parsed.resetAtTokens === undefined
-    ) {
-      // The latest request quota uses a generic deadline. Retire its earlier specific clock.
-      this.resetAtRequests = null;
+    } else if (parsed.remainingRequests !== undefined && genericReset !== undefined) {
+      this.resetAtRequests = genericReset;
     }
     if (parsed.resetAtTokens !== undefined) {
       this.resetAtTokens = parsed.resetAtTokens;
-    } else if (
-      parsed.remainingTokens !== undefined &&
-      parsed.resetAt !== undefined &&
-      parsed.resetAtRequests === undefined
-    ) {
-      this.resetAtTokens = null;
+    } else if (parsed.remainingTokens !== undefined && genericReset !== undefined) {
+      this.resetAtTokens = genericReset;
+    }
+    if (genericReset !== undefined) {
+      this.resetAt = genericReset;
     }
     this.onQuotaUpdated?.();
     if (isRateLimited) {

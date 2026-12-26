@@ -13,7 +13,7 @@ import {
   WARNING_THRESHOLD,
 } from './adaptiveConcurrency';
 import { sleepWithAbort, throwIfAborted } from './cancellation';
-import { parseRateLimitHeaders } from './headerParser';
+import { getQuotaResetAt, parseRateLimitHeaders } from './headerParser';
 import { DEFAULT_RETRY_POLICY, getRetryDelay, type RetryPolicy, shouldRetry } from './retryPolicy';
 import { SlotQueue } from './slotQueue';
 import { isRateLimitError, type RateLimitExecuteOptions } from './types';
@@ -365,21 +365,14 @@ export class ProviderRateLimitState extends EventEmitter {
       !isRateLimited &&
       selectedResetAt === undefined &&
       parsed.resetAt !== undefined &&
-      parsed.resetAt <= Date.now()
+      Math.max(parsed.resetAt, parsed.resetAtRequests ?? 0, parsed.resetAtTokens ?? 0) <= Date.now()
     ) {
       // A slow body or coalesced subscriber can outlive the quota window.
       return undefined;
     }
     // Preserve this response's explicit clock before queue processing can expire it.
     // Old cached deadlines still use the conservative fallback when no new clock arrives.
-    const specificResets = [
-      { at: parsed.resetAtRequests, remaining: parsed.remainingRequests },
-      { at: parsed.resetAtTokens, remaining: parsed.remainingTokens },
-    ].filter(
-      ({ at, remaining }) => at !== undefined && (remaining === undefined || remaining <= 0),
-    );
-    const dimensionReset =
-      specificResets.length > 0 ? Math.max(...specificResets.map(({ at }) => at!)) : undefined;
+    const dimensionReset = getQuotaResetAt(parsed);
     // A response-wide clock is an explicit backoff even if older quota clocks
     // are cached. Future dimension clocks remain replaceable by fresh quota.
     const observedResetAt =

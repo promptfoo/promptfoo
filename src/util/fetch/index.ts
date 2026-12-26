@@ -9,7 +9,7 @@ import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
-import { parseRateLimitHeaders } from '../../scheduler/headerParser';
+import { getQuotaResetAt, parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
@@ -430,24 +430,12 @@ export function computeRateLimitWaitMs(response: Response): number {
   const parsedHeaders = parseRateLimitHeaders(Object.fromEntries(response.headers.entries()));
   const rateLimitReset = response.headers.get('X-RateLimit-Reset');
   const now = Date.now();
-  const specificResets = [
-    { resetAt: parsedHeaders.resetAtRequests, remaining: parsedHeaders.remainingRequests },
-    { resetAt: parsedHeaders.resetAtTokens, remaining: parsedHeaders.remainingTokens },
-  ].filter(
-    ({ resetAt, remaining }) =>
-      resetAt !== undefined && (remaining === undefined || remaining <= 0),
-  );
-
   if (parsedHeaders.resetAtRequests !== undefined || parsedHeaders.resetAtTokens !== undefined) {
-    // The transport retries inside a held scheduler slot. Honor every exhausted or
-    // unknown dimension here too, without waiting on explicitly available quota.
-    return specificResets.length > 0 || parsedHeaders.retryAfterMs !== undefined
-      ? Math.max(
-          0,
-          parsedHeaders.retryAfterMs ?? 0,
-          ...specificResets.map(({ resetAt }) => resetAt! - now),
-        )
-      : 60_000;
+    // The transport retries inside a held scheduler slot, before the pool can intervene.
+    const resetAt = getQuotaResetAt(parsedHeaders);
+    return resetAt === undefined
+      ? (parsedHeaders.retryAfterMs ?? 60_000)
+      : Math.max(0, parsedHeaders.retryAfterMs ?? 0, resetAt - now);
   }
 
   if (

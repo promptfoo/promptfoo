@@ -45,32 +45,21 @@ export function parseRateLimitHeaders(
     'anthropic-ratelimit-tokens-limit',
   ]);
 
-  // --- Reset time (ordered: OpenAI, Anthropic, Standard) ---
-  result.resetAtRequests = parseFirstReset(h, [
-    OPENAI_HEADERS.resetRequests,
-    ANTHROPIC_HEADERS.resetRequests,
-  ]);
-  result.resetAtTokens = parseFirstReset(h, [
-    OPENAI_HEADERS.resetTokens,
-    ANTHROPIC_HEADERS.resetTokens,
-  ]);
-
-  // Preserve the legacy shared reset clock for non-scheduler consumers.
-  for (const name of [
-    'x-ratelimit-reset-requests',
-    'x-ratelimit-reset-tokens',
-    'anthropic-ratelimit-requests-reset',
-    // Token limits bind before request limits on eval workloads, and a
-    // token-limited 429 may carry only the tokens reset.
-    'anthropic-ratelimit-tokens-reset',
-    'x-ratelimit-reset',
-    'ratelimit-reset',
-  ]) {
-    if (h[name] !== undefined) {
+  // Keep the first valid header for legacy consumers, and the first per budget.
+  // Parse each clock once, relative to the same wire receipt time.
+  for (const [name, field] of [
+    ['x-ratelimit-reset-requests', 'resetAtRequests'],
+    ['x-ratelimit-reset-tokens', 'resetAtTokens'],
+    ['anthropic-ratelimit-requests-reset', 'resetAtRequests'],
+    ['anthropic-ratelimit-tokens-reset', 'resetAtTokens'],
+    ['x-ratelimit-reset', 'resetAt'],
+    ['ratelimit-reset', 'resetAt'],
+  ] as const) {
+    if (h[name] !== undefined && result[field] === undefined) {
       const parsed = parseResetTime(h[name], now);
       if (parsed !== null) {
-        result.resetAt = parsed;
-        break;
+        result[field] = parsed;
+        result.resetAt ??= parsed;
       }
     }
   }
@@ -146,17 +135,13 @@ function parseFirstMatch(headers: Record<string, string>, names: string[]): numb
   return undefined;
 }
 
-function parseFirstReset(headers: Record<string, string>, names: string[]): number | undefined {
-  for (const name of names) {
-    const value = headers[name];
-    if (value !== undefined) {
-      const parsed = parseResetTime(value);
-      if (parsed !== null) {
-        return parsed;
-      }
-    }
-  }
-  return undefined;
+/** A 429 can omit counts. Only a known positive balance rules out its reset. */
+export function getQuotaResetAt(headers: ParsedRateLimitHeaders): number | undefined {
+  const requests = (headers.remainingRequests ?? 0) > 0 ? undefined : headers.resetAtRequests;
+  const tokens = (headers.remainingTokens ?? 0) > 0 ? undefined : headers.resetAtTokens;
+  return requests !== undefined && tokens !== undefined
+    ? Math.max(requests, tokens)
+    : (requests ?? tokens);
 }
 
 /**
