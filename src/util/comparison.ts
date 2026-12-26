@@ -7,23 +7,12 @@ import type { Vars } from '../types/index';
 
 export { expansionId, filterRuntimeVars, isRuntimeVar } from '../evaluator/runtime';
 
-/**
- * Extracts only runtime variables from a vars object.
- * This is the inverse of filterRuntimeVars.
- *
- * Used to restore runtime state when re-running filtered tests.
- */
 export function extractRuntimeVars(vars: Vars | undefined): Vars | undefined {
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
     return undefined;
   }
-  const extracted: Vars = {};
-  for (const [key, value] of Object.entries(vars)) {
-    if (isRuntimeVar(key)) {
-      extracted[key] = value;
-    }
-  }
-  return Object.keys(extracted).length > 0 ? extracted : undefined;
+  const runtime = Object.entries(vars).filter(([key]) => isRuntimeVar(key));
+  return runtime.length ? Object.fromEntries(runtime) : undefined;
 }
 
 export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {

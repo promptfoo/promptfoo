@@ -1777,7 +1777,17 @@ async function filterCompletedResumeSteps(
     config.tests.length === 1 &&
     runEvalOptions.every((step) => step.testIdx === step.repeatIndex);
   const edit = override && single && !completedPairs.size && canEditSingleInput(config);
-  const byPair = await prepareRetrySteps(pending, prepared);
+  // Check saved expansions before any hook can change the planned input.
+  const byPair = new Map(pending.map((step) => [getResultIndexKey(step), step]));
+  for (const row of selected) {
+    const target = byPair.get(getResultIndexKey(row));
+    const expansion = row.testCase?.metadata?.__promptfoo?.expansionId;
+    invariant(
+      !target || expansion == null || expansion === target.test.metadata?.__promptfoo?.expansionId,
+      'Cannot retry because the planned test differs in its variable expansion. Existing errors were preserved.',
+    );
+  }
+  await prepareRetrySteps(pending, prepared);
   for (const [index, row] of selected.entries()) {
     if (index % 256 === 0 && pending[0]?.abortSignal) {
       await sleep(0);
@@ -1963,7 +1973,6 @@ const retryHookMs = new WeakMap<RunEvalOptions, number>();
 // Persisted results already include beforeEach mutations. Apply hooks once
 // to every pending step before comparing inputs or calling any providers.
 async function prepareRetrySteps(steps: RunEvalOptions[], prepared: Map<string, RunEvalOptions>) {
-  const byPair = new Map<string, RunEvalOptions>();
   const providers = buildConfiguredProviderMap(steps[0]?.testSuite?.providers ?? []);
   for (const step of steps) {
     step.abortSignal?.throwIfAborted();
@@ -1995,11 +2004,9 @@ async function prepareRetrySteps(steps: RunEvalOptions[], prepared: Map<string, 
         retryHookMs.set(step, elapsed);
       }
     }
-    byPair.set(getResultIndexKey(step), step);
     step.abortSignal?.throwIfAborted();
     resolveRuntimeGradingProviderReferences(step.test, providers);
   }
-  return byPair;
 }
 
 // A deadline can save either the authored input or the isolated hook result.

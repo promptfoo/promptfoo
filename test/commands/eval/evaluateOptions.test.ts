@@ -1128,3 +1128,27 @@ it('preserves authored inputs when rerunning and retrying a legacy transformed s
   const retry = await retryCommand(second.id, { config: path.join(dir, 'config.yaml') });
   expect(await outputs(retry)).toEqual(['Hello X-Ada']);
 });
+
+it('preserves the original error if a hook reorders expansions before retry', async () => {
+  const hook = file(
+    'order.mjs',
+    `export function beforeAll(context) {
+    if (process.env.REVERSE_NAMES === 'yes') context.suite.tests[0].vars.name.reverse();
+    return context;
+  }`,
+  );
+  const config = {
+    extensions: [`file://${hook}:beforeAll`],
+    tests: [{ description: 'names', vars: { name: ['Ada', 'Bob'] } }],
+  };
+  vi.stubEnv('REVERSE_NAMES', 'no');
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  target.mockResolvedValueOnce({ error: 'offline' });
+  const prior = await run(config, { cache: false, write: true, filterPattern: 'names' });
+  const error = (await prior.getResults()).find((row) => !row.success)!;
+  vi.stubEnv('REVERSE_NAMES', 'yes');
+  target.mockClear();
+  await expect(retryCommand(prior.id, {})).rejects.toThrow(/expansion/i);
+  expect(target).not.toHaveBeenCalled();
+  expect((await prior.getResults()).find((row) => !row.success)?.id).toBe(error.id);
+});
