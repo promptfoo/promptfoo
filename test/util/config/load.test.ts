@@ -66,6 +66,39 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('keeps brace roots in authored order, including their recursive matches', async () => {
+    for (const group of ['alpha', 'omega']) {
+      fs.mkdirSync(path.join(directory, group, 'nested'), { recursive: true });
+      file(`${group}/root.yaml`, {
+        ...basic,
+        env: { OPENAI_API_BASE_URL: `https://${group}.invalid` },
+      });
+      file(`${group}/nested/child.yaml`, {
+        ...basic,
+        env: { OPENAI_API_BASE_URL: `https://${group}-child.invalid` },
+      });
+    }
+
+    for (const [roots, winner] of [
+      ['{alpha,omega}', 'omega'],
+      ['{omega,alpha}', 'alpha'],
+    ]) {
+      const config = [path.join(directory, roots, '**', '*.yaml')];
+      const { testSuite } = await resolve({ config }, {});
+      expect(testSuite.env?.OPENAI_API_BASE_URL).toBe(`https://${winner}-child.invalid`);
+    }
+  });
+
+  it('preserves the endpoint for overlapping recursive matches', async () => {
+    fs.mkdirSync(path.join(directory, 'a', 'a', 'a'), { recursive: true });
+    file('a/a/parent.yaml', { ...basic, env: { OPENAI_API_BASE_URL: 'https://parent.invalid' } });
+    file('a/a/a/child.yaml', { ...basic, env: { OPENAI_API_BASE_URL: 'https://child.invalid' } });
+
+    const config = [path.join(directory, '**', 'a', 'a', '*.yaml')];
+    const { testSuite } = await resolve({ config }, {});
+    expect(testSuite.env?.OPENAI_API_BASE_URL).toBe('https://parent.invalid');
+  });
+
   it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
     const alpha = file('alpha.yaml', {
       ...basic,
