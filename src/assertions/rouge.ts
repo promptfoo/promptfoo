@@ -53,6 +53,10 @@ export function handleRougeScore({
   }
 
   const threshold = assertion.threshold ?? 0.75;
+  invariant(
+    typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0 && threshold <= 1,
+    '"rouge" assertion threshold must be a finite number between 0 and 1',
+  );
   const pass = score >= threshold !== inverse;
   return {
     pass,
