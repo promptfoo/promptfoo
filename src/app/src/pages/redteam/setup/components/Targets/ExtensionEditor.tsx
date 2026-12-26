@@ -28,18 +28,12 @@ const validatePath = (value: string, isTyping: boolean): ValidationError | undef
     return undefined;
   }
 
-  const reference = value.startsWith(FILE_PROTOCOL_PREFIX) ? value : FILE_PROTOCOL_PREFIX + value;
-  const [, filePath, functionName, ...extra] = splitExtensionReference(reference);
-
-  // During typing, only show format error if they've already typed a colon
+  const [filePath, functionName, ...extra] = splitExtensionReference(value);
+  // A drive colon alone does not start a selector.
   if (isTyping && functionName === undefined) {
     return undefined;
   }
-
-  // splitExtensionReference keeps the `//` of `file://` in the path, so `file://:beforeAll`
-  // would otherwise pass as having a path.
-  const pathAfterProtocol = filePath?.replace(/^\/\//, '');
-  if (!pathAfterProtocol?.trim() || !functionName?.trim() || extra.length > 0) {
+  if (!filePath.trim() || !functionName?.trim() || extra.length > 0) {
     return { message: 'Incorrect format. Must be of the format /path/to/file.js:hookFunction' };
   }
 

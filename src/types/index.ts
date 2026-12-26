@@ -1237,25 +1237,22 @@ export const TestSuiteSchema = z.object({
         .refine((value) => value.startsWith('file://'), {
           error: 'Extension must start with file://',
         })
-        .refine(
-          (value) => {
-            const parts = splitExtensionReference(value);
-            return parts.length === 3 && parts.every((part) => part.trim() !== '');
-          },
-          {
-            error: 'Extension must be of the form file://path/to/file.py:function_name',
-          },
-        )
-        .refine(
-          (value) => {
-            const parts = splitExtensionReference(value);
-            return parts.length === 3 && (parts[1].endsWith('.py') || isJavascriptFile(parts[1]));
-          },
-          {
-            error:
-              'Extension must be a python (.py) or javascript (.js, .ts, .mjs, .cjs, etc.) file followed by a colon and function name',
-          },
-        ),
+        .superRefine((value, ctx) => {
+          const [filePath, functionName, ...extra] = splitExtensionReference(value);
+          if (!filePath.trim() || !functionName?.trim() || extra.length > 0) {
+            ctx.addIssue({
+              code: 'custom',
+              message: 'Extension must be of the form file://path/to/file.py:function_name',
+            });
+          }
+          if (!filePath.endsWith('.py') && !isJavascriptFile(filePath)) {
+            ctx.addIssue({
+              code: 'custom',
+              message:
+                'Extension must be a python (.py) or javascript (.js, .ts, .mjs, .cjs, etc.) file followed by a colon and function name',
+            });
+          }
+        }),
     )
     .nullable()
     .optional(),

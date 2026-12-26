@@ -421,7 +421,7 @@ describe('TestSuiteSchema extensions', () => {
       'file://C:\\path\\to\\file.js:run',
       'file://d:/path/to/file.mjs:run',
       'file:///C:/path/to/file.js:run',
-
+      'file:///C:\\path\\to\\file.py:run',
       'file://hooks.cjs:run',
     ];
     expect(TestSuiteSchema.parse({ ...suite, extensions }).extensions).toEqual(extensions);
@@ -439,6 +439,8 @@ describe('TestSuiteSchema extensions', () => {
 
     ['file://path/to/file.py:', 'Empty function name'],
     ['file://:function_name', 'Missing file path'],
+    ['file://  :beforeAll', 'Whitespace file path'],
+    ['file:///C:/file.py: ', 'Whitespace selector'],
     ['file://path/to/file.py:function_name:extra_arg', 'Extra argument'],
   ])('should reject invalid extension path: %s (%s)', (extension, _reason) => {
     const result = TestSuiteSchema.safeParse({ ...suite, extensions: [extension] });

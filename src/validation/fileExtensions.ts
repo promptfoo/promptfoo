@@ -67,15 +67,12 @@ export function isAudioFile(filePath: string): boolean {
 }
 
 /**
- * Splits an extension reference on its colons, keeping the colon of a Windows drive letter
- * (file://C:/path/to/hooks.js:beforeAll or file:///C:/path/to/hooks.js:beforeAll) inside the
- * file path, as the runtime does.
+ * Split the path and hook name for validation. Preserve a drive prefix in both
+ * file://C:/ and file:///C:/ references. Keep extra selectors so callers can reject them.
  */
 export function splitExtensionReference(value: string): string[] {
-  const driveLetter = /^file:\/\/\/?[a-zA-Z]:(?=[\\/])/.exec(value);
-  if (!driveLetter) {
-    return value.split(':');
-  }
-  const [filePath, ...rest] = value.slice(driveLetter[0].length).split(':');
-  return ['file', `${driveLetter[0].slice('file:'.length)}${filePath}`, ...rest];
+  const path = value.replace(/^file:\/\//, '');
+  const drive = /^\/?[a-zA-Z]:(?=[\\/])/.exec(path)?.[0] ?? '';
+  const [file, ...selectors] = path.slice(drive.length).split(':');
+  return [drive + file, ...selectors];
 }
