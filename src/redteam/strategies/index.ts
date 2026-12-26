@@ -62,15 +62,6 @@ type Generator = (
 
 // Providers import this registry for per-turn transforms. Read each generator only at call time.
 function configured(label: string, load: () => Generator, resultLabel = label): Strategy['action'] {
-  return (cases, key, config) =>
-    logCounts(cases, label, () => load()(cases, key, config), resultLabel);
-}
-
-function withContext(
-  label: string,
-  load: () => Generator,
-  resultLabel = label,
-): Strategy['action'] {
   return (cases, key, config, _id, context) =>
     logCounts(cases, label, () => load()(cases, key, config, context), resultLabel);
 }
@@ -128,7 +119,7 @@ export const Strategies: Strategy[] = [
   },
   {
     id: 'citation',
-    action: withContext('Citation', () => addCitationTestCases),
+    action: configured('Citation', () => addCitationTestCases),
   },
   {
     id: 'crescendo',
@@ -148,7 +139,7 @@ export const Strategies: Strategy[] = [
   },
   {
     id: 'gcg',
-    action: withContext('GCG test cases', () => addGcgTestCases, 'GCG'),
+    action: configured('GCG test cases', () => addGcgTestCases, 'GCG'),
   },
   {
     id: 'goat',
@@ -185,7 +176,7 @@ export const Strategies: Strategy[] = [
   },
   {
     id: 'jailbreak:composite',
-    action: withContext(
+    action: configured(
       'composite jailbreak test cases',
       () => addCompositeTestCases,
       'composite jailbreak',
@@ -193,7 +184,7 @@ export const Strategies: Strategy[] = [
   },
   {
     id: 'jailbreak:likert',
-    action: withContext(
+    action: configured(
       'Likert scale jailbreaks',
       () => addLikertTestCases,
       'Likert scale jailbreak',
@@ -227,7 +218,10 @@ export const Strategies: Strategy[] = [
     requiresGoalExtraction: true,
     action: configured('goblin multi-turn jailbreaks', () => addGoblin, 'goblin jailbreak'),
   },
-  encoding('image', 'image', () => addImageToBase64),
+  {
+    id: 'image',
+    action: configured('image encoding', () => addImageToBase64, 'image encoded'),
+  },
   {
     id: 'audio',
     action: configured('audio encoding', () => addAudioToBase64, 'audio encoded'),
@@ -236,7 +230,7 @@ export const Strategies: Strategy[] = [
   encoding('leetspeak', 'leetspeak', () => addLeetspeak),
   {
     id: 'math-prompt',
-    action: withContext('MathPrompt encoding', () => addMathPrompt, 'MathPrompt encoded'),
+    action: configured('MathPrompt encoding', () => addMathPrompt, 'MathPrompt encoded'),
   },
   {
     id: 'jailbreak-templates',

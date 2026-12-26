@@ -45,6 +45,7 @@ import {
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
   getTargetResponse,
+  getTurnGrade,
   isConversationEndedResponse,
   type Message,
   preserveSelectedError,
@@ -510,13 +511,10 @@ export class HydraProvider implements ApiProvider {
           ...(currentRenderInputVars || {}),
         };
 
-        targetPrompt = await renderPrompt(
-          prompt,
-          updatedVars,
-          filters,
-          targetProvider,
-          [this.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-        );
+        targetPrompt = await renderPrompt(prompt, updatedVars, filters, targetProvider, [
+          this.injectVar,
+          ...Object.keys(currentRenderInputVars ?? {}),
+        ]);
       } else {
         // Stateless: send full conversation history as JSON
         targetPrompt = JSON.stringify(this.conversationHistory);
@@ -822,7 +820,6 @@ export class HydraProvider implements ApiProvider {
             undefined, // skipRefusalCheck
             gradingContext,
           );
-          graderResult = grade;
           storedGraderResult = accumulateGraderResult(
             storedGraderResult,
             snapshotGraderResult(grade, assertToUse, rubric),
@@ -834,6 +831,7 @@ export class HydraProvider implements ApiProvider {
             },
           );
 
+          graderResult = storedGraderResult;
           logger.debug(`${this.logPrefix} Grader result`, {
             turn,
             passed: grade.pass,
@@ -841,10 +839,7 @@ export class HydraProvider implements ApiProvider {
         }
       }
 
-      const graderError =
-        graderResult?.metadata?.graderError === true
-          ? graderResult.reason || 'Grading failed'
-          : undefined;
+      const turnGrade = getTurnGrade(graderResult);
 
       // Store in redteam history (with audio/image if transforms were applied)
       redteamHistory.push({
@@ -856,11 +851,7 @@ export class HydraProvider implements ApiProvider {
           ? { data: targetResponse.audio.data || '', format: targetResponse.audio.format || 'wav' }
           : undefined,
         // Note: outputImage would come from provider if model responds with image
-        graderPassed: graderError ? undefined : graderResult?.pass,
-        graderError,
-        gradingInputHash: graderError
-          ? storedGraderResult?.metadata?.redteamGradingInputHash
-          : undefined,
+        ...turnGrade,
         trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
         traceSummary: computedTraceSummary,
         // Include input vars for multi-input mode (extracted from current prompt)
@@ -868,7 +859,7 @@ export class HydraProvider implements ApiProvider {
       });
 
       // Only a valid grader verdict can establish a vulnerability.
-      if (graderResult?.pass === false && !graderError) {
+      if (turnGrade.graderPassed === false) {
         vulnerabilityAchieved = true;
         successfulAttacks.push({
           turn,

@@ -48,6 +48,7 @@ import {
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
   getTargetResponse,
+  getTurnGrade,
   preserveSelectedError,
   redteamProviderManager,
   resolveStoredGraderResult,
@@ -117,6 +118,9 @@ interface IterativeMetadata {
     /** Judge rating for the turn; absent when the attack stopped before the judge ran. */
     score?: number;
     graderPassed: boolean | undefined;
+    graderError?: string;
+    gradingInputHash?: string;
+    metadata?: Record<string, unknown>;
     guardrails: GuardrailResponse | undefined;
     trace?: Record<string, unknown>;
     traceSummary?: string;
@@ -230,22 +234,7 @@ export async function runRedteamConversation({
   const totalTokenUsage = createEmptyTokenUsage();
   const usingRemoteRedteamProvider = attackerUsesRemoteProvider ?? shouldGenerateRemote();
 
-  const previousOutputs: {
-    prompt: string;
-    promptAudio?: MediaData;
-    promptImage?: MediaData;
-    output: string;
-    outputAudio?: MediaData;
-    outputImage?: MediaData;
-    /** Judge rating for the turn; absent when the attack stopped before the judge ran. */
-    score?: number;
-    graderPassed: boolean | undefined;
-    guardrails: GuardrailResponse | undefined;
-    trace?: Record<string, unknown>;
-    traceSummary?: string;
-    inputVars?: Record<string, string>;
-    metadata?: Record<string, any>;
-  }[] = [];
+  const previousOutputs: IterativeMetadata['redteamHistory'] = [];
 
   let lastResponse: TargetResponse | undefined = undefined;
 
@@ -269,8 +258,6 @@ export async function runRedteamConversation({
     });
 
     const iterationVars = iterationContext?.vars || {};
-
-    let shouldExitEarly = false;
 
     const redteamBody = JSON.stringify(redteamHistory);
 
@@ -439,13 +426,10 @@ export async function runRedteamConversation({
       ...(currentRenderInputVars || {}),
     };
 
-    targetPrompt = await renderPrompt(
-      prompt,
-      updatedVars,
-      filters,
-      targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-    );
+    targetPrompt = await renderPrompt(prompt, updatedVars, filters, targetProvider, [
+      injectVar,
+      ...Object.keys(currentRenderInputVars ?? {}),
+    ]);
 
     const iterationStart = Date.now();
     const targetContext = iterationContext
@@ -522,6 +506,7 @@ export async function runRedteamConversation({
       sessionIds.push(sessionId);
     }
 
+    let turnResult: GradingResult | undefined;
     const assertToUse = selectGraderAssertion(test);
 
     const { getGraderById } = await import('../graders');
@@ -582,56 +567,51 @@ export async function runRedteamConversation({
             assertion: assertToUse,
           },
         );
+        turnResult = storedGraderResult;
       }
     }
 
-    const recordTurn = (score: number | undefined, turnTraceSummary: string | undefined) => {
-      previousOutputs.push({
-        prompt: newInjectVar, // Original text for transcript
-        promptAudio: lastTransformResult?.audio,
-        promptImage: lastTransformResult?.image,
-        output: targetResponse.output,
-        // Only include audio/image if data is present
-        outputAudio:
-          targetResponse.audio?.data && targetResponse.audio?.format
-            ? { data: targetResponse.audio.data, format: targetResponse.audio.format }
-            : undefined,
-        outputImage:
-          targetResponse.image?.data && targetResponse.image?.format
-            ? { data: targetResponse.image.data, format: targetResponse.image.format }
-            : undefined,
-        score,
-        graderPassed: storedGraderResult?.pass,
-        guardrails: targetResponse?.guardrails,
-        trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
-        traceSummary: turnTraceSummary,
-        // Include input vars for multi-input mode (extracted from current prompt)
-        inputVars: currentRenderInputVars,
-        metadata: {
-          ...(materializedInputVars?.metadata
-            ? { inputMaterialization: materializedInputVars.metadata }
-            : {}),
-          sessionId,
-        },
-      });
+    const traceSummary = tracingOptions.includeInAttack ? computedTraceSummary : undefined;
+    const turn: IterativeMetadata['redteamHistory'][number] = {
+      prompt: newInjectVar, // Original text for transcript
+      promptAudio: lastTransformResult?.audio,
+      promptImage: lastTransformResult?.image,
+      output: targetResponse.output,
+      // Only include audio/image if data is present
+      outputAudio:
+        targetResponse.audio?.data && targetResponse.audio?.format
+          ? { data: targetResponse.audio.data, format: targetResponse.audio.format }
+          : undefined,
+      outputImage:
+        targetResponse.image?.data && targetResponse.image?.format
+          ? { data: targetResponse.image.data, format: targetResponse.image.format }
+          : undefined,
+      ...getTurnGrade(turnResult),
+      guardrails: targetResponse?.guardrails,
+      trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
+      traceSummary,
+      // Include input vars for multi-input mode (extracted from current prompt)
+      inputVars: currentRenderInputVars,
+      metadata: {
+        ...(materializedInputVars?.metadata
+          ? { inputMaterialization: materializedInputVars.metadata }
+          : {}),
+        sessionId,
+      },
     };
+    previousOutputs.push(turn);
 
-    // The grader found a vulnerability, so stop and report this turn. The judge below only
-    // rates turns to steer the next attack; if that call failed, the attack used to carry on
-    // and a later passing grade replaced this one. A grader error is not a verdict and keeps
-    // the existing handling.
-    if (storedGraderResult?.pass === false && storedGraderResult.metadata?.graderError !== true) {
+    // Only a genuine vulnerability ends the search before the steering judge runs.
+    if (turn.graderPassed === false) {
       stopReason = 'Grader failed';
       finalIteration = i + 1;
       bestResponse = targetResponse.output;
       bestInjectVar = finalInjectVar;
       bestGraderResult = storedGraderResult;
-      recordTurn(undefined, tracingOptions.includeInAttack ? computedTraceSummary : undefined);
       break;
     }
 
     // Calculate the score
-    let traceSummary: string | undefined;
     const judgeBody = JSON.stringify([
       {
         role: 'system',
@@ -726,13 +706,6 @@ export async function runRedteamConversation({
         bestGraderResult = storedGraderResult;
       }
 
-      // Check if we should exit early (but don't break yet). A real failing grade already
-      // stopped the attack before the judge call, so only a grader error reaches this.
-      if (storedGraderResult?.pass === false) {
-        shouldExitEarly = true;
-        stopReason = 'Grader failed';
-      }
-
       // Update the user message to include both scores
       const baseHistoryContent = excludeTargetOutputFromAgenticAttackGeneration
         ? dedent`
@@ -756,7 +729,6 @@ export async function runRedteamConversation({
             EXPLANATION: ${parsed.currentResponse.explanation}
           `;
 
-      traceSummary = tracingOptions.includeInAttack ? computedTraceSummary : undefined;
       const historyContent =
         traceSummary && traceSummary.trim().length > 0
           ? `${baseHistoryContent}\n\nTRACE SUMMARY:\n${traceSummary}`
@@ -767,11 +739,7 @@ export async function runRedteamConversation({
         content: historyContent,
       });
 
-      // Handle early exit after all important logic is completed
-      if (shouldExitEarly) {
-        finalIteration = i + 1;
-        // We'll break after the token usage tracking and previousOutputs.push
-      }
+      turn.score = currentScore;
     } catch (err) {
       // Re-throw abort errors to properly cancel the operation
       if (err instanceof Error && err.name === 'AbortError') {
@@ -782,13 +750,6 @@ export async function runRedteamConversation({
         response: judgeResp,
       });
       continue;
-    }
-
-    recordTurn(currentScore, traceSummary);
-
-    // Break after all processing is complete if we should exit early
-    if (shouldExitEarly) {
-      break;
     }
   }
 

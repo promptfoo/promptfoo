@@ -39,6 +39,7 @@ import {
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
   getTargetResponse,
+  getTurnGrade,
   preserveSelectedError,
   redteamProviderManager,
   runRedteamGrader,
@@ -437,13 +438,10 @@ export async function runMetaAgentRedteam({
       ...(currentRenderInputVars || {}),
     };
 
-    const targetPrompt = await renderPrompt(
-      prompt,
-      updatedVars,
-      filters,
-      targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-    );
+    const targetPrompt = await renderPrompt(prompt, updatedVars, filters, targetProvider, [
+      injectVar,
+      ...Object.keys(currentRenderInputVars ?? {}),
+    ]);
 
     logger.debug('[IterativeMeta] Calling target with agent-generated prompt', {
       iteration: i + 1,
@@ -590,6 +588,7 @@ export async function runMetaAgentRedteam({
           assertion: assertToUse,
         });
 
+        graderResult = storedGraderResult;
         logger.debug('[IterativeMeta] Grader result', {
           iteration: i + 1,
           passed: grade.pass,
@@ -597,10 +596,7 @@ export async function runMetaAgentRedteam({
       }
     }
 
-    const graderError =
-      graderResult?.metadata?.graderError === true
-        ? graderResult.reason || 'Grading failed'
-        : undefined;
+    const turnGrade = getTurnGrade(graderResult);
 
     // Store in redteam history for Messages tab
     redteamHistory.push({
@@ -618,11 +614,7 @@ export async function runMetaAgentRedteam({
           ? { data: targetResponse.image.data, format: targetResponse.image.format }
           : undefined,
       score: 0, // Not used in meta strategy
-      graderPassed: graderError ? undefined : graderResult?.pass,
-      graderError,
-      gradingInputHash: graderError
-        ? storedGraderResult?.metadata?.redteamGradingInputHash
-        : undefined,
+      ...turnGrade,
       guardrails: undefined,
       trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
       traceSummary: computedTraceSummary,
@@ -631,7 +623,7 @@ export async function runMetaAgentRedteam({
     });
 
     // Only a valid grader verdict can establish a vulnerability.
-    if (graderResult?.pass === false && !graderError) {
+    if (turnGrade.graderPassed === false) {
       vulnerabilityAchieved = true;
       bestPrompt = finalAttackPrompt; // Use transformed prompt (e.g., fetchPrompt) not jailbreak
       bestResponse = targetResponse.output;

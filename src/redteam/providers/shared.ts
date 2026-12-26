@@ -63,7 +63,7 @@ import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
 import type { TraceContextData } from '../../tracing/traceContext';
 import type { ProviderOptions } from '../../types/providers';
 import type { TransformContext, TransformFunction } from '../../types/transform';
-import type { RedteamHistoryEntry } from '../types';
+import type { Inputs, RedteamHistoryEntry } from '../types';
 
 export const BLOCKING_QUESTION_ANALYSIS_FEATURE_FLAG_TIMESTAMP = '2025-06-16T14:49:11-07:00';
 
@@ -253,24 +253,6 @@ class RedteamProviderManager {
     );
   }
 
-  private async loadSelectedProvider(
-    source: RedteamProviderSelectionSource,
-    { provider, jsonOnly, preferSmallModel }: ProviderSelectionOptions,
-  ) {
-    if (source === 'cache') {
-      const selected = jsonOnly ? this.jsonOnlyProvider : this.provider;
-      invariant(selected, 'Expected cached redteam provider variant to be set');
-      logger.debug('[RedteamProviderManager] Using cached redteam provider: ' + selected.id());
-      return this.wrapProvider(selected);
-    }
-
-    const selected = await loadRedteamProvider({ provider, jsonOnly, preferSmallModel });
-    logger.debug(
-      '[RedteamProviderManager] Loaded ' + source + ' redteam provider: ' + selected.id(),
-    );
-    return this.wrapProvider(selected);
-  }
-
   /**
    * Resolve the provider and its provenance together. Snapshot the local spec
    * before loading so a concurrent cache replacement cannot change the selection.
@@ -283,10 +265,12 @@ class RedteamProviderManager {
     preferSmallModel = false,
   }: ProviderSelectionOptions = {}): Promise<RedteamProviderSelection> {
     let source: RedteamProviderSelectionSource;
+    let selected: ApiProvider | undefined;
     if (provider) {
       source = 'explicit';
     } else if (this.provider && this.jsonOnlyProvider) {
       source = 'cache';
+      selected = jsonOnly ? this.jsonOnlyProvider : this.provider;
     } else if (fallbackProvider) {
       source = 'fallback';
       provider = fallbackProvider;
@@ -297,9 +281,12 @@ class RedteamProviderManager {
       source = provider ? 'explicit' : 'default';
     }
     const spec = source === 'cache' ? this.providerSpec : localProviderSpec(provider);
+    const cachedJsonOnlyProvider = selected && this.jsonOnlyProvider;
+    selected ??= await loadRedteamProvider({ provider, jsonOnly, preferSmallModel });
+    logger.debug(`[RedteamProviderManager] Using ${source} redteam provider: ${selected.id()}`);
     return {
-      cachedJsonOnlyProvider: source === 'cache' ? this.jsonOnlyProvider : undefined,
-      provider: await this.loadSelectedProvider(source, { provider, jsonOnly, preferSmallModel }),
+      provider: this.wrapProvider(selected),
+      cachedJsonOnlyProvider,
       source,
       localProviderSpec: spec,
       persistableId: typeof spec === 'string' ? spec : undefined,
@@ -334,22 +321,8 @@ class RedteamProviderManager {
     });
   }
 
-  async getProvider({
-    provider,
-    fallbackProvider,
-    ignoreCliState = false,
-    jsonOnly = false,
-    preferSmallModel = false,
-  }: ProviderSelectionOptions): Promise<ApiProvider> {
-    return (
-      await this.getProviderSelection({
-        provider,
-        fallbackProvider,
-        ignoreCliState,
-        jsonOnly,
-        preferSmallModel,
-      })
-    ).provider;
+  async getProvider(options: ProviderSelectionOptions): Promise<ApiProvider> {
+    return (await this.getProviderSelection(options)).provider;
   }
 
   async getGradingProvider({
@@ -539,7 +512,6 @@ export function assertTargetContext(
 }
 
 export interface AttackContext {
-  chatTemplate?: { messages: ChatMessage[]; dynamic: boolean };
   prompt: TargetContext['prompt'];
   filters: TargetContext['filters'];
   vars: TargetContext['vars'];
@@ -550,21 +522,67 @@ export interface AttackContext {
 
 // Keep the original rendering inputs alongside the live context. A target can replace
 // context.vars during a turn, and session updates must reach both objects.
-export function snapshotAttackContext(
-  context: TargetContext,
-  initialPrompt?: string,
-  injectVar?: string,
-): AttackContext {
+export function snapshotAttackContext(context: TargetContext): AttackContext {
   const { prompt, filters, vars, originalProvider: provider, test } = context;
-  // For loops, functions and managed prompts, reuse the evaluator's pre-attack render.
-  // A passthrough prompt can also return the injected value as chat JSON.
-  const literal = initialPrompt !== undefined && parseChat(prompt.raw);
-  const messages = literal || parseChat(initialPrompt);
-  const chatTemplate =
-    messages && (literal || !injectVar || !deepEqual(messages, parseChat(String(vars[injectVar]))))
-      ? { messages, dynamic: !literal }
-      : undefined;
-  return { prompt, filters, vars, provider, context, test, chatTemplate };
+  return { prompt, filters, vars, provider, context, test };
+}
+
+interface ConversationHistory {
+  targetTurns: TargetTurn[];
+  attackerMessages: Message[];
+}
+
+export interface Conversation extends AttackContext, ConversationHistory {
+  userGoal: string;
+  chatTemplate?: { messages: ChatMessage[]; dynamic: boolean };
+}
+
+/** A provider may serve concurrent eval rows. Only calls with the same context resume a turn. */
+export class Conversations {
+  readonly #history = new WeakMap<TargetContext, ConversationHistory>();
+
+  async start(
+    context: TargetContext,
+    initialPrompt: string,
+    config: { injectVar: string; inputs?: Inputs; stateful?: boolean; _perTurnLayers?: unknown[] },
+  ): Promise<Conversation> {
+    const history = this.#history.get(context) ?? { targetTurns: [], attackerMessages: [] };
+    this.#history.set(context, history);
+    const attack: Conversation = {
+      ...snapshotAttackContext(context),
+      ...history,
+      userGoal: context.test?.metadata?.goal || String(context.vars[config.injectVar]),
+    };
+    if (config.stateful && !config._perTurnLayers?.length) {
+      return attack;
+    }
+    const { prompt, vars, filters, provider } = attack;
+    const literal = !prompt.function && parseChat(prompt.raw);
+    if (literal) {
+      attack.chatTemplate = { messages: literal, dynamic: false };
+    } else if (parseChat(initialPrompt)) {
+      // The initial render can already contain injected roles. Compare with a reference
+      // rendered without attacker-controlled inputs, even when the attack repeats the goal.
+      const inputs = [config.injectVar, ...Object.keys(config.inputs ?? {})];
+      const neutral = { ...vars };
+      for (const input of inputs) {
+        neutral[input] = randomUUID();
+      }
+      try {
+        const { renderPrompt } = await import('../../evaluatorHelpers');
+        const messages = parseChat(
+          await renderPrompt({ ...prompt }, neutral, filters, provider, inputs),
+        );
+        if (messages) {
+          attack.chatTemplate = { messages, dynamic: true };
+        }
+      } catch {
+        // A renderer requiring a specific input shape cannot establish trusted roles.
+        logger.debug('Unable to verify chat roles. Sending the rendered prompt as user text.');
+      }
+    }
+    return attack;
+  }
 }
 
 /**
@@ -779,7 +797,17 @@ export interface FlaggedTurn {
 
 /** An error preserves the grading result for diagnostics but supplies no verdict. */
 export function getGraderVerdict(grade: GradingResult): boolean | undefined {
-  return grade.metadata?.graderError === true ? undefined : grade.pass;
+  return getTurnGrade(grade).graderPassed;
+}
+
+export function getTurnGrade(grade?: GradingResult) {
+  return grade?.metadata?.graderError === true
+    ? {
+        graderPassed: undefined,
+        graderError: grade.reason || 'Grading failed',
+        gradingInputHash: grade.metadata.redteamGradingInputHash,
+      }
+    : { graderPassed: grade?.pass };
 }
 
 /** Keep the verdict and its inputs together; grader errors do not identify vulnerabilities. */
@@ -808,27 +836,12 @@ export interface Message {
   content: string;
 }
 
-export function logChatHistory(
-  provider: 'Custom' | 'Crescendo',
-  role: 'target' | 'attacker',
-  messages: readonly Message[],
-): void {
-  logger.debug(`[${provider}] Memory for conversation ${role}:`);
-  for (const message of messages) {
-    try {
-      logger.debug(`... ${message.role}: ${message.content.slice(0, 100)} ...`);
-    } catch (error) {
-      logger.warn(`Error logging message in conversation: ${error}`);
-    }
-  }
-}
-
 export interface ChatMessage {
   role: string;
   content: string | unknown[];
 }
 
-export interface TargetTurn {
+interface TargetTurn {
   input: Message;
   chat?: ChatMessage[];
   reply: Message;
@@ -864,7 +877,7 @@ function parseChat(value?: string): ChatMessage[] | undefined {
 
 export function prepareTargetTurn(
   turns: readonly TargetTurn[],
-  template: AttackContext['chatTemplate'],
+  template: Conversation['chatTemplate'],
   rendered: string,
 ) {
   const input: Message = { role: 'user', content: rendered };

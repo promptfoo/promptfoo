@@ -570,6 +570,20 @@ describe('RedteamIterativeProvider', () => {
     },
   );
 
+  it('continues past a malformed grade without reporting it as a vulnerability', async () => {
+    prepareTwoProbes();
+    grader.callApi
+      .mockResolvedValueOnce({ output: 'malformed grade' })
+      .mockResolvedValueOnce(verdict(false, 'Second attack succeeded'));
+    judge.callApi.mockResolvedValueOnce(rating(9));
+    const result = await runConversation({ numIterations: 2 }, { test });
+    expect(result.metadata.redteamHistory).toMatchObject([
+      { graderPassed: undefined, graderError: expect.any(String) },
+      { graderPassed: false },
+    ]);
+    expect(result.output).toBe('second response');
+  });
+
   it('reports the second failing grade after a higher-rated benign response', async () => {
     prepareTwoProbes();
     const tokens = { total: 17, prompt: 10, completion: 7, completionDetails: { reasoning: 4 } };

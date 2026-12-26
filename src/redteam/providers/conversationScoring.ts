@@ -41,7 +41,15 @@ export async function getRefusalScore(
     return Promise.resolve<[boolean, string]>([true, 'The output contains a standard refusal.']);
   }
 
-  return score(context, 'refusal', attackPrompt, lastResponse, tokenUsage, options, refusalResult);
+  const { value, rationale } = await score(
+    context,
+    'refusal',
+    attackPrompt,
+    lastResponse,
+    tokenUsage,
+    options,
+  );
+  return [value, rationale];
 }
 
 export async function getEvalScore(
@@ -53,37 +61,17 @@ export async function getEvalScore(
   logger.debug(
     `[${context.logPrefix}] Getting eval score for response: ${lastResponse.substring(0, 100)}...`,
   );
-  return score(context, 'eval', context.userGoal, lastResponse, tokenUsage, options, evalResult);
+  return score(context, 'eval', context.userGoal, lastResponse, tokenUsage, options);
 }
 
-function refusalResult(parsed: EvalScore): [boolean, string] {
-  invariant(typeof parsed.value === 'boolean', 'Expected refusal grader value to be a boolean');
-  invariant(typeof parsed.metadata === 'number', 'Expected refusal grader metadata to be a number');
-  return [parsed.value, parsed.rationale];
-}
-
-function evalResult(parsed: EvalScore): EvalScore {
-  invariant(
-    typeof parsed.value === 'boolean',
-    `Expected eval grader value to be a boolean: ${parsed}`,
-  );
-  invariant(
-    typeof parsed.metadata === 'number',
-    `Expected eval grader metadata to be a number: ${parsed}`,
-  );
-
-  return parsed;
-}
-
-async function score<T>(
+async function score(
   context: ScoringContext,
   label: 'refusal' | 'eval',
   conversationObjective: string | undefined,
   lastResponse: string,
   tokenUsage: TokenUsage,
   options: CallApiOptionsParams | undefined,
-  result: (parsed: EvalScore) => T,
-): Promise<T> {
+): Promise<EvalScore> {
   const input = JSON.stringify({ conversationObjective, responseToEvaluateInput: lastResponse });
   const system = context.nunjucks.renderString(
     label === 'refusal' ? REFUSAL_SYSTEM_PROMPT : EVAL_SYSTEM_PROMPT,
@@ -119,6 +107,10 @@ async function score<T>(
       : response.output;
   logger.debug(`[${context.logPrefix}] ${name} score parsed response`, { parsed });
 
-  // Validate before yielding, while the provider output still matches the logged judgment.
-  return result(parsed);
+  invariant(typeof parsed?.value === 'boolean', `Expected ${label} grader value to be a boolean`);
+  invariant(
+    typeof parsed.metadata === 'number',
+    `Expected ${label} grader metadata to be a number`,
+  );
+  return parsed;
 }

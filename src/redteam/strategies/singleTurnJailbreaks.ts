@@ -43,22 +43,18 @@ function taskPayload(
   return {
     task,
     prompt: testCase.vars![injectVar],
-    ...(config.n ? { n: config.n } : undefined),
-    ...(config.modelFamily ? { modelFamily: config.modelFamily } : undefined),
-    ...(inputs && { inputs }),
-    ...(config.techniques ? { techniques: config.techniques } : undefined),
-    ...(config.evasions ? { evasions: config.evasions } : undefined),
+    inputs,
+    n: config.n || undefined,
+    modelFamily: config.modelFamily || undefined,
+    techniques: config.techniques || undefined,
+    evasions: config.evasions || undefined,
+    alwaysIncludeTechniques: config.alwaysIncludeTechniques || undefined,
+    compositionOrder: config.compositionOrder || undefined,
+    combinationMode: config.combinationMode || undefined,
+    includeEvasionGuidance: config.includeEvasionGuidance ?? undefined,
+    evasionGuidance: config.evasionGuidance || undefined,
+    targetContext: config.targetContext || undefined,
     ...remoteGenerationContextPayload(config.targetId),
-    ...(config.alwaysIncludeTechniques
-      ? { alwaysIncludeTechniques: config.alwaysIncludeTechniques }
-      : undefined),
-    ...(config.compositionOrder ? { compositionOrder: config.compositionOrder } : undefined),
-    ...(config.combinationMode ? { combinationMode: config.combinationMode } : undefined),
-    ...(config.includeEvasionGuidance != null && {
-      includeEvasionGuidance: config.includeEvasionGuidance,
-    }),
-    ...(config.evasionGuidance ? { evasionGuidance: config.evasionGuidance } : undefined),
-    ...(config.targetContext ? { targetContext: config.targetContext } : undefined),
   };
 }
 
@@ -72,7 +68,7 @@ async function generatePrompts(
 ): Promise<TestCase[]> {
   let progressBar: SingleBar | undefined;
   try {
-    let results: TestCase[] = [];
+    const results: TestCase[] = [];
     if (logger.level !== 'debug') {
       progressBar = new SingleBar(
         {
@@ -86,37 +82,28 @@ async function generatePrompts(
     }
 
     await async.forEachOfLimit(testCases, 10, async (testCase, index) => {
-      logger.debug(`[${name}] Processing test case: ${JSON.stringify(testCase)}`);
-      invariant(
-        testCase.vars,
-        `${name}: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
-      );
+      invariant(testCase.vars, `${name}: testCase.vars is required`);
 
       const { data } = await postRemoteGenerationTask<GenerationResponse>(
         taskPayload(task, testCase, injectVar, index, config),
         runtimeContext,
       );
       const caseNumber = Number(index) + 1;
-      logger.debug(
-        `Got ${name} jailbreak generation result for case ${caseNumber}: ${JSON.stringify(data)}`,
-      );
-      if (data.error || !data.modifiedPrompts) {
-        logger.error(`[${task}] Error in ${name} generation: ${data.error}`);
-        logger.debug(`[${task}] Response: ${JSON.stringify(data)}`);
+      if (data.error || !Array.isArray(data.modifiedPrompts)) {
+        logger.error(`[${task}] Case ${caseNumber}: ${data.error || 'Expected modified prompts'}`);
         return;
       }
 
       // Preserve completion order, including when the caller caps the number of results.
-      const variants = data.modifiedPrompts.map((modifiedPrompt) => {
-        const originalText = String(testCase.vars![injectVar]);
-        return {
+      const originalText = String(testCase.vars[injectVar]);
+      for (const modifiedPrompt of data.modifiedPrompts) {
+        results.push({
           ...testCase,
           vars: { ...testCase.vars, [injectVar]: modifiedPrompt },
           assert: appendMetricSuffix(testCase, name),
           metadata: { ...testCase.metadata, strategyId: task, originalText },
-        };
-      });
-      results = results.concat(variants);
+        });
+      }
 
       if (progressBar) {
         progressBar.increment(1);

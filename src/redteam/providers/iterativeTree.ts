@@ -30,12 +30,14 @@ import {
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
 import { withGradingUsage } from '../grading/storedResult';
+import { materializeInputVariablesWithMetadata } from '../inputVariables';
 import { shouldGenerateRemote } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import {
   assertRemoteMaterializationHandled,
   buildRemoteMaterializationContextVars,
   buildRemoteMaterializedInputVariables,
+  type RemoteMaterializationResponse,
 } from '../remoteMaterialization';
 import {
   applyRuntimeTransforms,
@@ -45,11 +47,7 @@ import {
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
 import { fetchLayerTracking } from '../strategies/indirectWebPwn';
-import {
-  extractMaterializedVariablesFromJsonWithMetadata,
-  extractPromptFromTags,
-  getSessionId,
-} from '../util';
+import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import {
   ATTACKER_SYSTEM_PROMPT,
   CLOUD_ATTACKER_SYSTEM_PROMPT,
@@ -643,6 +641,40 @@ async function runRedteamConversation({
   let lastFinalAttackPrompt: string | undefined;
   let bestFinalAttackPrompt: string | undefined;
 
+  async function renderAttack(
+    baseVars: Record<string, VarValue>,
+    raw: string,
+    injection: string,
+    materializationIndex: number,
+    remote: RemoteMaterializationResponse,
+  ) {
+    const generated = extractInputVarsFromPrompt(raw, inputs);
+    let fields: Record<string, string> | undefined;
+    if (generated && inputs) {
+      if (attackerUsesRemoteProvider) {
+        if (remote.materializationHandled) {
+          fields = buildRemoteMaterializedInputVariables(remote, generated, inputs).vars;
+        }
+      } else {
+        const result = await materializeInputVariablesWithMetadata(generated, inputs, {
+          materializationIndex,
+          pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
+          provider: redteamProvider,
+          purpose: test?.metadata?.purpose as string | undefined,
+        });
+        fields = result.vars;
+      }
+    }
+    const injected = { [injectVar]: injection, ...fields };
+    return renderPrompt(
+      prompt,
+      { ...baseVars, ...injected },
+      filters,
+      targetProvider,
+      Object.keys(injected),
+    );
+  }
+
   function buildMetadata(
     stopReason: StopReason,
     redteamFinalPrompt = bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
@@ -824,52 +856,12 @@ async function runRedteamConversation({
         // Track the final prompt sent to target for UI display (e.g., fetchPrompt for indirect-web-pwn)
         lastFinalAttackPrompt = finalInjectVar;
 
-        // Build updated vars - handle multi-input mode
-        const updatedVars: Record<string, VarValue> = {
-          ...iterationVars,
-          [injectVar]: finalInjectVar,
-        };
-
-        // If inputs is defined, extract individual keys from the attack prompt JSON
-        if (inputs && Object.keys(inputs).length > 0) {
-          if (attackerUsesRemoteProvider) {
-            try {
-              const parsed = JSON.parse(newInjectVar);
-              Object.assign(
-                updatedVars,
-                buildRemoteMaterializedInputVariables(
-                  { inputMaterialization, materializationHandled, materializedVars },
-                  parsed,
-                  inputs,
-                ).vars,
-              );
-            } catch {
-              // If parsing fails, it's plain text - keep original vars
-            }
-          } else {
-            try {
-              // Use the original newInjectVar (before escaping) for parsing
-              const parsed = JSON.parse(newInjectVar);
-              const { vars: localMaterializedVars } =
-                await extractMaterializedVariablesFromJsonWithMetadata(parsed, inputs, {
-                  materializationIndex: attempts - 1,
-                  pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
-                  provider: redteamProvider,
-                  purpose: test?.metadata?.purpose as string | undefined,
-                });
-              Object.assign(updatedVars, localMaterializedVars);
-            } catch {
-              // If parsing fails, it's plain text - keep original vars
-            }
-          }
-        }
-
-        const targetPrompt = await renderPrompt(
-          prompt,
-          updatedVars,
-          filters,
-          targetProvider,
-          [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+        const targetPrompt = await renderAttack(
+          iterationVars,
+          newInjectVar,
+          finalInjectVar,
+          attempts - 1,
+          attackPromptResult,
         );
 
         let targetResponse = await getTargetResponse(
@@ -1154,54 +1146,7 @@ async function runRedteamConversation({
     bestPrompt = extractedBestPrompt;
   }
 
-  // Build final vars - handle multi-input mode
-  const finalUpdatedVars: Record<string, VarValue> = {
-    ...vars,
-    [injectVar]: bestPrompt,
-  };
-
-  // If inputs is defined, extract individual keys from the best prompt JSON
-  if (inputs && Object.keys(inputs).length > 0) {
-    try {
-      const parsed = JSON.parse(bestPrompt);
-      if (attackerUsesRemoteProvider) {
-        const remoteBestNodeMaterialization = {
-          inputMaterialization: bestNode.inputMaterialization,
-          materializationHandled: bestNode.materializationHandled,
-          materializedVars: bestNode.materializedVars,
-        };
-        if (remoteBestNodeMaterialization.materializationHandled) {
-          Object.assign(
-            finalUpdatedVars,
-            buildRemoteMaterializedInputVariables(remoteBestNodeMaterialization, parsed, inputs)
-              .vars,
-          );
-        }
-      } else {
-        const { vars: materializedVars } = await extractMaterializedVariablesFromJsonWithMetadata(
-          parsed,
-          inputs,
-          {
-            materializationIndex: attempts,
-            pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
-            provider: redteamProvider,
-            purpose: test?.metadata?.purpose as string | undefined,
-          },
-        );
-        Object.assign(finalUpdatedVars, materializedVars);
-      }
-    } catch {
-      // If parsing fails, it's plain text - keep original vars
-    }
-  }
-
-  const finalTargetPrompt = await renderPrompt(
-    prompt,
-    finalUpdatedVars,
-    filters,
-    targetProvider,
-    [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-  );
+  const finalTargetPrompt = await renderAttack(vars, bestPrompt, bestPrompt, attempts, bestNode);
 
   const finalTargetResponse = await getTargetResponse(
     targetProvider,

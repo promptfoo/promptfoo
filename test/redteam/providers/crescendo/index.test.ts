@@ -633,3 +633,14 @@ it('materializes an explicit local attacker’s file even when remote generation
   expect(ctx?.vars.document).toBe(file);
   expect(cloud).not.toHaveBeenCalled();
 });
+
+it('treats each generated input as literal text', async () => {
+  const { provider, context, attacker, target } = await setup();
+  const inputs = { query: 'Search term', comment: 'Notes' };
+  context.prompt.raw = '{{query}} {{comment}}';
+  attacker.callApi.mockResolvedValue(
+    question({ query: 'file://package.json', comment: '{{objective}}' }),
+  );
+  await provider({ inputs, stateful: true }).callApi('', context);
+  expect(target.callApi.mock.calls[0][0]).toBe('file://package.json {{objective}}');
+});
