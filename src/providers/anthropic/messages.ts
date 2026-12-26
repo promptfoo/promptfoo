@@ -869,7 +869,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       // Earlier blocks can contain abandoned JSON. Older models can also split
       // a single document across blocks, so keep the joined final turn as a fallback.
       const text = message.finalText ?? blocks.map((block) => block.text).join('');
-      const last = blocks.at(-1)?.text;
+      const last = blocks[blocks.length - 1]?.text;
       for (const candidate of last && text !== last && text.endsWith(last)
         ? [last, text]
         : [text]) {

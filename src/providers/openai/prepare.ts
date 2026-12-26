@@ -5,6 +5,7 @@ import { parseResponsesPrompt } from '../responses/input';
 import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
+import type { CallApiContextParams } from '../../types/providers';
 import type { VarValue } from '../../types/shared';
 
 // Loaded API fragments stay open for compatible endpoints. Validate the structure
@@ -213,4 +214,26 @@ export function isOpenAiJsonSchemaFormat(value: unknown): boolean {
   return (
     value !== null && typeof value === 'object' && 'type' in value && value.type === 'json_schema'
   );
+}
+
+/** Resolve fallback routing in the request and list the candidate model IDs. */
+export function prepareRouterModels(
+  body: Record<string, unknown>,
+  system: string,
+  config: object,
+  context?: CallApiContextParams,
+): unknown[] {
+  if (system !== 'openrouter' && system !== 'orcarouter') {
+    return [body.model];
+  }
+  const routing = config as { models?: unknown; route?: unknown };
+  // Prompt settings win. OpenRouter favors passthrough over provider routing.
+  const [first, second] = system === 'openrouter' ? [body, routing] : [routing, body];
+  for (const key of ['models', 'route'] as const) {
+    const value = context?.prompt?.config?.[key] ?? first[key] ?? second[key];
+    if (value !== undefined) {
+      body[key] = renderVarsInObject(value, context?.vars);
+    }
+  }
+  return Array.isArray(body.models) ? [body.model, ...body.models] : [body.model];
 }

@@ -4,12 +4,11 @@ import logger from '../../logger';
 import { buildHttpRateLimitError } from '../../util/fetch';
 import { getAjv, safeJsonStringify } from '../../util/json';
 import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
-import { renderVarsInObject } from '../../util/render';
 import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
 import { getGatewayClaudeCapabilities } from '../anthropic/util';
 import { calculateCost } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
-import { prepareOpenAiFunctions } from './prepare';
+import { prepareOpenAiFunctions, prepareRouterModels } from './prepare';
 
 import type { CallApiContextParams, TokenUsage, VarValue } from '../../types/index';
 import type { ProviderConfig } from '../shared';
@@ -784,19 +783,7 @@ export function applyGatewayRequestRules(
   config: object,
   context?: CallApiContextParams,
 ): void {
-  const router = system === 'openrouter' || system === 'orcarouter';
-  if (router) {
-    const routing = config as { models?: unknown; route?: unknown };
-    // Prompt settings win. OpenRouter favors passthrough over provider routing.
-    const [first, second] = system === 'openrouter' ? [body, routing] : [routing, body];
-    for (const key of ['models', 'route'] as const) {
-      const value = context?.prompt?.config?.[key] ?? first[key] ?? second[key];
-      if (value !== undefined) {
-        body[key] = renderVarsInObject(value, context?.vars);
-      }
-    }
-  }
-  const models = router && Array.isArray(body.models) ? [body.model, ...body.models] : [body.model];
+  const models = prepareRouterModels(body, system, config, context);
   const families = models.map((model) => {
     if (typeof model !== 'string') {
       return undefined;
