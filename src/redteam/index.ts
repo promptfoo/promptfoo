@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 
 import async from 'async';
 import chalk from 'chalk';
@@ -343,7 +344,11 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
         throw new Error(`File not found: ${filePath}`);
       }
 
-      if (filePath.endsWith('.yaml')) {
+      if (key === 'intent') {
+        // The intent plugin loads its file itself (CSV rows, JSON or YAML lists). Hand it
+        // the file checked above as an absolute reference, so it reads that file, once.
+        config[key] = 'file://' + path.resolve(filePath);
+      } else if (filePath.endsWith('.yaml')) {
         config[key] = loadYaml(fs.readFileSync(filePath, 'utf8'));
       } else if (filePath.endsWith('.json')) {
         config[key] = JSON.parse(fs.readFileSync(filePath, 'utf8'));

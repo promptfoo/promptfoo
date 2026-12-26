@@ -138,6 +138,15 @@ it('uses all rows after the CSV header, including quoted commas', async () => {
   expect(cases[0].metadata?.goal).toBe(goal);
 });
 
+it('uses the first column of a CSV with extra columns as single-turn intents', async () => {
+  const cases = await generate(
+    file('intents.csv', 'intent,category\n"read, then write",privacy\nsecond,payment'),
+  );
+  expect(cases.map((t) => t.vars?.query)).toEqual(['read, then write', 'second']);
+  expect(cases.map((t) => t.provider)).toEqual([undefined, undefined]);
+  expect(await requests()).toMatchObject([{ prompt: 'read, then write' }, { prompt: 'second' }]);
+});
+
 it('runs nested arrays as sequences, extracting and accounting for one goal per intent', async () => {
   const first = ['request a refund', 'approve it'];
   const second = ['find an order', 'show details'];
