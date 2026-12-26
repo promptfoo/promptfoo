@@ -2461,6 +2461,8 @@ const INFERENCE_PROFILE_ONLY_MODELS = new Set([
   'anthropic.claude-mythos-5-1',
   'anthropic.claude-fable-5-2',
   'anthropic.claude-mythos-5-2',
+  'anthropic.claude-opus-5-6',
+  'anthropic.claude-sonnet-5-6',
 ]);
 
 /** Reject withdrawn models and IDs that require a cross-region inference profile. */

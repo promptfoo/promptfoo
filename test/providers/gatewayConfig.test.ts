@@ -41,6 +41,20 @@ async function request(path: string, options: unknown, suiteEnv?: Record<string,
   return { url, authorization: new Headers(init?.headers).get('authorization') };
 }
 
+it.each([
+  ['aimlapi', 'anthropic/claude-sonnet-5-6'],
+  ['cometapi', 'claude-opus-5-6'],
+  ['litellm', 'bedrock/us.anthropic.claude-sonnet-5-6'],
+])('applies Claude restrictions through %s without changing the ID', async (gateway, model) => {
+  await request(gateway + ':' + model, {
+    config: { apiKey: 'key', temperature: 0.7, max_tokens: 4096, tool_choice: 'required' },
+  });
+  const body = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+  expect(body).toMatchObject({ model, max_tokens: 4096 });
+  expect(body).not.toHaveProperty('temperature');
+  expect(body).not.toHaveProperty('tool_choice');
+});
+
 describe('gateway URLs and credentials after validation and loading', () => {
   const f5 = { F5_API_BASE_URL: scopedUrl, F5_API_KEY: 'f5-key' };
   const envoy = { ENVOY_API_BASE_URL: scopedUrl, ENVOY_API_KEY: 'envoy-key' };

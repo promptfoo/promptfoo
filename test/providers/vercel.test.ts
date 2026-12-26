@@ -721,6 +721,41 @@ it.each([
   expect((await request().json()).providerOptions).toEqual({ openai });
 });
 
+it.each([
+  { model: 'anthropic/claude-opus-5.6', streaming: false },
+  { model: 'anthropic/claude-sonnet-5.6', streaming: true },
+])(
+  'sends $model effort without sampling with streaming=$streaming',
+  async ({ model, streaming }) => {
+    const config = {
+      streaming,
+      maxTokens: 4096,
+      providerOptions: { anthropic: { effort: 'high', unrelatedSetting: true } },
+    };
+    const p = await loadApiProvider('vercel:' + model, {
+      options: { config: { ...config, temperature: 0, topP: 0.5, topK: 40 } },
+    });
+    send.mockResolvedValueOnce(streaming ? stream(deltas('Ready')) : reply());
+    expect((await p.callApi(prompt)).output).toBe('Ready');
+    expect(request().headers.get('ai-language-model-id')).toBe(model);
+    const body = await request().json();
+    expect(body.providerOptions).toEqual({ anthropic: { effort: 'high' } });
+    expect(body.maxOutputTokens).toBe(4096);
+    for (const field of ['temperature', 'topP', 'topK']) {
+      expect(body).not.toHaveProperty(field);
+    }
+
+    const same = await loadApiProvider('vercel:' + model, { options: { config } });
+    expect((await same.callApi(prompt)).cached).toBe(true);
+    const low = await loadApiProvider('vercel:' + model, {
+      options: { config: { ...config, providerOptions: { anthropic: { effort: 'low' } } } },
+    });
+    send.mockResolvedValueOnce(streaming ? stream(deltas('Low')) : reply('Low'));
+    expect((await low.callApi(prompt)).output).toBe('Low');
+    expect(send).toHaveBeenCalledTimes(2);
+  },
+);
+
 it('separates cache entries when OpenAI reasoning effort or service tier changes', async () => {
   for (const [openai, output] of [
     [{ reasoningEffort: 'low', serviceTier: 'default' }, 'low'],

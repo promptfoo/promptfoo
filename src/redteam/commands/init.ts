@@ -326,50 +326,24 @@ export async function redteamInit(directory: string | undefined) {
       { name: 'openai:gpt-6.2-astra', value: 'openai:gpt-6.2-astra' },
       { name: 'openai:gpt-5.6', value: 'openai:gpt-5.6' },
       { name: 'openai:gpt-5.4-mini', value: 'openai:gpt-5.4-mini' },
-      {
-        name: 'anthropic:claude-fable-5-2',
-        value: 'anthropic:messages:claude-fable-5-2',
-      },
-      {
-        name: 'anthropic:claude-fable-5',
-        value: 'anthropic:messages:claude-fable-5',
-      },
-      {
-        name: 'anthropic:claude-opus-5-5',
-        value: 'anthropic:messages:claude-opus-5-5',
-      },
-      {
-        name: 'anthropic:claude-sonnet-5-5',
-        value: 'anthropic:messages:claude-sonnet-5-5',
-      },
-      {
-        name: 'anthropic:claude-opus-5',
-        value: 'anthropic:messages:claude-opus-5',
-      },
-      {
-        name: 'anthropic:claude-opus-4-8',
-        value: 'anthropic:messages:claude-opus-4-8',
-      },
-      {
-        name: 'anthropic:claude-sonnet-5',
-        value: 'anthropic:messages:claude-sonnet-5',
-      },
-      {
-        name: 'anthropic:claude-opus-4-6',
-        value: 'anthropic:messages:claude-opus-4-6',
-      },
-      {
-        name: 'anthropic:claude-sonnet-4-6',
-        value: 'anthropic:messages:claude-sonnet-4-6',
-      },
-      {
-        name: 'anthropic:claude-haiku-5-5',
-        value: 'anthropic:messages:claude-haiku-5-5',
-      },
-      {
-        name: 'anthropic:claude-haiku-4-5',
-        value: 'anthropic:messages:claude-haiku-4-5',
-      },
+      ...[
+        'claude-fable-5-2',
+        'claude-fable-5',
+        'claude-opus-5-6',
+        'claude-sonnet-5-6',
+        'claude-opus-5-5',
+        'claude-sonnet-5-5',
+        'claude-opus-5',
+        'claude-opus-4-8',
+        'claude-sonnet-5',
+        'claude-opus-4-6',
+        'claude-sonnet-4-6',
+        'claude-haiku-5-5',
+        'claude-haiku-4-5',
+      ].map((model) => ({
+        name: `anthropic:${model}`,
+        value: `anthropic:messages:${model}`,
+      })),
       ...['google', 'vertex'].flatMap((provider) =>
         getGeminiTargetModels(provider).map(({ id, name }) => ({
           name: `Google${provider === 'vertex' ? ' Vertex' : ''} ${name}`,

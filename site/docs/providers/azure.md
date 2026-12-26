@@ -1074,14 +1074,17 @@ effort controls, and automatic handling of unsupported sampling parameters. Set
 
 ```yaml
 providers:
-  - id: anthropic:messages:claude-opus-5
+  - id: anthropic:messages:claude-sonnet-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
-      max_tokens: 1024
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
+      max_tokens: 4096
+      effort: low
 ```
 
 Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the `https://…/anthropic` prefix shown above.
+
+Set `AZURE_FOUNDRY_API_KEY` to your resource key. Use the default deployment name (`claude-sonnet-5-6` or `claude-opus-5-6`) so promptfoo can recognize the model and omit unsupported sampling parameters. Check [Foundry hosting and data retention requirements](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) for your model.
 
 :::warning
 `claude-mythos-5` is a gated research Preview and Azure documents Microsoft Entra ID as its only
@@ -1102,9 +1105,7 @@ providers:
       max_tokens: 4096
 ```
 
-For Claude 5 and Opus 4.7/4.8 deployments with recognizable model names, promptfoo
-omits unsupported `temperature`, `top_p`, and `top_k` values. Fable/Mythos 5.1 and 5.2,
-Opus 5.5, and Sonnet 5.5 also omit forced `tool_choice` values; use `auto` or `none` instead.
+For recognized Claude models, Promptfoo omits sampling controls and forced tool choices when the model rejects them.
 
 If your Azure deployment uses a custom alias, set `modelName` to the underlying Claude model ID. Promptfoo uses it for request compatibility and cost estimates while continuing to send the deployment name to Azure:
 
@@ -1122,29 +1123,7 @@ providers:
 The `azure:chat:` provider only applies to Azure Claude deployments that expose the OpenAI-compatible chat-completions API. Some Azure AI Foundry models-as-a-service Claude deployments only support the Anthropic Messages API and return `api_not_supported` for chat completions; those deployments are not reachable via `azure:chat:`. Use Option 1 (the Anthropic Messages API endpoint) for them. The existing `isClaudeOpus47OrLater: true` option remains available for sampling compatibility only.
 :::
 
-Available Claude deployments on Azure AI Foundry:
-
-| Model                        | Description                                    |
-| ---------------------------- | ---------------------------------------------- |
-| `claude-fable-5-2`           | Claude Fable 5.2 (hosted on Anthropic)         |
-| `claude-mythos-5-2`          | Claude Mythos 5.2 (provider approval required) |
-| `claude-fable-5-1`           | Claude Fable 5.1                               |
-| `claude-mythos-5-1`          | Claude Mythos 5.1 (provider approval required) |
-| `claude-fable-5`             | Claude Fable 5                                 |
-| `claude-opus-5-5`            | Claude Opus 5.5                                |
-| `claude-sonnet-5-5`          | Claude Sonnet 5.5                              |
-| `claude-haiku-5-5`           | Claude Haiku 5.5                               |
-| `claude-opus-5`              | Claude Opus 5                                  |
-| `claude-opus-4-8`            | Claude Opus 4.8                                |
-| `claude-opus-4-7`            | Claude Opus 4.7                                |
-| `claude-opus-4-6-20260205`   | Claude Opus 4.6                                |
-| `claude-sonnet-5`            | Claude Sonnet 5                                |
-| `claude-sonnet-4-6`          | Claude Sonnet 4.6                              |
-| `claude-opus-4-5-20251101`   | Claude Opus 4.5                                |
-| `claude-sonnet-4-5-20250929` | Claude Sonnet 4.5                              |
-| `claude-haiku-4-5-20251001`  | Claude Haiku 4.5                               |
-| `claude-3-5-sonnet-20241022` | Claude 3.5 Sonnet                              |
-| `claude-3-5-haiku-20241022`  | Claude 3.5 Haiku                               |
+See the [Foundry model catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners) for availability by region and deployment type.
 
 :::note
 Anthropic deployments on Azure require `modelProviderData` (`industry`,
@@ -1162,11 +1141,10 @@ command has no flag for it yet, so create the deployment via the REST API
 description: Azure Claude evaluation
 
 providers:
-  - id: anthropic:messages:claude-opus-5
-    label: claude-opus-5
+  - id: anthropic:messages:claude-opus-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
       max_tokens: 4096
       effort: medium
 

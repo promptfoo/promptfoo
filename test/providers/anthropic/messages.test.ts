@@ -968,12 +968,24 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.metadata?.toolCalls).toBeUndefined();
     });
 
+    it('refuses to execute tool input when Claude reports schema failure', async () => {
+      const provider = mcpProvider({}, 'claude-opus-5-6');
+      reply(message([createSearchToolUse('solar')], 'schema_enforcement_failed'));
+      const result = await provider.callApi('Find companies');
+      expect(result.error).toContain('schema_enforcement_failed');
+      expect(result.output).toBeUndefined();
+      expect(result.cost).toBeGreaterThan(0);
+      expect(searchCompanies).not.toHaveBeenCalled();
+    });
+
     const model = 'claude-sonnet-5-5';
     const between = { type: 'between_tools' } as const;
     it.each([
       [model, { thinking: between, stream: true }, progress],
       [model, { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
       [model, { thinking: between, showThinking: false }, 'Done'],
+      ['claude-opus-5-6', { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
+      ['claude-sonnet-5-6', { thinking: { type: 'adaptive', display: 'summarized' } }, progress],
       ['claude-sonnet-4-6', { thinking: { type: 'adaptive' } }, final],
     ] as const)('reports MCP progress from %s with %j', async (model, config, expected) => {
       const provider = mcpProvider(config, model);
@@ -1073,8 +1085,8 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.cost).toBeCloseTo(0.00041275, 10);
     });
 
-    it('runs tools again after cleanup and keeps MCP responses out of the cache', async () => {
-      const provider = mcpProvider();
+    it('runs tools again after cleanup and bypasses the cache even with prompt MCP overrides', async () => {
+      const provider = mcpProvider({}, 'claude-sonnet-5-6');
       const cache = await getCache();
       const read = vi.spyOn(cache, 'get');
       const write = vi.spyOn(cache, 'set');
@@ -1084,7 +1096,11 @@ describe('AnthropicMessagesProvider', () => {
       expect((await provider.callApi('Find companies')).output).toBe('First');
       await provider.cleanup();
       expect(servers[0].transport).toBeUndefined();
-      expect((await provider.callApi('Find companies')).output).toBe('Second');
+      const context = {
+        prompt: { raw: 'Find companies', label: 'Find', config: { mcp: { timeout: 5000 } } },
+        vars: {},
+      };
+      expect((await provider.callApi('Find companies', context)).output).toBe('Second');
       expect(searchCompanies).toHaveBeenCalledTimes(2);
       expect(read).not.toHaveBeenCalled();
       expect(write).not.toHaveBeenCalled();
@@ -1465,18 +1481,25 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
-    it('includes each Sonnet 5.5 thinking block once when progress repeats across a pause', async () => {
-      const thinking = { type: 'thinking', thinking: 'Searching', signature: 'sig' };
-      reply(
-        { ...pausedTurn, content: [thinking, pausedTurn.content[1]] },
-        { ...finishedTurn, content: [thinking, { type: 'text', text: 'Done' }] },
-      );
-      const provider = createProvider('claude-sonnet-5-5');
-      const expected =
-        'Thinking: Searching\nSignature: sig\n\nThinking: Searching\nSignature: sig\n\nDone';
-      const result = await provider.callApi('Research');
-      expect(result.output).toBe(expected);
-    });
+    it.each(['claude-sonnet-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'])(
+      'preserves each thinking block across a pause and cache replay on %s',
+      async (model) => {
+        const thinking = { type: 'thinking', thinking: 'Searching', signature: 'sig' };
+        reply(
+          { ...pausedTurn, content: [thinking, pausedTurn.content[1]] },
+          { ...finishedTurn, content: [thinking, { type: 'text', text: 'Done' }] },
+        );
+        const provider = createProvider(model);
+        const expected =
+          'Thinking: Searching\nSignature: sig\n\nThinking: Searching\nSignature: sig\n\nDone';
+        const result = await provider.callApi('Research');
+        expect(result.output).toBe(expected);
+        expect(await provider.callApi('Research')).toMatchObject({
+          cached: true,
+          output: expected,
+        });
+      },
+    );
 
     it('does not start an already cancelled turn', async () => {
       const provider = createProvider();
@@ -1794,6 +1817,27 @@ describe('AnthropicMessagesProvider', () => {
         expect(result.output).toBe(`${text}\n\n${JSON.stringify(block)}`);
       },
     );
+
+    it('retries a schema failure and reads the final JSON after an abandoned text block', async () => {
+      const provider = createProvider('claude-sonnet-5-6', {
+        config: { output_format: statusFormat },
+      });
+      reply(
+        message([{ type: 'text', text: '{}' }], 'schema_enforcement_failed'),
+        message([
+          { type: 'text', text: '{"status":' },
+          { type: 'text', text: '{"status":"done"}' },
+        ]),
+      );
+      expect((await provider.callApi('Extract status')).error).toContain(
+        'schema_enforcement_failed',
+      );
+      expect((await provider.callApi('Extract status')).output).toEqual({ status: 'done' });
+      expect(await provider.callApi('Extract status')).toMatchObject({
+        cached: true,
+        output: { status: 'done' },
+      });
+    });
 
     it('returns raw text when structured JSON parsing fails', async () => {
       const provider = createProvider('claude-sonnet-4-6', {
@@ -2216,6 +2260,8 @@ describe('AnthropicMessagesProvider', () => {
     ['claude-fable-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
     ['claude-mythos-5-2', 'Claude Fable 5.2 and Claude Mythos 5.2'],
     ['claude-opus-5-5', 'Claude Opus 5.5'],
+    ['claude-opus-5-6', 'Claude Opus 5.6'],
+    ['claude-sonnet-5-6', 'Claude Sonnet 5.6'],
   ])('always-on thinking for %s', (model, name) => {
     it('converts a manual budget, preserving display, and warns about unsupported sampling', async () => {
       const warn = vi.spyOn(logger, 'warn');
@@ -2255,6 +2301,8 @@ describe('AnthropicMessagesProvider', () => {
     ['claude-mythos-5-2', { type: 'tool', name: 'get_weather' }],
     ['claude-mythos-5-1', { type: 'tool', name: 'get_weather' }],
     ['claude-opus-5-5', { type: 'any' }],
+    ['claude-opus-5-6', { type: 'any' }],
+    ['claude-sonnet-5-6', { type: 'tool', name: 'get_weather' }],
     ['claude-sonnet-5-5', { type: 'tool', name: 'get_weather' }],
   ] as const)('omits unsupported forced tool_choice on %s', async (model, tool_choice) => {
     const warn = vi.spyOn(logger, 'warn');
@@ -2285,6 +2333,23 @@ describe('AnthropicMessagesProvider', () => {
     });
     expect(params).toMatchObject({ tools: weatherTools, tool_choice: { type } });
   });
+
+  it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
+    'omits migrated between_tools even at low effort on %s',
+    async (model) => {
+      const warn = vi.spyOn(logger, 'warn');
+      const params = await requestParams(model, {
+        thinking: { type: 'between_tools' },
+        effort: 'low',
+      });
+      expect(params).not.toHaveProperty('thinking');
+      expect(params.output_config).toEqual({ effort: 'low' });
+      expect(params.max_tokens).toBe(2048);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('thinking.type "between_tools" has been omitted'),
+      );
+    },
+  );
 
   describe('claude-sonnet-5-5 thinking', () => {
     it('sends disabled thinking as between_tools, the lowest setting the API accepts', async () => {

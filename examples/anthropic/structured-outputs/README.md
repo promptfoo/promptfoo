@@ -110,12 +110,11 @@ The assertions check that both JSON responses and the requested demo contain the
 
 ## Supported Models
 
-The example uses Claude Sonnet 5. Other supported models include:
-
-- Claude Opus 5 (`claude-opus-5`)
-- Claude Fable 5 / 5.1 / 5.2 (`claude-fable-5`, `claude-fable-5-1`, `claude-fable-5-2`)
-- Claude Opus 4.6–4.8 and Claude Sonnet 4.6
-- The 4.5 generation (`claude-opus-4-5`, `claude-sonnet-4-5`, `claude-haiku-4-5`)
+The example uses Claude Sonnet 5 because the `strict-tool` case forces a call to `book_demo`.
+[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide#forced-tool-use)
+and [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#forced-tool-use)
+support structured outputs but reject forced tool choices. On these models, use
+`tool_choice: { type: auto }` and check whether Claude called the tool.
 
 ## Learn More
 

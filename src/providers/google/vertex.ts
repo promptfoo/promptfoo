@@ -19,6 +19,7 @@ import {
   applyClaudeRegionalPremium,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
+  claudeSchemaError,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getOutputSettings,
@@ -760,6 +761,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
         ),
       };
 
+      const error = claudeSchemaError(data.stop_reason);
+      if (error) {
+        return { error, tokenUsage, cost: response.cost };
+      }
       if (cache && cacheKey) {
         await cache.set(cacheKey, JSON.stringify(response));
       }
